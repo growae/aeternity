@@ -26,6 +26,8 @@ use std::{
     },
     time::{Duration, Instant},
 };
+mod stratum;
+use stratum::solution;
 
 static NEXT: AtomicU64 = AtomicU64::new(1);
 struct Temporary(PathBuf);
@@ -48,6 +50,9 @@ struct Node {
 }
 impl Node {
     fn new() -> Self {
+        Self::with_cuckoo(false)
+    }
+    fn with_cuckoo(cuckoo: bool) -> Self {
         let protocol = 1;
         let directory = Temporary(std::env::temp_dir().join(format!(
             "ae-micro-scheduling-{}-{}",
@@ -85,7 +90,11 @@ impl Node {
         genesis.miner = [0; 32];
         genesis.beneficiary = [0; 32];
         genesis.time = 0;
-        genesis.target = ae_consensus::on_demand::TAG;
+        if cuckoo {
+            genesis.target = ae_consensus::target::HIGHEST_TARGET.0;
+        } else {
+            genesis.target = ae_consensus::on_demand::TAG;
+        }
         let network = NetworkProfile::custom(
             b"ae_micro_scheduling".to_vec(),
             vec![Activation {
@@ -98,8 +107,12 @@ impl Node {
         let identity = repo::Identity::for_algorithm(
             &network,
             hash,
-            blake2b_256(b"isolated on-demand scheduling profile"),
-            ae_protocol::ConsensusAlgorithm::OnDemand,
+            blake2b_256(b"isolated micro scheduling profile"),
+            if cuckoo {
+                ae_protocol::ConsensusAlgorithm::Cuckoo
+            } else {
+                ae_protocol::ConsensusAlgorithm::OnDemand
+            },
         );
         let db = Database::open(directory.0.join("chain"), identity.clone()).unwrap();
         let update = ledger::bootstrap(
@@ -115,6 +128,9 @@ impl Node {
         let cycle = 30;
         let mut rules = crate::test_support::ledger_fixtures::rules(hash);
         rules.admission.micro_cycle_ms = cycle;
+        if cuckoo {
+            rules.admission.edge_bits = ae_consensus::cuckoo::EdgeBits::new(15).unwrap();
+        }
         let importer = chain::Importer::new(
             db.clone(),
             crate::test_support::ledger_fixtures::execution(&network),
@@ -139,20 +155,38 @@ impl Node {
         )
         .unwrap();
         let snapshots = snapshots::Owner::start(db.clone(), Default::default()).unwrap();
-        let mut controller = chain::on_demand::runtime::Controller::new(
-            &importer,
-            snapshots.clone(),
-            pool.client(),
-            keys.client(),
-            Arc::new(generator::SystemClock),
-            chain::on_demand::runtime::Config::new(payer.public_key()),
-        )
-        .unwrap();
-        let first = controller.execute(chain::on_demand::control::Command::Key);
-        assert!(first.command.result.is_ok(), "{:?}", first.command.result);
-        let retired = controller.retire();
-        assert!(!retired.pending_pool());
-        drop(retired);
+        if cuckoo {
+            let solution = solution(
+                &importer,
+                snapshots.clone(),
+                keys.info().keys.candidate,
+                payer.public_key(),
+            );
+            let mut admitted = importer
+                .import_stratum(&solution, u64::MAX - 600_000, true)
+                .unwrap();
+            until(|| admitted.poll().is_some());
+            assert!(
+                admitted.result().unwrap().is_ok(),
+                "{:?}",
+                admitted.result()
+            );
+        } else {
+            let mut controller = chain::on_demand::runtime::Controller::new(
+                &importer,
+                snapshots.clone(),
+                pool.client(),
+                keys.client(),
+                Arc::new(generator::SystemClock),
+                chain::on_demand::runtime::Config::new(payer.public_key()),
+            )
+            .unwrap();
+            let first = controller.execute(chain::on_demand::control::Command::Key);
+            assert!(first.command.result.is_ok(), "{:?}", first.command.result);
+            let retired = controller.retire();
+            assert!(!retired.pending_pool());
+            drop(retired);
+        }
         let view = db.view().unwrap();
         let Block::Key(parent) = view.require_block(view.status().tip.unwrap()).unwrap() else {
             panic!()

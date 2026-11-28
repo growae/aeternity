@@ -208,6 +208,7 @@ impl Client {
         }
         Ok((s.status.activated
             && !s.status.micro_active
+            && !s.status.stratum_active
             && s.status.controls_pending == 0
             && s.status.request_revision == s.status.applied_revision)
             .then_some(s.status.options))
@@ -221,12 +222,13 @@ impl Client {
         if !admitter.uses_database(&self.0.database) {
             return Err(super::Error::Binding);
         }
-        let s = lock(&self.0.state);
+        let mut s = lock(&self.0.state);
         if s.shutdown || !s.status.running || !s.status.accepting {
             return Err(super::Error::Closed);
         }
         if !s.status.activated
             || s.status.micro_active
+            || s.status.stratum_active
             || s.status.controls_pending != 0
             || s.status.request_revision != s.status.applied_revision
         {
@@ -234,9 +236,12 @@ impl Client {
         }
         // Serialize policy selection and bounded importer admission with
         // control acceptance. Prepared work does not pin old start options.
-        admitter
+        let admission = admitter
             .submit(solution, now, s.status.options.strict())
-            .map(Some)
-            .map_err(super::Error::Admission)
+            .map_err(super::Error::Admission)?;
+        s.stratum = Some(admission.observe());
+        s.status.stratum_active = true;
+        self.0.wake.notify_all();
+        Ok(Some(admission))
     }
 }

@@ -17,6 +17,10 @@ pub enum Completion {
         hash: Hash256,
         result: Result<chain::Report, chain::Failure>,
     },
+    Stratum {
+        solution: Box<ae_stratum::candidate::Sealed>,
+        result: Result<chain::Report, chain::Failure>,
+    },
 }
 pub(super) struct Signing {
     pub block: Box<MicroBlock>,
@@ -94,6 +98,7 @@ pub struct Report {
     pub generator_results: Vec<Result<(), generator::RequestError>>,
     pub generator_stop_rejected: Option<generator::RequestError>,
     pub(super) pending: Option<Pending>,
+    pub(super) stratum: Option<super::super::stratum::Observation>,
     pub(super) generator: Vec<generator::Ticket>,
     pub mining: Option<mining::Retirement>,
     pub(super) _lease: ProducerLease,
@@ -129,6 +134,16 @@ impl Report {
             self.completions.push(result);
             self.pending = None;
         }
+        if let Some(observation) = &self.stratum
+            && let Some(result) = observation.poll()
+        {
+            self.completions.push(Completion::Stratum {
+                solution: Box::new(observation.solution().clone()),
+                result,
+            });
+            self.stratum = None;
+            self.status.stratum_active = false;
+        }
         let mut index = 0;
         while index < self.generator.len() {
             if let Some(result) = self.generator[index].try_result() {
@@ -143,6 +158,7 @@ impl Report {
     pub fn is_settled(&self) -> bool {
         self.commands.as_ref().is_none_or(|r| r.is_settled())
             && self.pending.is_none()
+            && self.stratum.is_none()
             && self.generator.is_empty()
             && self
                 .mining

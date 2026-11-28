@@ -25,6 +25,7 @@ pub(super) struct Service<O> {
     leadership_allowed: bool,
     control_after: u64,
     micro_after: u64,
+    stratum_after: u64,
     generator_pending: Option<(bool, generator::Ticket)>,
     promote: Option<AccountPublicKey>,
     ready: Option<Arc<generator::Candidate<O>>>,
@@ -68,6 +69,7 @@ impl<O: MapOrder + Clone + Send + Sync + 'static> Service<O> {
             leadership_allowed: false,
             control_after: 0,
             micro_after: 0,
+            stratum_after: 0,
             generator_pending: None,
             promote: None,
             ready: None,
@@ -134,6 +136,7 @@ impl<O: MapOrder + Clone + Send + Sync + 'static> Service<O> {
             generator_results: vec![],
             generator_stop_rejected: stop_rejected,
             pending: self.pending,
+            stratum: lock(&self.shared.state).stratum.take(),
             generator: controls,
             mining,
             _lease: self.lease.take().expect("producer lease"),
@@ -165,6 +168,7 @@ impl<O: MapOrder + Clone + Send + Sync + 'static> Service<O> {
             // Clock evaluation can block. Recheck the independent fence before
             // consuming events or accepting any service operation afterward.
             let micro_was_pending = self.micro_pending();
+            self.poll_stratum();
             let controls_ready = self.controls(wall, now)?;
             let caught_up = controls_ready && self.events(now, None)?;
             let keys = self.keys.info();
@@ -215,7 +219,8 @@ impl<O: MapOrder + Clone + Send + Sync + 'static> Service<O> {
             {
                 self.act(wall, now, keys.keys)?;
             }
-            let admit_key = !self.micro_pending() && self.cursor.revision() >= self.micro_after;
+            let admit_key =
+                !self.micro_pending() && self.cursor.revision() >= self.admission_after();
             if (caught_up || micro_was_pending)
                 && self.completion.is_none()
                 && *lock(&self.shared.credits) < self.shared.limit
@@ -234,7 +239,7 @@ impl<O: MapOrder + Clone + Send + Sync + 'static> Service<O> {
                             .act(
                                 &self.importer,
                                 mining::Context {
-                                    admit: admit_key,
+                                    admit: admit_key && s.stratum.is_none(),
                                     top: self.selected.top,
                                     miner: keys.keys.candidate,
                                     enabled: self.status.enabled && s.status.requested_enabled,
@@ -286,6 +291,8 @@ impl<O: MapOrder + Clone + Send + Sync + 'static> Service<O> {
         self.status.pending = self.pending.is_some();
         self.status.micro_active =
             self.micro_pending() || self.cursor.revision() < self.micro_after;
+        self.status.stratum_active =
+            s.stratum.is_some() || self.cursor.revision() < self.stratum_after;
         self.status.promotion_pending =
             self.promote.is_some() || matches!(self.pending, Some(Pending::Promote { .. }));
         self.status.generator_pending = self.generator_pending.is_some();
@@ -307,7 +314,10 @@ impl<O: MapOrder + Clone + Send + Sync + 'static> Service<O> {
         let mut revision = self.cursor.revision();
         for event in batch.records {
             let change = event.change();
-            let queued = lock(&self.shared.state).operations.front().map(|o| o.after);
+            let queued = lock(&self.shared.state)
+                .operations
+                .front()
+                .map(|o| o.after.max(self.admission_after()));
             let boundary = through.into_iter().chain(queued).min();
             if boundary.is_some_and(|end| change.revision > end) {
                 caught_up = false;
@@ -532,6 +542,38 @@ impl<O: MapOrder + Clone + Send + Sync + 'static> Service<O> {
             && s.status.activated
             && s.status.controls_pending == 0
             && s.status.request_revision == self.status.applied_revision
+            && s.stratum.is_none()
+            && self.cursor.revision() >= self.stratum_after
+    }
+    fn admission_after(&self) -> u64 {
+        self.micro_after.max(self.stratum_after)
+    }
+    fn poll_stratum(&mut self) {
+        if self.completion.is_some() {
+            return;
+        }
+        let mut s = lock(&self.shared.state);
+        let Some(observation) = &s.stratum else {
+            return;
+        };
+        let Some(result) = observation.poll() else {
+            return;
+        };
+        let report = match &result {
+            Ok(report) => Some(report),
+            Err(failure) => failure.progress.as_ref(),
+        };
+        for accepted in report.into_iter().flat_map(|r| &r.accepted) {
+            if let chain::Outcome::Committed { revision } = accepted.outcome {
+                self.stratum_after = self.stratum_after.max(revision);
+            }
+        }
+        self.completion = Some(Completion::Stratum {
+            solution: Box::new(observation.solution().clone()),
+            result,
+        });
+        s.stratum = None;
+        s.status.stratum_active = self.cursor.revision() < self.stratum_after;
     }
     fn micro_pending(&self) -> bool {
         self.signed.is_some()

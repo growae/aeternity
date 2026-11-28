@@ -6,7 +6,7 @@ use ae_storage::snapshots;
 use ae_stratum::candidate::{Candidate, Sealed};
 use ae_types::Hash256;
 use ae_vm_fate::maps::MapOrder;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 pub mod execution;
 
 #[derive(Debug)]
@@ -75,25 +75,55 @@ impl Prepared {
 // neither a timeout nor permission to repeat an accepted submission. The
 // caller retains this handle until its outcome has been durably reconciled.
 pub struct Admission {
-    solution: Sealed,
+    observation: Observation,
+    result: Option<Result<chain::Report, chain::Failure>>,
+}
+// The producer and accounting owner observe one accepted job. Neither an
+// empty poll nor dropping one observer cancels or repeats that admission.
+struct Receipt {
     ticket: chain::Ticket,
     result: Option<Result<chain::Report, chain::Failure>>,
 }
-impl Admission {
+#[derive(Clone)]
+pub(in crate::chain::pow) struct Observation {
+    solution: Sealed,
+    receipt: Arc<Mutex<Receipt>>,
+}
+impl Observation {
     pub fn solution(&self) -> &Sealed {
         &self.solution
+    }
+    pub fn poll(&self) -> Option<Result<chain::Report, chain::Failure>> {
+        let mut receipt = self.receipt.lock().unwrap_or_else(|e| e.into_inner());
+        if receipt.result.is_none() {
+            receipt.result = receipt.ticket.try_result();
+        }
+        receipt.result.clone()
+    }
+}
+impl Admission {
+    pub fn solution(&self) -> &Sealed {
+        self.observation.solution()
     }
     pub fn result(&self) -> Option<&Result<chain::Report, chain::Failure>> {
         self.result.as_ref()
     }
     pub fn poll(&mut self) -> Option<&Result<chain::Report, chain::Failure>> {
         if self.result.is_none() {
-            self.result = self.ticket.try_result();
+            self.result = self.observation.poll();
         }
         self.result()
     }
     pub fn cancel(&self) {
-        self.ticket.cancel();
+        self.observation
+            .receipt
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .ticket
+            .cancel();
+    }
+    pub(in crate::chain::pow) fn observe(&self) -> Observation {
+        self.observation.clone()
     }
 }
 impl<O: MapOrder + Clone + Send + Sync + 'static> Importer<O> {
@@ -124,8 +154,13 @@ impl<O: MapOrder + Clone + Send + Sync + 'static> Importer<O> {
             self.import_created_block(solution.bytes().to_vec(), now_ms)?
         };
         Ok(Admission {
-            solution: solution.clone(),
-            ticket,
+            observation: Observation {
+                solution: solution.clone(),
+                receipt: Arc::new(Mutex::new(Receipt {
+                    ticket,
+                    result: None,
+                })),
+            },
             result: None,
         })
     }
