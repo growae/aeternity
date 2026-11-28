@@ -458,22 +458,40 @@ impl Worker {
         let now = u64::try_from(self.inputs.clock.unix_millis())
             .map_err(|_| Error::Mining("clock outside u64"))?;
         let record = retry(writer, |w| w.begin_submission(&record, self.inputs.limits))?;
-        match self
-            .inputs
-            .admitter
-            .submit(&solution, now, self.inputs.strictly_follow_top)
-        {
-            Ok(admission) => self.inflight = Some(Inflight { record, admission }),
+        let result = match &self.production {
+            Some(production) => production.submit(
+                &self.inputs.admitter,
+                &solution,
+                now,
+                self.inputs.strictly_follow_top,
+            ),
+            None => self
+                .inputs
+                .admitter
+                .submit(&solution, now, self.inputs.strictly_follow_top)
+                .map(Some)
+                .map_err(Error::Chain),
+        };
+        match result {
+            Ok(Some(admission)) => self.inflight = Some(Inflight { record, admission }),
+            Ok(None) => {
+                // A control or replacement is pending; no importer request
+                // was accepted. Retain the durable solution for that owner.
+                retry(writer, |w| {
+                    w.unaccepted_submission(&record, self.inputs.limits)
+                })?;
+                self.retry_at = Instant::now() + Duration::from_millis(100);
+            }
             Err(error) => {
                 // No ticket was accepted. Requeue only this exact attempt;
                 // neither a timeout nor a later operational failure comes here.
                 retry(writer, |w| {
                     w.unaccepted_submission(&record, self.inputs.limits)
                 })?;
-                if error == chain::Error::Busy {
+                if matches!(error, Error::Chain(chain::Error::Busy)) {
                     self.retry_at = Instant::now() + Duration::from_millis(100);
                 } else {
-                    return Err(Error::Chain(error));
+                    return Err(error);
                 }
             }
         }

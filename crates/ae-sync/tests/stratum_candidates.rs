@@ -262,3 +262,260 @@ fn preparation_checks_the_database_and_receipt_before_releasing_its_snapshot() {
         assert_eq!(snapshots.live_snapshots(), 0);
     }
 }
+
+use ae_chain::{hyperchain::candidate, repository::pow};
+use ae_storage::Database;
+use ae_sync::{
+    chain::pow::{generator, packing, producer},
+    keys,
+};
+use ae_vm_fate::maps::order::Otp26;
+
+fn control_generator(
+    db: &Arc<Database>,
+    network: &NetworkProfile,
+    cycle: u64,
+) -> generator::Config<Otp26> {
+    let preparation = common::ledger_fixtures::execution(network).with_config(|c| {
+        let fate = c.fate.unwrap();
+        pow::Config {
+            identity: db.view().unwrap().identity().clone(),
+            profile: Arc::new(pow::Profile {
+                contracts: ae_hyperchain::consensus_contract::Contracts {
+                    owner: AccountPublicKey([0; 32]),
+                    election: [0; 32],
+                    staking: [0; 32],
+                    rewards: [0; 32],
+                },
+                network: c.network.clone(),
+                context: fate.context.clone(),
+                order: fate.order.clone(),
+                overrides: fate.overrides.clone(),
+                diagnostic: fate.diagnostic_profile,
+                limits: c.fate_limits,
+                maximum_steps: c.maximum_fate_steps,
+                maximum_history_reads: 1024,
+            }),
+            execution: pow::Execution {
+                aevm: c.aevm.cloned(),
+                ..Default::default()
+            },
+            micro_cycle_ms: cycle,
+        }
+    });
+    generator::Config {
+        preparation,
+        candidate: Default::default(),
+        packing: packing::Config {
+            timeout: candidate::Timeout::Disabled,
+            window_ms: cycle as i64,
+        },
+        controls: 8,
+        publications: 4,
+        queued_transactions: 1000,
+        queued_bytes: 1 << 20,
+        feed_batch: 16,
+        poll_interval: Duration::from_millis(2),
+    }
+}
+
+async fn control_result(
+    client: &producer::Client,
+    ticket: &producer::control::Ticket,
+) -> Arc<producer::control::Completion> {
+    let end = Instant::now() + Duration::from_secs(15);
+    loop {
+        while let Some(output) = client.front() {
+            assert!(client.acknowledge(&output));
+        }
+        assert!(client.status().failure.is_none(), "{:?}", client.status());
+        if let Some(result) = ticket.try_result().unwrap() {
+            return result;
+        }
+        assert!(Instant::now() < end);
+        tokio::time::sleep(Duration::from_millis(2)).await;
+    }
+}
+async fn control_step(
+    client: &producer::Client,
+    command: producer::control::Command,
+) -> Arc<producer::control::Completion> {
+    let ticket = client.control(command).unwrap();
+    control_result(client, &ticket).await
+}
+
+#[tokio::test]
+async fn controlled_stratum_admission_uses_live_start_options_and_saved_mainnet_proof() {
+    use producer::control::{Command, Options};
+    let node = Node::new();
+    let owner = importer(&node, 2);
+    let snapshots = snapshots::Owner::start(node.db.clone(), Default::default()).unwrap();
+    let key_path = std::env::temp_dir().join(format!(
+        "ae-stratum-control-keys-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    let keys = keys::Worker::spawn(keys::Config::new(
+        key_path.clone(),
+        b"control fixture".to_vec(),
+    ))
+    .unwrap();
+    let mut cfg = control_generator(&node.db, &NetworkProfile::mainnet(), 3000);
+    cfg.controls = 1;
+    let generator = generator::Worker::spawn(
+        node.db.clone(),
+        snapshots.clone(),
+        node.client(),
+        cfg,
+        Arc::new(generator::SystemClock),
+    )
+    .unwrap();
+    let worker = producer::Worker::spawn(
+        &owner,
+        generator.client(),
+        keys.client(),
+        producer::Config {
+            external_key_work: true,
+            ..Default::default()
+        },
+        producer::SystemClock,
+    )
+    .unwrap();
+    let client = worker.client();
+    let end = Instant::now() + Duration::from_secs(15);
+    while client.control_options().unwrap().is_none() {
+        assert!(Instant::now() < end);
+        tokio::time::sleep(Duration::from_millis(2)).await;
+    }
+    let Block::Key(header) = blocks(&NetworkProfile::mainnet()).remove(0) else {
+        panic!()
+    };
+    let solution = sealed(&header);
+    let admitter = owner.stratum_admitter();
+    let initial = node.db.view().unwrap().status();
+    let held = generator.client().stop().unwrap();
+    while held.try_result().is_none() {
+        assert!(Instant::now() < end);
+        tokio::time::sleep(Duration::from_millis(2)).await;
+    }
+    let blocked = client.control(Command::Stop).unwrap();
+    while client.status().control_active != Some(blocked.accepted().revision) {
+        assert!(Instant::now() < end);
+        tokio::time::sleep(Duration::from_millis(2)).await;
+    }
+    assert!(
+        client
+            .submit_stratum(&admitter, &solution, WALL)
+            .unwrap()
+            .is_none()
+    );
+    assert_eq!(node.db.view().unwrap().status(), initial);
+    drop(held);
+    assert!(
+        control_result(&client, &blocked)
+            .await
+            .result
+            .as_ref()
+            .unwrap()
+            .stop_mining
+    );
+    control_step(&client, Command::Start(Options::default()))
+        .await
+        .result
+        .as_ref()
+        .unwrap();
+    let mut admitted = client
+        .submit_stratum(&admitter, &solution, WALL)
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        settle(&mut admitted).await.unwrap().accepted[0].hash,
+        solution.hash()
+    );
+    let committed = node.db.view().unwrap().status();
+    control_step(&client, Command::Stop)
+        .await
+        .result
+        .as_ref()
+        .unwrap();
+    control_step(
+        &client,
+        Command::Start(Options {
+            strictly_follow_top: Some(true),
+        }),
+    )
+    .await
+    .result
+    .as_ref()
+    .unwrap();
+    let mut stale = client
+        .submit_stratum(&admitter, &solution, WALL)
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        settle(&mut stale).await.unwrap_err().error,
+        chain::Error::Stale
+    );
+    let ignored = control_step(
+        &client,
+        Command::Start(Options {
+            strictly_follow_top: Some(false),
+        }),
+    )
+    .await;
+    assert!(ignored.result.as_ref().unwrap().options.strict());
+    let mut still_stale = client
+        .submit_stratum(&admitter, &solution, WALL)
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        settle(&mut still_stale).await.unwrap_err().error,
+        chain::Error::Stale
+    );
+    control_step(&client, Command::Stop)
+        .await
+        .result
+        .as_ref()
+        .unwrap();
+    control_step(&client, Command::Start(Options::default()))
+        .await
+        .result
+        .as_ref()
+        .unwrap();
+    let mut present = client
+        .submit_stratum(&admitter, &solution, WALL)
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        settle(&mut present).await.unwrap().accepted[0].outcome,
+        chain::Outcome::Present
+    );
+    assert_eq!(node.db.view().unwrap().status(), committed);
+    let foreign = Node::new();
+    let other = importer(&foreign, 1);
+    assert!(matches!(
+        client.submit_stratum(&other.stratum_admitter(), &solution, WALL),
+        Err(producer::Error::Binding)
+    ));
+    other.stop();
+    let mut report = worker.shutdown().unwrap();
+    let end = Instant::now() + Duration::from_secs(15);
+    while !report.poll() {
+        assert!(Instant::now() < end);
+        tokio::time::sleep(Duration::from_millis(2)).await;
+    }
+    assert!(report.status.failure.is_none());
+    assert!(matches!(
+        client.submit_stratum(&admitter, &solution, WALL),
+        Err(producer::Error::Closed)
+    ));
+    assert!(admitted.poll().unwrap().is_ok());
+    assert!(generator.shutdown().unwrap().status.failure.is_none());
+    keys.shutdown().unwrap();
+    owner.stop();
+    assert_eq!(snapshots.live_snapshots(), 0);
+    std::fs::remove_dir_all(key_path).unwrap();
+}

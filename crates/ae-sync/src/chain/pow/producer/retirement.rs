@@ -2,6 +2,7 @@ use super::*;
 
 #[derive(Debug)]
 pub enum Completion {
+    Control(Arc<control::Completion>),
     Mining(Box<mining::Completion>),
     Promoted {
         expected: AccountPublicKey,

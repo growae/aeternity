@@ -122,6 +122,7 @@ pub struct Status {
     pub accepting: bool,
     pub supervisor: supervisor::Status,
     pub requested_enabled: bool,
+    pub requested_options: producer::control::Options,
     pub request_revision: u64,
     pub applied_revision: Option<u64>,
     pub retiring: bool,
@@ -167,6 +168,16 @@ impl<O> Client<O> {
     // Desired state survives pair replacement. Fence the published producer
     // synchronously, even when the supervisor is blocked joining another child.
     pub fn set_enabled(&self, enabled: bool) -> Result<u64, Error> {
+        self.desired(enabled, None)
+    }
+    pub fn set_desired(&self, desired: producer::control::Desired) -> Result<u64, Error> {
+        self.desired(desired.enabled, Some(desired.options))
+    }
+    fn desired(
+        &self,
+        enabled: bool,
+        options: Option<producer::control::Options>,
+    ) -> Result<u64, Error> {
         let mut s = lock(&self.0.state);
         if !s.status.accepting {
             return Err(Error::Closed);
@@ -174,23 +185,56 @@ impl<O> Client<O> {
         if enabled && !s.status.requested_enabled && !self.0.start_allowed {
             return Err(Error::Producer(producer::Error::BeneficiaryNotConfigured));
         }
-        if s.status.requested_enabled != enabled {
+        let options = options.unwrap_or(s.status.requested_options);
+        if s.status.requested_enabled != enabled || s.status.requested_options != options {
             s.status.request_revision = s
                 .status
                 .request_revision
                 .checked_add(1)
                 .ok_or(Error::Sequence)?;
             s.status.requested_enabled = enabled;
+            s.status.requested_options = options;
             s.status.applied_revision = None;
         }
         if let Some(current) = &s.current {
-            match current.producer.set_enabled(enabled) {
+            match current
+                .producer
+                .set_desired(producer::control::Desired { enabled, options })
+            {
                 Ok(_) | Err(producer::Error::Closed) => (),
                 Err(e) => return Err(Error::Producer(e)),
             }
         }
         self.0.wake.notify_all();
         Ok(s.status.request_revision)
+    }
+    pub fn control(
+        &self,
+        command: producer::control::Command,
+    ) -> Result<producer::control::Ticket, producer::control::Rejected> {
+        use producer::control;
+        let reject = |error| control::Rejected { error, command };
+        let mut s = lock(&self.0.state);
+        if s.shutdown || !s.status.accepting {
+            return Err(reject(control::Error::Closed));
+        }
+        let revision = s
+            .status
+            .request_revision
+            .checked_add(1)
+            .ok_or_else(|| reject(control::Error::Sequence))?;
+        let current = s
+            .current
+            .as_ref()
+            .ok_or_else(|| reject(control::Error::Closed))?;
+        let ticket = current.producer.control(command)?;
+        let desired = ticket.accepted().desired;
+        s.status.request_revision = revision;
+        s.status.requested_enabled = desired.enabled;
+        s.status.requested_options = desired.options;
+        s.status.applied_revision = None;
+        self.0.wake.notify_all();
+        Ok(ticket)
     }
     pub fn front(&self) -> Option<Arc<Output>> {
         lock(&self.0.state).outputs.front().cloned()
@@ -321,6 +365,9 @@ impl<O: MapOrder + Clone + Send + Sync + 'static> Worker<O> {
                 pending_notice: false,
             },
             requested_enabled: config.producer.enabled,
+            requested_options: producer::control::Options {
+                strictly_follow_top: Some(config.producer.strictly_follow_top),
+            },
             request_revision: 0,
             applied_revision: None,
             retiring: false,

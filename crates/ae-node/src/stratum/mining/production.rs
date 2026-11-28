@@ -215,6 +215,39 @@ pub(super) struct Worker {
     pub refresh_requested: bool,
 }
 impl Worker {
+    pub(super) fn submit(
+        &self,
+        admitter: &Admitter,
+        solution: &ae_stratum::candidate::Sealed,
+        now: u64,
+        default_strict: bool,
+    ) -> Result<Option<Admission>, Error> {
+        let controller = match &self.config.miner {
+            Miner::Coordinated(controller) => Some(controller.clone()),
+            Miner::Supervised(source) => {
+                let Some((_, group)) = source.current() else {
+                    return Ok(None);
+                };
+                let Some(current) = group.current() else {
+                    return Ok(None);
+                };
+                Some(current.producer)
+            }
+            Miner::Fixed(_) | Miner::Managed(_) => None,
+        };
+        if let Some(controller) = controller {
+            return match controller.submit_stratum(admitter, solution, now) {
+                Ok(value) => Ok(value),
+                Err(producer::Error::Closed) => Ok(None),
+                Err(producer::Error::Admission(error)) => Err(Error::Chain(error)),
+                Err(error) => Err(Error::ProductionController(error)),
+            };
+        }
+        admitter
+            .submit(solution, now, default_strict)
+            .map(Some)
+            .map_err(Error::Chain)
+    }
     pub fn new(admitter: &Admitter, config: Inputs, clock: Arc<dyn Clock>) -> Result<Self, Error> {
         if config.retry.is_zero()
             || config.retry > Duration::from_secs(3600)

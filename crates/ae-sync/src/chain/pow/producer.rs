@@ -18,6 +18,7 @@ use std::{
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
+pub mod control;
 pub mod mining;
 mod policy;
 mod retirement;
@@ -58,6 +59,7 @@ pub struct Config {
     pub poll: Duration,
     pub events_per_step: usize,
     pub outputs: usize,
+    pub control_requests: usize,
 }
 impl Default for Config {
     fn default() -> Self {
@@ -70,6 +72,7 @@ impl Default for Config {
             poll: Duration::from_millis(10),
             events_per_step: 64,
             outputs: 16,
+            control_requests: 8,
         }
     }
 }
@@ -103,9 +106,14 @@ pub struct Status {
     pub accepting: bool,
     pub activated: bool,
     pub requested_enabled: bool,
+    pub requested_options: control::Options,
     pub request_revision: u64,
     pub applied_revision: u64,
     pub enabled: bool,
+    pub options: control::Options,
+    pub controls_pending: usize,
+    pub control_active: Option<u64>,
+    pub control_retained: usize,
     pub leader: bool,
     pub top: Hash256,
     pub key: Hash256,
@@ -138,8 +146,7 @@ struct State {
     status: Status,
     shutdown: bool,
     outputs: VecDeque<Arc<Output>>,
-    control_after: u64,
-    resume: bool,
+    operations: VecDeque<control::Operation>,
 }
 struct Shared {
     database: Arc<ae_storage::Database>,
@@ -151,6 +158,8 @@ struct Shared {
     commands: Mutex<Option<on_demand::service::Client>>,
     start_allowed: bool,
     resume_current: bool,
+    control_credits: Arc<Mutex<usize>>,
+    control_limit: usize,
 }
 fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(|e| e.into_inner())
@@ -167,6 +176,7 @@ impl Client {
             return Err(Error::Closed);
         }
         Ok(s.status.activated
+            && s.status.controls_pending == 0
             && s.status.request_revision == s.status.applied_revision
             && s.status.observed_revision >= revision
             && !s.status.promotion_pending)
@@ -185,6 +195,7 @@ impl Client {
             return Err(Error::Closed);
         }
         if !state.status.activated
+            || state.status.controls_pending != 0
             || state.status.request_revision != state.status.applied_revision
             || state.status.top != parent
             || state.status.promotion_pending
@@ -201,19 +212,29 @@ impl Client {
     // Applied revision observes the coordinator's gate. Already accepted key
     // or admission work is retained and may complete after disabling.
     pub fn set_enabled(&self, enabled: bool) -> Result<u64, Error> {
-        self.desired(enabled, false)
+        self.desired(enabled, None, false)
+    }
+    pub fn set_desired(&self, desired: control::Desired) -> Result<u64, Error> {
+        self.desired(desired.enabled, Some(desired.options), false)
     }
     // A supervised pair remains dormant until its owning group publishes it.
-    pub(in crate::chain::pow) fn activate(&self, enabled: bool) -> Result<u64, Error> {
-        self.desired(enabled, true)
+    pub(in crate::chain::pow) fn activate(&self, desired: control::Desired) -> Result<u64, Error> {
+        self.desired(desired.enabled, Some(desired.options), true)
     }
-    fn desired(&self, enabled: bool, activate: bool) -> Result<u64, Error> {
+    fn desired(
+        &self,
+        enabled: bool,
+        options: Option<control::Options>,
+        activate: bool,
+    ) -> Result<u64, Error> {
         let mut s = lock(&self.0.state);
         if !s.status.accepting {
             return Err(Error::Closed);
         }
         policy::start(s.status.requested_enabled, enabled, self.0.start_allowed)?;
-        let changed = s.status.requested_enabled != enabled;
+        let options = options.unwrap_or(s.status.requested_options);
+        let changed =
+            s.status.requested_enabled != enabled || s.status.requested_options != options;
         let activating = activate && !s.status.activated;
         if changed || activating {
             let revision = s
@@ -224,10 +245,27 @@ impl Client {
             // Already published blocks precede this control, including events
             // the producer has not consumed yet. Later blocks may restore
             // leadership even while automatic key production remains stopped.
-            s.control_after = self.0.database.events().info().status.revision;
-            s.resume = enabled && self.0.resume_current;
+            // Coalesce only adjacent desired updates. Explicit requests keep
+            // their place and the state projected by every preceding update.
+            if s.operations
+                .back()
+                .is_some_and(|o| matches!(o.kind, control::Kind::Desired { .. }))
+            {
+                s.operations.pop_back();
+                s.status.controls_pending -= 1;
+            }
+            s.operations.push_back(control::Operation {
+                revision,
+                after: self.0.database.events().info().status.revision,
+                kind: control::Kind::Desired {
+                    desired: control::Desired { enabled, options },
+                    resume: enabled && self.0.resume_current,
+                },
+            });
+            s.status.controls_pending += 1;
             s.status.request_revision = revision;
             s.status.requested_enabled = enabled;
+            s.status.requested_options = options;
             s.status.activated |= activating;
             self.0.wake.notify_all();
         }
@@ -391,6 +429,7 @@ impl Worker {
             || config.poll > Duration::from_secs(1)
             || !(1..=1024).contains(&config.events_per_step)
             || !(1..=128).contains(&config.outputs)
+            || !(1..=128).contains(&config.control_requests)
             || config.micro_cycle_ms > 86_400_000
         {
             return Err(Error::Configuration);
@@ -416,14 +455,22 @@ impl Worker {
             .map(|inputs| mining::Mining::new(importer, inputs))
             .transpose()
             .map_err(Error::Mining)?;
+        let options = control::Options {
+            strictly_follow_top: Some(config.strictly_follow_top),
+        };
         let status = Status {
             running: true,
             accepting: true,
             activated,
             requested_enabled: config.enabled,
+            requested_options: options,
             request_revision: 0,
             applied_revision: 0,
             enabled: config.enabled,
+            options,
+            controls_pending: 1,
+            control_active: None,
+            control_retained: 0,
             leader: false,
             top: selected.top,
             key: selected.key,
@@ -448,8 +495,17 @@ impl Worker {
                 status: status.clone(),
                 shutdown: false,
                 outputs: VecDeque::new(),
-                control_after: cursor.revision(),
-                resume: activated && config.resume_current,
+                operations: VecDeque::from([control::Operation {
+                    revision: 0,
+                    after: cursor.revision(),
+                    kind: control::Kind::Desired {
+                        desired: control::Desired {
+                            enabled: config.enabled,
+                            options,
+                        },
+                        resume: activated && config.resume_current,
+                    },
+                }]),
             }),
             wake: Condvar::new(),
             credits: Arc::new(Mutex::new(0)),
@@ -457,6 +513,8 @@ impl Worker {
             commands: Mutex::new(None),
             start_allowed,
             resume_current: config.resume_current,
+            control_credits: Arc::new(Mutex::new(0)),
+            control_limit: config.control_requests,
         });
         let commands = commands
             .map(|inputs| {

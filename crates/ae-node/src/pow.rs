@@ -7,7 +7,7 @@ use ae_sync::{
     chain::{
         on_demand::service,
         pending::service as pending,
-        pow::{generator, group},
+        pow::{generator, group, producer::control},
     },
     observe,
     runtime::{connection, workers},
@@ -104,6 +104,7 @@ pub enum Error {
     ReceiptTaken,
     NotReady,
     UnsupportedControl,
+    Control(control::Error),
     StartupTimeout(Phase),
     Start(String),
     Workers(workers::Error),
@@ -165,6 +166,7 @@ struct Controls {
     commands: Option<CommandGeneration>,
     pending_key: Option<pending::Client>,
     enabled: Option<bool>,
+    options: Option<control::Options>,
     start_allowed: bool,
 }
 struct Shared {
@@ -239,6 +241,23 @@ impl Handle {
         }
         c.enabled = Some(enabled);
         Ok(())
+    }
+    pub fn control(&self, command: control::Command) -> Result<control::Ticket, Error> {
+        if *self.shared.stop.borrow() || !self.status().running {
+            return Err(Error::Closed);
+        }
+        let mut c = lock(&self.shared.controls);
+        if c.enabled.is_none() {
+            return Err(Error::UnsupportedControl);
+        }
+        let production = c.production.as_ref().ok_or(Error::NotReady)?;
+        let ticket = production
+            .control(command)
+            .map_err(|e| Error::Control(e.error))?;
+        let desired = ticket.accepted().desired;
+        c.enabled = Some(desired.enabled);
+        c.options = Some(desired.options);
+        Ok(ticket)
     }
     pub fn try_output(&self) -> Option<Output> {
         lock(&self.shared.outputs).pop_front()
@@ -447,6 +466,7 @@ where
             commands: None,
             pending_key: None,
             enabled: input.enabled(),
+            options: input.control_options(),
             start_allowed: input.start_allowed(),
         }),
         outputs: Mutex::new(VecDeque::new()),
@@ -742,7 +762,10 @@ impl Owner {
                 Live::Automatic(worker) => {
                     let client = worker.client();
                     client
-                        .set_enabled(controls.enabled.expect("automatic production control"))
+                        .set_desired(control::Desired {
+                            enabled: controls.enabled.expect("automatic production control"),
+                            options: controls.options.expect("automatic production options"),
+                        })
                         .map_err(Error::Production)?;
                     controls.production = Some(client);
                 }

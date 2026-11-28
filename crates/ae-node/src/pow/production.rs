@@ -97,6 +97,16 @@ impl Input {
             Self::Commands { .. } => None,
         }
     }
+    pub fn control_options(&self) -> Option<ae_sync::chain::pow::producer::control::Options> {
+        match self {
+            Self::Automatic { config, .. } => {
+                Some(ae_sync::chain::pow::producer::control::Options {
+                    strictly_follow_top: Some(config.producer.strictly_follow_top),
+                })
+            }
+            Self::Commands { .. } => None,
+        }
+    }
     pub fn start_allowed(&self) -> bool {
         match self {
             Self::Automatic {

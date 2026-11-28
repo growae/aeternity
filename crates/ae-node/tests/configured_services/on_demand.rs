@@ -4,6 +4,8 @@ use ae_sync::chain::on_demand::{
     runtime, service,
 };
 use std::sync::{Mutex, mpsc};
+#[path = "on_demand_controls.rs"]
+mod controls;
 
 fn config(lab: &Lab) -> root::Config<root::Commands> {
     let mut c = root::Config::with_production(root::Commands::new(AccountPublicKey([42; 32])));

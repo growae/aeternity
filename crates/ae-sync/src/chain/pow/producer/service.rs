@@ -1,6 +1,7 @@
 use super::*;
 use retirement::{Pending, Signed, Signing};
 use std::panic::{AssertUnwindSafe, catch_unwind};
+mod controls;
 
 pub(super) struct Service<O> {
     importer: chain::Importer<O>,
@@ -17,7 +18,8 @@ pub(super) struct Service<O> {
     last_time: Option<Instant>,
     sleep: Option<Instant>,
     generation_wanted: bool,
-    initialized: bool,
+    active_control: Option<control::Active>,
+    control_results: VecDeque<Arc<control::Completion>>,
     leadership_allowed: bool,
     control_after: u64,
     generator_pending: Option<(bool, generator::Ticket)>,
@@ -58,7 +60,8 @@ impl<O: MapOrder + Clone + Send + Sync + 'static> Service<O> {
             last_time: None,
             sleep: None,
             generation_wanted: false,
-            initialized: false,
+            active_control: None,
+            control_results: VecDeque::new(),
             leadership_allowed: false,
             control_after: 0,
             generator_pending: None,
@@ -100,6 +103,19 @@ impl<O: MapOrder + Clone + Send + Sync + 'static> Service<O> {
             Err(e) => Some(e),
         };
         let mut completions: Vec<_> = self.completion.take().into_iter().collect();
+        completions.extend(self.control_results.drain(..).map(Completion::Control));
+        if let Some(active) = self.active_control.take() {
+            controls.extend(active.stop);
+            if let control::Kind::Explicit(request) = active.operation.kind {
+                completions.push(Completion::Control(request.complete(Err(Error::Closed))));
+            }
+        }
+        for operation in lock(&self.shared.state).operations.drain(..) {
+            if let control::Kind::Explicit(request) = operation.kind {
+                completions.push(Completion::Control(request.complete(Err(Error::Closed))));
+            }
+        }
+        lock(&self.shared.state).status.controls_pending = 0;
         if let Some(signed) = self.signed.take() {
             completions.push(signed.discard());
         }
@@ -144,8 +160,8 @@ impl<O: MapOrder + Clone + Send + Sync + 'static> Service<O> {
             self.last_time = Some(now);
             // Clock evaluation can block. Recheck the independent fence before
             // consuming events or accepting any service operation afterward.
-            self.controls()?;
-            let caught_up = self.events(now)?;
+            let controls_ready = self.controls(wall, now)?;
+            let caught_up = controls_ready && self.events(now, None)?;
             let keys = self.keys.info();
             if !keys.running || !keys.accepting {
                 return Err(Error::Keys(keys::Error::Stopped));
@@ -155,6 +171,9 @@ impl<O: MapOrder + Clone + Send + Sync + 'static> Service<O> {
                 self.selected.miner,
                 keys.keys.signing,
             );
+            if self.completion.is_none() {
+                self.completion = self.control_results.pop_front().map(Completion::Control);
+            }
             if self.completion.is_none() {
                 self.poll_pending()?;
             }
@@ -177,7 +196,9 @@ impl<O: MapOrder + Clone + Send + Sync + 'static> Service<O> {
                         .map(|c| Completion::Mining(Box::new(c)));
                 }
             }
-            self.generation()?;
+            if controls_ready {
+                self.generation()?;
+            }
             if caught_up {
                 self.notifications()?;
             }
@@ -232,41 +253,6 @@ impl<O: MapOrder + Clone + Send + Sync + 'static> Service<O> {
             );
         }
     }
-    fn controls(&mut self) -> Result<(), Error> {
-        let (revision, enabled, resume, after) = {
-            let s = lock(&self.shared.state);
-            if s.shutdown {
-                return Err(Error::Closed);
-            }
-            (
-                s.status.request_revision,
-                s.status.requested_enabled,
-                s.resume,
-                s.control_after,
-            )
-        };
-        if !self.initialized || revision != self.status.applied_revision {
-            self.initialized = true;
-            self.status.activated = true;
-            self.status.applied_revision = revision;
-            self.status.enabled = enabled;
-            self.control_after = after;
-            self.leadership_allowed = resume;
-            self.epoch = self.epoch.checked_add(1).ok_or(Error::Sequence)?;
-            self.ready = None;
-            self.sleep = None;
-            self.generation_wanted = enabled && resume;
-            if let Some(mining) = &mut self.mining {
-                if enabled {
-                    mining.enable();
-                } else {
-                    mining.invalidate().map_err(Error::Mining)?;
-                }
-            }
-            self.promote = resume.then_some(self.selected.miner);
-        }
-        Ok(())
-    }
     fn sync(&mut self, running: bool) {
         // Promotion may have completed after the drive loop's initial sample.
         // Publish the leader together with the completed promotion barrier.
@@ -280,6 +266,10 @@ impl<O: MapOrder + Clone + Send + Sync + 'static> Service<O> {
         self.status.running = running;
         self.status.accepting = running && !s.shutdown;
         self.status.requested_enabled = s.status.requested_enabled;
+        self.status.requested_options = s.status.requested_options;
+        self.status.controls_pending = s.status.controls_pending;
+        self.status.control_active = self.active_control.as_ref().map(|a| a.operation.revision);
+        self.status.control_retained = *lock(&self.shared.control_credits);
         self.status.request_revision = s.status.request_revision;
         self.status.observed_revision = self.cursor.revision();
         self.status.top = self.selected.top;
@@ -295,7 +285,7 @@ impl<O: MapOrder + Clone + Send + Sync + 'static> Service<O> {
             .is_some_and(|at| self.last_time.is_some_and(|now| now < at));
         s.status = self.status.clone();
     }
-    fn events(&mut self, now: Instant) -> Result<bool, Error> {
+    fn events(&mut self, now: Instant, through: Option<u64>) -> Result<bool, Error> {
         let source = self.importer.database().events();
         let batch = source
             .after(&self.cursor, self.config.events_per_step)
@@ -303,9 +293,17 @@ impl<O: MapOrder + Clone + Send + Sync + 'static> Service<O> {
         if batch.closed {
             return Err(Error::SourceClosed);
         }
-        let caught_up = batch.records.len() < self.config.events_per_step;
+        let mut caught_up = batch.records.len() < self.config.events_per_step;
+        let mut revision = self.cursor.revision();
         for event in batch.records {
             let change = event.change();
+            let queued = lock(&self.shared.state).operations.front().map(|o| o.after);
+            let boundary = through.into_iter().chain(queued).min();
+            if boundary.is_some_and(|end| change.revision > end) {
+                caught_up = false;
+                break;
+            }
+            revision = change.revision;
             if change.old_tip == Some(change.new_tip) {
                 continue;
             }
@@ -358,8 +356,8 @@ impl<O: MapOrder + Clone + Send + Sync + 'static> Service<O> {
                 policy::Action::None => (),
             }
         }
-        self.cursor = batch.cursor;
-        Ok(caught_up)
+        self.cursor = source.at_revision(revision).map_err(Error::Events)?;
+        Ok(through.map_or(caught_up, |end| revision >= end))
     }
     fn current(&self, parent: Hash256, epoch: u64, signer: AccountPublicKey) -> bool {
         self.status.leader
@@ -367,7 +365,7 @@ impl<O: MapOrder + Clone + Send + Sync + 'static> Service<O> {
             && self.epoch == epoch
             && self.selected.miner == signer
     }
-    fn generation(&mut self) -> Result<(), Error> {
+    fn poll_generator(&mut self) -> Result<(), Error> {
         if let Some((target, ticket)) = &self.generator_pending
             && let Some(result) = ticket.try_result()
         {
@@ -383,11 +381,18 @@ impl<O: MapOrder + Clone + Send + Sync + 'static> Service<O> {
             }
             self.generator_pending = None;
         }
+        Ok(())
+    }
+    fn generation(&mut self) -> Result<(), Error> {
+        self.poll_generator()?;
         let info = self.generator.status();
         if !info.running || !info.accepting {
             return Err(Error::GeneratorClosed);
         }
-        let target = self.status.leader && self.generation_wanted;
+        // Native generator controls are independent of signing leadership.
+        // A start-production reset clears leadership without stopping an
+        // existing generator; foreign Created/Sync events also leave it alone.
+        let target = self.generation_wanted;
         if self.generator_pending.is_none() && info.generating != target {
             let reply = if target {
                 self.generator.start()
@@ -506,6 +511,7 @@ impl<O: MapOrder + Clone + Send + Sync + 'static> Service<O> {
     fn authorized(&self, s: &State) -> bool {
         !s.shutdown
             && s.status.activated
+            && s.status.controls_pending == 0
             && s.status.request_revision == self.status.applied_revision
     }
     fn act(&mut self, wall: u64, now: Instant, keys: keys::PublicKeys) -> Result<(), Error> {
