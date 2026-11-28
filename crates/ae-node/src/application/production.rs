@@ -12,8 +12,6 @@ pub(super) struct Plan {
     beneficiary: Option<AccountPublicKey>,
     autostart: bool,
     strict: bool,
-    timeout: Option<Duration>,
-    mining: Option<mining::Configuration>,
 }
 impl Plan {
     pub fn resolve(
@@ -76,42 +74,44 @@ impl Plan {
                 })
                 .transpose()?
         };
-        let (timeout, mining) = if family != runtime::Family::Hyperchain && !stratum {
-            let timeout = read(
-                "attempt_timeout",
-                "mining_attempt_timeout",
-                json!(3_600_000),
-            )?;
-            let timeout = if timeout == json!("infinity") {
-                None
-            } else {
-                Some(Duration::from_millis(
-                    timeout.as_u64().filter(|n| *n > 0).ok_or_else(|| {
-                        Error::at("mining attempt timeout", "positive milliseconds required")
-                    })?,
-                ))
-            };
-            (
-                timeout,
-                Some(
-                    resolved
-                        .mining(&mining::System::default())
-                        .map_err(|e| Error::at("miner configuration", e))?,
-                ),
-            )
-        } else {
-            (None, None)
-        };
         Ok(Self {
             beneficiary,
             autostart,
             strict,
-            timeout,
-            mining,
         })
+    }
+    fn miners(resolved: &Resolved<'_>) -> Result<mining::Configuration, Error> {
+        // Native init_instances runs for local PoW and Stratum, even without
+        // a local beneficiary or autostart. The resolver also validates the
+        // expanded instance count, before any executable is prepared.
+        resolved
+            .mining(&mining::System::default())
+            .map_err(|e| Error::at("miner configuration", e))
+    }
+    fn timeout(resolved: &Resolved<'_>) -> Result<Option<Duration>, Error> {
+        let value = resolved
+            .user_or_application(
+                &["mining", "attempt_timeout"],
+                "aecore",
+                "mining_attempt_timeout",
+                &json!(3_600_000),
+            )
+            .map_err(|e| Error::at("mining attempt timeout", e))?;
+        if value == json!("infinity") {
+            Ok(None)
+        } else {
+            value
+                .as_u64()
+                .filter(|n| *n > 0)
+                .map(|n| Some(Duration::from_millis(n)))
+                .ok_or_else(|| {
+                    Error::at("mining attempt timeout", "positive milliseconds required")
+                })
+        }
     }
     pub fn settings(
         &self,
+        resolved: &Resolved<'_>,
         node: &runtime::Prepared,
         directories: &mining::Directories,
         cache_size: usize,
@@ -119,6 +119,16 @@ impl Plan {
     ) -> Result<runtime::Settings, Error> {
         Ok(match node.family() {
             family @ (runtime::Family::Cuckoo | runtime::Family::OnDemand) => {
+                let configuration = Self::miners(resolved)?;
+                if self.autostart && self.beneficiary.is_none() && stratum.is_none() {
+                    // Native init accepts this state, then its ready-key
+                    // continuation fails. Report the same unavailable mode
+                    // before launching owners, after consuming instance input.
+                    return Err(Error::at(
+                        "autostart: beneficiary not configured",
+                        "local block production requires a beneficiary",
+                    ));
+                }
                 let mut config: crate::pow::Config = crate::pow::Config {
                     stratum: stratum.map(Arc::new),
                     ..Default::default()
@@ -132,8 +142,7 @@ impl Plan {
                 config.production.producer.strictly_follow_top = self.strict;
                 if let Some(beneficiary) = self.beneficiary {
                     let mut mining = producer::mining::Config::new(beneficiary);
-                    mining.attempt_timeout = self.timeout;
-                    let configuration = self.mining.as_ref().expect("PoW configuration");
+                    mining.attempt_timeout = Self::timeout(resolved)?;
                     let prepared = if family == runtime::Family::OnDemand {
                         configuration.prepare_on_demand(mining)
                     } else {
@@ -184,3 +193,6 @@ impl Plan {
         })
     }
 }
+
+#[cfg(test)]
+mod tests;

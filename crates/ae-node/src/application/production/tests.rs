@@ -1,0 +1,159 @@
+use super::*;
+use configuration::{
+    Configuration,
+    resolution::{Context, Directories},
+};
+use num_bigint::BigInt;
+
+fn fixture() -> Value {
+    serde_json::from_str(include_str!(
+        "../../../tests/fixtures/erlang_conductor_startup.json"
+    ))
+    .unwrap()
+}
+fn context() -> Context {
+    Context::new(Directories {
+        home: "/release".into(),
+        data: "/data".into(),
+        log: "/log".into(),
+    })
+    .unwrap()
+}
+fn number(n: &BigInt) -> Value {
+    serde_json::from_str(&n.to_string()).unwrap()
+}
+fn definition(m: &mining::Miner, bits: &BigInt) -> Value {
+    json!({"executable":m.executable,"executable_group":m.executable_group,"extra_args":m.extra_args,"hex_encoded_header":m.hex_encoded_header,"repeats":number(&m.repeats),"edge_bits":number(bits),"addressed_instances":m.addressed_instances.as_ref().map(|xs|xs.iter().map(number).collect::<Vec<_>>())})
+}
+
+#[test]
+fn native_constructor_consumes_selected_instances_in_every_pow_mode() {
+    let data = fixture();
+    let mut compared = 0;
+    let mut accepted = 0;
+    let mut schema_rejected = 0;
+    for row in data["constructors"].as_array().unwrap() {
+        let mut user = json!({"mining":{"cuckoo":row["user"],"autostart":row["options"][0][1],"strictly_follow_top":false}});
+        if row["beneficiary"] == true {
+            user["mining"]["beneficiary"] = json!(ae_codec::api::encode(
+                ae_codec::api::ApiType::AccountPubkey,
+                &[7; 32]
+            ));
+        }
+        let cfg = match Configuration::from_value(user) {
+            Ok(cfg) => cfg,
+            Err(_) => {
+                // These raw native function inputs do not pass the user-file
+                // schema. Keep that boundary separate from constructor parity.
+                assert!(matches!(
+                    row["name"].as_str().unwrap(),
+                    "zero_instances"
+                        | "missing_executable"
+                        | "bad_addresses"
+                        | "unused_unknown_group"
+                        | "deprecated_zero"
+                ));
+                schema_rejected += 1;
+                continue;
+            }
+        };
+        let mut ctx = context();
+        if !row["system"].is_null() {
+            ctx.set("aecore".into(), "aec_mining".into(), row["system"].clone())
+                .unwrap();
+        }
+        let resolved = cfg.resolve(&ctx).unwrap();
+        let family = if row["consensus"] == "aec_consensus_on_demand" {
+            runtime::Family::OnDemand
+        } else {
+            runtime::Family::Cuckoo
+        };
+        let plan = Plan::resolve(&resolved, family, row["stratum"].as_bool().unwrap()).unwrap();
+        assert_eq!(plan.autostart, row["options"][0][1] == true);
+        assert!(!plan.strict);
+        assert_eq!(
+            plan.beneficiary.is_some(),
+            row["beneficiary"] == true && row["stratum"] == false
+        );
+        let parsed = Plan::miners(&resolved);
+        let native = &row["result"]["constructor"];
+        compared += 1;
+        if native["status"] == "exception" {
+            let error = parsed.unwrap_err();
+            assert_eq!(error.phase, "miner configuration", "{row}");
+            continue;
+        }
+        let parsed = parsed.unwrap_or_else(|e| panic!("{e:?}: {row}"));
+        let instances: Vec<_> = parsed.instances().unwrap().iter().map(|i|json!({"id":i.native_id,"device":i.device.as_ref().map(number),"config":definition(&parsed.miners[i.configuration_index],&parsed.edge_bits)})).collect();
+        assert_eq!(json!(instances), native["state"]["instances"], "{row}");
+        assert_eq!(native["state"]["leader"], false);
+        assert_eq!(native["state"]["keys_ready"], false);
+        assert_eq!(native["init_continue_queued"], true);
+        accepted += 1;
+    }
+    assert_eq!((compared, accepted, schema_rejected), (144, 112, 80));
+}
+
+#[test]
+fn native_constructor_options_precede_mode_and_instance_consumption() {
+    let data = fixture();
+    let mut compared = 0;
+    for row in data["options"].as_array().unwrap() {
+        if row["name"] == "first_option_wins" {
+            // The typed Rust input is a map, not an Erlang proplist with duplicates.
+            continue;
+        }
+        let mut user = json!({"mining":{"cuckoo":{"miners":[]},"beneficiary":ae_codec::api::encode(ae_codec::api::ApiType::AccountPubkey,&[7;32])}});
+        let mut ctx = context();
+        for entry in row["application"].as_array().unwrap() {
+            ctx.set(
+                "aecore".into(),
+                entry[0].as_str().unwrap().into(),
+                entry[1].clone(),
+            )
+            .unwrap();
+        }
+        for entry in row["options"].as_array().unwrap() {
+            let key = entry[0].as_str().unwrap();
+            if entry[1].is_boolean() {
+                user["mining"][key] = entry[1].clone();
+            } else {
+                // Invalid user-file booleans fail schema validation earlier.
+                // The application source reaches the native set_option guard.
+                ctx.set("aecore".into(), key.into(), entry[1].clone())
+                    .unwrap();
+            }
+        }
+        let cfg = Configuration::from_value(user).unwrap();
+        let resolved = cfg.resolve(&ctx).unwrap();
+        let result = Plan::resolve(
+            &resolved,
+            runtime::Family::OnDemand,
+            row["stratum"].as_bool().unwrap(),
+        );
+        let native = &row["result"]["constructor"];
+        if native["status"] == "exception" {
+            let error = match result {
+                Ok(_) => panic!("{row}"),
+                Err(e) => e,
+            };
+            assert_eq!(error.phase, "production configuration");
+            assert!(
+                !native["effects"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|e| e == "stratum_config" || e == "reward_keys")
+            );
+        } else {
+            let plan = result.unwrap();
+            assert_eq!(plan.autostart, native["state"]["producing"] == "running");
+            assert_eq!(
+                plan.strict,
+                native["state"]["options"]["strictly_follow_top"] == true
+            );
+        }
+        compared += 1;
+    }
+    assert_eq!(compared, 10);
+}

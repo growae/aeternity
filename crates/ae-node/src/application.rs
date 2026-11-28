@@ -157,6 +157,9 @@ impl Prepared {
         .map_err(|e| Error::at("database", e))?;
         let mut node = runtime::Prepared::new(open, options.preparation)
             .map_err(|e| Error::at("consensus preparation", e.error))?;
+        // Native conductor options precede mode-specific reward-key effects.
+        // Instance configuration is consumed after mode setup in settings().
+        let production = production::Plan::resolve(&resolved, node.family(), stratum_enabled)?;
         let stratum = if stratum_enabled {
             if node.family() != runtime::Family::Cuckoo {
                 return Err(Error::at("Stratum consensus", "Cuckoo required"));
@@ -182,8 +185,8 @@ impl Prepared {
         } else {
             None
         };
-        let production = production::Plan::resolve(&resolved, node.family(), stratum_enabled)?;
         let mut settings = production.settings(
+            &resolved,
             &node,
             &options.miner_directories,
             core.cache_size(),

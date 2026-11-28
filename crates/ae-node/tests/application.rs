@@ -506,3 +506,5 @@ mod stratum;
 mod miners;
 #[path = "application/on_demand.rs"]
 mod on_demand;
+#[path = "application/startup.rs"]
+mod startup;
