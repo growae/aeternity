@@ -7,6 +7,8 @@ use zeroize::Zeroizing;
 mod files;
 mod keeper;
 mod worker;
+#[cfg(test)]
+pub(crate) use worker::pause;
 pub use worker::{Client, Ticket, Worker};
 
 #[derive(Clone)]

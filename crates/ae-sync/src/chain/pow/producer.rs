@@ -137,6 +137,7 @@ pub struct Status {
     pub miner: AccountPublicKey,
     pub sleeping: bool,
     pub pending: bool,
+    pub micro_active: bool,
     pub promotion_pending: bool,
     pub generator_pending: bool,
     pub signatures: u64,
@@ -193,6 +194,7 @@ impl Client {
             return Err(Error::Closed);
         }
         Ok(s.status.activated
+            && !s.status.micro_active
             && s.status.controls_pending == 0
             && s.status.request_revision == s.status.applied_revision
             && s.status.observed_revision >= revision
@@ -212,6 +214,7 @@ impl Client {
             return Err(Error::Closed);
         }
         if !state.status.activated
+            || state.status.micro_active
             || state.status.controls_pending != 0
             || state.status.request_revision != state.status.applied_revision
             || state.status.top != parent
@@ -517,6 +520,7 @@ impl Worker {
             miner: selected.miner,
             sleeping: false,
             pending: false,
+            micro_active: false,
             promotion_pending: activated && initial.resume_current,
             generator_pending: false,
             signatures: 0,

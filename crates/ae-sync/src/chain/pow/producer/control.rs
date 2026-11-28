@@ -207,6 +207,7 @@ impl Client {
             return Err(super::Error::Closed);
         }
         Ok((s.status.activated
+            && !s.status.micro_active
             && s.status.controls_pending == 0
             && s.status.request_revision == s.status.applied_revision)
             .then_some(s.status.options))
@@ -225,6 +226,7 @@ impl Client {
             return Err(super::Error::Closed);
         }
         if !s.status.activated
+            || s.status.micro_active
             || s.status.controls_pending != 0
             || s.status.request_revision != s.status.applied_revision
         {

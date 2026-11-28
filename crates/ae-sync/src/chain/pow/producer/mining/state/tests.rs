@@ -29,6 +29,7 @@ fn importer(node: &Node) -> chain::Importer<Otp26> {
 }
 fn context(header: &KeyHeader, enabled: bool, strict: bool) -> Context {
     Context {
+        admit: true,
         top: Hash256(header.common.previous_hash),
         miner: AccountPublicKey(header.miner),
         enabled,

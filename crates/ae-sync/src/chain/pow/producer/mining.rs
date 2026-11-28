@@ -54,6 +54,7 @@ pub struct Inputs {
     pub clock: Arc<dyn generator::Clock>,
 }
 pub(super) struct Context {
+    pub admit: bool,
     pub top: Hash256,
     pub miner: AccountPublicKey,
     pub enabled: bool,

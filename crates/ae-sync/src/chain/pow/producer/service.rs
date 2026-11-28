@@ -2,6 +2,8 @@ use super::*;
 use retirement::{Pending, Signed, Signing};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 mod controls;
+#[cfg(test)]
+mod tests;
 
 pub(super) struct Service<O> {
     importer: chain::Importer<O>,
@@ -22,6 +24,7 @@ pub(super) struct Service<O> {
     control_results: VecDeque<Arc<control::Completion>>,
     leadership_allowed: bool,
     control_after: u64,
+    micro_after: u64,
     generator_pending: Option<(bool, generator::Ticket)>,
     promote: Option<AccountPublicKey>,
     ready: Option<Arc<generator::Candidate<O>>>,
@@ -64,6 +67,7 @@ impl<O: MapOrder + Clone + Send + Sync + 'static> Service<O> {
             control_results: VecDeque::new(),
             leadership_allowed: false,
             control_after: 0,
+            micro_after: 0,
             generator_pending: None,
             promote: None,
             ready: None,
@@ -160,6 +164,7 @@ impl<O: MapOrder + Clone + Send + Sync + 'static> Service<O> {
             self.last_time = Some(now);
             // Clock evaluation can block. Recheck the independent fence before
             // consuming events or accepting any service operation afterward.
+            let micro_was_pending = self.micro_pending();
             let controls_ready = self.controls(wall, now)?;
             let caught_up = controls_ready && self.events(now, None)?;
             let keys = self.keys.info();
@@ -203,14 +208,15 @@ impl<O: MapOrder + Clone + Send + Sync + 'static> Service<O> {
                 self.notifications()?;
             }
             self.emit()?;
-            if caught_up
+            if (caught_up || self.micro_pending())
                 && self.completion.is_none()
                 && self.pending.is_none()
                 && *lock(&self.shared.credits) < self.shared.limit
             {
                 self.act(wall, now, keys.keys)?;
             }
-            if caught_up
+            let admit_key = !self.micro_pending() && self.cursor.revision() >= self.micro_after;
+            if (caught_up || micro_was_pending)
                 && self.completion.is_none()
                 && *lock(&self.shared.credits) < self.shared.limit
                 && self.promote.is_none()
@@ -228,6 +234,7 @@ impl<O: MapOrder + Clone + Send + Sync + 'static> Service<O> {
                             .act(
                                 &self.importer,
                                 mining::Context {
+                                    admit: admit_key,
                                     top: self.selected.top,
                                     miner: keys.keys.candidate,
                                     enabled: self.status.enabled && s.status.requested_enabled,
@@ -277,6 +284,8 @@ impl<O: MapOrder + Clone + Send + Sync + 'static> Service<O> {
         self.status.key = self.selected.key;
         self.status.miner = self.selected.miner;
         self.status.pending = self.pending.is_some();
+        self.status.micro_active =
+            self.micro_pending() || self.cursor.revision() < self.micro_after;
         self.status.promotion_pending =
             self.promote.is_some() || matches!(self.pending, Some(Pending::Promote { .. }));
         self.status.generator_pending = self.generator_pending.is_some();
@@ -500,6 +509,15 @@ impl<O: MapOrder + Clone + Send + Sync + 'static> Service<O> {
                 let Some(Pending::Admit { parent, hash, .. }) = self.pending.take() else {
                     unreachable!()
                 };
+                let report = match &result {
+                    Ok(report) => Some(report),
+                    Err(failure) => failure.progress.as_ref(),
+                };
+                for accepted in report.into_iter().flat_map(|r| &r.accepted) {
+                    if let chain::Outcome::Committed { revision } = accepted.outcome {
+                        self.micro_after = self.micro_after.max(revision);
+                    }
+                }
                 self.completion = Some(Completion::Admitted {
                     parent,
                     hash,
@@ -515,7 +533,21 @@ impl<O: MapOrder + Clone + Send + Sync + 'static> Service<O> {
             && s.status.controls_pending == 0
             && s.status.request_revision == self.status.applied_revision
     }
+    fn micro_pending(&self) -> bool {
+        self.signed.is_some()
+            || matches!(self.pending, Some(Pending::Sign(_) | Pending::Admit { .. }))
+    }
     fn act(&mut self, wall: u64, now: Instant, keys: keys::PublicKeys) -> Result<(), Error> {
+        // Independent importer clients can have committed a new top while
+        // signing was outstanding. Observe that durable fact even when an
+        // explicit control is queued behind this signature; never admit stale
+        // work merely to imitate a mailbox which these clients do not share.
+        if self.signed.is_some()
+            && self.importer.database().events().info().status.revision != self.cursor.revision()
+        {
+            self.events(now, None)?;
+            return Ok(());
+        }
         if let Some(expected) = self.promote {
             if expected == self.selected.miner && keys.candidate == expected {
                 let shared = self.shared.clone();
@@ -554,7 +586,16 @@ impl<O: MapOrder + Clone + Send + Sync + 'static> Service<O> {
             let parent = signed.parent;
             let shared = self.shared.clone();
             let s = lock(&shared.state);
-            if !self.authorized(&s) {
+            // An accepted signature precedes subsequently queued explicit
+            // calls, as in native synchronous sign_micro_block/handle_signed_block.
+            // Supervisor desired updates and shutdown retain their own fences.
+            let explicit_waiting = self
+                .active_control
+                .as_ref()
+                .is_some_and(|a| matches!(a.operation.kind, control::Kind::Explicit(_)));
+            let allowed =
+                self.authorized(&s) || (explicit_waiting && !s.shutdown && s.status.activated);
+            if !allowed {
                 return Ok(());
             }
             let result = if self.config.strictly_follow_top {
@@ -592,6 +633,15 @@ impl<O: MapOrder + Clone + Send + Sync + 'static> Service<O> {
             policy::Decision::Clear => self.ready = None,
             policy::Decision::Ignore | policy::Decision::Wait => (),
             policy::Decision::Sign => {
+                if self
+                    .mining
+                    .as_ref()
+                    .is_some_and(|m| m.status().pending_admission)
+                    || self.importer.database().events().info().status.revision
+                        != self.cursor.revision()
+                {
+                    return Ok(());
+                }
                 let block = Box::new(
                     self.ready
                         .as_ref()
@@ -603,7 +653,7 @@ impl<O: MapOrder + Clone + Send + Sync + 'static> Service<O> {
                         .clone(),
                 );
                 let shared = self.shared.clone();
-                let s = lock(&shared.state);
+                let mut s = lock(&shared.state);
                 if !self.authorized(&s) {
                     return Ok(());
                 }
@@ -612,6 +662,9 @@ impl<O: MapOrder + Clone + Send + Sync + 'static> Service<O> {
                     .sign_micro_for(self.selected.miner, block.header.clone())
                 {
                     Ok(ticket) => {
+                        // Publish the admission fence while holding the same
+                        // lock used by external Stratum submissions.
+                        s.status.micro_active = true;
                         self.pending = Some(Pending::Sign(Signing {
                             block,
                             signer: self.selected.miner,

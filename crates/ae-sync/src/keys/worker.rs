@@ -309,7 +309,7 @@ fn run(shared: &Shared, mut state: keeper::State, mut rng: keeper::Os) {
 }
 
 #[cfg(test)]
-pub(super) fn pause(client: &Client) -> (mpsc::Receiver<()>, mpsc::SyncSender<()>) {
+pub(crate) fn pause(client: &Client) -> (mpsc::Receiver<()>, mpsc::SyncSender<()>) {
     let (entered, ready) = mpsc::sync_channel(1);
     let (release, wait) = mpsc::sync_channel(1);
     drop(

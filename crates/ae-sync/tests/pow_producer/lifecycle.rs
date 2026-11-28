@@ -373,52 +373,69 @@ fn own_micro_commit_enforces_the_monotonic_sleep_before_next_signature() {
 
 #[test]
 fn real_top_change_discards_a_signature_accepted_for_the_old_parent() {
-    let node = Node::new(1, false);
-    node.push(1);
-    let gate = Gate::new();
-    let worker = start(&node, node.config(), &gate);
-    let _release = Release(gate.clone());
-    let client = worker.client();
-    gate.reach(&client, |s| s.signatures == 1 && s.pending);
-    let mut competing = node
-        .generator()
-        .candidate()
-        .unwrap()
-        .prepared()
-        .value
-        .candidate
-        .block()
-        .clone();
-    competing.header.time += 1;
-    competing.header = node
-        .keys()
-        .sign_micro_for(AccountPublicKey(node.genesis.miner), competing.header)
-        .unwrap()
-        .blocking_wait()
-        .unwrap()
-        .header;
-    let block = Block::Micro(competing);
-    let hash = block.hash().unwrap();
-    let (now, _) = producer::Clock::now(&producer::SystemClock).unwrap();
-    let mut ticket = node
-        .importer
-        .import_block(block.encode().unwrap(), now)
-        .unwrap();
-    let mut result = None;
-    until(|| {
-        result = ticket.try_result();
-        result.is_some()
-    });
-    assert!(result.unwrap().is_ok());
-    gate.reach(&client, |s| s.discarded == 1);
-    assert_eq!(client.status().admissions, 0);
-    assert_eq!(client.status().top, hash);
-    let report = stop(worker, &gate);
-    assert!(matches!(
-        report.outputs[0].completion,
-        producer::Completion::Discarded { result: Ok(_), .. }
-    ));
-    assert_eq!(node.db.view().unwrap().status().tip, Some(hash));
+    for queued_stop in [false, true] {
+        let node = Node::new(1, false);
+        node.push(1);
+        let gate = Gate::new();
+        let worker = start(&node, node.config(), &gate);
+        let _release = Release(gate.clone());
+        let client = worker.client();
+        gate.reach(&client, |s| s.signatures == 1 && s.pending);
+        let control =
+            queued_stop.then(|| client.control(producer::control::Command::Stop).unwrap());
+        let mut competing = node
+            .generator()
+            .candidate()
+            .unwrap()
+            .prepared()
+            .value
+            .candidate
+            .block()
+            .clone();
+        competing.header.time += 1;
+        competing.header = node
+            .keys()
+            .sign_micro_for(AccountPublicKey(node.genesis.miner), competing.header)
+            .unwrap()
+            .blocking_wait()
+            .unwrap()
+            .header;
+        let block = Block::Micro(competing);
+        let hash = block.hash().unwrap();
+        let (now, _) = producer::Clock::now(&producer::SystemClock).unwrap();
+        let mut ticket = node
+            .importer
+            .import_block(block.encode().unwrap(), now)
+            .unwrap();
+        let mut result = None;
+        until(|| {
+            result = ticket.try_result();
+            result.is_some()
+        });
+        assert!(result.unwrap().is_ok());
+        gate.reach(&client, |s| s.discarded == 1);
+        if let Some(ticket) = &control {
+            gate.reach(&client, |_| ticket.try_result().unwrap().is_some());
+            assert!(
+                ticket
+                    .try_result()
+                    .unwrap()
+                    .unwrap()
+                    .result
+                    .as_ref()
+                    .unwrap()
+                    .stop_mining
+            );
+        }
+        assert_eq!(client.status().admissions, 0);
+        assert_eq!(client.status().top, hash);
+        let report = stop(worker, &gate);
+        assert!(matches!(
+            report.outputs[0].completion,
+            producer::Completion::Discarded { result: Ok(_), .. }
+        ));
+        assert_eq!(node.db.view().unwrap().status().tip, Some(hash));
+    }
 }
 
 #[test]

@@ -20,6 +20,17 @@ impl<O: MapOrder + Clone + Send + Sync + 'static> Service<O> {
                         stop: None,
                     });
         }
+        if self.micro_pending()
+            && self
+                .active_control
+                .as_ref()
+                .is_some_and(|a| matches!(a.operation.kind, control::Kind::Explicit(_)))
+        {
+            return Ok(false);
+        }
+        if let Some(active) = &mut self.active_control {
+            active.operation.after = active.operation.after.max(self.micro_after);
+        }
         if let Some(after) = self.active_control.as_ref().map(|a| a.operation.after)
             && !self.events(now, Some(after))?
         {
@@ -110,11 +121,13 @@ impl<O: MapOrder + Clone + Send + Sync + 'static> Service<O> {
         if !keys.running || !keys.accepting {
             return Err(Error::Keys(keys::Error::Stopped));
         }
+        let admit = !self.micro_pending() && self.cursor.revision() >= self.micro_after;
         if let Some(mining) = &mut self.mining {
             mining
                 .act(
                     &self.importer,
                     mining::Context {
+                        admit,
                         top: self.selected.top,
                         miner: keys.keys.candidate,
                         enabled: self.status.enabled,

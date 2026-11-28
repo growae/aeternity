@@ -304,6 +304,7 @@ impl<O: MapOrder + Clone + Send + Sync + 'static> Mining<O> {
     // computation and CPU solving run in the owned background workers.
     pub fn act(&mut self, importer: &chain::Importer<O>, context: Context) -> Result<(), Error> {
         let Context {
+            admit,
             top,
             miner,
             enabled,
@@ -315,7 +316,7 @@ impl<O: MapOrder + Clone + Send + Sync + 'static> Mining<O> {
             return Ok(());
         }
         if let Some(solution) = &self.solution {
-            if !enabled || solution.obsolete {
+            if !enabled || !admit || solution.obsolete {
                 return Ok(());
             }
             let block = Block::Key(solution.header.as_ref().clone());
