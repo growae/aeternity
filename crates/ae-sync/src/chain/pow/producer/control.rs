@@ -209,6 +209,7 @@ impl Client {
         Ok((s.status.activated
             && !s.status.micro_active
             && !s.status.stratum_active
+            && !s.status.local_key_active
             && s.status.controls_pending == 0
             && s.status.request_revision == s.status.applied_revision)
             .then_some(s.status.options))
@@ -229,6 +230,7 @@ impl Client {
         if !s.status.activated
             || s.status.micro_active
             || s.status.stratum_active
+            || s.status.local_key_active
             || s.status.controls_pending != 0
             || s.status.request_revision != s.status.applied_revision
         {

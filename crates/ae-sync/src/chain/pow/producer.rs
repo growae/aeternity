@@ -139,6 +139,7 @@ pub struct Status {
     pub pending: bool,
     pub micro_active: bool,
     pub stratum_active: bool,
+    pub local_key_active: bool,
     pub promotion_pending: bool,
     pub generator_pending: bool,
     pub signatures: u64,
@@ -198,6 +199,7 @@ impl Client {
         Ok(s.status.activated
             && !s.status.micro_active
             && !s.status.stratum_active
+            && !s.status.local_key_active
             && s.status.controls_pending == 0
             && s.status.request_revision == s.status.applied_revision
             && s.status.observed_revision >= revision
@@ -219,6 +221,7 @@ impl Client {
         if !state.status.activated
             || state.status.micro_active
             || state.status.stratum_active
+            || state.status.local_key_active
             || state.status.controls_pending != 0
             || state.status.request_revision != state.status.applied_revision
             || state.status.top != parent
@@ -526,6 +529,7 @@ impl Worker {
             pending: false,
             micro_active: false,
             stratum_active: false,
+            local_key_active: false,
             promotion_pending: activated && initial.resume_current,
             generator_pending: false,
             signatures: 0,

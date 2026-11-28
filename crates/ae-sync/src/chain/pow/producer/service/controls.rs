@@ -20,7 +20,9 @@ impl<O: MapOrder + Clone + Send + Sync + 'static> Service<O> {
                         stop: None,
                     });
         }
-        if (self.micro_pending() || lock(&self.shared.state).stratum.is_some())
+        if (self.micro_pending()
+            || self.local_pending()
+            || lock(&self.shared.state).stratum.is_some())
             && self
                 .active_control
                 .as_ref()
@@ -112,12 +114,7 @@ impl<O: MapOrder + Clone + Send + Sync + 'static> Service<O> {
         Ok(())
     }
 
-    fn control_mining(
-        &mut self,
-        wall: u64,
-        now: Instant,
-        stratum_pending: bool,
-    ) -> Result<(), Error> {
+    fn control_mining(&mut self, wall: u64, now: Instant, fence: &mut State) -> Result<(), Error> {
         // Committed promotion owns the next candidate identity. Defer fresh
         // preparation until it has completed, including while stopped.
         if self.promote.is_some() || matches!(self.pending, Some(Pending::Promote { .. })) {
@@ -127,7 +124,7 @@ impl<O: MapOrder + Clone + Send + Sync + 'static> Service<O> {
         if !keys.running || !keys.accepting {
             return Err(Error::Keys(keys::Error::Stopped));
         }
-        let admit = !stratum_pending
+        let admit = fence.stratum.is_none()
             && !self.micro_pending()
             && self.cursor.revision() >= self.admission_after();
         if let Some(mining) = &mut self.mining {
@@ -145,13 +142,15 @@ impl<O: MapOrder + Clone + Send + Sync + 'static> Service<O> {
                     },
                 )
                 .map_err(Error::Mining)?;
+            fence.status.local_key_active =
+                mining.admission_unobserved() || self.cursor.revision() < self.local_after;
         }
         Ok(())
     }
 
     fn apply_control(&mut self, active: &mut control::Active, wall: u64, now: Instant) -> Step {
         let shared = self.shared.clone();
-        let fence = lock(&shared.state);
+        let mut fence = lock(&shared.state);
         if fence.shutdown {
             return Err(Error::Closed);
         }
@@ -189,7 +188,7 @@ impl<O: MapOrder + Clone + Send + Sync + 'static> Service<O> {
                 self.generation_wanted = generation_wanted;
                 // Dispatch preparation/search before acknowledging the start.
                 // A later queued stop still cancels and retains this exact job.
-                self.control_mining(wall, now, fence.stratum.is_some())?;
+                self.control_mining(wall, now, &mut fence)?;
                 Ok(Some(Ok(self.applied(false))))
             }
             control::Command::Stop => {
@@ -218,7 +217,7 @@ impl<O: MapOrder + Clone + Send + Sync + 'static> Service<O> {
                     false,
                     active.operation.after,
                 )?;
-                self.control_mining(wall, now, fence.stratum.is_some())?;
+                self.control_mining(wall, now, &mut fence)?;
                 Ok(Some(Ok(self.applied(true))))
             }
         }

@@ -135,6 +135,9 @@ impl<O: MapOrder + Clone + Send + Sync + 'static> Mining<O> {
     pub fn take_output(&mut self) -> Option<Completion> {
         self.output.take()
     }
+    pub fn admission_unobserved(&self) -> bool {
+        self.admission.is_some() || matches!(self.output, Some(Completion::Admitted { .. }))
+    }
     fn collect(&mut self) {
         let current = self.candidates.first().map(|c| c.value.id);
         self.candidates.retain(|c| {

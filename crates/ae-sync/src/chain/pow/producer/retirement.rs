@@ -122,6 +122,9 @@ impl Report {
         if let Some(mining) = &mut self.mining {
             let mut completed = Vec::new();
             mining.poll(&mut completed);
+            if mining.is_settled() {
+                self.status.local_key_active = false;
+            }
             self.completions.extend(
                 completed
                     .into_iter()

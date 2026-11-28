@@ -26,6 +26,7 @@ use std::{
     },
     time::{Duration, Instant},
 };
+mod local;
 mod stratum;
 use stratum::solution;
 

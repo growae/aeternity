@@ -26,6 +26,7 @@ pub(super) struct Service<O> {
     control_after: u64,
     micro_after: u64,
     stratum_after: u64,
+    local_after: u64,
     generator_pending: Option<(bool, generator::Ticket)>,
     promote: Option<AccountPublicKey>,
     ready: Option<Arc<generator::Candidate<O>>>,
@@ -70,6 +71,7 @@ impl<O: MapOrder + Clone + Send + Sync + 'static> Service<O> {
             control_after: 0,
             micro_after: 0,
             stratum_after: 0,
+            local_after: 0,
             generator_pending: None,
             promote: None,
             ready: None,
@@ -200,9 +202,34 @@ impl<O: MapOrder + Clone + Send + Sync + 'static> Service<O> {
                     .poll(self.selected.top, keys.keys.candidate, now)
                     .map_err(Error::Mining)?;
                 if self.completion.is_none() {
-                    self.completion = mining
-                        .take_output()
-                        .map(|c| Completion::Mining(Box::new(c)));
+                    let output = mining.take_output();
+                    if let Some(mining::Completion::Admitted { result, .. }) = &output {
+                        let report = match result {
+                            Ok(report) => Some(report),
+                            Err(failure) => failure.progress.as_ref(),
+                        };
+                        for accepted in report.into_iter().flat_map(|r| &r.accepted) {
+                            if let chain::Outcome::Committed { revision } = accepted.outcome {
+                                self.local_after = self.local_after.max(revision);
+                            }
+                        }
+                        if matches!(
+                            result,
+                            Err(chain::Failure {
+                                error: chain::Error::CommitUncertain { .. },
+                                ..
+                            })
+                        ) {
+                            // A failed acknowledgement is not proof of absence.
+                            // Consume durable events already visible when this
+                            // owned receipt completes, without inventing success
+                            // or retrying the original admission.
+                            self.local_after = self
+                                .local_after
+                                .max(self.importer.database().events().info().status.revision);
+                        }
+                    }
+                    self.completion = output.map(|c| Completion::Mining(Box::new(c)));
                 }
             }
             if controls_ready {
@@ -229,7 +256,7 @@ impl<O: MapOrder + Clone + Send + Sync + 'static> Service<O> {
                 && let Some(mining) = &mut self.mining
             {
                 let shared = self.shared.clone();
-                let s = lock(&shared.state);
+                let mut s = lock(&shared.state);
                 if !s.shutdown && s.status.request_revision == self.status.applied_revision {
                     // Promotion can finish during this step. Sample the key
                     // owner again before capturing a fresh candidate identity.
@@ -249,6 +276,8 @@ impl<O: MapOrder + Clone + Send + Sync + 'static> Service<O> {
                                 },
                             )
                             .map_err(Error::Mining)?;
+                        s.status.local_key_active = mining.admission_unobserved()
+                            || self.cursor.revision() < self.local_after;
                     }
                 }
             }
@@ -293,6 +322,8 @@ impl<O: MapOrder + Clone + Send + Sync + 'static> Service<O> {
             self.micro_pending() || self.cursor.revision() < self.micro_after;
         self.status.stratum_active =
             s.stratum.is_some() || self.cursor.revision() < self.stratum_after;
+        self.status.local_key_active =
+            self.local_pending() || self.cursor.revision() < self.local_after;
         self.status.promotion_pending =
             self.promote.is_some() || matches!(self.pending, Some(Pending::Promote { .. }));
         self.status.generator_pending = self.generator_pending.is_some();
@@ -544,9 +575,18 @@ impl<O: MapOrder + Clone + Send + Sync + 'static> Service<O> {
             && s.status.request_revision == self.status.applied_revision
             && s.stratum.is_none()
             && self.cursor.revision() >= self.stratum_after
+            && !self.local_pending()
+            && self.cursor.revision() >= self.local_after
+    }
+    fn local_pending(&self) -> bool {
+        self.mining
+            .as_ref()
+            .is_some_and(mining::Mining::admission_unobserved)
     }
     fn admission_after(&self) -> u64 {
-        self.micro_after.max(self.stratum_after)
+        self.micro_after
+            .max(self.stratum_after)
+            .max(self.local_after)
     }
     fn poll_stratum(&mut self) {
         if self.completion.is_some() {
