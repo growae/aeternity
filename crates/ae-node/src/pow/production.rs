@@ -93,27 +93,28 @@ impl Input {
     }
     pub fn enabled(&self) -> Option<bool> {
         match self {
-            Self::Automatic { config, .. } => Some(config.producer.enabled),
+            Self::Automatic { config, .. } => Some(config.producer.initial().enabled),
             Self::Commands { .. } => None,
         }
     }
     pub fn control_options(&self) -> Option<ae_sync::chain::pow::producer::control::Options> {
         match self {
-            Self::Automatic { config, .. } => {
-                Some(ae_sync::chain::pow::producer::control::Options {
-                    strictly_follow_top: Some(config.producer.strictly_follow_top),
-                })
-            }
+            Self::Automatic { config, .. } => Some(config.producer.initial().options),
             Self::Commands { .. } => None,
         }
     }
+    pub fn resume_current(&self) -> bool {
+        matches!(self, Self::Automatic { config, .. } if config.producer.initial().resume_current)
+    }
+    pub fn recovery_policy(&self) -> bool {
+        matches!(self, Self::Automatic { config, .. } if config.producer.resume_current)
+    }
     pub fn start_allowed(&self) -> bool {
         match self {
-            Self::Automatic {
-                commands: Some(commands),
-                ..
-            } => commands.controller.beneficiary.is_some(),
-            _ => true,
+            Self::Automatic { config, .. } => {
+                config.mining.is_some() || config.producer.external_key_work
+            }
+            Self::Commands { config, .. } => config.controller.beneficiary.is_some(),
         }
     }
     pub fn validate(&self, cycle: u64) -> Result<(), Error> {
@@ -148,7 +149,12 @@ impl Input {
                 ..
             } => {
                 let mut config = config.as_ref().clone();
-                config.producer.enabled = false;
+                config.producer.initial_control =
+                    Some(ae_sync::chain::pow::producer::control::Desired {
+                        enabled: false,
+                        resume_current: false,
+                        ..config.producer.initial()
+                    });
                 let worker = if let Some(commands) = commands {
                     services.production_with_commands(
                         pool,

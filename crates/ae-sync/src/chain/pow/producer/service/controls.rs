@@ -75,6 +75,7 @@ impl<O: MapOrder + Clone + Send + Sync + 'static> Service<O> {
         self.status.activated = true;
         self.status.enabled = desired.enabled;
         self.status.options = desired.options;
+        self.status.resume_current = desired.resume_current;
         self.config.strictly_follow_top = desired.options.strict();
         self.control_after = after;
         self.leadership_allowed = resume;
@@ -82,8 +83,7 @@ impl<O: MapOrder + Clone + Send + Sync + 'static> Service<O> {
         self.ready = None;
         self.sleep = None;
         let keys = self.keys.info().keys;
-        self.generation_wanted = desired.enabled
-            && resume
+        self.generation_wanted = resume
             && (keys.signing == self.selected.miner || keys.candidate == self.selected.miner);
         if let Some(mining) = &mut self.mining {
             if desired.enabled {
@@ -158,6 +158,7 @@ impl<O: MapOrder + Clone + Send + Sync + 'static> Service<O> {
                     control::Desired {
                         enabled: true,
                         options,
+                        resume_current: self.shared.resume_current,
                     },
                     false,
                     active.operation.after,
@@ -191,6 +192,7 @@ impl<O: MapOrder + Clone + Send + Sync + 'static> Service<O> {
                     control::Desired {
                         enabled: false,
                         options: self.status.options,
+                        resume_current: false,
                     },
                     false,
                     active.operation.after,

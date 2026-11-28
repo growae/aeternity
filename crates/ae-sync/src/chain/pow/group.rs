@@ -123,6 +123,7 @@ pub struct Status {
     pub supervisor: supervisor::Status,
     pub requested_enabled: bool,
     pub requested_options: producer::control::Options,
+    pub requested_resume_current: bool,
     pub request_revision: u64,
     pub applied_revision: Option<u64>,
     pub retiring: bool,
@@ -142,6 +143,7 @@ struct Shared<O> {
     credits: Arc<Mutex<usize>>,
     limit: usize,
     start_allowed: bool,
+    resume_current: bool,
 }
 fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
@@ -168,15 +170,20 @@ impl<O> Client<O> {
     // Desired state survives pair replacement. Fence the published producer
     // synchronously, even when the supervisor is blocked joining another child.
     pub fn set_enabled(&self, enabled: bool) -> Result<u64, Error> {
-        self.desired(enabled, None)
+        self.desired(enabled, None, None)
     }
     pub fn set_desired(&self, desired: producer::control::Desired) -> Result<u64, Error> {
-        self.desired(desired.enabled, Some(desired.options))
+        self.desired(
+            desired.enabled,
+            Some(desired.options),
+            Some(desired.resume_current),
+        )
     }
     fn desired(
         &self,
         enabled: bool,
         options: Option<producer::control::Options>,
+        resume_current: Option<bool>,
     ) -> Result<u64, Error> {
         let mut s = lock(&self.0.state);
         if !s.status.accepting {
@@ -186,7 +193,17 @@ impl<O> Client<O> {
             return Err(Error::Producer(producer::Error::BeneficiaryNotConfigured));
         }
         let options = options.unwrap_or(s.status.requested_options);
-        if s.status.requested_enabled != enabled || s.status.requested_options != options {
+        let resume_current = resume_current.unwrap_or_else(|| {
+            if s.status.requested_enabled == enabled {
+                s.status.requested_resume_current
+            } else {
+                enabled && self.0.resume_current
+            }
+        });
+        if s.status.requested_enabled != enabled
+            || s.status.requested_options != options
+            || s.status.requested_resume_current != resume_current
+        {
             s.status.request_revision = s
                 .status
                 .request_revision
@@ -194,13 +211,15 @@ impl<O> Client<O> {
                 .ok_or(Error::Sequence)?;
             s.status.requested_enabled = enabled;
             s.status.requested_options = options;
+            s.status.requested_resume_current = resume_current;
             s.status.applied_revision = None;
         }
         if let Some(current) = &s.current {
-            match current
-                .producer
-                .set_desired(producer::control::Desired { enabled, options })
-            {
+            match current.producer.set_desired(producer::control::Desired {
+                enabled,
+                options,
+                resume_current,
+            }) {
                 Ok(_) | Err(producer::Error::Closed) => (),
                 Err(e) => return Err(Error::Producer(e)),
             }
@@ -232,6 +251,7 @@ impl<O> Client<O> {
         s.status.request_revision = revision;
         s.status.requested_enabled = desired.enabled;
         s.status.requested_options = desired.options;
+        s.status.requested_resume_current = desired.resume_current;
         s.status.applied_revision = None;
         self.0.wake.notify_all();
         Ok(ticket)
@@ -346,10 +366,9 @@ impl<O: MapOrder + Clone + Send + Sync + 'static> Worker<O> {
         {
             return Err(Error::Binding);
         }
-        let start_allowed = commands
-            .as_ref()
-            .is_none_or(|c| c.controller.beneficiary.is_some());
-        if config.producer.enabled && !start_allowed {
+        let start_allowed = config.mining.is_some() || config.producer.external_key_work;
+        let initial = config.producer.initial();
+        if initial.enabled && !start_allowed {
             return Err(Error::Producer(producer::Error::BeneficiaryNotConfigured));
         }
         let lease = GroupLease::acquire(importer.database()).map_err(Error::Ownership)?;
@@ -364,10 +383,9 @@ impl<O: MapOrder + Clone + Send + Sync + 'static> Worker<O> {
                 failure: None,
                 pending_notice: false,
             },
-            requested_enabled: config.producer.enabled,
-            requested_options: producer::control::Options {
-                strictly_follow_top: Some(config.producer.strictly_follow_top),
-            },
+            requested_enabled: initial.enabled,
+            requested_options: initial.options,
+            requested_resume_current: initial.resume_current,
             request_revision: 0,
             applied_revision: None,
             retiring: false,
@@ -376,6 +394,7 @@ impl<O: MapOrder + Clone + Send + Sync + 'static> Worker<O> {
         };
         let shared = Arc::new(Shared {
             start_allowed,
+            resume_current: config.producer.resume_current,
             database: importer.database().clone(),
             state: Mutex::new(State {
                 status,

@@ -214,7 +214,11 @@ async fn dispatch_cuckoo_preserves_mainnet_admission_modes_and_single_terminal_r
         assert!(p.hyperchain().is_none());
         let db = p.configured().chain().database().clone();
         let identity = db.view().unwrap().identity().clone();
-        let running = p.launch(cuckoo(&lab), || Ok(Default::default())).unwrap();
+        let settings = node::Settings::Cuckoo(Box::new(node::Cuckoo {
+            config: root_config_with_beneficiary(&lab),
+            clocks: Arc::new(group::SystemClocks::default()),
+        }));
+        let running = p.launch(settings, || Ok(Default::default())).unwrap();
         let mut h = running.handle();
         ready(&mut h).await;
         assert_eq!(h.connections().is_some(), normal);

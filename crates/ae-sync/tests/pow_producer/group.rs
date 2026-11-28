@@ -140,13 +140,13 @@ fn either_actual_child_failure_restarts_both_and_preserves_stable_services() {
 }
 
 #[test]
-fn disabled_desired_state_survives_pair_reconstruction() {
+fn disabled_recovery_survives_pair_reconstruction_without_key_production() {
     let node = node();
     let worker = start(&node);
     let client = worker.client();
     let first = generation(&client, 1);
-    let revision = client.set_enabled(false).unwrap();
-    assert_eq!(client.set_enabled(false).unwrap(), revision);
+    let revision = client.set_desired(node.recovery(false)).unwrap();
+    assert_eq!(client.set_desired(node.recovery(false)).unwrap(), revision);
     until(|| client.status().applied_revision == Some(revision));
     first.producer.request_shutdown();
     let second = generation(&client, 2);
@@ -156,8 +156,76 @@ fn disabled_desired_state_survives_pair_reconstruction() {
     std::thread::sleep(Duration::from_millis(node.cycle * 2));
     assert_eq!(second.producer.status().signatures, 0);
     assert_eq!(node.db.view().unwrap().status().revision, 2);
-    assert_eq!(client.set_enabled(true).unwrap(), revision + 1);
+    assert_eq!(
+        client.set_desired(node.recovery(true)).unwrap(),
+        revision + 1
+    );
     admitted(&client);
+    assert!(finish(worker).status.failure.is_none());
+}
+
+#[test]
+fn cuckoo_group_rejects_missing_beneficiary_and_retains_stop_across_replacement() {
+    use producer::control;
+    let node = node();
+    let mut cfg = config(&node);
+    cfg.producer.enabled = true;
+    assert!(matches!(
+        spawn(&node, cfg, Arc::new(production::SystemClocks::default())),
+        Err(production::Error::Producer(
+            producer::Error::BeneficiaryNotConfigured
+        ))
+    ));
+    let worker = start(&node);
+    let client = worker.client();
+    let first = generation(&client, 1);
+    node.push(1);
+    admitted(&client);
+    assert!(!first.producer.status().enabled && first.producer.status().leader);
+    assert_eq!(
+        client.set_enabled(true),
+        Err(production::Error::Producer(
+            producer::Error::BeneficiaryNotConfigured
+        ))
+    );
+    let ticket = client
+        .control(control::Command::Start(Default::default()))
+        .unwrap();
+    until(|| {
+        while let Some(o) = client.front() {
+            assert!(client.acknowledge(&o));
+        }
+        ticket.try_result().unwrap().is_some()
+    });
+    assert_eq!(
+        ticket.try_result().unwrap().unwrap().result,
+        Err(producer::Error::BeneficiaryNotConfigured)
+    );
+    assert!(first.producer.status().leader);
+    let stop = client.control(control::Command::Stop).unwrap();
+    until(|| {
+        while let Some(o) = client.front() {
+            assert!(client.acknowledge(&o));
+        }
+        stop.try_result().unwrap().is_some()
+    });
+    assert!(
+        stop.try_result()
+            .unwrap()
+            .unwrap()
+            .result
+            .as_ref()
+            .unwrap()
+            .stop_mining
+    );
+    first.generator.request_shutdown();
+    let second = generation(&client, 2);
+    until(|| client.status().applied_revision.is_some());
+    node.push(2);
+    std::thread::sleep(Duration::from_millis(node.cycle * 2));
+    assert!(!second.producer.status().leader && !second.producer.status().resume_current);
+    assert!(!client.status().requested_resume_current);
+    assert_eq!(second.producer.status().signatures, 0);
     assert!(finish(worker).status.failure.is_none());
 }
 
@@ -395,7 +463,7 @@ fn sibling_failure_retains_exact_signing_and_admission_receipts_before_replaceme
                     s.signatures == 1
                 }
         });
-        let disabled = client.set_enabled(false).unwrap();
+        let disabled = client.set_desired(node.recovery(false)).unwrap();
         first.generator.request_shutdown();
         until(|| client.current().is_none());
         assert_eq!(client.status().supervisor.generator_generation, 1);
@@ -506,7 +574,7 @@ fn disable_or_shutdown_during_construction_prevents_replacement_activation() {
         until(|| gate.calls() == 1);
         assert!(client.current().is_none());
         node.push(1);
-        let revision = client.set_enabled(false).unwrap();
+        let revision = client.set_desired(node.recovery(false)).unwrap();
         if shutdown {
             client.request_shutdown();
         }

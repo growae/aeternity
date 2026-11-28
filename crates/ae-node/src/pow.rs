@@ -168,6 +168,8 @@ struct Controls {
     enabled: Option<bool>,
     options: Option<control::Options>,
     start_allowed: bool,
+    resume_current: bool,
+    recovery_policy: bool,
 }
 struct Shared {
     stop: watch::Sender<bool>,
@@ -236,10 +238,21 @@ impl Handle {
         if enabled && c.enabled == Some(false) && !c.start_allowed {
             return Err(Error::BeneficiaryNotConfigured);
         }
+        let resume_current = if c.enabled == Some(enabled) {
+            c.resume_current
+        } else {
+            enabled && c.recovery_policy
+        };
         if let Some(p) = &c.production {
-            p.set_enabled(enabled).map_err(Error::Production)?;
+            p.set_desired(control::Desired {
+                enabled,
+                options: c.options.expect("automatic production options"),
+                resume_current,
+            })
+            .map_err(Error::Production)?;
         }
         c.enabled = Some(enabled);
+        c.resume_current = resume_current;
         Ok(())
     }
     pub fn control(&self, command: control::Command) -> Result<control::Ticket, Error> {
@@ -257,6 +270,7 @@ impl Handle {
         let desired = ticket.accepted().desired;
         c.enabled = Some(desired.enabled);
         c.options = Some(desired.options);
+        c.resume_current = desired.resume_current;
         Ok(ticket)
     }
     pub fn try_output(&self) -> Option<Output> {
@@ -468,6 +482,8 @@ where
             enabled: input.enabled(),
             options: input.control_options(),
             start_allowed: input.start_allowed(),
+            resume_current: input.resume_current(),
+            recovery_policy: input.recovery_policy(),
         }),
         outputs: Mutex::new(VecDeque::new()),
         exit: Mutex::new(None),
@@ -765,6 +781,7 @@ impl Owner {
                         .set_desired(control::Desired {
                             enabled: controls.enabled.expect("automatic production control"),
                             options: controls.options.expect("automatic production options"),
+                            resume_current: controls.resume_current,
                         })
                         .map_err(Error::Production)?;
                     controls.production = Some(client);

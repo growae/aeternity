@@ -267,6 +267,7 @@ impl<O: MapOrder + Clone + Send + Sync + 'static> Service<O> {
         self.status.accepting = running && !s.shutdown;
         self.status.requested_enabled = s.status.requested_enabled;
         self.status.requested_options = s.status.requested_options;
+        self.status.requested_resume_current = s.status.requested_resume_current;
         self.status.controls_pending = s.status.controls_pending;
         self.status.control_active = self.active_control.as_ref().map(|a| a.operation.revision);
         self.status.control_retained = *lock(&self.shared.control_credits);

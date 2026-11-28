@@ -54,6 +54,9 @@ pub struct Config {
     // Explicit restart recovery: resume an owned selected generation from
     // the initial snapshot. Native conductor init starts with leader=false.
     pub resume_current: bool,
+    // A supervisor can install its retained intent before activation without
+    // changing the recovery policy used by subsequent successful starts.
+    pub initial_control: Option<control::Desired>,
     pub strictly_follow_top: bool,
     pub micro_cycle_ms: u64,
     pub poll: Duration,
@@ -67,6 +70,7 @@ impl Default for Config {
             enabled: false,
             external_key_work: false,
             resume_current: false,
+            initial_control: None,
             strictly_follow_top: false,
             micro_cycle_ms: 3000,
             poll: Duration::from_millis(10),
@@ -74,6 +78,17 @@ impl Default for Config {
             outputs: 16,
             control_requests: 8,
         }
+    }
+}
+impl Config {
+    pub fn initial(&self) -> control::Desired {
+        self.initial_control.unwrap_or(control::Desired {
+            enabled: self.enabled,
+            options: control::Options {
+                strictly_follow_top: Some(self.strictly_follow_top),
+            },
+            resume_current: self.resume_current,
+        })
     }
 }
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -107,10 +122,12 @@ pub struct Status {
     pub activated: bool,
     pub requested_enabled: bool,
     pub requested_options: control::Options,
+    pub requested_resume_current: bool,
     pub request_revision: u64,
     pub applied_revision: u64,
     pub enabled: bool,
     pub options: control::Options,
+    pub resume_current: bool,
     pub controls_pending: usize,
     pub control_active: Option<u64>,
     pub control_retained: usize,
@@ -212,19 +229,30 @@ impl Client {
     // Applied revision observes the coordinator's gate. Already accepted key
     // or admission work is retained and may complete after disabling.
     pub fn set_enabled(&self, enabled: bool) -> Result<u64, Error> {
-        self.desired(enabled, None, false)
+        self.desired(enabled, None, None, false)
     }
     pub fn set_desired(&self, desired: control::Desired) -> Result<u64, Error> {
-        self.desired(desired.enabled, Some(desired.options), false)
+        self.desired(
+            desired.enabled,
+            Some(desired.options),
+            Some(desired.resume_current),
+            false,
+        )
     }
     // A supervised pair remains dormant until its owning group publishes it.
     pub(in crate::chain::pow) fn activate(&self, desired: control::Desired) -> Result<u64, Error> {
-        self.desired(desired.enabled, Some(desired.options), true)
+        self.desired(
+            desired.enabled,
+            Some(desired.options),
+            Some(desired.resume_current),
+            true,
+        )
     }
     fn desired(
         &self,
         enabled: bool,
         options: Option<control::Options>,
+        resume_current: Option<bool>,
         activate: bool,
     ) -> Result<u64, Error> {
         let mut s = lock(&self.0.state);
@@ -233,8 +261,16 @@ impl Client {
         }
         policy::start(s.status.requested_enabled, enabled, self.0.start_allowed)?;
         let options = options.unwrap_or(s.status.requested_options);
-        let changed =
-            s.status.requested_enabled != enabled || s.status.requested_options != options;
+        let resume_current = resume_current.unwrap_or_else(|| {
+            if s.status.requested_enabled == enabled {
+                s.status.requested_resume_current
+            } else {
+                enabled && self.0.resume_current
+            }
+        });
+        let changed = s.status.requested_enabled != enabled
+            || s.status.requested_options != options
+            || s.status.requested_resume_current != resume_current;
         let activating = activate && !s.status.activated;
         if changed || activating {
             let revision = s
@@ -258,14 +294,19 @@ impl Client {
                 revision,
                 after: self.0.database.events().info().status.revision,
                 kind: control::Kind::Desired {
-                    desired: control::Desired { enabled, options },
-                    resume: enabled && self.0.resume_current,
+                    desired: control::Desired {
+                        enabled,
+                        options,
+                        resume_current,
+                    },
+                    resume: resume_current,
                 },
             });
             s.status.controls_pending += 1;
             s.status.request_revision = revision;
             s.status.requested_enabled = enabled;
             s.status.requested_options = options;
+            s.status.requested_resume_current = resume_current;
             s.status.activated |= activating;
             self.0.wake.notify_all();
         }
@@ -418,10 +459,9 @@ impl Worker {
                 .validate()
                 .map_err(Error::Commands)?;
         }
-        let start_allowed = commands
-            .as_ref()
-            .is_none_or(|c| c.config.controller.beneficiary.is_some());
-        if config.enabled && !start_allowed {
+        let start_allowed = mining.is_some() || config.external_key_work;
+        let initial = config.initial();
+        if initial.enabled && !start_allowed {
             return Err(Error::BeneficiaryNotConfigured);
         }
         if (config.external_key_work && mining.is_some())
@@ -455,19 +495,19 @@ impl Worker {
             .map(|inputs| mining::Mining::new(importer, inputs))
             .transpose()
             .map_err(Error::Mining)?;
-        let options = control::Options {
-            strictly_follow_top: Some(config.strictly_follow_top),
-        };
+        let options = initial.options;
         let status = Status {
             running: true,
             accepting: true,
             activated,
-            requested_enabled: config.enabled,
+            requested_enabled: initial.enabled,
             requested_options: options,
+            requested_resume_current: initial.resume_current,
             request_revision: 0,
             applied_revision: 0,
-            enabled: config.enabled,
+            enabled: initial.enabled,
             options,
+            resume_current: initial.resume_current,
             controls_pending: 1,
             control_active: None,
             control_retained: 0,
@@ -477,7 +517,7 @@ impl Worker {
             miner: selected.miner,
             sleeping: false,
             pending: false,
-            promotion_pending: config.resume_current,
+            promotion_pending: activated && initial.resume_current,
             generator_pending: false,
             signatures: 0,
             admissions: 0,
@@ -499,11 +539,8 @@ impl Worker {
                     revision: 0,
                     after: cursor.revision(),
                     kind: control::Kind::Desired {
-                        desired: control::Desired {
-                            enabled: config.enabled,
-                            options,
-                        },
-                        resume: activated && config.resume_current,
+                        desired: initial,
+                        resume: activated && initial.resume_current,
                     },
                 }]),
             }),

@@ -275,12 +275,14 @@ impl<O: MapOrder + Clone + Send + Sync + 'static> Service<O> {
             match current.producer.activate(producer::control::Desired {
                 enabled: s.status.requested_enabled,
                 options: s.status.requested_options,
+                resume_current: s.status.requested_resume_current,
             }) {
                 Ok(revision) => {
                     let p = current.producer.status();
                     if p.applied_revision == revision
                         && p.enabled == s.status.requested_enabled
                         && p.options == s.status.requested_options
+                        && p.resume_current == s.status.requested_resume_current
                         && p.controls_pending == 0
                     {
                         s.status.applied_revision = Some(s.status.request_revision);

@@ -1,3 +1,5 @@
+#[path = "pow_producer/beneficiary.rs"]
+mod beneficiary;
 mod common;
 use ae_chain::{
     block::Block,
@@ -183,12 +185,18 @@ impl Node {
     }
     fn config(&self) -> producer::Config {
         producer::Config {
-            enabled: true,
+            enabled: false,
             resume_current: true,
             strictly_follow_top: true,
             micro_cycle_ms: self.cycle,
             poll: Duration::from_millis(2),
             ..Default::default()
+        }
+    }
+    fn recovery(&self, resume_current: bool) -> producer::control::Desired {
+        producer::control::Desired {
+            resume_current,
+            ..self.config().initial()
         }
     }
     fn spawn(&self, config: producer::Config) -> producer::Worker {

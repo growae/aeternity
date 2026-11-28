@@ -28,7 +28,7 @@ fn stop(worker: producer::Worker, gate: &Gate) -> producer::Report {
 }
 
 #[test]
-fn external_stratum_work_promotes_while_stopped_then_signs_real_microblocks_when_enabled() {
+fn external_stratum_recovery_promotes_and_signs_with_key_production_running_or_stopped() {
     let native = native();
     for enabled in [false, true] {
         let expected = native["promotion"]
@@ -42,8 +42,8 @@ fn external_stratum_work_promotes_while_stopped_then_signs_real_microblocks_when
         node.push(1);
         let candidate = node.keys().info().keys.candidate;
         let gate = Gate::new();
-        let _release = Release(gate.clone());
         let worker = start(&node, enabled, &gate);
+        let _release = Release(gate.clone());
         let client = worker.client();
         gate.reach(&client, |s| {
             s.promotions == expected["promotions"].as_u64().unwrap()
@@ -51,18 +51,10 @@ fn external_stratum_work_promotes_while_stopped_then_signs_real_microblocks_when
         assert_eq!(node.keys().info().keys.signing, candidate);
         assert_ne!(node.keys().info().keys.candidate, candidate);
         assert!(client.status().mining.is_none());
-        if !enabled {
-            assert_eq!(client.status().signatures, 0);
-            assert_eq!(client.status().admissions, 0);
-            assert!(!client.status().enabled);
-            for _ in 0..3 {
-                gate.step();
-            }
-            assert_eq!(client.status().admissions, 0);
-            client.set_enabled(true).unwrap();
-        }
+        assert_eq!(client.status().enabled, enabled);
         gate.allow(usize::MAX);
         let hash = admitted(&node, &client);
+        assert_eq!(client.status().enabled, enabled);
         assert_eq!(node.db.view().unwrap().status().tip, Some(hash));
         let report = finish(worker);
         assert!(report.status.failure.is_none());

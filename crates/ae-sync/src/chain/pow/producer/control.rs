@@ -19,16 +19,21 @@ pub enum Command {
 pub struct Desired {
     pub enabled: bool,
     pub options: Options,
+    // Recovery intent persists across replacement, independently of key work.
+    // Explicit Stop clears it; a failed or already-running Start preserves it.
+    pub resume_current: bool,
 }
 impl Desired {
-    pub(super) fn after(self, command: Command, beneficiary: bool) -> Self {
+    pub(super) fn after(self, command: Command, beneficiary: bool, recovery: bool) -> Self {
         match command {
             Command::Start(options) if !self.enabled && beneficiary => Self {
                 enabled: true,
                 options,
+                resume_current: recovery,
             },
             Command::Stop => Self {
                 enabled: false,
+                resume_current: false,
                 ..self
             },
             Command::Start(_) => self,
@@ -165,8 +170,9 @@ impl Client {
         let desired = Desired {
             enabled: s.status.requested_enabled,
             options: s.status.requested_options,
+            resume_current: s.status.requested_resume_current,
         }
-        .after(command, self.0.start_allowed);
+        .after(command, self.0.start_allowed, self.0.resume_current);
         *used += 1;
         drop(used);
         let accepted = Arc::new(Accepted {
@@ -188,6 +194,7 @@ impl Client {
         s.status.request_revision = revision;
         s.status.requested_enabled = desired.enabled;
         s.status.requested_options = desired.options;
+        s.status.requested_resume_current = desired.resume_current;
         s.status.controls_pending += 1;
         self.0.wake.notify_all();
         Ok(Ticket { accepted, result })

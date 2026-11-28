@@ -294,6 +294,7 @@ fn held_output_cannot_block_timeout_and_backwards_clock_retires_without_mislabel
             node.keys(),
             producer::Config {
                 outputs: 1,
+                enabled: true,
                 resume_current: false,
                 ..node.config()
             },
@@ -711,6 +712,7 @@ fn same_generation_micro_preserves_registered_work_until_retry_prepares_latest_t
         node.generator(),
         node.keys(),
         producer::Config {
+            enabled: true,
             resume_current: false,
             ..node.config()
         },

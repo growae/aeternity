@@ -652,6 +652,13 @@ fn root_config(lab: &Lab) -> root::Config {
         ..Default::default()
     }
 }
+fn root_config_with_beneficiary(lab: &Lab) -> root::Config {
+    let mut config = root_config(lab);
+    let mut mining = ae_sync::chain::pow::producer::mining::Config::new(AccountPublicKey([42; 32]));
+    mining.instances.clear();
+    config.production.mining = Some(mining);
+    config
+}
 fn launch_root(lab: &Lab, prepared: Prepared) -> root::Running {
     root::launch(
         prepared,
@@ -726,7 +733,13 @@ async fn configured_cuckoo_root_joins_all_modes_and_retains_accepted_mainnet_rec
         };
         let block = normal.then(|| first_key(&s));
         let db = s.configured().chain().database().clone();
-        let running = launch_root(&lab, s);
+        let running = root::launch(
+            s,
+            root_config_with_beneficiary(&lab),
+            Arc::new(group::SystemClocks::default()),
+            || Ok(Default::default()),
+        )
+        .unwrap();
         let h = running.handle();
         root_ready(&h, 1).await;
         assert_eq!(h.connections().is_some(), normal);
@@ -883,7 +896,7 @@ async fn configured_cuckoo_root_rebinds_managed_workers_without_replacing_import
 async fn configured_cuckoo_root_full_output_queue_preserves_rebinding_and_shutdown() {
     for resume in [false, true] {
         let lab = Lab::new();
-        let mut cfg = root_config(&lab);
+        let mut cfg = root_config_with_beneficiary(&lab);
         cfg.outputs = 1;
         cfg.startup_timeout = Duration::from_secs(2);
         let running = root::launch(
@@ -1086,5 +1099,7 @@ mod on_demand_root;
 #[path = "configured_services/stratum.rs"]
 mod stratum_root;
 
+#[path = "configured_services/cuckoo_controls.rs"]
+mod cuckoo_controls;
 #[path = "configured_services/graph.rs"]
 mod graph;

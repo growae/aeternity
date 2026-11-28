@@ -190,7 +190,7 @@ fn changed_signing_key_discards_an_already_accepted_signature() {
 }
 
 #[test]
-fn disable_is_idempotent_and_fences_pending_signatures_before_reenable() {
+fn recovery_disable_is_idempotent_and_fences_pending_signatures_before_resume() {
     let node = Node::new(1, false);
     node.push(1);
     let gate = Gate::new();
@@ -198,8 +198,8 @@ fn disable_is_idempotent_and_fences_pending_signatures_before_reenable() {
     let _release = Release(gate.clone());
     let client = worker.client();
     gate.reach(&client, |s| s.signatures == 1 && s.pending);
-    let revision = client.set_enabled(false).unwrap();
-    assert_eq!(client.set_enabled(false).unwrap(), revision);
+    let revision = client.set_desired(node.recovery(false)).unwrap();
+    assert_eq!(client.set_desired(node.recovery(false)).unwrap(), revision);
     gate.reach(&client, |s| {
         s.applied_revision == revision && s.discarded == 1
     });
@@ -211,7 +211,7 @@ fn disable_is_idempotent_and_fences_pending_signatures_before_reenable() {
     ));
     assert!(client.acknowledge(&output));
     drop(output);
-    let next = client.set_enabled(true).unwrap();
+    let next = client.set_desired(node.recovery(true)).unwrap();
     assert_eq!(next, revision + 1);
     gate.allow(usize::MAX);
     admitted(&node, &client);
@@ -444,7 +444,23 @@ fn producer_height_initialization_belongs_to_each_owner_and_rejects_invalid_star
         let gate = Gate::new();
         let mut config = node.config();
         config.enabled = enabled;
-        let worker = start(&node, config, &gate);
+        let worker = if enabled {
+            producer::Worker::spawn_with_mining(
+                &node.importer,
+                node.generator(),
+                node.keys(),
+                config,
+                GateClock(gate.clone()),
+                producer::mining::Inputs {
+                    snapshots: node._snapshots.clone(),
+                    config: mining::config(0),
+                    clock: Arc::new(generator::SystemClock),
+                },
+            )
+            .unwrap()
+        } else {
+            start(&node, config, &gate)
+        };
         let _release = Release(gate.clone());
         assert_eq!(
             metrics.heights(),
