@@ -778,10 +778,13 @@ impl<O: MapOrder + Clone + Send + Sync + 'static> Service<O> {
             policy::Decision::Clear => self.ready = None,
             policy::Decision::Ignore | policy::Decision::Wait => (),
             policy::Decision::Sign => {
+                // Native mining replies admit their selected key before the
+                // conductor handles a later candidate_block notification.
+                // Preserve that order while admission waits for output credit.
                 if self
                     .mining
                     .as_ref()
-                    .is_some_and(|m| m.status().pending_admission)
+                    .is_some_and(|m| m.solution_ready() || m.admission_unobserved())
                     || self.importer.database().events().info().status.revision
                         != self.cursor.revision()
                 {

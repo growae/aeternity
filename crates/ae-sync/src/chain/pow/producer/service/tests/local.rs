@@ -308,6 +308,189 @@ fn local_key_admission_finishes_before_micro_signing_and_consecutive_controls() 
 }
 
 #[test]
+fn selected_local_key_solution_precedes_a_later_ready_micro_candidate() {
+    // Native handle_mining_reply_ calls handle_mined_block before returning
+    // to the mailbox that contains a later candidate_block notification.
+    // Hold the proof output to make both inputs ready at the Rust boundary.
+    for strict in [false, true] {
+        let mut node = Node::new();
+        let commit = gate();
+        let wait = commit.clone();
+        let (first, observed) = std::sync::mpsc::sync_channel(1);
+        let inserted = Arc::new(AtomicU64::new(0));
+        let count = inserted.clone();
+        Arc::get_mut(&mut node.importer.context)
+            .unwrap()
+            .commit_hook = Some(Arc::new(move |db, update| {
+            let result = db.commit(update)?;
+            if count.fetch_add(1, Ordering::SeqCst) == 0 {
+                let view = db.view()?;
+                let block = view.require_block(view.status().tip.unwrap())?;
+                first.send(block).unwrap();
+                generator::Clock::unix_millis(wait.as_ref());
+            }
+            Ok(result)
+        }));
+        let ticks = Arc::new(AtomicU64::new(0));
+        let worker = producer::Worker::spawn_with_mining(
+            &node.importer,
+            node.generator(),
+            node.keys(),
+            producer::Config {
+                strictly_follow_top: strict,
+                outputs: 1,
+                ..node.config()
+            },
+            Ticks(ticks.clone()),
+            producer::mining::Inputs {
+                snapshots: node._snapshots.clone(),
+                config: producer::mining::Config::new(node.payer.public_key()),
+                clock: Arc::new(generator::SystemClock),
+            },
+        )
+        .unwrap();
+        // Release the blocked importer before Worker drops, including failure.
+        let _release = OpenPreparation(commit.clone());
+        let client = worker.client();
+        let mut proof = None;
+        until(|| {
+            for output in outputs(&client) {
+                if matches!(&output.completion, producer::Completion::Mining(c)
+                    if matches!(c.as_ref(), producer::mining::Completion::Searched { selected: true, .. }))
+                {
+                    proof = Some(output);
+                }
+            }
+            proof.is_some()
+        });
+        let before = node.db.view().unwrap().status();
+        node.push(1);
+        let after = ticks.load(Ordering::SeqCst);
+        until(|| {
+            node.generator()
+                .candidate()
+                .is_some_and(|c| c.prepared().value.candidate.block().transactions.len() == 1)
+                && node.generator().front().is_none()
+                && ticks.load(Ordering::SeqCst) >= after + 3
+        });
+        assert_eq!(client.status().signatures, 0);
+        assert_eq!(node.db.view().unwrap().status(), before);
+        drop(proof);
+        let first = observed.recv_timeout(Duration::from_secs(5)).unwrap();
+        assert!(
+            matches!(first, Block::Key(_)),
+            "strict={strict}: micro signing overtook an observed key solution"
+        );
+        assert_eq!(client.status().signatures, 0);
+        client.request_shutdown();
+        commit.open();
+        let mut report = worker.shutdown().unwrap();
+        until(|| report.poll());
+        assert!(report.status.failure.is_none(), "{:?}", report.status);
+    }
+}
+
+#[test]
+fn accepted_micro_operation_defers_fresh_key_dispatch() {
+    for strict in [false, true] {
+        for insertion in [false, true] {
+            let mut node = Node::new();
+            let commit = gate();
+            let inserted = Arc::new(AtomicU64::new(0));
+            if insertion {
+                let wait = commit.clone();
+                let count = inserted.clone();
+                Arc::get_mut(&mut node.importer.context)
+                    .unwrap()
+                    .commit_hook = Some(Arc::new(move |db, update| {
+                    count.fetch_add(1, Ordering::SeqCst);
+                    generator::Clock::unix_millis(wait.as_ref());
+                    db.commit(update)
+                }));
+            }
+            let prepare = gate();
+            let ticks = Arc::new(AtomicU64::new(0));
+            let worker = producer::Worker::spawn_with_mining(
+                &node.importer,
+                node.generator(),
+                node.keys(),
+                producer::Config {
+                    strictly_follow_top: strict,
+                    ..node.config()
+                },
+                Ticks(ticks.clone()),
+                producer::mining::Inputs {
+                    snapshots: node._snapshots.clone(),
+                    config: producer::mining::Config::new(node.payer.public_key()),
+                    clock: prepare.clone(),
+                },
+            )
+            .unwrap();
+            let _release_prepare = OpenPreparation(prepare.clone());
+            let _release_commit = OpenPreparation(commit.clone());
+            let client = worker.client();
+            until(|| client.status().mining.unwrap().preparing.is_some());
+            let mut signer = if insertion {
+                ReleaseSigner(None)
+            } else {
+                let (entered, release) = keys::pause(&node.keys());
+                let guard = ReleaseSigner(Some(release));
+                entered.recv_timeout(Duration::from_secs(5)).unwrap();
+                guard
+            };
+            node.push(1);
+            until(|| {
+                drop(outputs(&client));
+                client.status().signatures == 1
+                    && client.status().pending
+                    && (!insertion || inserted.load(Ordering::SeqCst) == 1)
+            });
+            prepare.open();
+            let after = ticks.load(Ordering::SeqCst);
+            until(|| {
+                drop(outputs(&client));
+                client.status().mining.unwrap().preparing.is_none()
+                    && ticks.load(Ordering::SeqCst) >= after + 8
+            });
+            let mining = client.status().mining.unwrap();
+            assert_eq!(
+                mining.workers.iter().map(|w| w.submitted).sum::<u64>(),
+                0,
+                "strict={strict} insertion={insertion}: fresh mining overtook an accepted micro operation"
+            );
+            signer.open();
+            commit.open();
+            let mut micro = None;
+            let mut key_parent = None;
+            until(|| {
+                for output in outputs(&client) {
+                    match &output.completion {
+                        producer::Completion::Admitted { hash, result, .. } if micro.is_none() => {
+                            assert!(result.is_ok(), "{result:?}");
+                            micro = Some(*hash);
+                        }
+                        producer::Completion::Mining(done) => {
+                            if let producer::mining::Completion::Searched { candidate, .. } =
+                                done.as_ref()
+                                && key_parent.is_none()
+                            {
+                                key_parent = Some(candidate.request.parent);
+                            }
+                        }
+                        _ => (),
+                    }
+                }
+                micro.is_some() && key_parent.is_some()
+            });
+            assert_eq!(key_parent, micro);
+            let mut report = worker.shutdown().unwrap();
+            until(|| report.poll());
+            assert!(report.status.failure.is_none(), "{:?}", report.status);
+        }
+    }
+}
+
+#[test]
 fn local_admission_controls_progress_with_retained_proof_and_result_outputs() {
     for strict in [false, true] {
         let mut case = Case::new(false, strict, true, None);

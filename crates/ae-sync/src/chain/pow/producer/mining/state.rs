@@ -1,5 +1,12 @@
 use super::*;
 
+#[cfg(test)]
+type WorkerHook = Box<dyn FnOnce(&miner::Worker)>;
+#[cfg(test)]
+thread_local! {
+    static NEXT_WORKER: std::cell::RefCell<Option<WorkerHook>> = const { std::cell::RefCell::new(None) };
+}
+
 pub(in crate::chain::pow::producer) struct Mining<O> {
     algorithm: ae_protocol::ConsensusAlgorithm,
     builder: preparation::Builder<O>,
@@ -19,6 +26,10 @@ pub(in crate::chain::pow::producer) struct Mining<O> {
     output: Option<Completion>,
 }
 impl<O: MapOrder + Clone + Send + Sync + 'static> Mining<O> {
+    #[cfg(test)]
+    pub fn on_next_worker_created(hook: impl FnOnce(&miner::Worker) + 'static) {
+        NEXT_WORKER.with_borrow_mut(|next| assert!(next.replace(Box::new(hook)).is_none()));
+    }
     pub fn new(importer: &chain::Importer<O>, inputs: Inputs) -> Result<Self, Error> {
         let Inputs {
             snapshots,
@@ -62,6 +73,12 @@ impl<O: MapOrder + Clone + Send + Sync + 'static> Mining<O> {
                 }
             }
             .map_err(Error::Worker)?;
+            #[cfg(test)]
+            NEXT_WORKER.with_borrow_mut(|next| {
+                if let Some(hook) = next.take() {
+                    hook(&worker);
+                }
+            });
             cpus.push(Cpu {
                 config: instance.clone(),
                 worker: Some(worker),
@@ -137,6 +154,9 @@ impl<O: MapOrder + Clone + Send + Sync + 'static> Mining<O> {
     }
     pub fn admission_unobserved(&self) -> bool {
         self.admission.is_some() || matches!(self.output, Some(Completion::Admitted { .. }))
+    }
+    pub fn solution_ready(&self) -> bool {
+        self.solution.as_ref().is_some_and(|s| !s.obsolete)
     }
     fn collect(&mut self) {
         let current = self.candidates.first().map(|c| c.value.id);
@@ -315,11 +335,14 @@ impl<O: MapOrder + Clone + Send + Sync + 'static> Mining<O> {
             wall,
             now,
         } = context;
-        if self.output.is_some() || self.admission.is_some() {
+        // Native synchronous signing/insertion also delays the callback that
+        // dispatches new mining work. Poll existing receipts independently,
+        // but do not start preparation or a fresh job across that boundary.
+        if self.output.is_some() || self.admission.is_some() || !admit {
             return Ok(());
         }
         if let Some(solution) = &self.solution {
-            if !enabled || !admit || solution.obsolete {
+            if !enabled || solution.obsolete {
                 return Ok(());
             }
             let block = Block::Key(solution.header.as_ref().clone());

@@ -694,11 +694,22 @@ impl Service {
         options: policy::SelectOptions,
         now: impl FnMut() -> i64,
     ) -> Result<policy::Candidate, Failure> {
-        self.candidate_using(Some((view, block)), gas, ignore, options, now)
+        self.candidate_using(Some((view, block, false)), gas, ignore, options, now)
+    }
+    pub fn candidate_at_canonical<S: Read>(
+        &mut self,
+        view: &repo::View<S>,
+        block: Hash256,
+        gas: u64,
+        ignore: &BTreeSet<Hash256>,
+        options: policy::SelectOptions,
+        now: impl FnMut() -> i64,
+    ) -> Result<policy::Candidate, Failure> {
+        self.candidate_using(Some((view, block, true)), gas, ignore, options, now)
     }
     fn candidate_using<S: Read>(
         &mut self,
-        parent: Option<(&repo::View<S>, Hash256)>,
+        parent: Option<(&repo::View<S>, Hash256, bool)>,
         gas: u64,
         ignore: &BTreeSet<Hash256>,
         options: policy::SelectOptions,
@@ -706,11 +717,21 @@ impl Service {
     ) -> Result<policy::Candidate, Failure> {
         let db = self.db.clone();
         let stored = db.pool_view()?;
-        if let Some((view, _)) = parent
+        if let Some((view, _, _)) = parent
             && (view.source().source_id() != stored.chain.source().source_id()
                 || view.identity() != stored.chain.identity())
         {
             return Err(Error::Identity.into());
+        }
+        // A retired candidate must not shorten a requeued transaction's TTL
+        // using account state from the branch which just lost selection.
+        if let Some((view, hash, true)) = parent
+            && gas >= policy::MIN_TRANSACTION_GAS
+        {
+            view.require_block(hash)?;
+            if !stored.chain.is_canonical(hash)? {
+                return Err(Error::Conflict.into());
+            }
         }
         let mut plan = self.plan(&stored)?;
         let input = Selection {
@@ -719,7 +740,7 @@ impl Service {
             options,
         };
         let result = match parent {
-            Some((view, hash)) => select(
+            Some((view, hash, _)) => select(
                 &mut plan.live.pool,
                 view,
                 hash,
@@ -757,6 +778,20 @@ impl Service {
         &mut self,
         failures: &[FailedTransaction],
     ) -> Result<Vec<bool>, Failure> {
+        self.record_failures_using(None, failures)
+    }
+    pub fn record_failures_at(
+        &mut self,
+        parent: Hash256,
+        failures: &[FailedTransaction],
+    ) -> Result<Vec<bool>, Failure> {
+        self.record_failures_using(Some(parent), failures)
+    }
+    fn record_failures_using(
+        &mut self,
+        parent: Option<Hash256>,
+        failures: &[FailedTransaction],
+    ) -> Result<Vec<bool>, Failure> {
         if failures.len() > self.config.limits.work {
             return Err(Error::ResourceLimit.into());
         }
@@ -764,6 +799,15 @@ impl Service {
         let stored = db.pool_view()?;
         let mut plan = self.plan(&stored)?;
         let mut result = Vec::with_capacity(failures.len());
+        // A failure is meaningful only while its execution parent remains on
+        // the selected chain. The same commit fence protects catch-up and the
+        // report from a concurrent branch change.
+        if let Some(parent) = parent
+            && !stored.chain.is_canonical(parent)?
+        {
+            self.finish(&stored, plan, || Ok(()))?;
+            return Ok(vec![false; failures.len()]);
+        }
         for f in failures {
             let limit = plan.live.pool.transaction(f.hash).and_then(|tx| {
                 self.config.failures.limit(

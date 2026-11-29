@@ -258,13 +258,24 @@ impl Client {
         ignore: BTreeSet<Hash256>,
         options: SelectOptions,
     ) -> Result<Ticket<policy::Candidate>, Error> {
-        self.queue_candidate(Some((view, block)), gas, ignore, options)
+        self.queue_candidate(Some((view, block, false)), gas, ignore, options)
+    }
+    pub fn candidate_at_canonical(
+        &self,
+        view: ae_chain::repository::View<crate::snapshots::Reader>,
+        block: Hash256,
+        gas: u64,
+        ignore: BTreeSet<Hash256>,
+        options: SelectOptions,
+    ) -> Result<Ticket<policy::Candidate>, Error> {
+        self.queue_candidate(Some((view, block, true)), gas, ignore, options)
     }
     fn queue_candidate(
         &self,
         parent: Option<(
             ae_chain::repository::View<crate::snapshots::Reader>,
             Hash256,
+            bool,
         )>,
         gas: u64,
         ignore: BTreeSet<Hash256>,
@@ -275,7 +286,7 @@ impl Client {
             .checked_mul(64)
             .and_then(|n| n.checked_add(BASE_WEIGHT))
             .and_then(|n| {
-                n.checked_add(parent.as_ref().map_or(0, |(v, _)| {
+                n.checked_add(parent.as_ref().map_or(0, |(v, _, _)| {
                     std::mem::size_of_val(v) + v.identity().network.len()
                 }))
             })
@@ -298,13 +309,32 @@ impl Client {
         self.submit(bytes, move |s| {
             let now = || i64::try_from(origin.elapsed().as_millis()).unwrap_or(i64::MAX);
             match parent {
-                Some((view, block)) => s.candidate_at(&view, block, gas, &ignore, options, now),
+                Some((view, block, true)) => {
+                    s.candidate_at_canonical(&view, block, gas, &ignore, options, now)
+                }
+                Some((view, block, false)) => {
+                    s.candidate_at(&view, block, gas, &ignore, options, now)
+                }
                 None => s.candidate(gas, &ignore, options, now),
             }
         })
     }
     pub fn record_failures(
         &self,
+        failures: Vec<crate::pool::FailedTransaction>,
+    ) -> Result<Ticket<Vec<bool>>, Error> {
+        self.queue_failures(None, failures)
+    }
+    pub fn record_failures_at(
+        &self,
+        parent: Hash256,
+        failures: Vec<crate::pool::FailedTransaction>,
+    ) -> Result<Ticket<Vec<bool>>, Error> {
+        self.queue_failures(Some(parent), failures)
+    }
+    fn queue_failures(
+        &self,
+        parent: Option<Hash256>,
         failures: Vec<crate::pool::FailedTransaction>,
     ) -> Result<Ticket<Vec<bool>>, Error> {
         let storage = failures
@@ -318,7 +348,10 @@ impl Client {
                 return Err(Error::RequestTooLarge);
             }
         }
-        self.submit(bytes, move |s| s.record_failures(&failures))
+        self.submit(bytes, move |s| match parent {
+            Some(parent) => s.record_failures_at(parent, &failures),
+            None => s.record_failures(&failures),
+        })
     }
     pub fn record_failure(
         &self,

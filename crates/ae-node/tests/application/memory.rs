@@ -1,4 +1,6 @@
 use super::*;
+#[path = "memory/network.rs"]
+mod network;
 
 fn stop(process: &mut Process) {
     process.signal(rustix::process::Signal::TERM);

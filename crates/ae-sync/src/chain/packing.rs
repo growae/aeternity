@@ -85,6 +85,7 @@ enum State {
     Done,
 }
 pub struct Packing<O> {
+    parent: ae_types::Hash256,
     core: core::Packing<Store, Store>,
     reader: repo::ExecutionReader<snapshots::Reader, O>,
     metadata: snapshots::Metadata,
@@ -174,6 +175,7 @@ impl<O: MapOrder + Clone> Packing<O> {
             Err(error) => return Err(Box::new(StartError { input, error })),
         };
         Ok(Self {
+            parent: ae_types::Hash256(input.candidate.block().header.common.previous_hash),
             core,
             reader: input.reader,
             metadata: input.metadata,
@@ -264,7 +266,7 @@ impl<O: MapOrder + Clone> Packing<O> {
                 };
                 let call = self
                     .pool
-                    .candidate_at(
+                    .candidate_at_canonical(
                         self.reader.selected.repository().clone(),
                         r.parent,
                         gas,
@@ -342,7 +344,7 @@ impl<O: MapOrder + Clone> Packing<O> {
             State::Reporting(reports) => {
                 let call = self
                     .pool
-                    .record_failures(reports.clone())
+                    .record_failures_at(self.parent, reports.clone())
                     .map_err(|e| pool_error(Stage::Failures, e))?;
                 self.state = State::Recording {
                     reports: std::mem::take(reports),
@@ -410,6 +412,7 @@ impl<O: MapOrder + Clone> Packing<O> {
             }));
         }
         let Self {
+            parent,
             core,
             reader,
             metadata,
@@ -430,6 +433,7 @@ impl<O: MapOrder + Clone> Packing<O> {
                 let error = execution(error);
                 Err(Box::new(FinishError {
                     pending: Self {
+                        parent,
                         core: *core,
                         reader,
                         metadata,

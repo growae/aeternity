@@ -228,11 +228,19 @@ impl Drop for Peer {
 
 #[test]
 fn foreground_small_graph_peer_and_stratum_solutions_use_real_admission_and_survive_reopen() {
+    peer_and_stratum_solutions(true);
+}
+#[test]
+fn foreground_memory_peer_and_stratum_solutions_use_real_admission_and_restart_empty() {
+    peer_and_stratum_solutions(false);
+}
+fn peer_and_stratum_solutions(persist: bool) {
     let lab = Lab::new("pow_cuckoo", true);
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let port = listener.local_addr().unwrap().port();
     drop(listener);
     let mut config = lab.config();
+    config["chain"]["persist"] = json!(persist);
     config["mining"]["cuckoo"]["edge_bits"] = json!(15);
     config["stratum"] = json!({"enabled":true,"connection":{"port":port,"max_connections":4,"num_acceptors":2},"session":{"edge_bits":15,"skip_num_blocks":0,"max_solve_time":120},"reward":{"keys":{"dir":"pool-keys"},"beneficiaries":[]}});
     lab.write("node.json", &config);
@@ -350,9 +358,14 @@ fn foreground_small_graph_peer_and_stratum_solutions_use_real_admission_and_surv
     process.wait(true);
     let mut process = Process::spawn(&lab, lab.command(), "stratum-solved-reopen");
     let ready = process.event("ready");
-    at_height(addresses(&ready)[0], 2);
+    at_height(addresses(&ready)[0], if persist { 2 } else { 0 });
     let reopened = read(addresses(&ready)[0], "/v3/key-blocks/current");
-    assert_eq!(reopened, accepted);
+    if persist {
+        assert_eq!(reopened, accepted);
+    } else {
+        assert_eq!(reopened["height"], 0);
+        assert!(!lab.0.join("chain").exists());
+    }
     process.signal(rustix::process::Signal::TERM);
     assert_eq!(
         process.event("stopped"),
@@ -380,6 +393,11 @@ fn foreground_small_graph_peer_and_stratum_solutions_use_real_admission_and_surv
         .stratum(Default::default())
         .unwrap();
     let mining = state.mining(Default::default()).unwrap();
+    if !persist {
+        assert_eq!(mining.info().counts, [0; 3]);
+        assert!(!lab.0.join("chain").exists());
+        return;
+    }
     assert!(mining.info().counts[2] > 0);
     let expected = Header::Key(sealed).hash().unwrap();
     let records = mining

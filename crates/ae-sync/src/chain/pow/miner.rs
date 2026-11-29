@@ -198,6 +198,8 @@ struct State {
 type Hook = Box<dyn FnMut(Progress) + Send>;
 #[cfg(test)]
 type ExternalHook = Box<dyn FnMut(external::Report) + Send>;
+#[cfg(test)]
+type StartHook = Box<dyn FnMut() + Send>;
 struct Shared {
     state: Mutex<State>,
     wake: Condvar,
@@ -209,6 +211,8 @@ struct Shared {
     hook: Mutex<Option<Hook>>,
     #[cfg(test)]
     external_hook: Mutex<Option<ExternalHook>>,
+    #[cfg(test)]
+    start_hook: Mutex<Option<StartHook>>,
 }
 fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
@@ -327,6 +331,8 @@ impl Worker {
             hook: Mutex::new(None),
             #[cfg(test)]
             external_hook: Mutex::new(None),
+            #[cfg(test)]
+            start_hook: Mutex::new(None),
         });
         let owned = shared.clone();
         let thread = thread::Builder::new()
@@ -351,6 +357,10 @@ impl Worker {
     #[cfg(test)]
     pub(crate) fn on_external_progress(&self, hook: impl FnMut(external::Report) + Send + 'static) {
         *lock(&self.client.0.external_hook) = Some(Box::new(hook));
+    }
+    #[cfg(test)]
+    pub(crate) fn on_start(&self, hook: impl FnMut() + Send + 'static) {
+        *lock(&self.client.0.start_hook) = Some(Box::new(hook));
     }
     pub fn is_finished(&self) -> bool {
         self.thread.as_ref().is_none_or(JoinHandle::is_finished)
@@ -445,6 +455,10 @@ fn run(shared: &Shared) {
             s.active = Some(receipt.clone());
             receipt
         };
+        #[cfg(test)]
+        if let Some(hook) = lock(&shared.start_hook).as_mut() {
+            hook();
+        }
         let (attempts, work, result, external) = if shared.algorithm == ConsensusAlgorithm::OnDemand
         {
             let (count, result) = if receipt.cancelled.load(Ordering::Acquire) {

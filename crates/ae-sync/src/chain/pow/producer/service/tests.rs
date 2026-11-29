@@ -28,6 +28,7 @@ use std::{
 };
 mod local;
 mod stratum;
+mod sustained;
 use stratum::solution;
 
 static NEXT: AtomicU64 = AtomicU64::new(1);
@@ -57,6 +58,13 @@ impl Node {
         Self::with_cuckoo_config(cuckoo, Default::default())
     }
     fn with_cuckoo_config(cuckoo: bool, importer_config: chain::Config) -> Self {
+        Self::with_cuckoo_rate(cuckoo, importer_config, Default::default())
+    }
+    fn with_cuckoo_rate(
+        cuckoo: bool,
+        importer_config: chain::Config,
+        mine_rate: ae_consensus::target::MineRate,
+    ) -> Self {
         let protocol = 1;
         let directory = Temporary(std::env::temp_dir().join(format!(
             "ae-micro-scheduling-{}-{}",
@@ -131,6 +139,7 @@ impl Node {
         let db = Arc::new(db);
         let cycle = 30;
         let mut rules = crate::test_support::ledger_fixtures::rules(hash);
+        rules.expected_mine_rate = mine_rate;
         rules.admission.micro_cycle_ms = cycle;
         if cuckoo {
             rules.admission.edge_bits = ae_consensus::cuckoo::EdgeBits::new(15).unwrap();
@@ -331,6 +340,7 @@ fn configuration(
         poll_interval: Duration::from_millis(2),
     }
 }
+#[track_caller]
 fn until(mut condition: impl FnMut() -> bool) {
     let end = Instant::now() + Duration::from_secs(10);
     while !condition() {
@@ -439,6 +449,19 @@ fn boundary(phase: &str) {
             let ticks = Arc::new(AtomicU64::new(0));
             let mut cfg = node.config();
             cfg.strictly_follow_top = strict;
+            let solving = Arc::new(AtomicU64::new(0));
+            let entered = solving.clone();
+            let pause = gate.clone();
+            producer::mining::Mining::<Otp26>::on_next_worker_created(move |worker| {
+                let mut used = false;
+                worker.on_start(move || {
+                    if !used {
+                        used = true;
+                        entered.fetch_add(1, Ordering::SeqCst);
+                        generator::Clock::unix_millis(pause.as_ref());
+                    }
+                });
+            });
             let worker = producer::Worker::spawn_with_mining(
                 &node.importer,
                 node.generator(),
@@ -448,14 +471,20 @@ fn boundary(phase: &str) {
                 producer::mining::Inputs {
                     snapshots: node._snapshots.clone(),
                     config: producer::mining::Config::new(node.payer.public_key()),
-                    clock: gate.clone(),
+                    clock: Arc::new(generator::SystemClock),
                 },
             )
             .unwrap();
-            let _open_preparation = OpenPreparation(gate.clone());
+            let _open_miner = OpenPreparation(gate.clone());
             let _open_insertion = OpenPreparation(insertion_gate.clone());
             let client = worker.client();
             until(|| client.status().leader && client.status().controls_pending == 0);
+            // The native fixture queues a reply from an already running
+            // miner. Hold an accepted job, not preparation of a future job.
+            until(|| {
+                drop(outputs(&client));
+                solving.load(Ordering::SeqCst) == 1
+            });
             let mut release = if phase == "sign" {
                 let (entered, release) = keys::pause(&node.keys());
                 let guard = ReleaseSigner(Some(release));
