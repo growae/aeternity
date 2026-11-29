@@ -437,7 +437,19 @@ impl Worker {
         }
         if let Some(inflight) = self.inflight.as_mut() {
             if let Some(result) = inflight.admission.poll().cloned() {
-                let outcome = outcome(&inflight.record, result)?;
+                let outcome = if !inflight.admission.dispatched()
+                    && matches!(&result, Err(chain::Failure { error:chain::Error::Closed, progress:Some(progress) }) if progress == &chain::Report::default())
+                {
+                    // Producer replacement revoked a queued reply before any
+                    // importer accepted it. Preserve accounting continuity and
+                    // terminate that old authority without replaying the share.
+                    journal::Outcome::Rejected {
+                        reason: journal::Rejection::Stale,
+                        detail: "producer retired before importer admission".into(),
+                    }
+                } else {
+                    outcome(&inflight.record, result)?
+                };
                 retry(writer, |w| {
                     w.finish_submission(&inflight.record, outcome.clone(), self.inputs.limits)
                 })?;
@@ -475,8 +487,8 @@ impl Worker {
         match result {
             Ok(Some(admission)) => self.inflight = Some(Inflight { record, admission }),
             Ok(None) => {
-                // A control or replacement is pending; no importer request
-                // was accepted. Retain the durable solution for that owner.
+                // Queue capacity or producer replacement prevented acceptance.
+                // This attempt owns no mailbox position or importer job.
                 retry(writer, |w| {
                     w.unaccepted_submission(&record, self.inputs.limits)
                 })?;

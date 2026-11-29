@@ -30,6 +30,37 @@ impl Identity {
     }
 }
 impl Miner {
+    fn register(
+        &self,
+        candidate: &ae_stratum::candidate::Candidate,
+        producer: Option<(u64, group::GenerationId)>,
+        revision: Option<u64>,
+    ) -> Result<bool, Error> {
+        let controller = match self {
+            Self::Fixed(_) | Self::Managed(_) => return Ok(true),
+            Self::Coordinated(controller) => controller.clone(),
+            Self::Supervised(source) => {
+                let Some((owner, group)) = source.current() else {
+                    return Ok(false);
+                };
+                let Some(current) = group.current() else {
+                    return Ok(false);
+                };
+                if producer != Some((owner, current.id)) {
+                    return Ok(false);
+                }
+                current.producer
+            }
+        };
+        let Some(revision) = revision else {
+            return Ok(false);
+        };
+        match controller.register_stratum(candidate, revision) {
+            Ok(value) => Ok(value),
+            Err(producer::Error::Closed) => Ok(false),
+            Err(error) => Err(Error::ProductionController(error)),
+        }
+    }
     fn current(&self, parent: Option<ae_types::Hash256>) -> Result<Identity, Error> {
         if let Self::Supervised(source) = self {
             let Some((owner, group)) = source.current() else {
@@ -252,7 +283,7 @@ impl Worker {
             Miner::Fixed(_) | Miner::Managed(_) => None,
         };
         if let Some(controller) = controller {
-            return match controller.submit_stratum(admitter, solution, now) {
+            return match controller.queue_stratum(admitter, solution, now) {
                 Ok(value) => Ok(value),
                 Err(producer::Error::Closed) => Ok(None),
                 Err(producer::Error::Admission(error)) => Err(Error::Chain(error)),
@@ -446,6 +477,14 @@ impl Worker {
                         .map_or(Some(1), |p| p.sequence.checked_add(1))
                         .ok_or(Error::Mining("production sequence exhausted"))?;
                     let candidate = prepared.candidate().as_ref().clone();
+                    if !self.config.miner.register(
+                        &candidate,
+                        self.task_producer,
+                        self.task_candidates,
+                    )? {
+                        self.update(|s| s.stale += 1);
+                        return Ok(());
+                    }
                     let date = self.date()?;
                     let publication = retry(writer, |w| {
                         w.publish_work(epoch, sequence, candidate.clone(), date, limits)

@@ -114,14 +114,11 @@ impl<O: MapOrder + Clone + Send + Sync + 'static> Service<O> {
         completions.extend(self.control_results.drain(..).map(Completion::Control));
         if let Some(active) = self.active_control.take() {
             controls.extend(active.stop);
-            if let control::Kind::Explicit(request) = active.operation.kind {
-                completions.push(Completion::Control(request.complete(Err(Error::Closed))));
-            }
+            Self::retire_operation(active.operation.kind, &mut completions, &self.shared);
         }
-        for operation in lock(&self.shared.state).operations.drain(..) {
-            if let control::Kind::Explicit(request) = operation.kind {
-                completions.push(Completion::Control(request.complete(Err(Error::Closed))));
-            }
+        let queued: Vec<_> = lock(&self.shared.state).operations.drain(..).collect();
+        for operation in queued {
+            Self::retire_operation(operation.kind, &mut completions, &self.shared);
         }
         lock(&self.shared.state).status.controls_pending = 0;
         if let Some(signed) = self.signed.take() {
@@ -145,6 +142,32 @@ impl<O: MapOrder + Clone + Send + Sync + 'static> Service<O> {
         };
         report.poll();
         report
+    }
+    fn retire_operation(kind: control::Kind, completions: &mut Vec<Completion>, shared: &Shared) {
+        match kind {
+            control::Kind::Explicit(request) => {
+                completions.push(Completion::Control(request.complete(Err(Error::Closed))))
+            }
+            control::Kind::Stratum(request) => {
+                if request.observation.dispatched() {
+                    // Unwinding after importer acceptance must retain that
+                    // ticket exactly once, even before dispatch bookkeeping
+                    // finished. The report, not a dropped queue entry, joins it.
+                    lock(&shared.state)
+                        .stratum
+                        .get_or_insert_with(|| request.observation.clone());
+                    return;
+                }
+                request.observation.reject(chain::Error::Closed);
+                if let Some(result) = request.observation.poll() {
+                    completions.push(Completion::Stratum {
+                        solution: Box::new(request.observation.solution().clone()),
+                        result,
+                    });
+                }
+            }
+            control::Kind::Desired { .. } => (),
+        }
     }
     fn drive(&mut self) -> Result<(), Error> {
         loop {
@@ -370,6 +393,11 @@ impl<O: MapOrder + Clone + Send + Sync + 'static> Service<O> {
             }
             if next.key != self.selected.key {
                 self.sleep = None;
+            }
+            if next.key != self.selected.key
+                || event.context().origin == publication::Origin::Rollback
+            {
+                lock(&self.shared.state).stratum_candidates.clear();
             }
             self.selected = next;
             self.epoch = self.epoch.checked_add(1).ok_or(Error::Sequence)?;
@@ -608,6 +636,20 @@ impl<O: MapOrder + Clone + Send + Sync + 'static> Service<O> {
                 self.stratum_after = self.stratum_after.max(revision);
             }
         }
+        if matches!(
+            &result,
+            Err(chain::Failure {
+                error: chain::Error::CommitUncertain { .. },
+                ..
+            })
+        ) {
+            // Preserve the original uncertainty while observing any durable
+            // prefix before later controls. Absence of an acknowledgement
+            // cannot authorize overtaking or another importer submission.
+            self.stratum_after = self
+                .stratum_after
+                .max(self.importer.database().events().info().status.revision);
+        }
         self.completion = Some(Completion::Stratum {
             solution: Box::new(observation.solution().clone()),
             result,
@@ -671,12 +713,12 @@ impl<O: MapOrder + Clone + Send + Sync + 'static> Service<O> {
             // An accepted signature precedes subsequently queued explicit
             // calls, as in native synchronous sign_micro_block/handle_signed_block.
             // Supervisor desired updates and shutdown retain their own fences.
-            let explicit_waiting = self
+            let ordered_waiting = self
                 .active_control
                 .as_ref()
-                .is_some_and(|a| matches!(a.operation.kind, control::Kind::Explicit(_)));
+                .is_some_and(|a| !matches!(a.operation.kind, control::Kind::Desired { .. }));
             let allowed =
-                self.authorized(&s) || (explicit_waiting && !s.shutdown && s.status.activated);
+                self.authorized(&s) || (ordered_waiting && !s.shutdown && s.status.activated);
             if !allowed {
                 return Ok(());
             }

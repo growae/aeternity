@@ -1,6 +1,8 @@
 use super::*;
 use ae_node::{configuration::stratum::Plan, stratum::configured as stratum};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+#[path = "stratum/ordering.rs"]
+mod ordering;
 
 fn native_replacement(name: &str) -> Value {
     let rows: Value =

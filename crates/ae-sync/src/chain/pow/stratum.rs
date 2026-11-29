@@ -78,11 +78,12 @@ pub struct Admission {
     observation: Observation,
     result: Option<Result<chain::Report, chain::Failure>>,
 }
-// The producer and accounting owner observe one accepted job. Neither an
-// empty poll nor dropping one observer cancels or repeats that admission.
+// The producer and accounting owner observe one request through queued and
+// importer-accepted states. Dropping an observer never repeats admission.
 struct Receipt {
-    ticket: chain::Ticket,
+    ticket: Option<chain::Ticket>,
     result: Option<Result<chain::Report, chain::Failure>>,
+    _credit: Option<super::producer::control::Credit>,
 }
 #[derive(Clone)]
 pub(in crate::chain::pow) struct Observation {
@@ -90,18 +91,72 @@ pub(in crate::chain::pow) struct Observation {
     receipt: Arc<Mutex<Receipt>>,
 }
 impl Observation {
+    pub fn dispatched(&self) -> bool {
+        self.receipt
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .ticket
+            .is_some()
+    }
     pub fn solution(&self) -> &Sealed {
         &self.solution
     }
     pub fn poll(&self) -> Option<Result<chain::Report, chain::Failure>> {
         let mut receipt = self.receipt.lock().unwrap_or_else(|e| e.into_inner());
         if receipt.result.is_none() {
-            receipt.result = receipt.ticket.try_result();
+            receipt.result = receipt.ticket.as_mut().and_then(chain::Ticket::try_result);
         }
         receipt.result.clone()
     }
+    pub fn reject(&self, error: chain::Error) {
+        let mut receipt = self.receipt.lock().unwrap_or_else(|e| e.into_inner());
+        if receipt.ticket.is_none() && receipt.result.is_none() {
+            receipt.result = Some(Err(chain::Failure {
+                error,
+                progress: Some(chain::Report::default()),
+            }));
+        }
+    }
+    pub fn dispatch(
+        &self,
+        admitter: &Admitter,
+        now: u64,
+        strict: bool,
+    ) -> Result<(), chain::Error> {
+        let mut receipt = self.receipt.lock().unwrap_or_else(|e| e.into_inner());
+        if receipt.ticket.is_none() && receipt.result.is_none() {
+            receipt.ticket = Some((admitter.submit)(&self.solution, now, strict)?);
+        }
+        Ok(())
+    }
 }
 impl Admission {
+    pub fn dispatched(&self) -> bool {
+        self.observation.dispatched()
+    }
+    fn new(
+        solution: &Sealed,
+        ticket: Option<chain::Ticket>,
+        credit: Option<super::producer::control::Credit>,
+    ) -> Self {
+        Self {
+            observation: Observation {
+                solution: solution.clone(),
+                receipt: Arc::new(Mutex::new(Receipt {
+                    ticket,
+                    result: None,
+                    _credit: credit,
+                })),
+            },
+            result: None,
+        }
+    }
+    pub(in crate::chain::pow) fn queued(
+        solution: &Sealed,
+        credit: super::producer::control::Credit,
+    ) -> Self {
+        Self::new(solution, None, Some(credit))
+    }
     pub fn solution(&self) -> &Sealed {
         self.observation.solution()
     }
@@ -115,12 +170,21 @@ impl Admission {
         self.result()
     }
     pub fn cancel(&self) {
-        self.observation
+        let mut receipt = self
+            .observation
             .receipt
             .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .ticket
-            .cancel();
+            .unwrap_or_else(|e| e.into_inner());
+        if let Some(ticket) = &receipt.ticket {
+            ticket.cancel();
+        } else if receipt.result.is_none() {
+            // No importer job was accepted. Serialize this decision with
+            // dispatch so a cancelled queue entry can never start later.
+            receipt.result = Some(Err(chain::Failure {
+                error: chain::Error::Cancelled,
+                progress: Some(chain::Report::default()),
+            }));
+        }
     }
     pub(in crate::chain::pow) fn observe(&self) -> Observation {
         self.observation.clone()
@@ -145,24 +209,23 @@ impl<O: MapOrder + Clone + Send + Sync + 'static> Importer<O> {
         now_ms: u64,
         strictly_follow_top: bool,
     ) -> Result<Admission, chain::Error> {
+        self.stratum_ticket(solution, now_ms, strictly_follow_top)
+            .map(|ticket| Admission::new(solution, Some(ticket), None))
+    }
+    fn stratum_ticket(
+        &self,
+        solution: &Sealed,
+        now_ms: u64,
+        strictly_follow_top: bool,
+    ) -> Result<chain::Ticket, chain::Error> {
         if self.algorithm() != ae_protocol::ConsensusAlgorithm::Cuckoo {
             return Err(chain::Error::WrongConsensus);
         }
-        let ticket = if strictly_follow_top {
-            self.import_created_block_at(solution.bytes().to_vec(), now_ms, solution.parent())?
+        if strictly_follow_top {
+            self.import_created_block_at(solution.bytes().to_vec(), now_ms, solution.parent())
         } else {
-            self.import_created_block(solution.bytes().to_vec(), now_ms)?
-        };
-        Ok(Admission {
-            observation: Observation {
-                solution: solution.clone(),
-                receipt: Arc::new(Mutex::new(Receipt {
-                    ticket,
-                    result: None,
-                })),
-            },
-            result: None,
-        })
+            self.import_created_block(solution.bytes().to_vec(), now_ms)
+        }
     }
 }
 
@@ -174,7 +237,7 @@ impl Prepared {
 
 // A narrow borrowed handle for the accounting actor. The root importer owns
 // shutdown; this handle keeps the same database, policy and execution profile.
-type Submit = dyn Fn(&Sealed, u64, bool) -> Result<Admission, chain::Error> + Send + Sync;
+type Submit = dyn Fn(&Sealed, u64, bool) -> Result<chain::Ticket, chain::Error> + Send + Sync;
 type Build = dyn Fn(
         snapshots::Owner,
         ae_chain::repository::pow::key::Limits,
@@ -232,6 +295,7 @@ impl Admitter {
         strictly_follow_top: bool,
     ) -> Result<Admission, chain::Error> {
         (self.submit)(solution, now_ms, strictly_follow_top)
+            .map(|ticket| Admission::new(solution, Some(ticket), None))
     }
 }
 impl<O: MapOrder + Clone + Send + Sync + 'static> Importer<O> {
@@ -251,7 +315,7 @@ impl<O: MapOrder + Clone + Send + Sync + 'static> Importer<O> {
                 })
             }),
             submit: Arc::new(move |solution, now, strict| {
-                importer.import_stratum(solution, now, strict)
+                importer.stratum_ticket(solution, now, strict)
             }),
         }
     }

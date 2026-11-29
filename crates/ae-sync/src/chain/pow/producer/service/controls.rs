@@ -26,7 +26,7 @@ impl<O: MapOrder + Clone + Send + Sync + 'static> Service<O> {
             && self
                 .active_control
                 .as_ref()
-                .is_some_and(|a| matches!(a.operation.kind, control::Kind::Explicit(_)))
+                .is_some_and(|a| !matches!(a.operation.kind, control::Kind::Desired { .. }))
         {
             return Ok(false);
         }
@@ -156,12 +156,45 @@ impl<O: MapOrder + Clone + Send + Sync + 'static> Service<O> {
         }
         // Keep the independent shutdown fence through each bounded dispatch.
         // A blocked clock or queued request must not launch work after close.
-        let command = match &active.operation.kind {
+        let command = match &mut active.operation.kind {
             control::Kind::Desired { desired, resume } => {
                 self.reset_control(*desired, *resume, active.operation.after)?;
                 return Ok(Some(Ok(self.applied(false))));
             }
             control::Kind::Explicit(request) => request.accepted.command,
+            control::Kind::Stratum(request) => {
+                if request.observation.poll().is_none() {
+                    if !request.claimed {
+                        // A later preparation can reuse exactly the same bytes.
+                        // It cannot restore authority to a reply queued before
+                        // an earlier Stop has finished retiring that lifetime.
+                        if request.candidate_revision == fence.status.candidate_revision
+                            && fence
+                                .stratum_candidates
+                                .contains(&request.observation.solution().work_hash())
+                        {
+                            fence.stratum_candidates.clear();
+                            request.claimed = true;
+                        } else {
+                            request.observation.reject(chain::Error::Stale);
+                        }
+                    }
+                    if request.claimed {
+                        match request.observation.dispatch(
+                            &request.admitter,
+                            request.now,
+                            self.status.options.strict(),
+                        ) {
+                            Ok(()) => (),
+                            Err(chain::Error::Busy) => return Ok(None),
+                            Err(error) => request.observation.reject(error),
+                        }
+                    }
+                }
+                fence.stratum = Some(request.observation.clone());
+                fence.status.stratum_active = true;
+                return Ok(Some(Ok(self.applied(false))));
+            }
         };
         match command {
             control::Command::Start(_) if self.status.enabled => {
@@ -217,6 +250,7 @@ impl<O: MapOrder + Clone + Send + Sync + 'static> Service<O> {
                     .checked_add(1)
                     .ok_or(Error::Sequence)?;
                 fence.status.candidate_revision = self.status.candidate_revision;
+                fence.stratum_candidates.clear();
                 self.reset_control(
                     control::Desired {
                         enabled: false,

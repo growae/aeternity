@@ -23,6 +23,7 @@ pub mod mining;
 mod policy;
 mod retirement;
 mod service;
+mod stratum;
 pub use retirement::{Completion, Report};
 
 pub trait Clock: Send + 'static {
@@ -174,6 +175,7 @@ struct State {
     outputs: VecDeque<Arc<Output>>,
     operations: VecDeque<control::Operation>,
     stratum: Option<super::stratum::Observation>,
+    stratum_candidates: Vec<Hash256>,
 }
 struct Shared {
     database: Arc<ae_storage::Database>,
@@ -567,6 +569,7 @@ impl Worker {
                 shutdown: false,
                 outputs: VecDeque::new(),
                 stratum: None,
+                stratum_candidates: vec![],
                 operations: VecDeque::from([control::Operation {
                     revision: 0,
                     after: cursor.revision(),

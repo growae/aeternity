@@ -53,7 +53,7 @@ pub struct Rejected {
     pub command: Command,
 }
 #[derive(Debug)]
-struct Credit(Arc<Mutex<usize>>);
+pub(in crate::chain::pow) struct Credit(pub(in crate::chain::pow) Arc<Mutex<usize>>);
 impl Drop for Credit {
     fn drop(&mut self) {
         *lock(&self.0) -= 1;
@@ -138,6 +138,21 @@ impl Drop for Request {
 pub(super) enum Kind {
     Desired { desired: Desired, resume: bool },
     Explicit(Request),
+    Stratum(Box<Stratum>),
+}
+pub(super) struct Stratum {
+    pub observation: crate::chain::pow::stratum::Observation,
+    pub admitter: crate::chain::pow::stratum::Admitter,
+    pub now: u64,
+    pub candidate_revision: u64,
+    pub claimed: bool,
+}
+impl Drop for Stratum {
+    fn drop(&mut self) {
+        // Only queued, undispatched work can be closed here. An accepted
+        // importer ticket keeps its real result through producer retirement.
+        self.observation.reject(crate::chain::Error::Closed);
+    }
 }
 pub(super) struct Operation {
     pub revision: u64,

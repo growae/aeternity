@@ -1,9 +1,506 @@
 use super::*;
+use crate::chain::pow::producer::control;
 use ae_consensus::cuckoo::{self, solver};
 use ae_stratum::{candidate::Sealed, ingress::Solution, nonce::Nonce};
 use ae_types::Hash256;
 
 const WALL: u64 = u64::MAX - 600_000;
+
+#[test]
+fn mixed_stratum_controls_keep_arrival_order_behind_micro_work() {
+    let native: serde_json::Value = serde_json::from_str(include_str!(
+        "../../../../../../../ae-node/tests/fixtures/erlang_mixed_stratum_controls.json"
+    ))
+    .unwrap();
+    for row in native["cases"].as_array().unwrap() {
+        let phase = row["gate"].as_str().unwrap();
+        let strict = row["strict"].as_bool().unwrap();
+        let actions = row["action"].as_array().unwrap();
+        let first = actions[0].as_str().unwrap();
+        let stop = actions.iter().any(|a| a == "stop");
+        let mut node = Node::with_cuckoo(true);
+        let sealed = work(&node);
+        let (gate, entered) = commit_gate(&mut node);
+        if phase == "sign" {
+            gate.open();
+        }
+        let _open = OpenPreparation(gate.clone());
+        let ticks = Arc::new(AtomicU64::new(0));
+        let worker = start(&node, strict, &ticks);
+        let client = worker.client();
+        register(&client, &sealed);
+        let mut release = if phase == "sign" {
+            let (entered, release) = keys::pause(&node.keys());
+            let guard = ReleaseSigner(Some(release));
+            entered.recv_timeout(Duration::from_secs(5)).unwrap();
+            guard
+        } else {
+            ReleaseSigner(None)
+        };
+        node.push(1);
+        until(|| {
+            client.status().signatures == 1
+                && client.status().pending
+                && (phase == "sign" || entered.load(Ordering::SeqCst) == 1)
+        });
+        let command = if stop {
+            control::Command::Stop
+        } else {
+            control::Command::Start(control::Options {
+                strictly_follow_top: Some(!strict),
+            })
+        };
+        let admitter = node.importer.stratum_admitter();
+        let mut ticket = None;
+        if first != "stratum" {
+            ticket = Some(client.control(command).unwrap());
+        }
+        let mut admission = client
+            .queue_stratum(&admitter, &sealed, WALL)
+            .unwrap()
+            .expect("Stratum solution lost its ordered position behind accepted micro work");
+        if first == "stratum" {
+            ticket = Some(client.control(command).unwrap());
+        }
+        let ticket = ticket.unwrap();
+        ticks_after(&client, &ticks);
+        assert!(admission.poll().is_none());
+        assert!(ticket.try_result().unwrap().is_none());
+        release.open();
+        gate.open();
+        until(|| {
+            drop(outputs(&client));
+            assert!(client.status().failure.is_none(), "{:?}", client.status());
+            admission.poll().is_some() && ticket.try_result().unwrap().is_some()
+        });
+        let result = admission.result().unwrap();
+        let applied = ticket.try_result().unwrap().unwrap();
+        let applied = applied.result.as_ref().unwrap();
+        assert_eq!(applied.options.strict(), strict);
+        let invalidated = first == "stop";
+        assert_eq!(admission.dispatched(), !invalidated);
+        assert_eq!(
+            row["effects"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|e| e == "key_insert"),
+            !invalidated
+        );
+        if invalidated || strict {
+            assert_eq!(result.as_ref().unwrap_err().error, chain::Error::Stale);
+            assert_eq!(
+                result.as_ref().unwrap_err().progress,
+                Some(chain::Report::default())
+            );
+            assert!(node.db.view().unwrap().canonical_key(2).unwrap().is_none());
+        } else {
+            let report = result.as_ref().unwrap();
+            let chain::Outcome::Committed { revision } = report.accepted[0].outcome else {
+                panic!()
+            };
+            assert_eq!(
+                node.db.view().unwrap().canonical_key(2).unwrap(),
+                Some(sealed.hash())
+            );
+            if first == "stratum" {
+                assert!(applied.observed_revision >= revision);
+            } else {
+                assert!(applied.observed_revision < revision);
+            }
+        }
+        let mut report = worker.shutdown().unwrap();
+        until(|| report.poll());
+        assert!(report.status.failure.is_none());
+    }
+}
+
+fn register(client: &producer::Client, sealed: &Sealed) {
+    let mut header = sealed.header().clone();
+    header.nonce = 0;
+    header.seal = [0; 42];
+    let candidate = ae_stratum::candidate::Candidate::new(header).unwrap();
+    assert!(
+        client
+            .register_stratum(&candidate, client.status().candidate_revision)
+            .unwrap()
+    );
+}
+
+#[test]
+fn replacement_with_identical_bytes_cannot_revive_a_solution_queued_behind_stop() {
+    struct Reuse {
+        client: std::sync::Mutex<Option<producer::Client>>,
+        pause:
+            std::sync::Mutex<Option<(std::sync::mpsc::Sender<()>, std::sync::mpsc::Receiver<()>)>>,
+        candidate: ae_stratum::candidate::Candidate,
+        injected: std::sync::atomic::AtomicBool,
+    }
+    struct Clock(Arc<Reuse>);
+    impl producer::Clock for Clock {
+        fn now(&self) -> Result<(u64, Instant), producer::Error> {
+            let pair = self.0.pause.lock().unwrap().take();
+            if let Some((entered, release)) = pair {
+                entered.send(()).unwrap();
+                release.recv_timeout(Duration::from_secs(10)).unwrap();
+            }
+            if let Some(client) = self.0.client.lock().unwrap().as_ref() {
+                let revision = client.status().candidate_revision;
+                if revision > 0 && !self.0.injected.swap(true, Ordering::SeqCst) {
+                    // The completion arrives after the solution was queued,
+                    // but before its dispatch. It may publish identical bytes
+                    // (for example a fixed clock and unchanged parent).
+                    assert!(
+                        client
+                            .register_stratum(&self.0.candidate, revision)
+                            .unwrap()
+                    );
+                }
+            }
+            producer::Clock::now(&producer::SystemClock)
+        }
+    }
+    let node = Node::with_cuckoo(true);
+    let sealed = work(&node);
+    let mut header = sealed.header().clone();
+    header.nonce = 0;
+    header.seal = [0; 42];
+    let clock = Arc::new(Reuse {
+        client: std::sync::Mutex::new(None),
+        pause: std::sync::Mutex::new(None),
+        candidate: ae_stratum::candidate::Candidate::new(header).unwrap(),
+        injected: std::sync::atomic::AtomicBool::new(false),
+    });
+    let worker = producer::Worker::spawn(
+        &node.importer,
+        node.generator(),
+        node.keys(),
+        producer::Config {
+            external_key_work: true,
+            ..node.config()
+        },
+        Clock(clock.clone()),
+    )
+    .unwrap();
+    let client = worker.client();
+    until(|| {
+        drop(outputs(&client));
+        let s = client.status();
+        s.leader && s.controls_pending == 0 && !s.promotion_pending
+    });
+    register(&client, &sealed);
+    *clock.client.lock().unwrap() = Some(client.clone());
+    let (entered, entered_rx) = std::sync::mpsc::channel();
+    let (release, release_rx) = std::sync::mpsc::sync_channel(1);
+    let mut release = ReleaseSigner(Some(release));
+    *clock.pause.lock().unwrap() = Some((entered, release_rx));
+    entered_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+    let stop = client.control(control::Command::Stop).unwrap();
+    let mut admission = client
+        .queue_stratum(&node.importer.stratum_admitter(), &sealed, WALL)
+        .unwrap()
+        .unwrap();
+    release.open();
+    until(|| {
+        drop(outputs(&client));
+        admission.poll().is_some() && stop.try_result().unwrap().is_some()
+    });
+    assert!(clock.injected.load(Ordering::SeqCst));
+    assert!(
+        !admission.dispatched(),
+        "replacement bytes revived pre-Stop queued authority"
+    );
+    assert_eq!(
+        admission.result().unwrap().as_ref().unwrap_err().error,
+        chain::Error::Stale
+    );
+    assert!(node.db.view().unwrap().canonical_key(2).unwrap().is_none());
+    // Rejecting the old queue entry must leave the fresh registration intact.
+    // A newly accepted reply belongs to the current candidate lifetime.
+    let mut fresh = client
+        .queue_stratum(&node.importer.stratum_admitter(), &sealed, WALL)
+        .unwrap()
+        .unwrap();
+    until(|| {
+        drop(outputs(&client));
+        fresh.poll().is_some()
+    });
+    assert!(fresh.dispatched());
+    assert!(fresh.result().unwrap().is_ok());
+    assert_eq!(
+        node.db.view().unwrap().canonical_key(2).unwrap(),
+        Some(sealed.hash())
+    );
+    let mut report = worker.shutdown().unwrap();
+    until(|| report.poll());
+    assert!(report.status.failure.is_none());
+}
+
+#[test]
+fn uncertain_queued_stratum_keeps_its_failure_and_controls_observe_the_durable_prefix() {
+    for committed in [false, true] {
+        let mut node = Node::with_cuckoo(true);
+        let sealed = work(&node);
+        let gate = Arc::new(PreparationGate(
+            std::sync::Mutex::new(false),
+            std::sync::Condvar::new(),
+        ));
+        let _open = OpenPreparation(gate.clone());
+        let entered = Arc::new(AtomicU64::new(0));
+        let wait = gate.clone();
+        let count = entered.clone();
+        Arc::get_mut(&mut node.importer.context)
+            .unwrap()
+            .commit_hook = Some(Arc::new(move |db, update| {
+            count.fetch_add(1, Ordering::SeqCst);
+            generator::Clock::unix_millis(wait.as_ref());
+            if committed {
+                db.commit(update)?;
+            }
+            Err(repo::Error::Backend(
+                "controlled Stratum acknowledgement".into(),
+            ))
+        }));
+        let ticks = Arc::new(AtomicU64::new(0));
+        let worker = start(&node, true, &ticks);
+        let client = worker.client();
+        register(&client, &sealed);
+        let before = node.db.events().info().status.revision;
+        let mut admission = client
+            .queue_stratum(&node.importer.stratum_admitter(), &sealed, WALL)
+            .unwrap()
+            .unwrap();
+        until(|| entered.load(Ordering::SeqCst) == 1);
+        let stop = client.control(control::Command::Stop).unwrap();
+        let start = client
+            .control(control::Command::Start(Default::default()))
+            .unwrap();
+        ticks_after(&client, &ticks);
+        assert!(stop.try_result().unwrap().is_none());
+        gate.open();
+        until(|| {
+            drop(outputs(&client));
+            admission.poll().is_some() && start.try_result().unwrap().is_some()
+        });
+        assert!(matches!(
+            admission.result().unwrap().as_ref().unwrap_err().error,
+            chain::Error::CommitUncertain { .. }
+        ));
+        assert!(admission.dispatched() && node.importer.recovery_required());
+        let after = node.db.events().info().status.revision;
+        assert_eq!(after > before, committed);
+        for ticket in [&stop, &start] {
+            assert!(
+                ticket
+                    .try_result()
+                    .unwrap()
+                    .unwrap()
+                    .result
+                    .as_ref()
+                    .unwrap()
+                    .observed_revision
+                    >= after,
+                "control overtook the durable prefix after uncertain Stratum acknowledgement"
+            );
+        }
+        assert_eq!(entered.load(Ordering::SeqCst), 1);
+        assert_eq!(
+            node.db.view().unwrap().canonical_key(2).unwrap(),
+            committed.then_some(sealed.hash())
+        );
+        let mut report = worker.shutdown().unwrap();
+        until(|| report.poll());
+        assert!(report.status.failure.is_none());
+    }
+}
+
+#[test]
+fn queued_stratum_keeps_its_receipt_and_control_position_while_importer_is_full() {
+    let node = Node::with_cuckoo(true);
+    let sealed = work(&node);
+    let ticks = Arc::new(AtomicU64::new(0));
+    let worker = start(&node, false, &ticks);
+    let client = worker.client();
+    register(&client, &sealed);
+    let top = node.db.view().unwrap().status().tip.unwrap();
+    let bytes = node
+        .db
+        .view()
+        .unwrap()
+        .require_block(top)
+        .unwrap()
+        .encode()
+        .unwrap();
+    let mut held = Vec::new();
+    for _ in 0..node.importer.context.config.jobs {
+        match node.importer.import_created_block(bytes.clone(), WALL) {
+            Ok(ticket) => held.push(ticket),
+            Err(chain::Error::Busy) => break,
+            Err(error) => panic!("{error:?}"),
+        }
+    }
+    assert!(!held.is_empty());
+    assert!(matches!(
+        node.importer.import_created_block(bytes, WALL),
+        Err(chain::Error::Busy)
+    ));
+    let mut admission = client
+        .queue_stratum(&node.importer.stratum_admitter(), &sealed, WALL)
+        .unwrap()
+        .unwrap();
+    let stop = client.control(control::Command::Stop).unwrap();
+    ticks_after(&client, &ticks);
+    assert!(admission.poll().is_none());
+    assert!(stop.try_result().unwrap().is_none());
+    // Unobserved Present results own all importer credits. Releasing one is
+    // sufficient: the original queued request must retry ahead of Stop.
+    let mut present = held.pop().unwrap();
+    until(|| present.try_result().is_some());
+    until(|| {
+        drop(outputs(&client));
+        admission.poll().is_some() && stop.try_result().unwrap().is_some()
+    });
+    let result = admission.result().unwrap().as_ref().unwrap();
+    let chain::Outcome::Committed { revision } = result.accepted[0].outcome else {
+        panic!()
+    };
+    assert!(
+        stop.try_result()
+            .unwrap()
+            .unwrap()
+            .result
+            .as_ref()
+            .unwrap()
+            .observed_revision
+            >= revision
+    );
+    assert_eq!(
+        node.db.view().unwrap().canonical_key(2).unwrap(),
+        Some(sealed.hash())
+    );
+    drop(held);
+    let mut report = worker.shutdown().unwrap();
+    until(|| report.poll());
+    assert!(report.status.failure.is_none());
+}
+
+#[test]
+fn queued_stratum_cancellation_and_retained_receipts_keep_bounded_capacity() {
+    let node = Node::with_cuckoo(true);
+    let sealed = work(&node);
+    let ticks = Arc::new(AtomicU64::new(0));
+    let worker = producer::Worker::spawn(
+        &node.importer,
+        node.generator(),
+        node.keys(),
+        producer::Config {
+            external_key_work: true,
+            control_requests: 2,
+            ..node.config()
+        },
+        Ticks(ticks.clone()),
+    )
+    .unwrap();
+    let client = worker.client();
+    until(|| {
+        drop(outputs(&client));
+        let s = client.status();
+        s.leader && s.controls_pending == 0 && !s.promotion_pending
+    });
+    register(&client, &sealed);
+    let (entered, release) = keys::pause(&node.keys());
+    let mut release = ReleaseSigner(Some(release));
+    entered.recv_timeout(Duration::from_secs(5)).unwrap();
+    node.push(1);
+    until(|| client.status().micro_active);
+    let admitter = node.importer.stratum_admitter();
+    let mut a = client
+        .queue_stratum(&admitter, &sealed, WALL)
+        .unwrap()
+        .unwrap();
+    let mut b = client
+        .queue_stratum(&admitter, &sealed, WALL)
+        .unwrap()
+        .unwrap();
+    assert!(
+        client
+            .queue_stratum(&admitter, &sealed, WALL)
+            .unwrap()
+            .is_none()
+    );
+    assert!(matches!(
+        client.control(control::Command::Stop),
+        Err(control::Rejected {
+            error: control::Error::Busy,
+            ..
+        })
+    ));
+    a.cancel();
+    b.cancel();
+    for admission in [&mut a, &mut b] {
+        let error = admission.poll().unwrap().as_ref().unwrap_err();
+        assert_eq!(error.error, chain::Error::Cancelled);
+        assert_eq!(error.progress, Some(chain::Report::default()));
+    }
+    release.open();
+    until(|| {
+        drop(outputs(&client));
+        client.status().controls_pending == 0 && !client.status().stratum_active
+    });
+    assert!(
+        client
+            .queue_stratum(&admitter, &sealed, WALL)
+            .unwrap()
+            .is_none()
+    );
+    assert!(node.db.view().unwrap().canonical_key(2).unwrap().is_none());
+    drop(a);
+    let stop = client.control(control::Command::Stop).unwrap();
+    until(|| {
+        drop(outputs(&client));
+        stop.try_result().unwrap().is_some()
+    });
+    drop(b);
+    let mut report = worker.shutdown().unwrap();
+    until(|| report.poll());
+    assert!(report.status.failure.is_none());
+}
+
+#[test]
+fn shutdown_closes_undispatched_stratum_without_inventing_an_importer_result() {
+    let node = Node::with_cuckoo(true);
+    let sealed = work(&node);
+    let ticks = Arc::new(AtomicU64::new(0));
+    let worker = start(&node, false, &ticks);
+    let client = worker.client();
+    register(&client, &sealed);
+    let (entered, release) = keys::pause(&node.keys());
+    let mut release = ReleaseSigner(Some(release));
+    entered.recv_timeout(Duration::from_secs(5)).unwrap();
+    node.push(1);
+    until(|| client.status().micro_active);
+    let mut admission = client
+        .queue_stratum(&node.importer.stratum_admitter(), &sealed, WALL)
+        .unwrap()
+        .unwrap();
+    ticks_after(&client, &ticks);
+    let mut report = worker.shutdown().unwrap();
+    let result = admission.poll().unwrap().as_ref().unwrap_err();
+    assert_eq!(result.error, chain::Error::Closed);
+    assert_eq!(result.progress, Some(chain::Report::default()));
+    assert_eq!(
+        report
+            .completions
+            .iter()
+            .filter(|c| matches!(c, producer::Completion::Stratum { .. }))
+            .count(),
+        1
+    );
+    release.open();
+    until(|| report.poll());
+    assert!(report.status.failure.is_none());
+    assert!(node.db.view().unwrap().canonical_key(2).unwrap().is_none());
+}
 
 pub(super) fn solution(
     importer: &chain::Importer<Otp26>,
