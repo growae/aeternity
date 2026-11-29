@@ -54,6 +54,9 @@ impl Node {
         Self::with_cuckoo(false)
     }
     fn with_cuckoo(cuckoo: bool) -> Self {
+        Self::with_cuckoo_config(cuckoo, Default::default())
+    }
+    fn with_cuckoo_config(cuckoo: bool, importer_config: chain::Config) -> Self {
         let protocol = 1;
         let directory = Temporary(std::env::temp_dir().join(format!(
             "ae-micro-scheduling-{}-{}",
@@ -136,7 +139,7 @@ impl Node {
             db.clone(),
             crate::test_support::ledger_fixtures::execution(&network),
             rules,
-            Default::default(),
+            importer_config,
         )
         .unwrap();
         let pool = pool::worker::Worker::spawn(

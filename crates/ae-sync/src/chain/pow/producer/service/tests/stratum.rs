@@ -12,6 +12,9 @@ mod registration;
 #[path = "stratum/intake.rs"]
 mod intake;
 
+#[path = "stratum/wire.rs"]
+mod wire;
+
 #[test]
 fn mixed_stratum_controls_keep_arrival_order_behind_micro_work() {
     let native: serde_json::Value = serde_json::from_str(include_str!(
