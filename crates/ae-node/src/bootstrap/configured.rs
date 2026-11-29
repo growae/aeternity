@@ -1,6 +1,6 @@
 // One immutable startup assembly keeps the executed VM configuration paired
 // with the identity written to storage. No worker or network is started here.
-use super::{Config, Opened, genesis};
+use super::{Config, Opened, Persistence, genesis};
 use crate::configuration::{
     auxiliary,
     chain::Settings,
@@ -27,6 +27,7 @@ pub enum Error {
     Genesis(genesis::Error),
 }
 pub struct Prepared {
+    persistence: Persistence,
     dry_run: std::sync::Arc<crate::dry_run_worker::pipeline::configuration::Settings>,
     cwd: PathBuf,
     mode: Mode,
@@ -109,6 +110,7 @@ impl Prepared {
         )
         .map_err(Error::Genesis)?;
         Ok(Self {
+            persistence: persistence(resolved).map_err(Error::Resolution)?,
             dry_run: std::sync::Arc::new(
                 crate::dry_run_worker::pipeline::configuration::Settings::from_snapshot(
                     resolved.snapshot(),
@@ -135,7 +137,8 @@ impl Prepared {
     pub fn auxiliary(&self) -> &auxiliary::Loaded {
         &self.auxiliary
     }
-    pub fn open(self, path: impl AsRef<Path>, config: Config) -> Result<Open, Error> {
+    pub fn open(self, path: impl AsRef<Path>, mut config: Config) -> Result<Open, Error> {
+        config.persistence = self.persistence;
         let path = self.cwd.join(path);
         let chain = self.genesis.open(path, config).map_err(Error::Genesis)?;
         Ok(Open {
@@ -150,6 +153,17 @@ impl Prepared {
             dry_run_gas_limit: self.dry_run_gas_limit,
         })
     }
+}
+pub(crate) fn persistence(
+    resolved: &Resolved<'_>,
+) -> Result<Persistence, crate::configuration::resolution::Error> {
+    Ok(
+        if resolved.get(&["chain", "persist"])? == Some(&serde_json::Value::Bool(false)) {
+            Persistence::Memory
+        } else {
+            Persistence::Disk
+        },
+    )
 }
 impl Open {
     pub(crate) fn dry_run(

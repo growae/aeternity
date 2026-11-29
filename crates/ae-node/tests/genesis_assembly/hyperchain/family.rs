@@ -13,6 +13,13 @@ mod network_settings;
 
 #[tokio::test]
 async fn application_assembly_starts_hyperchain_from_files_and_joins_all_owners() {
+    application_assembly(true).await;
+}
+#[tokio::test]
+async fn memory_application_assembly_starts_hyperchain_and_joins_all_owners() {
+    application_assembly(false).await;
+}
+async fn application_assembly(persist: bool) {
     use ae_node::application::{Options, Prepared};
     let parent = Parent::start();
     let lab = Hc::new(8, json!({"dev_mode":true}), &parent);
@@ -46,6 +53,7 @@ async fn application_assembly_starts_hyperchain_from_files_and_joins_all_owners(
         serde_json::to_vec(&accounts).unwrap(),
     );
     let mut value = lab.config.user_map().clone();
+    value["chain"]["persist"] = json!(persist);
     value["chain"]["hard_forks"]["8"]["accounts_file"] = json!(allocation);
     value["keys"] = json!({"dir":"application-keys","peer_password":"local-test"});
     value["include_default_peers"] = json!(false);
@@ -65,6 +73,7 @@ async fn application_assembly_starts_hyperchain_from_files_and_joins_all_owners(
     let prepared =
         Prepared::load(&config, Arc::new(lab.temp.context()), &lab.profile, options).unwrap();
     let db = prepared.configured().chain().database().clone();
+    assert_eq!(db.is_persistent(), persist);
     let mut running = prepared.launch().unwrap();
     let h = running.handle();
     let servers = tokio::time::timeout(Duration::from_secs(20), running.start_http())
@@ -88,6 +97,7 @@ async fn application_assembly_starts_hyperchain_from_files_and_joins_all_owners(
     assert_eq!(db.view().unwrap().status(), before);
     assert!(servers.iter().all(|s| s.status().joined));
     assert!(!keys.info().running && !keys.info().accepting);
+    assert_eq!(lab.temp.0.join("application-chain").exists(), persist);
 }
 
 fn prepare(lab: &Hc, resources: Resources) -> node::Prepared {
@@ -384,6 +394,13 @@ async fn configured_optional_network_flags_control_actual_hyperchain_workers_and
 
 #[tokio::test]
 async fn dispatch_hyperchain_keeps_real_transfers_modes_and_exact_opened_chain() {
+    hyperchain_transfer(true).await;
+}
+#[tokio::test]
+async fn memory_hyperchain_includes_funded_transfers_in_all_modes_and_restarts_fresh() {
+    hyperchain_transfer(false).await;
+}
+async fn hyperchain_transfer(persist: bool) {
     let parent = Parent::start();
     for mode in [
         json!({}),
@@ -392,12 +409,17 @@ async fn dispatch_hyperchain_keeps_real_transfers_modes_and_exact_opened_chain()
         json!({"maintenance_mode":true}),
     ] {
         let normal = mode == json!({});
-        let lab = Hc::new(8, mode, &parent);
+        let mut lab = Hc::new(8, mode, &parent);
+        let mut value = lab.config.user_map().clone();
+        value["chain"]["persist"] = json!(persist);
+        lab.config = Configuration::from_value(value).unwrap();
         let p = prepare(&lab, Default::default());
         assert_eq!(p.family(), node::Family::Hyperchain);
         assert!(p.pow().is_none());
         let tx = transaction(p.hyperchain().unwrap());
         let db = p.configured().chain().database().clone();
+        assert_eq!(db.is_persistent(), persist);
+        let initial_status = db.view().unwrap().status();
         let identity = db.view().unwrap().identity().clone();
         let clock = Clock::new();
         let clocks = clock.clone();
@@ -464,11 +486,12 @@ async fn dispatch_hyperchain_keeps_real_transfers_modes_and_exact_opened_chain()
                 .view()
                 .unwrap()
                 .status(),
-            status
+            if persist { status } else { initial_status }
         );
+        assert_eq!(lab.temp.0.join("chain").exists(), persist);
     }
     println!(
-        "Family dispatch Hyperchain: configured supervised root, funded transfer, four modes, typed outputs and exact durable reopen"
+        "Family dispatch Hyperchain: configured supervised root, funded transfer, four modes, typed outputs and persistence={persist} reopen"
     );
 }
 

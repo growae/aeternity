@@ -81,19 +81,6 @@ impl Prepared {
         if !options.cwd.is_absolute() {
             return Err(Error::at("working directory", "absolute path required"));
         }
-        let database = options.cwd.join(&options.database);
-        for marker in ["schema.DAT", "mnesia"] {
-            if database
-                .join(marker)
-                .try_exists()
-                .map_err(|e| Error::at("database path", e))?
-            {
-                return Err(Error::at(
-                    "database format",
-                    "native Mnesia import required",
-                ));
-            }
-        }
         let snapshot = configuration
             .capture(context)
             .map_err(|e| Error::at("configuration capture", e))?;
@@ -105,6 +92,24 @@ impl Prepared {
         options: Options,
     ) -> Result<Self, Error> {
         let resolved = snapshot.resolved();
+        if bootstrap::configured::persistence(&resolved)
+            .map_err(|e| Error::at("storage configuration", e))?
+            == bootstrap::Persistence::Disk
+        {
+            let database = options.cwd.join(&options.database);
+            for marker in ["schema.DAT", "mnesia"] {
+                if database
+                    .join(marker)
+                    .try_exists()
+                    .map_err(|e| Error::at("database path", e))?
+                {
+                    return Err(Error::at(
+                        "database format",
+                        "native Mnesia import required",
+                    ));
+                }
+            }
+        }
         let stratum_directory = options.cwd.join(
             resolved
                 .data_directory("aestratum")
@@ -116,16 +121,6 @@ impl Prepared {
             configuration::stratum::Plan::resolve(&resolved, b"", &stratum_directory)
                 .map_err(|e| Error::at("Stratum configuration", e))?
                 .is_some();
-        if resolved
-            .get(&["chain", "persist"])
-            .map_err(|e| Error::at("storage configuration", e))?
-            == Some(&serde_json::json!(false))
-        {
-            return Err(Error::at(
-                "nonpersistent storage integration",
-                "not yet connected",
-            ));
-        }
         // Validate HTTP before opening storage or starting any runtime owner.
         configuration::http::startup::Startup::resolve(&resolved)
             .map_err(|e| Error::at("HTTP configuration", e))?

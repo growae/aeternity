@@ -4,7 +4,7 @@ use ae_chain::resilience;
 use ae_crypto::blake2b_256;
 use ae_trie::NodeReader;
 use ae_types::Hash256;
-use rocksdb::{DB, Direction, IteratorMode, Options, WriteBatch, WriteOptions};
+use rocksdb::{DB, Direction, Env, IteratorMode, Options, WriteBatch, WriteOptions};
 use std::{
     path::Path,
     sync::{
@@ -35,6 +35,7 @@ pub struct Notifications {
 
 pub struct Database {
     db: DB,
+    persistent: bool,
     identity: Identity,
     writer: Mutex<resilience::Snapshot>,
     policy_owner: Mutex<std::sync::Weak<policy::Inner>>,
@@ -129,6 +130,26 @@ impl Database {
     ) -> Result<Self, Error> {
         Self::open_mode(path, identity, config, recovery, false)
     }
+    // Every open owns a separate memory environment. RocksDB retains the
+    // environment through OptionsMustOutliveDB, including background work.
+    pub fn open_in_memory(
+        identity: Identity,
+        config: ReadConfig,
+        recovery: repo::rollback::Limits,
+    ) -> Result<Self, Error> {
+        Self::open_in_memory_with_notifications(identity, config, recovery, Default::default())
+    }
+    pub fn open_in_memory_with_notifications(
+        identity: Identity,
+        config: ReadConfig,
+        recovery: repo::rollback::Limits,
+        notifications: Notifications,
+    ) -> Result<Self, Error> {
+        Self::open_configured(None, identity, config, recovery, false, notifications)
+    }
+    pub fn is_persistent(&self) -> bool {
+        self.persistent
+    }
     fn open_mode(
         path: impl AsRef<Path>,
         identity: Identity,
@@ -137,7 +158,7 @@ impl Database {
         importing: bool,
     ) -> Result<Self, Error> {
         Self::open_configured(
-            path,
+            Some(path.as_ref()),
             identity,
             config,
             recovery,
@@ -170,10 +191,17 @@ impl Database {
         recovery: repo::rollback::Limits,
         notifications: Notifications,
     ) -> Result<Self, Error> {
-        Self::open_configured(path, identity, config, recovery, false, notifications)
+        Self::open_configured(
+            Some(path.as_ref()),
+            identity,
+            config,
+            recovery,
+            false,
+            notifications,
+        )
     }
     fn open_configured(
-        path: impl AsRef<Path>,
+        path: Option<&Path>,
         identity: Identity,
         config: ReadConfig,
         recovery: repo::rollback::Limits,
@@ -194,9 +222,18 @@ impl Database {
         o.set_write_buffer_size(16 * 1024 * 1024);
         o.set_max_write_buffer_number(2);
         o.set_max_background_jobs(2);
-        let path = path.as_ref();
-        let db = DB::open(&o, path).map_err(backend)?;
+        if path.is_none() {
+            o.set_env(&Env::mem_env().map_err(backend)?);
+        }
+        // rocksdb 0.24 calls std::fs::create_dir_all even with a memory Env.
+        // Use the already-existing filesystem root as the virtual DB name,
+        // never the user's database directory. All DB files and locks live
+        // exclusively inside this open's memory environment.
+        // The memory filesystem requires an absolute name. The dot prevents
+        // RocksDB from treating root-prefixed "//MANIFEST" names as UNC paths.
+        let db = DB::open(&o, path.unwrap_or(Path::new("/."))).map_err(backend)?;
         if !importing
+            && let Some(path) = path
             && db.get(replay::PROGRESS).map_err(backend)?.is_none()
             && replay::has_marker(path)?
         {
@@ -262,6 +299,7 @@ impl Database {
         let result = Self {
             instrumentation: Default::default(),
             db,
+            persistent: path.is_some(),
             identity,
             writer: Mutex::new(Default::default()),
             policy_owner: Mutex::new(Default::default()),

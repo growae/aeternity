@@ -325,23 +325,16 @@ fn foreground_arguments_and_native_database_guard_fail_without_mutation() {
         assert!(!lab.0.join("chain").exists());
     }
     let original = lab.config();
-    for (name, phase) in [
-        ("stratum", "Stratum configuration"),
-        ("temporary", "nonpersistent storage integration"),
-    ] {
+    {
         let mut config = original.clone();
-        if name == "stratum" {
-            config["stratum"] = json!({"enabled":true});
-        } else {
-            config["chain"]["persist"] = json!(false);
-        }
+        config["stratum"] = json!({"enabled":true});
         lab.write("node.json", &config);
-        let mut process = Process::spawn(&lab, lab.command(), name);
+        let mut process = Process::spawn(&lab, lab.command(), "stratum");
         process.wait(false);
         assert!(
             std::fs::read_to_string(&process.log)
                 .unwrap()
-                .contains(phase)
+                .contains("Stratum configuration")
         );
         assert!(!lab.0.join("chain").exists());
     }
@@ -436,11 +429,19 @@ fn foreground_http_reuses_connections_and_preserves_pipelined_dry_run_requests()
 
 #[test]
 fn foreground_stratum_creates_and_reuses_reward_keys_serves_tcp_and_joins_on_signal() {
+    stratum_startup(true);
+}
+#[test]
+fn foreground_memory_stratum_starts_and_reuses_reward_keys_without_a_chain_directory() {
+    stratum_startup(false);
+}
+fn stratum_startup(persist: bool) {
     let lab = Lab::new("pow_cuckoo", false);
     let reservation = TcpListener::bind("0.0.0.0:0").unwrap();
     let port = reservation.local_addr().unwrap().port();
     drop(reservation);
     let mut config = lab.config();
+    config["chain"]["persist"] = json!(persist);
     config["mining"]
         .as_object_mut()
         .unwrap()
@@ -496,12 +497,15 @@ fn foreground_stratum_creates_and_reuses_reward_keys_serves_tcp_and_joins_on_sig
         line.clear();
         assert_eq!(socket.read_line(&mut line).unwrap(), 0);
         drop(TcpListener::bind(address).unwrap());
+        assert_eq!(lab.0.join("chain").exists(), persist);
     }
 }
 
 #[path = "application/stratum.rs"]
 mod stratum;
 
+#[path = "application/memory.rs"]
+mod memory;
 #[path = "application/miners.rs"]
 mod miners;
 #[path = "application/on_demand.rs"]

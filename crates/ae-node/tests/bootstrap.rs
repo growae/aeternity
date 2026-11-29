@@ -66,6 +66,52 @@ fn execution() -> Hash256 {
     ae_crypto::blake2b_256(b"node-bootstrap-test-execution-profile")
 }
 #[test]
+fn memory_genesis_supports_all_families_without_reading_or_creating_the_database_path() {
+    for value in [
+        json!({}),
+        json!({"chain":{"consensus":{"0":{"type":"on_demand"}}}}),
+        json!({"chain":{"consensus":{"0":{"type":"hyperchain","config":{"genesis_start_time":1000}}},"hard_forks":{"7":0}}}),
+    ] {
+        let tmp = Temp::new();
+        let s = settings(value, b"memory_genesis");
+        let initial = trees();
+        let config = Config {
+            persistence: ae_node::bootstrap::Persistence::Memory,
+            ..Default::default()
+        };
+        let first = Opened::open(&tmp.0, s.clone(), &initial, execution(), config.clone()).unwrap();
+        assert!(!tmp.0.exists());
+        assert!(!first.database().is_persistent());
+        let view = first.database().view().unwrap();
+        view.verify_tip().unwrap();
+        assert_eq!(
+            view.require_record(first.identity().genesis).unwrap().roots,
+            Roots::of(&initial)
+        );
+        let mut changed = initial.clone();
+        changed
+            .accounts
+            .enter(&Account::new(AccountPublicKey([2; 32]), 654321.into()))
+            .unwrap();
+        // The same nominal path can hold two independent in-memory chains.
+        let second =
+            Opened::open(&tmp.0, s.clone(), &changed, execution(), config.clone()).unwrap();
+        assert_ne!(first.identity(), second.identity());
+        assert_eq!(
+            view.require_record(first.identity().genesis).unwrap().roots,
+            Roots::of(&initial)
+        );
+        drop(view);
+        drop(first);
+        drop(second);
+        std::fs::write(&tmp.0, b"unusable-db-path").unwrap();
+        let fresh = Opened::open(&tmp.0, s, &initial, execution(), config).unwrap();
+        fresh.database().view().unwrap().verify_tip().unwrap();
+        assert_eq!(std::fs::read(&tmp.0).unwrap(), b"unusable-db-path");
+        std::fs::remove_file(&tmp.0).unwrap();
+    }
+}
+#[test]
 fn durable_genesis_reopen_preserves_state_and_revision_for_both_families() {
     for (value, family) in [
         (json!({}), ConsensusType::Pow),

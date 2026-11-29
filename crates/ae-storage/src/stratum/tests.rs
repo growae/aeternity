@@ -56,6 +56,37 @@ fn commit(w: &mut Writer, c: Vec<Command>) -> Commit {
     w.commit(w.version().unwrap(), c).unwrap()
 }
 #[test]
+fn memory_journal_preserves_snapshots_and_worker_restarts_but_not_database_reopens() {
+    let open = || {
+        Arc::new(
+            Database::open_in_memory(identity(), Default::default(), Default::default()).unwrap(),
+        )
+    };
+    let db = open();
+    let snapshot = db.stratum(Default::default()).unwrap();
+    let mut writer = Writer::start(db.clone(), Default::default()).unwrap();
+    commit(&mut writer, vec![Command::Round, share(1)]);
+    assert_eq!(snapshot.version().revision(), 0);
+    assert!(
+        snapshot
+            .query(|tx| tx.records(Table::Shares))
+            .unwrap()
+            .is_empty()
+    );
+    let expected = rows(&db);
+    assert!(!expected.is_empty());
+    let version = writer.version().unwrap();
+    drop(writer);
+    let writer = Writer::start(db.clone(), Default::default()).unwrap();
+    assert_eq!(writer.version().unwrap(), version);
+    assert_eq!(rows(&db), expected);
+    assert!(rows(&open()).is_empty());
+    drop(writer);
+    drop(snapshot);
+    drop(db);
+    assert!(rows(&open()).is_empty());
+}
+#[test]
 fn allocation_atomic_updates_snapshots_and_exclusive_ownership_survive_reopen() {
     let t = Temp::new();
     let db = database(&t);

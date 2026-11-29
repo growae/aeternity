@@ -1,4 +1,4 @@
-// Durable genesis publication, after pure startup configuration is fixed.
+// Genesis publication, after pure startup configuration is fixed.
 use crate::configuration::chain::{self, Settings};
 use ae_chain::repository::{self as repository, Identity, ReadConfig, ledger};
 use ae_codec::headers::KeyHeader;
@@ -30,9 +30,16 @@ impl From<repository::Error> for Error {
 }
 #[derive(Debug, Clone, Default)]
 pub struct Config {
+    pub persistence: Persistence,
     pub read: ReadConfig,
     pub recovery: repository::rollback::Limits,
     pub genesis: ledger::Limits,
+}
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Persistence {
+    #[default]
+    Disk,
+    Memory,
 }
 pub struct Opened {
     settings: Settings,
@@ -61,12 +68,17 @@ impl Opened {
             .map_err(Error::Configuration)?;
         let genesis = settings.genesis_header(state_hash);
         config.read.mode = identity.header_mode();
-        let database = Arc::new(Database::open_with_recovery_limits(
-            path,
-            identity.clone(),
-            config.read,
-            config.recovery,
-        )?);
+        let database = Arc::new(match config.persistence {
+            Persistence::Disk => Database::open_with_recovery_limits(
+                path,
+                identity.clone(),
+                config.read,
+                config.recovery,
+            )?,
+            Persistence::Memory => {
+                Database::open_in_memory(identity.clone(), config.read, config.recovery)?
+            }
+        });
         {
             let view = database.view()?;
             if view.status().tip.is_none() {
