@@ -6,6 +6,9 @@ use ae_types::Hash256;
 
 const WALL: u64 = u64::MAX - 600_000;
 
+#[path = "stratum/registration.rs"]
+mod registration;
+
 #[test]
 fn mixed_stratum_controls_keep_arrival_order_behind_micro_work() {
     let native: serde_json::Value = serde_json::from_str(include_str!(
@@ -120,11 +123,15 @@ fn register(client: &producer::Client, sealed: &Sealed) {
     header.nonce = 0;
     header.seal = [0; 42];
     let candidate = ae_stratum::candidate::Candidate::new(header).unwrap();
-    assert!(
-        client
-            .register_stratum(&candidate, client.status().candidate_revision)
-            .unwrap()
-    );
+    let registration = client
+        .register_stratum(&candidate, client.status().candidate_revision)
+        .unwrap()
+        .unwrap();
+    until(|| {
+        drop(outputs(client));
+        registration.poll().is_some()
+    });
+    assert_eq!(registration.poll(), Some(Ok(true)));
 }
 
 #[test]
@@ -154,6 +161,7 @@ fn replacement_with_identical_bytes_cannot_revive_a_solution_queued_behind_stop(
                         client
                             .register_stratum(&self.0.candidate, revision)
                             .unwrap()
+                            .is_some()
                     );
                 }
             }

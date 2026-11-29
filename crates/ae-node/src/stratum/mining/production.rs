@@ -24,6 +24,16 @@ struct Identity {
     owner: u64,
     candidate_revision: Option<u64>,
 }
+enum RegistrationAttempt {
+    Unmanaged,
+    Accepted(producer::Registration),
+    Busy,
+    Stale,
+}
+struct Registration {
+    candidate: ae_stratum::candidate::Candidate,
+    ticket: Option<producer::Registration>,
+}
 impl Identity {
     fn token(&self) -> Option<(u64, group::GenerationId)> {
         self.producer.map(|p| (self.owner, p))
@@ -35,29 +45,30 @@ impl Miner {
         candidate: &ae_stratum::candidate::Candidate,
         producer: Option<(u64, group::GenerationId)>,
         revision: Option<u64>,
-    ) -> Result<bool, Error> {
+    ) -> Result<RegistrationAttempt, Error> {
         let controller = match self {
-            Self::Fixed(_) | Self::Managed(_) => return Ok(true),
+            Self::Fixed(_) | Self::Managed(_) => return Ok(RegistrationAttempt::Unmanaged),
             Self::Coordinated(controller) => controller.clone(),
             Self::Supervised(source) => {
                 let Some((owner, group)) = source.current() else {
-                    return Ok(false);
+                    return Ok(RegistrationAttempt::Stale);
                 };
                 let Some(current) = group.current() else {
-                    return Ok(false);
+                    return Ok(RegistrationAttempt::Stale);
                 };
                 if producer != Some((owner, current.id)) {
-                    return Ok(false);
+                    return Ok(RegistrationAttempt::Stale);
                 }
                 current.producer
             }
         };
         let Some(revision) = revision else {
-            return Ok(false);
+            return Ok(RegistrationAttempt::Stale);
         };
         match controller.register_stratum(candidate, revision) {
-            Ok(value) => Ok(value),
-            Err(producer::Error::Closed) => Ok(false),
+            Ok(Some(ticket)) => Ok(RegistrationAttempt::Accepted(ticket)),
+            Ok(None) => Ok(RegistrationAttempt::Busy),
+            Err(producer::Error::Closed) => Ok(RegistrationAttempt::Stale),
             Err(error) => Err(Error::ProductionController(error)),
         }
     }
@@ -208,6 +219,7 @@ pub struct Status {
     pub feed_gaps: u64,
     pub cleanups: u64,
     pub waiting_broadcast: bool,
+    pub waiting_registration: bool,
     pub last_error: Option<String>,
     pub last: Option<journal::Publication>,
 }
@@ -243,6 +255,7 @@ pub struct Report {
     pub status: Status,
     pub last_preparation: Option<Result<Prepared, ae_sync::chain::pow::stratum::Error>>,
     pub pending_publication: Option<journal::Publication>,
+    pub last_registration: Option<Result<bool, producer::Error>>,
 }
 pub(super) struct Worker {
     pub shared: Arc<Shared>,
@@ -256,6 +269,8 @@ pub(super) struct Worker {
     source_candidates: Option<u64>,
     task_candidates: Option<u64>,
     last: Option<Result<Prepared, ae_sync::chain::pow::stratum::Error>>,
+    registering: Option<Registration>,
+    last_registration: Option<Result<bool, producer::Error>>,
     pending: Option<journal::Publication>,
     retry_at: Instant,
     cleanup_at: Instant,
@@ -342,6 +357,8 @@ impl Worker {
             source_candidates: identity.candidate_revision,
             task_candidates: None,
             last: None,
+            registering: None,
+            last_registration: None,
             pending: None,
             retry_at: Instant::now(),
             cleanup_at,
@@ -371,9 +388,19 @@ impl Worker {
     }
     pub fn stop(&mut self) {
         self.shared.stop();
+        self.cancel_registration();
         if let Some(task) = &self.task {
             task.request_cancel();
         }
+    }
+    fn cancel_registration(&mut self) {
+        if let Some(registration) = self.registering.take()
+            && let Some(ticket) = registration.ticket
+        {
+            ticket.cancel();
+            self.last_registration = ticket.poll();
+        }
+        self.update(|s| s.waiting_registration = false);
     }
     // Retire conductor authority without restarting Stratum accounting or TCP.
     // Accepted admissions/payouts keep their existing tickets; only unclaimed
@@ -398,6 +425,7 @@ impl Worker {
         if self.source_producer != identity.token()
             || self.source_candidates != identity.candidate_revision
         {
+            self.cancel_registration();
             if let Some(task) = &self.task {
                 task.request_cancel();
             }
@@ -470,35 +498,10 @@ impl Worker {
             self.last = Some(Prepared::from_completion(done));
             match self.last.as_ref().expect("completed preparation") {
                 Ok(prepared) if usable && frame.top == Some(prepared.parent()) => {
-                    let sequence = frame
-                        .info
-                        .last
-                        .as_ref()
-                        .map_or(Some(1), |p| p.sequence.checked_add(1))
-                        .ok_or(Error::Mining("production sequence exhausted"))?;
-                    let candidate = prepared.candidate().as_ref().clone();
-                    if !self.config.miner.register(
-                        &candidate,
-                        self.task_producer,
-                        self.task_candidates,
-                    )? {
-                        self.update(|s| s.stale += 1);
-                        return Ok(());
-                    }
-                    let date = self.date()?;
-                    let publication = retry(writer, |w| {
-                        w.publish_work(epoch, sequence, candidate.clone(), date, limits)
-                    })?;
-                    self.update(|s| {
-                        s.last = Some(publication.clone());
-                        s.published += u64::from(publication.published);
+                    self.registering = Some(Registration {
+                        candidate: prepared.candidate().as_ref().clone(),
+                        ticket: None,
                     });
-                    self.refresh_requested = false;
-                    if publication.published {
-                        self.pending = Some(publication);
-                    } else {
-                        self.update(|s| s.stale += 1);
-                    }
                 }
                 Ok(_) => self.update(|s| s.stale += 1),
                 Err(_) if !usable && running => self.update(|s| s.stale += 1),
@@ -506,6 +509,9 @@ impl Worker {
                 Err(_) => {}
             }
         }
+        self.poll_registration(writer, epoch, limits, &frame, usable)?;
+        let waiting = self.registering.is_some();
+        self.update(|s| s.waiting_registration = waiting);
         if !running {
             return Ok(());
         }
@@ -570,7 +576,11 @@ impl Worker {
             // the next tick instead of launching a duplicate preparation.
             return Ok(());
         }
-        if self.task.is_some() || frame.info.counts[0] != 0 || frame.info.counts[1] != 0 {
+        if self.task.is_some()
+            || self.registering.is_some()
+            || frame.info.counts[0] != 0
+            || frame.info.counts[1] != 0
+        {
             return Ok(());
         }
         let needs = frame.info.active.is_empty()
@@ -613,6 +623,97 @@ impl Worker {
         }
         Ok(())
     }
+    fn poll_registration(
+        &mut self,
+        writer: &mut storage::Writer,
+        epoch: &journal::Epoch,
+        limits: journal::Limits,
+        frame: &journal::Frame,
+        usable: bool,
+    ) -> Result<(), Error> {
+        if !usable {
+            if self.registering.is_some() {
+                self.cancel_registration();
+                self.update(|s| s.stale += 1);
+            }
+            return Ok(());
+        }
+        let Some(mut registration) = self.registering.take() else {
+            return Ok(());
+        };
+        let result = if let Some(ticket) = &registration.ticket {
+            ticket.poll()
+        } else {
+            if frame.top != Some(registration.candidate.parent()) {
+                self.update(|s| s.stale += 1);
+                return Ok(());
+            }
+            if Instant::now() < self.retry_at {
+                self.registering = Some(registration);
+                return Ok(());
+            }
+            match self.config.miner.register(
+                &registration.candidate,
+                self.task_producer,
+                self.task_candidates,
+            )? {
+                RegistrationAttempt::Unmanaged => Some(Ok(true)),
+                RegistrationAttempt::Accepted(ticket) => {
+                    let result = ticket.poll();
+                    registration.ticket = Some(ticket);
+                    result
+                }
+                RegistrationAttempt::Busy => {
+                    self.backoff("Stratum candidate registration capacity".into());
+                    self.registering = Some(registration);
+                    return Ok(());
+                }
+                RegistrationAttempt::Stale => Some(Ok(false)),
+            }
+        };
+        let Some(result) = result else {
+            self.registering = Some(registration);
+            return Ok(());
+        };
+        self.last_registration = Some(result.clone());
+        match result {
+            Ok(true) => (),
+            Ok(false) | Err(producer::Error::Closed) => {
+                self.update(|s| s.stale += 1);
+                return Ok(());
+            }
+            Err(error) => return Err(Error::ProductionController(error)),
+        }
+        // Only an acknowledged registration may enter the durable work journal.
+        // A queued receipt remains owned across pressure and never gets requeued.
+        let sequence = frame
+            .info
+            .last
+            .as_ref()
+            .map_or(Some(1), |p| p.sequence.checked_add(1))
+            .ok_or(Error::Mining("production sequence exhausted"))?;
+        let date = self.date()?;
+        let publication = retry(writer, |w| {
+            w.publish_work(
+                epoch,
+                sequence,
+                registration.candidate.clone(),
+                date,
+                limits,
+            )
+        })?;
+        self.update(|s| {
+            s.last = Some(publication.clone());
+            s.published += u64::from(publication.published);
+        });
+        self.refresh_requested = false;
+        if publication.published {
+            self.pending = Some(publication);
+        } else {
+            self.update(|s| s.stale += 1);
+        }
+        Ok(())
+    }
     #[cfg(test)]
     pub(super) fn task_finished(&self) -> bool {
         self.task
@@ -635,6 +736,7 @@ impl Worker {
             status: self.shared.status(),
             last_preparation: self.last.take(),
             pending_publication: self.pending.take(),
+            last_registration: self.last_registration.take(),
         }
     }
 }

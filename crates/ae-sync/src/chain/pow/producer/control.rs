@@ -139,6 +139,7 @@ pub(super) enum Kind {
     Desired { desired: Desired, resume: bool },
     Explicit(Request),
     Stratum(Box<Stratum>),
+    Register(Box<super::stratum::Register>),
 }
 pub(super) struct Stratum {
     pub observation: crate::chain::pow::stratum::Observation,

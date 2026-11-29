@@ -162,6 +162,12 @@ impl<O: MapOrder + Clone + Send + Sync + 'static> Service<O> {
                 return Ok(Some(Ok(self.applied(false))));
             }
             control::Kind::Explicit(request) => request.accepted.command,
+            control::Kind::Register(request) => {
+                // The consumed event prefix has updated selected already;
+                // the public status snapshot is synchronized after this call.
+                request.apply(&mut fence, self.selected.top, self.selected.key);
+                return Ok(Some(Ok(self.applied(false))));
+            }
             control::Kind::Stratum(request) => {
                 if request.observation.poll().is_none() {
                     if !request.claimed {

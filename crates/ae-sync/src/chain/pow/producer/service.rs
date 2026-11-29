@@ -166,6 +166,7 @@ impl<O: MapOrder + Clone + Send + Sync + 'static> Service<O> {
                     });
                 }
             }
+            control::Kind::Register(request) => drop(request),
             control::Kind::Desired { .. } => (),
         }
     }

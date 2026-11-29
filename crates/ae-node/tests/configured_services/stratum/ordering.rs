@@ -46,6 +46,25 @@ impl Drop for Release {
     }
 }
 
+struct RegistrationClocks {
+    producer: Arc<Pause>,
+    preparation: Arc<super::Gate>,
+}
+impl group::Clocks for RegistrationClocks {
+    fn generator(&self, _: u64) -> Arc<dyn generator::Clock> {
+        Arc::new(generator::SystemClock)
+    }
+    fn producer(&self, _: u64) -> Box<dyn producer::Clock> {
+        Box::new(Clock(self.producer.clone()))
+    }
+    fn preparation(&self, _: u64) -> Arc<dyn generator::Clock> {
+        self.preparation.clone()
+    }
+    fn second(&self) -> u64 {
+        0
+    }
+}
+
 fn prepared(lab: &Lab) -> Prepared {
     let cfg = Configuration::from_value(json!({
         "fork_management":{"network_id":"ae_configured_services"},
@@ -282,5 +301,141 @@ async fn durable_stratum_submission_orders_controls_and_accounts_each_real_solut
             assert_root_joined(&exit);
             assert!(exit.status.failure.is_none(), "{:?}", exit.status);
         }
+    }
+}
+
+#[tokio::test]
+async fn durable_candidate_registration_waits_for_capacity_and_survives_stop_and_replacement() {
+    for action in ["publish", "stop", "replace", "capacity"] {
+        let lab = Lab::new();
+        let p = prepared(&lab);
+        let mut config = configuration(&lab);
+        config.transport.session.edge_bits = 15;
+        let pause = Arc::new(Pause(Mutex::new(None)));
+        let (prepared_entered, prepared_rx) = mpsc::channel();
+        let (preparation_release, preparation_rx) = mpsc::channel();
+        let mut preparation_release = Release(Some(preparation_release));
+        let running = root::launch(
+            p,
+            settings(&lab, config),
+            Arc::new(RegistrationClocks {
+                producer: pause.clone(),
+                preparation: Arc::new(super::Gate(Mutex::new(Some((
+                    prepared_entered,
+                    preparation_rx,
+                ))))),
+            }),
+            || Ok(Default::default()),
+        )
+        .unwrap();
+        let h = running.handle();
+        root_ready(&h, 1).await;
+        prepared_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+        let owner = h.stratum().unwrap();
+        let mining = owner.accounting.mining().unwrap();
+        let epoch = mining.epoch();
+        let group = h.production().unwrap().current().unwrap();
+        let producer = group.producer;
+        let generation = group.id;
+        until(|| {
+            drain(&h);
+            let s = producer.status();
+            s.controls_pending == 0 && !s.promotion_pending
+        })
+        .await;
+        let (entered, entered_rx) = mpsc::channel();
+        let (release, release_rx) = mpsc::channel();
+        let mut release = Release(Some(release));
+        *pause.0.lock().unwrap() = Some((entered, release_rx));
+        entered_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+        let revision = producer.status().request_revision;
+        let mut controls = vec![];
+        if action == "stop" {
+            controls.push(h.control(control::Command::Stop).unwrap());
+        } else if action == "capacity" {
+            loop {
+                match h.control(control::Command::Start(Default::default())) {
+                    Ok(ticket) => controls.push(ticket),
+                    Err(root::Error::Control(control::Error::Busy)) => break,
+                    Err(error) => panic!("{error:?}"),
+                }
+                assert!(controls.len() <= 128);
+            }
+            assert!(!controls.is_empty());
+        }
+        preparation_release.open();
+        until(|| {
+            let s = mining.production_status().unwrap();
+            s.waiting_registration
+                && s.preparing.is_none()
+                && if action == "capacity" {
+                    s.retries > 0
+                } else {
+                    producer.status().request_revision == revision + controls.len() as u64 + 1
+                }
+        })
+        .await;
+        assert_eq!(mining.production_status().unwrap().published, 0);
+        assert_eq!(mining.production_status().unwrap().broadcasts, 0);
+        assert!(mining.info().unwrap().active.is_empty());
+        if action == "replace" {
+            producer.request_shutdown();
+        }
+        release.open();
+        if action == "capacity" {
+            until(|| {
+                drain(&h);
+                controls.iter().all(|t| t.try_result().unwrap().is_some())
+            })
+            .await;
+            // Completed requests still hold credits through their receipts.
+            let retries = mining.production_status().unwrap().retries;
+            until(|| {
+                drain(&h);
+                mining.production_status().unwrap().retries > retries
+            })
+            .await;
+            assert_eq!(mining.production_status().unwrap().published, 0);
+            assert_eq!(
+                producer.status().request_revision,
+                revision + controls.len() as u64
+            );
+            drop(controls.pop());
+        }
+        until(|| {
+            drain(&h);
+            mining.production_status().unwrap().published == 1
+                && mining.production_status().unwrap().broadcasts == 1
+                && (action != "replace"
+                    || h.production()
+                        .unwrap()
+                        .current()
+                        .is_some_and(|g| g.id != generation))
+        })
+        .await;
+        if action == "publish" {
+            assert_eq!(producer.status().request_revision, revision + 1);
+        }
+        if action == "stop" {
+            assert!(
+                controls[0]
+                    .try_result()
+                    .unwrap()
+                    .unwrap()
+                    .result
+                    .as_ref()
+                    .unwrap()
+                    .stop_mining
+            );
+            assert_eq!(producer.status().candidate_revision, 1);
+        }
+        assert!(!mining.production_status().unwrap().waiting_registration);
+        assert_eq!(mining.info().unwrap().active.len(), 1);
+        assert_eq!(mining.epoch(), epoch);
+        assert_eq!(h.status().stratum_starts, 1);
+        drop(controls);
+        let report = running.shutdown().await.unwrap();
+        assert_root_joined(&report);
+        assert!(report.status.failure.is_none(), "{:?}", report.status);
     }
 }

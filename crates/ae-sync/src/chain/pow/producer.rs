@@ -25,6 +25,7 @@ mod retirement;
 mod service;
 mod stratum;
 pub use retirement::{Completion, Report};
+pub use stratum::Registration;
 
 pub trait Clock: Send + 'static {
     fn now(&self) -> Result<(u64, Instant), Error>;
