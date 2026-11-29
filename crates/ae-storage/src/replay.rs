@@ -164,6 +164,9 @@ pub struct Archive {
     limits: Limits,
 }
 fn read_bounded(path: &Path, limit: usize) -> Result<Vec<u8>, Failure> {
+    if !std::fs::metadata(path)?.is_file() {
+        return Err(interchange::Error::Malformed("archive file type").into());
+    }
     let file = File::open(path)?;
     if file.metadata()?.len() > limit as u64 {
         return Err(Error::ResourceLimit.into());
@@ -225,6 +228,23 @@ impl Replay {
         config: ReadConfig,
         limits: Limits,
     ) -> Result<Self, Failure> {
+        Self::open_with_recovery_limits(
+            path,
+            identity,
+            manifest,
+            config,
+            limits,
+            Default::default(),
+        )
+    }
+    pub fn open_with_recovery_limits(
+        path: impl AsRef<Path>,
+        identity: Identity,
+        manifest: Manifest,
+        config: ReadConfig,
+        limits: Limits,
+        recovery: repo::rollback::Limits,
+    ) -> Result<Self, Failure> {
         manifest.validate(limits)?;
         if identity.network != manifest.network || identity.genesis != manifest.genesis {
             return Err(Error::Identity.into());
@@ -245,10 +265,16 @@ impl Replay {
             if meta.file_type().is_symlink() || !meta.is_dir() {
                 return Err(Error::NotEmpty.into());
             }
-            if !path.join("CURRENT").is_file()
-                && !marker.is_file()
-                && std::fs::read_dir(path)?.next().is_some()
-            {
+            // Opening RocksDB can change its files even when the subsequent
+            // identity check fails. Only our durable ownership marker permits
+            // resuming in a nonempty directory, including one with CURRENT.
+            let owned = match std::fs::symlink_metadata(&marker) {
+                Ok(meta) if meta.is_file() && meta.len() == 0 => true,
+                Ok(_) => return Err(Error::NotEmpty.into()),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => false,
+                Err(e) => return Err(e.into()),
+            };
+            if !owned && std::fs::read_dir(path)?.next().is_some() {
                 return Err(Error::NotEmpty.into());
             }
         }
@@ -273,7 +299,7 @@ impl Replay {
             }
             File::open(path)?.sync_all()?;
         }
-        let db = Database::open_mode(path, identity, config, Default::default(), true)?;
+        let db = Database::open_mode(path, identity, config, recovery, true)?;
         let progress = match db.db.get(PROGRESS).map_err(backend)? {
             Some(bytes) => {
                 let stored = db

@@ -2,13 +2,14 @@ use super::*;
 use configuration::{Discovery, resolution::Directories};
 use std::{collections::BTreeMap, ffi::OsString, path::Path};
 
-pub const USAGE: &str = "Usage: ae-node --execution-profile PROFILE.json [--config FILE] [--database DIR] [--resource-dir DIR] [--release-home DIR] [--network-id ID] [--dry-run-worker FILE]\nRun the Rust node in the foreground. SIGINT or SIGTERM requests joined shutdown.\nThe execution profile and release resources are explicit inputs; mainnet compatibility validation remains incomplete.";
+pub const USAGE: &str = "Usage: ae-node --execution-profile PROFILE.json [--config FILE] [--database DIR] [--resource-dir DIR] [--release-home DIR] [--network-id ID] [--dry-run-worker FILE]\n       ae-node import --archive DIR --execution-profile PROFILE.json [--config FILE] [--database DIR] [--resource-dir DIR] [--release-home DIR] [--network-id ID]\nRun the Rust node in the foreground, or replay a verified archive into a separate persistent database without starting network services. Repeating import resumes durable progress. SIGINT or SIGTERM requests joined shutdown or interrupts import between committed blocks.\nThe execution profile and release resources are explicit inputs; mainnet compatibility validation remains incomplete.";
 
 // Parsing is pure; --help and invalid arguments cannot open a database.
 #[derive(Debug)]
 pub enum Command {
     Help,
     Run(Box<Arguments>),
+    Import(Box<ImportArguments>),
 }
 #[derive(Debug)]
 pub struct Arguments {
@@ -20,9 +21,24 @@ pub struct Arguments {
     pub network: Option<Vec<u8>>,
     pub worker: Option<PathBuf>,
 }
+#[derive(Debug)]
+pub struct ImportArguments {
+    pub archive: PathBuf,
+    pub arguments: Arguments,
+}
+struct Loaded {
+    configuration: Configuration,
+    context: Arc<Context>,
+    specification: Specification,
+    options: Options,
+}
 impl Command {
     pub fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Self, Error> {
-        let args: Vec<_> = args.into_iter().collect();
+        let mut args: Vec<_> = args.into_iter().collect();
+        let import = args.first().is_some_and(|s| s == "import");
+        if import {
+            args.remove(0);
+        }
         if args.len() == 1 && matches!(args[0].to_str(), Some("--help" | "-h")) {
             return Ok(Self::Help);
         }
@@ -32,16 +48,17 @@ impl Command {
             let key = key
                 .to_str()
                 .filter(|k| {
-                    matches!(
-                        *k,
-                        "--execution-profile"
-                            | "--config"
-                            | "--database"
-                            | "--resource-dir"
-                            | "--release-home"
-                            | "--network-id"
-                            | "--dry-run-worker"
-                    )
+                    (import && *k == "--archive")
+                        || matches!(
+                            *k,
+                            "--execution-profile"
+                                | "--config"
+                                | "--database"
+                                | "--resource-dir"
+                                | "--release-home"
+                                | "--network-id"
+                                | "--dry-run-worker"
+                        )
                 })
                 .ok_or_else(|| Error::at("arguments", "unknown option"))?
                 .to_owned();
@@ -65,7 +82,7 @@ impl Command {
                     .map_err(|_| Error::at("network id", "UTF-8 required"))
             })
             .transpose()?;
-        Ok(Self::Run(Box::new(Arguments {
+        let arguments = Arguments {
             profile,
             network,
             config: values.remove("--config").map(Into::into),
@@ -73,7 +90,19 @@ impl Command {
             resources: values.remove("--resource-dir").map(Into::into),
             release_home: values.remove("--release-home").map(Into::into),
             worker: values.remove("--dry-run-worker").map(Into::into),
-        })))
+        };
+        if import {
+            let archive = values
+                .remove("--archive")
+                .ok_or_else(|| Error::at("arguments", "import archive required"))?
+                .into();
+            Ok(Self::Import(Box::new(ImportArguments {
+                archive,
+                arguments,
+            })))
+        } else {
+            Ok(Self::Run(Box::new(arguments)))
+        }
     }
 }
 impl Arguments {
@@ -83,6 +112,20 @@ impl Arguments {
         environment: &BTreeMap<OsString, OsString>,
         executable: &Path,
     ) -> Result<Prepared, Error> {
+        let loaded = self.load(cwd, environment, executable)?;
+        Prepared::load(
+            &loaded.configuration,
+            loaded.context,
+            &loaded.specification,
+            loaded.options,
+        )
+    }
+    fn load(
+        self,
+        cwd: &Path,
+        environment: &BTreeMap<OsString, OsString>,
+        executable: &Path,
+    ) -> Result<Loaded, Error> {
         let home = environment
             .get(&OsString::from("HOME"))
             .map(PathBuf::from)
@@ -153,6 +196,30 @@ impl Arguments {
             cuckoo: Some(release.join("lib/aecuckoo/bin")),
             prebuilt: Some(release.join("lib/aecuckooprebuilt/bin")),
         };
-        Prepared::load(&configuration, context, &specification, options)
+        Ok(Loaded {
+            configuration,
+            context,
+            specification,
+            options,
+        })
+    }
+}
+impl ImportArguments {
+    pub fn prepare(
+        self,
+        cwd: &Path,
+        environment: &BTreeMap<OsString, OsString>,
+        executable: &Path,
+        limits: super::import::Limits,
+    ) -> Result<super::import::Prepared, Error> {
+        let loaded = self.arguments.load(cwd, environment, executable)?;
+        super::import::Prepared::load(
+            &loaded.configuration,
+            loaded.context,
+            &loaded.specification,
+            loaded.options,
+            self.archive,
+            limits,
+        )
     }
 }

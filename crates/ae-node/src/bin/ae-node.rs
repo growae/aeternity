@@ -21,11 +21,11 @@ fn main() -> ExitCode {
             println!("{USAGE}");
             return ExitCode::SUCCESS;
         }
-        Ok(Command::Run(args)) => args,
         Err(error) => {
             eprintln!("{error}\n{USAGE}");
             return ExitCode::from(2);
         }
+        Ok(command) => command,
     };
     let runtime = match tokio::runtime::Builder::new_current_thread()
         .enable_all()
@@ -37,13 +37,87 @@ fn main() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    match runtime.block_on(run(*command)) {
-        Ok(()) => ExitCode::SUCCESS,
+    let result = match command {
+        Command::Run(args) => runtime.block_on(run(*args)).map(|()| ExitCode::SUCCESS),
+        Command::Import(args) => runtime.block_on(import(*args)),
+        Command::Help => unreachable!("handled before runtime startup"),
+    };
+    match result {
+        Ok(code) => code,
         Err(error) => {
             eprintln!("{error}");
             ExitCode::FAILURE
         }
     }
+}
+async fn import(
+    arguments: application::command::ImportArguments,
+) -> Result<ExitCode, Box<dyn std::error::Error>> {
+    use ae_storage::replay::Phase;
+    #[cfg(unix)]
+    let mut terminate = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
+    #[cfg(unix)]
+    let mut interrupt = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::interrupt())?;
+    let shutdown = async {
+        #[cfg(unix)]
+        {
+            tokio::select! { _ = terminate.recv() => 143, _ = interrupt.recv() => 130 }
+        }
+        #[cfg(not(unix))]
+        {
+            let _ = tokio::signal::ctrl_c().await;
+            130
+        }
+    };
+    tokio::pin!(shutdown);
+    let prepared = arguments.prepare(
+        &std::env::current_dir()?,
+        &std::env::vars_os().collect(),
+        &std::env::current_exe()?,
+        Default::default(),
+    )?;
+    let mut import = prepared.start()?;
+    fn status(import: &application::import::Import, event: &str) -> serde_json::Value {
+        let progress = import.progress();
+        let manifest = import.manifest();
+        let phase = match progress.phase {
+            Phase::Replay => "replay",
+            Phase::Verify => "verify",
+            Phase::Complete => "complete",
+        };
+        serde_json::json!({"event":event,"manifest":hex::encode(manifest.id().0),"network_id":String::from_utf8_lossy(&manifest.network),"blocks":progress.blocks,"total_blocks":manifest.blocks,"chunk":progress.chunk,"phase":phase,"height":manifest.height,"anchor":hex::encode(manifest.anchor.0)})
+    }
+    emit(status(&import, "import_started"))?;
+    let mut last = std::time::Instant::now();
+    while import.progress().phase != Phase::Complete {
+        // Yield to the signal driver before accepting the next bounded block
+        // or verification page. A committed prefix remains resumable on exit.
+        tokio::select! {
+            biased;
+            code = &mut shutdown => {
+                emit(status(&import, "import_interrupted"))?;
+                return Ok(ExitCode::from(code));
+            }
+            _ = tokio::task::yield_now() => (),
+        }
+        let now = u64::try_from(
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)?
+                .as_millis(),
+        )?;
+        let prior = import.progress().phase;
+        import.step(1, now)?;
+        if import.progress().phase != Phase::Complete
+            && (prior != import.progress().phase || last.elapsed() >= Duration::from_secs(1))
+        {
+            emit(status(&import, "import_progress"))?;
+            last = std::time::Instant::now();
+        }
+    }
+    let complete = status(&import, "import_complete");
+    drop(import.finish()?);
+    emit(complete)?;
+    Ok(ExitCode::SUCCESS)
 }
 async fn run(arguments: application::command::Arguments) -> Result<(), Box<dyn std::error::Error>> {
     // Install handlers before opening storage or launching children.

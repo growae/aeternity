@@ -1,0 +1,335 @@
+use super::*;
+use ae_chain::interchange::Manifest;
+use ae_node::application::{command, import};
+use ae_storage::replay::Phase;
+use std::{collections::BTreeMap, ffi::OsString, sync::LazyLock};
+
+static NATIVE: LazyLock<Value> = LazyLock::new(|| {
+    serde_json::from_str(include_str!(
+        "../../../ae-storage/tests/fixtures/erlang_replay.json"
+    ))
+    .unwrap()
+});
+
+fn fixture(index: usize) -> (Lab, Manifest) {
+    let lab = Lab::new("pow_cuckoo", true);
+    let row = &NATIVE["networks"][index];
+    let mut config = lab.config();
+    config["fork_management"]["network_id"] = row["network"].clone();
+    config["chain"]
+        .as_object_mut()
+        .unwrap()
+        .remove("hard_forks");
+    config["system"]
+        .as_object_mut()
+        .unwrap()
+        .remove("custom_prefunded_accs_file");
+    lab.write("node.json", &config);
+    let (name, accounts) = if index == 0 {
+        (
+            "accounts.json",
+            include_str!("../../../ae-state/data/mainnet_accounts.json"),
+        )
+    } else {
+        (
+            "accounts_uat.json",
+            include_str!("../../../ae-state/data/uat_accounts.json"),
+        )
+    };
+    let genesis = lab.0.join("resources/aecore/.genesis");
+    std::fs::create_dir_all(&genesis).unwrap();
+    std::fs::write(genesis.join(name), accounts).unwrap();
+    let archive = lab.0.join("archive");
+    std::fs::create_dir(&archive).unwrap();
+    let manifest = hex::decode(row["manifest"].as_str().unwrap()).unwrap();
+    std::fs::write(archive.join("manifest.rlp"), &manifest).unwrap();
+    for (i, bytes) in row["chunks"].as_array().unwrap().iter().enumerate() {
+        std::fs::write(
+            archive.join(format!("{i:08}.rlp")),
+            hex::decode(bytes.as_str().unwrap()).unwrap(),
+        )
+        .unwrap();
+    }
+    (
+        lab,
+        Manifest::decode(&manifest, Default::default()).unwrap(),
+    )
+}
+fn arguments(lab: &Lab) -> Vec<OsString> {
+    let mut args = vec!["import".into(), "--archive".into(), "archive".into()];
+    args.extend(lab.command().get_args().map(OsString::from));
+    args
+}
+fn prepare(
+    lab: &Lab,
+    limits: import::Limits,
+) -> Result<import::Prepared, ae_node::application::Error> {
+    let command::Command::Import(args) = command::Command::parse(arguments(lab)).unwrap() else {
+        panic!()
+    };
+    args.prepare(
+        &lab.0,
+        &BTreeMap::from([("HOME".into(), lab.0.clone().into())]),
+        std::path::Path::new(env!("CARGO_BIN_EXE_ae-node")),
+        limits,
+    )
+}
+fn source(lab: &Lab) -> BTreeMap<OsString, Vec<u8>> {
+    std::fs::read_dir(lab.0.join("archive"))
+        .unwrap()
+        .map(|entry| {
+            let entry = entry.unwrap();
+            (entry.file_name(), std::fs::read(entry.path()).unwrap())
+        })
+        .collect()
+}
+fn now() -> u64 {
+    u64::try_from(
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_millis(),
+    )
+    .unwrap()
+}
+fn import_command(lab: &Lab) -> Command {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_ae-node"));
+    command
+        .current_dir(&lab.0)
+        .env_clear()
+        .env("HOME", &lab.0)
+        .args(arguments(lab));
+    command
+}
+fn terminal(process: &Process) -> Value {
+    loop {
+        let event = process
+            .lines
+            .recv_timeout(Duration::from_secs(20))
+            .unwrap_or_else(|e| panic!("{e}: {}", std::fs::read_to_string(&process.log).unwrap()));
+        match event["event"].as_str().unwrap() {
+            "import_progress" => (),
+            "import_complete" | "import_interrupted" => return event,
+            _ => panic!("unexpected import event: {event}"),
+        }
+    }
+}
+
+#[test]
+fn native_archive_import_resumes_with_configured_execution_and_verified_roots() {
+    for index in 0..2 {
+        let (lab, manifest) = fixture(index);
+        let original = source(&lab);
+        let prepared = prepare(&lab, Default::default()).unwrap();
+        let identity = prepared.identity().clone();
+        assert!(!lab.0.join("chain").exists());
+        let mut import = prepared.start().unwrap();
+        import.step(1, now()).unwrap();
+        assert_eq!(import.progress().blocks, 1);
+        let expected = import.progress().clone();
+        drop(import);
+        assert!(matches!(
+            ae_storage::Database::open(lab.0.join("chain"), identity.clone()),
+            Err(ae_chain::repository::Error::IncompleteImport)
+        ));
+        let mut import = prepare(
+            &lab,
+            import::Limits {
+                page: ae_trie::scan::PageLimits {
+                    nodes: 1,
+                    ..Default::default()
+                },
+                ..Default::default()
+            },
+        )
+        .unwrap()
+        .start()
+        .unwrap();
+        assert_eq!(import.progress(), &expected);
+        while import.progress().phase == Phase::Replay {
+            import.step(2, now()).unwrap();
+        }
+        import.step(1, now()).unwrap();
+        let progress = import.progress().clone();
+        drop(import);
+        let mut import = prepare(&lab, Default::default()).unwrap().start().unwrap();
+        assert_eq!(import.progress(), &progress);
+        while import.progress().phase != Phase::Complete {
+            import.step(1, now()).unwrap();
+        }
+        let db = import.finish().unwrap();
+        let view = db.view().unwrap();
+        assert_eq!(view.identity(), &identity);
+        assert_eq!(view.status().tip, Some(manifest.anchor));
+        assert_eq!(
+            view.require_record(manifest.anchor).unwrap().roots,
+            manifest.roots
+        );
+        assert_eq!(
+            view.canonical_key(manifest.height).unwrap(),
+            Some(manifest.anchor_key)
+        );
+        drop(view);
+        drop(db);
+        let command::Command::Run(args) =
+            command::Command::parse(lab.command().get_args().map(OsString::from)).unwrap()
+        else {
+            panic!()
+        };
+        let opened = args
+            .prepare(
+                &lab.0,
+                &BTreeMap::from([("HOME".into(), lab.0.clone().into())]),
+                std::path::Path::new(env!("CARGO_BIN_EXE_ae-node")),
+            )
+            .unwrap();
+        assert_eq!(opened.configured().chain().identity(), &identity);
+        assert_eq!(
+            opened
+                .configured()
+                .chain()
+                .database()
+                .view()
+                .unwrap()
+                .status()
+                .tip,
+            Some(manifest.anchor)
+        );
+        drop(opened);
+        assert_eq!(source(&lab), original);
+    }
+}
+
+#[test]
+fn foreground_native_archive_import_completes_without_starting_node_services() {
+    for index in 0..2 {
+        let (lab, manifest) = fixture(index);
+        let original = source(&lab);
+        let occupied = TcpListener::bind("127.0.0.1:0").unwrap();
+        let mut config = lab.config();
+        config["http"]["external"]["port"] = json!(occupied.local_addr().unwrap().port());
+        config["mining"]["autostart"] = json!(true);
+        lab.write("node.json", &config);
+        for run in 0..2 {
+            let mut process = Process::spawn(&lab, import_command(&lab), &format!("import-{run}"));
+            let started = process.event("import_started");
+            assert_eq!(started["total_blocks"], manifest.blocks);
+            let completed = terminal(&process);
+            assert_eq!(completed["event"], "import_complete");
+            assert_eq!(completed["blocks"], manifest.blocks);
+            assert_eq!(completed["anchor"], hex::encode(manifest.anchor.0));
+            assert_eq!(completed["phase"], "complete");
+            process.wait(true);
+        }
+        assert_eq!(source(&lab), original);
+        assert!(!lab.0.join("keys").exists());
+    }
+}
+
+#[test]
+fn foreground_native_archive_import_interrupts_and_resumes_a_committed_prefix() {
+    let (lab, manifest) = fixture(0);
+    let original = source(&lab);
+    let mut process = Process::spawn(&lab, import_command(&lab), "import-interrupt");
+    process.event("import_started");
+    process.signal(rustix::process::Signal::TERM);
+    let stopped = terminal(&process);
+    // Completion can win the signal race. Both outcomes must describe a
+    // durable state, with an interrupted prefix unavailable to normal startup.
+    let complete = stopped["event"] == "import_complete";
+    process.wait(complete);
+    let prepared = prepare(&lab, Default::default()).unwrap();
+    let identity = prepared.identity().clone();
+    if !complete {
+        assert_eq!(process.child.try_wait().unwrap().unwrap().code(), Some(143));
+        assert!(matches!(
+            ae_storage::Database::open(lab.0.join("chain"), identity),
+            Err(ae_chain::repository::Error::IncompleteImport)
+        ));
+    }
+    let import = prepared.start().unwrap();
+    assert_eq!(
+        import.progress().blocks,
+        stopped["blocks"].as_u64().unwrap()
+    );
+    drop(import);
+    let mut process = Process::spawn(&lab, import_command(&lab), "import-resume");
+    process.event("import_started");
+    let completed = terminal(&process);
+    assert_eq!(completed["event"], "import_complete");
+    assert_eq!(completed["blocks"], manifest.blocks);
+    process.wait(true);
+    assert_eq!(source(&lab), original);
+}
+
+#[test]
+fn native_archive_import_rejects_wrong_identity_corruption_and_overlapping_paths() {
+    let (lab, _) = fixture(0);
+    let original = source(&lab);
+    let mut config = lab.config();
+    config["fork_management"]["network_id"] = json!("ae_uat");
+    std::fs::write(
+        lab.0.join("resources/aecore/.genesis/accounts_uat.json"),
+        include_str!("../../../ae-state/data/uat_accounts.json"),
+    )
+    .unwrap();
+    lab.write("node.json", &config);
+    assert_eq!(
+        prepare(&lab, Default::default()).err().unwrap().phase,
+        "import identity"
+    );
+    assert!(!lab.0.join("chain").exists());
+    config["fork_management"]["network_id"] = json!("ae_mainnet");
+    config["chain"]["persist"] = json!(false);
+    lab.write("node.json", &config);
+    assert_eq!(
+        prepare(&lab, Default::default()).err().unwrap().phase,
+        "import destination"
+    );
+    config["chain"]["persist"] = json!(true);
+    lab.write("node.json", &config);
+    std::os::unix::fs::symlink(lab.0.join("archive"), lab.0.join("chain")).unwrap();
+    assert_eq!(
+        prepare(&lab, Default::default()).err().unwrap().phase,
+        "import destination"
+    );
+    std::fs::remove_file(lab.0.join("chain")).unwrap();
+    std::fs::write(lab.0.join("archive/00000000.rlp"), b"corrupt").unwrap();
+    let mut import = prepare(&lab, Default::default()).unwrap().start().unwrap();
+    assert_eq!(import.step(1, now()).err().unwrap().phase, "import chunk");
+    assert_eq!(import.progress().blocks, 0);
+    drop(import);
+    for (name, bytes) in &original {
+        std::fs::write(lab.0.join("archive").join(name), bytes).unwrap();
+    }
+    let mut import = prepare(&lab, Default::default()).unwrap().start().unwrap();
+    import.step(1, now()).unwrap();
+    assert_eq!(import.progress().blocks, 1);
+    drop(import);
+    let mut changed = profile::default_value();
+    changed["fate_mixing"] = json!(if changed["fate_mixing"] == "crc32c" {
+        "jenkins"
+    } else {
+        "crc32c"
+    });
+    lab.write("profile.json", &changed);
+    assert_eq!(
+        prepare(&lab, Default::default())
+            .unwrap()
+            .start()
+            .err()
+            .unwrap()
+            .phase,
+        "import database"
+    );
+    lab.write("profile.json", &profile::default_value());
+    let import = prepare(&lab, Default::default()).unwrap().start().unwrap();
+    assert_eq!(import.progress().blocks, 1);
+    drop(import);
+    lab.write("profile.json", &json!({}));
+    assert_eq!(
+        prepare(&lab, Default::default()).err().unwrap().phase,
+        "execution profile"
+    );
+    assert_eq!(source(&lab), original);
+}

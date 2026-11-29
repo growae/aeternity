@@ -569,6 +569,35 @@ fn forged_anchor_or_invalid_pow_cannot_complete_even_with_correct_checksums() {
     assert_eq!(r.progress().blocks, 1);
 }
 #[test]
+fn foreign_rocksdb_is_rejected_before_any_file_can_be_modified() {
+    let t = Temp::new();
+    let db = rocksdb::DB::open_default(&t.0).unwrap();
+    db.put(b"foreign", b"preserve this database").unwrap();
+    drop(db);
+    let snapshot = || {
+        std::fs::read_dir(&t.0)
+            .unwrap()
+            .map(|entry| {
+                let entry = entry.unwrap();
+                (entry.file_name(), std::fs::read(entry.path()).unwrap())
+            })
+            .collect::<std::collections::BTreeMap<_, _>>()
+    };
+    let before = snapshot();
+    assert!(matches!(
+        Replay::open(
+            &t.0,
+            identity(Network::Mainnet),
+            manifest(Network::Mainnet),
+            Default::default(),
+            Default::default()
+        ),
+        Err(Failure::Repository(repo::Error::NotEmpty))
+    ));
+    assert_eq!(snapshot(), before);
+}
+
+#[test]
 fn existing_chain_and_wrong_network_are_rejected_without_changing_logical_state() {
     let n = Network::Mainnet;
     let t = Temp::new();
