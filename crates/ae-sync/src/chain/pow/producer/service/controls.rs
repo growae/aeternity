@@ -33,6 +33,34 @@ impl<O: MapOrder + Clone + Send + Sync + 'static> Service<O> {
         let after = self.admission_after();
         if let Some(active) = &mut self.active_control {
             active.operation.after = active.operation.after.max(after);
+            if let control::Kind::Import(request) = &active.operation.kind
+                && let Some(result) = request.poll()
+            {
+                let report = match &result {
+                    Ok(report) => Some(report),
+                    Err(failure) => failure.progress.as_ref(),
+                };
+                for accepted in report.into_iter().flat_map(|r| &r.accepted) {
+                    if let chain::Outcome::Committed { revision } = accepted.outcome {
+                        active.operation.after = active.operation.after.max(revision);
+                        self.intake_after = self.intake_after.max(revision);
+                    }
+                }
+                if matches!(
+                    &result,
+                    Err(chain::Failure { progress: None, .. }
+                        | chain::Failure {
+                            error: chain::Error::CommitUncertain { .. },
+                            ..
+                        })
+                ) {
+                    active.operation.after = active
+                        .operation
+                        .after
+                        .max(self.importer.database().events().info().status.revision);
+                    self.intake_after = self.intake_after.max(active.operation.after);
+                }
+            }
         }
         if let Some(after) = self.active_control.as_ref().map(|a| a.operation.after)
             && !self.events(now, Some(after))?
@@ -57,8 +85,12 @@ impl<O: MapOrder + Clone + Send + Sync + 'static> Service<O> {
                 self.status.applied_revision = active.operation.revision;
                 lock(&self.shared.state).status.controls_pending -= 1;
                 self.sync(true);
-                if let control::Kind::Explicit(request) = active.operation.kind {
-                    self.control_results.push_back(request.complete(result));
+                match active.operation.kind {
+                    control::Kind::Explicit(request) => {
+                        self.control_results.push_back(request.complete(result))
+                    }
+                    control::Kind::Import(request) => request.complete(),
+                    _ => (),
                 }
             }
         }
@@ -162,6 +194,15 @@ impl<O: MapOrder + Clone + Send + Sync + 'static> Service<O> {
                 return Ok(Some(Ok(self.applied(false))));
             }
             control::Kind::Explicit(request) => request.accepted.command,
+            control::Kind::Import(request) => {
+                if !request.started() {
+                    request.dispatch();
+                    // Observe the actual committed/uncertain prefix on the
+                    // next step before acknowledging this original intake.
+                    return Ok(None);
+                }
+                return Ok(request.poll().map(|_| Ok(self.applied(false))));
+            }
             control::Kind::Register(request) => {
                 // The consumed event prefix has updated selected already;
                 // the public status snapshot is synchronized after this call.

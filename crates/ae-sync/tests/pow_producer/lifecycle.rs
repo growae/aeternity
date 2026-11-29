@@ -372,7 +372,7 @@ fn own_micro_commit_enforces_the_monotonic_sleep_before_next_signature() {
 }
 
 #[test]
-fn real_top_change_discards_a_signature_accepted_for_the_old_parent() {
+fn received_micro_waits_for_accepted_signing_and_keeps_queued_stop_order() {
     for queued_stop in [false, true] {
         let node = Node::new(1, false);
         node.push(1);
@@ -403,38 +403,54 @@ fn real_top_change_discards_a_signature_accepted_for_the_old_parent() {
         let block = Block::Micro(competing);
         let hash = block.hash().unwrap();
         let (now, _) = producer::Clock::now(&producer::SystemClock).unwrap();
+        let before = client.status().request_revision;
         let mut ticket = node
             .importer
             .import_block(block.encode().unwrap(), now)
             .unwrap();
+        until(|| client.status().request_revision > before);
+        assert!(ticket.try_result().is_none());
+        assert_eq!(node.db.view().unwrap().status().revision, 2);
         let mut result = None;
         until(|| {
+            gate.step();
             result = ticket.try_result();
             result.is_some()
         });
-        assert!(result.unwrap().is_ok());
-        gate.reach(&client, |s| s.discarded == 1);
+        let received = result.unwrap().unwrap();
+        let chain::Outcome::Committed { revision } = received.accepted[0].outcome else {
+            panic!("{received:?}")
+        };
+        assert_eq!(received.accepted[0].hash, hash);
+        let output = client.front().unwrap();
+        let producer::Completion::Admitted {
+            hash: produced,
+            result: Ok(own),
+            ..
+        } = &output.completion
+        else {
+            panic!("{:?}", output.completion)
+        };
+        let chain::Outcome::Committed { revision: earlier } = own.accepted[0].outcome else {
+            panic!("{own:?}")
+        };
+        assert!(earlier < revision);
         if let Some(ticket) = &control {
             gate.reach(&client, |_| ticket.try_result().unwrap().is_some());
-            assert!(
-                ticket
-                    .try_result()
-                    .unwrap()
-                    .unwrap()
-                    .result
-                    .as_ref()
-                    .unwrap()
-                    .stop_mining
-            );
+            let result = ticket.try_result().unwrap().unwrap();
+            let applied = result.result.as_ref().unwrap();
+            assert!(applied.stop_mining);
+            assert!(applied.observed_revision >= earlier);
+            assert!(applied.observed_revision < revision);
         }
-        assert_eq!(client.status().admissions, 0);
-        assert_eq!(client.status().top, hash);
+        assert_eq!(client.status().admissions, 1);
+        assert_eq!(client.status().discarded, 0);
+        assert_eq!(client.status().top, *produced);
         let report = stop(worker, &gate);
-        assert!(matches!(
-            report.outputs[0].completion,
-            producer::Completion::Discarded { result: Ok(_), .. }
-        ));
-        assert_eq!(node.db.view().unwrap().status().tip, Some(hash));
+        assert!(report.status.failure.is_none());
+        let view = node.db.view().unwrap();
+        assert_eq!(view.status().tip, Some(*produced));
+        assert_eq!(view.require_block(hash).unwrap(), block);
     }
 }
 

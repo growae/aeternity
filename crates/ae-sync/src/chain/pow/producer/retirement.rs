@@ -99,6 +99,7 @@ pub struct Report {
     pub generator_stop_rejected: Option<generator::RequestError>,
     pub(super) pending: Option<Pending>,
     pub(super) stratum: Option<super::super::stratum::Observation>,
+    pub(super) imports: Vec<intake::Request>,
     pub(super) generator: Vec<generator::Ticket>,
     pub mining: Option<mining::Retirement>,
     pub(super) _lease: ProducerLease,
@@ -116,6 +117,14 @@ impl Report {
         }
     }
     pub(in crate::chain::pow) fn poll_owned(&mut self) -> Result<bool, on_demand::service::Error> {
+        self.imports.retain(|request| {
+            if request.poll().is_some() {
+                request.complete();
+                false
+            } else {
+                true
+            }
+        });
         if let Some(commands) = &mut self.commands {
             commands.poll()?;
         }
@@ -162,6 +171,7 @@ impl Report {
         self.commands.as_ref().is_none_or(|r| r.is_settled())
             && self.pending.is_none()
             && self.stratum.is_none()
+            && self.imports.is_empty()
             && self.generator.is_empty()
             && self
                 .mining

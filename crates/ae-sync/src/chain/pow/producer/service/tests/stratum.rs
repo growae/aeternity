@@ -9,6 +9,9 @@ const WALL: u64 = u64::MAX - 600_000;
 #[path = "stratum/registration.rs"]
 mod registration;
 
+#[path = "stratum/intake.rs"]
+mod intake;
+
 #[test]
 fn mixed_stratum_controls_keep_arrival_order_behind_micro_work() {
     let native: serde_json::Value = serde_json::from_str(include_str!(

@@ -27,6 +27,7 @@ pub(super) struct Service<O> {
     micro_after: u64,
     stratum_after: u64,
     local_after: u64,
+    intake_after: u64,
     generator_pending: Option<(bool, generator::Ticket)>,
     promote: Option<AccountPublicKey>,
     ready: Option<Arc<generator::Candidate<O>>>,
@@ -72,6 +73,7 @@ impl<O: MapOrder + Clone + Send + Sync + 'static> Service<O> {
             micro_after: 0,
             stratum_after: 0,
             local_after: 0,
+            intake_after: 0,
             generator_pending: None,
             promote: None,
             ready: None,
@@ -111,14 +113,20 @@ impl<O: MapOrder + Clone + Send + Sync + 'static> Service<O> {
             Err(e) => Some(e),
         };
         let mut completions: Vec<_> = self.completion.take().into_iter().collect();
+        let mut imports = Vec::new();
         completions.extend(self.control_results.drain(..).map(Completion::Control));
         if let Some(active) = self.active_control.take() {
             controls.extend(active.stop);
-            Self::retire_operation(active.operation.kind, &mut completions, &self.shared);
+            Self::retire_operation(
+                active.operation.kind,
+                &mut completions,
+                &self.shared,
+                &mut imports,
+            );
         }
         let queued: Vec<_> = lock(&self.shared.state).operations.drain(..).collect();
         for operation in queued {
-            Self::retire_operation(operation.kind, &mut completions, &self.shared);
+            Self::retire_operation(operation.kind, &mut completions, &self.shared, &mut imports);
         }
         lock(&self.shared.state).status.controls_pending = 0;
         if let Some(signed) = self.signed.take() {
@@ -136,6 +144,7 @@ impl<O: MapOrder + Clone + Send + Sync + 'static> Service<O> {
             generator_stop_rejected: stop_rejected,
             pending: self.pending,
             stratum: lock(&self.shared.state).stratum.take(),
+            imports,
             generator: controls,
             mining,
             _lease: self.lease.take().expect("producer lease"),
@@ -143,7 +152,12 @@ impl<O: MapOrder + Clone + Send + Sync + 'static> Service<O> {
         report.poll();
         report
     }
-    fn retire_operation(kind: control::Kind, completions: &mut Vec<Completion>, shared: &Shared) {
+    fn retire_operation(
+        kind: control::Kind,
+        completions: &mut Vec<Completion>,
+        shared: &Shared,
+        imports: &mut Vec<intake::Request>,
+    ) {
         match kind {
             control::Kind::Explicit(request) => {
                 completions.push(Completion::Control(request.complete(Err(Error::Closed))))
@@ -167,6 +181,11 @@ impl<O: MapOrder + Clone + Send + Sync + 'static> Service<O> {
                 }
             }
             control::Kind::Register(request) => drop(request),
+            control::Kind::Import(request) => {
+                if request.dispatched() {
+                    imports.push(*request);
+                }
+            }
             control::Kind::Desired { .. } => (),
         }
     }
@@ -616,6 +635,7 @@ impl<O: MapOrder + Clone + Send + Sync + 'static> Service<O> {
         self.micro_after
             .max(self.stratum_after)
             .max(self.local_after)
+            .max(self.intake_after)
     }
     fn poll_stratum(&mut self) {
         if self.completion.is_some() {

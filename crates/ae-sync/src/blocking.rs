@@ -155,7 +155,95 @@ pub struct Reservation {
     slot: OwnedSemaphorePermit,
     bytes: OwnedSemaphorePermit,
 }
+// A logical job may yield between bounded blocking steps without releasing its
+// original input/output quota or occupying a worker while another owner acts.
+#[derive(Clone)]
+pub(crate) struct Executor(std::sync::Weak<Inner>);
+pub(crate) struct Deferred<T> {
+    sender: Option<oneshot::Sender<Response<T>>>,
+    credits: Option<Credits>,
+    cancel: Cancellation,
+    _work: WorkGuard,
+}
+impl<T: Send + 'static> Deferred<T> {
+    pub fn cancellation(&self) -> Cancellation {
+        self.cancel.clone()
+    }
+    pub fn complete(mut self, value: T) {
+        self.respond(Ok(value));
+    }
+    fn respond(&mut self, result: Result<T, Error>) {
+        if let Some(sender) = self.sender.take() {
+            let credits = self.credits.take().expect("deferred credits");
+            let _ = sender.send(Response {
+                result,
+                _slot: credits._slot,
+                _bytes: credits._bytes,
+            });
+        }
+    }
+    pub fn schedule(self, executor: &Executor, operation: impl FnOnce(Self) + Send + 'static) {
+        let Some(pool) = executor.0.upgrade() else {
+            return;
+        };
+        let mut queue = pool.shared.queue.lock().unwrap_or_else(|e| e.into_inner());
+        if queue.stopped {
+            return;
+        }
+        // The logical job owns capacity throughout. Steps do not reserve it
+        // again, and a later step cannot multiply the number of live jobs.
+        let work = Pool::work(&pool.work);
+        let Ok(work) = work else {
+            return;
+        };
+        queue.jobs.push_back(Box::new(move || {
+            let _work = work;
+            // Deferred::drop resolves panic/closed receipts even if the
+            // operation unwinds before it can publish a domain result.
+            let _ = catch_unwind(AssertUnwindSafe(|| operation(self)));
+        }));
+        pool.shared.wake.notify_one();
+    }
+}
+impl<T> Drop for Deferred<T> {
+    fn drop(&mut self) {
+        if let Some(sender) = self.sender.take() {
+            let credits = self.credits.take().expect("deferred credits");
+            let _ = sender.send(Response {
+                result: Err(if std::thread::panicking() {
+                    Error::Panicked
+                } else {
+                    Error::Stopped
+                }),
+                _slot: credits._slot,
+                _bytes: credits._bytes,
+            });
+        }
+    }
+}
 impl Reservation {
+    pub(crate) fn deferred<T: Send + 'static>(
+        self,
+        operation: impl FnOnce(Deferred<T>) + Send + 'static,
+    ) -> Result<Pending<T>, Error> {
+        if self.pool.stopped() {
+            return Err(Error::Stopped);
+        }
+        let work = Pool::work(&self.pool.0.work)?;
+        let (sender, receiver) = oneshot::channel();
+        let cancel = Cancellation(Arc::new(AtomicBool::new(false)));
+        let task = Deferred {
+            sender: Some(sender),
+            credits: Some(Credits {
+                _slot: self.slot,
+                _bytes: self.bytes,
+            }),
+            cancel: cancel.clone(),
+            _work: work,
+        };
+        task.schedule(&self.pool.executor(), operation);
+        Ok(Pending { receiver, cancel })
+    }
     pub fn submit<T: Send + 'static>(
         self,
         operation: impl FnOnce(Cancellation) -> T + Send + 'static,
@@ -164,6 +252,19 @@ impl Reservation {
     }
 }
 impl Pool {
+    pub(crate) fn executor(&self) -> Executor {
+        Executor(Arc::downgrade(&self.0))
+    }
+    fn work(work: &Arc<Work>) -> Result<WorkGuard, Error> {
+        let mut state = work.state.lock().unwrap_or_else(|e| e.into_inner());
+        let id = state.issued.checked_add(1).ok_or(Error::Busy)?;
+        state.issued = id;
+        state.pending.insert(id);
+        Ok(WorkGuard {
+            work: work.clone(),
+            id,
+        })
+    }
     pub fn new(threads: usize, jobs: usize, bytes: usize) -> Result<Self, Error> {
         Self::named("ae-sync-read", threads, jobs, bytes)
     }
@@ -321,16 +422,7 @@ impl Pool {
         if queue.stopped {
             return Err(Error::Stopped);
         }
-        let work = {
-            let mut state = self.0.work.state.lock().unwrap_or_else(|e| e.into_inner());
-            let id = state.issued.checked_add(1).ok_or(Error::Busy)?;
-            state.issued = id;
-            state.pending.insert(id);
-            WorkGuard {
-                work: self.0.work.clone(),
-                id,
-            }
-        };
+        let work = Self::work(&self.0.work)?;
         let (sender, receiver) = oneshot::channel();
         let cancel = Cancellation(Arc::new(AtomicBool::new(false)));
         let token = cancel.clone();
@@ -406,6 +498,72 @@ impl Pool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[tokio::test]
+    async fn deferred_work_yields_its_thread_but_keeps_original_capacity_and_drain_boundary() {
+        let pool = Pool::new(1, 2, 8).unwrap();
+        let writes = Pool::new(1, 1, 4).unwrap();
+        let (parked, task) = oneshot::channel();
+        let pending = pool
+            .reserve(4)
+            .unwrap()
+            .deferred(move |task| {
+                let _ = parked.send(task);
+            })
+            .unwrap();
+        let task = task.await.unwrap();
+        assert_eq!(pool.available(), (1, 4));
+        assert_eq!(pool.submit(4, |_| 7).unwrap().await, Ok(7));
+        assert!(
+            tokio::time::timeout(std::time::Duration::from_millis(10), pool.drain())
+                .await
+                .is_err()
+        );
+        pending.cancel();
+        task.schedule(&writes.executor(), |task| {
+            let cancelled = task.cancellation().cancelled();
+            task.complete(cancelled);
+        });
+        pool.drain().await;
+        assert_eq!(
+            pool.available(),
+            (1, 4),
+            "unread response released its quota"
+        );
+        assert_eq!(pending.await, Ok(true));
+        assert_eq!(pool.available(), (2, 8));
+        pool.stop();
+        writes.stop();
+        pool.join().await;
+        writes.join().await;
+    }
+
+    #[tokio::test]
+    async fn deferred_panic_or_closed_destination_resolves_the_original_receipt() {
+        let pool = Pool::new(1, 1, 4).unwrap();
+        let pending = pool
+            .reserve(4)
+            .unwrap()
+            .deferred::<()>(|_task| panic!("controlled deferred failure"))
+            .unwrap();
+        assert_eq!(pending.await, Err(Error::Panicked));
+        assert_eq!(pool.submit(4, |_| 9).unwrap().await, Ok(9));
+        let writes = Pool::new(1, 1, 4).unwrap();
+        writes.stop();
+        let executor = writes.executor();
+        let pending = pool
+            .reserve(4)
+            .unwrap()
+            .deferred(move |task| {
+                task.schedule(&executor, |task| task.complete(1));
+            })
+            .unwrap();
+        assert_eq!(pending.await, Err(Error::Stopped));
+        pool.drain().await;
+        assert_eq!(pool.available(), (1, 4));
+        pool.stop();
+        pool.join().await;
+        writes.join().await;
+    }
     #[tokio::test]
     async fn polling_and_explicit_cancellation_keep_unread_job_credits() {
         let pool = Pool::new(1, 2, 8).unwrap();

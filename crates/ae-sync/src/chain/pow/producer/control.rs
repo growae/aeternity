@@ -140,6 +140,7 @@ pub(super) enum Kind {
     Explicit(Request),
     Stratum(Box<Stratum>),
     Register(Box<super::stratum::Register>),
+    Import(Box<super::intake::Request>),
 }
 pub(super) struct Stratum {
     pub observation: crate::chain::pow::stratum::Observation,

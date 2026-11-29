@@ -934,10 +934,41 @@ impl Owner {
     }
     async fn finish(&mut self) {
         self.phase(Phase::Stopping);
+        if let Some(services) = &self.services {
+            services.importer().close_intake();
+        }
         let mut joined = true;
         if let Err(error) = self.stop_stratum().await {
             joined = false;
             self.status.failure.get_or_insert(error);
+        }
+        if let Some(c) = &self.connections {
+            c.shutdown();
+        }
+        if let Some(t) = self.connection_task.take() {
+            match t.await {
+                Ok(s) => {
+                    joined &= s.joined;
+                    if let Some(e) = &s.error {
+                        self.status
+                            .failure
+                            .get_or_insert(Error::Connections(e.clone()));
+                    }
+                    self.status.connections = Some(s);
+                }
+                Err(_) => {
+                    joined = false;
+                    self.status
+                        .failure
+                        .get_or_insert(Error::ChildTask(Child::Connections));
+                }
+            }
+        }
+        if let Some(services) = &self.services {
+            // Accepted external work needs the still-live producer mailbox.
+            // Close network intake first, then drain its original receipts
+            // before retiring production and the key/pool dependencies.
+            services.importer().drain_intake().await;
         }
         if let Some(production) = &self.production {
             production.request_shutdown();
@@ -970,28 +1001,6 @@ impl Owner {
             match self.input {
                 Input::Automatic { .. } => production_failure = Some(e),
                 Input::Commands { .. } => command_failure = Some(e),
-            }
-        }
-        if let Some(c) = &self.connections {
-            c.shutdown();
-        }
-        if let Some(t) = self.connection_task.take() {
-            match t.await {
-                Ok(s) => {
-                    joined &= s.joined;
-                    if let Some(e) = &s.error {
-                        self.status
-                            .failure
-                            .get_or_insert(Error::Connections(e.clone()));
-                    }
-                    self.status.connections = Some(s);
-                }
-                Err(_) => {
-                    joined = false;
-                    self.status
-                        .failure
-                        .get_or_insert(Error::ChildTask(Child::Connections));
-                }
             }
         }
         if let Some(w) = &self.workers {

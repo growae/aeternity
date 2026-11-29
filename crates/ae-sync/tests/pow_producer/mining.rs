@@ -660,7 +660,7 @@ fn constructor_failure_joins_partial_cpu_set_and_releases_the_producer_lease() {
     assert!(finish(worker).status.failure.is_none());
 }
 
-fn import_micro(node: &Node) -> Hash256 {
+fn import_micro(node: &Node, mut advance: impl FnMut()) -> Hash256 {
     let parent = node.db.view().unwrap().status().tip.unwrap();
     let prepared = ae_storage::pow::prepare_micro(
         &node._snapshots,
@@ -688,6 +688,7 @@ fn import_micro(node: &Node) -> Hash256 {
         .import_block(block.encode().unwrap(), u64::MAX - 600_000)
         .unwrap();
     until(|| {
+        advance();
         ticket
             .try_result()
             .map(|r| {
@@ -706,7 +707,7 @@ fn same_generation_micro_preserves_registered_work_until_retry_prepares_latest_t
     let node = Node::new(1, false);
     let gate = Gate::new();
     let mut cfg = config(2);
-    cfg.retry = Duration::ZERO;
+    cfg.retry = Duration::from_secs(1);
     let worker = producer::Worker::spawn_with_mining(
         &node.importer,
         node.generator(),
@@ -729,16 +730,18 @@ fn same_generation_micro_preserves_registered_work_until_retry_prepares_latest_t
     gate.reach(&client, |s| s.mining.as_ref().unwrap().active == 2);
     let first = client.status().mining.unwrap().candidate.unwrap();
     drop(drain(&client));
-    let new_top = import_micro(&node);
-    gate.reach(&client, |s| s.top == new_top);
+    let new_top = import_micro(&node, || gate.step());
+    gate.reach(&client, |s| {
+        s.top == new_top && s.mining.as_ref().unwrap().active == 0
+    });
     let status = client.status().mining.unwrap();
     assert_eq!(status.candidate.unwrap().id, first.id);
-    assert_eq!(status.active, 1);
-    assert!(status.preparing.is_some());
+    assert!(status.preparing.is_none());
     let outputs = drain(&client);
-    assert!(outputs.iter().any(|o| matches!(&o.completion,
-        producer::Completion::Mining(c) if matches!(c.as_ref(), mine::Completion::Searched { candidate, .. } if candidate.id == first.id))));
+    assert_eq!(outputs.iter().filter(|o| matches!(&o.completion,
+        producer::Completion::Mining(c) if matches!(c.as_ref(), mine::Completion::Searched { candidate, .. } if candidate.id == first.id))).count(), 2);
     drop(outputs);
+    gate.set_elapsed_ms(1000);
     gate.reach(&client, |s| {
         s.mining
             .as_ref()
@@ -767,7 +770,7 @@ fn late_preparation_is_observed_but_not_used_after_micro_top_changes() {
     let client = worker.client();
     until(|| gate.entered() && client.status().mining.as_ref().unwrap().preparing.is_some());
     let first = client.status().mining.unwrap().preparing.unwrap();
-    let new_top = import_micro(&node);
+    let new_top = import_micro(&node, || {});
     until(|| client.status().top == new_top);
     gate.release();
     until(|| {

@@ -264,22 +264,30 @@ async fn receive<O: MapOrder + Send + Sync + 'static>(
         reservation,
         _bytes,
     } = held;
-    let import = context.importer.context.clone();
-    let pending = reservation.submit(move |cancel| {
-        let result = import.apply_received_block(block, now_ms, cancel, &client);
-        // Retain input, response, aggregate budget and duplicate lease until
-        // the actual worker has completed, even if its async waiter is gone.
-        drop((received, reply, _bytes, expansion));
-        result
-    })?;
-    chain::Ticket {
-        pending,
-        timeout: context.importer.context.config.timeout,
-    }
-    .wait()
-    .await
-    .map(Outcome::Accepted)
-    .map_err(Error::Import)
+    // Retain transport and reconstruction leases through the same ordered
+    // intake as direct HTTP and synchronization calls, including cancellation.
+    context
+        .importer
+        .intake(
+            reservation,
+            chain::intake::Material::Block(
+                Box::new(block),
+                ae_chain::repository::ledger::Origin::Gossip,
+            ),
+            now_ms,
+            Some(client),
+            vec![Box::new((received, reply, _bytes, expansion))],
+        )
+        .map_err(|error| {
+            Error::Import(chain::Failure {
+                progress: Some(chain::Report::default()),
+                error,
+            })
+        })?
+        .wait()
+        .await
+        .map(Outcome::Accepted)
+        .map_err(Error::Import)
 }
 pub(super) async fn run<O: MapOrder + Send + Sync + 'static>(
     context: Arc<Context<O>>,

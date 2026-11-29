@@ -24,6 +24,12 @@ pub struct Generation {
     direction: Direction,
 }
 impl Generation {
+    pub(super) fn into_blocks(mut self) -> Vec<Block> {
+        if self.direction == Direction::Backward {
+            self.micros.push(self.key);
+        }
+        self.micros
+    }
     pub fn key(&self) -> &Block {
         &self.key
     }

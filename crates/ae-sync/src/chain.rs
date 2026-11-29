@@ -29,6 +29,7 @@ pub use download::Download;
 pub mod generation;
 pub mod hyperchain;
 mod import;
+mod intake;
 pub mod on_demand;
 pub mod packing;
 pub mod pending;
@@ -183,6 +184,9 @@ struct Context<O> {
     shutdown: tokio::sync::watch::Sender<bool>,
     recovery: Mutex<Option<Error>>,
     height: query::Height,
+    intake: Mutex<Option<pow::producer::intake::Route>>,
+    intake_requests: Mutex<pow::producer::intake::Registry>,
+    intake_accepting: Mutex<bool>,
     #[cfg(test)]
     commit_hook: Option<CommitHook>,
     #[cfg(test)]
@@ -207,6 +211,7 @@ type PolicyHook = Arc<
 pub struct Importer<O = Otp26> {
     context: Arc<Context<O>>,
     jobs: blocking::Pool,
+    writes: blocking::Pool,
     owns_shutdown: bool,
 }
 pub struct Ticket {
@@ -285,6 +290,7 @@ impl<O: MapOrder + Send + Sync + 'static> Importer<O> {
         Self {
             context: self.context.clone(),
             jobs: self.jobs.clone(),
+            writes: self.writes.clone(),
             owns_shutdown: self.owns_shutdown,
         }
     }
@@ -292,6 +298,7 @@ impl<O: MapOrder + Send + Sync + 'static> Importer<O> {
         Self {
             context: self.context.clone(),
             jobs: self.jobs.clone(),
+            writes: self.writes.clone(),
             owns_shutdown: false,
         }
     }
@@ -331,6 +338,7 @@ impl<O: MapOrder + Send + Sync + 'static> Importer<O> {
             self.join().await;
         } else {
             self.jobs.drain().await;
+            self.writes.drain().await;
         }
     }
     pub fn new(
@@ -400,6 +408,14 @@ impl<O: MapOrder + Send + Sync + 'static> Importer<O> {
         let policy_scope = db.policy_scope()?;
         let height = query::Height::new(&db)?;
         let jobs = blocking::Pool::named("ae-chain-import", 1, config.jobs, config.bytes)?;
+        // One reserved local admission can finish ahead of a full external
+        // intake queue. External writes retain their original jobs/byte credit.
+        let writes = blocking::Pool::named(
+            "ae-chain-write",
+            1,
+            1,
+            config.messages.body_bytes + config.messages.work_bytes,
+        )?;
         Ok(Self {
             context: Arc::new(Context {
                 db,
@@ -410,12 +426,16 @@ impl<O: MapOrder + Send + Sync + 'static> Importer<O> {
                 shutdown: tokio::sync::watch::channel(false).0,
                 recovery: Mutex::new(None),
                 height,
+                intake: Mutex::new(None),
+                intake_requests: Mutex::new(Default::default()),
+                intake_accepting: Mutex::new(true),
                 #[cfg(test)]
                 commit_hook: None,
                 #[cfg(test)]
                 policy_hook: None,
             }),
             jobs,
+            writes,
             owns_shutdown: true,
         })
     }
@@ -446,13 +466,30 @@ impl<O: MapOrder + Send + Sync + 'static> Importer<O> {
     pub fn available(&self) -> (usize, usize) {
         self.jobs.available()
     }
+    // Graceful roots fence new external reservations while keeping the
+    // producer and local admission alive to finish the already accepted prefix.
+    pub fn close_intake(&self) {
+        *self
+            .context
+            .intake_accepting
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = false;
+    }
+    pub async fn drain_intake(&self) {
+        self.close_intake();
+        self.jobs.drain().await;
+    }
     pub fn stop(&self) {
+        self.close_intake();
         self.context.stopped.store(true, Ordering::Release);
         self.context.shutdown.send_replace(true);
+        pow::producer::intake::Registry::close(&self.context.intake_requests);
         self.jobs.stop();
+        self.writes.stop();
     }
     pub async fn join(&self) {
         self.jobs.join().await;
+        self.writes.join().await;
     }
 
     // Offline/retained packets use the same decoder and actual ledger as live
@@ -511,7 +548,7 @@ impl<O: MapOrder + Send + Sync + 'static> Importer<O> {
             return Err(Error::Busy);
         }
         let context = self.context.clone();
-        self.reserve()?
+        self.created_reservation()?
             .submit(move |cancel| context.apply_created_key(header, now_ms, cancel, parent))
             .map(|pending| Ticket {
                 pending,
@@ -536,7 +573,7 @@ impl<O: MapOrder + Send + Sync + 'static> Importer<O> {
             return Err(Error::Busy);
         }
         let context = self.context.clone();
-        self.reserve()?
+        self.created_reservation()?
             .submit(move |cancel| context.apply_created_block_at(bytes, now_ms, cancel, parent))
             .map(|pending| Ticket {
                 pending,
@@ -554,14 +591,24 @@ impl<O: MapOrder + Send + Sync + 'static> Importer<O> {
         if bytes.len() > self.context.config.messages.body_bytes {
             return Err(Error::Busy);
         }
-        let context = self.context.clone();
-        self.reserve()?
-            .submit(move |cancel| context.apply_block(bytes, now_ms, cancel, origin))
-            .map(|pending| Ticket {
-                pending,
-                timeout: self.context.config.timeout,
-            })
-            .map_err(Into::into)
+        if matches!(origin, ledger::Origin::Created) {
+            let context = self.context.clone();
+            return self
+                .created_reservation()?
+                .submit(move |cancel| context.apply_block(bytes, now_ms, cancel, origin))
+                .map(|pending| Ticket {
+                    pending,
+                    timeout: self.context.config.timeout,
+                })
+                .map_err(Into::into);
+        }
+        self.intake(
+            self.reserve()?,
+            intake::Material::Encoded(bytes, origin),
+            now_ms,
+            None,
+            vec![],
+        )
     }
     pub(crate) fn check_open(&self) -> Result<(), Error> {
         if self.context.stopped.load(Ordering::Acquire) {
@@ -576,6 +623,14 @@ impl<O: MapOrder + Send + Sync + 'static> Importer<O> {
         Ok(())
     }
     fn reserve(&self) -> Result<blocking::Reservation, Error> {
+        let accepting = self
+            .context
+            .intake_accepting
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if !*accepting {
+            return Err(Error::Closed);
+        }
         self.check_open()?;
         let weight = self
             .context
@@ -595,14 +650,13 @@ impl<O: MapOrder + Send + Sync + 'static> Importer<O> {
         now_ms: u64,
     ) -> Result<Ticket, Error> {
         self.check_open()?;
-        let context = self.context.clone();
-        reservation
-            .submit(move |cancel| context.apply(input, requested, direction, now_ms, cancel))
-            .map(|pending| Ticket {
-                pending,
-                timeout: self.context.config.timeout,
-            })
-            .map_err(Into::into)
+        self.intake(
+            reservation,
+            intake::Material::Generation(input, requested, direction),
+            now_ms,
+            None,
+            vec![],
+        )
     }
 }
 impl<O> Drop for Importer<O> {
@@ -610,7 +664,9 @@ impl<O> Drop for Importer<O> {
         if self.owns_shutdown {
             self.context.stopped.store(true, Ordering::Release);
             self.context.shutdown.send_replace(true);
+            pow::producer::intake::Registry::close(&self.context.intake_requests);
             self.jobs.stop();
+            self.writes.stop();
         }
     }
 }

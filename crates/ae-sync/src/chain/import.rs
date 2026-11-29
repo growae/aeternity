@@ -117,24 +117,37 @@ impl<O: MapOrder> Context<O> {
         })();
         Self::block_report(result)
     }
-    pub(super) fn apply_received_block(
+    pub(super) fn apply_received_block_with_origin(
         &self,
         block: Block,
         now_ms: u64,
         cancel: blocking::Cancellation,
-        client: &net::Client,
+        client: Option<&net::Client>,
+        origin: ledger::Origin,
     ) -> Result<Report, Failure> {
         let _poison = Poison(&self.recovery);
-        Self::block_report(self.insert_gossip(&block, now_ms, &cancel, Some(client)))
+        Self::block_report(self.insert(&block, now_ms, &cancel, client, origin))
     }
-    fn insert_gossip(
+    pub(super) fn validate_external(
         &self,
         block: &Block,
         now_ms: u64,
         cancel: &blocking::Cancellation,
         client: Option<&net::Client>,
-    ) -> Result<Accepted, Error> {
-        self.insert(block, now_ms, cancel, client, ledger::Origin::Gossip)
+    ) -> Result<(), Error> {
+        self.check(cancel, client)?;
+        let view = self.db.view()?;
+        let network = view.protocol_profile(
+            self.strategy.network(),
+            block.header().common().height,
+            self.config.ledger.history,
+        )?;
+        let previous = view
+            .block(Hash256(block.header().common().previous_hash))?
+            .map(|b| b.header());
+        self.whitelist(block)?;
+        self.strategy
+            .validate(block, previous.as_ref(), &network, now_ms)
     }
     fn block_report(result: Result<Accepted, Error>) -> Result<Report, Failure> {
         result

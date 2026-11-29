@@ -19,6 +19,7 @@ use std::{
 };
 
 pub mod control;
+pub(in crate::chain) mod intake;
 pub mod mining;
 mod policy;
 mod retirement;
@@ -607,6 +608,7 @@ impl Worker {
                 Ok::<_, Error>(worker)
             })
             .transpose()?;
+        *lock(&importer.context.intake) = Some(intake::Route::new(&shared));
         let service = service::Service::new(
             importer.borrowed(),
             generator,
