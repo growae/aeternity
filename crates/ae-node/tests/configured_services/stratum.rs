@@ -330,6 +330,69 @@ fn drain(h: &root::Handle) {
 }
 
 #[tokio::test]
+async fn repeated_stop_refreshes_supervised_work_without_restarting_stratum_or_its_tcp_session() {
+    let lab = Lab::new();
+    let running = start(&lab, settings(&lab, configuration(&lab)));
+    let h = running.handle();
+    root_ready(&h, 1).await;
+    let old = h.stratum().unwrap();
+    let mining = old.accounting.mining().unwrap();
+    let epoch = mining.epoch();
+    let mut stream = subscribe(&old).await;
+    authorize(&mut stream).await;
+    let connection = old.transport.connections().pop().unwrap();
+    let before = within(connection.status().unwrap()).await.unwrap().unwrap();
+    let nonce = before.session.extra_nonce();
+    let account = before.session.account().unwrap().to_owned();
+    drop(before);
+    until(|| mining.production_status().unwrap().published > 0).await;
+    let current = h.production().unwrap().current().unwrap();
+    for _ in 0..2 {
+        let previous = mining.production_status().unwrap().last.unwrap();
+        let stop = h
+            .control(ae_sync::chain::pow::producer::control::Command::Stop)
+            .unwrap();
+        until(|| {
+            drain(&h);
+            stop.try_result().unwrap().is_some()
+                && mining
+                    .production_status()
+                    .unwrap()
+                    .last
+                    .as_ref()
+                    .is_some_and(|p| p.sequence > previous.sequence)
+        })
+        .await;
+        assert!(
+            stop.try_result()
+                .unwrap()
+                .unwrap()
+                .result
+                .as_ref()
+                .unwrap()
+                .stop_mining
+        );
+        let next = mining.production_status().unwrap().last.unwrap();
+        assert_eq!(mining.info().unwrap().active, vec![next.candidate]);
+        assert_eq!(mining.epoch(), epoch);
+        assert_eq!(mining.info().unwrap().epoch, epoch);
+        assert_eq!(h.production().unwrap().current().unwrap().id, current.id);
+        assert_eq!(h.status().stratum_starts, 1);
+        assert_eq!(h.status().production_starts, 1);
+        assert!(old.signer.same_worker(&h.stratum().unwrap().signer));
+        assert!(old.signer.info().accepting && !old.accounting.is_closed());
+        assert_eq!(old.transport.connections()[0].id(), connection.id());
+        let after = within(connection.status().unwrap()).await.unwrap().unwrap();
+        assert_eq!(after.session.extra_nonce(), nonce);
+        assert_eq!(after.session.account(), Some(account.as_str()));
+    }
+    drop(stream);
+    let exit = running.shutdown().await.unwrap();
+    assert_root_joined(&exit);
+    assert!(exit.status.failure.is_none(), "{:?}", exit.status);
+}
+
+#[tokio::test]
 async fn stratum_root_preserves_authorized_session_nonce_accounting_and_signer_across_producer_replacement()
  {
     let lab = Lab::new();

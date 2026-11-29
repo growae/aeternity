@@ -208,6 +208,15 @@ impl<O: MapOrder + Clone + Send + Sync + 'static> Service<O> {
                 };
                 result.map_err(Error::Generator)?;
                 active.stop = None;
+                // Native Stop clears external candidates even when already
+                // stopped. Accounting and any accepted admission keep their
+                // owners; fresh work observes a distinct candidate lifetime.
+                self.status.candidate_revision = self
+                    .status
+                    .candidate_revision
+                    .checked_add(1)
+                    .ok_or(Error::Sequence)?;
+                fence.status.candidate_revision = self.status.candidate_revision;
                 self.reset_control(
                     control::Desired {
                         enabled: false,

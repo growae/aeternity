@@ -22,6 +22,7 @@ struct Identity {
     key: Option<AccountPublicKey>,
     producer: Option<group::GenerationId>,
     owner: u64,
+    candidate_revision: Option<u64>,
 }
 impl Identity {
     fn token(&self) -> Option<(u64, group::GenerationId)> {
@@ -36,6 +37,7 @@ impl Miner {
                     key: None,
                     producer: None,
                     owner: 0,
+                    candidate_revision: None,
                 });
             };
             let current = group.current();
@@ -48,14 +50,16 @@ impl Miner {
                     key: None,
                     producer: None,
                     owner,
+                    candidate_revision: None,
                 });
             };
             let parent = parent.unwrap_or_else(|| current.producer.status().top);
-            return match current.producer.candidate_key(parent) {
-                Ok(key) => Ok(Identity {
-                    key,
+            return match current.producer.candidate_identity(parent) {
+                Ok(candidate) => Ok(Identity {
+                    key: candidate.key,
                     producer: Some(current.id),
                     owner,
+                    candidate_revision: Some(candidate.revision),
                 }),
                 Err(
                     producer::Error::Closed | producer::Error::Keys(ae_sync::keys::Error::Stopped),
@@ -63,28 +67,38 @@ impl Miner {
                     key: None,
                     producer: None,
                     owner,
+                    candidate_revision: None,
                 }),
                 Err(error) => Err(Error::ProductionController(error)),
             };
         }
+        if let Self::Coordinated(producer) = self {
+            let candidate = producer
+                .candidate_identity(parent.unwrap_or_else(|| producer.status().top))
+                .map_err(Error::ProductionController)?;
+            return Ok(Identity {
+                key: candidate.key,
+                producer: None,
+                owner: 0,
+                candidate_revision: Some(candidate.revision),
+            });
+        }
         let key = match self {
-            Self::Fixed(key) => Ok(Some(*key)),
+            Self::Fixed(key) => Some(*key),
             Self::Managed(keys) => {
                 let info = keys.info();
                 if !info.running || !info.accepting {
                     return Err(Error::ProductionKeys(ae_sync::keys::Error::Stopped));
                 }
-                Ok(Some(info.keys.candidate))
+                Some(info.keys.candidate)
             }
-            Self::Coordinated(producer) => producer
-                .candidate_key(parent.unwrap_or_else(|| producer.status().top))
-                .map_err(Error::ProductionController),
-            Self::Supervised(_) => unreachable!(),
-        }?;
+            Self::Coordinated(_) | Self::Supervised(_) => unreachable!(),
+        };
         Ok(Identity {
             key,
             producer: None,
             owner: 0,
+            candidate_revision: None,
         })
     }
 }
@@ -208,6 +222,8 @@ pub(super) struct Worker {
     task_reset: u64,
     source_producer: Option<(u64, group::GenerationId)>,
     task_producer: Option<(u64, group::GenerationId)>,
+    source_candidates: Option<u64>,
+    task_candidates: Option<u64>,
     last: Option<Result<Prepared, ae_sync::chain::pow::stratum::Error>>,
     pending: Option<journal::Publication>,
     retry_at: Instant,
@@ -292,6 +308,8 @@ impl Worker {
             task_reset: 0,
             source_producer: identity.token(),
             task_producer: None,
+            source_candidates: identity.candidate_revision,
+            task_candidates: None,
             last: None,
             pending: None,
             retry_at: Instant::now(),
@@ -328,7 +346,8 @@ impl Worker {
     }
     // Retire conductor authority without restarting Stratum accounting or TCP.
     // Accepted admissions/payouts keep their existing tickets; only unclaimed
-    // work and undelivered notifications lose authority on producer replacement.
+    // work and undelivered notifications lose authority on producer replacement
+    // or explicit Stop. The accounting epoch and original receipts survive.
     pub(super) fn refresh_source(
         &mut self,
         writer: &mut storage::Writer,
@@ -345,19 +364,23 @@ impl Worker {
         limits: journal::Limits,
         identity: &Identity,
     ) -> Result<(), Error> {
-        if self.source_producer != identity.token() {
+        if self.source_producer != identity.token()
+            || self.source_candidates != identity.candidate_revision
+        {
             if let Some(task) = &self.task {
                 task.request_cancel();
             }
             retry(writer, |w| w.retire_work(epoch, limits))?;
             self.pending.take();
+            let changed_producer = self.source_producer != identity.token();
             self.source_producer = identity.token();
+            self.source_candidates = identity.candidate_revision;
             self.refresh_requested = true;
             self.retry_at = Instant::now();
             self.update(|s| {
                 s.producer = identity.producer;
                 s.producer_root = identity.token().map(|(root, _)| root);
-                s.producer_changes += 1;
+                s.producer_changes += u64::from(changed_producer);
                 s.waiting_broadcast = false;
             });
         }
@@ -382,9 +405,12 @@ impl Worker {
                 key: None,
                 producer: self.source_producer.map(|(_, p)| p),
                 owner: self.source_producer.map_or(0, |(root, _)| root),
+                candidate_revision: self.source_candidates,
             }
         };
-        if self.source_producer != identity.token() {
+        if self.source_producer != identity.token()
+            || self.source_candidates != identity.candidate_revision
+        {
             self.bind_source(writer, epoch, limits, &identity)?;
             frame = retry(writer, |w| w.refresh_work(epoch, limits))?;
         }
@@ -397,13 +423,15 @@ impl Worker {
         if let Some(task) = &self.task
             && (!running
                 || frame.reset_revision != self.task_reset
-                || self.task_producer != self.source_producer)
+                || self.task_producer != self.source_producer
+                || self.task_candidates != self.source_candidates)
         {
             task.request_cancel();
         }
         let usable = running
             && self.task_reset == frame.reset_revision
-            && self.task_producer == self.source_producer;
+            && self.task_producer == self.source_producer
+            && self.task_candidates == self.source_candidates;
         let completion = self.task.as_mut().and_then(preparation::Task::try_result);
         if let Some(done) = completion {
             self.task.take();
@@ -539,6 +567,7 @@ impl Worker {
                 });
                 self.task_reset = frame.reset_revision;
                 self.task_producer = self.source_producer;
+                self.task_candidates = self.source_candidates;
                 self.task = Some(task);
             }
             Err(error) => self.backoff(format!("{error:?}")),

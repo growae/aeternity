@@ -125,6 +125,7 @@ pub struct Status {
     pub requested_resume_current: bool,
     pub request_revision: u64,
     pub applied_revision: u64,
+    pub candidate_revision: u64,
     pub enabled: bool,
     pub options: control::Options,
     pub resume_current: bool,
@@ -150,6 +151,11 @@ pub struct Status {
     pub discarded: u64,
     pub failure: Option<Error>,
     pub mining: Option<mining::Status>,
+}
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CandidateIdentity {
+    pub key: Option<AccountPublicKey>,
+    pub revision: u64,
 }
 pub struct Output {
     pub sequence: u64,
@@ -214,6 +220,11 @@ impl Client {
     // A Stratum preparer must observe this owner's selected top and complete
     // key promotion before capturing the next candidate identity.
     pub fn candidate_key(&self, parent: Hash256) -> Result<Option<AccountPublicKey>, Error> {
+        Ok(self.candidate_identity(parent)?.key)
+    }
+    // The key and candidate lifetime share one control boundary. A busy
+    // producer still exposes invalidation without authorizing preparation.
+    pub fn candidate_identity(&self, parent: Hash256) -> Result<CandidateIdentity, Error> {
         let state = lock(&self.0.state);
         if state.shutdown || !state.status.running || !state.status.accepting {
             return Err(Error::Closed);
@@ -227,13 +238,19 @@ impl Client {
             || state.status.top != parent
             || state.status.promotion_pending
         {
-            return Ok(None);
+            return Ok(CandidateIdentity {
+                key: None,
+                revision: state.status.candidate_revision,
+            });
         }
         let keys = self.0.keys.info();
         if !keys.running || !keys.accepting {
             return Err(Error::Keys(keys::Error::Stopped));
         }
-        Ok(Some(keys.keys.candidate))
+        Ok(CandidateIdentity {
+            key: Some(keys.keys.candidate),
+            revision: state.status.candidate_revision,
+        })
     }
     // Idempotent desired-state control, not an unbounded queue of commands.
     // Applied revision observes the coordinator's gate. Already accepted key
@@ -515,6 +532,7 @@ impl Worker {
             requested_resume_current: initial.resume_current,
             request_revision: 0,
             applied_revision: 0,
+            candidate_revision: 0,
             enabled: initial.enabled,
             options,
             resume_current: initial.resume_current,
