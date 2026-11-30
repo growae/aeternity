@@ -1005,6 +1005,21 @@ impl<O: MapOrder + Clone + Send + Sync + 'static> Owner<O> {
         for out in &mut retained {
             out.poll_pinning();
         }
+        // Read-only runtime handles must not keep retired control generations
+        // (in particular the importer and its exclusive storage owner) alive.
+        // Accepted work has been drained and all owned children joined above.
+        {
+            let mut controls = self
+                .shared
+                .controls
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            controls.importer.take();
+            controls.pending_key.take();
+            controls.producer.take();
+            controls.connections.take();
+            controls.workers.take();
+        }
         self.status.phase = Phase::Stopped;
         self.status.running = false;
         self.status.joined = joined;

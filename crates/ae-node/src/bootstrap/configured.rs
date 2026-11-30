@@ -20,6 +20,7 @@ pub mod pow;
 
 #[derive(Debug)]
 pub enum Error {
+    Binding,
     Resolution(crate::configuration::resolution::Error),
     Chain(crate::configuration::chain::Error),
     Auxiliary(auxiliary::Error),
@@ -141,8 +142,42 @@ impl Prepared {
     pub fn open(self, path: impl AsRef<Path>, mut config: Config) -> Result<Open, Error> {
         config.persistence = self.persistence;
         let path = self.cwd.join(path);
-        let chain = self.genesis.open(path, config).map_err(Error::Genesis)?;
-        Ok(Open {
+        let chain = super::Opened::open(
+            path,
+            self.genesis.settings().clone(),
+            self.genesis.trees(),
+            self.execution.fingerprint(),
+            config,
+        )
+        .map_err(|e| Error::Genesis(genesis::Error::Database(e)))?;
+        Ok(self.with_chain(chain))
+    }
+    pub(crate) fn check_binding(&self, chain: &Opened) -> Result<(), Error> {
+        // Stored identity does not include every configured consensus choice.
+        // Compare the complete checked settings, including HC parameters,
+        // retarget timing, microblock cycle and Cuckoo graph size as well.
+        let identity = self
+            .genesis
+            .settings()
+            .identity(
+                self.genesis.trees().roots().hash(),
+                self.execution.fingerprint(),
+            )
+            .map_err(Error::Chain)?;
+        if &identity != chain.identity()
+            || self.genesis.settings() != chain.settings()
+            || (self.persistence == Persistence::Disk) != chain.database().is_persistent()
+        {
+            return Err(Error::Binding);
+        }
+        Ok(())
+    }
+    pub(crate) fn rebind(self, chain: &Opened) -> Result<Open, Error> {
+        self.check_binding(chain)?;
+        Ok(self.with_chain(chain.clone()))
+    }
+    fn with_chain(self, chain: Opened) -> Open {
+        Open {
             dry_run: self.dry_run,
             cwd: self.cwd,
             mode: self.mode,
@@ -152,7 +187,7 @@ impl Prepared {
             currency: self.currency,
             gas_reporting: self.gas_reporting,
             dry_run_gas_limit: self.dry_run_gas_limit,
-        })
+        }
     }
 }
 pub(crate) fn persistence(

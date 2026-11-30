@@ -2,7 +2,7 @@ use super::*;
 use ae_node::application::{self, Plan, command};
 use std::{collections::BTreeMap, ffi::OsString, path::Path};
 
-fn stage(lab: &Lab) -> Result<Plan, application::Error> {
+pub(super) fn stage(lab: &Lab) -> Result<Plan, application::Error> {
     let command::Command::Run(arguments) =
         command::Command::parse(lab.command().get_args().map(ToOwned::to_owned)).unwrap()
     else {
@@ -15,7 +15,7 @@ fn stage(lab: &Lab) -> Result<Plan, application::Error> {
     )
 }
 
-async fn query(address: SocketAddr, path: &str) -> (u16, Value) {
+pub(super) async fn query(address: SocketAddr, path: &str) -> (u16, Value) {
     let text = format!("GET {path} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n");
     tokio::task::spawn_blocking(move || request(address, &text))
         .await
@@ -31,7 +31,7 @@ async fn start(plan: Plan) -> (application::Running, SocketAddr) {
     (running, http[0].status().address)
 }
 
-async fn stop(running: application::Running) {
+pub(super) async fn stop(running: application::Running) {
     let exit = tokio::time::timeout(Duration::from_secs(10), running.shutdown())
         .await
         .unwrap()

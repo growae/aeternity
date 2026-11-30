@@ -571,6 +571,8 @@ mod memory;
 mod miners;
 #[path = "application/on_demand.rs"]
 mod on_demand;
+#[path = "application/rebinding.rs"]
+mod rebinding;
 #[path = "application/release.rs"]
 mod release;
 #[path = "application/staging.rs"]

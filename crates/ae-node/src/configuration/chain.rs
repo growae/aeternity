@@ -27,7 +27,7 @@ impl fmt::Display for Error {
     }
 }
 impl std::error::Error for Error {}
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Settings {
     profile: NetworkProfile,
     consensus: Checked,

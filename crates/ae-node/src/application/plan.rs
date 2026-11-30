@@ -5,13 +5,36 @@ use super::*;
 // It does not reserve storage, bind services or promise activation will succeed.
 #[derive(Clone)]
 pub struct Plan {
-    snapshot: Snapshot,
     bootstrap: bootstrap::configured::Prepared,
+    assembly: Assembly,
+}
+#[derive(Clone)]
+struct Assembly {
+    snapshot: Snapshot,
     core: configuration::runtime::Core,
     stratum_directory: PathBuf,
     stratum_enabled: bool,
     options: Options,
 }
+
+// Validated against one retained database. It owns both the captured candidate
+// inputs and the storage binding, so activation cannot select another database.
+// The caller must join and drop the previous runtime owners before activate().
+pub struct Rebind {
+    plan: Plan,
+    storage: Storage,
+}
+impl Rebind {
+    pub fn activate(self) -> Result<Prepared, Error> {
+        let open = self
+            .plan
+            .bootstrap
+            .rebind(self.storage.opened())
+            .map_err(|e| Error::at("database binding", e))?;
+        self.plan.assembly.finish(open, self.storage)
+    }
+}
+
 impl Plan {
     pub fn load(
         configuration: &Configuration,
@@ -74,12 +97,14 @@ impl Plan {
         )
         .map_err(|e| Error::at("genesis and execution", e))?;
         Ok(Self {
-            snapshot,
             bootstrap,
-            core,
-            stratum_directory,
-            stratum_enabled,
-            options,
+            assembly: Assembly {
+                snapshot,
+                core,
+                stratum_directory,
+                stratum_enabled,
+                options,
+            },
         })
     }
 
@@ -93,29 +118,56 @@ impl Plan {
         self.bootstrap.auxiliary()
     }
     pub fn configuration(&self) -> &Snapshot {
-        &self.snapshot
+        &self.assembly.snapshot
     }
     pub fn database(&self) -> &std::path::Path {
-        &self.options.database
+        &self.assembly.options.database
+    }
+    // Validate without taking any live service or storage ownership. Path
+    // equality is lexical and conservative; aliases require an explicit restart.
+    pub fn bind(self, storage: &Storage) -> Result<Rebind, Error> {
+        if self.database() != storage.path() {
+            return Err(Error::at("database binding", "database path changed"));
+        }
+        self.bootstrap
+            .check_binding(storage.opened())
+            .map_err(|e| Error::at("database binding", e))?;
+        Ok(Rebind {
+            plan: self,
+            storage: storage.clone(),
+        })
     }
     // Consume the staged trees on ordinary startup. Retaining a candidate for
     // later reuse is explicit: callers may clone it before opening.
     pub fn open(self) -> Result<Prepared, Error> {
         let Self {
-            snapshot,
             bootstrap,
+            assembly,
+        } = self;
+        // A path can change after staging. Recheck native-format refusal at
+        // activation, while leaving memory-only paths entirely untouched.
+        check_database(&assembly.snapshot.resolved(), &assembly.options.database)?;
+        let open = bootstrap
+            .open(&assembly.options.database, assembly.options.storage.clone())
+            .map_err(|e| Error::at("database", e))?;
+        let storage = Storage::new(open.chain(), assembly.options.database.clone());
+        assembly.finish(open, storage)
+    }
+}
+impl Assembly {
+    fn finish(
+        self,
+        open: bootstrap::configured::Open,
+        storage: Storage,
+    ) -> Result<Prepared, Error> {
+        let Self {
+            snapshot,
             core,
             stratum_directory,
             stratum_enabled,
             options,
         } = self;
         let resolved = snapshot.resolved();
-        // A path can change after staging. Recheck native-format refusal at
-        // activation, while leaving memory-only paths entirely untouched.
-        check_database(&resolved, &options.database)?;
-        let open = bootstrap
-            .open(&options.database, options.storage)
-            .map_err(|e| Error::at("database", e))?;
         let mut node = runtime::Prepared::new(open, options.preparation)
             .map_err(|e| Error::at("consensus preparation", e.error))?;
         // Native conductor options precede mode-specific reward-key effects.
@@ -166,6 +218,7 @@ impl Plan {
             .map_err(|e| Error::at("metrics configuration", e))?;
         Ok(Prepared {
             node,
+            storage,
             settings,
             http: options.http,
             dry_run: options.dry_run,

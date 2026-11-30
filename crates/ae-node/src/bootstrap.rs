@@ -51,6 +51,7 @@ pub enum Persistence {
     Disk,
     Memory,
 }
+#[derive(Clone)]
 pub struct Opened {
     settings: Settings,
     identity: Identity,

@@ -15,7 +15,9 @@ pub mod command;
 pub mod import;
 mod plan;
 mod production;
-pub use plan::Plan;
+mod storage;
+pub use plan::{Plan, Rebind};
+pub use storage::Storage;
 
 #[derive(Debug)]
 pub struct Error {
@@ -71,6 +73,7 @@ impl Options {
 }
 pub struct Prepared {
     node: runtime::Prepared,
+    storage: Storage,
     settings: runtime::Settings,
     http: http::ConfiguredLimits,
     dry_run: http::DryRunConfig,
@@ -86,6 +89,9 @@ impl Prepared {
     }
     pub fn configured(&self) -> &bootstrap::configured::Open {
         self.node.configured()
+    }
+    pub fn storage(&self) -> &Storage {
+        &self.storage
     }
     pub fn launch(self) -> Result<Running, Error> {
         let node = self
@@ -104,6 +110,7 @@ impl Prepared {
             })?;
         Ok(Running {
             node,
+            storage: self.storage,
             http: self.http,
             dry_run: Some(self.dry_run),
         })
@@ -111,10 +118,14 @@ impl Prepared {
 }
 pub struct Running {
     node: runtime::Running,
+    storage: Storage,
     http: http::ConfiguredLimits,
     dry_run: Option<http::DryRunConfig>,
 }
 impl Running {
+    pub fn storage(&self) -> &Storage {
+        &self.storage
+    }
     pub fn handle(&self) -> runtime::Handle {
         self.node.handle()
     }

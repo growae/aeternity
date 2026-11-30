@@ -25,13 +25,18 @@ mod status;
 
 #[tokio::test]
 async fn application_assembly_starts_hyperchain_from_files_and_joins_all_owners() {
-    application_assembly(true).await;
+    application_assembly(true, false).await;
 }
 #[tokio::test]
 async fn memory_application_assembly_starts_hyperchain_and_joins_all_owners() {
-    application_assembly(false).await;
+    application_assembly(false, false).await;
 }
-async fn application_assembly(persist: bool) {
+#[tokio::test]
+async fn application_storage_binding_reuses_hyperchain_in_both_modes() {
+    application_assembly(true, true).await;
+    application_assembly(false, true).await;
+}
+async fn application_assembly(persist: bool, rebind: bool) {
     use ae_node::application::{Options, Prepared};
     let parent = Parent::start();
     let lab = Hc::new(8, json!({"dev_mode":true}), &parent);
@@ -82,9 +87,15 @@ async fn application_assembly(persist: bool) {
             std::env::temp_dir(),
         ),
     );
-    let prepared =
-        Prepared::load(&config, Arc::new(lab.temp.context()), &lab.profile, options).unwrap();
+    let prepared = Prepared::load(
+        &config,
+        Arc::new(lab.temp.context()),
+        &lab.profile,
+        options.clone(),
+    )
+    .unwrap();
     let db = prepared.configured().chain().database().clone();
+    let storage = prepared.storage().clone();
     assert_eq!(db.is_persistent(), persist);
     let mut running = prepared.launch().unwrap();
     let h = running.handle();
@@ -100,6 +111,31 @@ async fn application_assembly(persist: bool) {
     let workers = h.hyperchain().unwrap().workers().unwrap();
     let keys = workers.bindings().keys.as_ref().unwrap().current().unwrap();
     assert!(keys.peer_identity().unwrap().await.is_ok());
+    let candidate = if rebind {
+        workers
+            .bindings()
+            .admission
+            .current()
+            .unwrap()
+            .client
+            .set_minimum_miner_gas_price(2_000_000_000u64.into())
+            .unwrap()
+            .await
+            .unwrap();
+        Some(
+            ae_node::application::Plan::load(
+                &config,
+                Arc::new(lab.temp.context()),
+                &lab.profile,
+                options,
+            )
+            .unwrap()
+            .bind(&storage)
+            .unwrap(),
+        )
+    } else {
+        None
+    };
     let before = db.view().unwrap().status();
     let exit = tokio::time::timeout(Duration::from_secs(20), running.shutdown())
         .await
@@ -109,7 +145,43 @@ async fn application_assembly(persist: bool) {
     assert_eq!(db.view().unwrap().status(), before);
     assert!(servers.iter().all(|s| s.status().joined));
     assert!(!keys.info().running && !keys.info().accepting);
+    assert!(h.importer().is_none());
+    assert!(h.pending_key().is_none());
+    assert!(h.connections().is_none());
+    assert!(h.hyperchain().unwrap().workers().is_none());
     assert_eq!(lab.temp.0.join("application-chain").exists(), persist);
+    drop(exit);
+    if let Some(candidate) = candidate {
+        let prepared = candidate.activate().unwrap();
+        assert!(Arc::ptr_eq(prepared.configured().chain().database(), &db));
+        let mut running = prepared.launch().unwrap();
+        let http = tokio::time::timeout(Duration::from_secs(20), running.start_http())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(http.len(), 4);
+        let workers = running.handle().hyperchain().unwrap().workers().unwrap();
+        assert_eq!(
+            workers
+                .bindings()
+                .admission
+                .current()
+                .unwrap()
+                .client
+                .minimum_miner_gas_price()
+                .unwrap()
+                .await
+                .unwrap(),
+            2_000_000_000u64.into()
+        );
+        assert_eq!(db.view().unwrap().status(), before);
+        let exit = tokio::time::timeout(Duration::from_secs(20), running.shutdown())
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(exit.status().joined && exit.status().failure.is_none());
+        assert!(http.iter().all(|h| h.status().joined));
+    }
 }
 
 fn prepare(lab: &Hc, resources: Resources) -> node::Prepared {
