@@ -262,7 +262,7 @@ impl<O: MapOrder + Send + Sync + 'static> Importer<O> {
         // Preparation is shared by local PoW callbacks; each worker and the
         // Stratum entrypoint bind their own consensus algorithm separately.
         if !matches!(
-            profile.algorithm,
+            profile.identity.algorithm,
             ae_protocol::ConsensusAlgorithm::Cuckoo | ae_protocol::ConsensusAlgorithm::OnDemand
         ) {
             return Err(Error::Binding);
@@ -319,7 +319,13 @@ impl<O: MapOrder + Send + Sync + 'static> Importer<O> {
     }
     pub(crate) fn algorithm(&self) -> ae_protocol::ConsensusAlgorithm {
         match &self.context.strategy {
-            strategy::Strategy::Pow(profile) => profile.algorithm,
+            strategy::Strategy::Pow(profile) => profile.identity.algorithm,
+            strategy::Strategy::Hyperchain(_) => ae_protocol::ConsensusAlgorithm::Hyperchain,
+        }
+    }
+    pub(crate) fn algorithm_at(&self, height: u64) -> ae_protocol::ConsensusAlgorithm {
+        match &self.context.strategy {
+            strategy::Strategy::Pow(profile) => profile.identity.algorithm_at(height),
             strategy::Strategy::Hyperchain(_) => ae_protocol::ConsensusAlgorithm::Hyperchain,
         }
     }
@@ -350,7 +356,7 @@ impl<O: MapOrder + Send + Sync + 'static> Importer<O> {
         if execution.consensus() != ConsensusType::Pow {
             return Err(Error::WrongConsensus);
         }
-        let algorithm = {
+        let identity = {
             let view = db.view()?;
             if !view.identity().matches(execution.network())
                 || view.identity().genesis != rules.genesis_hash
@@ -358,22 +364,27 @@ impl<O: MapOrder + Send + Sync + 'static> Importer<O> {
                 return Err(Error::Storage(repository::Error::Identity));
             }
             if view.identity().consensus != ConsensusType::Pow
+                || view
+                    .identity()
+                    .consensus_schedule()
+                    .iter()
+                    .any(|(_, algorithm)| *algorithm == ae_protocol::ConsensusAlgorithm::Hyperchain)
                 || view.config().mode != ae_codec::headers::HeaderMode::ProofOfWork
                 || view.status().tip.is_none()
             {
                 return Err(Error::Configuration);
             }
-            view.identity().algorithm
+            view.identity().clone()
         };
         // On-demand's dirty_validate_key_hash_at_height callback accepts all
         // hashes. Its generic linkage and protocol checks still run normally.
-        if algorithm == ae_protocol::ConsensusAlgorithm::OnDemand {
-            rules.checkpoints.clear();
-        }
+        rules.checkpoints.retain(|height, _| {
+            identity.algorithm_at(*height) == ae_protocol::ConsensusAlgorithm::Cuckoo
+        });
         Self::with_strategy(
             db,
             strategy::Strategy::Pow(Box::new(strategy::Pow {
-                algorithm,
+                identity,
                 execution,
                 rules,
             })),

@@ -9,6 +9,7 @@ thread_local! {
 
 pub(in crate::chain::pow::producer) struct Mining<O> {
     algorithm: ae_protocol::ConsensusAlgorithm,
+    switching: bool,
     builder: preparation::Builder<O>,
     instrumentation: ae_chain::instrumentation::Publisher,
     config: Config,
@@ -36,7 +37,18 @@ impl<O: MapOrder + Clone + Send + Sync + 'static> Mining<O> {
             config,
             clock,
         } = inputs;
-        let algorithm = importer.algorithm();
+        let algorithm = {
+            let view = importer.database().view().map_err(Error::Repository)?;
+            let tip = view.status().tip.ok_or(Error::Binding)?;
+            let height = view
+                .require_header(tip)
+                .map_err(Error::Repository)?
+                .common()
+                .height
+                .checked_add(1)
+                .ok_or(Error::Sequence)?;
+            importer.algorithm_at(height)
+        };
         if !matches!(
             algorithm,
             ae_protocol::ConsensusAlgorithm::Cuckoo | ae_protocol::ConsensusAlgorithm::OnDemand
@@ -57,36 +69,15 @@ impl<O: MapOrder + Clone + Send + Sync + 'static> Mining<O> {
             return Err(Error::Configuration);
         }
         let builder = importer.pow_preparation(snapshots, config.preparation)?;
-        if algorithm == ae_protocol::ConsensusAlgorithm::Cuckoo
+        if importer.algorithm() == ae_protocol::ConsensusAlgorithm::Cuckoo
             && builder.edge_bits() != config.edge_bits
         {
             return Err(Error::Binding);
         }
-        let mut cpus = Vec::new();
-        for instance in &config.instances {
-            let worker = if algorithm == ae_protocol::ConsensusAlgorithm::OnDemand {
-                miner::Worker::spawn_on_demand(instance.worker)
-            } else {
-                match &instance.external {
-                    Some(config) => miner::Worker::spawn_external(instance.worker, config.clone()),
-                    None => miner::Worker::spawn(instance.worker),
-                }
-            }
-            .map_err(Error::Worker)?;
-            #[cfg(test)]
-            NEXT_WORKER.with_borrow_mut(|next| {
-                if let Some(hook) = next.take() {
-                    hook(&worker);
-                }
-            });
-            cpus.push(Cpu {
-                config: instance.clone(),
-                worker: Some(worker),
-                job: None,
-            });
-        }
+        let cpus = workers(&config.instances, algorithm)?;
         Ok(Self {
             algorithm,
+            switching: false,
             builder,
             instrumentation: importer.database().instrumentation().clone(),
             config,
@@ -214,7 +205,7 @@ impl<O: MapOrder + Clone + Send + Sync + 'static> Mining<O> {
             && let Some(done) = p.task.try_result()
         {
             let epoch = p.epoch;
-            let mut out = prepared(done, p.edge_bits, p.algorithm);
+            let mut out = prepared(done, p.edge_bits);
             self.preparing = None;
             self.wanted = true;
             if let Completion::Prepared { result, used, .. } = &mut out {
@@ -254,6 +245,16 @@ impl<O: MapOrder + Clone + Send + Sync + 'static> Mining<O> {
                 continue;
             };
             return self.searched(index, result, now);
+        }
+        if self.switching {
+            for cpu in &mut self.cpus {
+                if cpu.worker.as_ref().is_some_and(miner::Worker::is_finished) {
+                    let worker = cpu.worker.take().expect("finished miner");
+                    self.output = Some(Completion::Joined(Box::new(worker.shutdown())));
+                    return Ok(());
+                }
+            }
+            return Ok(());
         }
         for cpu in &self.cpus {
             let status = cpu.worker.as_ref().expect("live worker").client().status();
@@ -388,13 +389,46 @@ impl<O: MapOrder + Clone + Send + Sync + 'static> Mining<O> {
                     )
                     .map_err(|_| Error::Binding)?;
                 self.preparing = Some(Preparing {
-                    algorithm: self.algorithm,
                     edge_bits: self.config.edge_bits,
                     task,
                     epoch: self.epoch,
                 });
             }
             return Ok(());
+        }
+        let algorithm = self
+            .candidates
+            .first()
+            .expect("current candidate")
+            .value
+            .algorithm;
+        if self.switching || algorithm != self.algorithm {
+            if !self.switching {
+                self.switching = true;
+                for cpu in &mut self.cpus {
+                    if let Some(job) = &mut cpu.job {
+                        job.deadline = None;
+                        job.ticket.request_cancel();
+                    }
+                    if let Some(worker) = &cpu.worker {
+                        worker.request_shutdown();
+                    }
+                }
+            }
+            // Receipts and joins remain observable under normal output
+            // backpressure. No replacement is created while an old worker or
+            // accepted CPU receipt is still owned, even after cancellation.
+            if self
+                .cpus
+                .iter()
+                .any(|cpu| cpu.worker.is_some() || cpu.job.is_some())
+            {
+                return Ok(());
+            }
+            self.cpus = workers(&self.config.instances, algorithm)?;
+            self.algorithm = algorithm;
+            self.switching = false;
+            self.next_cpu = 0;
         }
         if !enabled {
             self.wanted = false;
@@ -468,6 +502,38 @@ impl<O: MapOrder + Clone + Send + Sync + 'static> Mining<O> {
             output: self.output,
         }
     }
+}
+
+fn workers(
+    instances: &[Instance],
+    algorithm: ae_protocol::ConsensusAlgorithm,
+) -> Result<Vec<Cpu>, Error> {
+    let mut cpus = Vec::new();
+    for instance in instances {
+        let worker = match algorithm {
+            ae_protocol::ConsensusAlgorithm::OnDemand => {
+                miner::Worker::spawn_on_demand(instance.worker)
+            }
+            ae_protocol::ConsensusAlgorithm::Cuckoo => match &instance.external {
+                Some(config) => miner::Worker::spawn_external(instance.worker, config.clone()),
+                None => miner::Worker::spawn(instance.worker),
+            },
+            ae_protocol::ConsensusAlgorithm::Hyperchain => return Err(Error::Binding),
+        }
+        .map_err(Error::Worker)?;
+        #[cfg(test)]
+        NEXT_WORKER.with_borrow_mut(|next| {
+            if let Some(hook) = next.take() {
+                hook(&worker);
+            }
+        });
+        cpus.push(Cpu {
+            config: instance.clone(),
+            worker: Some(worker),
+            job: None,
+        });
+    }
+    Ok(cpus)
 }
 
 fn retry_reply(result: &Result<miner::Outcome, miner::Error>) -> bool {

@@ -237,7 +237,7 @@ impl<O: MapOrder + Clone + Send + Sync + 'static> Controller<O> {
         let chain::strategy::Strategy::Pow(profile) = &importer.context.strategy else {
             return Err(Error::Binding);
         };
-        if profile.algorithm != ConsensusAlgorithm::OnDemand
+        if profile.identity.algorithm != ConsensusAlgorithm::OnDemand
             || !snapshots.uses_database(db)
             || !pool.uses_database(db)
         {

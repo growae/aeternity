@@ -312,6 +312,7 @@ async fn strict_stale_replay_is_rejected_and_ordinary_duplicate_keeps_its_receip
     }
 }
 
+mod consensus_switch;
 mod external;
 mod timeouts;
 

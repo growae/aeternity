@@ -3,7 +3,7 @@ use ae_codec::headers::Header;
 use ae_protocol::NetworkProfile;
 
 pub(super) struct Pow<O> {
-    pub algorithm: ae_protocol::ConsensusAlgorithm,
+    pub identity: repository::Identity,
     pub execution: Owned<O>,
     pub rules: Rules,
 }
@@ -53,7 +53,9 @@ impl<O: MapOrder> Strategy<O> {
             Self::Pow(pow) => {
                 let mut rules = pow.rules.admission.clone();
                 rules.now_ms = now_ms;
-                let validate = if pow.algorithm == ae_protocol::ConsensusAlgorithm::OnDemand {
+                let validate = if pow.identity.algorithm_at(block.header().common().height)
+                    == ae_protocol::ConsensusAlgorithm::OnDemand
+                {
                     ae_chain::admission::validate_on_demand
                 } else {
                     ae_chain::admission::validate_pow

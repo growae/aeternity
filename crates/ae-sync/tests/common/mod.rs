@@ -1,4 +1,5 @@
 #![allow(dead_code)]
+pub mod consensus_switch;
 pub mod hyperchain;
 pub mod import;
 pub mod ledger_fixtures;

@@ -128,7 +128,6 @@ pub struct Status {
     pub workers: Vec<miner::Status>,
 }
 struct Preparing {
-    algorithm: ae_protocol::ConsensusAlgorithm,
     edge_bits: cuckoo::EdgeBits,
     task: preparation::Task,
     epoch: u64,
@@ -159,11 +158,7 @@ struct Admission {
     ticket: chain::Ticket,
 }
 
-fn prepared(
-    done: preparation::Completion,
-    edge_bits: cuckoo::EdgeBits,
-    algorithm: ae_protocol::ConsensusAlgorithm,
-) -> Completion {
+fn prepared(done: preparation::Completion, edge_bits: cuckoo::EdgeBits) -> Completion {
     let preparation::Completion {
         id,
         request,
@@ -172,6 +167,12 @@ fn prepared(
         result,
     } = done;
     let result = result.map_err(PreparationError::Build).and_then(|p| {
+        let algorithm = p
+            .state
+            .value
+            .view
+            .identity()
+            .algorithm_at(p.header.common.height);
         if p.header.common.previous_hash != request.parent.0
             || p.header.miner != request.miner.0
             || p.header.beneficiary != request.beneficiary.0
@@ -268,7 +269,7 @@ impl Retirement {
         if let Some(p) = &mut self.preparing
             && let Some(done) = p.task.try_result()
         {
-            outputs.push(prepared(done, p.edge_bits, p.algorithm));
+            outputs.push(prepared(done, p.edge_bits));
             self.preparing = None;
         }
         if let Some(s) = self.solution.take() {

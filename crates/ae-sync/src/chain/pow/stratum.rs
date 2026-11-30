@@ -36,7 +36,13 @@ impl Prepared {
         let prepared = result.map_err(Error::Preparation)?;
         let calculation_time = calculation_time.ok_or(Error::Binding)?;
         let final_time = final_time.ok_or(Error::Binding)?;
-        if prepared.state.value.view.identity().algorithm != ae_protocol::ConsensusAlgorithm::Cuckoo
+        if prepared
+            .state
+            .value
+            .view
+            .identity()
+            .algorithm_at(prepared.header.common.height)
+            != ae_protocol::ConsensusAlgorithm::Cuckoo
             || prepared.header.common.previous_hash != request.parent.0
             || prepared.header.miner != request.miner.0
             || prepared.header.beneficiary != request.beneficiary.0
@@ -218,7 +224,9 @@ impl<O: MapOrder + Clone + Send + Sync + 'static> Importer<O> {
         now_ms: u64,
         strictly_follow_top: bool,
     ) -> Result<chain::Ticket, chain::Error> {
-        if self.algorithm() != ae_protocol::ConsensusAlgorithm::Cuckoo {
+        if self.algorithm_at(solution.header().common.height)
+            != ae_protocol::ConsensusAlgorithm::Cuckoo
+        {
             return Err(chain::Error::WrongConsensus);
         }
         if strictly_follow_top {
