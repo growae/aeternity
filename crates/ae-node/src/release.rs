@@ -7,6 +7,7 @@ use std::{
 pub const BUILD: &str = env!("AE_RUNTIME_BUILD");
 pub const SOURCE: &str = env!("AE_RUNTIME_SOURCE");
 pub const TARGET: &str = env!("AE_RUNTIME_TARGET");
+pub mod control;
 
 #[derive(Clone, Copy)]
 pub enum Binary {

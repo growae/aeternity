@@ -44,6 +44,9 @@ ae-vm-aevm.workspace = true
 num-bigint.workspace = true
 num-traits.workspace = true
 
+[target.'cfg(target_vendor = "apple")'.dependencies]
+nix = { version = "=0.31.4", default-features = false, features = ["socket", "user"] }
+
 [dev-dependencies]
 rocksdb.workspace = true
 rustix = { workspace = true, features = ["pty"] }

@@ -2,7 +2,7 @@ use super::*;
 use configuration::{Discovery, resolution::Directories};
 use std::{collections::BTreeMap, ffi::OsString, path::Path};
 
-pub const USAGE: &str = "Usage: ae-node --execution-profile PROFILE.json [--config FILE] [--database DIR] [--resource-dir DIR] [--release-home DIR] [--network-id ID] [--dry-run-worker FILE] [--stratum-contract ADDRESS] [--admin-socket PATH]\n       ae-node import --archive DIR --execution-profile PROFILE.json [--config FILE] [--database DIR] [--resource-dir DIR] [--release-home DIR] [--network-id ID]\n       ae-node foreground <runtime options above>\n       ae-node check_config FILE.json|FILE.yaml [SCHEMA.json]\n       ae-node version\nRun the Rust node in the foreground, or replay a verified archive into a separate persistent database without starting network services. Repeating import resumes durable progress. SIGINT or SIGTERM requests joined shutdown or interrupts import between committed blocks.\n--stratum-contract selects an already-deployed ABI-1 payout contract when Stratum is enabled; reward and confirmation delays remain 180 key blocks. Otherwise the network's default payout contract is used.\nThe execution profile and release resources are explicit inputs; mainnet compatibility validation remains incomplete.";
+pub const USAGE: &str = "Usage: ae-node --execution-profile PROFILE.json [--config FILE] [--database DIR] [--resource-dir DIR] [--release-home DIR] [--network-id ID] [--dry-run-worker FILE] [--stratum-contract ADDRESS] [--admin-socket PATH] [--control-socket PATH]\n       ae-node import --archive DIR --execution-profile PROFILE.json [--config FILE] [--database DIR] [--resource-dir DIR] [--release-home DIR] [--network-id ID]\n       ae-node foreground <runtime options above>\n       ae-node check_config FILE.json|FILE.yaml [SCHEMA.json]\n       ae-node version\nRun the Rust node in the foreground, or replay a verified archive into a separate persistent database without starting network services. Repeating import resumes durable progress. SIGINT or SIGTERM requests joined shutdown or interrupts import between committed blocks.\n--stratum-contract selects an already-deployed ABI-1 payout contract when Stratum is enabled; reward and confirmation delays remain 180 key blocks. Otherwise the network's default payout contract is used.\nThe execution profile and release resources are explicit inputs; mainnet compatibility validation remains incomplete.";
 
 // Parsing is pure; --help and invalid arguments cannot open a database.
 #[derive(Debug)]
@@ -10,12 +10,13 @@ pub enum Command {
     Help,
     Version,
     CheckConfig(configuration::checker::Arguments),
+    Control(crate::release::control::Arguments),
     Cli(crate::cli::session::Arguments),
     Admin(Box<crate::admin::Arguments>),
     Run(Box<Arguments>),
     Import(Box<ImportArguments>),
 }
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct Arguments {
     pub profile: PathBuf,
     pub config: Option<PathBuf>,
@@ -26,6 +27,7 @@ pub struct Arguments {
     pub worker: Option<PathBuf>,
     pub stratum_contract: Option<ae_types::ContractPublicKey>,
     pub admin_socket: Option<PathBuf>,
+    pub control_socket: Option<PathBuf>,
 }
 #[derive(Debug)]
 pub struct ImportArguments {
@@ -41,6 +43,16 @@ struct Loaded {
 impl Command {
     pub fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Self, Error> {
         let mut args: Vec<_> = args.into_iter().collect();
+        if args
+            .first()
+            .and_then(|s| s.to_str())
+            .and_then(crate::release::control::Action::parse)
+            .is_some()
+        {
+            return crate::release::control::Arguments::parse(args)
+                .map(Self::Control)
+                .map_err(|e| Error::at("release control arguments", e));
+        }
         if args.first().is_some_and(|s| s == "check_config") {
             return Ok(Self::CheckConfig(configuration::checker::Arguments::parse(
                 args.into_iter().skip(1),
@@ -85,7 +97,11 @@ impl Command {
                 .to_str()
                 .filter(|k| {
                     (import && *k == "--archive")
-                        || (!import && matches!(*k, "--stratum-contract" | "--admin-socket"))
+                        || (!import
+                            && matches!(
+                                *k,
+                                "--stratum-contract" | "--admin-socket" | "--control-socket"
+                            ))
                         || matches!(
                             *k,
                             "--execution-profile"
@@ -128,6 +144,7 @@ impl Command {
             release_home: values.remove("--release-home").map(Into::into),
             worker: values.remove("--dry-run-worker").map(Into::into),
             admin_socket: values.remove("--admin-socket").map(Into::into),
+            control_socket: values.remove("--control-socket").map(Into::into),
             stratum_contract: values
                 .remove("--stratum-contract")
                 .map(|v| -> Result<_, Error> {

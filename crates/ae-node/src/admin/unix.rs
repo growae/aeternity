@@ -1,11 +1,8 @@
 use super::*;
+use crate::private_socket::{Bound, SocketPath, peer_uid};
 use crate::runtime;
 use ae_sync::blocking;
-use std::{
-    fs,
-    os::unix::fs::{FileTypeExt, MetadataExt, PermissionsExt},
-    path::Path,
-};
+use std::path::Path;
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
     net::{UnixListener, UnixStream},
@@ -13,20 +10,6 @@ use tokio::{
     task::{JoinHandle, JoinSet},
 };
 
-struct SocketPath {
-    path: PathBuf,
-    device: u64,
-    inode: u64,
-}
-impl Drop for SocketPath {
-    fn drop(&mut self) {
-        if fs::symlink_metadata(&self.path).is_ok_and(|m| {
-            m.file_type().is_socket() && m.dev() == self.device && m.ino() == self.inode
-        }) {
-            let _ = fs::remove_file(&self.path);
-        }
-    }
-}
 pub struct Listener {
     listener: UnixListener,
     path: SocketPath,
@@ -36,57 +19,12 @@ impl Listener {
     // Bind before opening the chain. Never remove an existing socket, file or
     // symlink. The private parent closes the bind-to-chmod access window.
     pub fn bind(path: &Path) -> io::Result<Self> {
-        let parent = path
-            .parent()
-            .filter(|p| !p.as_os_str().is_empty())
-            .unwrap_or(Path::new("."));
-        let parent = fs::canonicalize(parent)?;
-        let metadata = fs::metadata(&parent)?;
-        if !metadata.is_dir()
-            || metadata.mode() & 0o077 != 0
-            || metadata.uid() != rustix::process::geteuid().as_raw()
-        {
-            return Err(invalid(
-                "admin socket requires a private directory owned by the current user (mode 0700)",
-            ));
-        }
-        let path = parent.join(
-            path.file_name()
-                .ok_or_else(|| invalid("invalid admin socket path"))?,
-        );
-        // Darwin bind follows a dangling filesystem symlink and creates its
-        // target. Reject every existing directory entry before calling bind.
-        match fs::symlink_metadata(&path) {
-            Ok(_) => {
-                return Err(io::Error::new(
-                    io::ErrorKind::AlreadyExists,
-                    "admin socket path already exists",
-                ));
-            }
-            Err(error) if error.kind() == io::ErrorKind::NotFound => (),
-            Err(error) => return Err(error),
-        }
-        let listener = UnixListener::bind(&path)?;
-        let metadata = fs::symlink_metadata(&path)?;
-        if !metadata.file_type().is_socket()
-            || metadata.uid() != rustix::process::geteuid().as_raw()
-        {
-            return Err(io::Error::new(
-                io::ErrorKind::PermissionDenied,
-                "admin socket path changed during bind",
-            ));
-        }
-        let guard = SocketPath {
-            path,
-            device: metadata.dev(),
-            inode: metadata.ino(),
-        };
-        fs::set_permissions(&guard.path, fs::Permissions::from_mode(0o600))?;
+        let Bound { listener, path } = Bound::bind(path)?;
         let cpu = blocking::Pool::named("ae-admin", 2, CLIENTS, 512 << 20)
             .map_err(|_| io::Error::other("cannot start admin preparation workers"))?;
         Ok(Self {
             listener,
-            path: guard,
+            path,
             cpu,
         })
     }
@@ -117,7 +55,7 @@ impl Listener {
                 }
                 accepted = self.listener.accept(), if clients.len() < CLIENTS => {
                     let (socket, _) = match accepted { Ok(s) => s, Err(e) => break Err(e) };
-                    if !socket.peer_cred().is_ok_and(|c| c.uid() == rustix::process::geteuid().as_raw()) {
+                    if !peer_uid(&socket).is_ok_and(|uid| uid == rustix::process::geteuid().as_raw()) {
                         continue;
                     }
                     clients.spawn(serve(socket, parent.clone(), stopped.clone(), self.cpu.clone()));
@@ -365,7 +303,7 @@ pub async fn execute(arguments: Arguments) -> io::Result<Response> {
     let status = matches!(arguments.request.operation, Operation::Status);
     let result = tokio::time::timeout(timeout, async {
         let mut socket = UnixStream::connect(&arguments.socket).await?;
-        if socket.peer_cred()?.uid() != rustix::process::geteuid().as_raw() {
+        if peer_uid(&socket)? != rustix::process::geteuid().as_raw() {
             return Err(io::Error::new(
                 io::ErrorKind::PermissionDenied,
                 "admin socket belongs to a different user",

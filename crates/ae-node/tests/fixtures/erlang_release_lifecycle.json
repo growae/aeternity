@@ -1,0 +1,105 @@
+{
+  "cases": [
+    {
+      "name": "ping-live",
+      "command": "ping",
+      "status": 0,
+      "stdout": "pong\n",
+      "stderr": ""
+    },
+    {
+      "name": "pid-live",
+      "command": "pid",
+      "status": 0,
+      "stdout": "<PID>\n",
+      "stderr": ""
+    },
+    {
+      "name": "restart-2",
+      "command": "restart",
+      "status": 0,
+      "stdout": "",
+      "stderr": ""
+    },
+    {
+      "name": "pid-after-2",
+      "command": "pid",
+      "status": 0,
+      "stdout": "<PID>\n",
+      "stderr": ""
+    },
+    {
+      "name": "restart-3",
+      "command": "restart",
+      "status": 0,
+      "stdout": "",
+      "stderr": ""
+    },
+    {
+      "name": "pid-after-3",
+      "command": "pid",
+      "status": 0,
+      "stdout": "<PID>\n",
+      "stderr": ""
+    },
+    {
+      "name": "stop",
+      "command": "stop",
+      "status": 0,
+      "stdout": "",
+      "stderr": ""
+    },
+    {
+      "name": "ping-dead",
+      "command": "ping",
+      "status": 1,
+      "stdout": "Node is not running!\n",
+      "stderr": ""
+    },
+    {
+      "name": "pid-dead",
+      "command": "pid",
+      "status": 1,
+      "stdout": "\n",
+      "stderr": ""
+    },
+    {
+      "name": "stop-dead",
+      "command": "stop",
+      "status": 1,
+      "stdout": "",
+      "stderr": ""
+    },
+    {
+      "name": "restart-dead",
+      "command": "restart",
+      "status": 1,
+      "stdout": "",
+      "stderr": "erl_call: failed to connect to node with address \"127.0.0.1:<PORT>\"\n"
+    },
+    {
+      "name": "reboot-without-heart",
+      "command": "reboot",
+      "status": 0,
+      "stdout": "",
+      "stderr": ""
+    },
+    {
+      "name": "ping-after-reboot",
+      "command": "ping",
+      "status": 1,
+      "stdout": "Node is not running!\n",
+      "stderr": ""
+    }
+  ],
+  "restarts_preserve_pid": true,
+  "restart_waits_for_previous_stop_callback": true,
+  "stop_returns_after_os_exit": true,
+  "reboot_without_heart_exits": true,
+  "exit_codes": [
+    0,
+    0
+  ],
+  "source_commit": "fa2a6d714e7f94c5edb508f9e04dc27b491968c6",
+  "scope": "Native release command bodies and pid/ping functions against tiny isolated OTP26 VMs; default empty stop hooks, no heart, no Aeternity application. PID/port text normalized; transport-specific failure stderr is retained but not asserted for Rust."
+}

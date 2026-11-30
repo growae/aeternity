@@ -561,6 +561,8 @@ mod admin;
 mod cli;
 #[path = "application/import.rs"]
 mod import;
+#[path = "application/lifecycle.rs"]
+mod lifecycle;
 #[path = "application/memory.rs"]
 mod memory;
 #[path = "application/miners.rs"]
