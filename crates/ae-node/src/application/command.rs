@@ -11,6 +11,8 @@ pub enum Command {
     Version,
     CheckConfig(configuration::checker::Arguments),
     Control(crate::release::control::Arguments),
+    Daemon(Box<crate::release::daemon::Arguments>),
+    DaemonChild(crate::release::daemon::ChildArguments),
     Cli(crate::cli::session::Arguments),
     Admin(Box<crate::admin::Arguments>),
     Run(Box<Arguments>),
@@ -43,6 +45,19 @@ struct Loaded {
 impl Command {
     pub fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Self, Error> {
         let mut args: Vec<_> = args.into_iter().collect();
+        if args.first().is_some_and(|s| s == "start" || s == "daemon") {
+            if args.len() == 2 && matches!(args[1].to_str(), Some("-h" | "--help")) {
+                return Ok(Self::Help);
+            }
+            return crate::release::daemon::Arguments::parse(args.into_iter().skip(1))
+                .map(|a| Self::Daemon(Box::new(a)))
+                .map_err(|e| Error::at("daemon arguments", e));
+        }
+        if args.first().is_some_and(|s| s == "__daemon-child") {
+            return crate::release::daemon::ChildArguments::parse(args.into_iter().skip(1))
+                .map(Self::DaemonChild)
+                .map_err(|e| Error::at("daemon child arguments", e));
+        }
         if args
             .first()
             .and_then(|s| s.to_str())

@@ -559,6 +559,8 @@ mod stratum;
 mod admin;
 #[path = "application/cli.rs"]
 mod cli;
+#[path = "application/daemon.rs"]
+mod daemon;
 #[path = "application/import.rs"]
 mod import;
 #[path = "application/lifecycle.rs"]

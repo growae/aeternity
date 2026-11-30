@@ -1,0 +1,102 @@
+{
+  "cases": [
+    {
+      "name": "start-launch",
+      "bounded_observation": false,
+      "status": 0,
+      "stdout": "",
+      "stderr": ""
+    },
+    {
+      "name": "start-ping-before-application-ready",
+      "bounded_observation": false,
+      "status": 0,
+      "stdout": "pong\n",
+      "stderr": ""
+    },
+    {
+      "name": "start-pid",
+      "bounded_observation": false,
+      "status": 0,
+      "stdout": "<PID>\n",
+      "stderr": ""
+    },
+    {
+      "name": "start-duplicate",
+      "bounded_observation": false,
+      "status": 0,
+      "stdout": "",
+      "stderr": ""
+    },
+    {
+      "name": "start-stop",
+      "bounded_observation": false,
+      "status": 0,
+      "stdout": "",
+      "stderr": "",
+      "joined_callback_before_exit": true
+    },
+    {
+      "name": "start-ping-dead",
+      "bounded_observation": false,
+      "status": 1,
+      "stdout": "Node is not running!\n",
+      "stderr": ""
+    },
+    {
+      "name": "daemon-launch",
+      "bounded_observation": false,
+      "status": 0,
+      "stdout": "",
+      "stderr": ""
+    },
+    {
+      "name": "daemon-ping-before-application-ready",
+      "bounded_observation": false,
+      "status": 0,
+      "stdout": "pong\n",
+      "stderr": ""
+    },
+    {
+      "name": "daemon-pid",
+      "bounded_observation": false,
+      "status": 0,
+      "stdout": "<PID>\n",
+      "stderr": ""
+    },
+    {
+      "name": "daemon-duplicate",
+      "bounded_observation": false,
+      "status": 0,
+      "stdout": "",
+      "stderr": ""
+    },
+    {
+      "name": "daemon-stop",
+      "bounded_observation": false,
+      "status": 0,
+      "stdout": "",
+      "stderr": "",
+      "joined_callback_before_exit": true
+    },
+    {
+      "name": "daemon-ping-dead",
+      "bounded_observation": false,
+      "status": 1,
+      "stdout": "Node is not running!\n",
+      "stderr": ""
+    },
+    {
+      "name": "failed-start-launch",
+      "bounded_observation": true,
+      "status": null,
+      "stdout": "",
+      "stderr": ""
+    }
+  ],
+  "default_heart_enabled": false,
+  "launch_waits_for_application_ready": false,
+  "argv_with_spaces_preserved": true,
+  "source_commit": "fa2a6d714e7f94c5edb508f9e04dc27b491968c6",
+  "scope": "Native start/daemon orchestration with real run_erl and tiny OTP26 probe; recording hooks and substituted console payload. One failed-start row is a bounded observation, not a native terminal failure. Rust deliberately waits for complete runtime readiness, rejects duplicate starts and bounds failure/cancellation."
+}

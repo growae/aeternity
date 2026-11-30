@@ -12,7 +12,10 @@ struct Launch {
     executable: PathBuf,
 }
 
-pub(super) async fn run(arguments: application::command::Arguments) -> Result<()> {
+pub(super) async fn run(
+    arguments: application::command::Arguments,
+    mut notification: Option<ae_node::release::daemon::Notification>,
+) -> Result<()> {
     #[cfg(unix)]
     let mut terminate = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
     #[cfg(unix)]
@@ -39,7 +42,15 @@ pub(super) async fn run(arguments: application::command::Arguments) -> Result<()
         .transpose()?;
     let result: Result<()> = async {
         loop {
-            if !generation(&launch, &mut owner, control.as_ref(), shutdown.as_mut()).await? {
+            if !generation(
+                &launch,
+                &mut owner,
+                control.as_ref(),
+                &mut notification,
+                shutdown.as_mut(),
+            )
+            .await?
+            {
                 return Ok(());
             }
             // A signal during joined teardown prevents a requested restart.
@@ -64,6 +75,7 @@ async fn generation<F: Future<Output = ()>>(
     launch: &Launch,
     owner: &mut control::Owner,
     control: Option<&control::Server>,
+    notification: &mut Option<ae_node::release::daemon::Notification>,
     mut shutdown: Pin<&mut F>,
 ) -> Result<bool> {
     let mut listener = launch
@@ -102,9 +114,18 @@ async fn generation<F: Future<Output = ()>>(
                 .and_then(|c| c.current())
                 .and_then(|g| g.network.status().listening)
                 .map(|a| a.to_string());
-            let ready = owner.ready().and_then(|()| emit(
+            let mut ready = owner.ready().and_then(|()| emit(
                 serde_json::json!({"event":"ready","network_id":String::from_utf8_lossy(&identity.network),"genesis":ae_codec::api::encode(ae_codec::api::ApiType::KeyBlockHash,identity.genesis.as_ref()),"family":format!("{:?}",handle.status().family),"active_consensus":handle.status().active_consensus.map(|algorithm|format!("{algorithm:?}")),"sync":sync,"stratum":handle.pow().and_then(|h|h.stratum()).map(|s|s.transport.address().to_string()),"http":listeners.iter().map(|h|h.status().address.to_string()).collect::<Vec<_>>(),"admin":admin_path}),
             ));
+            if ready.is_ok()
+                && let Some(notification) = notification.take()
+            {
+                ready = tokio::select! {
+                    biased;
+                    _ = shutdown.as_mut() => Err(std::io::Error::new(std::io::ErrorKind::Interrupted,"daemon startup interrupted")),
+                    result = notification.ready() => result,
+                };
+            }
             if let Err(error) = ready {
                 failure = Some(Box::new(error));
             } else {

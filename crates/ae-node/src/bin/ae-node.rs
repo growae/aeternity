@@ -35,25 +35,40 @@ fn main() -> ExitCode {
         }
         Ok(Command::Help) => {
             println!(
-                "{USAGE}\n\n{}\n\n{}\n\n{}",
+                "{USAGE}\n\n{}\n\n{}\n\n{}\n\n{}",
                 ae_node::admin::USAGE,
                 ae_node::cli::session::USAGE,
-                ae_node::release::control::USAGE
+                ae_node::release::control::USAGE,
+                ae_node::release::daemon::USAGE
             );
             return ExitCode::SUCCESS;
         }
         Err(error) => {
             eprintln!(
-                "{error}: {}\n{USAGE}\n\n{}\n\n{}\n\n{}",
+                "{error}: {}\n{USAGE}\n\n{}\n\n{}\n\n{}\n\n{}",
                 error.detail(),
                 ae_node::admin::USAGE,
                 ae_node::cli::session::USAGE,
-                ae_node::release::control::USAGE
+                ae_node::release::control::USAGE,
+                ae_node::release::daemon::USAGE
             );
             return ExitCode::from(2);
         }
         Ok(command) => command,
     };
+    if matches!(command, Command::DaemonChild(_))
+        && let Err(error) = ae_node::release::daemon::detach()
+    {
+        eprintln!("Cannot detach daemon: {error}");
+        return ExitCode::FAILURE;
+    }
+    if matches!(command, Command::DaemonChild(_))
+        && let Err(error) =
+            emit(serde_json::json!({"event":"daemon_starting","pid":std::process::id()}))
+    {
+        eprintln!("Cannot write daemon log: {error}");
+        return ExitCode::FAILURE;
+    }
     let runtime = match tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
@@ -66,7 +81,21 @@ fn main() -> ExitCode {
     };
     let result = match command {
         Command::Run(args) => runtime
-            .block_on(run::run(*args))
+            .block_on(run::run(*args, None))
+            .map(|()| ExitCode::SUCCESS),
+        Command::Daemon(args) => runtime
+            .block_on(ae_node::release::daemon::launch(*args))
+            .map(|child| {
+                drop(child); // The launcher exits; the OS adopts the detached node.
+                ExitCode::SUCCESS
+            })
+            .map_err(Into::into),
+        Command::DaemonChild(args) => runtime
+            .block_on(async {
+                let notification =
+                    ae_node::release::daemon::Notification::connect(&args.notification).await?;
+                run::run(*args.runtime, Some(notification)).await
+            })
             .map(|()| ExitCode::SUCCESS),
         Command::Import(args) => runtime.block_on(import(*args)),
         Command::Control(args) => Ok(runtime.block_on(ae_node::release::control::execute(args))),
