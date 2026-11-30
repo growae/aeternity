@@ -4,6 +4,7 @@
 use ae_storage::pool::{Failure, worker};
 #[cfg(unix)]
 mod admission;
+mod configuration;
 mod forks;
 mod interactive;
 mod peers;
@@ -21,6 +22,7 @@ mod unsupported;
 pub use unsupported::{Listener, Server, execute};
 
 pub const USAGE: &str = concat!(
+    "ae-node admin --socket PATH config status [-t MILLISECONDS]\n       ae-node admin --socket PATH config update JSON [--notify true|false] [--revision UINT64] [-t MILLISECONDS]\nConfiguration patches are limited to 1 MiB and stored in the application-lifetime cache. The default is to publish the patch notification. Only the native resilience depth notification is currently connected to a live consumer; storing other settings does not apply them to running services. Status reports cache/source revisions and effective resilience state without exposing configuration secrets. --revision rejects a stale cache revision. Reload replaces service inputs after readiness while preserving live resilience overrides; a cold restart rereads files. Lost responses never authorize automatic retries.\n       ",
     "ae-node admin --socket PATH cli LINE [-t MILLISECONDS]\nExecute one interactive command line. The timeout defaults to 10000 ms and is limited to 60000 ms. Input is limited to 8192 UTF-8 bytes and 128 tokens. Peer blocking by public key requires a known or already blocked peer; trusted peers remain protected.\n       ",
     "ae-node admin --socket PATH forks [--top UINT32] [--depth UINT32] [-t MILLISECONDS]\nFork analysis defaults to the current height and depth 100, excluding the lower boundary. It reports complete branches, including ancestors below that boundary, from one database snapshot. Limits: 4096 indexed heights, 16384 headers plus index rows, 131072 work steps, 1024 forks and 2 MiB response. Exceeding a limit fails the whole request.\n       ",
     "ae-node admin --socket PATH status [-t MILLISECONDS]\nStatus uses a 5000 ms default, a 60000 ms maximum and a 16 KiB response limit. Chain fields share one selected snapshot; other services are sampled independently. A changed owner makes the request unavailable.\n       ",
@@ -43,6 +45,7 @@ enum Selection {
 }
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Operation {
+    Configuration(configuration::Operation),
     Interactive(crate::cli::Plan),
     Status,
     Forks(ae_chain::repository::forks::Request),
@@ -62,10 +65,13 @@ impl Operation {
             Self::Delete(_) | Self::Push { .. } | Self::SetMinerGasPrice(_)
         ) || matches!(self, Self::Peer(operation) if operation.mutates())
             || matches!(self, Self::Interactive(plan) if plan.mutates())
+            || matches!(self, Self::Configuration(operation) if operation.mutates())
     }
     #[cfg(unix)]
     fn outcome(&self) -> &'static str {
-        if matches!(self, Self::Peer(_))
+        if matches!(self, Self::Configuration(_)) {
+            "configuration update"
+        } else if matches!(self, Self::Peer(_))
             || matches!(self, Self::Interactive(p) if interactive::is_peer(p))
         {
             "peer command"
@@ -80,12 +86,19 @@ pub struct Arguments {
     #[cfg_attr(not(unix), allow(dead_code))]
     request: Request,
 }
-#[derive(Debug)]
 #[cfg_attr(not(unix), allow(dead_code))]
 struct Request {
     operation: Operation,
     timeout: Duration,
     arguments: Vec<String>,
+}
+impl std::fmt::Debug for Request {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("AdminRequest")
+            .field("operation", &self.operation)
+            .field("timeout", &self.timeout)
+            .finish_non_exhaustive()
+    }
 }
 #[derive(Debug, PartialEq, Eq)]
 pub struct Response {
@@ -123,6 +136,9 @@ impl Arguments {
 }
 impl Request {
     fn parse(arguments: Vec<String>) -> io::Result<Self> {
+        if arguments.first().map(String::as_str) == Some("config") {
+            return configuration::parse(arguments);
+        }
         if arguments.first().map(String::as_str) == Some("cli") {
             return interactive::parse(arguments);
         }

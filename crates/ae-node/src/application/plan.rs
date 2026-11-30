@@ -10,6 +10,7 @@ pub struct Plan {
 }
 #[derive(Clone)]
 struct Assembly {
+    configuration: Configuration,
     snapshot: Snapshot,
     core: configuration::runtime::Core,
     stratum_directory: PathBuf,
@@ -31,7 +32,7 @@ impl Rebind {
             .bootstrap
             .rebind(self.storage.opened())
             .map_err(|e| Error::at("database binding", e))?;
-        self.plan.assembly.finish(open, self.storage)
+        self.plan.assembly.finish(open, self.storage, true)
     }
 }
 
@@ -48,9 +49,10 @@ impl Plan {
         let snapshot = configuration
             .capture(context)
             .map_err(|e| Error::at("configuration capture", e))?;
-        Self::from_snapshot(snapshot, specification, options)
+        Self::from_snapshot(configuration.clone(), snapshot, specification, options)
     }
     fn from_snapshot(
+        configuration: Configuration,
         snapshot: Snapshot,
         specification: &Specification,
         mut options: Options,
@@ -99,6 +101,7 @@ impl Plan {
         Ok(Self {
             bootstrap,
             assembly: Assembly {
+                configuration,
                 snapshot,
                 core,
                 stratum_directory,
@@ -160,8 +163,10 @@ impl Plan {
             open.chain(),
             assembly.options.database.clone(),
             assembly.core.resilience(),
+            assembly.configuration.clone(),
+            assembly.snapshot.context(),
         )?;
-        assembly.finish(open, storage)
+        assembly.finish(open, storage, false)
     }
 }
 impl Assembly {
@@ -169,8 +174,10 @@ impl Assembly {
         self,
         open: bootstrap::configured::Open,
         storage: Storage,
+        rebind: bool,
     ) -> Result<Prepared, Error> {
         let Self {
+            configuration,
             snapshot,
             core,
             stratum_directory,
@@ -228,6 +235,7 @@ impl Assembly {
         node.configure_metrics(&resolved, &mut settings)
             .map_err(|e| Error::at("metrics configuration", e))?;
         Ok(Prepared {
+            cache_inputs: rebind.then(|| (configuration, snapshot.context())),
             node,
             storage,
             settings,

@@ -18,6 +18,13 @@ impl Listener {
     pub fn start(self, _: crate::runtime::Handle) -> Server {
         unreachable!("unsupported listener")
     }
+    pub fn start_configured(
+        self,
+        _: crate::runtime::Handle,
+        _: crate::configuration::updates::Client,
+    ) -> Server {
+        unreachable!("unsupported listener")
+    }
 }
 pub struct Server;
 impl Server {

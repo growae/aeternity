@@ -173,7 +173,12 @@ async fn generation<F: Future<Output = ()>>(
         None => (),
         Some(Err(error)) => failure = Some(Box::new(error)),
         Some(Ok(listeners)) => {
-            active.admin = listener.take().map(|l| l.start(handle.clone()));
+            active.admin = listener.take().map(|l| {
+                l.start_configured(
+                    handle.clone(),
+                    active.running.as_ref().unwrap().storage().configuration(),
+                )
+            });
             let sync = handle
                 .connections()
                 .and_then(|c| c.current())

@@ -32,15 +32,30 @@ impl Listener {
         &self.path.path
     }
     pub fn start(self, parent: runtime::Handle) -> Server {
+        self.start_with_configuration(parent, None)
+    }
+    pub fn start_configured(
+        self,
+        parent: runtime::Handle,
+        configuration: crate::configuration::updates::Client,
+    ) -> Server {
+        self.start_with_configuration(parent, Some(configuration))
+    }
+    fn start_with_configuration(
+        self,
+        parent: runtime::Handle,
+        configuration: Option<crate::configuration::updates::Client>,
+    ) -> Server {
         let (stop, stopped) = watch::channel(false);
         Server {
             stop,
-            task: tokio::spawn(self.run(parent, stopped)),
+            task: tokio::spawn(self.run(parent, configuration, stopped)),
         }
     }
     async fn run(
         self,
         parent: runtime::Handle,
+        configuration: Option<crate::configuration::updates::Client>,
         mut stopped: watch::Receiver<bool>,
     ) -> io::Result<()> {
         let mut clients = JoinSet::new();
@@ -58,7 +73,7 @@ impl Listener {
                     if !peer_uid(&socket).is_ok_and(|uid| uid == rustix::process::geteuid().as_raw()) {
                         continue;
                     }
-                    clients.spawn(serve(socket, parent.clone(), stopped.clone(), self.cpu.clone()));
+                    clients.spawn(serve(socket, parent.clone(), configuration.clone(), stopped.clone(), self.cpu.clone()));
                 }
             }
         };
@@ -119,6 +134,7 @@ async fn write_response(socket: &mut UnixStream, response: Response) {
 async fn serve(
     mut socket: UnixStream,
     parent: runtime::Handle,
+    configuration: Option<crate::configuration::updates::Client>,
     mut stopped: watch::Receiver<bool>,
     cpu: blocking::Pool,
 ) {
@@ -144,7 +160,9 @@ async fn serve(
                     .map_err(io::Error::from)
                     .and_then(Request::parse)
                     .map_err(|_| Response::error("Invalid admin request"))?;
-                let unavailable = if matches!(request.operation, Operation::Peer(_)) {
+                let unavailable = if matches!(request.operation, Operation::Configuration(_)) {
+                    "Configuration cache unavailable"
+                } else if matches!(request.operation, Operation::Peer(_)) {
                     "Peer network unavailable"
                 } else if matches!(request.operation, Operation::Status) {
                     "Status not available {error,unavailable}"
@@ -164,6 +182,15 @@ async fn serve(
                 }
                 if *stopped.borrow() || !parent.status().ready || cancel.cancelled() {
                     return Err(Response::error(unavailable));
+                }
+                if let Operation::Configuration(operation) = request.operation {
+                    if request.timeout.is_zero() {
+                        return Err(Response::error("Admin request timed out before submission"));
+                    }
+                    return super::configuration::submit(configuration.as_ref(), operation, || {
+                        !*stopped.borrow() && !cancel.cancelled() && parent.status().ready
+                    })
+                    .map(|pending| (pending, request.timeout, mutates, outcome));
                 }
                 if matches!(request.operation, Operation::Status) {
                     if request.timeout.is_zero() {

@@ -18,6 +18,7 @@ pub(super) enum Decoded {
 pub(super) fn decode(operation: Operation) -> Result<Decoded, Response> {
     Ok(match operation {
         Operation::Peer(_)
+        | Operation::Configuration(_)
         | Operation::Status
         | Operation::Forks(_)
         | Operation::Interactive(_) => {

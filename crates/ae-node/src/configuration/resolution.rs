@@ -329,6 +329,9 @@ pub struct Snapshot {
     context: Arc<Context>,
 }
 impl Snapshot {
+    pub(crate) fn context(&self) -> Arc<Context> {
+        self.context.clone()
+    }
     pub fn resolved(&self) -> Resolved<'_> {
         Resolved {
             user: self.user.clone(),

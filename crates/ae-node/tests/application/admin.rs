@@ -1,5 +1,7 @@
 use super::*;
 use std::os::unix::fs::{PermissionsExt, symlink};
+#[path = "admin/configuration.rs"]
+mod configuration;
 #[path = "admin/forks.rs"]
 mod forks;
 #[path = "admin/gas_price.rs"]

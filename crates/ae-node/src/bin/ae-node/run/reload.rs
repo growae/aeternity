@@ -123,7 +123,9 @@ impl<F: Future<Output = ()>> Transition<'_, F> {
             result=running.start_http()=>result?,
         };
         let handle = running.handle();
-        active.admin = listener.map(|listener| listener.start(handle.clone()));
+        active.admin = listener.map(|listener| {
+            listener.start_configured(handle.clone(), running.storage().configuration())
+        });
         if self.owner.is_stopping() {
             return Ok(false);
         }
@@ -155,6 +157,14 @@ impl<F: Future<Output = ()>> Transition<'_, F> {
         let executable = self.launch.executable.clone();
         let running = active.running.as_ref().unwrap();
         let storage = running.storage().clone();
+        let configuration = match storage.configuration().begin_transition() {
+            Ok(configuration) => configuration,
+            Err(ae_node::configuration::updates::CacheError::Busy) => {
+                self.owner.finish_reload(control::ReloadResult::Rejected);
+                return Ok(!self.owner.is_stopping());
+            }
+            Err(error) => return Err(error.into()),
+        };
         let staged = self
             .work(
                 tokio::task::spawn_blocking(move || {
@@ -170,6 +180,7 @@ impl<F: Future<Output = ()>> Transition<'_, F> {
             Ok(candidate) => candidate,
             Err(error) => {
                 eprintln!("reload rejected: {error}");
+                configuration.commit()?;
                 self.owner.finish_reload(control::ReloadResult::Rejected);
                 return Ok(!self.owner.is_stopping());
             }
@@ -178,6 +189,7 @@ impl<F: Future<Output = ()>> Transition<'_, F> {
             Ok(bound) => bound,
             Err(error) => {
                 eprintln!("reload rejected: {error}");
+                configuration.commit()?;
                 self.owner.finish_reload(control::ReloadResult::Rejected);
                 return Ok(!self.owner.is_stopping());
             }
@@ -192,6 +204,7 @@ impl<F: Future<Output = ()>> Transition<'_, F> {
         match self.activate(bound, active).await {
             Ok(true) => {
                 *previous = candidate;
+                configuration.commit()?;
                 self.owner.finish_reload(control::ReloadResult::Applied);
                 Ok(true)
             }
@@ -210,6 +223,7 @@ impl<F: Future<Output = ()>> Transition<'_, F> {
                 if !self.activate(original, active).await? {
                     return Ok(false);
                 }
+                configuration.rollback()?;
                 self.owner.finish_reload(control::ReloadResult::Recovered);
                 Ok(true)
             }

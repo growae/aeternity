@@ -72,6 +72,7 @@ impl Options {
     }
 }
 pub struct Prepared {
+    cache_inputs: Option<(Configuration, Arc<Context>)>,
     node: runtime::Prepared,
     storage: Storage,
     settings: runtime::Settings,
@@ -109,6 +110,7 @@ impl Prepared {
                 Error::at(phase, e.error)
             })?;
         Ok(Running {
+            cache_inputs: self.cache_inputs,
             node,
             storage: self.storage,
             http: self.http,
@@ -117,6 +119,7 @@ impl Prepared {
     }
 }
 pub struct Running {
+    cache_inputs: Option<(Configuration, Arc<Context>)>,
     node: runtime::Running,
     storage: Storage,
     http: http::ConfiguredLimits,
@@ -143,10 +146,18 @@ impl Running {
                 .await
                 .map_err(|e| Error::at("runtime readiness", e))?;
         }
-        self.node
+        let listeners = self
+            .node
             .listen_configured_http(self.http.clone(), self.dry_run.clone())
             .await
-            .map_err(|e| Error::at("HTTP bind", e))
+            .map_err(|e| Error::at("HTTP bind", e))?;
+        if let Some((configuration, context)) = &self.cache_inputs {
+            self.storage
+                .install_service_inputs(configuration.clone(), context.clone())?;
+            // A failed installation must remain pending if readiness is retried.
+            self.cache_inputs = None;
+        }
+        Ok(listeners)
     }
     pub async fn shutdown(self) -> Result<runtime::Exit, Error> {
         self.node

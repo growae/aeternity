@@ -26,7 +26,7 @@ fn response(mut socket: UnixStream) -> Value {
     socket.read_exact(&mut bytes).unwrap();
     serde_json::from_slice(&bytes).unwrap()
 }
-fn control(path: &Path, action: &str) -> Value {
+pub(super) fn control(path: &Path, action: &str) -> Value {
     response(submit(path, action))
 }
 fn gas(path: &Path, value: Option<&str>) -> String {
@@ -45,7 +45,7 @@ fn gas(path: &Path, value: Option<&str>) -> String {
     assert!(output.status.success(), "{output:?}");
     String::from_utf8(output.stdout).unwrap()
 }
-fn ready(process: &Process) -> Value {
+pub(super) fn ready(process: &Process) -> Value {
     let end = Instant::now() + Duration::from_secs(20);
     loop {
         let event = process

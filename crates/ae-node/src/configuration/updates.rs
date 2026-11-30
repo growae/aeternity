@@ -3,6 +3,9 @@
 use super::{Configuration, Error, budget, merge, resolution, runtime};
 use ae_sync::resilience;
 
+mod cache;
+pub use cache::{Accepted, Client, Error as CacheError, Owner, Snapshot, Transition};
+
 #[derive(Clone, Debug)]
 pub struct Update {
     before: Option<Configuration>,

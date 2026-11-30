@@ -10,6 +10,7 @@ pub struct Storage(Arc<Inner>);
 struct Inner {
     chain: bootstrap::Opened,
     path: PathBuf,
+    configuration: configuration::updates::Owner,
     resilience: ae_sync::resilience::Parent,
 }
 impl Storage {
@@ -17,6 +18,8 @@ impl Storage {
         chain: &bootstrap::Opened,
         path: PathBuf,
         initial: ae_chain::resilience::Config,
+        configuration: Configuration,
+        context: Arc<Context>,
     ) -> Result<Self, Error> {
         let resilience = ae_sync::resilience::Parent::new(
             chain.database().clone(),
@@ -26,10 +29,14 @@ impl Storage {
             },
         )
         .map_err(|e| Error::at("policy parent", e))?;
+        let configuration =
+            configuration::updates::Owner::new(configuration, context, resilience.source())
+                .map_err(|e| Error::at("configuration owner", e))?;
         Ok(Self(Arc::new(Inner {
             chain: chain.clone(),
             path,
             resilience,
+            configuration,
         })))
     }
     pub(super) fn parent(&self) -> &ae_sync::resilience::Parent {
@@ -37,6 +44,19 @@ impl Storage {
     }
     pub fn resilience(&self) -> ae_sync::resilience::Source {
         self.0.resilience.source()
+    }
+    pub fn configuration(&self) -> configuration::updates::Client {
+        self.0.configuration.client()
+    }
+    pub(super) fn install_service_inputs(
+        &self,
+        configuration: Configuration,
+        context: Arc<Context>,
+    ) -> Result<(), Error> {
+        self.0
+            .configuration
+            .install_service_inputs(configuration, context)
+            .map_err(|e| Error::at("configuration publication", e))
     }
     pub(super) fn opened(&self) -> &bootstrap::Opened {
         &self.0.chain
