@@ -150,6 +150,57 @@ fn descriptor(b: &[u8], count: u64) -> Chunk {
     }
 }
 #[test]
+fn streamed_original_archives_replay_across_chunk_boundaries() {
+    let captured: J =
+        serde_json::from_str(include_str!("fixtures/erlang_stream_replay.json")).unwrap();
+    assert_eq!(captured["cases"].as_array().unwrap().len(), 8);
+    let mut seen = std::collections::BTreeSet::new();
+    for case in captured["cases"].as_array().unwrap() {
+        let size = case["chunk_blocks"].as_u64().unwrap();
+        assert!([1, 2, 3, 1024].contains(&size));
+        assert!(seen.insert((case["network"].as_str().unwrap(), size)));
+        let n = match case["network"].as_str().unwrap() {
+            "ae_mainnet" => Network::Mainnet,
+            "ae_uat" => Network::Uat,
+            _ => panic!("unknown native network"),
+        };
+        let m = Manifest::decode(&bytes(&case["manifest"]), Default::default()).unwrap();
+        let original = manifest(n);
+        assert_eq!(m.exporter_version, "growae-stream-replay-1");
+        assert_eq!(m.genesis, original.genesis);
+        assert_eq!(m.anchor, original.anchor);
+        assert_eq!(m.anchor_key, original.anchor_key);
+        assert_eq!(m.roots, original.roots);
+        assert_eq!(m.blocks, original.blocks);
+        assert!(m.chunks.iter().all(|chunk| chunk.blocks <= size));
+        let temp = Temp::new();
+        let mut replay = open(&temp, n, &m);
+        for (index, encoded) in case["chunks"].as_array().unwrap().iter().enumerate() {
+            assert_eq!(replay.progress().chunk, index as u64);
+            let chunk = replay.prepare_chunk(&bytes(encoded)).unwrap();
+            for _ in 0..m.chunks[index].blocks {
+                let before = replay.progress().blocks;
+                replay
+                    .apply_prepared(&chunk, 1, |v, b| prepare(n, v, b))
+                    .unwrap();
+                assert_eq!(replay.progress().blocks, before + 1);
+            }
+        }
+        assert_eq!(replay.progress().phase, Phase::Verify);
+        verify_all(&mut replay);
+        let db = replay.into_database().unwrap();
+        let view = db.view().unwrap();
+        assert_eq!(view.status().tip, Some(m.anchor));
+        assert_eq!(view.require_record(m.anchor).unwrap().roots, m.roots);
+        assert_eq!(view.canonical_key(m.height).unwrap(), Some(m.anchor_key));
+        let next = Block::decode(&bytes(&row(n)["next"]), view.config().block()).unwrap();
+        db.commit(prepare(n, &view, &next).unwrap()).unwrap();
+        drop(view);
+        assert_eq!(db.view().unwrap().status().tip, Some(next.hash().unwrap()));
+    }
+}
+
+#[test]
 fn prepared_chunk_reuses_checked_frames_and_keeps_only_committed_progress_on_failure() {
     for n in [Network::Mainnet, Network::Uat] {
         let t = Temp::new();

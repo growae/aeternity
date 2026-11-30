@@ -15,8 +15,10 @@ static NATIVE: LazyLock<Value> = LazyLock::new(|| {
 });
 
 fn fixture(index: usize) -> (Lab, Manifest) {
+    fixture_from(&NATIVE["networks"][index])
+}
+fn fixture_from(row: &Value) -> (Lab, Manifest) {
     let lab = Lab::new("pow_cuckoo", true);
-    let row = &NATIVE["networks"][index];
     let mut config = lab.config();
     config["fork_management"]["network_id"] = row["network"].clone();
     config["chain"]
@@ -28,16 +30,16 @@ fn fixture(index: usize) -> (Lab, Manifest) {
         .unwrap()
         .remove("custom_prefunded_accs_file");
     lab.write("node.json", &config);
-    let (name, accounts) = if index == 0 {
-        (
+    let (name, accounts) = match row["network"].as_str().unwrap() {
+        "ae_mainnet" => (
             "accounts.json",
             include_str!("../../../ae-state/data/mainnet_accounts.json"),
-        )
-    } else {
-        (
+        ),
+        "ae_uat" => (
             "accounts_uat.json",
             include_str!("../../../ae-state/data/uat_accounts.json"),
-        )
+        ),
+        _ => panic!("unknown native network"),
     };
     let genesis = lab.0.join("resources/aecore/.genesis");
     std::fs::create_dir_all(&genesis).unwrap();
@@ -57,6 +59,42 @@ fn fixture(index: usize) -> (Lab, Manifest) {
         lab,
         Manifest::decode(&manifest, Default::default()).unwrap(),
     )
+}
+
+#[test]
+fn foreground_streamed_native_archives_import_with_exact_roots() {
+    let captured: Value = serde_json::from_str(include_str!(
+        "../../../ae-storage/tests/fixtures/erlang_stream_replay.json"
+    ))
+    .unwrap();
+    assert_eq!(captured["cases"].as_array().unwrap().len(), 8);
+    for case in captured["cases"].as_array().unwrap() {
+        let (lab, manifest) = fixture_from(case);
+        let original = source(&lab);
+        let identity = prepare(&lab, Default::default())
+            .unwrap()
+            .identity()
+            .clone();
+        let mut process = Process::spawn(&lab, import_command(&lab), "streamed-native-import");
+        assert_eq!(process.event("import_started")["blocks"], 0);
+        let completed = terminal(&process);
+        assert_eq!(completed["event"], "import_complete");
+        assert_eq!(completed["blocks"], manifest.blocks);
+        process.wait(true);
+        let db = ae_storage::Database::open(lab.0.join("chain"), identity).unwrap();
+        let view = db.view().unwrap();
+        assert_eq!(view.status().tip, Some(manifest.anchor));
+        assert_eq!(
+            view.require_record(manifest.anchor).unwrap().roots,
+            manifest.roots
+        );
+        assert_eq!(
+            view.canonical_key(manifest.height).unwrap(),
+            Some(manifest.anchor_key)
+        );
+        assert_eq!(source(&lab), original);
+        assert!(!lab.0.join("keys").exists());
+    }
 }
 fn arguments(lab: &Lab) -> Vec<OsString> {
     let mut args = vec!["import".into(), "--archive".into(), "archive".into()];
