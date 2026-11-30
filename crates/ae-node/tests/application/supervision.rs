@@ -38,7 +38,7 @@ fn wait(predicate: impl Fn() -> bool) {
         thread::sleep(Duration::from_millis(10));
     }
 }
-fn command(lab: &Lab, path: &Path) -> Command {
+pub(super) fn command(lab: &Lab, path: &Path) -> Command {
     let raw = lab
         .command()
         .get_args()
@@ -65,18 +65,18 @@ fn command(lab: &Lab, path: &Path) -> Command {
         ]);
     command
 }
-struct Supervised {
-    process: Process,
+pub(super) struct Supervised {
+    pub(super) process: Process,
     pids: Vec<u32>,
 }
 impl Supervised {
-    fn new(lab: &Lab, command: Command) -> Self {
+    pub(super) fn new(lab: &Lab, command: Command) -> Self {
         Self {
             process: Process::spawn(lab, command, "supervision"),
             pids: vec![],
         }
     }
-    fn ready(&mut self) -> (u32, Value) {
+    pub(super) fn ready(&mut self) -> (u32, Value) {
         let mut ready = None;
         let end = Instant::now() + Duration::from_secs(20);
         loop {

@@ -94,20 +94,37 @@ impl Owner {
     }
     fn phase(&self, phase: &'static str, pid: Option<u32>) {
         let mut state = self.handle.state.lock().unwrap();
-        state.phase = phase;
+        state.phase = if state.stopping && phase != "closed" {
+            "stopping"
+        } else {
+            phase
+        };
         if let Some(pid) = pid {
             state.pid = pid;
         }
     }
-    fn ready(&self) -> io::Result<()> {
+    fn ready(&self) -> io::Result<bool> {
         let mut state = self.handle.state.lock().unwrap();
+        if state.stopping {
+            return Ok(false);
+        }
         state.phase = "ready";
         state.generation = state
             .generation
             .checked_add(1)
             .ok_or_else(|| io::Error::other("supervised generation exhausted"))?;
         state.busy = !self.requests.is_empty();
-        Ok(())
+        Ok(true)
+    }
+    fn forward_reply(&self, request: Request, response: serde_json::Value) {
+        let state = self.handle.state.lock().unwrap();
+        let mut value = state.reply(!state.stopping && response["ok"] == true);
+        if state.stopping {
+            value["result"] = "stopped".into();
+        } else if let Some(result) = response.get("result") {
+            value["result"] = result.clone();
+        }
+        let _ = request.reply.send(value);
     }
     fn reply(&self, request: Request, ok: bool, uncertain: bool) {
         let mut value = self.handle.state.lock().unwrap().reply(ok);
@@ -156,6 +173,14 @@ fn event(name: &str, pid: u32, detail: &str) -> io::Result<()> {
     )?;
     writeln!(out)?;
     out.flush()
+}
+type ForwardTask =
+    std::pin::Pin<Box<dyn std::future::Future<Output = io::Result<serde_json::Value>> + Send>>;
+struct Forward {
+    request: Option<Request>,
+    ready: u64,
+    response: Option<serde_json::Value>,
+    task: Option<ForwardTask>,
 }
 enum End {
     Stop,
@@ -206,6 +231,7 @@ pub async fn run(arguments: Arguments, mut notification: Option<Notification>) -
             event("supervised_starting",pid,"")?;
             let mut ready=0;
             let mut transition_deadline=Some(Instant::now()+arguments.policy.startup);
+            let mut forward: Option<Forward> = None;
             let mut end=loop {
                 // Accept stop before inspecting exit or consuming any recovery budget.
                 if let Ok(request)=owner.stops.try_recv(){owner.stop(Some(request));break End::Stop;}
@@ -217,7 +243,9 @@ pub async fn run(arguments: Arguments, mut notification: Option<Notification>) -
                 let observed=current.state.borrow().clone();
                 if observed.orderly {break End::Stop;}
                 if observed.ready>ready {
-                    ready=observed.ready;transition_deadline=None;owner.ready()?;
+                    if !owner.ready()? {continue;}
+                    ready=observed.ready;transition_deadline=None;
+                    if forward.is_some() {owner.handle.state.lock().unwrap().busy=true;}
                     target.send_replace(arguments.runtime.admin_socket.as_ref().map(|_|current.admin()));
                     event("supervised_ready",pid,"")?;
                     if let Some(handoff)=notification.take(){
@@ -231,6 +259,18 @@ pub async fn run(arguments: Arguments, mut notification: Option<Notification>) -
                     }
                     launched=true;
                 }
+                if forward.as_ref().is_some_and(|f| f.response.as_ref().is_some_and(|r|
+                    f.request.as_ref().unwrap().action != Action::Reload ||
+                    (r["ok"] == false && r["result"] != "recovered") || ready > f.ready)) {
+                    let mut f=forward.take().unwrap();
+                    let response=f.response.take().unwrap();
+                    if response["ok"] == false || ready > f.ready {
+                        owner.phase("ready",None);owner.handle.state.lock().unwrap().busy=false;
+                        transition_deadline=None;
+                        target.send_replace(arguments.runtime.admin_socket.as_ref().map(|_|current.admin()));
+                    }
+                    owner.forward_reply(f.request.take().unwrap(),response);
+                }
                 if control.is_finished() || proxy.as_ref().is_some_and(|p|p.is_finished()){return Err(io::Error::other("supervisor service stopped unexpectedly"));}
                 if transition_deadline.is_some_and(|end|Instant::now()>=end){break End::Fault("child startup or restart timed out");}
                 if Instant::now().duration_since(observed.beat)>=arguments.policy.watchdog {break End::Fault("child heartbeat timed out");}
@@ -242,25 +282,35 @@ pub async fn run(arguments: Arguments, mut notification: Option<Notification>) -
                     _=terminate.recv()=>{owner.stop(None);break End::Stop;},
                     _=interrupt.recv()=>{owner.stop(None);break End::Stop;},
                     request=owner.stops.recv()=>{owner.stop(request);break End::Stop;},
-                    Some(request)=owner.requests.recv()=>{
+                    response=async {forward.as_mut().unwrap().task.as_mut().unwrap().await}, if forward.as_ref().is_some_and(|f|f.task.is_some())=>{
+                        let f=forward.as_mut().unwrap();f.task.take();
+                        match response {
+                            Ok(value)=>f.response=Some(value),
+                            _=>{let mut f=forward.take().unwrap();owner.reply(f.request.take().unwrap(),true,true);},
+                        }
+                    },
+                    Some(request)=owner.requests.recv(), if forward.is_none()=>{
                         if request.action==Action::Reboot {
                             owner.phase("rebooting",None);owner.reply(request,true,false);break End::Reboot;
                         }
-                        owner.phase("restarting",None);target.send_replace(None);
+                        let action=request.action;
+                        owner.phase(if action==Action::Reload {"reloading"} else {"restarting"},None);
+                        if action!=Action::Reload {target.send_replace(None);}
                         transition_deadline=Some(Instant::now()+arguments.policy.startup);
-                        let response=tokio::time::timeout(Duration::from_secs(1),control::exchange(&current.control(),Action::Restart)).await;
-                        match response {
-                            Ok(Ok(value)) if value["ok"]==false=>{
-                                owner.phase("ready",None);owner.handle.state.lock().unwrap().busy=false;transition_deadline=None;
-                                target.send_replace(arguments.runtime.admin_socket.as_ref().map(|_|current.admin()));owner.reply(request,false,false);
-                            },
-                            Ok(Ok(_))=>owner.reply(request,true,false),
-                            _=>owner.reply(request,true,true),
-                        }
+                        let path=current.control();
+                        forward=Some(Forward {request:Some(request),ready,response:None,task:Some(Box::pin(async move {control::exchange(&path,action).await}))});
                     },
                     _=tokio::time::sleep(Duration::from_millis(10))=>(),
                 }
             };
+            if let Some(mut f)=forward.take() {
+                drop(f.task.take());
+                let request=f.request.take().unwrap();
+                match end {
+                    End::Stop=>owner.forward_reply(request,serde_json::json!({"ok":false,"result":"stopped"})),
+                    _=>owner.reply(request,true,true),
+                }
+            }
             target.send_replace(None);
             owner.phase(match &end {End::Stop=>"stopping",End::Fault(_)=>"recovering",End::Reboot=>"rebooting"},None);
             // Unaccepted commands addressed to the departed generation must

@@ -1,0 +1,329 @@
+use super::*;
+use ae_node::{admin, runtime};
+use tokio::task::JoinHandle;
+
+pub(super) struct Active {
+    pub running: Option<application::Running>,
+    pub admin: Option<admin::Server>,
+}
+pub(super) struct Transition<'a, F> {
+    pub launch: &'a Launch,
+    pub owner: &'a mut control::Owner,
+    pub control: Option<&'a control::Server>,
+    pub progress: &'a Progress,
+    pub shutdown: Pin<&'a mut F>,
+}
+impl<F: Future<Output = ()>> Transition<'_, F> {
+    // These jobs start no runtime services. Staging leaves storage untouched;
+    // activation retains the actual database after outgoing services join.
+    // Cancellation fences the active runtime and retains the job through join.
+    // Input guards bound regular-file bytes, but cannot preempt OS I/O stalls.
+    async fn work<T: Send + 'static>(
+        &mut self,
+        mut task: JoinHandle<T>,
+        active: Option<runtime::Handle>,
+    ) -> Result<Option<T>> {
+        let mut failure = None;
+        loop {
+            if let Some(handle) = &active {
+                while handle.try_output().is_some() {}
+                let status = handle.status();
+                if !self.owner.is_stopping() && (!status.running || status.failure.is_some()) {
+                    failure.get_or_insert("active runtime failed during reload");
+                }
+                if self.owner.is_stopping() || failure.is_some() {
+                    handle.request_shutdown();
+                }
+            }
+            if self.control.is_some_and(|c| c.is_finished()) {
+                failure.get_or_insert("release control stopped during reload");
+            }
+            tokio::select! {
+                biased;
+                _=self.shutdown.as_mut(), if !self.owner.is_stopping()=>self.owner.quiesce(false),
+                _=self.owner.receive_stop()=>(),
+                result=&mut task=>{
+                    let value=result.map_err(|_|"reload preparation task failed")?;
+                    if let Some(error)=failure {return Err(error.into());}
+                    return Ok((!self.owner.is_stopping()).then_some(value));
+                },
+                _=tokio::time::sleep(Duration::from_millis(20))=>(),
+            }
+        }
+    }
+    pub async fn stop(&mut self, active: &mut Active, failed: bool) -> Result<bool> {
+        let Some(running) = active.running.take() else {
+            return Ok(false);
+        };
+        if let Some(admin) = &active.admin {
+            admin.stop_accepting();
+        }
+        let joined = running.shutdown();
+        tokio::pin!(joined);
+        let exit = loop {
+            tokio::select! { biased;
+                _=self.shutdown.as_mut(), if !self.owner.is_stopping()=>self.owner.quiesce(false),
+                _=self.owner.receive_stop()=>(),
+                result=joined.as_mut()=>break result,
+            }
+        };
+        let mut admin_result = Ok(());
+        if let Some(admin) = active.admin.take() {
+            let joined = admin.join();
+            tokio::pin!(joined);
+            loop {
+                tokio::select! { biased;
+                    _=self.shutdown.as_mut(), if !self.owner.is_stopping()=>self.owner.quiesce(false),
+                    _=self.owner.receive_stop()=>(),
+                    result=joined.as_mut()=>{admin_result=result;break;},
+                }
+            }
+        }
+        let exit = exit?;
+        admin_result?;
+        let status = exit.status();
+        emit(
+            serde_json::json!({"event":"stopped","joined":status.joined,"failed":failed || status.failure.is_some()}),
+        )?;
+        if !status.joined {
+            return Err("runtime teardown did not join".into());
+        }
+        Ok(status.failure.is_some())
+    }
+    async fn activate(
+        &mut self,
+        candidate: application::Rebind,
+        active: &mut Active,
+    ) -> Result<bool> {
+        let Some(prepared) = self
+            .work(
+                tokio::task::spawn_blocking(move || candidate.activate()),
+                None,
+            )
+            .await?
+        else {
+            return Ok(false);
+        };
+        let prepared = prepared?;
+        if self.owner.is_stopping() {
+            return Ok(false);
+        }
+        let listener = self
+            .launch
+            .arguments
+            .admin_socket
+            .as_deref()
+            .map(admin::Listener::bind)
+            .transpose()?;
+        active.running = Some(prepared.launch()?);
+        let running = active.running.as_mut().unwrap();
+        let listeners = tokio::select! { biased;
+            _=self.shutdown.as_mut()=>{self.owner.quiesce(false);return Ok(false);},
+            _=self.owner.receive_stop()=>return Ok(false),
+            result=running.start_http()=>result?,
+        };
+        let handle = running.handle();
+        active.admin = listener.map(|listener| listener.start(handle.clone()));
+        if self.owner.is_stopping() {
+            return Ok(false);
+        }
+        self.owner.ready()?;
+        let identity = running.storage().identity();
+        let sync = handle
+            .connections()
+            .and_then(|c| c.current())
+            .and_then(|g| g.network.status().listening)
+            .map(|a| a.to_string());
+        emit(
+            serde_json::json!({"event":"ready","network_id":String::from_utf8_lossy(&identity.network),"genesis":ae_codec::api::encode(ae_codec::api::ApiType::KeyBlockHash,identity.genesis.as_ref()),"family":format!("{:?}",handle.status().family),"active_consensus":handle.status().active_consensus.map(|a|format!("{a:?}")),"sync":sync,"stratum":handle.pow().and_then(|h|h.stratum()).map(|s|s.transport.address().to_string()),"http":listeners.iter().map(|h|h.status().address.to_string()).collect::<Vec<_>>(),"admin":self.launch.arguments.admin_socket.as_ref().map(|p|p.to_string_lossy().into_owned())}),
+        )?;
+        tokio::select! { biased;
+            _=self.shutdown.as_mut()=>{self.owner.quiesce(false);return Ok(false);},
+            _=self.owner.receive_stop()=>return Ok(false),
+            result=self.progress.ready()=>result?,
+        }
+        Ok(!self.owner.is_stopping())
+    }
+    pub async fn reload(
+        &mut self,
+        active: &mut Active,
+        previous: &mut application::Plan,
+    ) -> Result<bool> {
+        let arguments = self.launch.arguments.clone();
+        let cwd = self.launch.cwd.clone();
+        let environment = self.launch.environment.clone();
+        let executable = self.launch.executable.clone();
+        let running = active.running.as_ref().unwrap();
+        let storage = running.storage().clone();
+        let staged = self
+            .work(
+                tokio::task::spawn_blocking(move || {
+                    arguments.stage(&cwd, &environment, &executable)
+                }),
+                Some(running.handle()),
+            )
+            .await?;
+        let Some(staged) = staged else {
+            return Ok(false);
+        };
+        let candidate = match staged {
+            Ok(candidate) => candidate,
+            Err(error) => {
+                eprintln!("reload rejected: {error}");
+                self.owner.finish_reload(control::ReloadResult::Rejected);
+                return Ok(!self.owner.is_stopping());
+            }
+        };
+        let bound = match candidate.clone().bind(&storage) {
+            Ok(bound) => bound,
+            Err(error) => {
+                eprintln!("reload rejected: {error}");
+                self.owner.finish_reload(control::ReloadResult::Rejected);
+                return Ok(!self.owner.is_stopping());
+            }
+        };
+        self.owner.reloading(false);
+        if self.stop(active, false).await? {
+            return Err("active runtime failed during reload teardown".into());
+        }
+        if self.owner.is_stopping() {
+            return Ok(false);
+        }
+        match self.activate(bound, active).await {
+            Ok(true) => {
+                *previous = candidate;
+                self.owner.finish_reload(control::ReloadResult::Applied);
+                Ok(true)
+            }
+            Ok(false) => Ok(false),
+            Err(error) => {
+                if self.owner.is_stopping() {
+                    return Ok(false);
+                }
+                eprintln!("reload activation failed: {error}");
+                self.stop(active, true).await?;
+                if self.owner.is_stopping() {
+                    return Ok(false);
+                }
+                self.owner.reloading(true);
+                let original = previous.clone().bind(&storage)?;
+                if !self.activate(original, active).await? {
+                    return Ok(false);
+                }
+                self.owner.finish_reload(control::ReloadResult::Recovered);
+                Ok(true)
+            }
+        }
+    }
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+    use std::{
+        os::unix::fs::DirBuilderExt,
+        sync::{
+            Arc,
+            atomic::{AtomicBool, AtomicU64, Ordering},
+        },
+    };
+    use tokio::{
+        io::{AsyncReadExt, AsyncWriteExt},
+        net::UnixStream,
+    };
+    async fn request(path: &std::path::Path, action: &str) -> serde_json::Value {
+        let mut socket = UnixStream::connect(path).await.unwrap();
+        let bytes = serde_json::to_vec(&serde_json::json!([1, action])).unwrap();
+        socket.write_u32(bytes.len() as u32).await.unwrap();
+        socket.write_all(&bytes).await.unwrap();
+        let length = socket.read_u32().await.unwrap();
+        assert!(length <= 512);
+        let mut bytes = vec![0; length as usize];
+        socket.read_exact(&mut bytes).await.unwrap();
+        serde_json::from_slice(&bytes).unwrap()
+    }
+    #[tokio::test]
+    async fn stop_and_signal_acknowledge_while_blocking_preparation_remains_owned_until_join() {
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        for signal in [false, true] {
+            let dir = PathBuf::from("/tmp").join(format!(
+                "ae-reload-job-{}-{}",
+                std::process::id(),
+                NEXT.fetch_add(1, Ordering::Relaxed)
+            ));
+            std::fs::DirBuilder::new().mode(0o700).create(&dir).unwrap();
+            let path = dir.join("control");
+            let application::command::Command::Run(arguments) =
+                application::command::Command::parse(
+                    ["--execution-profile", "unused.json"].map(Into::into),
+                )
+                .unwrap()
+            else {
+                panic!()
+            };
+            let launch = Launch {
+                arguments: *arguments,
+                cwd: dir.clone(),
+                environment: Default::default(),
+                executable: dir.join("node"),
+            };
+            let mut owner = control::Owner::new();
+            owner.ready().unwrap();
+            let server = control::Server::bind(&path, owner.handle()).unwrap();
+            let progress = Progress::default();
+            let (interrupt, interrupted) = tokio::sync::oneshot::channel::<()>();
+            let shutdown = async {
+                let _ = interrupted.await;
+            };
+            tokio::pin!(shutdown);
+            let (entered, started) = tokio::sync::oneshot::channel();
+            let (release, wait) = std::sync::mpsc::channel();
+            let completed = Arc::new(AtomicBool::new(false));
+            let done = completed.clone();
+            let task = tokio::task::spawn_blocking(move || {
+                let _ = entered.send(());
+                wait.recv().unwrap();
+                done.store(true, Ordering::Release);
+                41
+            });
+            started.await.unwrap();
+            let returned = Arc::new(AtomicBool::new(false));
+            let returned_job = returned.clone();
+            let mut transition = Transition {
+                launch: &launch,
+                owner: &mut owner,
+                control: Some(&server),
+                progress: &progress,
+                shutdown: shutdown.as_mut(),
+            };
+            let job = async {
+                let result = transition.work(task, None).await.unwrap();
+                returned_job.store(true, Ordering::Release);
+                result
+            };
+            let action = async {
+                if signal {
+                    interrupt.send(()).unwrap();
+                } else {
+                    assert_eq!(request(&path, "stop").await["ok"], true);
+                }
+                tokio::time::timeout(Duration::from_secs(5), async {
+                    while request(&path, "ping").await["phase"] != "stopping" {
+                        tokio::task::yield_now().await;
+                    }
+                })
+                .await
+                .unwrap();
+                assert!(!completed.load(Ordering::Acquire));
+                assert!(!returned.load(Ordering::Acquire));
+                release.send(()).unwrap();
+            };
+            let (result, ()) = tokio::join!(job, action);
+            assert!(result.is_none());
+            assert!(completed.load(Ordering::Acquire));
+            owner.close();
+            server.join().await.unwrap();
+            std::fs::remove_dir_all(dir).unwrap();
+        }
+    }
+}

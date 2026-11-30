@@ -104,7 +104,12 @@ async fn serve(mut socket: UnixStream, control: impl Endpoint, mut stopped: watc
 }
 // A submission is never retried: an I/O failure can hide an accepted mutation.
 pub(crate) async fn exchange(path: &Path, action: Action) -> io::Result<serde_json::Value> {
-    tokio::time::timeout(IO_TIMEOUT, async {
+    let timeout = if action == Action::Reload {
+        Duration::from_secs(60)
+    } else {
+        IO_TIMEOUT
+    };
+    tokio::time::timeout(timeout, async {
         let mut socket = UnixStream::connect(path).await?;
         if peer_uid(&socket)? != rustix::process::geteuid().as_raw() {
             return Err(io::Error::new(
@@ -154,9 +159,12 @@ async fn request(arguments: &Arguments) -> io::Result<()> {
         }
         if response["ok"] == false {
             attempted = false;
-            return Err(io::Error::other(
-                "node control unavailable or transition already in progress",
-            ));
+            return Err(io::Error::other(match response["result"].as_str() {
+                Some("rejected") => "reload rejected; current runtime unchanged",
+                Some("recovered") => "reload failed; previous configuration restored",
+                Some("stopped") => "reload interrupted by shutdown",
+                _ => "node control unavailable or transition already in progress",
+            }));
         }
         if response["uncertain"] == true {
             return Err(io::Error::other("child acknowledgement was not received"));
@@ -181,7 +189,7 @@ async fn request(arguments: &Arguments) -> io::Result<()> {
                     }
                 }
             }
-            Action::Restart | Action::Reboot => (),
+            Action::Restart | Action::Reboot | Action::Reload => (),
         }
         Ok(())
     })

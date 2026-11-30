@@ -4,6 +4,10 @@ use std::{
     collections::BTreeMap, ffi::OsString, future::Future, path::PathBuf, pin::Pin, time::Duration,
 };
 
+#[path = "run/reload.rs"]
+mod reload;
+use reload::{Active, Transition};
+
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 struct Launch {
     arguments: application::command::Arguments,
@@ -145,28 +149,31 @@ async fn generation<F: Future<Output = ()>>(
     let admin_path = listener
         .as_ref()
         .map(|l| l.path().to_string_lossy().into_owned());
-    let prepared =
+    let mut plan =
         launch
             .arguments
             .clone()
-            .prepare(&launch.cwd, &launch.environment, &launch.executable)?;
+            .stage(&launch.cwd, &launch.environment, &launch.executable)?;
+    let prepared = plan.clone().open()?;
     let identity = prepared.configured().chain().identity().clone();
-    let mut running = prepared.launch()?;
-    let mut handle = running.handle();
+    let mut active = Active {
+        running: Some(prepared.launch()?),
+        admin: None,
+    };
+    let mut handle = active.running.as_ref().unwrap().handle();
     let mut requested = None;
     let started = tokio::select! {
         biased;
         _ = shutdown.as_mut() => None,
         action = owner.next() => { requested=action; None },
-        result = running.start_http() => Some(result),
+        result = active.running.as_mut().unwrap().start_http() => Some(result),
     };
     let mut failure: Option<Box<dyn std::error::Error>> = None;
-    let mut admin = None;
     match started {
         None => (),
         Some(Err(error)) => failure = Some(Box::new(error)),
         Some(Ok(listeners)) => {
-            admin = listener.take().map(|l| l.start(handle.clone()));
+            active.admin = listener.take().map(|l| l.start(handle.clone()));
             let sync = handle
                 .connections()
                 .and_then(|c| c.current())
@@ -180,19 +187,25 @@ async fn generation<F: Future<Output = ()>>(
             {
                 ready = tokio::select! {
                     biased;
-                    _ = shutdown.as_mut() => Err(std::io::Error::new(std::io::ErrorKind::Interrupted,"daemon startup interrupted")),
+                    _ = shutdown.as_mut() => {owner.quiesce(false);Err(std::io::Error::new(std::io::ErrorKind::Interrupted,"daemon startup interrupted"))},
+                    _ = owner.receive_stop() => Err(std::io::Error::new(std::io::ErrorKind::Interrupted,"daemon startup stopped")),
                     result = notification.ready() => result,
                 };
             }
             if ready.is_ok() {
                 ready = tokio::select! {
                     biased;
-                    _=shutdown.as_mut()=>Err(std::io::Error::new(std::io::ErrorKind::Interrupted,"supervised startup interrupted")),
+                    _=shutdown.as_mut()=>{owner.quiesce(false);Err(std::io::Error::new(std::io::ErrorKind::Interrupted,"supervised startup interrupted"))},
+                    _=owner.receive_stop()=>Err(std::io::Error::new(std::io::ErrorKind::Interrupted,"supervised startup stopped")),
                     result=progress.ready()=>result,
                 };
             }
             if let Err(error) = ready {
-                failure = Some(Box::new(error));
+                if owner.is_stopping() {
+                    requested = Some(control::Action::Stop);
+                } else {
+                    failure = Some(Box::new(error));
+                }
             } else {
                 loop {
                     // Terminal receipts free bounded production output capacity.
@@ -205,14 +218,23 @@ async fn generation<F: Future<Output = ()>>(
                         failure = Some("release control stopped unexpectedly".into());
                         break;
                     }
-                    if admin.as_ref().is_some_and(|a| a.is_finished()) {
+                    if active.admin.as_ref().is_some_and(|a| a.is_finished()) {
                         failure = Some("admin service stopped unexpectedly".into());
                         break;
                     }
                     tokio::select! {
                         biased;
                         _ = shutdown.as_mut() => break,
-                        action = owner.next() => { requested=action; break; },
+                        action = owner.next() => {
+                            if action == Some(control::Action::Reload) {
+                                let mut transition = Transition { launch, owner, control, progress, shutdown: shutdown.as_mut() };
+                                match transition.reload(&mut active, &mut plan).await {
+                                    Ok(true)=>handle=active.running.as_ref().unwrap().handle(),
+                                    Ok(false)=>{requested=Some(control::Action::Stop);break;},
+                                    Err(error)=>{failure=Some(error);break;},
+                                }
+                            } else { requested=action; break; }
+                        },
                         result = handle.changed() => { if result.is_err() { break; } },
                         _ = tokio::time::sleep(Duration::from_millis(20)) => (),
                     }
@@ -222,26 +244,21 @@ async fn generation<F: Future<Output = ()>>(
     }
     let restart = requested == Some(control::Action::Restart);
     owner.quiesce(restart);
-    if let Some(admin) = &admin {
-        admin.stop_accepting();
-    }
     drop(listener);
-    let exit = running.shutdown().await;
-    if let Some(admin) = admin
-        && let Err(error) = admin.join().await
-    {
-        failure = Some(Box::new(error));
+    let failed = Transition {
+        launch,
+        owner,
+        control,
+        progress,
+        shutdown: shutdown.as_mut(),
     }
-    let exit = exit?;
-    let status = exit.status();
-    emit(
-        serde_json::json!({"event":"stopped","joined":status.joined,"failed":status.failure.is_some() || failure.is_some()}),
-    )?;
+    .stop(&mut active, failure.is_some())
+    .await?;
     if let Some(error) = failure {
         return Err(error);
     }
-    if !status.joined || status.failure.is_some() {
+    if failed {
         return Err("node stopped with a runtime failure".into());
     }
-    Ok(restart)
+    Ok(restart && !owner.is_stopping())
 }

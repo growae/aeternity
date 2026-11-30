@@ -575,6 +575,8 @@ mod on_demand;
 mod rebinding;
 #[path = "application/release.rs"]
 mod release;
+#[path = "application/reload.rs"]
+mod reload;
 #[path = "application/staging.rs"]
 mod staging;
 #[path = "application/startup.rs"]

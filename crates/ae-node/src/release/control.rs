@@ -30,7 +30,7 @@ impl Endpoint for Handle {
 #[cfg(unix)]
 pub(crate) use unix::exchange;
 
-pub const USAGE: &str = "ae-node ping|pid|stop|restart|reboot --socket PATH [-t MILLISECONDS]\nEnable the private control socket with --control-socket PATH. Restart joins the current runtime and opens a fresh generation in the same process. Stop waits for process exit, including the supervisor when present. Reboot requests shutdown without waiting; relaunch requires a supervisor (supervise or start --supervise true). The default timeout is 60000 ms. A timed-out or disconnected mutation may still take effect; do not retry automatically.";
+pub const USAGE: &str = "ae-node ping|pid|stop|restart|reboot|reload --socket PATH [-t MILLISECONDS]\nEnable the private control socket with --control-socket PATH. Reload validates changed files while the current runtime serves, then replaces services over retained storage; it waits for readiness or recovery. Restart joins the current runtime and opens a fresh generation in the same process. Stop waits for process exit, including the supervisor when present. Reboot requests shutdown without waiting; relaunch requires a supervisor (supervise or start --supervise true). The default timeout is 60000 ms. A timed-out or disconnected mutation may still take effect; do not retry automatically.";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Action {
@@ -39,6 +39,7 @@ pub enum Action {
     Stop,
     Restart,
     Reboot,
+    Reload,
 }
 impl Action {
     pub fn parse(value: &str) -> Option<Self> {
@@ -48,6 +49,7 @@ impl Action {
             "stop" => Some(Self::Stop),
             "restart" => Some(Self::Restart),
             "reboot" => Some(Self::Reboot),
+            "reload" => Some(Self::Reload),
             _ => None,
         }
     }
@@ -58,10 +60,14 @@ impl Action {
             Self::Stop => "stop",
             Self::Restart => "restart",
             Self::Reboot => "reboot",
+            Self::Reload => "reload",
         }
     }
     fn mutates(self) -> bool {
-        matches!(self, Self::Stop | Self::Restart | Self::Reboot)
+        matches!(
+            self,
+            Self::Stop | Self::Restart | Self::Reboot | Self::Reload
+        )
     }
 }
 #[derive(Debug)]
@@ -120,6 +126,7 @@ struct State {
     phase: &'static str,
     generation: u64,
     busy: bool,
+    stopping: bool,
 }
 impl State {
     fn reply(&self, ok: bool) -> serde_json::Value {
@@ -134,6 +141,7 @@ struct Request {
 pub struct Handle {
     state: Arc<Mutex<State>>,
     sender: mpsc::Sender<Request>,
+    stops: mpsc::Sender<Request>,
 }
 impl Handle {
     #[cfg(unix)]
@@ -146,14 +154,25 @@ impl Handle {
             if !action.mutates() {
                 return state.reply(true);
             }
-            if state.busy {
+            if state.stopping
+                || (action != Action::Stop
+                    && (state.busy || (action == Action::Reload && state.phase != "ready")))
+            {
                 return state.reply(false);
             }
             let (reply, receive) = oneshot::channel();
-            if self.sender.try_send(Request { action, reply }).is_err() {
+            let sender = if action == Action::Stop {
+                &self.stops
+            } else {
+                &self.sender
+            };
+            if sender.try_send(Request { action, reply }).is_err() {
                 return state.reply(false);
             }
             state.busy = true;
+            if action == Action::Stop {
+                state.stopping = true;
+            }
             receive
         };
         receive
@@ -161,9 +180,28 @@ impl Handle {
             .unwrap_or_else(|_| self.state.lock().unwrap().reply(false))
     }
 }
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ReloadResult {
+    Applied,
+    Rejected,
+    Recovered,
+    Stopped,
+}
+impl ReloadResult {
+    fn name(self) -> &'static str {
+        match self {
+            Self::Applied => "applied",
+            Self::Rejected => "rejected",
+            Self::Recovered => "recovered",
+            Self::Stopped => "stopped",
+        }
+    }
+}
 pub struct Owner {
     handle: Handle,
     requests: mpsc::Receiver<Request>,
+    stops: mpsc::Receiver<Request>,
+    reload: Option<oneshot::Sender<serde_json::Value>>,
 }
 impl Default for Owner {
     fn default() -> Self {
@@ -173,54 +211,146 @@ impl Default for Owner {
 impl Owner {
     pub fn new() -> Self {
         let (sender, requests) = mpsc::channel(1);
+        let (stop_sender, stops) = mpsc::channel(1);
         Self {
             handle: Handle {
                 state: Arc::new(Mutex::new(State {
                     phase: "starting",
                     generation: 0,
                     busy: false,
+                    stopping: false,
                 })),
                 sender,
+                stops: stop_sender,
             },
             requests,
+            stops,
+            reload: None,
         }
     }
     pub fn handle(&self) -> Handle {
         self.handle.clone()
     }
+    pub fn is_stopping(&self) -> bool {
+        self.handle.state.lock().unwrap().stopping
+    }
     pub fn ready(&mut self) -> io::Result<()> {
         let mut state = self.handle.state.lock().unwrap();
+        if state.stopping {
+            return Err(io::Error::new(
+                io::ErrorKind::Interrupted,
+                "stop already requested",
+            ));
+        }
         state.generation = state
             .generation
             .checked_add(1)
             .ok_or_else(|| io::Error::other("release generation exhausted"))?;
         state.phase = "ready";
-        state.busy = !self.requests.is_empty();
+        state.busy = self.reload.is_some() || !self.requests.is_empty();
         Ok(())
     }
     pub async fn next(&mut self) -> Option<Action> {
-        let request = self.requests.recv().await?;
-        let mut state = self.handle.state.lock().unwrap();
-        state.phase = if request.action == Action::Restart {
-            "restarting"
-        } else {
-            "stopping"
+        let request = tokio::select! { biased;
+            Some(request)=self.stops.recv()=>{ self.accept_stop(request); return Some(Action::Stop); },
+            Some(request)=self.requests.recv()=>request,
+            else=>return None,
         };
-        state.busy = true;
-        let _ = request.reply.send(state.reply(true));
-        Some(request.action)
+        let action = request.action;
+        let accepted = {
+            let mut state = self.handle.state.lock().unwrap();
+            if state.stopping {
+                let _ = request.reply.send(state.reply(false));
+                false
+            } else {
+                state.phase = match action {
+                    Action::Restart => "restarting",
+                    Action::Reload => "validating",
+                    _ => "stopping",
+                };
+                state.busy = true;
+                if action == Action::Reload {
+                    self.reload = Some(request.reply);
+                } else {
+                    let _ = request.reply.send(state.reply(true));
+                }
+                true
+            }
+        };
+        if accepted {
+            Some(action)
+        } else {
+            self.receive_stop().await;
+            Some(Action::Stop)
+        }
+    }
+    // A reserved slot remains available while validation, activation or joined
+    // teardown is in progress. Submission itself latches terminal intent.
+    pub async fn receive_stop(&mut self) {
+        if let Some(request) = self.stops.recv().await {
+            self.accept_stop(request);
+        }
+    }
+    fn accept_stop(&mut self, request: Request) {
+        self.quiesce(false);
+        let _ = request
+            .reply
+            .send(self.handle.state.lock().unwrap().reply(true));
+    }
+    pub fn reloading(&mut self, recovering: bool) {
+        let mut state = self.handle.state.lock().unwrap();
+        if !state.stopping {
+            state.phase = if recovering {
+                "recovering"
+            } else {
+                "activating"
+            };
+        }
+    }
+    pub fn finish_reload(&mut self, result: ReloadResult) {
+        let mut state = self.handle.state.lock().unwrap();
+        let result = if state.stopping {
+            ReloadResult::Stopped
+        } else {
+            result
+        };
+        if !state.stopping {
+            state.phase = "ready";
+        }
+        state.busy = state.stopping || !self.requests.is_empty();
+        if let Some(reply) = self.reload.take() {
+            let mut value = state.reply(result == ReloadResult::Applied);
+            value["result"] = result.name().into();
+            let _ = reply.send(value);
+        }
     }
     pub fn quiesce(&mut self, restart: bool) {
-        let mut state = self.handle.state.lock().unwrap();
-        state.phase = if restart { "restarting" } else { "stopping" };
-        state.busy = true;
-        while let Ok(request) = self.requests.try_recv() {
-            let _ = request.reply.send(state.reply(false));
+        {
+            let mut state = self.handle.state.lock().unwrap();
+            if !restart {
+                state.stopping = true;
+            }
+            state.phase = if restart && !state.stopping {
+                "restarting"
+            } else {
+                "stopping"
+            };
+            state.busy = true;
+            while let Ok(request) = self.requests.try_recv() {
+                let _ = request.reply.send(state.reply(false));
+            }
+            while let Ok(request) = self.stops.try_recv() {
+                let _ = request.reply.send(state.reply(true));
+            }
+        }
+        if !restart {
+            self.finish_reload(ReloadResult::Stopped);
         }
     }
     pub fn close(&mut self) {
         self.quiesce(false);
         self.requests.close();
+        self.stops.close();
         self.handle.state.lock().unwrap().phase = "closed";
     }
 }

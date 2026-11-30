@@ -299,8 +299,8 @@ fn detached_start_failure_and_log_protections_leave_no_node_or_overwritten_targe
 }
 
 #[test]
-fn child_waits_for_launcher_handoff_and_joins_on_disconnect_or_signal() {
-    for signal in [false, true] {
+fn child_waits_for_launcher_handoff_and_joins_on_disconnect_signal_or_stop() {
+    for action in ["disconnect", "signal", "stop"] {
         let lab = Lab::new("on_demand", false);
         let directory = Directory::new();
         let path = directory.path();
@@ -337,16 +337,36 @@ fn child_waits_for_launcher_handoff_and_joins_on_disconnect_or_signal() {
             u32::from_be_bytes(frame[68..].try_into().unwrap()),
             process.child.id()
         );
-        if signal {
+        let mut stop = None;
+        if action == "signal" {
             process.signal(rustix::process::Signal::TERM);
+        } else if action == "stop" {
+            stop = Some(
+                Command::new(env!("CARGO_BIN_EXE_ae-node"))
+                    .env_clear()
+                    .args(["stop", "--socket"])
+                    .arg(&path)
+                    .args(["-t", "10000"])
+                    .stdout(Stdio::piped())
+                    .stderr(Stdio::piped())
+                    .spawn()
+                    .unwrap(),
+            );
         } else {
             drop(socket);
         }
+        // Explicit terminal intent is orderly even before launcher handoff;
+        // an unexpected launcher disconnect remains a startup failure.
+        let failed = action == "disconnect";
         assert_eq!(
             process.event("stopped"),
-            json!({"event":"stopped","joined":true,"failed":true})
+            json!({"event":"stopped","joined":true,"failed":failed})
         );
-        process.wait(false);
+        process.wait(!failed);
+        if let Some(stop) = stop {
+            let output = stop.wait_with_output().unwrap();
+            assert!(output.status.success(), "{output:?}");
+        }
         assert!(!path.exists());
     }
 }
