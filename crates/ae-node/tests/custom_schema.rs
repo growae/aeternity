@@ -144,3 +144,101 @@ fn custom_checker_acceptance_matches_original_bundled_schema_files() {
         }
     }
 }
+
+#[test]
+fn independently_captured_native_schema_file_loading() {
+    let cases: Value =
+        serde_json::from_str(include_str!("fixtures/erlang_schema_files.json")).unwrap();
+    let dir = Directory::new();
+    let mut differences = Vec::new();
+    for case in cases.as_array().unwrap() {
+        let work = dir.0.join(case["name"].as_str().unwrap());
+        fs::create_dir(&work).unwrap();
+        let expanded: Value =
+            serde_json::from_str(&case.to_string().replace("@ROOT@", work.to_str().unwrap()))
+                .unwrap();
+        for (name, text) in expanded["files"].as_object().unwrap() {
+            let path = work.join(name);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, text.as_str().unwrap()).unwrap();
+        }
+        fs::write(work.join("input.json"), expanded["value"].to_string()).unwrap();
+        fs::write(work.join("schema.json"), expanded["schema"].to_string()).unwrap();
+        let result = custom::check_files(&work.join("input.json"), &work.join("schema.json"));
+        if result.is_ok() != case["ok"].as_bool().unwrap() {
+            differences.push(format!(
+                "{}: expected {}, got {result:?}",
+                case["name"], case["ok"]
+            ));
+        }
+    }
+    assert!(
+        differences.is_empty(),
+        "{} differences\n{}",
+        differences.len(),
+        differences.join("\n")
+    );
+}
+
+#[test]
+fn external_schema_budgets_and_io_failures_remain_distinct() {
+    let dir = Directory::new();
+    let input = dir.0.join("input.json");
+    let schema = dir.0.join("schema.json");
+    fs::write(&input, "{}").unwrap();
+    let reference = |name: &str| format!("file://{}", dir.0.join(name).display());
+    let check = |spec: Value| {
+        fs::write(&schema, spec.to_string()).unwrap();
+        custom::check_files(&input, &schema)
+    };
+    let draft = "http://json-schema.org/draft-04/schema#";
+    // Native file-not-found is schema invalidity, so a negation can accept it.
+    assert!(check(json!({"$schema":draft,"not":{"$ref":reference("missing.json")}})).is_ok());
+    fs::write(
+        dir.0.join("cycle.json"),
+        json!({"$ref":reference("cycle.json")}).to_string(),
+    )
+    .unwrap();
+    assert!(matches!(
+        check(json!({"$schema":draft,"not":{"$ref":reference("cycle.json")}})),
+        Err(Error::Limit(_))
+    ));
+    let mut refs = Vec::new();
+    for i in 0..65 {
+        let name = format!("empty{i}.json");
+        fs::write(dir.0.join(&name), "{}").unwrap();
+        refs.push(json!({"$ref":reference(&name)}));
+    }
+    assert!(matches!(
+        check(json!({"$schema":draft,"not":{"allOf":refs}})),
+        Err(Error::Limit(_))
+    ));
+    let refs = vec![json!({"$ref":reference("empty0.json")}); 1025];
+    assert!(matches!(
+        check(json!({"$schema":draft,"not":{"allOf":refs}})),
+        Err(Error::Limit("schema reference observations"))
+    ));
+    assert!(matches!(
+        check(json!({"$schema":draft,"not":{"$ref":"https://example.invalid/schema"}})),
+        Err(Error::Unsupported(_))
+    ));
+    let large = fs::File::create(dir.0.join("large.json")).unwrap();
+    large
+        .set_len((ae_node::configuration::MAX_BYTES + 1) as u64)
+        .unwrap();
+    assert!(matches!(
+        check(json!({"$schema":draft,"not":{"$ref":reference("large.json")}})),
+        Err(Error::Limit(_))
+    ));
+    #[cfg(unix)]
+    {
+        assert!(
+            Command::new("mkfifo")
+                .arg(dir.0.join("fifo.json"))
+                .status()
+                .unwrap()
+                .success()
+        );
+        assert!(check(json!({"$ref":reference("fifo.json")})).is_err());
+    }
+}

@@ -1,0 +1,1841 @@
+[
+  {
+    "name": "d3-remoteNone-v1",
+    "schema": {
+      "$ref": "file://@ROOT@/remote.json",
+      "$schema": "http://json-schema.org/draft-03/schema#"
+    },
+    "value": {
+      "x": 1
+    },
+    "files": {
+      "remote.json": "{\"properties\": {\"x\": {\"type\": \"integer\"}}}"
+    },
+    "ok": true
+  },
+  {
+    "name": "d3-remoteNone-v1.0",
+    "schema": {
+      "$ref": "file://@ROOT@/remote.json",
+      "$schema": "http://json-schema.org/draft-03/schema#"
+    },
+    "value": {
+      "x": 1.0
+    },
+    "files": {
+      "remote.json": "{\"properties\": {\"x\": {\"type\": \"integer\"}}}"
+    },
+    "ok": false
+  },
+  {
+    "name": "d3-remoteNone-v's'",
+    "schema": {
+      "$ref": "file://@ROOT@/remote.json",
+      "$schema": "http://json-schema.org/draft-03/schema#"
+    },
+    "value": {
+      "x": "s"
+    },
+    "files": {
+      "remote.json": "{\"properties\": {\"x\": {\"type\": \"integer\"}}}"
+    },
+    "ok": false
+  },
+  {
+    "name": "d3-remote3-v1",
+    "schema": {
+      "$ref": "file://@ROOT@/remote.json",
+      "$schema": "http://json-schema.org/draft-03/schema#"
+    },
+    "value": {
+      "x": 1
+    },
+    "files": {
+      "remote.json": "{\"properties\": {\"x\": {\"type\": \"integer\"}}, \"$schema\": \"http://json-schema.org/draft-03/schema#\"}"
+    },
+    "ok": true
+  },
+  {
+    "name": "d3-remote3-v1.0",
+    "schema": {
+      "$ref": "file://@ROOT@/remote.json",
+      "$schema": "http://json-schema.org/draft-03/schema#"
+    },
+    "value": {
+      "x": 1.0
+    },
+    "files": {
+      "remote.json": "{\"properties\": {\"x\": {\"type\": \"integer\"}}, \"$schema\": \"http://json-schema.org/draft-03/schema#\"}"
+    },
+    "ok": false
+  },
+  {
+    "name": "d3-remote3-v's'",
+    "schema": {
+      "$ref": "file://@ROOT@/remote.json",
+      "$schema": "http://json-schema.org/draft-03/schema#"
+    },
+    "value": {
+      "x": "s"
+    },
+    "files": {
+      "remote.json": "{\"properties\": {\"x\": {\"type\": \"integer\"}}, \"$schema\": \"http://json-schema.org/draft-03/schema#\"}"
+    },
+    "ok": false
+  },
+  {
+    "name": "d3-remote4-v1",
+    "schema": {
+      "$ref": "file://@ROOT@/remote.json",
+      "$schema": "http://json-schema.org/draft-03/schema#"
+    },
+    "value": {
+      "x": 1
+    },
+    "files": {
+      "remote.json": "{\"properties\": {\"x\": {\"type\": \"integer\"}}, \"$schema\": \"http://json-schema.org/draft-04/schema#\"}"
+    },
+    "ok": true
+  },
+  {
+    "name": "d3-remote4-v1.0",
+    "schema": {
+      "$ref": "file://@ROOT@/remote.json",
+      "$schema": "http://json-schema.org/draft-03/schema#"
+    },
+    "value": {
+      "x": 1.0
+    },
+    "files": {
+      "remote.json": "{\"properties\": {\"x\": {\"type\": \"integer\"}}, \"$schema\": \"http://json-schema.org/draft-04/schema#\"}"
+    },
+    "ok": false
+  },
+  {
+    "name": "d3-remote4-v's'",
+    "schema": {
+      "$ref": "file://@ROOT@/remote.json",
+      "$schema": "http://json-schema.org/draft-03/schema#"
+    },
+    "value": {
+      "x": "s"
+    },
+    "files": {
+      "remote.json": "{\"properties\": {\"x\": {\"type\": \"integer\"}}, \"$schema\": \"http://json-schema.org/draft-04/schema#\"}"
+    },
+    "ok": false
+  },
+  {
+    "name": "d3-remote6-v1",
+    "schema": {
+      "$ref": "file://@ROOT@/remote.json",
+      "$schema": "http://json-schema.org/draft-03/schema#"
+    },
+    "value": {
+      "x": 1
+    },
+    "files": {
+      "remote.json": "{\"properties\": {\"x\": {\"type\": \"integer\"}}, \"$schema\": \"http://json-schema.org/draft-06/schema#\"}"
+    },
+    "ok": true
+  },
+  {
+    "name": "d3-remote6-v1.0",
+    "schema": {
+      "$ref": "file://@ROOT@/remote.json",
+      "$schema": "http://json-schema.org/draft-03/schema#"
+    },
+    "value": {
+      "x": 1.0
+    },
+    "files": {
+      "remote.json": "{\"properties\": {\"x\": {\"type\": \"integer\"}}, \"$schema\": \"http://json-schema.org/draft-06/schema#\"}"
+    },
+    "ok": true
+  },
+  {
+    "name": "d3-remote6-v's'",
+    "schema": {
+      "$ref": "file://@ROOT@/remote.json",
+      "$schema": "http://json-schema.org/draft-03/schema#"
+    },
+    "value": {
+      "x": "s"
+    },
+    "files": {
+      "remote.json": "{\"properties\": {\"x\": {\"type\": \"integer\"}}, \"$schema\": \"http://json-schema.org/draft-06/schema#\"}"
+    },
+    "ok": false
+  },
+  {
+    "name": "d3-id12",
+    "schema": {
+      "$ref": "file://@ROOT@/remote.json",
+      "$schema": "http://json-schema.org/draft-03/schema#"
+    },
+    "value": {
+      "x": 1
+    },
+    "files": {
+      "child.json": "{\"type\":\"integer\"}",
+      "dir/child.json": "{\"type\":\"string\"}",
+      "remote.json": "{\"properties\": {\"x\": {\"$ref\": \"child.json\"}}}"
+    },
+    "ok": true
+  },
+  {
+    "name": "d3-id13",
+    "schema": {
+      "$ref": "file://@ROOT@/remote.json",
+      "$schema": "http://json-schema.org/draft-03/schema#"
+    },
+    "value": {
+      "x": 1
+    },
+    "files": {
+      "child.json": "{\"type\":\"integer\"}",
+      "dir/child.json": "{\"type\":\"string\"}",
+      "remote.json": "{\"properties\": {\"x\": {\"$ref\": \"child.json\"}}, \"id\": \"\"}"
+    },
+    "ok": false
+  },
+  {
+    "name": "d3-id14",
+    "schema": {
+      "$ref": "file://@ROOT@/remote.json",
+      "$schema": "http://json-schema.org/draft-03/schema#"
+    },
+    "value": {
+      "x": 1
+    },
+    "files": {
+      "child.json": "{\"type\":\"integer\"}",
+      "dir/child.json": "{\"type\":\"string\"}",
+      "remote.json": "{\"properties\": {\"x\": {\"$ref\": \"child.json\"}}, \"id\": \"dir/other.json\"}"
+    },
+    "ok": false
+  },
+  {
+    "name": "d3-id15",
+    "schema": {
+      "$ref": "file://@ROOT@/remote.json",
+      "$schema": "http://json-schema.org/draft-03/schema#"
+    },
+    "value": {
+      "x": 1
+    },
+    "files": {
+      "child.json": "{\"type\":\"integer\"}",
+      "dir/child.json": "{\"type\":\"string\"}",
+      "remote.json": "{\"properties\": {\"x\": {\"$ref\": \"child.json\"}}, \"id\": \"#fragment\"}"
+    },
+    "ok": true
+  },
+  {
+    "name": "d3-id16",
+    "schema": {
+      "$ref": "file://@ROOT@/remote.json",
+      "$schema": "http://json-schema.org/draft-03/schema#"
+    },
+    "value": {
+      "x": 1
+    },
+    "files": {
+      "child.json": "{\"type\":\"integer\"}",
+      "dir/child.json": "{\"type\":\"string\"}",
+      "remote.json": "{\"properties\": {\"x\": {\"$ref\": \"child.json\"}}, \"id\": \"file://@ROOT@/absolute.json\"}"
+    },
+    "ok": true
+  },
+  {
+    "name": "d3-id17",
+    "schema": {
+      "$ref": "file://@ROOT@/remote.json",
+      "$schema": "http://json-schema.org/draft-03/schema#"
+    },
+    "value": {
+      "x": 1
+    },
+    "files": {
+      "child.json": "{\"type\":\"integer\"}",
+      "dir/child.json": "{\"type\":\"string\"}",
+      "remote.json": "{\"properties\": {\"x\": {\"$ref\": \"child.json\"}}, \"id\": []}"
+    },
+    "ok": false
+  },
+  {
+    "name": "d3-id18",
+    "schema": {
+      "$ref": "file://@ROOT@/remote.json",
+      "$schema": "http://json-schema.org/draft-03/schema#"
+    },
+    "value": {
+      "x": 1
+    },
+    "files": {
+      "child.json": "{\"type\":\"integer\"}",
+      "dir/child.json": "{\"type\":\"string\"}",
+      "remote.json": "{\"properties\": {\"x\": {\"$ref\": \"child.json\"}}, \"id\": 3}"
+    },
+    "ok": false
+  },
+  {
+    "name": "d3-raw19",
+    "schema": {
+      "$ref": "file://@ROOT@/remote.json",
+      "$schema": "http://json-schema.org/draft-03/schema#"
+    },
+    "value": {},
+    "files": {
+      "empty.json": "{}",
+      "remote.json": "{}"
+    },
+    "ok": true
+  },
+  {
+    "name": "d3-raw20",
+    "schema": {
+      "$ref": "file://@ROOT@/remote.json",
+      "$schema": "http://json-schema.org/draft-03/schema#"
+    },
+    "value": {},
+    "files": {
+      "empty.json": "{}",
+      "remote.json": "[]"
+    },
+    "ok": false
+  },
+  {
+    "name": "d3-raw21",
+    "schema": {
+      "$ref": "file://@ROOT@/remote.json",
+      "$schema": "http://json-schema.org/draft-03/schema#"
+    },
+    "value": {},
+    "files": {
+      "empty.json": "{}",
+      "remote.json": "true"
+    },
+    "ok": false
+  },
+  {
+    "name": "d3-raw22",
+    "schema": {
+      "$ref": "file://@ROOT@/remote.json",
+      "$schema": "http://json-schema.org/draft-03/schema#"
+    },
+    "value": {},
+    "files": {
+      "empty.json": "{}",
+      "remote.json": "null"
+    },
+    "ok": false
+  },
+  {
+    "name": "d3-raw23",
+    "schema": {
+      "$ref": "file://@ROOT@/remote.json",
+      "$schema": "http://json-schema.org/draft-03/schema#"
+    },
+    "value": {},
+    "files": {
+      "empty.json": "{}",
+      "remote.json": "3"
+    },
+    "ok": false
+  },
+  {
+    "name": "d3-raw24",
+    "schema": {
+      "$ref": "file://@ROOT@/remote.json",
+      "$schema": "http://json-schema.org/draft-03/schema#"
+    },
+    "value": {},
+    "files": {
+      "empty.json": "{}",
+      "remote.json": "{\"type\":\"object\"} {}"
+    },
+    "ok": false
+  },
+  {
+    "name": "d3-raw25",
+    "schema": {
+      "$ref": "file://@ROOT@/remote.json",
+      "$schema": "http://json-schema.org/draft-03/schema#"
+    },
+    "value": {},
+    "files": {
+      "empty.json": "{}",
+      "remote.json": "{\"type\":\"object\", \"type\":\"string\"}"
+    },
+    "ok": false
+  },
+  {
+    "name": "d3-raw26",
+    "schema": {
+      "$ref": "file://@ROOT@/remote.json",
+      "$schema": "http://json-schema.org/draft-03/schema#"
+    },
+    "value": {},
+    "files": {
+      "empty.json": "{}",
+      "remote.json": "{\"type\":\"string\", \"type\":\"object\"}"
+    },
+    "ok": true
+  },
+  {
+    "name": "d3-raw27",
+    "schema": {
+      "$ref": "file://@ROOT@/remote.json",
+      "$schema": "http://json-schema.org/draft-03/schema#"
+    },
+    "value": {},
+    "files": {
+      "empty.json": "{}",
+      "remote.json": "{\"not\":{}, \"$ref\":\"file://@ROOT@/empty.json\"}"
+    },
+    "ok": true
+  },
+  {
+    "name": "d3-raw28",
+    "schema": {
+      "$ref": "file://@ROOT@/remote.json",
+      "$schema": "http://json-schema.org/draft-03/schema#"
+    },
+    "value": {},
+    "files": {
+      "empty.json": "{}",
+      "remote.json": "{\"$ref\":\"file://@ROOT@/empty.json\", \"not\":{}}"
+    },
+    "ok": true
+  },
+  {
+    "name": "d3-raw29",
+    "schema": {
+      "$ref": "file://@ROOT@/remote.json",
+      "$schema": "http://json-schema.org/draft-03/schema#"
+    },
+    "value": {},
+    "files": {
+      "empty.json": "{}",
+      "remote.json": "{\"id\":\"dir/a.json\",\"id\":\"b.json\"}"
+    },
+    "ok": true
+  },
+  {
+    "name": "d3-raw30",
+    "schema": {
+      "$ref": "file://@ROOT@/remote.json",
+      "$schema": "http://json-schema.org/draft-03/schema#"
+    },
+    "value": {},
+    "files": {
+      "empty.json": "{}",
+      "remote.json": "{\"$schema\":\"http://json-schema.org/draft-06/schema#\", \"$id\":[], \"type\":\"object\"}"
+    },
+    "ok": false
+  },
+  {
+    "name": "d3-path31",
+    "schema": {
+      "$ref": "remote.json",
+      "$schema": "http://json-schema.org/draft-03/schema#"
+    },
+    "value": {},
+    "files": {
+      "remote.json": "{\"definitions\":{\"a\":{\"type\":\"object\"}}}"
+    },
+    "ok": false
+  },
+  {
+    "name": "d3-path32",
+    "schema": {
+      "$ref": "file://@ROOT@/missing.json",
+      "$schema": "http://json-schema.org/draft-03/schema#"
+    },
+    "value": {},
+    "files": {
+      "remote.json": "{\"definitions\":{\"a\":{\"type\":\"object\"}}}"
+    },
+    "ok": false
+  },
+  {
+    "name": "d3-path33",
+    "schema": {
+      "$ref": "file://@ROOT@/remote.json",
+      "$schema": "http://json-schema.org/draft-03/schema#"
+    },
+    "value": {},
+    "files": {
+      "remote.json": "{\"definitions\":{\"a\":{\"type\":\"object\"}}}"
+    },
+    "ok": true
+  },
+  {
+    "name": "d3-path34",
+    "schema": {
+      "$ref": "file://@ROOT@/x/../remote.json",
+      "$schema": "http://json-schema.org/draft-03/schema#"
+    },
+    "value": {},
+    "files": {
+      "remote.json": "{\"definitions\":{\"a\":{\"type\":\"object\"}}}"
+    },
+    "ok": true
+  },
+  {
+    "name": "d3-path35",
+    "schema": {
+      "$ref": "file://@ROOT@/remote.json?x",
+      "$schema": "http://json-schema.org/draft-03/schema#"
+    },
+    "value": {},
+    "files": {
+      "remote.json": "{\"definitions\":{\"a\":{\"type\":\"object\"}}}"
+    },
+    "ok": false
+  },
+  {
+    "name": "d3-path36",
+    "schema": {
+      "$ref": "file://@ROOT@/remote.json#",
+      "$schema": "http://json-schema.org/draft-03/schema#"
+    },
+    "value": {},
+    "files": {
+      "remote.json": "{\"definitions\":{\"a\":{\"type\":\"object\"}}}"
+    },
+    "ok": true
+  },
+  {
+    "name": "d3-path37",
+    "schema": {
+      "$ref": "file://@ROOT@/remote.json#/definitions/a",
+      "$schema": "http://json-schema.org/draft-03/schema#"
+    },
+    "value": {},
+    "files": {
+      "remote.json": "{\"definitions\":{\"a\":{\"type\":\"object\"}}}"
+    },
+    "ok": true
+  },
+  {
+    "name": "d3-cache38",
+    "schema": {
+      "$schema": "http://json-schema.org/draft-03/schema#",
+      "allOf": [
+        {
+          "$ref": "file://@ROOT@/remote.json"
+        },
+        {
+          "$ref": "file://@ROOT@/remote.json"
+        },
+        {
+          "$ref": "file://@ROOT@/alias.json"
+        }
+      ]
+    },
+    "value": {},
+    "files": {
+      "remote.json": "{\"id\": \"file://@ROOT@/alias.json\", \"type\": \"object\"}"
+    },
+    "ok": true
+  },
+  {
+    "name": "d3-cache39",
+    "schema": {
+      "$schema": "http://json-schema.org/draft-03/schema#",
+      "allOf": [
+        {
+          "$ref": "file://@ROOT@/remote.json"
+        },
+        {
+          "$ref": "file://@ROOT@/remote.json"
+        },
+        {
+          "$ref": "file://@ROOT@/alias.json"
+        }
+      ]
+    },
+    "value": {},
+    "files": {
+      "remote.json": "{\"id\": \"dir/alias.json\", \"type\": \"object\"}"
+    },
+    "ok": true
+  },
+  {
+    "name": "d4-remoteNone-v1",
+    "schema": {
+      "$ref": "file://@ROOT@/remote.json",
+      "$schema": "http://json-schema.org/draft-04/schema#"
+    },
+    "value": {
+      "x": 1
+    },
+    "files": {
+      "remote.json": "{\"properties\": {\"x\": {\"type\": \"integer\"}}}"
+    },
+    "ok": true
+  },
+  {
+    "name": "d4-remoteNone-v1.0",
+    "schema": {
+      "$ref": "file://@ROOT@/remote.json",
+      "$schema": "http://json-schema.org/draft-04/schema#"
+    },
+    "value": {
+      "x": 1.0
+    },
+    "files": {
+      "remote.json": "{\"properties\": {\"x\": {\"type\": \"integer\"}}}"
+    },
+    "ok": false
+  },
+  {
+    "name": "d4-remoteNone-v's'",
+    "schema": {
+      "$ref": "file://@ROOT@/remote.json",
+      "$schema": "http://json-schema.org/draft-04/schema#"
+    },
+    "value": {
+      "x": "s"
+    },
+    "files": {
+      "remote.json": "{\"properties\": {\"x\": {\"type\": \"integer\"}}}"
+    },
+    "ok": false
+  },
+  {
+    "name": "d4-remote3-v1",
+    "schema": {
+      "$ref": "file://@ROOT@/remote.json",
+      "$schema": "http://json-schema.org/draft-04/schema#"
+    },
+    "value": {
+      "x": 1
+    },
+    "files": {
+      "remote.json": "{\"properties\": {\"x\": {\"type\": \"integer\"}}, \"$schema\": \"http://json-schema.org/draft-03/schema#\"}"
+    },
+    "ok": true
+  },
+  {
+    "name": "d4-remote3-v1.0",
+    "schema": {
+      "$ref": "file://@ROOT@/remote.json",
+      "$schema": "http://json-schema.org/draft-04/schema#"
+    },
+    "value": {
+      "x": 1.0
+    },
+    "files": {
+      "remote.json": "{\"properties\": {\"x\": {\"type\": \"integer\"}}, \"$schema\": \"http://json-schema.org/draft-03/schema#\"}"
+    },
+    "ok": false
+  },
+  {
+    "name": "d4-remote3-v's'",
+    "schema": {
+      "$ref": "file://@ROOT@/remote.json",
+      "$schema": "http://json-schema.org/draft-04/schema#"
+    },
+    "value": {
+      "x": "s"
+    },
+    "files": {
+      "remote.json": "{\"properties\": {\"x\": {\"type\": \"integer\"}}, \"$schema\": \"http://json-schema.org/draft-03/schema#\"}"
+    },
+    "ok": false
+  },
+  {
+    "name": "d4-remote4-v1",
+    "schema": {
+      "$ref": "file://@ROOT@/remote.json",
+      "$schema": "http://json-schema.org/draft-04/schema#"
+    },
+    "value": {
+      "x": 1
+    },
+    "files": {
+      "remote.json": "{\"properties\": {\"x\": {\"type\": \"integer\"}}, \"$schema\": \"http://json-schema.org/draft-04/schema#\"}"
+    },
+    "ok": true
+  },
+  {
+    "name": "d4-remote4-v1.0",
+    "schema": {
+      "$ref": "file://@ROOT@/remote.json",
+      "$schema": "http://json-schema.org/draft-04/schema#"
+    },
+    "value": {
+      "x": 1.0
+    },
+    "files": {
+      "remote.json": "{\"properties\": {\"x\": {\"type\": \"integer\"}}, \"$schema\": \"http://json-schema.org/draft-04/schema#\"}"
+    },
+    "ok": false
+  },
+  {
+    "name": "d4-remote4-v's'",
+    "schema": {
+      "$ref": "file://@ROOT@/remote.json",
+      "$schema": "http://json-schema.org/draft-04/schema#"
+    },
+    "value": {
+      "x": "s"
+    },
+    "files": {
+      "remote.json": "{\"properties\": {\"x\": {\"type\": \"integer\"}}, \"$schema\": \"http://json-schema.org/draft-04/schema#\"}"
+    },
+    "ok": false
+  },
+  {
+    "name": "d4-remote6-v1",
+    "schema": {
+      "$ref": "file://@ROOT@/remote.json",
+      "$schema": "http://json-schema.org/draft-04/schema#"
+    },
+    "value": {
+      "x": 1
+    },
+    "files": {
+      "remote.json": "{\"properties\": {\"x\": {\"type\": \"integer\"}}, \"$schema\": \"http://json-schema.org/draft-06/schema#\"}"
+    },
+    "ok": true
+  },
+  {
+    "name": "d4-remote6-v1.0",
+    "schema": {
+      "$ref": "file://@ROOT@/remote.json",
+      "$schema": "http://json-schema.org/draft-04/schema#"
+    },
+    "value": {
+      "x": 1.0
+    },
+    "files": {
+      "remote.json": "{\"properties\": {\"x\": {\"type\": \"integer\"}}, \"$schema\": \"http://json-schema.org/draft-06/schema#\"}"
+    },
+    "ok": true
+  },
+  {
+    "name": "d4-remote6-v's'",
+    "schema": {
+      "$ref": "file://@ROOT@/remote.json",
+      "$schema": "http://json-schema.org/draft-04/schema#"
+    },
+    "value": {
+      "x": "s"
+    },
+    "files": {
+      "remote.json": "{\"properties\": {\"x\": {\"type\": \"integer\"}}, \"$schema\": \"http://json-schema.org/draft-06/schema#\"}"
+    },
+    "ok": false
+  },
+  {
+    "name": "d4-id52",
+    "schema": {
+      "$ref": "file://@ROOT@/remote.json",
+      "$schema": "http://json-schema.org/draft-04/schema#"
+    },
+    "value": {
+      "x": 1
+    },
+    "files": {
+      "child.json": "{\"type\":\"integer\"}",
+      "dir/child.json": "{\"type\":\"string\"}",
+      "remote.json": "{\"properties\": {\"x\": {\"$ref\": \"child.json\"}}}"
+    },
+    "ok": true
+  },
+  {
+    "name": "d4-id53",
+    "schema": {
+      "$ref": "file://@ROOT@/remote.json",
+      "$schema": "http://json-schema.org/draft-04/schema#"
+    },
+    "value": {
+      "x": 1
+    },
+    "files": {
+      "child.json": "{\"type\":\"integer\"}",
+      "dir/child.json": "{\"type\":\"string\"}",
+      "remote.json": "{\"properties\": {\"x\": {\"$ref\": \"child.json\"}}, \"id\": \"\"}"
+    },
+    "ok": false
+  },
+  {
+    "name": "d4-id54",
+    "schema": {
+      "$ref": "file://@ROOT@/remote.json",
+      "$schema": "http://json-schema.org/draft-04/schema#"
+    },
+    "value": {
+      "x": 1
+    },
+    "files": {
+      "child.json": "{\"type\":\"integer\"}",
+      "dir/child.json": "{\"type\":\"string\"}",
+      "remote.json": "{\"properties\": {\"x\": {\"$ref\": \"child.json\"}}, \"id\": \"dir/other.json\"}"
+    },
+    "ok": false
+  },
+  {
+    "name": "d4-id55",
+    "schema": {
+      "$ref": "file://@ROOT@/remote.json",
+      "$schema": "http://json-schema.org/draft-04/schema#"
+    },
+    "value": {
+      "x": 1
+    },
+    "files": {
+      "child.json": "{\"type\":\"integer\"}",
+      "dir/child.json": "{\"type\":\"string\"}",
+      "remote.json": "{\"properties\": {\"x\": {\"$ref\": \"child.json\"}}, \"id\": \"#fragment\"}"
+    },
+    "ok": true
+  },
+  {
+    "name": "d4-id56",
+    "schema": {
+      "$ref": "file://@ROOT@/remote.json",
+      "$schema": "http://json-schema.org/draft-04/schema#"
+    },
+    "value": {
+      "x": 1
+    },
+    "files": {
+      "child.json": "{\"type\":\"integer\"}",
+      "dir/child.json": "{\"type\":\"string\"}",
+      "remote.json": "{\"properties\": {\"x\": {\"$ref\": \"child.json\"}}, \"id\": \"file://@ROOT@/absolute.json\"}"
+    },
+    "ok": true
+  },
+  {
+    "name": "d4-id57",
+    "schema": {
+      "$ref": "file://@ROOT@/remote.json",
+      "$schema": "http://json-schema.org/draft-04/schema#"
+    },
+    "value": {
+      "x": 1
+    },
+    "files": {
+      "child.json": "{\"type\":\"integer\"}",
+      "dir/child.json": "{\"type\":\"string\"}",
+      "remote.json": "{\"properties\": {\"x\": {\"$ref\": \"child.json\"}}, \"id\": []}"
+    },
+    "ok": false
+  },
+  {
+    "name": "d4-id58",
+    "schema": {
+      "$ref": "file://@ROOT@/remote.json",
+      "$schema": "http://json-schema.org/draft-04/schema#"
+    },
+    "value": {
+      "x": 1
+    },
+    "files": {
+      "child.json": "{\"type\":\"integer\"}",
+      "dir/child.json": "{\"type\":\"string\"}",
+      "remote.json": "{\"properties\": {\"x\": {\"$ref\": \"child.json\"}}, \"id\": 3}"
+    },
+    "ok": false
+  },
+  {
+    "name": "d4-raw59",
+    "schema": {
+      "$ref": "file://@ROOT@/remote.json",
+      "$schema": "http://json-schema.org/draft-04/schema#"
+    },
+    "value": {},
+    "files": {
+      "empty.json": "{}",
+      "remote.json": "{}"
+    },
+    "ok": true
+  },
+  {
+    "name": "d4-raw60",
+    "schema": {
+      "$ref": "file://@ROOT@/remote.json",
+      "$schema": "http://json-schema.org/draft-04/schema#"
+    },
+    "value": {},
+    "files": {
+      "empty.json": "{}",
+      "remote.json": "[]"
+    },
+    "ok": false
+  },
+  {
+    "name": "d4-raw61",
+    "schema": {
+      "$ref": "file://@ROOT@/remote.json",
+      "$schema": "http://json-schema.org/draft-04/schema#"
+    },
+    "value": {},
+    "files": {
+      "empty.json": "{}",
+      "remote.json": "true"
+    },
+    "ok": false
+  },
+  {
+    "name": "d4-raw62",
+    "schema": {
+      "$ref": "file://@ROOT@/remote.json",
+      "$schema": "http://json-schema.org/draft-04/schema#"
+    },
+    "value": {},
+    "files": {
+      "empty.json": "{}",
+      "remote.json": "null"
+    },
+    "ok": false
+  },
+  {
+    "name": "d4-raw63",
+    "schema": {
+      "$ref": "file://@ROOT@/remote.json",
+      "$schema": "http://json-schema.org/draft-04/schema#"
+    },
+    "value": {},
+    "files": {
+      "empty.json": "{}",
+      "remote.json": "3"
+    },
+    "ok": false
+  },
+  {
+    "name": "d4-raw64",
+    "schema": {
+      "$ref": "file://@ROOT@/remote.json",
+      "$schema": "http://json-schema.org/draft-04/schema#"
+    },
+    "value": {},
+    "files": {
+      "empty.json": "{}",
+      "remote.json": "{\"type\":\"object\"} {}"
+    },
+    "ok": false
+  },
+  {
+    "name": "d4-raw65",
+    "schema": {
+      "$ref": "file://@ROOT@/remote.json",
+      "$schema": "http://json-schema.org/draft-04/schema#"
+    },
+    "value": {},
+    "files": {
+      "empty.json": "{}",
+      "remote.json": "{\"type\":\"object\", \"type\":\"string\"}"
+    },
+    "ok": false
+  },
+  {
+    "name": "d4-raw66",
+    "schema": {
+      "$ref": "file://@ROOT@/remote.json",
+      "$schema": "http://json-schema.org/draft-04/schema#"
+    },
+    "value": {},
+    "files": {
+      "empty.json": "{}",
+      "remote.json": "{\"type\":\"string\", \"type\":\"object\"}"
+    },
+    "ok": true
+  },
+  {
+    "name": "d4-raw67",
+    "schema": {
+      "$ref": "file://@ROOT@/remote.json",
+      "$schema": "http://json-schema.org/draft-04/schema#"
+    },
+    "value": {},
+    "files": {
+      "empty.json": "{}",
+      "remote.json": "{\"not\":{}, \"$ref\":\"file://@ROOT@/empty.json\"}"
+    },
+    "ok": true
+  },
+  {
+    "name": "d4-raw68",
+    "schema": {
+      "$ref": "file://@ROOT@/remote.json",
+      "$schema": "http://json-schema.org/draft-04/schema#"
+    },
+    "value": {},
+    "files": {
+      "empty.json": "{}",
+      "remote.json": "{\"$ref\":\"file://@ROOT@/empty.json\", \"not\":{}}"
+    },
+    "ok": true
+  },
+  {
+    "name": "d4-raw69",
+    "schema": {
+      "$ref": "file://@ROOT@/remote.json",
+      "$schema": "http://json-schema.org/draft-04/schema#"
+    },
+    "value": {},
+    "files": {
+      "empty.json": "{}",
+      "remote.json": "{\"id\":\"dir/a.json\",\"id\":\"b.json\"}"
+    },
+    "ok": true
+  },
+  {
+    "name": "d4-raw70",
+    "schema": {
+      "$ref": "file://@ROOT@/remote.json",
+      "$schema": "http://json-schema.org/draft-04/schema#"
+    },
+    "value": {},
+    "files": {
+      "empty.json": "{}",
+      "remote.json": "{\"$schema\":\"http://json-schema.org/draft-06/schema#\", \"$id\":[], \"type\":\"object\"}"
+    },
+    "ok": false
+  },
+  {
+    "name": "d4-path71",
+    "schema": {
+      "$ref": "remote.json",
+      "$schema": "http://json-schema.org/draft-04/schema#"
+    },
+    "value": {},
+    "files": {
+      "remote.json": "{\"definitions\":{\"a\":{\"type\":\"object\"}}}"
+    },
+    "ok": false
+  },
+  {
+    "name": "d4-path72",
+    "schema": {
+      "$ref": "file://@ROOT@/missing.json",
+      "$schema": "http://json-schema.org/draft-04/schema#"
+    },
+    "value": {},
+    "files": {
+      "remote.json": "{\"definitions\":{\"a\":{\"type\":\"object\"}}}"
+    },
+    "ok": false
+  },
+  {
+    "name": "d4-path73",
+    "schema": {
+      "$ref": "file://@ROOT@/remote.json",
+      "$schema": "http://json-schema.org/draft-04/schema#"
+    },
+    "value": {},
+    "files": {
+      "remote.json": "{\"definitions\":{\"a\":{\"type\":\"object\"}}}"
+    },
+    "ok": true
+  },
+  {
+    "name": "d4-path74",
+    "schema": {
+      "$ref": "file://@ROOT@/x/../remote.json",
+      "$schema": "http://json-schema.org/draft-04/schema#"
+    },
+    "value": {},
+    "files": {
+      "remote.json": "{\"definitions\":{\"a\":{\"type\":\"object\"}}}"
+    },
+    "ok": true
+  },
+  {
+    "name": "d4-path75",
+    "schema": {
+      "$ref": "file://@ROOT@/remote.json?x",
+      "$schema": "http://json-schema.org/draft-04/schema#"
+    },
+    "value": {},
+    "files": {
+      "remote.json": "{\"definitions\":{\"a\":{\"type\":\"object\"}}}"
+    },
+    "ok": false
+  },
+  {
+    "name": "d4-path76",
+    "schema": {
+      "$ref": "file://@ROOT@/remote.json#",
+      "$schema": "http://json-schema.org/draft-04/schema#"
+    },
+    "value": {},
+    "files": {
+      "remote.json": "{\"definitions\":{\"a\":{\"type\":\"object\"}}}"
+    },
+    "ok": true
+  },
+  {
+    "name": "d4-path77",
+    "schema": {
+      "$ref": "file://@ROOT@/remote.json#/definitions/a",
+      "$schema": "http://json-schema.org/draft-04/schema#"
+    },
+    "value": {},
+    "files": {
+      "remote.json": "{\"definitions\":{\"a\":{\"type\":\"object\"}}}"
+    },
+    "ok": true
+  },
+  {
+    "name": "d4-cache78",
+    "schema": {
+      "$schema": "http://json-schema.org/draft-04/schema#",
+      "allOf": [
+        {
+          "$ref": "file://@ROOT@/remote.json"
+        },
+        {
+          "$ref": "file://@ROOT@/remote.json"
+        },
+        {
+          "$ref": "file://@ROOT@/alias.json"
+        }
+      ]
+    },
+    "value": {},
+    "files": {
+      "remote.json": "{\"id\": \"file://@ROOT@/alias.json\", \"type\": \"object\"}"
+    },
+    "ok": true
+  },
+  {
+    "name": "d4-cache79",
+    "schema": {
+      "$schema": "http://json-schema.org/draft-04/schema#",
+      "allOf": [
+        {
+          "$ref": "file://@ROOT@/remote.json"
+        },
+        {
+          "$ref": "file://@ROOT@/remote.json"
+        },
+        {
+          "$ref": "file://@ROOT@/alias.json"
+        }
+      ]
+    },
+    "value": {},
+    "files": {
+      "remote.json": "{\"id\": \"dir/alias.json\", \"type\": \"object\"}"
+    },
+    "ok": false
+  },
+  {
+    "name": "d6-remoteNone-v1",
+    "schema": {
+      "$ref": "file://@ROOT@/remote.json",
+      "$schema": "http://json-schema.org/draft-06/schema#"
+    },
+    "value": {
+      "x": 1
+    },
+    "files": {
+      "remote.json": "{\"properties\": {\"x\": {\"type\": \"integer\"}}}"
+    },
+    "ok": false
+  },
+  {
+    "name": "d6-remoteNone-v1.0",
+    "schema": {
+      "$ref": "file://@ROOT@/remote.json",
+      "$schema": "http://json-schema.org/draft-06/schema#"
+    },
+    "value": {
+      "x": 1.0
+    },
+    "files": {
+      "remote.json": "{\"properties\": {\"x\": {\"type\": \"integer\"}}}"
+    },
+    "ok": false
+  },
+  {
+    "name": "d6-remoteNone-v's'",
+    "schema": {
+      "$ref": "file://@ROOT@/remote.json",
+      "$schema": "http://json-schema.org/draft-06/schema#"
+    },
+    "value": {
+      "x": "s"
+    },
+    "files": {
+      "remote.json": "{\"properties\": {\"x\": {\"type\": \"integer\"}}}"
+    },
+    "ok": false
+  },
+  {
+    "name": "d6-remote3-v1",
+    "schema": {
+      "$ref": "file://@ROOT@/remote.json",
+      "$schema": "http://json-schema.org/draft-06/schema#"
+    },
+    "value": {
+      "x": 1
+    },
+    "files": {
+      "remote.json": "{\"properties\": {\"x\": {\"type\": \"integer\"}}, \"$schema\": \"http://json-schema.org/draft-03/schema#\"}"
+    },
+    "ok": true
+  },
+  {
+    "name": "d6-remote3-v1.0",
+    "schema": {
+      "$ref": "file://@ROOT@/remote.json",
+      "$schema": "http://json-schema.org/draft-06/schema#"
+    },
+    "value": {
+      "x": 1.0
+    },
+    "files": {
+      "remote.json": "{\"properties\": {\"x\": {\"type\": \"integer\"}}, \"$schema\": \"http://json-schema.org/draft-03/schema#\"}"
+    },
+    "ok": false
+  },
+  {
+    "name": "d6-remote3-v's'",
+    "schema": {
+      "$ref": "file://@ROOT@/remote.json",
+      "$schema": "http://json-schema.org/draft-06/schema#"
+    },
+    "value": {
+      "x": "s"
+    },
+    "files": {
+      "remote.json": "{\"properties\": {\"x\": {\"type\": \"integer\"}}, \"$schema\": \"http://json-schema.org/draft-03/schema#\"}"
+    },
+    "ok": false
+  },
+  {
+    "name": "d6-remote4-v1",
+    "schema": {
+      "$ref": "file://@ROOT@/remote.json",
+      "$schema": "http://json-schema.org/draft-06/schema#"
+    },
+    "value": {
+      "x": 1
+    },
+    "files": {
+      "remote.json": "{\"properties\": {\"x\": {\"type\": \"integer\"}}, \"$schema\": \"http://json-schema.org/draft-04/schema#\"}"
+    },
+    "ok": true
+  },
+  {
+    "name": "d6-remote4-v1.0",
+    "schema": {
+      "$ref": "file://@ROOT@/remote.json",
+      "$schema": "http://json-schema.org/draft-06/schema#"
+    },
+    "value": {
+      "x": 1.0
+    },
+    "files": {
+      "remote.json": "{\"properties\": {\"x\": {\"type\": \"integer\"}}, \"$schema\": \"http://json-schema.org/draft-04/schema#\"}"
+    },
+    "ok": false
+  },
+  {
+    "name": "d6-remote4-v's'",
+    "schema": {
+      "$ref": "file://@ROOT@/remote.json",
+      "$schema": "http://json-schema.org/draft-06/schema#"
+    },
+    "value": {
+      "x": "s"
+    },
+    "files": {
+      "remote.json": "{\"properties\": {\"x\": {\"type\": \"integer\"}}, \"$schema\": \"http://json-schema.org/draft-04/schema#\"}"
+    },
+    "ok": false
+  },
+  {
+    "name": "d6-remote6-v1",
+    "schema": {
+      "$ref": "file://@ROOT@/remote.json",
+      "$schema": "http://json-schema.org/draft-06/schema#"
+    },
+    "value": {
+      "x": 1
+    },
+    "files": {
+      "remote.json": "{\"properties\": {\"x\": {\"type\": \"integer\"}}, \"$schema\": \"http://json-schema.org/draft-06/schema#\"}"
+    },
+    "ok": true
+  },
+  {
+    "name": "d6-remote6-v1.0",
+    "schema": {
+      "$ref": "file://@ROOT@/remote.json",
+      "$schema": "http://json-schema.org/draft-06/schema#"
+    },
+    "value": {
+      "x": 1.0
+    },
+    "files": {
+      "remote.json": "{\"properties\": {\"x\": {\"type\": \"integer\"}}, \"$schema\": \"http://json-schema.org/draft-06/schema#\"}"
+    },
+    "ok": true
+  },
+  {
+    "name": "d6-remote6-v's'",
+    "schema": {
+      "$ref": "file://@ROOT@/remote.json",
+      "$schema": "http://json-schema.org/draft-06/schema#"
+    },
+    "value": {
+      "x": "s"
+    },
+    "files": {
+      "remote.json": "{\"properties\": {\"x\": {\"type\": \"integer\"}}, \"$schema\": \"http://json-schema.org/draft-06/schema#\"}"
+    },
+    "ok": false
+  },
+  {
+    "name": "d6-id92",
+    "schema": {
+      "$ref": "file://@ROOT@/remote.json",
+      "$schema": "http://json-schema.org/draft-06/schema#"
+    },
+    "value": {
+      "x": 1
+    },
+    "files": {
+      "child.json": "{\"type\":\"integer\"}",
+      "dir/child.json": "{\"type\":\"string\"}",
+      "remote.json": "{\"properties\": {\"x\": {\"$ref\": \"child.json\"}}}"
+    },
+    "ok": false
+  },
+  {
+    "name": "d6-id93",
+    "schema": {
+      "$ref": "file://@ROOT@/remote.json",
+      "$schema": "http://json-schema.org/draft-06/schema#"
+    },
+    "value": {
+      "x": 1
+    },
+    "files": {
+      "child.json": "{\"type\":\"integer\"}",
+      "dir/child.json": "{\"type\":\"string\"}",
+      "remote.json": "{\"properties\": {\"x\": {\"$ref\": \"child.json\"}}, \"id\": \"\"}"
+    },
+    "ok": false
+  },
+  {
+    "name": "d6-id94",
+    "schema": {
+      "$ref": "file://@ROOT@/remote.json",
+      "$schema": "http://json-schema.org/draft-06/schema#"
+    },
+    "value": {
+      "x": 1
+    },
+    "files": {
+      "child.json": "{\"type\":\"integer\"}",
+      "dir/child.json": "{\"type\":\"string\"}",
+      "remote.json": "{\"properties\": {\"x\": {\"$ref\": \"child.json\"}}, \"id\": \"dir/other.json\"}"
+    },
+    "ok": false
+  },
+  {
+    "name": "d6-id95",
+    "schema": {
+      "$ref": "file://@ROOT@/remote.json",
+      "$schema": "http://json-schema.org/draft-06/schema#"
+    },
+    "value": {
+      "x": 1
+    },
+    "files": {
+      "child.json": "{\"type\":\"integer\"}",
+      "dir/child.json": "{\"type\":\"string\"}",
+      "remote.json": "{\"properties\": {\"x\": {\"$ref\": \"child.json\"}}, \"id\": \"#fragment\"}"
+    },
+    "ok": false
+  },
+  {
+    "name": "d6-id96",
+    "schema": {
+      "$ref": "file://@ROOT@/remote.json",
+      "$schema": "http://json-schema.org/draft-06/schema#"
+    },
+    "value": {
+      "x": 1
+    },
+    "files": {
+      "child.json": "{\"type\":\"integer\"}",
+      "dir/child.json": "{\"type\":\"string\"}",
+      "remote.json": "{\"properties\": {\"x\": {\"$ref\": \"child.json\"}}, \"id\": \"file://@ROOT@/absolute.json\"}"
+    },
+    "ok": false
+  },
+  {
+    "name": "d6-id97",
+    "schema": {
+      "$ref": "file://@ROOT@/remote.json",
+      "$schema": "http://json-schema.org/draft-06/schema#"
+    },
+    "value": {
+      "x": 1
+    },
+    "files": {
+      "child.json": "{\"type\":\"integer\"}",
+      "dir/child.json": "{\"type\":\"string\"}",
+      "remote.json": "{\"properties\": {\"x\": {\"$ref\": \"child.json\"}}, \"id\": []}"
+    },
+    "ok": false
+  },
+  {
+    "name": "d6-id98",
+    "schema": {
+      "$ref": "file://@ROOT@/remote.json",
+      "$schema": "http://json-schema.org/draft-06/schema#"
+    },
+    "value": {
+      "x": 1
+    },
+    "files": {
+      "child.json": "{\"type\":\"integer\"}",
+      "dir/child.json": "{\"type\":\"string\"}",
+      "remote.json": "{\"properties\": {\"x\": {\"$ref\": \"child.json\"}}, \"id\": 3}"
+    },
+    "ok": false
+  },
+  {
+    "name": "d6-raw99",
+    "schema": {
+      "$ref": "file://@ROOT@/remote.json",
+      "$schema": "http://json-schema.org/draft-06/schema#"
+    },
+    "value": {},
+    "files": {
+      "empty.json": "{}",
+      "remote.json": "{}"
+    },
+    "ok": false
+  },
+  {
+    "name": "d6-raw100",
+    "schema": {
+      "$ref": "file://@ROOT@/remote.json",
+      "$schema": "http://json-schema.org/draft-06/schema#"
+    },
+    "value": {},
+    "files": {
+      "empty.json": "{}",
+      "remote.json": "[]"
+    },
+    "ok": false
+  },
+  {
+    "name": "d6-raw101",
+    "schema": {
+      "$ref": "file://@ROOT@/remote.json",
+      "$schema": "http://json-schema.org/draft-06/schema#"
+    },
+    "value": {},
+    "files": {
+      "empty.json": "{}",
+      "remote.json": "true"
+    },
+    "ok": false
+  },
+  {
+    "name": "d6-raw102",
+    "schema": {
+      "$ref": "file://@ROOT@/remote.json",
+      "$schema": "http://json-schema.org/draft-06/schema#"
+    },
+    "value": {},
+    "files": {
+      "empty.json": "{}",
+      "remote.json": "null"
+    },
+    "ok": false
+  },
+  {
+    "name": "d6-raw103",
+    "schema": {
+      "$ref": "file://@ROOT@/remote.json",
+      "$schema": "http://json-schema.org/draft-06/schema#"
+    },
+    "value": {},
+    "files": {
+      "empty.json": "{}",
+      "remote.json": "3"
+    },
+    "ok": false
+  },
+  {
+    "name": "d6-raw104",
+    "schema": {
+      "$ref": "file://@ROOT@/remote.json",
+      "$schema": "http://json-schema.org/draft-06/schema#"
+    },
+    "value": {},
+    "files": {
+      "empty.json": "{}",
+      "remote.json": "{\"type\":\"object\"} {}"
+    },
+    "ok": false
+  },
+  {
+    "name": "d6-raw105",
+    "schema": {
+      "$ref": "file://@ROOT@/remote.json",
+      "$schema": "http://json-schema.org/draft-06/schema#"
+    },
+    "value": {},
+    "files": {
+      "empty.json": "{}",
+      "remote.json": "{\"type\":\"object\", \"type\":\"string\"}"
+    },
+    "ok": false
+  },
+  {
+    "name": "d6-raw106",
+    "schema": {
+      "$ref": "file://@ROOT@/remote.json",
+      "$schema": "http://json-schema.org/draft-06/schema#"
+    },
+    "value": {},
+    "files": {
+      "empty.json": "{}",
+      "remote.json": "{\"type\":\"string\", \"type\":\"object\"}"
+    },
+    "ok": false
+  },
+  {
+    "name": "d6-raw107",
+    "schema": {
+      "$ref": "file://@ROOT@/remote.json",
+      "$schema": "http://json-schema.org/draft-06/schema#"
+    },
+    "value": {},
+    "files": {
+      "empty.json": "{}",
+      "remote.json": "{\"not\":{}, \"$ref\":\"file://@ROOT@/empty.json\"}"
+    },
+    "ok": false
+  },
+  {
+    "name": "d6-raw108",
+    "schema": {
+      "$ref": "file://@ROOT@/remote.json",
+      "$schema": "http://json-schema.org/draft-06/schema#"
+    },
+    "value": {},
+    "files": {
+      "empty.json": "{}",
+      "remote.json": "{\"$ref\":\"file://@ROOT@/empty.json\", \"not\":{}}"
+    },
+    "ok": false
+  },
+  {
+    "name": "d6-raw109",
+    "schema": {
+      "$ref": "file://@ROOT@/remote.json",
+      "$schema": "http://json-schema.org/draft-06/schema#"
+    },
+    "value": {},
+    "files": {
+      "empty.json": "{}",
+      "remote.json": "{\"id\":\"dir/a.json\",\"id\":\"b.json\"}"
+    },
+    "ok": false
+  },
+  {
+    "name": "d6-raw110",
+    "schema": {
+      "$ref": "file://@ROOT@/remote.json",
+      "$schema": "http://json-schema.org/draft-06/schema#"
+    },
+    "value": {},
+    "files": {
+      "empty.json": "{}",
+      "remote.json": "{\"$schema\":\"http://json-schema.org/draft-06/schema#\", \"$id\":[], \"type\":\"object\"}"
+    },
+    "ok": false
+  },
+  {
+    "name": "d6-path111",
+    "schema": {
+      "$ref": "remote.json",
+      "$schema": "http://json-schema.org/draft-06/schema#"
+    },
+    "value": {},
+    "files": {
+      "remote.json": "{\"definitions\":{\"a\":{\"type\":\"object\"}}}"
+    },
+    "ok": false
+  },
+  {
+    "name": "d6-path112",
+    "schema": {
+      "$ref": "file://@ROOT@/missing.json",
+      "$schema": "http://json-schema.org/draft-06/schema#"
+    },
+    "value": {},
+    "files": {
+      "remote.json": "{\"definitions\":{\"a\":{\"type\":\"object\"}}}"
+    },
+    "ok": false
+  },
+  {
+    "name": "d6-path113",
+    "schema": {
+      "$ref": "file://@ROOT@/remote.json",
+      "$schema": "http://json-schema.org/draft-06/schema#"
+    },
+    "value": {},
+    "files": {
+      "remote.json": "{\"definitions\":{\"a\":{\"type\":\"object\"}}}"
+    },
+    "ok": false
+  },
+  {
+    "name": "d6-path114",
+    "schema": {
+      "$ref": "file://@ROOT@/x/../remote.json",
+      "$schema": "http://json-schema.org/draft-06/schema#"
+    },
+    "value": {},
+    "files": {
+      "remote.json": "{\"definitions\":{\"a\":{\"type\":\"object\"}}}"
+    },
+    "ok": false
+  },
+  {
+    "name": "d6-path115",
+    "schema": {
+      "$ref": "file://@ROOT@/remote.json?x",
+      "$schema": "http://json-schema.org/draft-06/schema#"
+    },
+    "value": {},
+    "files": {
+      "remote.json": "{\"definitions\":{\"a\":{\"type\":\"object\"}}}"
+    },
+    "ok": false
+  },
+  {
+    "name": "d6-path116",
+    "schema": {
+      "$ref": "file://@ROOT@/remote.json#",
+      "$schema": "http://json-schema.org/draft-06/schema#"
+    },
+    "value": {},
+    "files": {
+      "remote.json": "{\"definitions\":{\"a\":{\"type\":\"object\"}}}"
+    },
+    "ok": false
+  },
+  {
+    "name": "d6-path117",
+    "schema": {
+      "$ref": "file://@ROOT@/remote.json#/definitions/a",
+      "$schema": "http://json-schema.org/draft-06/schema#"
+    },
+    "value": {},
+    "files": {
+      "remote.json": "{\"definitions\":{\"a\":{\"type\":\"object\"}}}"
+    },
+    "ok": true
+  },
+  {
+    "name": "d6-cache118",
+    "schema": {
+      "$schema": "http://json-schema.org/draft-06/schema#",
+      "allOf": [
+        {
+          "$ref": "file://@ROOT@/remote.json"
+        },
+        {
+          "$ref": "file://@ROOT@/remote.json"
+        },
+        {
+          "$ref": "file://@ROOT@/alias.json"
+        }
+      ]
+    },
+    "value": {},
+    "files": {
+      "remote.json": "{\"id\": \"file://@ROOT@/alias.json\", \"type\": \"object\"}"
+    },
+    "ok": false
+  },
+  {
+    "name": "d6-cache119",
+    "schema": {
+      "$schema": "http://json-schema.org/draft-06/schema#",
+      "allOf": [
+        {
+          "$ref": "file://@ROOT@/remote.json"
+        },
+        {
+          "$ref": "file://@ROOT@/remote.json"
+        },
+        {
+          "$ref": "file://@ROOT@/alias.json"
+        }
+      ]
+    },
+    "value": {},
+    "files": {
+      "remote.json": "{\"id\": \"dir/alias.json\", \"type\": \"object\"}"
+    },
+    "ok": false
+  },
+  {
+    "name": "cache-order-oneOf-False",
+    "schema": {
+      "$schema": "http://json-schema.org/draft-04/schema#",
+      "allOf": [
+        {
+          "oneOf": [
+            {
+              "$ref": "file://@ROOT@/alias.json"
+            },
+            {}
+          ]
+        },
+        {
+          "$ref": "file://@ROOT@/remote.json"
+        }
+      ]
+    },
+    "value": {},
+    "files": {
+      "remote.json": "{\"id\":\"file://@ROOT@/alias.json\"}"
+    },
+    "ok": true
+  },
+  {
+    "name": "cache-order-oneOf-True",
+    "schema": {
+      "$schema": "http://json-schema.org/draft-04/schema#",
+      "allOf": [
+        {
+          "oneOf": [
+            {
+              "$ref": "file://@ROOT@/alias.json"
+            },
+            {}
+          ]
+        },
+        {
+          "$ref": "file://@ROOT@/remote.json"
+        },
+        {
+          "$ref": "file://@ROOT@/alias.json"
+        }
+      ]
+    },
+    "value": {},
+    "files": {
+      "remote.json": "{\"id\":\"file://@ROOT@/alias.json\"}"
+    },
+    "ok": true
+  },
+  {
+    "name": "cache-order-anyOf-False",
+    "schema": {
+      "$schema": "http://json-schema.org/draft-04/schema#",
+      "allOf": [
+        {
+          "anyOf": [
+            {
+              "$ref": "file://@ROOT@/alias.json"
+            },
+            {}
+          ]
+        },
+        {
+          "$ref": "file://@ROOT@/remote.json"
+        }
+      ]
+    },
+    "value": {},
+    "files": {
+      "remote.json": "{\"id\":\"file://@ROOT@/alias.json\"}"
+    },
+    "ok": true
+  },
+  {
+    "name": "cache-order-anyOf-True",
+    "schema": {
+      "$schema": "http://json-schema.org/draft-04/schema#",
+      "allOf": [
+        {
+          "anyOf": [
+            {
+              "$ref": "file://@ROOT@/alias.json"
+            },
+            {}
+          ]
+        },
+        {
+          "$ref": "file://@ROOT@/remote.json"
+        },
+        {
+          "$ref": "file://@ROOT@/alias.json"
+        }
+      ]
+    },
+    "value": {},
+    "files": {
+      "remote.json": "{\"id\":\"file://@ROOT@/alias.json\"}"
+    },
+    "ok": true
+  },
+  {
+    "name": "cache-order-not-False",
+    "schema": {
+      "$schema": "http://json-schema.org/draft-04/schema#",
+      "allOf": [
+        {
+          "not": {
+            "$ref": "file://@ROOT@/alias.json"
+          }
+        },
+        {
+          "$ref": "file://@ROOT@/remote.json"
+        }
+      ]
+    },
+    "value": {},
+    "files": {
+      "remote.json": "{\"id\":\"file://@ROOT@/alias.json\"}"
+    },
+    "ok": true
+  },
+  {
+    "name": "cache-order-not-True",
+    "schema": {
+      "$schema": "http://json-schema.org/draft-04/schema#",
+      "allOf": [
+        {
+          "not": {
+            "$ref": "file://@ROOT@/alias.json"
+          }
+        },
+        {
+          "$ref": "file://@ROOT@/remote.json"
+        },
+        {
+          "$ref": "file://@ROOT@/alias.json"
+        }
+      ]
+    },
+    "value": {},
+    "files": {
+      "remote.json": "{\"id\":\"file://@ROOT@/alias.json\"}"
+    },
+    "ok": true
+  }
+]
