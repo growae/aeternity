@@ -10,6 +10,7 @@ use std::{
     time::{Duration, Instant},
 };
 mod client;
+mod trust;
 
 const REQUEST_BYTES: usize = 256 << 10;
 
@@ -18,6 +19,9 @@ pub struct Settings {
     pub worker: PathBuf,
     pub timeout: Duration,
     pub additional_roots: Vec<Vec<u8>>,
+    /// Replace the native default certificate source with these ordered paths.
+    /// Additional DER roots are still appended to the first usable source.
+    pub trust_paths: Option<Vec<PathBuf>>,
 }
 impl Settings {
     pub fn new(worker: PathBuf) -> Self {
@@ -25,6 +29,7 @@ impl Settings {
             worker,
             timeout: Duration::from_secs(10),
             additional_roots: Vec::new(),
+            trust_paths: None,
         }
     }
     pub(super) fn installed() -> Result<Self> {
@@ -37,6 +42,14 @@ impl Settings {
         })))
     }
     pub(super) fn validate(&self) -> Result {
+        if let Some(paths) = &self.trust_paths {
+            if paths.len() > 16 || paths.iter().any(|p| p.as_os_str().len() > 4096) {
+                return Err(Failure::Limit("schema TLS paths"));
+            }
+            if paths.iter().any(|p| p.to_str().is_none()) {
+                return Err(Failure::Unsupported("schema TLS path encoding"));
+            }
+        }
         if self.timeout.is_zero()
             || self.timeout > Duration::from_secs(60)
             || self.additional_roots.len() > 32
@@ -67,7 +80,7 @@ pub(super) fn fetch(
         io,
         process::{Command, Stdio},
     };
-    let request = json!({"version":1,"url":url,"maximum":maximum,"roots":settings.additional_roots.iter().map(|r| STANDARD.encode(r)).collect::<Vec<_>>()}).to_string().into_bytes();
+    let request = json!({"version":1,"url":url,"maximum":maximum,"roots":settings.additional_roots.iter().map(|r| STANDARD.encode(r)).collect::<Vec<_>>(),"trust_paths":settings.trust_paths}).to_string().into_bytes();
     if request.len() > REQUEST_BYTES {
         return Err(Failure::Limit("schema worker request"));
     }
@@ -164,6 +177,7 @@ pub(super) fn fetch(
         0 => Ok(bytes.split_off(5)),
         1 if bytes.len() == 5 => Err(Failure::Invalid),
         2 if bytes.len() == 5 => Err(Failure::Limit("schema HTTP resources")),
+        3 if bytes.len() == 5 => Err(Failure::Unsupported("schema native TLS trust")),
         _ => Err(Failure::Unsupported("schema worker protocol")),
     }
 }
@@ -226,9 +240,26 @@ pub(super) fn serve() -> ExitCode {
         if roots.len() > 32 || roots.iter().map(Vec::len).sum::<usize>() > 64 << 10 {
             return None;
         }
-        Some((url, maximum, roots))
+        let paths = if value["trust_paths"].is_null() {
+            None
+        } else {
+            let paths = value["trust_paths"].as_array()?;
+            if paths.len() > 16 {
+                return None;
+            }
+            Some(
+                paths
+                    .iter()
+                    .map(|v| {
+                        let path = v.as_str()?;
+                        (path.len() <= 4096).then(|| PathBuf::from(path))
+                    })
+                    .collect::<Option<Vec<_>>>()?,
+            )
+        };
+        Some((url, maximum, roots, paths))
     })();
-    let Some((url, maximum, roots)) = request else {
+    let Some((url, maximum, roots, paths)) = request else {
         return ExitCode::from(2);
     };
     let Ok(runtime) = tokio::runtime::Builder::new_current_thread()
@@ -237,10 +268,11 @@ pub(super) fn serve() -> ExitCode {
     else {
         return ExitCode::from(3);
     };
-    let (tag, body) = match runtime.block_on(client::fetch(&url, maximum, roots)) {
+    let (tag, body) = match runtime.block_on(client::fetch(&url, maximum, roots, paths)) {
         Ok(bytes) => (0, bytes),
         Err(client::Error::Invalid) => (1, Vec::new()),
         Err(client::Error::Limit) => (2, Vec::new()),
+        Err(client::Error::Unsupported) => (3, Vec::new()),
     };
     let mut output = std::io::stdout().lock();
     if output

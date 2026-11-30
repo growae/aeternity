@@ -165,7 +165,6 @@ dependencies = [
  "tokio-rustls",
  "unicode-segmentation",
  "unicode-width",
- "webpki-roots",
  "yaml-rust2",
  "zeroize",
 ]

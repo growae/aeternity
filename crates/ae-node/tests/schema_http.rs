@@ -361,6 +361,56 @@ fn both_checker_commands_retrieve_remote_schemas_without_node_startup() {
 }
 
 #[test]
+fn native_certificate_paths_control_tls_and_keep_limits_unnegatable() {
+    let directory = Directory::new();
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("https://{}/schema", listener.local_addr().unwrap());
+    let _server = Server::new(
+        listener,
+        true,
+        BTreeMap::from([("/schema".into(), response(200, b"{}"))]),
+        vec![],
+    );
+    let ca = directory.0.join("ca.pem");
+    fs::write(
+        &ca,
+        format!(
+            "-----BEGIN CERTIFICATE-----\n{}\n-----END CERTIFICATE-----\n",
+            STANDARD.encode(CA)
+        ),
+    )
+    .unwrap();
+    let invalid = directory.0.join("empty.pem");
+    fs::write(&invalid, b"").unwrap();
+    let mut options = settings();
+    options.trust_paths = Some(vec![invalid.clone(), ca]);
+    directory
+        .check(json!({"$ref": url}), json!({}), options)
+        .unwrap();
+    let mut options = settings();
+    options.trust_paths = Some(vec![invalid.clone()]);
+    assert!(
+        directory
+            .check(json!({"$ref": url}), json!({}), options)
+            .is_err()
+    );
+    fs::File::create(&invalid)
+        .unwrap()
+        .set_len((16 << 20) + 1)
+        .unwrap();
+    let mut options = settings();
+    options.trust_paths = Some(vec![invalid]);
+    assert!(matches!(
+        directory.check(
+            json!({"$schema":"http://json-schema.org/draft-04/schema#", "not":{"$ref":url}}),
+            json!({}),
+            options
+        ),
+        Err(Error::Limit(_))
+    ));
+}
+
+#[test]
 fn remote_limits_cannot_be_negated_and_redirects_do_not_forward_credentials() {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let address = listener.local_addr().unwrap();

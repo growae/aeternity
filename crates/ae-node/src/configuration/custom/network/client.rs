@@ -3,15 +3,17 @@
 // verified Rustls transport and no cross-origin credential forwarding.
 use ae_sync::http::{self, ReadPolicy};
 use base64::{Engine, engine::general_purpose::STANDARD};
-use std::{net::ToSocketAddrs, sync::Arc, time::Duration};
+use std::{net::ToSocketAddrs, path::PathBuf, sync::Arc, time::Duration};
 use tokio::io::{AsyncRead, AsyncWrite};
 
 #[derive(Debug)]
 pub(super) enum Error {
     Invalid,
     Limit,
+    #[allow(dead_code)] // Constructed by the trust loader on unsupported platforms.
+    Unsupported,
 }
-type Result<T> = std::result::Result<T, Error>;
+pub(super) type Result<T> = std::result::Result<T, Error>;
 trait Stream: AsyncRead + AsyncWrite + Unpin + Send {}
 impl<T: AsyncRead + AsyncWrite + Unpin + Send> Stream for T {}
 
@@ -131,10 +133,17 @@ impl Target {
     }
 }
 
-pub(super) async fn fetch(url: &str, maximum: usize, roots: Vec<Vec<u8>>) -> Result<Vec<u8>> {
+pub(super) async fn fetch(
+    url: &str,
+    maximum: usize,
+    roots: Vec<Vec<u8>>,
+    paths: Option<Vec<PathBuf>>,
+) -> Result<Vec<u8>> {
     let mut target = Target::parse(url)?;
     let mut store = rustls::RootCertStore::empty();
-    store.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
+    for cert in super::trust::load(paths.as_deref())? {
+        super::trust::add(&mut store, &cert)?;
+    }
     for root in roots {
         store
             .add(rustls::pki_types::CertificateDer::from(root))
@@ -261,6 +270,6 @@ fn http_error(error: http::Error) -> Error {
         _ => Error::Invalid,
     }
 }
-fn io_error(error: std::io::Error) -> Error {
+pub(super) fn io_error(error: std::io::Error) -> Error {
     http_error(http::Error::from(error))
 }
