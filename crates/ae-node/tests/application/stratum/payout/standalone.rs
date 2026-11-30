@@ -23,10 +23,22 @@ impl Drop for LogsOnFailure {
 }
 
 fn get(address: SocketAddr, path: &str) -> (u16, Value) {
-    request(
-        address,
-        &format!("GET {path} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n"),
-    )
+    let end = Instant::now() + Duration::from_secs(10);
+    loop {
+        let response = request(
+            address,
+            &format!("GET {path} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n"),
+        );
+        if response == (503, json!({"reason":"Temporary overload"})) {
+            assert!(
+                Instant::now() < end,
+                "{path} remained saturated: {response:?}"
+            );
+            thread::sleep(Duration::from_millis(5));
+            continue;
+        }
+        return response;
+    }
 }
 
 struct Feed {
@@ -255,10 +267,7 @@ fn advance(ready: &Value, feed: &Feed) {
 }
 
 fn account(address: SocketAddr, key: &str) -> (u16, Value) {
-    request(
-        address,
-        &format!("GET /v3/accounts/{key} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n"),
-    )
+    get(address, &format!("/v3/accounts/{key}"))
 }
 
 #[test]
@@ -378,7 +387,8 @@ fn foreground_payout_uses_operator_contract_and_real_180_block_rewards_and_confi
     at_height(address, 3);
     drop(stream);
     assert_eq!(account(address, &caller).1["balance"], 1);
-    assert_eq!(account(address, &miner_account).0, 404);
+    let absent = account(address, &miner_account);
+    assert_eq!(absent.0, 404, "{absent:?}");
     for expected in 4..=182 {
         advance(&ready, &feed);
         assert_eq!(height(address), expected);
@@ -389,7 +399,8 @@ fn foreground_payout_uses_operator_contract_and_real_180_block_rewards_and_confi
             assert_eq!(status["hashrate"], 0);
         }
     }
-    assert_eq!(account(address, &miner_account).0, 404);
+    let absent = account(address, &miner_account);
+    assert_eq!(absent.0, 404, "{absent:?}");
     drop(feed);
     stop(&mut process);
     let before = inspect(&lab, contract);

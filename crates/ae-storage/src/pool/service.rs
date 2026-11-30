@@ -106,6 +106,8 @@ pub struct Service {
     live: Live,
     _lease: Arc<()>,
     uncertain: bool,
+    #[cfg(test)]
+    before_submit_commit: Option<Box<dyn FnMut() + Send>>,
 }
 fn tip<S: Read>(stored: &Stored<S>) -> Result<(Hash256, Header), Failure> {
     let hash = stored.chain.status().tip.ok_or(Error::Uninitialized)?;
@@ -238,6 +240,8 @@ impl Service {
             live,
             _lease: lease,
             uncertain: false,
+            #[cfg(test)]
+            before_submit_commit: None,
         })
     }
     pub fn recover(&mut self, config: Config) -> Result<(), Failure> {
@@ -525,6 +529,33 @@ impl Service {
         &mut self,
         tx: Arc<Signed>,
         options: Option<(policy::Event, bool)>,
+        mut check: impl FnMut() -> Result<(), Error>,
+    ) -> Result<Submission, Failure> {
+        // Rebase only a definitely uncommitted optimistic conflict. Keep this
+        // inside the accepted request: repeating Client::receive would consult
+        // the first-level gossip cache again and suppress the transaction.
+        // Bound extra planning work, as the chain importer does. Neither an
+        // ambiguous backend write nor a rejected caller guard may be replayed.
+        let mut observed = false;
+        for attempt in 0..=4 {
+            let mut rejected = false;
+            let result = self.submit_once(tx.clone(), options, &mut observed, || {
+                let result = check();
+                rejected |= result.is_err();
+                result
+            });
+            match result {
+                Err(Failure::Repository(Error::Conflict)) if !rejected && attempt < 4 => (),
+                other => return other,
+            }
+        }
+        unreachable!("last admission attempt returns its result")
+    }
+    fn submit_once(
+        &mut self,
+        tx: Arc<Signed>,
+        options: Option<(policy::Event, bool)>,
+        observed: &mut bool,
         check: impl FnMut() -> Result<(), Error>,
     ) -> Result<Submission, Failure> {
         use ae_chain::instrumentation::Counter;
@@ -557,14 +588,19 @@ impl Service {
                     record: stored.chain.config().transaction_record(),
                 },
                 |event| {
-                    db.instrumentation().counter(
-                        match event {
-                            policy::AdmissionEvent::Submit => Counter::PoolPush,
-                            policy::AdmissionEvent::Ignore => Counter::PoolPushIgnore,
-                            policy::AdmissionEvent::Reject => Counter::PoolPushError,
-                        },
-                        1,
-                    );
+                    // A rebase is still the same native caller-side admission
+                    // observation, not another push or policy-error counter.
+                    if !*observed {
+                        *observed = true;
+                        db.instrumentation().counter(
+                            match event {
+                                policy::AdmissionEvent::Submit => Counter::PoolPush,
+                                policy::AdmissionEvent::Ignore => Counter::PoolPushIgnore,
+                                policy::AdmissionEvent::Reject => Counter::PoolPushError,
+                            },
+                            1,
+                        );
+                    }
                 },
             )?
         } else {
@@ -577,6 +613,10 @@ impl Service {
             if !matches!(location, Location::Block(_)) {
                 plan.live.members.insert(tx.hash());
             }
+        }
+        #[cfg(test)]
+        if let Some(before) = &mut self.before_submit_commit {
+            before();
         }
         self.finish(&stored, plan, check)?;
         Ok(Submission {

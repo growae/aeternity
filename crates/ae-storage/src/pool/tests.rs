@@ -43,7 +43,14 @@ fn identity() -> Identity {
     )
 }
 pub(super) fn database(t: &Temp) -> Arc<Database> {
-    let db = Arc::new(Database::open(&t.0, identity()).unwrap());
+    database_mode(t, false)
+}
+pub(super) fn database_mode(t: &Temp, memory: bool) -> Arc<Database> {
+    let db = Arc::new(if memory {
+        Database::open_in_memory(identity(), Default::default(), Default::default()).unwrap()
+    } else {
+        Database::open(&t.0, identity()).unwrap()
+    });
     if db.view().unwrap().status().tip.is_none() {
         let Header::Key(header) = genesis::header(Network::Mainnet).unwrap() else {
             panic!()

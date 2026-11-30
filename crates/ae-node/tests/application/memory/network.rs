@@ -196,6 +196,10 @@ fn peers(strict: bool) {
         for index in 1..=12 {
             let nonce = round * 12 + index;
             let tx = transaction(&payer, nonce);
+            eprintln!(
+                "relay strict={strict} round={round} nonce={nonce} source={source_http} follower={follower_http} hash={}",
+                api::encode(ApiType::TxHash, tx.hash().as_ref())
+            );
             // Only the follower receives HTTP submission. The producer must
             // learn the signed bytes over its normal encrypted peer connection.
             let hash = post(follower_http, &tx);
