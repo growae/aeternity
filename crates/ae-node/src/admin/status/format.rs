@@ -72,15 +72,18 @@ pub(super) struct Counts {
     pub pending: usize,
 }
 fn difficulty(target: u32, algorithm: ConsensusAlgorithm) -> Result<String, Response> {
+    Ok(
+        num_bigint::BigUint::from_bytes_be(difficulty_number(target, algorithm)?.as_bytes())
+            .to_string(),
+    )
+}
+fn difficulty_number(target: u32, algorithm: ConsensusAlgorithm) -> Result<Unsigned, Response> {
     Ok(match algorithm {
-        ConsensusAlgorithm::Cuckoo => {
-            let n = ae_consensus::target::Target(target)
-                .difficulty()
-                .map_err(|_| unavailable())?;
-            num_bigint::BigUint::from_bytes_be(n.as_bytes()).to_string()
-        }
-        ConsensusAlgorithm::OnDemand => "1338".into(),
-        ConsensusAlgorithm::Hyperchain => target.to_string(),
+        ConsensusAlgorithm::Cuckoo => ae_consensus::target::Target(target)
+            .difficulty()
+            .map_err(|_| unavailable())?,
+        ConsensusAlgorithm::OnDemand => 1338u64.into(),
+        ConsensusAlgorithm::Hyperchain => u64::from(target).into(),
     })
 }
 pub(super) fn render(
@@ -112,6 +115,36 @@ pub(super) fn render(
         // including community forks. Its micro top has the same key height.
         protocol(key.header.common.version)?,
     ])
+}
+pub(super) fn interactive(
+    key: &chain::query::Key,
+    progress: &chain::sync::lifecycle::Progress,
+    counts: Counts,
+    peer: PeerPublicKey,
+    build: &Metadata,
+) -> Result<Response, Response> {
+    if !progress.percent.is_finite() || !(0.0..=100.0).contains(&progress.percent) {
+        return Err(unavailable());
+    }
+    let difficulty = difficulty_number(key.header.target, key.algorithm)?;
+    Ok(crate::admin::interactive::rendered(
+        crate::cli::format::status(crate::cli::format::Status {
+            genesis: key.genesis,
+            key: key.selected.key,
+            peer,
+            height: key.selected.height,
+            difficulty: &difficulty,
+            syncing: progress.syncing,
+            progress: progress.percent,
+            version: &build.version,
+            revision: &build.revision,
+            network: key.network.network_id(),
+            peers: counts.peers as u64,
+            inbound: counts.inbound as u64,
+            outbound: counts.outbound as u64,
+            pending: counts.pending as u64,
+        }),
+    ))
 }
 #[cfg(test)]
 mod tests;

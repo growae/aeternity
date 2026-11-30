@@ -27,6 +27,17 @@ async fn empty(path: &Path, top: u64) {
         response,
         ok(&format!("fork_check({top}, 100)\nNo forks found\r\n"))
     );
+    let interactive = within(async {
+        loop {
+            let response = cli(path, "show forks", None).await;
+            if response.text != "Fork analysis limit reached\n" {
+                break response;
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await;
+    assert_eq!(interactive, ok("No forks found\r\n"));
 }
 #[tokio::test]
 async fn forks_admin_reads_selected_heights_without_pool_or_network_dependencies() {

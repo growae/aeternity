@@ -102,6 +102,31 @@ async fn check(path: &Path, h: &node::Handle, pending: usize, stage: &str) {
         fields["Peer pubkey"],
         api::encode(ApiType::PeerPubkey, peer.as_ref())
     );
+    let interactive = within(async {
+        loop {
+            let response = cli(path, "show status", None).await;
+            if response.success {
+                break response;
+            }
+            assert_eq!(response.text, "Status not available {error,limit}\n");
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await;
+    let actual: std::collections::BTreeMap<_, _> = interactive
+        .text
+        .split("\r\n")
+        .filter(|s| !s.is_empty())
+        .map(|s| {
+            let (key, value) = s.split_once(" : ").unwrap();
+            (key.trim_end(), value)
+        })
+        .collect();
+    assert_eq!(actual.len(), 14);
+    assert!(!actual.contains_key("Top block protocol"));
+    for (key, value) in actual {
+        assert_eq!(value, fields[key], "interactive field {key}, stage {stage}");
+    }
 }
 
 #[tokio::test]
@@ -162,6 +187,10 @@ async fn status_admin_tracks_micro_tops_protocol_pool_replacement_and_reader_pre
             assert!(!held.is_empty());
             assert_eq!(
                 query(&path, None).await.text,
+                "Status not available {error,limit}\n"
+            );
+            assert_eq!(
+                cli(&path, "show status", None).await.text,
                 "Status not available {error,limit}\n"
             );
             drop(held);

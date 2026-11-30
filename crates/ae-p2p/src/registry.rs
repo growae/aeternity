@@ -293,6 +293,9 @@ pub enum Command {
     Delete(PeerPublicKey),
     Block(Info),
     BlockAddress(crate::address::Address),
+    // Corrected interactive command: resolve metadata on this same owner.
+    // Bool(false) means unknown; never manufacture an address from a key.
+    BlockId(PeerPublicKey),
     Unblock(PeerPublicKey),
     UnblockAll,
     IsBlocked(PeerPublicKey),

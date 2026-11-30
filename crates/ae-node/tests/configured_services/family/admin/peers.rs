@@ -67,6 +67,24 @@ async fn peer_admin_owns_resolution_lists_blocks_and_current_network_generation(
             assert_eq!(peer(&path, &["list", list]).await, ok("\n"));
             assert_eq!(peer(&path, &["list", list, "-c"]).await, ok("0\n"));
         }
+        for line in [
+            "show peers",
+            "show peers connected",
+            "show peers connected all",
+            "show peers connected inbound",
+            "show peers connected outbound",
+            "show peers verified",
+            "show peers unverified",
+            "show peers blocked",
+        ] {
+            assert_eq!(cli(&path, line, None).await, ok("No peers found\r\n"));
+        }
+        assert_eq!(
+            cli(&path, &format!("admin peers block pubkey {}", id(99)), None)
+                .await
+                .text,
+            "Peer not found; cannot block by public key\n"
+        );
         let pool = h
             .pow()
             .unwrap()
@@ -179,13 +197,29 @@ async fn peer_admin_owns_resolution_lists_blocks_and_current_network_generation(
                 peer(&path, &["list", "connected"]).await,
                 ok(&format!("aenode://{remote_key}@127.0.0.1:4999\n"))
             );
+            let table = cli(&path, "show peers connected inbound", None).await;
+            assert!(
+                table.success
+                    && table.text.contains(&remote_key)
+                    && table.text.contains("127.0.0.1")
+                    && table.text.contains("4999")
+            );
             assert_eq!(
-                peer(
+                table.text.split("\r\n").filter(|s| !s.is_empty()).count(),
+                3
+            );
+            assert_eq!(
+                cli(&path, "show peers connected outbound", None).await,
+                ok("No peers found\r\n")
+            );
+            assert_eq!(
+                cli(
                     &path,
-                    &["block", &format!("aenode://{remote_key}@ignored:65536")]
+                    &format!("admin peers block pubkey {remote_key}"),
+                    None
                 )
                 .await,
-                ok("Ok.\n")
+                ok("Peer blocked")
             );
             within(task).await.unwrap();
             expect(&path, &["list", "connected", "-c"], "0\n").await;
@@ -196,16 +230,38 @@ async fn peer_admin_owns_resolution_lists_blocks_and_current_network_generation(
             assert_eq!(peer(&path, &["unblock", &remote_key]).await, ok("Ok.\n"));
         }
         assert_eq!(
-            peer(&path, &["add", &address(1), "--trusted"]).await,
-            ok("Ok.\n")
+            cli(
+                &path,
+                &format!(
+                    "admin peers add host 127.0.0.1 port 4301 pubkey {} trusted true",
+                    id(1)
+                ),
+                None
+            )
+            .await,
+            ok("Peer added")
         );
         expect(&path, &["list", "verified", "-c"], "1\n").await;
         assert_eq!(peer(&path, &["block", &address(1)]).await, ok("Ok.\n"));
+        assert_eq!(
+            cli(&path, &format!("admin peers block pubkey {}", id(1)), None).await,
+            ok("Peer blocked")
+        );
         assert_eq!(peer(&path, &["list", "blocked", "-c"]).await, ok("0\n"));
         for n in [2, 3] {
             assert_eq!(
-                peer(&path, &["add", &address(n), "--trusted=false"]).await,
-                ok("Ok.\n")
+                cli(
+                    &path,
+                    &format!(
+                        "admin peers add host {} port {} pubkey {} trusted false",
+                        if n == 2 { "localhost" } else { "127.0.0.1" },
+                        4300 + u16::from(n),
+                        id(n)
+                    ),
+                    None
+                )
+                .await,
+                ok("Peer added")
             );
         }
         expect(&path, &["list", "unverified", "--count=true"], "2\n").await;
@@ -213,7 +269,10 @@ async fn peer_admin_owns_resolution_lists_blocks_and_current_network_generation(
             peer(&path, &["list", "unverified"]).await,
             ok(&format!("{}{}\n", address(2), address(3)))
         );
-        assert_eq!(peer(&path, &["remove", &id(2)]).await, ok("Ok.\n"));
+        assert_eq!(
+            cli(&path, &format!("admin peers remove pubkey {}", id(2)), None).await,
+            ok("Peer removed")
+        );
         expect(&path, &["list", "unverified", "-c"], "1\n").await;
         assert_eq!(
             peer(
@@ -227,7 +286,15 @@ async fn peer_admin_owns_resolution_lists_blocks_and_current_network_generation(
             peer(&path, &["list", "blocked"]).await,
             ok(&format!("{}\n", address(3)))
         );
-        assert_eq!(peer(&path, &["unblock", &id(3)]).await, ok("Ok.\n"));
+        assert_eq!(
+            cli(
+                &path,
+                &format!("admin peers unblock pubkey {}", id(3)),
+                None
+            )
+            .await,
+            ok("Peer unblocked")
+        );
         let raw = format!("aenode://{}@[::1]:65536", id(4));
         assert_eq!(peer(&path, &["block", &raw]).await, ok("Ok.\n"));
         assert_eq!(
@@ -240,6 +307,49 @@ async fn peer_admin_owns_resolution_lists_blocks_and_current_network_generation(
         assert_eq!(
             peer(&path, &["list", "blocked"]).await.text,
             "Peer address has no printable port\n"
+        );
+        let raw_table = cli(&path, "show peers blocked", None).await;
+        assert!(
+            raw_table.success
+                && raw_table.text.contains("65536")
+                && raw_table.text.contains("undefined")
+        );
+        // URI input rejects negative ports; the lossless registry model can
+        // retain them. Seed that typed owner state to verify its CLI rendering.
+        old.network
+            .command(ae_p2p::registry::Command::BlockAddress(
+                ae_p2p::address::Address {
+                    id: ae_types::PeerPublicKey([7; 32]),
+                    host: b"negative".to_vec(),
+                    port: Some(
+                        ae_p2p::address::Port::from_decimal("-18446744073709551617").unwrap(),
+                    ),
+                },
+            ))
+            .unwrap()
+            .wait()
+            .await
+            .unwrap();
+        let signed_table = cli(&path, "show peers blocked", None).await;
+        assert!(signed_table.success && signed_table.text.contains("-18446744073709551617"));
+        assert_eq!(
+            cli(
+                &path,
+                &format!("admin peers unblock pubkey {}", id(7)),
+                None
+            )
+            .await,
+            ok("Peer unblocked")
+        );
+        assert_eq!(
+            cli(
+                &path,
+                &format!("admin peers add host 127.0.0.1 port 65536 pubkey {}", id(8)),
+                None
+            )
+            .await
+            .text,
+            "Peer endpoint requires an IPv4-compatible host and port 1..65535\n"
         );
         for n in [4, 5] {
             assert_eq!(peer(&path, &["unblock", &id(n)]).await, ok("Ok.\n"));
@@ -319,6 +429,14 @@ async fn peer_admin_reports_disabled_network_without_requiring_or_mutating_pool(
         );
     }
     assert_eq!(read(&path, &["size"]).await, ok("0"));
+    assert_eq!(
+        cli(&path, "show peers", None).await.text,
+        "Peer network unavailable\n"
+    );
+    assert_eq!(
+        cli(&path, "admin peers add", None).await,
+        ok("Missing parameter, peer not added")
+    );
     server.stop_accepting();
     running.shutdown().await.unwrap();
     server.join().await.unwrap();

@@ -48,6 +48,7 @@ impl State {
             Command::Add(_)
             | Command::Delete(_)
             | Command::Block(_)
+            | Command::BlockId(_)
             | Command::Unblock(_)
             | Command::UnblockAll
             | Command::IsBlocked(_)

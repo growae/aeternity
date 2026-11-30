@@ -403,6 +403,7 @@ impl Handle {
                 .ok_or(Error::Busy)?,
             C::Resolve { peer, .. } | C::Block(peer) => peer.host.len(),
             C::Delete(_)
+            | C::BlockId(_)
             | C::Unblock(_)
             | C::IsBlocked(_)
             | C::Connect(_)

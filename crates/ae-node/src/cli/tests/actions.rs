@@ -114,13 +114,13 @@ fn native_action_arguments_and_all_read_formats_match_declared_service_inputs() 
                     Peers::Blocked => call("blocked_peers", vec![]),
                 });
                 let mode = input["peers"].as_str().unwrap();
-                let port = Unsigned::from_decimal(if mode == "raw_port" {
+                let port = ae_p2p::address::Port::from_decimal(if mode == "raw_port" {
                     "18446744073709551617"
                 } else {
                     "3015"
                 })
                 .unwrap();
-                let second = Unsigned::from(1u64);
+                let second = ae_p2p::address::Port::from(1u16);
                 let rows = if mode == "empty" {
                     vec![]
                 } else {
@@ -178,7 +178,7 @@ fn native_action_arguments_and_all_read_formats_match_declared_service_inputs() 
                     format::inspection(
                         n("failures"),
                         input["was_visited"].as_bool().unwrap(),
-                        n("ttl"),
+                        i128::from(n("ttl")),
                     )
                     .unwrap()
                 })

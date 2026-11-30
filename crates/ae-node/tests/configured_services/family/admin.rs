@@ -9,6 +9,8 @@ use tokio::{
 mod forks;
 #[path = "admin/gas_price.rs"]
 mod gas_price;
+#[path = "admin/interactive.rs"]
+mod interactive;
 #[path = "admin/mutations.rs"]
 mod mutations;
 #[path = "admin/peers.rs"]
@@ -50,6 +52,21 @@ fn ok(text: &str) -> Response {
         success: true,
         text: text.into(),
     }
+}
+
+async fn cli(path: &Path, line: &str, timeout: Option<&str>) -> Response {
+    let mut args = vec![
+        OsString::from("--socket"),
+        path.as_os_str().to_owned(),
+        OsString::from("cli"),
+        OsString::from(line),
+    ];
+    if let Some(t) = timeout {
+        args.extend(["-t", t].map(OsString::from));
+    }
+    within(execute(Arguments::parse(args).unwrap()))
+        .await
+        .unwrap()
 }
 
 #[tokio::test]

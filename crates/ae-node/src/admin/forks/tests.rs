@@ -87,13 +87,18 @@ fn fork_reports_preserve_native_diagnostic_crlf_and_hash_format() {
                 last: hash(&f["last"]),
             })
             .collect();
+        let report = forks::Report {
+            revision: 1,
+            top,
+            depth,
+            forks,
+        };
         assert_eq!(
-            render(forks::Report {
-                revision: 1,
-                top,
-                depth,
-                forks
-            }),
+            render_report(report.clone(), false),
+            Response::ok(expected.to_owned())
+        );
+        assert_eq!(
+            render(report),
             Response::ok(format!("fork_check({top}, {depth})\n{expected}"))
         );
         count += 1;

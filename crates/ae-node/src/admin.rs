@@ -5,6 +5,7 @@ use ae_storage::pool::{Failure, worker};
 #[cfg(unix)]
 mod admission;
 mod forks;
+mod interactive;
 mod peers;
 mod status;
 use ae_types::{Hash256, Unsigned};
@@ -20,6 +21,7 @@ mod unsupported;
 pub use unsupported::{Listener, Server, execute};
 
 pub const USAGE: &str = concat!(
+    "ae-node admin --socket PATH cli LINE [-t MILLISECONDS]\nExecute one interactive command line. The timeout defaults to 10000 ms and is limited to 60000 ms. Input is limited to 8192 UTF-8 bytes and 128 tokens. Peer blocking by public key requires a known or already blocked peer; trusted peers remain protected.\n       ",
     "ae-node admin --socket PATH forks [--top UINT32] [--depth UINT32] [-t MILLISECONDS]\nFork analysis defaults to the current height and depth 100, excluding the lower boundary. It reports complete branches, including ancestors below that boundary, from one database snapshot. Limits: 4096 indexed heights, 16384 headers plus index rows, 131072 work steps, 1024 forks and 2 MiB response. Exceeding a limit fails the whole request.\n       ",
     "ae-node admin --socket PATH status [-t MILLISECONDS]\nStatus uses a 5000 ms default, a 60000 ms maximum and a 16 KiB response limit. Chain fields share one selected snapshot; other services are sampled independently. A changed owner makes the request unavailable.\n       ",
     "ae-node admin --socket PATH tx_pool size [--show all|visited|not_visited] [-t MILLISECONDS]\n       ae-node admin --socket PATH tx_pool inspect HASH [-t MILLISECONDS]\n       ae-node admin --socket PATH tx_pool miner_gas_price get [-t MILLISECONDS]\n       ae-node admin --socket PATH tx_pool miner_gas_price set NUMBER [-t MILLISECONDS]\n       ae-node admin --socket PATH tx_pool push TRANSACTION [-f|--force] [-t MILLISECONDS]\n       ae-node admin --socket PATH tx_pool delete HASH [-t MILLISECONDS]\nEnable the local Unix socket with --admin-socket PATH in an existing private directory (mode 0700). The timeout defaults to 10000 ms and is limited to 60000 ms. --force bypasses normal pool admission checks, including signature and fee checks, and permits deleted transactions to reenter. Block validation still applies. Gas-price updates require at least 1000000, accept up to 1024 binary bytes, survive worker replacement and reset when the database is closed. They do not rewrite pending transactions. A lost response or a timeout after submission does not cancel the command; do not automatically repeat it.",
@@ -41,6 +43,7 @@ enum Selection {
 }
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Operation {
+    Interactive(crate::cli::Plan),
     Status,
     Forks(ae_chain::repository::forks::Request),
     Peer(peers::Operation),
@@ -58,10 +61,13 @@ impl Operation {
             self,
             Self::Delete(_) | Self::Push { .. } | Self::SetMinerGasPrice(_)
         ) || matches!(self, Self::Peer(operation) if operation.mutates())
+            || matches!(self, Self::Interactive(plan) if plan.mutates())
     }
     #[cfg(unix)]
     fn outcome(&self) -> &'static str {
-        if matches!(self, Self::Peer(_)) {
+        if matches!(self, Self::Peer(_))
+            || matches!(self, Self::Interactive(p) if interactive::is_peer(p))
+        {
             "peer command"
         } else {
             "transaction"
@@ -117,6 +123,9 @@ impl Arguments {
 }
 impl Request {
     fn parse(arguments: Vec<String>) -> io::Result<Self> {
+        if arguments.first().map(String::as_str) == Some("cli") {
+            return interactive::parse(arguments);
+        }
         if arguments.first().map(String::as_str) == Some("forks") {
             return forks::parse(arguments);
         }
@@ -296,6 +305,8 @@ impl Response {
 }
 #[cfg(unix)]
 enum Pending {
+    Reply(Response),
+    Interactive(interactive::Pending),
     Status(Box<status::Pending>),
     Forks(Box<forks::Pending>),
     Peer(peers::Pending),
@@ -337,6 +348,8 @@ impl Pending {
     }
     async fn finish(self, cpu: &ae_sync::blocking::Pool) -> Completed {
         let result = match self {
+            Self::Reply(response) => return response.into(),
+            Self::Interactive(pending) => return pending.finish(cpu).await,
             Self::Status(pending) => return pending.finish(cpu).await,
             Self::Forks(pending) => return pending.finish().await,
             Self::Peer(pending) => return pending.finish(cpu).await,
@@ -381,6 +394,7 @@ struct Completed {
     // slow client or the timeout path that settles accepted work.
     _peers: Option<ae_sync::network::admin::Retained>,
     _chain: Option<ae_sync::chain::query::ReadCredits>,
+    _pool: Option<worker::accounts::Credits>,
 }
 #[cfg(unix)]
 impl From<Response> for Completed {
@@ -389,6 +403,7 @@ impl From<Response> for Completed {
             response,
             _peers: None,
             _chain: None,
+            _pool: None,
         }
     }
 }

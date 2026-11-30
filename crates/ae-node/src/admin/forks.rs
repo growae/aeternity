@@ -57,6 +57,10 @@ fn limited() -> Response {
 }
 #[cfg(unix)]
 fn render(report: forks::Report) -> Response {
+    render_report(report, true)
+}
+#[cfg(unix)]
+fn render_report(report: forks::Report, diagnostic: bool) -> Response {
     use ae_codec::api::{self, ApiType};
     use std::fmt::Write;
     // Fixed-size hashes and bounded integers fit in 512 bytes per fork. Include
@@ -73,7 +77,9 @@ fn render(report: forks::Report) -> Response {
         return limited();
     }
     let mut text = String::with_capacity(bytes);
-    writeln!(text, "fork_check({}, {})", report.top, report.depth).unwrap();
+    if diagnostic {
+        writeln!(text, "fork_check({}, {})", report.top, report.depth).unwrap();
+    }
     if report.forks.is_empty() {
         text.push_str("No forks found\r\n");
     } else {

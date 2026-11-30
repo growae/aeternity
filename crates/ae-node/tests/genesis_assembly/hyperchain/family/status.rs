@@ -94,6 +94,49 @@ async fn status_admin_uses_hyperchain_raw_difficulty_and_borrowed_pool_in_both_m
                 key.selected.height
             )
         );
+        for (line, expected) in [
+            ("show forks", "No forks found\r\n"),
+            ("show tx_pool size", "All : 0\r\n"),
+            (
+                "admin tx_pool set minimum_gas_price 1000000",
+                "Gas price updated",
+            ),
+            (
+                "show tx_pool miner_gas_price",
+                "Expected minumum gas_price : 1000000\r\n",
+            ),
+        ] {
+            let args = [
+                std::ffi::OsString::from("--socket"),
+                path.as_os_str().to_owned(),
+                std::ffi::OsString::from("cli"),
+                std::ffi::OsString::from(line),
+            ];
+            let actual = execute(Arguments::parse(args).unwrap()).await.unwrap();
+            assert!(actual.success, "{actual:?}");
+            assert_eq!(actual.text, expected);
+        }
+        let args = [
+            std::ffi::OsString::from("--socket"),
+            path.as_os_str().to_owned(),
+            std::ffi::OsString::from("cli"),
+            std::ffi::OsString::from("show"),
+        ];
+        let actual = execute(Arguments::parse(args).unwrap()).await.unwrap();
+        assert!(actual.success, "{actual:?}");
+        let interactive: std::collections::BTreeMap<_, _> = actual
+            .text
+            .split("\r\n")
+            .filter(|s| !s.is_empty())
+            .map(|s| {
+                let (k, v) = s.split_once(" : ").unwrap();
+                (k.trim_end(), v)
+            })
+            .collect();
+        assert_eq!(interactive.len(), 14);
+        for (k, v) in interactive {
+            assert_eq!(v, fields[k], "Hyperchain interactive {k}");
+        }
         admin.stop_accepting();
         let exit = running.shutdown().await.unwrap();
         admin.join().await.unwrap();

@@ -312,3 +312,49 @@ fn status_counts_include_selected_standby_and_connecting_but_exclude_probes() {
         }
     }
 }
+
+#[test]
+fn block_by_key_is_atomic_preserves_metadata_trust_and_rejects_unknown_without_fabrication() {
+    let mut r = registry(config());
+    apply(&mut r, 1, Command::Add(peer(1, true)));
+    let token = add_connected(&mut r, 2, peer(2, false));
+    let before = r.admin_peers(query(Select::Connected(None))).unwrap();
+    assert_eq!(
+        apply(&mut r, 3, Command::BlockId(key(99))).result,
+        Outcome::Bool(false)
+    );
+    assert_eq!(
+        r.admin_peers(query(Select::Connected(None))).unwrap(),
+        before
+    );
+    assert_eq!(r.blocked().count(), 0);
+    assert_eq!(
+        apply(&mut r, 4, Command::BlockId(key(1))).result,
+        Outcome::Bool(true)
+    );
+    assert_eq!(r.blocked().count(), 0);
+    let prepared = r.prepare(5, Command::BlockId(key(2))).unwrap();
+    drop(prepared);
+    assert_eq!(
+        r.admin_peers(query(Select::Connected(None))).unwrap(),
+        before
+    );
+    let blocked = apply(&mut r, 5, Command::BlockId(key(2)));
+    assert_eq!(blocked.result, Outcome::Bool(true));
+    assert!(blocked.effects.contains(&Effect::Close(token)));
+    assert!(blocked.effects.contains(&Effect::Blocked(key(2))));
+    let address = r.blocked().next().unwrap().clone();
+    assert_eq!(address.host, b"peer2");
+    assert_eq!(address.port, Some(3002u16.into()));
+    assert_eq!(
+        apply(&mut r, 6, Command::BlockId(key(2))).result,
+        Outcome::Bool(true)
+    );
+    assert_eq!(r.blocked().next().unwrap(), &address);
+    apply(&mut r, 7, Command::Unblock(key(2)));
+    assert_eq!(
+        apply(&mut r, 8, Command::BlockId(key(2))).result,
+        Outcome::Bool(false)
+    );
+    assert_eq!(r.blocked().count(), 0);
+}

@@ -255,6 +255,24 @@ impl State {
                 self.schedule_connect(None)?;
                 Ok(result)
             }
+            Command::BlockId(id) => {
+                self.maybe_unblock();
+                let info = self
+                    .pool
+                    .find(id)
+                    .map(|p| crate::address::Address {
+                        id,
+                        host: p.host.clone(),
+                        port: Some(p.port.into()),
+                    })
+                    .or_else(|| self.blocked.get(&id).cloned());
+                let Some(info) = info else {
+                    return Ok(Outcome::Bool(false));
+                };
+                self.block_address(info, effects)?;
+                self.schedule_connect(None)?;
+                Ok(Outcome::Bool(true))
+            }
             Command::Unblock(id) => {
                 self.maybe_unblock();
                 if self.blocked.remove(&id).is_some() {

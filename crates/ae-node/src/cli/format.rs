@@ -60,11 +60,11 @@ pub fn pool_size(size: u64) -> Result<String, Error> {
 pub fn gas_price(price: &Unsigned) -> Result<String, Error> {
     fields(&[("Expected minumum gas_price", Value::Integer(price))])
 }
-pub fn inspection(failures: u64, visited: bool, ttl: u64) -> Result<String, Error> {
+pub fn inspection(failures: u64, visited: bool, ttl: i128) -> Result<String, Error> {
     fields(&[
         ("Failures", Value::Count(failures)),
         ("Visited", Value::Boolean(visited)),
-        ("TTL", Value::Count(ttl)),
+        ("TTL", Value::Signed(ttl)),
     ])
 }
 #[derive(Clone, Copy)]
@@ -83,6 +83,7 @@ pub enum Value<'a> {
     Binary(&'a [u8]),
     Integer(&'a Unsigned),
     Count(u64),
+    Signed(i128),
     Boolean(bool),
     Float(f64),
     Undefined,
@@ -103,6 +104,7 @@ impl<'a> Value<'a> {
                 Cow::Owned(num_bigint::BigUint::from_bytes_be(n.as_bytes()).to_string())
             }
             Self::Count(n) => Cow::Owned(n.to_string()),
+            Self::Signed(n) => Cow::Owned(n.to_string()),
             Self::Boolean(b) => Cow::Borrowed(if b { "true" } else { "false" }),
             Self::Float(n) => Cow::Owned(
                 ae_vm_fate::diagnostic::float(n.to_bits()).map_err(|_| Error::UnsupportedOutput)?,
@@ -148,7 +150,7 @@ pub fn fields(fields: &[(&str, Value<'_>)]) -> Result<String, Error> {
 }
 pub struct Peer<'a> {
     pub host: &'a [u8],
-    pub port: Option<&'a Unsigned>,
+    pub port: Option<&'a ae_p2p::address::Port>,
     pub key: PeerPublicKey,
 }
 pub fn peers(peers: &[Peer<'_>]) -> Result<String, Error> {
@@ -165,11 +167,9 @@ pub fn peers(peers: &[Peer<'_>]) -> Result<String, Error> {
     let mut rows = Vec::with_capacity(peers.len());
     let mut retained = 0usize;
     for peer in peers {
-        let port = peer
-            .port
-            .map(Value::Integer)
-            .unwrap_or(Value::Undefined)
-            .text()?;
+        // Address ports retain bounded canonical signed decimal, including
+        // values unsuitable for an actual transport endpoint.
+        let port = Cow::Borrowed(peer.port.map_or("undefined", |p| p.as_decimal()));
         let host = Value::Binary(peer.host).text()?;
         let public = api::encode(ApiType::PeerPubkey, peer.key.as_ref());
         retained = retained

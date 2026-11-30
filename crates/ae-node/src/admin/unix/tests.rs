@@ -77,6 +77,10 @@ async fn client_never_retries_a_mutation_after_missing_or_invalid_acknowledgemen
     for (args, outcome) in [
         (vec!["tx_pool", "push", "TX"], "transaction"),
         (vec!["peers", "block", "ADDRESS"], "peer command"),
+        (
+            vec!["cli", "admin tx_pool set minimum_gas_price 1000000"],
+            "transaction",
+        ),
     ] {
         for malformed in [false, true] {
             let directory = socket::Directory::new();

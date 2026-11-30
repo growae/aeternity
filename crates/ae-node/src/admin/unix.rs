@@ -217,6 +217,13 @@ async fn serve(
                 };
                 let outcome = request.operation.outcome();
                 let mutates = request.operation.mutates();
+                if let Operation::Interactive(plan) = request.operation {
+                    if *stopped.borrow() || cancel.cancelled() {
+                        return Err(Response::error("Admin service stopped before submission"));
+                    }
+                    return interactive::submit(parent, plan, request.timeout)
+                        .map(|pending| (pending, request.timeout, mutates, outcome));
+                }
                 if *stopped.borrow() || !parent.status().ready || cancel.cancelled() {
                     return Err(Response::error(unavailable));
                 }
@@ -333,6 +340,7 @@ async fn respond<T: Into<Completed>>(
             write_response(&mut socket, completed.response).await;
             drop(completed._peers);
             drop(completed._chain);
+            drop(completed._pool);
         }
         Err(_) => {
             write_response(

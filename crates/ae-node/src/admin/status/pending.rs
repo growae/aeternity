@@ -47,6 +47,7 @@ impl Owners {
 }
 pub(in crate::admin) struct Pending {
     owners: Owners,
+    interactive: bool,
     chain: Result<chain::query::Ticket<chain::query::Key>, Response>,
     progress: Option<Result<chain::sync::query::Ticket<Progress>, Response>>,
     metrics: Option<Result<network::MetricsTicket, Response>>,
@@ -90,6 +91,12 @@ fn key_error(e: keys::Error) -> Response {
 }
 impl Pending {
     pub(in crate::admin) fn submit(parent: runtime::Handle) -> Result<Self, Response> {
+        Self::with_format(parent, false)
+    }
+    pub(in crate::admin) fn interactive(parent: runtime::Handle) -> Result<Self, Response> {
+        Self::with_format(parent, true)
+    }
+    fn with_format(parent: runtime::Handle, interactive: bool) -> Result<Self, Response> {
         let importer = parent.importer().ok_or_else(unavailable)?;
         let bindings = parent.worker_bindings().ok_or_else(unavailable)?;
         let admission = bindings.admission.current().ok_or_else(unavailable)?.client;
@@ -126,6 +133,7 @@ impl Pending {
             pool: owners.admission.inspection().map_err(pool_error),
             peer: owners.keys.peer_public_key().map_err(key_error),
             owners,
+            interactive,
         })
     }
     pub(in crate::admin) async fn finish(self, cpu: &blocking::Pool) -> Completed {
@@ -190,6 +198,7 @@ impl Pending {
                     response,
                     _chain: Some(key.credits),
                     _peers: None,
+                    _pool: None,
                 };
             }
         };
@@ -199,7 +208,12 @@ impl Pending {
                 let response = if cancel.cancelled() || !owners.current() {
                     unavailable()
                 } else {
-                    format::render(
+                    let render = if self.interactive {
+                        format::interactive
+                    } else {
+                        format::render
+                    };
+                    render(
                         &key.value,
                         &progress,
                         counts,
@@ -212,6 +226,7 @@ impl Pending {
                     response,
                     _chain: Some(key.credits),
                     _peers: None,
+                    _pool: None,
                 }
             })
         });

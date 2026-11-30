@@ -26,6 +26,19 @@ impl Pending {
         parent: runtime::Handle,
         request: forks::Request,
     ) -> Result<Self, Response> {
+        Self::with_format(parent, request, false)
+    }
+    pub(in crate::admin) fn interactive(
+        parent: runtime::Handle,
+        request: forks::Request,
+    ) -> Result<Self, Response> {
+        Self::with_format(parent, request, true)
+    }
+    fn with_format(
+        parent: runtime::Handle,
+        request: forks::Request,
+        interactive: bool,
+    ) -> Result<Self, Response> {
         let importer = parent.importer().ok_or_else(unavailable)?;
         let owner = importer.clone();
         let runtime = parent.clone();
@@ -34,7 +47,11 @@ impl Pending {
                 if runtime.status().ready
                     && runtime.importer().is_some_and(|i| Arc::ptr_eq(&i, &owner))
                 {
-                    render(report)
+                    if interactive {
+                        render_report(report, false)
+                    } else {
+                        render(report)
+                    }
                 } else {
                     unavailable()
                 }
@@ -61,6 +78,7 @@ impl Pending {
                 },
                 _chain: Some(result.credits),
                 _peers: None,
+                _pool: None,
             },
             Err(e) => error(e).into(),
         }

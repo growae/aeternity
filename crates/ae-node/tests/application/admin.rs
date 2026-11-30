@@ -36,6 +36,9 @@ fn foreground_admin_commands_use_local_socket_and_clean_up_on_both_signals() {
             (vec!["tx_pool", "size"], "0"),
             (vec!["tx_pool", "size", "--show", "visited"], "0"),
             (vec!["tx_pool", "miner_gas_price", "get"], "1000000000"),
+            (vec!["cli", "show tx_pool size"], "All : 0\r\n"),
+            (vec!["cli", "unknown"], "Command not understood"),
+            (vec!["cli", "show forks depth 0"], "No forks found\r\n"),
         ] {
             let result = command(&path, &arguments);
             assert!(result.status.success(), "{:?}", result);
