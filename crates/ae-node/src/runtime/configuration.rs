@@ -36,12 +36,25 @@ fn pow<P>(core: &Core, target: &mut crate::pow::Config<P>) -> Result<(), Error> 
 }
 impl Settings {
     pub(crate) fn retain_resilience(&mut self, parent: &ae_sync::resilience::Parent) {
+        // These fields bind a borrowed parent to its original lifetime. Live
+        // policy comes from that parent's revisioned source, not these seeds.
+        let initial = parent.source().initial();
         match self {
             Self::Cuckoo(s) | Self::OnDemandAutomatic(s) => {
+                s.config.workers.resilience.get_or_insert_default().initial = initial;
+                s.config.connections.sync.resilience = initial;
                 s.config.workers.resilience_parent = Some(parent.clone());
             }
-            Self::OnDemand(s) => s.config.workers.resilience_parent = Some(parent.clone()),
-            Self::Hyperchain(s) => s.runtime.resilience_parent = Some(parent.clone()),
+            Self::OnDemand(s) => {
+                s.config.workers.resilience.get_or_insert_default().initial = initial;
+                s.config.connections.sync.resilience = initial;
+                s.config.workers.resilience_parent = Some(parent.clone());
+            }
+            Self::Hyperchain(s) => {
+                s.runtime.resilience.get_or_insert_default().initial = initial;
+                s.config.connections.sync.resilience = initial;
+                s.runtime.resilience_parent = Some(parent.clone());
+            }
         }
     }
     pub fn apply_network(&mut self, network: &crate::configuration::network::Network) {

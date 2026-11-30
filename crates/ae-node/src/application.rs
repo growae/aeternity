@@ -126,6 +126,65 @@ pub struct Running {
     dry_run: Option<http::DryRunConfig>,
 }
 impl Running {
+    // Capture the ready worker before publication, then observe that same
+    // worker after its queued depth callback. A lost/failed worker is an error
+    // requiring the caller's joined recovery; accepted publication is retained.
+    pub async fn apply_reload(
+        &self,
+        previous: &Plan,
+        candidate: &Plan,
+        transition: &mut configuration::updates::Transition,
+    ) -> Result<(), Error> {
+        let client = self.configuration_client()?;
+        transition
+            .check_owner(&self.storage.configuration())
+            .map_err(|e| Error::at("configuration binding", e))?;
+        candidate.publish_reload(previous, transition)?;
+        self.settle_client(client).await
+    }
+    pub async fn recover_reload(
+        &self,
+        transition: &mut configuration::updates::Transition,
+    ) -> Result<(), Error> {
+        let client = self.configuration_client()?;
+        transition
+            .check_owner(&self.storage.configuration())
+            .map_err(|e| Error::at("configuration binding", e))?;
+        transition
+            .recover()
+            .map_err(|e| Error::at("configuration recovery", e))?;
+        self.settle_client(client).await
+    }
+    pub async fn settle_configuration(&self) -> Result<(), Error> {
+        self.settle_client(self.configuration_client()?).await
+    }
+    fn configuration_client(&self) -> Result<ae_sync::resilience::Client, Error> {
+        let handle = self.handle();
+        if !handle.status().ready || handle.http().is_none() {
+            return Err(Error::at("configuration notification", "runtime not ready"));
+        }
+        let binding = handle
+            .worker_bindings()
+            .and_then(|b| b.resilience)
+            .ok_or_else(|| Error::at("configuration notification", "worker unavailable"))?;
+        binding
+            .current()
+            .ok_or_else(|| Error::at("configuration notification", "worker unavailable"))
+    }
+    async fn settle_client(&self, client: ae_sync::resilience::Client) -> Result<(), Error> {
+        client
+            .snapshot()
+            .map_err(|e| Error::at("configuration notification", e))?
+            .await
+            .map_err(|e| Error::at("configuration notification", e))?;
+        if !self.handle().status().ready {
+            return Err(Error::at(
+                "configuration notification",
+                "runtime no longer ready",
+            ));
+        }
+        Ok(())
+    }
     pub fn storage(&self) -> &Storage {
         &self.storage
     }

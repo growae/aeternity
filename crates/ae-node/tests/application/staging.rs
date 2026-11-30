@@ -41,6 +41,56 @@ pub(super) async fn stop(running: application::Running) {
 }
 
 #[tokio::test]
+async fn http_status_observers_settle_after_requests_and_join_on_shutdown() {
+    let lab = Lab::new("on_demand", false);
+    let mut running = stage(&lab).unwrap().open().unwrap().launch().unwrap();
+    // Observers created before listener ownership is published must attach to
+    // it, and cloned observers must each consume their own status updates.
+    let before = running.handle();
+    let cloned = before.clone();
+    let address = running.start_http().await.unwrap()[0].status().address;
+    let mut observers = [before, cloned, running.handle()];
+    for completed in 1..=3 {
+        assert_eq!(
+            query(address, "/v3/key-blocks/current/height").await,
+            (200, json!({"height":0}))
+        );
+        for observer in &mut observers {
+            tokio::time::timeout(Duration::from_secs(5), async {
+                while observer.http().unwrap().status().completed < completed {
+                    observer.changed().await.unwrap();
+                }
+            })
+            .await
+            .unwrap();
+            // Drain immediately available updates. The HTTP group republishes
+            // every 10 ms, so a timed quiet period would be incorrect. Disable
+            // cooperative forced yields here: one could otherwise hide an
+            // always-ready cursor behind the executor's poll budget.
+            let mut updates = 0;
+            loop {
+                tokio::select! {
+                    biased;
+                    result = tokio::task::unconstrained(observer.changed()) => {
+                        assert!(result.unwrap().ready);
+                    },
+                    () = std::future::ready(()) => break,
+                }
+                updates += 1;
+                assert!(updates < 1024, "status updates did not settle");
+            }
+            assert_eq!(observer.http().unwrap().status().completed, completed);
+        }
+    }
+    stop(running).await;
+    for observer in observers {
+        assert!(observer.status().joined);
+        assert!(observer.http().unwrap().status().joined);
+    }
+    drop(TcpListener::bind(address).unwrap());
+}
+
+#[tokio::test]
 async fn staged_inputs_survive_replacement_and_reopen_with_the_bound_execution() {
     let lab = Lab::new("on_demand", false);
     let account = ae_codec::api::encode(ae_codec::api::ApiType::AccountPubkey, &[71; 32]);

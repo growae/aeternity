@@ -34,9 +34,15 @@ pub struct Owner(Arc<Shared>);
 // A client cannot keep the application cache or policy parent alive.
 #[derive(Clone)]
 pub struct Client(Weak<Shared>);
+mod transition;
+
 pub struct Transition {
     shared: Arc<Shared>,
     previous: Option<(Configuration, Arc<resolution::Context>)>,
+    expected: resilience::Configuration,
+    applied: Option<transition::Applied>,
+    installed: bool,
+    notify_recovery: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -170,11 +176,16 @@ impl Client {
             return Err(Error::Busy);
         }
         let previous = (state.configuration.clone(), state.context.clone());
+        let expected = state.source;
         state.transitioning = true;
         drop(state);
         Ok(Transition {
             shared,
             previous: Some(previous),
+            expected,
+            applied: None,
+            installed: false,
+            notify_recovery: false,
         })
     }
     pub fn snapshot(&self) -> Result<Snapshot, Error> {
@@ -226,44 +237,5 @@ impl Client {
             revision,
             publication,
         })
-    }
-}
-impl Transition {
-    pub fn commit(mut self) -> Result<(), Error> {
-        self.shared.lock()?.transitioning = false;
-        self.previous.take();
-        Ok(())
-    }
-    pub fn rollback(mut self) -> Result<(), Error> {
-        self.restore()?;
-        self.previous.take();
-        Ok(())
-    }
-    fn restore(&self) -> Result<(), Error> {
-        let Some((configuration, context)) = &self.previous else {
-            return Ok(());
-        };
-        let mut state = self.shared.lock()?;
-        let source = self.shared.source.configuration().map_err(Error::Source)?;
-        let revision = state.revision.checked_add(1).ok_or(Error::Revision)?;
-        let configuration = reflect(configuration.clone(), context, source.value)?;
-        state.configuration = configuration;
-        state.context = context.clone();
-        state.source = source;
-        state.revision = revision;
-        state.transitioning = false;
-        Ok(())
-    }
-}
-impl Drop for Transition {
-    fn drop(&mut self) {
-        if self.previous.is_some() && self.restore().is_err() {
-            // A failed compensation must not leave a usable stale cache.
-            self.shared
-                .state
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .closed = true;
-        }
     }
 }

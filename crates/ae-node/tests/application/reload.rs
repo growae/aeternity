@@ -97,7 +97,7 @@ fn foreground_reload_preserves_lifetime_and_rejects_invalid_candidates() {
         assert_eq!(control(&path, "ping"), initial);
         assert_eq!(status(&first, "/v3/status"), 200);
         let mut changed = config.clone();
-        changed["sync"]["sync_allowed_height_from_top"] = json!(37);
+        changed["mining"]["micro_block_cycle"] = json!(37);
         lab.write("node.json", &changed);
         assert_eq!(control(&path, "reload")["result"], "rejected");
         assert_eq!(control(&path, "ping"), initial);

@@ -25,18 +25,23 @@ mod status;
 
 #[tokio::test]
 async fn application_assembly_starts_hyperchain_from_files_and_joins_all_owners() {
-    application_assembly(true, false).await;
+    application_assembly(true, false, false).await;
 }
 #[tokio::test]
 async fn memory_application_assembly_starts_hyperchain_and_joins_all_owners() {
-    application_assembly(false, false).await;
+    application_assembly(false, false, false).await;
 }
 #[tokio::test]
 async fn application_storage_binding_reuses_hyperchain_in_both_modes() {
-    application_assembly(true, true).await;
-    application_assembly(false, true).await;
+    application_assembly(true, true, false).await;
+    application_assembly(false, true, false).await;
 }
-async fn application_assembly(persist: bool, rebind: bool) {
+#[tokio::test]
+async fn application_policy_reload_updates_hyperchain_in_both_modes() {
+    application_assembly(true, true, true).await;
+    application_assembly(false, true, true).await;
+}
+async fn application_assembly(persist: bool, rebind: bool, policy_reload: bool) {
     use ae_node::application::{Options, Prepared};
     let parent = Parent::start();
     let lab = Hc::new(8, json!({"dev_mode":true}), &parent);
@@ -132,6 +137,37 @@ async fn application_assembly(persist: bool, rebind: bool) {
     } else {
         None
     };
+    let mut coordinated = if policy_reload {
+        let previous = ae_node::application::Plan::load(
+            &config,
+            Arc::new(lab.temp.context()),
+            &lab.profile,
+            options.clone(),
+        )
+        .unwrap();
+        let updated = config
+            .update(
+                Configuration::from_value(json!({"sync":{"sync_allowed_height_from_top":9}}))
+                    .unwrap(),
+                false,
+            )
+            .unwrap()
+            .into_configuration();
+        let candidate = ae_node::application::Plan::load(
+            &updated,
+            Arc::new(lab.temp.context()),
+            &lab.profile,
+            options.clone(),
+        )
+        .unwrap();
+        Some((
+            previous,
+            candidate,
+            storage.configuration().begin_transition().unwrap(),
+        ))
+    } else {
+        None
+    };
     let candidate = if rebind {
         workers
             .bindings()
@@ -143,7 +179,9 @@ async fn application_assembly(persist: bool, rebind: bool) {
             .unwrap()
             .await
             .unwrap();
-        Some(
+        Some(if let Some((_, candidate, guard)) = &coordinated {
+            candidate.clone().bind_reload(&storage, guard).unwrap()
+        } else {
             ae_node::application::Plan::load(
                 &config,
                 Arc::new(lab.temp.context()),
@@ -152,8 +190,8 @@ async fn application_assembly(persist: bool, rebind: bool) {
             )
             .unwrap()
             .bind(&storage)
-            .unwrap(),
-        )
+            .unwrap()
+        })
     } else {
         None
     };
@@ -194,6 +232,12 @@ async fn application_assembly(persist: bool, rebind: bool) {
             .unwrap()
             .unwrap();
         assert_eq!(http.len(), 4);
+        if let Some((previous, candidate, guard)) = coordinated.as_mut() {
+            running
+                .apply_reload(previous, candidate, guard)
+                .await
+                .unwrap();
+        }
         let workers = running.handle().hyperchain().unwrap().workers().unwrap();
         let policy_after = workers
             .bindings()
@@ -205,8 +249,16 @@ async fn application_assembly(persist: bool, rebind: bool) {
             .unwrap()
             .await
             .unwrap();
-        assert_eq!(policy_after.configuration, policy_before.configuration);
-        assert_eq!(policy_after.policy.state, policy_before.policy.state);
+        if policy_reload {
+            assert_eq!(policy_after.configuration.value.depth, 9);
+            assert!(policy_after.configuration.value.from_start);
+            assert_eq!(policy_after.policy.state.recorded_active(), Some(9));
+            assert!(policy_after.policy.state.synchronized());
+            coordinated.take().unwrap().2.commit().unwrap();
+        } else {
+            assert_eq!(policy_after.configuration, policy_before.configuration);
+            assert_eq!(policy_after.policy.state, policy_before.policy.state);
+        }
         assert_eq!(policy_after.sync_callbacks, 0);
         assert_eq!(
             workers

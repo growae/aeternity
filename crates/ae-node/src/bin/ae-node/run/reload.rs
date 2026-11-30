@@ -94,7 +94,7 @@ impl<F: Future<Output = ()>> Transition<'_, F> {
         &mut self,
         candidate: application::Rebind,
         active: &mut Active,
-    ) -> Result<bool> {
+    ) -> Result<Option<serde_json::Value>> {
         let Some(prepared) = self
             .work(
                 tokio::task::spawn_blocking(move || candidate.activate()),
@@ -102,11 +102,11 @@ impl<F: Future<Output = ()>> Transition<'_, F> {
             )
             .await?
         else {
-            return Ok(false);
+            return Ok(None);
         };
         let prepared = prepared?;
         if self.owner.is_stopping() {
-            return Ok(false);
+            return Ok(None);
         }
         let listener = self
             .launch
@@ -118,8 +118,8 @@ impl<F: Future<Output = ()>> Transition<'_, F> {
         active.running = Some(prepared.launch()?);
         let running = active.running.as_mut().unwrap();
         let listeners = tokio::select! { biased;
-            _=self.shutdown.as_mut()=>{self.owner.quiesce(false);return Ok(false);},
-            _=self.owner.receive_stop()=>return Ok(false),
+            _=self.shutdown.as_mut()=>{self.owner.quiesce(false);return Ok(None);},
+            _=self.owner.receive_stop()=>return Ok(None),
             result=running.start_http()=>result?,
         };
         let handle = running.handle();
@@ -127,18 +127,20 @@ impl<F: Future<Output = ()>> Transition<'_, F> {
             listener.start_configured(handle.clone(), running.storage().configuration())
         });
         if self.owner.is_stopping() {
-            return Ok(false);
+            return Ok(None);
         }
-        self.owner.ready()?;
         let identity = running.storage().identity();
         let sync = handle
             .connections()
             .and_then(|c| c.current())
             .and_then(|g| g.network.status().listening)
             .map(|a| a.to_string());
-        emit(
-            serde_json::json!({"event":"ready","network_id":String::from_utf8_lossy(&identity.network),"genesis":ae_codec::api::encode(ae_codec::api::ApiType::KeyBlockHash,identity.genesis.as_ref()),"family":format!("{:?}",handle.status().family),"active_consensus":handle.status().active_consensus.map(|a|format!("{a:?}")),"sync":sync,"stratum":handle.pow().and_then(|h|h.stratum()).map(|s|s.transport.address().to_string()),"http":listeners.iter().map(|h|h.status().address.to_string()).collect::<Vec<_>>(),"admin":self.launch.arguments.admin_socket.as_ref().map(|p|p.to_string_lossy().into_owned())}),
-        )?;
+        let readiness = serde_json::json!({"event":"ready","network_id":String::from_utf8_lossy(&identity.network),"genesis":ae_codec::api::encode(ae_codec::api::ApiType::KeyBlockHash,identity.genesis.as_ref()),"family":format!("{:?}",handle.status().family),"active_consensus":handle.status().active_consensus.map(|a|format!("{a:?}")),"sync":sync,"stratum":handle.pow().and_then(|h|h.stratum()).map(|s|s.transport.address().to_string()),"http":listeners.iter().map(|h|h.status().address.to_string()).collect::<Vec<_>>(),"admin":self.launch.arguments.admin_socket.as_ref().map(|p|p.to_string_lossy().into_owned())});
+        Ok(Some(readiness))
+    }
+    async fn announce(&mut self, readiness: serde_json::Value) -> Result<bool> {
+        self.owner.ready()?;
+        emit(readiness)?;
         tokio::select! { biased;
             _=self.shutdown.as_mut()=>{self.owner.quiesce(false);return Ok(false);},
             _=self.owner.receive_stop()=>return Ok(false),
@@ -157,7 +159,7 @@ impl<F: Future<Output = ()>> Transition<'_, F> {
         let executable = self.launch.executable.clone();
         let running = active.running.as_ref().unwrap();
         let storage = running.storage().clone();
-        let configuration = match storage.configuration().begin_transition() {
+        let mut configuration = match storage.configuration().begin_transition() {
             Ok(configuration) => configuration,
             Err(ae_node::configuration::updates::CacheError::Busy) => {
                 self.owner.finish_reload(control::ReloadResult::Rejected);
@@ -185,7 +187,7 @@ impl<F: Future<Output = ()>> Transition<'_, F> {
                 return Ok(!self.owner.is_stopping());
             }
         };
-        let bound = match candidate.clone().bind(&storage) {
+        let bound = match candidate.clone().bind_reload(&storage, &configuration) {
             Ok(bound) => bound,
             Err(error) => {
                 eprintln!("reload rejected: {error}");
@@ -201,7 +203,20 @@ impl<F: Future<Output = ()>> Transition<'_, F> {
         if self.owner.is_stopping() {
             return Ok(false);
         }
-        match self.activate(bound, active).await {
+        let applied = async {
+            let Some(readiness) = self.activate(bound, active).await? else {
+                return Ok(false);
+            };
+            let running = active.running.as_ref().unwrap();
+            tokio::select! { biased;
+                _=self.shutdown.as_mut()=>{self.owner.quiesce(false);return Ok(false);},
+                _=self.owner.receive_stop()=>return Ok(false),
+                result=running.apply_reload(previous, &candidate, &mut configuration)=>result?,
+            }
+            self.announce(readiness).await
+        }
+        .await;
+        match applied {
             Ok(true) => {
                 *previous = candidate;
                 configuration.commit()?;
@@ -219,11 +234,20 @@ impl<F: Future<Output = ()>> Transition<'_, F> {
                     return Ok(false);
                 }
                 self.owner.reloading(true);
-                let original = previous.clone().bind(&storage)?;
-                if !self.activate(original, active).await? {
+                configuration.prepare_rollback()?;
+                let original = previous.clone().bind_reload(&storage, &configuration)?;
+                let Some(readiness) = self.activate(original, active).await? else {
+                    return Ok(false);
+                };
+                tokio::select! { biased;
+                    _=self.shutdown.as_mut()=>{self.owner.quiesce(false);return Ok(false);},
+                    _=self.owner.receive_stop()=>return Ok(false),
+                    result=active.running.as_ref().unwrap().recover_reload(&mut configuration)=>result?,
+                }
+                if !self.announce(readiness).await? {
                     return Ok(false);
                 }
-                configuration.rollback()?;
+                configuration.commit()?;
                 self.owner.finish_reload(control::ReloadResult::Recovered);
                 Ok(true)
             }

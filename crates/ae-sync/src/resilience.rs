@@ -159,6 +159,12 @@ impl Source {
     pub fn notify_sync_done(&self) -> Delivery {
         self.deliver(Control::Synced)
     }
+    // Deliver an already accepted depth notification after a joined worker gap.
+    // The callback rereads the current source; this neither rewrites it nor
+    // invents a synchronization event.
+    pub fn notify_depth_changed(&self) -> Delivery {
+        self.deliver(Control::Configuration)
+    }
     fn deliver(&self, control: Control) -> Delivery {
         if self.open().is_err() {
             return Delivery::Unavailable;

@@ -318,12 +318,14 @@ pub struct Handle {
     mode: ApplicationMode,
     metrics: Option<metrics::View>,
     http: Option<tokio::sync::watch::Receiver<Option<http::Handle>>>,
+    http_updates: Option<http::Handle>,
     notice_next: Arc<AtomicBool>,
     pub(crate) information: Arc<Information>,
 }
 impl Handle {
     pub(crate) fn without_http(mut self) -> Self {
         self.http = None;
+        self.http_updates = None;
         self
     }
     pub fn mode(&self) -> ApplicationMode {
@@ -351,7 +353,11 @@ impl Handle {
         self.http.as_ref().and_then(|slot| slot.borrow().clone())
     }
     pub async fn changed(&mut self) -> Result<Status, Error> {
-        let mut http = self.http();
+        // Retain the listener's watch cursor. Cloning the published handle on
+        // every wait replays its old unseen status and can starve HTTP work.
+        if self.http_updates.is_none() {
+            self.http_updates = self.http();
+        }
         let changed = async {
             match &mut self.inner {
                 HandleInner::Cuckoo(h) | HandleInner::OnDemand(h) => {
@@ -370,8 +376,8 @@ impl Handle {
         tokio::select! {
             result = changed => result?,
             _ = async { self.metrics.as_mut().expect("configured metrics").changed().await }, if self.metrics.is_some() => (),
-            _ = async { self.http.as_mut().expect("HTTP ownership subscription").changed().await }, if self.http.as_ref().is_some_and(|slot| slot.has_changed().is_ok()) => (),
-            result = async { http.as_mut().expect("configured HTTP").changed().await }, if http.as_ref().is_some_and(|h| !h.status().joined) => { result.map_err(Error::Http)?; },
+            _ = async { self.http.as_mut().expect("HTTP ownership subscription").changed().await }, if self.http.as_ref().is_some_and(|slot| slot.has_changed().is_ok()) => { self.http_updates = self.http(); },
+            result = async { self.http_updates.as_mut().expect("configured HTTP").changed().await }, if self.http_updates.as_ref().is_some_and(|h| !h.status().joined) => { result.map_err(Error::Http)?; },
         }
         Ok(self.status())
     }
@@ -564,6 +570,7 @@ impl Running {
             notice_next: self.notice_next.clone(),
             metrics: self.metrics.as_ref().map(metrics::Owner::view),
             http: Some(self.http_handle.subscribe()),
+            http_updates: None,
         }
     }
     pub async fn wait(self) -> Result<Exit, Error> {

@@ -169,11 +169,74 @@ fn supervised_admin_proxy_retains_configuration_across_service_reload() {
         true
     );
     assert_eq!(status(&path)["depth"], 7);
+    let mut config = lab.config();
+    config["sync"]["sync_allowed_height_from_top"] = json!(9);
+    lab.write("node.json", &config);
     assert_eq!(control(&release, "reload")["result"], "applied");
     assert_eq!(parent.ready().0, pid);
-    assert_eq!(status(&path)["depth"], 7);
+    assert_eq!(status(&path)["depth"], 9);
     assert_eq!(status(&path)["transitioning"], false);
     assert_eq!(control(&release, "stop")["ok"], true);
     parent.process.wait(true);
     assert!(!path.exists() && !release.exists());
+}
+
+#[test]
+fn foreground_file_policy_changes_apply_after_readiness_and_failed_startup_keeps_prior_policy() {
+    for persist in [false, true] {
+        let lab = Lab::new("on_demand", false);
+        let mut config = lab.config();
+        config["chain"]["persist"] = json!(persist);
+        config["sync"]["sync_allowed_height_from_top"] = json!(3);
+        config["sync"]["resist_forks_from_start"] = json!(false);
+        lab.write("node.json", &config);
+        let directory = socket::Directory::new();
+        let path = directory.path();
+        let release = path.with_file_name("control");
+        let mut cmd = lab.command();
+        cmd.arg("--admin-socket")
+            .arg(&path)
+            .arg("--control-socket")
+            .arg(&release);
+        let mut process = Process::spawn(&lab, cmd, "policy-reload");
+        ready(&process);
+        update(
+            &path,
+            r#"{"sync":{"sync_allowed_height_from_top":11}}"#,
+            true,
+        );
+        config["sync"]["sync_allowed_height_from_top"] = json!(7);
+        config["sync"]["resist_forks_from_start"] = json!(true);
+        lab.write("node.json", &config);
+        assert_eq!(control(&release, "reload")["result"], "applied");
+        ready(&process);
+        let now = status(&path);
+        assert_eq!(now["depth"], 7);
+        assert_eq!(now["from_start"], true);
+        assert_eq!(now["cached_depth"], 11);
+        assert!(now["active_depth"].is_null());
+        assert_eq!(now["synchronized"], false);
+        assert_eq!(now["transitioning"], false);
+        let occupied = TcpListener::bind("127.0.0.1:0").unwrap();
+        let mut failing = config.clone();
+        failing["http"]["external"]["port"] = json!(occupied.local_addr().unwrap().port());
+        failing["sync"]["sync_allowed_height_from_top"] = json!(5);
+        failing["sync"]["resist_forks_from_start"] = json!(false);
+        lab.write("node.json", &failing);
+        assert_eq!(control(&release, "reload")["result"], "recovered");
+        ready(&process);
+        let recovered = status(&path);
+        assert_eq!(recovered["depth"], 7);
+        assert_eq!(recovered["from_start"], true);
+        assert_eq!(recovered["active_depth"], 7);
+        assert_eq!(recovered["synchronized"], false);
+        assert_eq!(recovered["transitioning"], false);
+        config["sync"]["sync_allowed_height_from_top"] = json!(0);
+        lab.write("node.json", &config);
+        assert_eq!(control(&release, "reload")["result"], "applied");
+        ready(&process);
+        assert_eq!(status(&path)["depth"], 0);
+        assert_eq!(control(&release, "stop")["ok"], true);
+        process.wait(true);
+    }
 }

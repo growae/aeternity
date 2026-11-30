@@ -586,5 +586,7 @@ mod startup;
 mod configuration_cache;
 #[path = "application/configuration_updates.rs"]
 mod configuration_updates;
+#[path = "application/policy_reload.rs"]
+mod policy_reload;
 #[path = "application/supervision.rs"]
 mod supervision;

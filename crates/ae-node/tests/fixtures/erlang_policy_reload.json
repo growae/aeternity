@@ -1,0 +1,1628 @@
+{
+  "full_node": false,
+  "scenarios": [
+    {
+      "actions": [
+        {
+          "name": "override",
+          "notify": true,
+          "op": "patch",
+          "value": {
+            "sync": {
+              "resist_forks_from_start": false,
+              "sync_allowed_height_from_top": 11
+            }
+          }
+        },
+        {
+          "name": "candidate_ready",
+          "op": "restart"
+        },
+        {
+          "name": "candidate_published",
+          "notify": true,
+          "op": "patch",
+          "value": {
+            "sync": {
+              "resist_forks_from_start": true,
+              "sync_allowed_height_from_top": 7
+            }
+          }
+        },
+        {
+          "name": "candidate_sync",
+          "op": "sync"
+        },
+        {
+          "name": "source_restored",
+          "notify": false,
+          "op": "replace",
+          "value": {
+            "sync": {
+              "resist_forks_from_start": false,
+              "sync_allowed_height_from_top": 11
+            }
+          }
+        },
+        {
+          "name": "recovery_ready",
+          "op": "restart"
+        },
+        {
+          "name": "compensated",
+          "notify": true,
+          "op": "patch",
+          "value": {
+            "sync": {
+              "sync_allowed_height_from_top": 11
+            }
+          }
+        }
+      ],
+      "base": {
+        "sync": {
+          "resist_forks_from_start": false,
+          "sync_allowed_height_from_top": 3
+        }
+      },
+      "initial": {
+        "active": null,
+        "cache": {
+          "sync": {
+            "resist_forks_from_start": false,
+            "sync_allowed_height_from_top": 3
+          }
+        },
+        "depth": 3,
+        "synced": false,
+        "finalized": null,
+        "cached": 3,
+        "from_start": false,
+        "subscribed": true
+      },
+      "name": "false-none",
+      "rows": [
+        {
+          "cache_at_notice": {
+            "sync": {
+              "resist_forks_from_start": false,
+              "sync_allowed_height_from_top": 11
+            }
+          },
+          "name": "override",
+          "notice": {
+            "sync": {
+              "resist_forks_from_start": false,
+              "sync_allowed_height_from_top": 11
+            }
+          },
+          "notify": true,
+          "ok": true,
+          "op": "patch",
+          "state": {
+            "active": null,
+            "cache": {
+              "sync": {
+                "resist_forks_from_start": false,
+                "sync_allowed_height_from_top": 11
+              }
+            },
+            "depth": 11,
+            "synced": false,
+            "finalized": null,
+            "cached": 3,
+            "from_start": false,
+            "subscribed": true
+          },
+          "value": {
+            "sync": {
+              "resist_forks_from_start": false,
+              "sync_allowed_height_from_top": 11
+            }
+          }
+        },
+        {
+          "cache_at_notice": null,
+          "name": "candidate_ready",
+          "notice": null,
+          "ok": true,
+          "op": "restart",
+          "state": {
+            "active": null,
+            "cache": {
+              "sync": {
+                "resist_forks_from_start": false,
+                "sync_allowed_height_from_top": 11
+              }
+            },
+            "depth": 11,
+            "synced": false,
+            "finalized": null,
+            "cached": 11,
+            "from_start": false,
+            "subscribed": true
+          }
+        },
+        {
+          "cache_at_notice": {
+            "sync": {
+              "resist_forks_from_start": true,
+              "sync_allowed_height_from_top": 7
+            }
+          },
+          "name": "candidate_published",
+          "notice": {
+            "sync": {
+              "resist_forks_from_start": true,
+              "sync_allowed_height_from_top": 7
+            }
+          },
+          "notify": true,
+          "ok": true,
+          "op": "patch",
+          "state": {
+            "active": null,
+            "cache": {
+              "sync": {
+                "resist_forks_from_start": true,
+                "sync_allowed_height_from_top": 7
+              }
+            },
+            "depth": 7,
+            "synced": false,
+            "finalized": null,
+            "cached": 11,
+            "from_start": true,
+            "subscribed": true
+          },
+          "value": {
+            "sync": {
+              "resist_forks_from_start": true,
+              "sync_allowed_height_from_top": 7
+            }
+          }
+        },
+        {
+          "cache_at_notice": null,
+          "name": "candidate_sync",
+          "notice": null,
+          "ok": true,
+          "op": "sync",
+          "state": {
+            "active": 7,
+            "cache": {
+              "sync": {
+                "resist_forks_from_start": true,
+                "sync_allowed_height_from_top": 7
+              }
+            },
+            "depth": 7,
+            "synced": true,
+            "finalized": 12,
+            "cached": 7,
+            "from_start": true,
+            "subscribed": false
+          }
+        },
+        {
+          "cache_at_notice": null,
+          "name": "source_restored",
+          "notice": null,
+          "notify": false,
+          "ok": true,
+          "op": "replace",
+          "state": {
+            "active": 7,
+            "cache": {
+              "sync": {
+                "resist_forks_from_start": false,
+                "sync_allowed_height_from_top": 11
+              }
+            },
+            "depth": 11,
+            "synced": true,
+            "finalized": 12,
+            "cached": 7,
+            "from_start": false,
+            "subscribed": false
+          },
+          "value": {
+            "sync": {
+              "resist_forks_from_start": false,
+              "sync_allowed_height_from_top": 11
+            }
+          }
+        },
+        {
+          "cache_at_notice": null,
+          "name": "recovery_ready",
+          "notice": null,
+          "ok": true,
+          "op": "restart",
+          "state": {
+            "active": 7,
+            "cache": {
+              "sync": {
+                "resist_forks_from_start": false,
+                "sync_allowed_height_from_top": 11
+              }
+            },
+            "depth": 11,
+            "synced": true,
+            "finalized": 12,
+            "cached": 11,
+            "from_start": false,
+            "subscribed": true
+          }
+        },
+        {
+          "cache_at_notice": {
+            "sync": {
+              "resist_forks_from_start": false,
+              "sync_allowed_height_from_top": 11
+            }
+          },
+          "name": "compensated",
+          "notice": {
+            "sync": {
+              "sync_allowed_height_from_top": 11
+            }
+          },
+          "notify": true,
+          "ok": true,
+          "op": "patch",
+          "state": {
+            "active": 11,
+            "cache": {
+              "sync": {
+                "resist_forks_from_start": false,
+                "sync_allowed_height_from_top": 11
+              }
+            },
+            "depth": 11,
+            "synced": true,
+            "finalized": 8,
+            "cached": 11,
+            "from_start": false,
+            "subscribed": true
+          },
+          "value": {
+            "sync": {
+              "sync_allowed_height_from_top": 11
+            }
+          }
+        }
+      ],
+      "synced": false,
+      "winner": "none"
+    },
+    {
+      "actions": [
+        {
+          "name": "override",
+          "notify": true,
+          "op": "patch",
+          "value": {
+            "sync": {
+              "resist_forks_from_start": false,
+              "sync_allowed_height_from_top": 11
+            }
+          }
+        },
+        {
+          "name": "candidate_ready",
+          "op": "restart"
+        },
+        {
+          "name": "candidate_published",
+          "notify": true,
+          "op": "patch",
+          "value": {
+            "sync": {
+              "resist_forks_from_start": true,
+              "sync_allowed_height_from_top": 7
+            }
+          }
+        },
+        {
+          "name": "candidate_sync",
+          "op": "sync"
+        },
+        {
+          "name": "newer",
+          "notify": true,
+          "op": "patch",
+          "value": {
+            "sync": {
+              "resist_forks_from_start": false,
+              "sync_allowed_height_from_top": 13
+            }
+          }
+        },
+        {
+          "name": "recovery_ready",
+          "op": "restart"
+        }
+      ],
+      "base": {
+        "sync": {
+          "resist_forks_from_start": false,
+          "sync_allowed_height_from_top": 3
+        }
+      },
+      "initial": {
+        "active": null,
+        "cache": {
+          "sync": {
+            "resist_forks_from_start": false,
+            "sync_allowed_height_from_top": 3
+          }
+        },
+        "depth": 3,
+        "synced": false,
+        "finalized": null,
+        "cached": 3,
+        "from_start": false,
+        "subscribed": true
+      },
+      "name": "false-newer",
+      "rows": [
+        {
+          "cache_at_notice": {
+            "sync": {
+              "resist_forks_from_start": false,
+              "sync_allowed_height_from_top": 11
+            }
+          },
+          "name": "override",
+          "notice": {
+            "sync": {
+              "resist_forks_from_start": false,
+              "sync_allowed_height_from_top": 11
+            }
+          },
+          "notify": true,
+          "ok": true,
+          "op": "patch",
+          "state": {
+            "active": null,
+            "cache": {
+              "sync": {
+                "resist_forks_from_start": false,
+                "sync_allowed_height_from_top": 11
+              }
+            },
+            "depth": 11,
+            "synced": false,
+            "finalized": null,
+            "cached": 3,
+            "from_start": false,
+            "subscribed": true
+          },
+          "value": {
+            "sync": {
+              "resist_forks_from_start": false,
+              "sync_allowed_height_from_top": 11
+            }
+          }
+        },
+        {
+          "cache_at_notice": null,
+          "name": "candidate_ready",
+          "notice": null,
+          "ok": true,
+          "op": "restart",
+          "state": {
+            "active": null,
+            "cache": {
+              "sync": {
+                "resist_forks_from_start": false,
+                "sync_allowed_height_from_top": 11
+              }
+            },
+            "depth": 11,
+            "synced": false,
+            "finalized": null,
+            "cached": 11,
+            "from_start": false,
+            "subscribed": true
+          }
+        },
+        {
+          "cache_at_notice": {
+            "sync": {
+              "resist_forks_from_start": true,
+              "sync_allowed_height_from_top": 7
+            }
+          },
+          "name": "candidate_published",
+          "notice": {
+            "sync": {
+              "resist_forks_from_start": true,
+              "sync_allowed_height_from_top": 7
+            }
+          },
+          "notify": true,
+          "ok": true,
+          "op": "patch",
+          "state": {
+            "active": null,
+            "cache": {
+              "sync": {
+                "resist_forks_from_start": true,
+                "sync_allowed_height_from_top": 7
+              }
+            },
+            "depth": 7,
+            "synced": false,
+            "finalized": null,
+            "cached": 11,
+            "from_start": true,
+            "subscribed": true
+          },
+          "value": {
+            "sync": {
+              "resist_forks_from_start": true,
+              "sync_allowed_height_from_top": 7
+            }
+          }
+        },
+        {
+          "cache_at_notice": null,
+          "name": "candidate_sync",
+          "notice": null,
+          "ok": true,
+          "op": "sync",
+          "state": {
+            "active": 7,
+            "cache": {
+              "sync": {
+                "resist_forks_from_start": true,
+                "sync_allowed_height_from_top": 7
+              }
+            },
+            "depth": 7,
+            "synced": true,
+            "finalized": 12,
+            "cached": 7,
+            "from_start": true,
+            "subscribed": false
+          }
+        },
+        {
+          "cache_at_notice": {
+            "sync": {
+              "resist_forks_from_start": false,
+              "sync_allowed_height_from_top": 13
+            }
+          },
+          "name": "newer",
+          "notice": {
+            "sync": {
+              "resist_forks_from_start": false,
+              "sync_allowed_height_from_top": 13
+            }
+          },
+          "notify": true,
+          "ok": true,
+          "op": "patch",
+          "state": {
+            "active": 13,
+            "cache": {
+              "sync": {
+                "resist_forks_from_start": false,
+                "sync_allowed_height_from_top": 13
+              }
+            },
+            "depth": 13,
+            "synced": true,
+            "finalized": 6,
+            "cached": 13,
+            "from_start": false,
+            "subscribed": false
+          },
+          "value": {
+            "sync": {
+              "resist_forks_from_start": false,
+              "sync_allowed_height_from_top": 13
+            }
+          }
+        },
+        {
+          "cache_at_notice": null,
+          "name": "recovery_ready",
+          "notice": null,
+          "ok": true,
+          "op": "restart",
+          "state": {
+            "active": 13,
+            "cache": {
+              "sync": {
+                "resist_forks_from_start": false,
+                "sync_allowed_height_from_top": 13
+              }
+            },
+            "depth": 13,
+            "synced": true,
+            "finalized": 6,
+            "cached": 13,
+            "from_start": false,
+            "subscribed": true
+          }
+        }
+      ],
+      "synced": false,
+      "winner": "newer"
+    },
+    {
+      "actions": [
+        {
+          "name": "override",
+          "notify": true,
+          "op": "patch",
+          "value": {
+            "sync": {
+              "resist_forks_from_start": false,
+              "sync_allowed_height_from_top": 11
+            }
+          }
+        },
+        {
+          "name": "candidate_ready",
+          "op": "restart"
+        },
+        {
+          "name": "candidate_published",
+          "notify": true,
+          "op": "patch",
+          "value": {
+            "sync": {
+              "resist_forks_from_start": true,
+              "sync_allowed_height_from_top": 7
+            }
+          }
+        },
+        {
+          "name": "candidate_sync",
+          "op": "sync"
+        },
+        {
+          "name": "newer",
+          "notify": true,
+          "op": "patch",
+          "value": {
+            "sync": {
+              "resist_forks_from_start": true,
+              "sync_allowed_height_from_top": 7
+            }
+          }
+        },
+        {
+          "name": "recovery_ready",
+          "op": "restart"
+        }
+      ],
+      "base": {
+        "sync": {
+          "resist_forks_from_start": false,
+          "sync_allowed_height_from_top": 3
+        }
+      },
+      "initial": {
+        "active": null,
+        "cache": {
+          "sync": {
+            "resist_forks_from_start": false,
+            "sync_allowed_height_from_top": 3
+          }
+        },
+        "depth": 3,
+        "synced": false,
+        "finalized": null,
+        "cached": 3,
+        "from_start": false,
+        "subscribed": true
+      },
+      "name": "false-same",
+      "rows": [
+        {
+          "cache_at_notice": {
+            "sync": {
+              "resist_forks_from_start": false,
+              "sync_allowed_height_from_top": 11
+            }
+          },
+          "name": "override",
+          "notice": {
+            "sync": {
+              "resist_forks_from_start": false,
+              "sync_allowed_height_from_top": 11
+            }
+          },
+          "notify": true,
+          "ok": true,
+          "op": "patch",
+          "state": {
+            "active": null,
+            "cache": {
+              "sync": {
+                "resist_forks_from_start": false,
+                "sync_allowed_height_from_top": 11
+              }
+            },
+            "depth": 11,
+            "synced": false,
+            "finalized": null,
+            "cached": 3,
+            "from_start": false,
+            "subscribed": true
+          },
+          "value": {
+            "sync": {
+              "resist_forks_from_start": false,
+              "sync_allowed_height_from_top": 11
+            }
+          }
+        },
+        {
+          "cache_at_notice": null,
+          "name": "candidate_ready",
+          "notice": null,
+          "ok": true,
+          "op": "restart",
+          "state": {
+            "active": null,
+            "cache": {
+              "sync": {
+                "resist_forks_from_start": false,
+                "sync_allowed_height_from_top": 11
+              }
+            },
+            "depth": 11,
+            "synced": false,
+            "finalized": null,
+            "cached": 11,
+            "from_start": false,
+            "subscribed": true
+          }
+        },
+        {
+          "cache_at_notice": {
+            "sync": {
+              "resist_forks_from_start": true,
+              "sync_allowed_height_from_top": 7
+            }
+          },
+          "name": "candidate_published",
+          "notice": {
+            "sync": {
+              "resist_forks_from_start": true,
+              "sync_allowed_height_from_top": 7
+            }
+          },
+          "notify": true,
+          "ok": true,
+          "op": "patch",
+          "state": {
+            "active": null,
+            "cache": {
+              "sync": {
+                "resist_forks_from_start": true,
+                "sync_allowed_height_from_top": 7
+              }
+            },
+            "depth": 7,
+            "synced": false,
+            "finalized": null,
+            "cached": 11,
+            "from_start": true,
+            "subscribed": true
+          },
+          "value": {
+            "sync": {
+              "resist_forks_from_start": true,
+              "sync_allowed_height_from_top": 7
+            }
+          }
+        },
+        {
+          "cache_at_notice": null,
+          "name": "candidate_sync",
+          "notice": null,
+          "ok": true,
+          "op": "sync",
+          "state": {
+            "active": 7,
+            "cache": {
+              "sync": {
+                "resist_forks_from_start": true,
+                "sync_allowed_height_from_top": 7
+              }
+            },
+            "depth": 7,
+            "synced": true,
+            "finalized": 12,
+            "cached": 7,
+            "from_start": true,
+            "subscribed": false
+          }
+        },
+        {
+          "cache_at_notice": {
+            "sync": {
+              "resist_forks_from_start": true,
+              "sync_allowed_height_from_top": 7
+            }
+          },
+          "name": "newer",
+          "notice": {
+            "sync": {
+              "resist_forks_from_start": true,
+              "sync_allowed_height_from_top": 7
+            }
+          },
+          "notify": true,
+          "ok": true,
+          "op": "patch",
+          "state": {
+            "active": 7,
+            "cache": {
+              "sync": {
+                "resist_forks_from_start": true,
+                "sync_allowed_height_from_top": 7
+              }
+            },
+            "depth": 7,
+            "synced": true,
+            "finalized": 12,
+            "cached": 7,
+            "from_start": true,
+            "subscribed": false
+          },
+          "value": {
+            "sync": {
+              "resist_forks_from_start": true,
+              "sync_allowed_height_from_top": 7
+            }
+          }
+        },
+        {
+          "cache_at_notice": null,
+          "name": "recovery_ready",
+          "notice": null,
+          "ok": true,
+          "op": "restart",
+          "state": {
+            "active": 7,
+            "cache": {
+              "sync": {
+                "resist_forks_from_start": true,
+                "sync_allowed_height_from_top": 7
+              }
+            },
+            "depth": 7,
+            "synced": true,
+            "finalized": 12,
+            "cached": 7,
+            "from_start": true,
+            "subscribed": true
+          }
+        }
+      ],
+      "synced": false,
+      "winner": "same"
+    },
+    {
+      "actions": [
+        {
+          "name": "initial_sync",
+          "op": "sync"
+        },
+        {
+          "name": "override",
+          "notify": true,
+          "op": "patch",
+          "value": {
+            "sync": {
+              "resist_forks_from_start": false,
+              "sync_allowed_height_from_top": 11
+            }
+          }
+        },
+        {
+          "name": "candidate_ready",
+          "op": "restart"
+        },
+        {
+          "name": "candidate_published",
+          "notify": true,
+          "op": "patch",
+          "value": {
+            "sync": {
+              "resist_forks_from_start": true,
+              "sync_allowed_height_from_top": 7
+            }
+          }
+        },
+        {
+          "name": "source_restored",
+          "notify": false,
+          "op": "replace",
+          "value": {
+            "sync": {
+              "resist_forks_from_start": false,
+              "sync_allowed_height_from_top": 11
+            }
+          }
+        },
+        {
+          "name": "recovery_ready",
+          "op": "restart"
+        },
+        {
+          "name": "compensated",
+          "notify": true,
+          "op": "patch",
+          "value": {
+            "sync": {
+              "sync_allowed_height_from_top": 11
+            }
+          }
+        }
+      ],
+      "base": {
+        "sync": {
+          "resist_forks_from_start": false,
+          "sync_allowed_height_from_top": 3
+        }
+      },
+      "initial": {
+        "active": null,
+        "cache": {
+          "sync": {
+            "resist_forks_from_start": false,
+            "sync_allowed_height_from_top": 3
+          }
+        },
+        "depth": 3,
+        "synced": false,
+        "finalized": null,
+        "cached": 3,
+        "from_start": false,
+        "subscribed": true
+      },
+      "name": "true-none",
+      "rows": [
+        {
+          "cache_at_notice": null,
+          "name": "initial_sync",
+          "notice": null,
+          "ok": true,
+          "op": "sync",
+          "state": {
+            "active": 3,
+            "cache": {
+              "sync": {
+                "resist_forks_from_start": false,
+                "sync_allowed_height_from_top": 3
+              }
+            },
+            "depth": 3,
+            "synced": true,
+            "finalized": 16,
+            "cached": 3,
+            "from_start": false,
+            "subscribed": false
+          }
+        },
+        {
+          "cache_at_notice": {
+            "sync": {
+              "resist_forks_from_start": false,
+              "sync_allowed_height_from_top": 11
+            }
+          },
+          "name": "override",
+          "notice": {
+            "sync": {
+              "resist_forks_from_start": false,
+              "sync_allowed_height_from_top": 11
+            }
+          },
+          "notify": true,
+          "ok": true,
+          "op": "patch",
+          "state": {
+            "active": 11,
+            "cache": {
+              "sync": {
+                "resist_forks_from_start": false,
+                "sync_allowed_height_from_top": 11
+              }
+            },
+            "depth": 11,
+            "synced": true,
+            "finalized": 8,
+            "cached": 11,
+            "from_start": false,
+            "subscribed": false
+          },
+          "value": {
+            "sync": {
+              "resist_forks_from_start": false,
+              "sync_allowed_height_from_top": 11
+            }
+          }
+        },
+        {
+          "cache_at_notice": null,
+          "name": "candidate_ready",
+          "notice": null,
+          "ok": true,
+          "op": "restart",
+          "state": {
+            "active": 11,
+            "cache": {
+              "sync": {
+                "resist_forks_from_start": false,
+                "sync_allowed_height_from_top": 11
+              }
+            },
+            "depth": 11,
+            "synced": true,
+            "finalized": 8,
+            "cached": 11,
+            "from_start": false,
+            "subscribed": true
+          }
+        },
+        {
+          "cache_at_notice": {
+            "sync": {
+              "resist_forks_from_start": true,
+              "sync_allowed_height_from_top": 7
+            }
+          },
+          "name": "candidate_published",
+          "notice": {
+            "sync": {
+              "resist_forks_from_start": true,
+              "sync_allowed_height_from_top": 7
+            }
+          },
+          "notify": true,
+          "ok": true,
+          "op": "patch",
+          "state": {
+            "active": 7,
+            "cache": {
+              "sync": {
+                "resist_forks_from_start": true,
+                "sync_allowed_height_from_top": 7
+              }
+            },
+            "depth": 7,
+            "synced": true,
+            "finalized": 12,
+            "cached": 7,
+            "from_start": true,
+            "subscribed": true
+          },
+          "value": {
+            "sync": {
+              "resist_forks_from_start": true,
+              "sync_allowed_height_from_top": 7
+            }
+          }
+        },
+        {
+          "cache_at_notice": null,
+          "name": "source_restored",
+          "notice": null,
+          "notify": false,
+          "ok": true,
+          "op": "replace",
+          "state": {
+            "active": 7,
+            "cache": {
+              "sync": {
+                "resist_forks_from_start": false,
+                "sync_allowed_height_from_top": 11
+              }
+            },
+            "depth": 11,
+            "synced": true,
+            "finalized": 12,
+            "cached": 7,
+            "from_start": false,
+            "subscribed": true
+          },
+          "value": {
+            "sync": {
+              "resist_forks_from_start": false,
+              "sync_allowed_height_from_top": 11
+            }
+          }
+        },
+        {
+          "cache_at_notice": null,
+          "name": "recovery_ready",
+          "notice": null,
+          "ok": true,
+          "op": "restart",
+          "state": {
+            "active": 7,
+            "cache": {
+              "sync": {
+                "resist_forks_from_start": false,
+                "sync_allowed_height_from_top": 11
+              }
+            },
+            "depth": 11,
+            "synced": true,
+            "finalized": 12,
+            "cached": 11,
+            "from_start": false,
+            "subscribed": true
+          }
+        },
+        {
+          "cache_at_notice": {
+            "sync": {
+              "resist_forks_from_start": false,
+              "sync_allowed_height_from_top": 11
+            }
+          },
+          "name": "compensated",
+          "notice": {
+            "sync": {
+              "sync_allowed_height_from_top": 11
+            }
+          },
+          "notify": true,
+          "ok": true,
+          "op": "patch",
+          "state": {
+            "active": 11,
+            "cache": {
+              "sync": {
+                "resist_forks_from_start": false,
+                "sync_allowed_height_from_top": 11
+              }
+            },
+            "depth": 11,
+            "synced": true,
+            "finalized": 8,
+            "cached": 11,
+            "from_start": false,
+            "subscribed": true
+          },
+          "value": {
+            "sync": {
+              "sync_allowed_height_from_top": 11
+            }
+          }
+        }
+      ],
+      "synced": true,
+      "winner": "none"
+    },
+    {
+      "actions": [
+        {
+          "name": "initial_sync",
+          "op": "sync"
+        },
+        {
+          "name": "override",
+          "notify": true,
+          "op": "patch",
+          "value": {
+            "sync": {
+              "resist_forks_from_start": false,
+              "sync_allowed_height_from_top": 11
+            }
+          }
+        },
+        {
+          "name": "candidate_ready",
+          "op": "restart"
+        },
+        {
+          "name": "candidate_published",
+          "notify": true,
+          "op": "patch",
+          "value": {
+            "sync": {
+              "resist_forks_from_start": true,
+              "sync_allowed_height_from_top": 7
+            }
+          }
+        },
+        {
+          "name": "newer",
+          "notify": true,
+          "op": "patch",
+          "value": {
+            "sync": {
+              "resist_forks_from_start": false,
+              "sync_allowed_height_from_top": 13
+            }
+          }
+        },
+        {
+          "name": "recovery_ready",
+          "op": "restart"
+        }
+      ],
+      "base": {
+        "sync": {
+          "resist_forks_from_start": false,
+          "sync_allowed_height_from_top": 3
+        }
+      },
+      "initial": {
+        "active": null,
+        "cache": {
+          "sync": {
+            "resist_forks_from_start": false,
+            "sync_allowed_height_from_top": 3
+          }
+        },
+        "depth": 3,
+        "synced": false,
+        "finalized": null,
+        "cached": 3,
+        "from_start": false,
+        "subscribed": true
+      },
+      "name": "true-newer",
+      "rows": [
+        {
+          "cache_at_notice": null,
+          "name": "initial_sync",
+          "notice": null,
+          "ok": true,
+          "op": "sync",
+          "state": {
+            "active": 3,
+            "cache": {
+              "sync": {
+                "resist_forks_from_start": false,
+                "sync_allowed_height_from_top": 3
+              }
+            },
+            "depth": 3,
+            "synced": true,
+            "finalized": 16,
+            "cached": 3,
+            "from_start": false,
+            "subscribed": false
+          }
+        },
+        {
+          "cache_at_notice": {
+            "sync": {
+              "resist_forks_from_start": false,
+              "sync_allowed_height_from_top": 11
+            }
+          },
+          "name": "override",
+          "notice": {
+            "sync": {
+              "resist_forks_from_start": false,
+              "sync_allowed_height_from_top": 11
+            }
+          },
+          "notify": true,
+          "ok": true,
+          "op": "patch",
+          "state": {
+            "active": 11,
+            "cache": {
+              "sync": {
+                "resist_forks_from_start": false,
+                "sync_allowed_height_from_top": 11
+              }
+            },
+            "depth": 11,
+            "synced": true,
+            "finalized": 8,
+            "cached": 11,
+            "from_start": false,
+            "subscribed": false
+          },
+          "value": {
+            "sync": {
+              "resist_forks_from_start": false,
+              "sync_allowed_height_from_top": 11
+            }
+          }
+        },
+        {
+          "cache_at_notice": null,
+          "name": "candidate_ready",
+          "notice": null,
+          "ok": true,
+          "op": "restart",
+          "state": {
+            "active": 11,
+            "cache": {
+              "sync": {
+                "resist_forks_from_start": false,
+                "sync_allowed_height_from_top": 11
+              }
+            },
+            "depth": 11,
+            "synced": true,
+            "finalized": 8,
+            "cached": 11,
+            "from_start": false,
+            "subscribed": true
+          }
+        },
+        {
+          "cache_at_notice": {
+            "sync": {
+              "resist_forks_from_start": true,
+              "sync_allowed_height_from_top": 7
+            }
+          },
+          "name": "candidate_published",
+          "notice": {
+            "sync": {
+              "resist_forks_from_start": true,
+              "sync_allowed_height_from_top": 7
+            }
+          },
+          "notify": true,
+          "ok": true,
+          "op": "patch",
+          "state": {
+            "active": 7,
+            "cache": {
+              "sync": {
+                "resist_forks_from_start": true,
+                "sync_allowed_height_from_top": 7
+              }
+            },
+            "depth": 7,
+            "synced": true,
+            "finalized": 12,
+            "cached": 7,
+            "from_start": true,
+            "subscribed": true
+          },
+          "value": {
+            "sync": {
+              "resist_forks_from_start": true,
+              "sync_allowed_height_from_top": 7
+            }
+          }
+        },
+        {
+          "cache_at_notice": {
+            "sync": {
+              "resist_forks_from_start": false,
+              "sync_allowed_height_from_top": 13
+            }
+          },
+          "name": "newer",
+          "notice": {
+            "sync": {
+              "resist_forks_from_start": false,
+              "sync_allowed_height_from_top": 13
+            }
+          },
+          "notify": true,
+          "ok": true,
+          "op": "patch",
+          "state": {
+            "active": 13,
+            "cache": {
+              "sync": {
+                "resist_forks_from_start": false,
+                "sync_allowed_height_from_top": 13
+              }
+            },
+            "depth": 13,
+            "synced": true,
+            "finalized": 6,
+            "cached": 13,
+            "from_start": false,
+            "subscribed": true
+          },
+          "value": {
+            "sync": {
+              "resist_forks_from_start": false,
+              "sync_allowed_height_from_top": 13
+            }
+          }
+        },
+        {
+          "cache_at_notice": null,
+          "name": "recovery_ready",
+          "notice": null,
+          "ok": true,
+          "op": "restart",
+          "state": {
+            "active": 13,
+            "cache": {
+              "sync": {
+                "resist_forks_from_start": false,
+                "sync_allowed_height_from_top": 13
+              }
+            },
+            "depth": 13,
+            "synced": true,
+            "finalized": 6,
+            "cached": 13,
+            "from_start": false,
+            "subscribed": true
+          }
+        }
+      ],
+      "synced": true,
+      "winner": "newer"
+    },
+    {
+      "actions": [
+        {
+          "name": "initial_sync",
+          "op": "sync"
+        },
+        {
+          "name": "override",
+          "notify": true,
+          "op": "patch",
+          "value": {
+            "sync": {
+              "resist_forks_from_start": false,
+              "sync_allowed_height_from_top": 11
+            }
+          }
+        },
+        {
+          "name": "candidate_ready",
+          "op": "restart"
+        },
+        {
+          "name": "candidate_published",
+          "notify": true,
+          "op": "patch",
+          "value": {
+            "sync": {
+              "resist_forks_from_start": true,
+              "sync_allowed_height_from_top": 7
+            }
+          }
+        },
+        {
+          "name": "newer",
+          "notify": true,
+          "op": "patch",
+          "value": {
+            "sync": {
+              "resist_forks_from_start": true,
+              "sync_allowed_height_from_top": 7
+            }
+          }
+        },
+        {
+          "name": "recovery_ready",
+          "op": "restart"
+        }
+      ],
+      "base": {
+        "sync": {
+          "resist_forks_from_start": false,
+          "sync_allowed_height_from_top": 3
+        }
+      },
+      "initial": {
+        "active": null,
+        "cache": {
+          "sync": {
+            "resist_forks_from_start": false,
+            "sync_allowed_height_from_top": 3
+          }
+        },
+        "depth": 3,
+        "synced": false,
+        "finalized": null,
+        "cached": 3,
+        "from_start": false,
+        "subscribed": true
+      },
+      "name": "true-same",
+      "rows": [
+        {
+          "cache_at_notice": null,
+          "name": "initial_sync",
+          "notice": null,
+          "ok": true,
+          "op": "sync",
+          "state": {
+            "active": 3,
+            "cache": {
+              "sync": {
+                "resist_forks_from_start": false,
+                "sync_allowed_height_from_top": 3
+              }
+            },
+            "depth": 3,
+            "synced": true,
+            "finalized": 16,
+            "cached": 3,
+            "from_start": false,
+            "subscribed": false
+          }
+        },
+        {
+          "cache_at_notice": {
+            "sync": {
+              "resist_forks_from_start": false,
+              "sync_allowed_height_from_top": 11
+            }
+          },
+          "name": "override",
+          "notice": {
+            "sync": {
+              "resist_forks_from_start": false,
+              "sync_allowed_height_from_top": 11
+            }
+          },
+          "notify": true,
+          "ok": true,
+          "op": "patch",
+          "state": {
+            "active": 11,
+            "cache": {
+              "sync": {
+                "resist_forks_from_start": false,
+                "sync_allowed_height_from_top": 11
+              }
+            },
+            "depth": 11,
+            "synced": true,
+            "finalized": 8,
+            "cached": 11,
+            "from_start": false,
+            "subscribed": false
+          },
+          "value": {
+            "sync": {
+              "resist_forks_from_start": false,
+              "sync_allowed_height_from_top": 11
+            }
+          }
+        },
+        {
+          "cache_at_notice": null,
+          "name": "candidate_ready",
+          "notice": null,
+          "ok": true,
+          "op": "restart",
+          "state": {
+            "active": 11,
+            "cache": {
+              "sync": {
+                "resist_forks_from_start": false,
+                "sync_allowed_height_from_top": 11
+              }
+            },
+            "depth": 11,
+            "synced": true,
+            "finalized": 8,
+            "cached": 11,
+            "from_start": false,
+            "subscribed": true
+          }
+        },
+        {
+          "cache_at_notice": {
+            "sync": {
+              "resist_forks_from_start": true,
+              "sync_allowed_height_from_top": 7
+            }
+          },
+          "name": "candidate_published",
+          "notice": {
+            "sync": {
+              "resist_forks_from_start": true,
+              "sync_allowed_height_from_top": 7
+            }
+          },
+          "notify": true,
+          "ok": true,
+          "op": "patch",
+          "state": {
+            "active": 7,
+            "cache": {
+              "sync": {
+                "resist_forks_from_start": true,
+                "sync_allowed_height_from_top": 7
+              }
+            },
+            "depth": 7,
+            "synced": true,
+            "finalized": 12,
+            "cached": 7,
+            "from_start": true,
+            "subscribed": true
+          },
+          "value": {
+            "sync": {
+              "resist_forks_from_start": true,
+              "sync_allowed_height_from_top": 7
+            }
+          }
+        },
+        {
+          "cache_at_notice": {
+            "sync": {
+              "resist_forks_from_start": true,
+              "sync_allowed_height_from_top": 7
+            }
+          },
+          "name": "newer",
+          "notice": {
+            "sync": {
+              "resist_forks_from_start": true,
+              "sync_allowed_height_from_top": 7
+            }
+          },
+          "notify": true,
+          "ok": true,
+          "op": "patch",
+          "state": {
+            "active": 7,
+            "cache": {
+              "sync": {
+                "resist_forks_from_start": true,
+                "sync_allowed_height_from_top": 7
+              }
+            },
+            "depth": 7,
+            "synced": true,
+            "finalized": 12,
+            "cached": 7,
+            "from_start": true,
+            "subscribed": true
+          },
+          "value": {
+            "sync": {
+              "resist_forks_from_start": true,
+              "sync_allowed_height_from_top": 7
+            }
+          }
+        },
+        {
+          "cache_at_notice": null,
+          "name": "recovery_ready",
+          "notice": null,
+          "ok": true,
+          "op": "restart",
+          "state": {
+            "active": 7,
+            "cache": {
+              "sync": {
+                "resist_forks_from_start": true,
+                "sync_allowed_height_from_top": 7
+              }
+            },
+            "depth": 7,
+            "synced": true,
+            "finalized": 12,
+            "cached": 7,
+            "from_start": true,
+            "subscribed": true
+          }
+        }
+      ],
+      "synced": true,
+      "winner": "same"
+    }
+  ],
+  "source_commit": "fa2a6d714e7f94c5edb508f9e04dc27b491968c6"
+}

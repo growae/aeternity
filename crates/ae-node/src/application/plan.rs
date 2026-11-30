@@ -24,6 +24,7 @@ struct Assembly {
 pub struct Rebind {
     plan: Plan,
     storage: Storage,
+    install_cache: bool,
 }
 impl Rebind {
     pub fn activate(self) -> Result<Prepared, Error> {
@@ -32,7 +33,9 @@ impl Rebind {
             .bootstrap
             .rebind(self.storage.opened())
             .map_err(|e| Error::at("database binding", e))?;
-        self.plan.assembly.finish(open, self.storage, true)
+        self.plan
+            .assembly
+            .finish(open, self.storage, self.install_cache)
     }
 }
 
@@ -129,14 +132,8 @@ impl Plan {
     // Validate without taking any live service or storage ownership. Path
     // equality is lexical and conservative; aliases require an explicit restart.
     pub fn bind(self, storage: &Storage) -> Result<Rebind, Error> {
-        if self.database() != storage.path() {
-            return Err(Error::at("database binding", "database path changed"));
-        }
-        self.bootstrap
-            .check_binding(storage.opened())
-            .map_err(|e| Error::at("database binding", e))?;
-        // A staged candidate must not publish policy changes to the live source.
-        // Changing this binding requires an owner-coordinated policy transition.
+        self.check_storage(storage)?;
+        // Ordinary embedding reassembly cannot change the lifetime seed.
         storage
             .parent()
             .check(storage.database(), self.assembly.core.resilience())
@@ -144,7 +141,52 @@ impl Plan {
         Ok(Rebind {
             plan: self,
             storage: storage.clone(),
+            install_cache: true,
         })
+    }
+    // A coordinated reload defers cache/policy publication until readiness.
+    // The guard belongs to this exact retained cache, not merely its filename.
+    pub fn bind_reload(
+        self,
+        storage: &Storage,
+        transition: &configuration::updates::Transition,
+    ) -> Result<Rebind, Error> {
+        self.check_storage(storage)?;
+        transition
+            .check_owner(&storage.configuration())
+            .map_err(|e| Error::at("configuration binding", e))?;
+        storage
+            .parent()
+            .check(storage.database(), storage.resilience().initial())
+            .map_err(|e| Error::at("policy binding", e))?;
+        Ok(Rebind {
+            plan: self,
+            storage: storage.clone(),
+            install_cache: false,
+        })
+    }
+    fn check_storage(&self, storage: &Storage) -> Result<(), Error> {
+        if self.database() != storage.path() {
+            return Err(Error::at("database binding", "database path changed"));
+        }
+        self.bootstrap
+            .check_binding(storage.opened())
+            .map_err(|e| Error::at("database binding", e))?;
+        Ok(())
+    }
+    pub(super) fn publish_reload(
+        &self,
+        previous: &Plan,
+        transition: &mut configuration::updates::Transition,
+    ) -> Result<(), Error> {
+        transition
+            .install(
+                self.assembly.configuration.clone(),
+                self.assembly.snapshot.context(),
+                previous.assembly.core.resilience(),
+                self.assembly.core.resilience(),
+            )
+            .map_err(|e| Error::at("configuration publication", e))
     }
     // Consume the staged trees on ordinary startup. Retaining a candidate for
     // later reuse is explicit: callers may clone it before opening.
