@@ -2,6 +2,9 @@ use super::*;
 use ae_codec::api::{self, ApiType};
 use serde_json::Value;
 
+#[path = "tests/mutations.rs"]
+mod mutations;
+
 #[test]
 fn operator_read_output_matches_original_erlang_handlers() {
     let fixture: Value =
@@ -45,6 +48,7 @@ fn operator_read_output_matches_original_erlang_handlers() {
             Operation::MinerGasPrice => Response::gas(
                 &ae_types::Unsigned::from_decimal(input["gas"].as_str().unwrap()).unwrap(),
             ),
+            _ => panic!("unexpected read fixture command"),
         };
         assert_eq!(
             u8::from(!response.success),
@@ -65,7 +69,7 @@ fn operator_read_output_matches_original_erlang_handlers() {
 }
 
 #[test]
-fn admin_parser_rejects_ambiguous_unbounded_and_mutating_requests_before_io() {
+fn admin_parser_rejects_ambiguous_unbounded_and_unsupported_requests_before_io() {
     for args in [
         vec![],
         vec!["tx_pool"],
@@ -79,7 +83,9 @@ fn admin_parser_rejects_ambiguous_unbounded_and_mutating_requests_before_io() {
         vec!["tx_pool", "inspect", "th_invalid"],
         vec!["tx_pool", "miner_gas_price", "get", "--show", "all"],
         vec!["tx_pool", "miner_gas_price", "set", "1000000"],
-        vec!["tx_pool", "push", "tx_invalid"],
+        vec!["tx_pool", "push", "tx_invalid", "-f", "--force"],
+        vec!["tx_pool", "push", "tx_invalid", "--force=other"],
+        vec!["tx_pool", "push", "tx_invalid", "--show", "all"],
         vec!["peers", "list", "connected"],
     ] {
         assert!(

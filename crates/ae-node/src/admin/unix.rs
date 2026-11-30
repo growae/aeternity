@@ -1,5 +1,6 @@
 use super::*;
 use crate::runtime;
+use ae_sync::blocking;
 use std::{
     fs,
     os::unix::fs::{FileTypeExt, MetadataExt, PermissionsExt},
@@ -29,6 +30,7 @@ impl Drop for SocketPath {
 pub struct Listener {
     listener: UnixListener,
     path: SocketPath,
+    cpu: blocking::Pool,
 }
 impl Listener {
     // Bind before opening the chain. Never remove an existing socket, file or
@@ -80,9 +82,12 @@ impl Listener {
             inode: metadata.ino(),
         };
         fs::set_permissions(&guard.path, fs::Permissions::from_mode(0o600))?;
+        let cpu = blocking::Pool::named("ae-admin", 2, CLIENTS, 512 << 20)
+            .map_err(|_| io::Error::other("cannot start admin preparation workers"))?;
         Ok(Self {
             listener,
             path: guard,
+            cpu,
         })
     }
     pub fn path(&self) -> &Path {
@@ -115,7 +120,7 @@ impl Listener {
                     if !socket.peer_cred().is_ok_and(|c| c.uid() == rustix::process::geteuid().as_raw()) {
                         continue;
                     }
-                    clients.spawn(serve(socket, parent.clone(), stopped.clone()));
+                    clients.spawn(serve(socket, parent.clone(), stopped.clone(), self.cpu.clone()));
                 }
             }
         };
@@ -124,11 +129,13 @@ impl Listener {
         // original generation even after caller timeout or disconnection.
         drop(self.listener);
         drop(self.path);
+        self.cpu.stop();
         while let Some(joined) = clients.join_next().await {
             if joined.is_err() && result.is_ok() {
                 result = Err(io::Error::other("admin client task failed"));
             }
         }
+        self.cpu.join().await;
         result
     }
 }
@@ -148,17 +155,17 @@ impl Server {
         self.task.await.map_err(io::Error::other)?
     }
 }
-async fn read_frame(socket: &mut UnixStream) -> io::Result<Vec<u8>> {
+async fn read_frame(socket: &mut UnixStream, maximum: usize) -> io::Result<Vec<u8>> {
     let length = socket.read_u32().await? as usize;
-    if length > FRAME_BYTES {
+    if length > maximum {
         return Err(invalid("admin frame too large"));
     }
     let mut bytes = vec![0; length];
     socket.read_exact(&mut bytes).await?;
     Ok(bytes)
 }
-async fn write_frame(socket: &mut UnixStream, bytes: &[u8]) -> io::Result<()> {
-    if bytes.len() > FRAME_BYTES {
+async fn write_frame(socket: &mut UnixStream, bytes: &[u8], maximum: usize) -> io::Result<()> {
+    if bytes.len() > maximum {
         return Err(invalid("admin frame too large"));
     }
     socket.write_u32(bytes.len() as u32).await?;
@@ -167,7 +174,7 @@ async fn write_frame(socket: &mut UnixStream, bytes: &[u8]) -> io::Result<()> {
 async fn write_response(socket: &mut UnixStream, response: Response) {
     let _ = tokio::time::timeout(IO_TIMEOUT, async {
         socket.write_u8(u8::from(!response.success)).await?;
-        write_frame(socket, response.text.as_bytes()).await
+        write_frame(socket, response.text.as_bytes(), RESPONSE_BYTES).await
     })
     .await;
 }
@@ -175,6 +182,7 @@ async fn serve(
     mut socket: UnixStream,
     parent: runtime::Handle,
     mut stopped: watch::Receiver<bool>,
+    cpu: blocking::Pool,
 ) {
     if *stopped.borrow() {
         return;
@@ -182,47 +190,98 @@ async fn serve(
     let input = tokio::select! {
         biased;
         _ = stopped.changed() => return,
-        input = tokio::time::timeout(IO_TIMEOUT, read_frame(&mut socket)) => input,
+        input = tokio::time::timeout(IO_TIMEOUT, read_frame(&mut socket, FRAME_BYTES)) => input,
     };
-    let request = match input {
-        Ok(Ok(bytes)) => serde_json::from_slice::<Vec<String>>(&bytes)
-            .map_err(io::Error::from)
-            .and_then(Request::parse),
+    let bytes = match input {
+        Ok(Ok(bytes)) => bytes,
         _ => return,
     };
-    let request = match request {
-        Ok(r) => r,
+    // The reservation covers JSON, API/RLP/state decoding, storage-record
+    // preflight and retained output. Client capacity also retains raw frames.
+    let job = cpu
+        .reserve((64 << 20) + bytes.len() * 24)
+        .and_then(|reservation| {
+            reservation.submit(move |cancel| {
+                let request = serde_json::from_slice::<Vec<String>>(&bytes)
+                    .map_err(io::Error::from)
+                    .and_then(Request::parse)
+                    .map_err(|_| Response::error("Invalid admin request"))?;
+                if *stopped.borrow() || !parent.status().ready || cancel.cancelled() {
+                    return Err(Response::error("Transaction pool unavailable"));
+                }
+                let pool = parent
+                    .worker_bindings()
+                    .and_then(|b| b.admission.current())
+                    .ok_or_else(|| Response::error("Transaction pool unavailable"))?;
+                let mutates = request.operation.mutates();
+                let operation = admission::decode(request.operation)?;
+                if request.timeout.is_zero() {
+                    return Err(Response::error(if mutates {
+                        "Admin request timed out before submission"
+                    } else {
+                        "Admin request timed out"
+                    }));
+                }
+                if *stopped.borrow() || cancel.cancelled() {
+                    return Err(Response::error("Transaction pool unavailable"));
+                }
+                Pending::submit(&pool.client, operation)
+                    .map(|pending| (pending, request.timeout, mutates))
+            })
+        });
+    let job = match job {
+        Ok(job) => job,
         Err(_) => {
-            write_response(&mut socket, Response::error("Invalid admin request")).await;
+            write_response(&mut socket, Response::error("Admin request limit reached")).await;
             return;
         }
     };
-    if *stopped.borrow() || !parent.status().ready {
-        write_response(&mut socket, Response::error("Transaction pool unavailable")).await;
-        return;
-    }
-    if request.timeout.is_zero() {
-        write_response(&mut socket, Response::error("Admin request timed out")).await;
-        return;
-    }
-    let Some(pool) = parent.worker_bindings().and_then(|b| b.admission.current()) else {
-        write_response(&mut socket, Response::error("Transaction pool unavailable")).await;
-        return;
-    };
-    let read = match Pending::submit(&pool.client, request.operation) {
-        Ok(pending) => pending.finish(),
+    let prepared = match job.retained().await {
+        Ok(prepared) => prepared,
         Err(error) => {
-            write_response(&mut socket, Response::failure(error)).await;
+            write_response(
+                &mut socket,
+                Response::error(if error == blocking::Error::Stopped {
+                    "Admin service stopped before submission"
+                } else {
+                    "Admin preparation failed; command outcome is unknown"
+                }),
+            )
+            .await;
             return;
         }
     };
-    tokio::pin!(read);
-    match tokio::time::timeout(request.timeout, &mut read).await {
-        Ok(response) => {
-            write_response(&mut socket, response.unwrap_or_else(Response::failure)).await
+    // Explicitly retain preparation credit through the eventual worker result,
+    // including socket timeout/disconnect. It must not end at CPU handoff.
+    let _credits = prepared.credits;
+    let (pending, timeout, mutates) = match prepared.value {
+        Ok(value) => value,
+        Err(response) => {
+            write_response(&mut socket, response).await;
+            return;
         }
+    };
+    respond(socket, pending.finish(), timeout, mutates).await;
+}
+async fn respond(
+    mut socket: UnixStream,
+    read: impl std::future::Future<Output = Response>,
+    timeout: Duration,
+    mutates: bool,
+) {
+    tokio::pin!(read);
+    match tokio::time::timeout(timeout, &mut read).await {
+        Ok(response) => write_response(&mut socket, response).await,
         Err(_) => {
-            write_response(&mut socket, Response::error("Admin request timed out")).await;
+            write_response(
+                &mut socket,
+                Response::error(if mutates {
+                    "Admin request timed out; transaction outcome is unknown"
+                } else {
+                    "Admin request timed out"
+                }),
+            )
+            .await;
             drop(socket);
             let _ = read.await;
         }
@@ -230,7 +289,9 @@ async fn serve(
 }
 pub async fn execute(arguments: Arguments) -> io::Result<Response> {
     let timeout = arguments.request.timeout + IO_TIMEOUT;
-    tokio::time::timeout(timeout, async {
+    let mut attempted = false;
+    let mutates = arguments.request.operation.mutates();
+    let result = tokio::time::timeout(timeout, async {
         let mut socket = UnixStream::connect(&arguments.socket).await?;
         if socket.peer_cred()?.uid() != rustix::process::geteuid().as_raw() {
             return Err(io::Error::new(
@@ -238,9 +299,11 @@ pub async fn execute(arguments: Arguments) -> io::Result<Response> {
                 "admin socket belongs to a different user",
             ));
         }
+        attempted = true;
         write_frame(
             &mut socket,
             &serde_json::to_vec(&arguments.request.arguments)?,
+            FRAME_BYTES,
         )
         .await?;
         let success = match socket.read_u8().await? {
@@ -248,10 +311,24 @@ pub async fn execute(arguments: Arguments) -> io::Result<Response> {
             1 => false,
             _ => return Err(invalid("invalid admin response status")),
         };
-        let text = String::from_utf8(read_frame(&mut socket).await?)
+        let text = String::from_utf8(read_frame(&mut socket, RESPONSE_BYTES).await?)
             .map_err(|_| invalid("invalid admin response encoding"))?;
         Ok(Response { success, text })
     })
     .await
-    .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "admin socket timed out"))?
+    .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "admin socket timed out"))
+    .and_then(|result| result);
+    result.map_err(|error| {
+        if mutates && attempted {
+            io::Error::new(
+                error.kind(),
+                format!("Admin response unavailable; transaction outcome is unknown: {error}"),
+            )
+        } else {
+            error
+        }
+    })
 }
+
+#[cfg(test)]
+mod tests;

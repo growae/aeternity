@@ -2,6 +2,8 @@
 // Copyright (c) Aeternity developers. ISC: repository LICENSE.
 #[cfg(unix)]
 use ae_storage::pool::{Failure, worker};
+#[cfg(unix)]
+mod admission;
 use ae_types::Hash256;
 use std::{ffi::OsString, io, path::PathBuf, time::Duration};
 
@@ -14,8 +16,10 @@ mod unsupported;
 #[cfg(not(unix))]
 pub use unsupported::{Listener, Server, execute};
 
-pub const USAGE: &str = "ae-node admin --socket PATH tx_pool size [--show all|visited|not_visited] [-t MILLISECONDS]\n       ae-node admin --socket PATH tx_pool inspect HASH [-t MILLISECONDS]\n       ae-node admin --socket PATH tx_pool miner_gas_price get [-t MILLISECONDS]\nEnable the local Unix socket with --admin-socket PATH in an existing private directory (mode 0700). The timeout defaults to 10000 ms and is limited to 60000 ms. These commands read the live transaction pool.";
-const FRAME_BYTES: usize = 4096;
+pub const USAGE: &str = "ae-node admin --socket PATH tx_pool size [--show all|visited|not_visited] [-t MILLISECONDS]\n       ae-node admin --socket PATH tx_pool inspect HASH [-t MILLISECONDS]\n       ae-node admin --socket PATH tx_pool miner_gas_price get [-t MILLISECONDS]\n       ae-node admin --socket PATH tx_pool push TRANSACTION [-f|--force] [-t MILLISECONDS]\n       ae-node admin --socket PATH tx_pool delete HASH [-t MILLISECONDS]\nEnable the local Unix socket with --admin-socket PATH in an existing private directory (mode 0700). The timeout defaults to 10000 ms and is limited to 60000 ms. --force bypasses normal pool admission checks, including signature and fee checks, and permits deleted transactions to reenter. Block validation still applies. A lost response or a timeout after submission does not cancel the command; do not automatically repeat it.";
+const FRAME_BYTES: usize = 16 << 20;
+#[cfg(unix)]
+const RESPONSE_BYTES: usize = 4096;
 #[cfg(unix)]
 const IO_TIMEOUT: Duration = Duration::from_secs(10);
 #[cfg(unix)]
@@ -27,11 +31,19 @@ enum Selection {
     Visited,
     NotVisited,
 }
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 enum Operation {
     Size(Selection),
     Inspect(Hash256),
     MinerGasPrice,
+    Delete(Hash256),
+    Push { encoded: String, force: bool },
+}
+impl Operation {
+    #[cfg(unix)]
+    fn mutates(&self) -> bool {
+        matches!(self, Self::Delete(_) | Self::Push { .. })
+    }
 }
 #[derive(Debug)]
 pub struct Arguments {
@@ -88,9 +100,34 @@ impl Request {
         let mut positional = Vec::new();
         let mut show = None;
         let mut timeout = None;
-        let mut args = arguments[1..].iter();
+        let mut force = None;
+        let mut args = arguments[1..].iter().peekable();
         while let Some(arg) = args.next() {
             match arg.as_str() {
+                "-f" | "--force" => {
+                    let value = match args.peek().map(|s| s.as_str()) {
+                        Some("true" | "false") => args.next().is_some_and(|s| s == "true"),
+                        _ => true,
+                    };
+                    if force.replace(value).is_some() {
+                        return Err(invalid("duplicate --force"));
+                    }
+                }
+                value if value.starts_with("--force=") => {
+                    let value = match &value[8..] {
+                        "true" => true,
+                        "false" => false,
+                        _ => return Err(invalid("invalid --force value")),
+                    };
+                    if force.replace(value).is_some() {
+                        return Err(invalid("duplicate --force"));
+                    }
+                }
+                value if value.starts_with("--show=") => {
+                    if show.replace(&value[7..]).is_some() {
+                        return Err(invalid("duplicate --show"));
+                    }
+                }
                 "--show" => {
                     let value = args.next().ok_or_else(|| invalid("missing --show value"))?;
                     if show.replace(value.as_str()).is_some() {
@@ -111,22 +148,36 @@ impl Request {
             }
         }
         let operation = match positional.as_slice() {
-            ["size"] => Operation::Size(match show.unwrap_or("all") {
+            ["size"] if force.is_none() => Operation::Size(match show.unwrap_or("all") {
                 "all" => Selection::All,
                 "visited" => Selection::Visited,
                 "not_visited" => Selection::NotVisited,
                 _ => return Err(invalid("unsupported pool selection")),
             }),
-            ["inspect", hash] if show.is_none() => {
+            [command @ ("inspect" | "delete"), hash] if show.is_none() && force.is_none() => {
+                if hash.len() > 64 {
+                    return Err(invalid("Decode error, the tx_hash is invalid"));
+                }
                 let bytes = ae_codec::api::decode_as(ae_codec::api::ApiType::TxHash, hash)
                     .map_err(|_| invalid("Decode error, the tx_hash is invalid"))?;
-                Operation::Inspect(Hash256(
+                let hash = Hash256(
                     bytes
                         .try_into()
                         .map_err(|_| invalid("Decode error, the tx_hash is invalid"))?,
-                ))
+                );
+                if *command == "delete" {
+                    Operation::Delete(hash)
+                } else {
+                    Operation::Inspect(hash)
+                }
             }
-            ["miner_gas_price", "get"] if show.is_none() => Operation::MinerGasPrice,
+            ["miner_gas_price", "get"] if show.is_none() && force.is_none() => {
+                Operation::MinerGasPrice
+            }
+            ["push", encoded] if show.is_none() => Operation::Push {
+                encoded: (*encoded).to_owned(),
+                force: force.unwrap_or(false),
+            },
             _ => return Err(invalid("unsupported admin command or option")),
         };
         Ok(Self {
@@ -190,31 +241,58 @@ enum Pending {
     Size(worker::Ticket<ae_storage::pool::Inspection>, Selection),
     Inspect(worker::Ticket<ae_mempool::pool::Inspection>),
     Gas(worker::Ticket<worker::accounts::Retained<ae_storage::pool::PolicySettings>>),
+    Push(worker::Ticket<ae_storage::pool::Submission>),
+    Delete(worker::Ticket<()>),
 }
 #[cfg(unix)]
 impl Pending {
     // Capture and submit exactly once before installing the response timer.
-    // Settling a timed-out future must never start a previously unpolled read.
-    fn submit(pool: &worker::Client, operation: Operation) -> Result<Self, worker::Error> {
+    // Settling a timed-out future must never start previously unpolled work.
+    fn submit(pool: &worker::Client, operation: admission::Decoded) -> Result<Self, Response> {
+        use admission::Decoded;
         Ok(match operation {
-            Operation::Size(show) => Self::Size(pool.inspection()?, show),
-            Operation::Inspect(hash) => Self::Inspect(pool.inspect(hash)?),
-            Operation::MinerGasPrice => Self::Gas(pool.policy_settings(1024)?),
+            Decoded::Size(show) => Self::Size(pool.inspection().map_err(Response::failure)?, show),
+            Decoded::Inspect(hash) => Self::Inspect(pool.inspect(hash).map_err(Response::failure)?),
+            Decoded::MinerGasPrice => {
+                Self::Gas(pool.policy_settings(1024).map_err(Response::failure)?)
+            }
+            Decoded::Delete(hash) => Self::Delete(pool.delete(hash).map_err(Response::failure)?),
+            Decoded::Push { transaction, force } => Self::Push(
+                if force {
+                    pool.force_push(transaction)
+                } else {
+                    pool.push(transaction, ae_mempool::pool::Event::Created, false)
+                }
+                .map_err(admission::push_failure)?,
+            ),
         })
     }
-    async fn finish(self) -> Result<Response, worker::Error> {
-        Ok(match self {
-            Self::Size(ticket, show) => {
-                let info = ticket.await?;
-                Response::size(info.active, info.visited, show)
-            }
-            Self::Inspect(ticket) => Response::inspection(ticket.await?),
+    async fn finish(self) -> Response {
+        let result = match self {
+            Self::Size(ticket, show) => ticket
+                .await
+                .map(|info| Response::size(info.active, info.visited, show)),
+            Self::Inspect(ticket) => ticket.await.map(Response::inspection),
             Self::Gas(ticket) => {
                 // Bound conversion; keep reply credit until materialization.
-                let policy = ticket.await?;
-                Response::gas(&policy.value.minimum_miner_gas_price)
+                ticket
+                    .await
+                    .map(|policy| Response::gas(&policy.value.minimum_miner_gas_price))
             }
-        })
+            Self::Push(ticket) => {
+                return match ticket.await {
+                    Ok(_) => admission::pushed(),
+                    Err(error) => admission::mutation_failure(error, true),
+                };
+            }
+            Self::Delete(ticket) => {
+                return match ticket.await {
+                    Ok(()) => admission::deleted(),
+                    Err(error) => admission::mutation_failure(error, false),
+                };
+            }
+        };
+        result.unwrap_or_else(Response::failure)
     }
 }
 

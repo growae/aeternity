@@ -5,6 +5,8 @@ use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
     net::UnixStream,
 };
+#[path = "admin/mutations.rs"]
+mod mutations;
 #[path = "../../common/admin_socket.rs"]
 mod socket;
 

@@ -1,5 +1,7 @@
 use super::*;
 use std::os::unix::fs::{PermissionsExt, symlink};
+#[path = "admin/mutations.rs"]
+mod mutations;
 #[path = "../common/admin_socket.rs"]
 mod socket;
 
