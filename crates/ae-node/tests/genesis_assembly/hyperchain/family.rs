@@ -111,6 +111,27 @@ async fn application_assembly(persist: bool, rebind: bool) {
     let workers = h.hyperchain().unwrap().workers().unwrap();
     let keys = workers.bindings().keys.as_ref().unwrap().current().unwrap();
     assert!(keys.peer_identity().unwrap().await.is_ok());
+    let policy = workers.bindings().resilience.unwrap().current().unwrap();
+    let source = storage.resilience();
+    let old_importer = h.importer().unwrap();
+    let policy_before = if rebind {
+        source
+            .configure(ae_chain::resilience::Config {
+                depth: 0,
+                from_start: true,
+            })
+            .unwrap();
+        assert_eq!(
+            source.notify_sync_done(),
+            ae_sync::resilience::Delivery::Accepted
+        );
+        let snapshot = policy.snapshot().unwrap().await.unwrap();
+        assert!(snapshot.policy.state.synchronized());
+        assert_eq!(snapshot.policy.state.recorded_active(), Some(0));
+        Some(snapshot)
+    } else {
+        None
+    };
     let candidate = if rebind {
         workers
             .bindings()
@@ -151,7 +172,20 @@ async fn application_assembly(persist: bool, rebind: bool) {
     assert!(h.hyperchain().unwrap().workers().is_none());
     assert_eq!(lab.temp.0.join("application-chain").exists(), persist);
     drop(exit);
+    assert!(matches!(
+        old_importer.import_block(vec![], 0),
+        Err(ae_sync::chain::Error::Closed)
+    ));
+    drop(old_importer);
+    assert!(policy.snapshot().is_err());
+    assert!(!source.is_closed());
     if let Some(candidate) = candidate {
+        let policy_before = policy_before.unwrap();
+        assert_eq!(source.snapshot().unwrap(), policy_before.policy);
+        assert_eq!(
+            source.notify_sync_done(),
+            ae_sync::resilience::Delivery::Unavailable
+        );
         let prepared = candidate.activate().unwrap();
         assert!(Arc::ptr_eq(prepared.configured().chain().database(), &db));
         let mut running = prepared.launch().unwrap();
@@ -161,6 +195,19 @@ async fn application_assembly(persist: bool, rebind: bool) {
             .unwrap();
         assert_eq!(http.len(), 4);
         let workers = running.handle().hyperchain().unwrap().workers().unwrap();
+        let policy_after = workers
+            .bindings()
+            .resilience
+            .unwrap()
+            .current()
+            .unwrap()
+            .snapshot()
+            .unwrap()
+            .await
+            .unwrap();
+        assert_eq!(policy_after.configuration, policy_before.configuration);
+        assert_eq!(policy_after.policy.state, policy_before.policy.state);
+        assert_eq!(policy_after.sync_callbacks, 0);
         assert_eq!(
             workers
                 .bindings()
@@ -182,6 +229,8 @@ async fn application_assembly(persist: bool, rebind: bool) {
         assert!(exit.status().joined && exit.status().failure.is_none());
         assert!(http.iter().all(|h| h.status().joined));
     }
+    drop(storage);
+    assert!(source.is_closed());
 }
 
 fn prepare(lab: &Hc, resources: Resources) -> node::Prepared {

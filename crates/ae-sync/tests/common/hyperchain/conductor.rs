@@ -78,6 +78,7 @@ pub fn config(node: &Node, producing: bool) -> conductor::Config {
         admission: Default::default(),
         snapshots: Default::default(),
         resilience: None,
+        resilience_parent: None,
         gossip: Default::default(),
         parent: conductor::ParentConfig {
             pins: None,

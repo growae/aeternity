@@ -31,6 +31,7 @@ pub enum Error {
     Worker(Fault),
     Storage(repository::Error),
     Closed,
+    Binding,
     Revision,
 }
 impl From<Fault> for Error {
@@ -177,6 +178,33 @@ impl Drop for Owner {
     fn drop(&mut self) {
         self.storage.take();
         self.source.0.changed.send_replace(());
+    }
+}
+// Runtime generations share this parent explicitly. Sources and worker clients
+// still borrow its lifetime; retaining a client cannot keep the policy alive.
+#[derive(Clone)]
+pub struct Parent(Arc<Owner>);
+impl Parent {
+    pub fn new(db: Arc<Database>, config: Config) -> Result<Self, Error> {
+        Ok(Self(Arc::new(Owner::new(db, config)?)))
+    }
+    pub fn source(&self) -> Source {
+        self.0.source()
+    }
+    pub fn check(&self, db: &Arc<Database>, initial: policy::Config) -> Result<(), Error> {
+        let source = &self.0.source;
+        source.open()?;
+        if !source.uses_database(db) || source.initial() != initial {
+            return Err(Error::Binding);
+        }
+        Ok(())
+    }
+}
+impl std::fmt::Debug for Parent {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ResilienceParent")
+            .field("initial", &self.0.source.initial())
+            .finish_non_exhaustive()
     }
 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

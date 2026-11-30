@@ -50,6 +50,7 @@ pub struct Config {
     pub admission: chain::Config,
     pub snapshots: snapshots::Config,
     pub resilience: Option<resilience::Config>,
+    pub resilience_parent: Option<resilience::Parent>,
     pub gossip: pool::worker::GossipCache,
     pub parent: ParentConfig,
     pub events_per_step: usize,
@@ -249,7 +250,7 @@ struct Services<O: MapOrder + Clone + Send + Sync + 'static> {
     pinning: Option<pinning::Service>,
     consensus: supervision::Supervisor<O>,
     parent_utilities: Option<parent::Client<O>>,
-    resilience: Option<resilience::Owner>,
+    resilience: Option<resilience::Parent>,
     resilience_worker: Option<resilience::Worker>,
     resilience_config: Option<resilience::Config>,
     source: events::Reader,
@@ -332,15 +333,24 @@ impl<O: MapOrder + Clone + Send + Sync + 'static> Conductor<O> {
         }
         // Install the policy parent before capturing the importer's scope.
         // Its child may later move to optional-worker supervision; the policy
-        // parent remains with this producer generation throughout child gaps.
-        let resilience = config
-            .resilience
-            .map(|c| resilience::Owner::new(database.clone(), c))
-            .transpose()
-            .map_err(Error::Resilience)?;
+        // parent remains alive throughout child gaps. An application can retain
+        // it across joined conductor generations without resetting its state.
+        let resilience = match (config.resilience_parent.take(), config.resilience) {
+            (Some(parent), Some(c)) => {
+                parent
+                    .check(&database, c.initial)
+                    .map_err(Error::Resilience)?;
+                Some(parent)
+            }
+            (None, Some(c)) => {
+                Some(resilience::Parent::new(database.clone(), c).map_err(Error::Resilience)?)
+            }
+            (None, None) => None,
+            (Some(_), None) => return Err(Error::Configuration),
+        };
         let resilience_worker = resilience
             .as_ref()
-            .map(resilience::Owner::start)
+            .map(|p| resilience::Worker::spawn(p.source(), config.resilience.unwrap().queue))
             .transpose()
             .map_err(Error::Resilience)?;
         let events = database.events();

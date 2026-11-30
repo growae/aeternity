@@ -189,6 +189,7 @@ impl Prepared {
             admission: Default::default(),
             snapshots: Default::default(),
             resilience: Some(Default::default()),
+            resilience_parent: None,
             gossip: Default::default(),
             parent: conductor::ParentConfig {
                 pins: None,

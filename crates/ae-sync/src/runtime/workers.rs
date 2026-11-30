@@ -22,6 +22,7 @@ pub struct Config {
     pub analytics: Option<analytics::Config>,
     pub pool_gc: Option<pool_gc::Config>,
     pub resilience: Option<resilience::Config>,
+    pub resilience_parent: Option<resilience::Parent>,
     pub capabilities: Option<capabilities::Config>,
     pub keys: Option<crate::keys::Config>,
     pub pool: pool::Config,
@@ -38,6 +39,7 @@ impl Default for Config {
             analytics: None,
             pool_gc: Some(Default::default()),
             resilience: Some(Default::default()),
+            resilience_parent: None,
             capabilities: Some(Default::default()),
             keys: None,
             pool: Default::default(),
@@ -239,6 +241,17 @@ fn create_inner(
 ) -> Result<(Handle, Service), Error> {
     if config.poll.is_zero() || config.poll > Duration::from_secs(1) {
         return Err(Error::Configuration);
+    }
+    if let Some(parent) = &config.resilience_parent {
+        if external.is_some() {
+            return Err(Error::Configuration);
+        }
+        parent
+            .check(
+                &database,
+                config.resilience.ok_or(Error::Configuration)?.initial,
+            )
+            .map_err(|_| Error::Configuration)?;
     }
     let upnp_listener = config.upnp.as_mut().map(|config| {
         let listener = upnp::ListenerSource::default();
@@ -491,6 +504,7 @@ impl Service {
             .resilience_owner
             .as_ref()
             .map(|o| o.source())
+            .or_else(|| self.config.resilience_parent.as_ref().map(|p| p.source()))
             .or_else(|| self.external.as_ref().and_then(|e| e.resilience.clone()));
         let initial_resilience = if child == Child::Resilience {
             self.external

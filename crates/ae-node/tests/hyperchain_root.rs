@@ -100,6 +100,7 @@ fn configuration(node: &Node, cache: pool::worker::GossipCache) -> conductor::Co
         admission: Default::default(),
         snapshots: Default::default(),
         resilience: Some(Default::default()),
+        resilience_parent: None,
         gossip: cache,
         parent: conductor::ParentConfig {
             pins: None,

@@ -132,6 +132,12 @@ impl Plan {
         self.bootstrap
             .check_binding(storage.opened())
             .map_err(|e| Error::at("database binding", e))?;
+        // A staged candidate must not publish policy changes to the live source.
+        // Changing this binding requires an owner-coordinated policy transition.
+        storage
+            .parent()
+            .check(storage.database(), self.assembly.core.resilience())
+            .map_err(|e| Error::at("policy binding", e))?;
         Ok(Rebind {
             plan: self,
             storage: storage.clone(),
@@ -150,7 +156,11 @@ impl Plan {
         let open = bootstrap
             .open(&assembly.options.database, assembly.options.storage.clone())
             .map_err(|e| Error::at("database", e))?;
-        let storage = Storage::new(open.chain(), assembly.options.database.clone());
+        let storage = Storage::new(
+            open.chain(),
+            assembly.options.database.clone(),
+            assembly.core.resilience(),
+        )?;
         assembly.finish(open, storage)
     }
 }
@@ -208,6 +218,7 @@ impl Assembly {
         settings
             .apply_core(&core)
             .map_err(|e| Error::at("core services", e))?;
+        settings.retain_resilience(storage.parent());
         node.configure_network(&resolved, &mut settings)
             .map_err(|e| Error::at("network configuration", e))?;
         node.configure_optional_network(&resolved, &mut settings)

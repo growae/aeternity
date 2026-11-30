@@ -35,6 +35,15 @@ fn pow<P>(core: &Core, target: &mut crate::pow::Config<P>) -> Result<(), Error> 
     Ok(())
 }
 impl Settings {
+    pub(crate) fn retain_resilience(&mut self, parent: &ae_sync::resilience::Parent) {
+        match self {
+            Self::Cuckoo(s) | Self::OnDemandAutomatic(s) => {
+                s.config.workers.resilience_parent = Some(parent.clone());
+            }
+            Self::OnDemand(s) => s.config.workers.resilience_parent = Some(parent.clone()),
+            Self::Hyperchain(s) => s.runtime.resilience_parent = Some(parent.clone()),
+        }
+    }
     pub fn apply_network(&mut self, network: &crate::configuration::network::Network) {
         match self {
             Self::Cuckoo(s) | Self::OnDemandAutomatic(s) => {

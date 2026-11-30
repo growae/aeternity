@@ -5,6 +5,41 @@ use std::{sync::mpsc, time::Duration};
 fn snapshot(client: &Client) -> Snapshot {
     client.snapshot().unwrap().blocking_wait().unwrap()
 }
+
+#[test]
+fn shared_parent_checks_binding_and_closes_only_after_its_last_owner() {
+    let node = Node::new();
+    let other = Node::new();
+    let config = Config::default();
+    let parent = Parent::new(node.db.clone(), config).unwrap();
+    let retained = parent.clone();
+    let source = parent.source();
+    assert_eq!(parent.check(&node.db, config.initial), Ok(()));
+    assert_eq!(parent.check(&other.db, config.initial), Err(Error::Binding));
+    assert_eq!(
+        parent.check(&node.db, policy::Config::default()),
+        Err(Error::Binding)
+    );
+    let worker = Worker::spawn(source.clone(), config.queue).unwrap();
+    let client = worker.client();
+    assert!(matches!(
+        Worker::spawn(source.clone(), config.queue),
+        Err(Error::Storage(repository::Error::PolicyOwned))
+    ));
+    drop(parent);
+    assert_eq!(source.notify_sync_done(), Delivery::Accepted);
+    assert!(snapshot(&client).policy.state.synchronized());
+    worker.shutdown().unwrap();
+    assert!(!source.is_closed());
+    assert!(source.snapshot().unwrap().state.synchronized());
+    drop(retained);
+    assert!(source.is_closed());
+    assert!(client.snapshot().is_err());
+    assert_eq!(
+        node.db.view().unwrap().resilience().state,
+        Default::default()
+    );
+}
 fn gate(client: &Client, panic: bool) -> (Ticket<()>, mpsc::Sender<()>) {
     let (entered, ready) = mpsc::sync_channel(1);
     let (release, wait) = mpsc::channel();
