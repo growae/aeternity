@@ -181,6 +181,7 @@ impl<O: MapOrder + Clone + Send + Sync + 'static> Service<O> {
                 }
             }
             control::Kind::Register(request) => drop(request),
+            control::Kind::Consensus(request) => drop(request),
             control::Kind::Import(request) => {
                 if request.dispatched() {
                     imports.push(*request);

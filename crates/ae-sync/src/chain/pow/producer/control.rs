@@ -140,6 +140,7 @@ pub(super) enum Kind {
     Explicit(Request),
     Stratum(Box<Stratum>),
     Register(Box<super::stratum::Register>),
+    Consensus(super::consensus::Request),
     Import(Box<super::intake::Request>),
 }
 pub(super) struct Stratum {

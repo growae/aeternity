@@ -18,6 +18,7 @@ use std::{
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
+pub mod consensus;
 pub mod control;
 pub(in crate::chain) mod intake;
 pub mod mining;
@@ -477,7 +478,7 @@ impl Worker {
         activated: bool,
     ) -> Result<Self, Error> {
         if let Some(commands) = &commands {
-            if importer.algorithm() != ae_protocol::ConsensusAlgorithm::OnDemand
+            if !importer.has_algorithm(ae_protocol::ConsensusAlgorithm::OnDemand)
                 || commands.config.controller.beneficiary
                     != mining.as_ref().map(|m| m.config.beneficiary)
                 || mining.as_ref().is_some_and(|m| {

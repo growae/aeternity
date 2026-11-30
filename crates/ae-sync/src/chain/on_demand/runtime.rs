@@ -62,6 +62,7 @@ pub enum Error {
     Binding,
     Configuration,
     BeneficiaryNotConfigured,
+    UnsupportedConsensus,
     Stopped,
     RecoveryRequired,
     Time,
@@ -237,10 +238,12 @@ impl<O: MapOrder + Clone + Send + Sync + 'static> Controller<O> {
         let chain::strategy::Strategy::Pow(profile) = &importer.context.strategy else {
             return Err(Error::Binding);
         };
-        if profile.identity.algorithm != ConsensusAlgorithm::OnDemand
-            || !snapshots.uses_database(db)
-            || !pool.uses_database(db)
-        {
+        let supported = if producer.is_some() {
+            importer.has_algorithm(ConsensusAlgorithm::OnDemand)
+        } else {
+            profile.identity.algorithm == ConsensusAlgorithm::OnDemand
+        };
+        if !supported || !snapshots.uses_database(db) || !pool.uses_database(db) {
             return Err(Error::Binding);
         }
         importer.check_open().map_err(Error::AdmissionStart)?;
@@ -372,6 +375,7 @@ impl<O: MapOrder + Clone + Send + Sync + 'static> Controller<O> {
         };
         let result = catch_unwind(AssertUnwindSafe(|| {
             host.check().map_err(control::Error::Host)?;
+            host.consensus().map_err(control::Error::Host)?;
             Ok(control::run(command, &mut host, limits))
         }));
         let command = match result {
@@ -491,6 +495,30 @@ impl<O: MapOrder + Clone + Send + Sync + 'static> Runtime<'_, O> {
     }
     fn time(&self) -> Result<u64, Error> {
         u64::try_from(self.owner.clock.unix_millis()).map_err(|_| Error::Time)
+    }
+    fn consensus(&self) -> Result<(), Error> {
+        let Ownership::Shared { producer, .. } = &self.owner.ownership else {
+            return Ok(());
+        };
+        let query = loop {
+            self.check()?;
+            if let Some(query) = producer.query_consensus().map_err(Error::Producer)? {
+                break query;
+            }
+            pause();
+        };
+        loop {
+            self.check()?;
+            if let Some(result) = query.poll() {
+                // Native consensus_request selects its module once. Later
+                // commands query again; suboperations retain this selection.
+                return match result.map_err(Error::Producer)?.algorithm {
+                    ConsensusAlgorithm::OnDemand => Ok(()),
+                    _ => Err(Error::UnsupportedConsensus),
+                };
+            }
+            pause();
+        }
     }
     fn events(&mut self) -> Result<(), Error> {
         self.check()?;

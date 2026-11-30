@@ -5,6 +5,8 @@ use ae_types::Hash256;
 
 const WALL: u64 = u64::MAX - 600_000;
 
+mod commands;
+
 fn native_module(kind: &str, switch: u64, height: u64) -> ae_protocol::ConsensusAlgorithm {
     let native: serde_json::Value = serde_json::from_str(include_str!(
         "../../../../../../tests/fixtures/erlang_active_consensus.json"

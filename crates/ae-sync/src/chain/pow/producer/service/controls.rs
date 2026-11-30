@@ -90,6 +90,10 @@ impl<O: MapOrder + Clone + Send + Sync + 'static> Service<O> {
                         self.control_results.push_back(request.complete(result))
                     }
                     control::Kind::Import(request) => request.complete(),
+                    control::Kind::Consensus(request) => request.complete(consensus::Snapshot {
+                        algorithm: self.status.active_consensus,
+                        observed_revision: self.cursor.revision(),
+                    }),
                     _ => (),
                 }
             }
@@ -194,6 +198,7 @@ impl<O: MapOrder + Clone + Send + Sync + 'static> Service<O> {
                 return Ok(Some(Ok(self.applied(false))));
             }
             control::Kind::Explicit(request) => request.accepted.command,
+            control::Kind::Consensus(_) => return Ok(Some(Ok(self.applied(false)))),
             control::Kind::Import(request) => {
                 if !request.started() {
                     request.dispatch();

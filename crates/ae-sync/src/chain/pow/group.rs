@@ -362,7 +362,7 @@ impl<O: MapOrder + Clone + Send + Sync + 'static> Worker<O> {
         if importer.consensus() != ae_protocol::ConsensusType::Pow
             || config.generator.preparation.micro_cycle_ms != config.producer.micro_cycle_ms
             || (commands.is_some()
-                && importer.algorithm() != ae_protocol::ConsensusAlgorithm::OnDemand)
+                && !importer.has_algorithm(ae_protocol::ConsensusAlgorithm::OnDemand))
         {
             return Err(Error::Binding);
         }

@@ -330,6 +330,18 @@ impl<O: MapOrder + Send + Sync + 'static> Importer<O> {
             strategy::Strategy::Hyperchain(_) => ae_protocol::ConsensusAlgorithm::Hyperchain,
         }
     }
+    pub(crate) fn has_algorithm(&self, algorithm: ae_protocol::ConsensusAlgorithm) -> bool {
+        match &self.context.strategy {
+            strategy::Strategy::Pow(profile) => profile
+                .identity
+                .consensus_schedule()
+                .iter()
+                .any(|(_, entry)| *entry == algorithm),
+            strategy::Strategy::Hyperchain(_) => {
+                algorithm == ae_protocol::ConsensusAlgorithm::Hyperchain
+            }
+        }
+    }
     pub(crate) fn stop_owned(&self) {
         if self.owns_shutdown {
             self.stop();
