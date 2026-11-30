@@ -1,0 +1,2591 @@
+{
+  "rows": [
+    {
+      "chunks": [
+        "",
+        "\u0000"
+      ],
+      "cols": 80,
+      "history": [],
+      "name": "control-0-''",
+      "tty": true,
+      "native": {
+        "kind": "more",
+        "before": "",
+        "after": "",
+        "history_before": [],
+        "history_after": []
+      }
+    },
+    {
+      "chunks": [
+        "abc",
+        "\u0000"
+      ],
+      "cols": 80,
+      "history": [],
+      "name": "control-0-'abc'",
+      "tty": true,
+      "native": {
+        "kind": "more",
+        "before": "abc",
+        "after": "",
+        "history_before": [],
+        "history_after": []
+      }
+    },
+    {
+      "chunks": [
+        "abc\u0002",
+        "\u0000"
+      ],
+      "cols": 80,
+      "history": [],
+      "name": "control-0-'abc\\x02'",
+      "tty": true,
+      "native": {
+        "kind": "more",
+        "before": "ab",
+        "after": "c",
+        "history_before": [],
+        "history_after": []
+      }
+    },
+    {
+      "chunks": [
+        "",
+        "\u0001"
+      ],
+      "cols": 80,
+      "history": [],
+      "name": "control-1-''",
+      "tty": true,
+      "native": {
+        "kind": "more",
+        "before": "",
+        "after": "",
+        "history_before": [],
+        "history_after": []
+      }
+    },
+    {
+      "chunks": [
+        "abc",
+        "\u0001"
+      ],
+      "cols": 80,
+      "history": [],
+      "name": "control-1-'abc'",
+      "tty": true,
+      "native": {
+        "kind": "more",
+        "before": "",
+        "after": "abc",
+        "history_before": [],
+        "history_after": []
+      }
+    },
+    {
+      "chunks": [
+        "abc\u0002",
+        "\u0001"
+      ],
+      "cols": 80,
+      "history": [],
+      "name": "control-1-'abc\\x02'",
+      "tty": true,
+      "native": {
+        "kind": "more",
+        "before": "",
+        "after": "abc",
+        "history_before": [],
+        "history_after": []
+      }
+    },
+    {
+      "chunks": [
+        "",
+        "\u0002"
+      ],
+      "cols": 80,
+      "history": [],
+      "name": "control-2-''",
+      "tty": true,
+      "native": {
+        "kind": "more",
+        "before": "",
+        "after": "",
+        "history_before": [],
+        "history_after": []
+      }
+    },
+    {
+      "chunks": [
+        "abc",
+        "\u0002"
+      ],
+      "cols": 80,
+      "history": [],
+      "name": "control-2-'abc'",
+      "tty": true,
+      "native": {
+        "kind": "more",
+        "before": "ab",
+        "after": "c",
+        "history_before": [],
+        "history_after": []
+      }
+    },
+    {
+      "chunks": [
+        "abc\u0002",
+        "\u0002"
+      ],
+      "cols": 80,
+      "history": [],
+      "name": "control-2-'abc\\x02'",
+      "tty": true,
+      "native": {
+        "kind": "more",
+        "before": "a",
+        "after": "bc",
+        "history_before": [],
+        "history_after": []
+      }
+    },
+    {
+      "chunks": [
+        "",
+        "\u0003"
+      ],
+      "cols": 80,
+      "history": [],
+      "name": "control-3-''",
+      "tty": true,
+      "native": {
+        "kind": "cancel"
+      }
+    },
+    {
+      "chunks": [
+        "abc",
+        "\u0003"
+      ],
+      "cols": 80,
+      "history": [],
+      "name": "control-3-'abc'",
+      "tty": true,
+      "native": {
+        "kind": "cancel"
+      }
+    },
+    {
+      "chunks": [
+        "abc\u0002",
+        "\u0003"
+      ],
+      "cols": 80,
+      "history": [],
+      "name": "control-3-'abc\\x02'",
+      "tty": true,
+      "native": {
+        "kind": "cancel"
+      }
+    },
+    {
+      "chunks": [
+        "",
+        "\u0004"
+      ],
+      "cols": 80,
+      "history": [],
+      "name": "control-4-''",
+      "tty": true,
+      "native": {
+        "kind": "stop"
+      }
+    },
+    {
+      "chunks": [
+        "abc",
+        "\u0004"
+      ],
+      "cols": 80,
+      "history": [],
+      "name": "control-4-'abc'",
+      "tty": true,
+      "native": {
+        "kind": "more",
+        "before": "abc",
+        "after": "",
+        "history_before": [],
+        "history_after": []
+      }
+    },
+    {
+      "chunks": [
+        "abc\u0002",
+        "\u0004"
+      ],
+      "cols": 80,
+      "history": [],
+      "name": "control-4-'abc\\x02'",
+      "tty": true,
+      "native": {
+        "kind": "more",
+        "before": "ab",
+        "after": "",
+        "history_before": [],
+        "history_after": []
+      }
+    },
+    {
+      "chunks": [
+        "",
+        "\u0005"
+      ],
+      "cols": 80,
+      "history": [],
+      "name": "control-5-''",
+      "tty": true,
+      "native": {
+        "kind": "more",
+        "before": "",
+        "after": "",
+        "history_before": [],
+        "history_after": []
+      }
+    },
+    {
+      "chunks": [
+        "abc",
+        "\u0005"
+      ],
+      "cols": 80,
+      "history": [],
+      "name": "control-5-'abc'",
+      "tty": true,
+      "native": {
+        "kind": "more",
+        "before": "abc",
+        "after": "",
+        "history_before": [],
+        "history_after": []
+      }
+    },
+    {
+      "chunks": [
+        "abc\u0002",
+        "\u0005"
+      ],
+      "cols": 80,
+      "history": [],
+      "name": "control-5-'abc\\x02'",
+      "tty": true,
+      "native": {
+        "kind": "more",
+        "before": "abc",
+        "after": "",
+        "history_before": [],
+        "history_after": []
+      }
+    },
+    {
+      "chunks": [
+        "",
+        "\u0006"
+      ],
+      "cols": 80,
+      "history": [],
+      "name": "control-6-''",
+      "tty": true,
+      "native": {
+        "kind": "more",
+        "before": "",
+        "after": "",
+        "history_before": [],
+        "history_after": []
+      }
+    },
+    {
+      "chunks": [
+        "abc",
+        "\u0006"
+      ],
+      "cols": 80,
+      "history": [],
+      "name": "control-6-'abc'",
+      "tty": true,
+      "native": {
+        "kind": "more",
+        "before": "abc",
+        "after": "",
+        "history_before": [],
+        "history_after": []
+      }
+    },
+    {
+      "chunks": [
+        "abc\u0002",
+        "\u0006"
+      ],
+      "cols": 80,
+      "history": [],
+      "name": "control-6-'abc\\x02'",
+      "tty": true,
+      "native": {
+        "kind": "more",
+        "before": "abc",
+        "after": "",
+        "history_before": [],
+        "history_after": []
+      }
+    },
+    {
+      "chunks": [
+        "",
+        "\u0007"
+      ],
+      "cols": 80,
+      "history": [],
+      "name": "control-7-''",
+      "tty": true,
+      "native": {
+        "kind": "more",
+        "before": "",
+        "after": "",
+        "history_before": [],
+        "history_after": []
+      }
+    },
+    {
+      "chunks": [
+        "abc",
+        "\u0007"
+      ],
+      "cols": 80,
+      "history": [],
+      "name": "control-7-'abc'",
+      "tty": true,
+      "native": {
+        "kind": "more",
+        "before": "abc",
+        "after": "",
+        "history_before": [],
+        "history_after": []
+      }
+    },
+    {
+      "chunks": [
+        "abc\u0002",
+        "\u0007"
+      ],
+      "cols": 80,
+      "history": [],
+      "name": "control-7-'abc\\x02'",
+      "tty": true,
+      "native": {
+        "kind": "more",
+        "before": "ab",
+        "after": "c",
+        "history_before": [],
+        "history_after": []
+      }
+    },
+    {
+      "chunks": [
+        "",
+        "\b"
+      ],
+      "cols": 80,
+      "history": [],
+      "name": "control-8-''",
+      "tty": true,
+      "native": {
+        "kind": "more",
+        "before": "",
+        "after": "",
+        "history_before": [],
+        "history_after": []
+      }
+    },
+    {
+      "chunks": [
+        "abc",
+        "\b"
+      ],
+      "cols": 80,
+      "history": [],
+      "name": "control-8-'abc'",
+      "tty": true,
+      "native": {
+        "kind": "more",
+        "before": "ab",
+        "after": "",
+        "history_before": [],
+        "history_after": []
+      }
+    },
+    {
+      "chunks": [
+        "abc\u0002",
+        "\b"
+      ],
+      "cols": 80,
+      "history": [],
+      "name": "control-8-'abc\\x02'",
+      "tty": true,
+      "native": {
+        "kind": "more",
+        "before": "a",
+        "after": "c",
+        "history_before": [],
+        "history_after": []
+      }
+    },
+    {
+      "chunks": [
+        "",
+        "\t"
+      ],
+      "cols": 80,
+      "history": [],
+      "name": "control-9-''",
+      "tty": true,
+      "native": {
+        "kind": "expand",
+        "before": "",
+        "after": "",
+        "history_before": [],
+        "history_after": []
+      }
+    },
+    {
+      "chunks": [
+        "abc",
+        "\t"
+      ],
+      "cols": 80,
+      "history": [],
+      "name": "control-9-'abc'",
+      "tty": true,
+      "native": {
+        "kind": "expand",
+        "before": "abc",
+        "after": "",
+        "history_before": [],
+        "history_after": []
+      }
+    },
+    {
+      "chunks": [
+        "abc\u0002",
+        "\t"
+      ],
+      "cols": 80,
+      "history": [],
+      "name": "control-9-'abc\\x02'",
+      "tty": true,
+      "native": {
+        "kind": "expand",
+        "before": "ab",
+        "after": "c",
+        "history_before": [],
+        "history_after": []
+      }
+    },
+    {
+      "chunks": [
+        "",
+        "\n"
+      ],
+      "cols": 80,
+      "history": [],
+      "name": "control-10-''",
+      "tty": true,
+      "native": {
+        "kind": "done",
+        "line": ""
+      }
+    },
+    {
+      "chunks": [
+        "abc",
+        "\n"
+      ],
+      "cols": 80,
+      "history": [],
+      "name": "control-10-'abc'",
+      "tty": true,
+      "native": {
+        "kind": "done",
+        "line": "abc"
+      }
+    },
+    {
+      "chunks": [
+        "abc\u0002",
+        "\n"
+      ],
+      "cols": 80,
+      "history": [],
+      "name": "control-10-'abc\\x02'",
+      "tty": true,
+      "native": {
+        "kind": "done",
+        "line": "abc"
+      }
+    },
+    {
+      "chunks": [
+        "",
+        "\u000b"
+      ],
+      "cols": 80,
+      "history": [],
+      "name": "control-11-''",
+      "tty": true,
+      "native": {
+        "kind": "more",
+        "before": "",
+        "after": "",
+        "history_before": [],
+        "history_after": []
+      }
+    },
+    {
+      "chunks": [
+        "abc",
+        "\u000b"
+      ],
+      "cols": 80,
+      "history": [],
+      "name": "control-11-'abc'",
+      "tty": true,
+      "native": {
+        "kind": "more",
+        "before": "abc",
+        "after": "",
+        "history_before": [],
+        "history_after": []
+      }
+    },
+    {
+      "chunks": [
+        "abc\u0002",
+        "\u000b"
+      ],
+      "cols": 80,
+      "history": [],
+      "name": "control-11-'abc\\x02'",
+      "tty": true,
+      "native": {
+        "kind": "more",
+        "before": "ab",
+        "after": "",
+        "history_before": [],
+        "history_after": []
+      }
+    },
+    {
+      "chunks": [
+        "",
+        "\f"
+      ],
+      "cols": 80,
+      "history": [],
+      "name": "control-12-''",
+      "tty": true,
+      "native": {
+        "kind": "more",
+        "before": "",
+        "after": "",
+        "history_before": [],
+        "history_after": []
+      }
+    },
+    {
+      "chunks": [
+        "abc",
+        "\f"
+      ],
+      "cols": 80,
+      "history": [],
+      "name": "control-12-'abc'",
+      "tty": true,
+      "native": {
+        "kind": "more",
+        "before": "abc",
+        "after": "",
+        "history_before": [],
+        "history_after": []
+      }
+    },
+    {
+      "chunks": [
+        "abc\u0002",
+        "\f"
+      ],
+      "cols": 80,
+      "history": [],
+      "name": "control-12-'abc\\x02'",
+      "tty": true,
+      "native": {
+        "kind": "more",
+        "before": "ab",
+        "after": "c",
+        "history_before": [],
+        "history_after": []
+      }
+    },
+    {
+      "chunks": [
+        "",
+        "\r"
+      ],
+      "cols": 80,
+      "history": [],
+      "name": "control-13-''",
+      "tty": true,
+      "native": {
+        "kind": "done",
+        "line": ""
+      }
+    },
+    {
+      "chunks": [
+        "abc",
+        "\r"
+      ],
+      "cols": 80,
+      "history": [],
+      "name": "control-13-'abc'",
+      "tty": true,
+      "native": {
+        "kind": "done",
+        "line": "abc"
+      }
+    },
+    {
+      "chunks": [
+        "abc\u0002",
+        "\r"
+      ],
+      "cols": 80,
+      "history": [],
+      "name": "control-13-'abc\\x02'",
+      "tty": true,
+      "native": {
+        "kind": "done",
+        "line": "abc"
+      }
+    },
+    {
+      "chunks": [
+        "",
+        "\u000e"
+      ],
+      "cols": 80,
+      "history": [],
+      "name": "control-14-''",
+      "tty": true,
+      "native": {
+        "kind": "more",
+        "before": "",
+        "after": "",
+        "history_before": [],
+        "history_after": []
+      }
+    },
+    {
+      "chunks": [
+        "abc",
+        "\u000e"
+      ],
+      "cols": 80,
+      "history": [],
+      "name": "control-14-'abc'",
+      "tty": true,
+      "native": {
+        "kind": "more",
+        "before": "abc",
+        "after": "",
+        "history_before": [],
+        "history_after": []
+      }
+    },
+    {
+      "chunks": [
+        "abc\u0002",
+        "\u000e"
+      ],
+      "cols": 80,
+      "history": [],
+      "name": "control-14-'abc\\x02'",
+      "tty": true,
+      "native": {
+        "kind": "more",
+        "before": "ab",
+        "after": "c",
+        "history_before": [],
+        "history_after": []
+      }
+    },
+    {
+      "chunks": [
+        "",
+        "\u000f"
+      ],
+      "cols": 80,
+      "history": [],
+      "name": "control-15-''",
+      "tty": true,
+      "native": {
+        "kind": "more",
+        "before": "",
+        "after": "",
+        "history_before": [],
+        "history_after": []
+      }
+    },
+    {
+      "chunks": [
+        "abc",
+        "\u000f"
+      ],
+      "cols": 80,
+      "history": [],
+      "name": "control-15-'abc'",
+      "tty": true,
+      "native": {
+        "kind": "more",
+        "before": "abc",
+        "after": "",
+        "history_before": [],
+        "history_after": []
+      }
+    },
+    {
+      "chunks": [
+        "abc\u0002",
+        "\u000f"
+      ],
+      "cols": 80,
+      "history": [],
+      "name": "control-15-'abc\\x02'",
+      "tty": true,
+      "native": {
+        "kind": "more",
+        "before": "ab",
+        "after": "c",
+        "history_before": [],
+        "history_after": []
+      }
+    },
+    {
+      "chunks": [
+        "",
+        "\u0010"
+      ],
+      "cols": 80,
+      "history": [],
+      "name": "control-16-''",
+      "tty": true,
+      "native": {
+        "kind": "more",
+        "before": "",
+        "after": "",
+        "history_before": [],
+        "history_after": []
+      }
+    },
+    {
+      "chunks": [
+        "abc",
+        "\u0010"
+      ],
+      "cols": 80,
+      "history": [],
+      "name": "control-16-'abc'",
+      "tty": true,
+      "native": {
+        "kind": "more",
+        "before": "abc",
+        "after": "",
+        "history_before": [],
+        "history_after": []
+      }
+    },
+    {
+      "chunks": [
+        "abc\u0002",
+        "\u0010"
+      ],
+      "cols": 80,
+      "history": [],
+      "name": "control-16-'abc\\x02'",
+      "tty": true,
+      "native": {
+        "kind": "more",
+        "before": "ab",
+        "after": "c",
+        "history_before": [],
+        "history_after": []
+      }
+    },
+    {
+      "chunks": [
+        "",
+        "\u0011"
+      ],
+      "cols": 80,
+      "history": [],
+      "name": "control-17-''",
+      "tty": true,
+      "native": {
+        "kind": "more",
+        "before": "",
+        "after": "",
+        "history_before": [],
+        "history_after": []
+      }
+    },
+    {
+      "chunks": [
+        "abc",
+        "\u0011"
+      ],
+      "cols": 80,
+      "history": [],
+      "name": "control-17-'abc'",
+      "tty": true,
+      "native": {
+        "kind": "more",
+        "before": "abc",
+        "after": "",
+        "history_before": [],
+        "history_after": []
+      }
+    },
+    {
+      "chunks": [
+        "abc\u0002",
+        "\u0011"
+      ],
+      "cols": 80,
+      "history": [],
+      "name": "control-17-'abc\\x02'",
+      "tty": true,
+      "native": {
+        "kind": "more",
+        "before": "ab",
+        "after": "c",
+        "history_before": [],
+        "history_after": []
+      }
+    },
+    {
+      "chunks": [
+        "",
+        "\u0012"
+      ],
+      "cols": 80,
+      "history": [],
+      "name": "control-18-''",
+      "tty": true,
+      "native": {
+        "kind": "more",
+        "before": "",
+        "after": "",
+        "history_before": [],
+        "history_after": []
+      }
+    },
+    {
+      "chunks": [
+        "abc",
+        "\u0012"
+      ],
+      "cols": 80,
+      "history": [],
+      "name": "control-18-'abc'",
+      "tty": true,
+      "native": {
+        "kind": "more",
+        "before": "abc",
+        "after": "",
+        "history_before": [],
+        "history_after": []
+      }
+    },
+    {
+      "chunks": [
+        "abc\u0002",
+        "\u0012"
+      ],
+      "cols": 80,
+      "history": [],
+      "name": "control-18-'abc\\x02'",
+      "tty": true,
+      "native": {
+        "kind": "more",
+        "before": "ab",
+        "after": "c",
+        "history_before": [],
+        "history_after": []
+      }
+    },
+    {
+      "chunks": [
+        "",
+        "\u0013"
+      ],
+      "cols": 80,
+      "history": [],
+      "name": "control-19-''",
+      "tty": true,
+      "native": {
+        "kind": "more",
+        "before": "",
+        "after": "",
+        "history_before": [],
+        "history_after": []
+      }
+    },
+    {
+      "chunks": [
+        "abc",
+        "\u0013"
+      ],
+      "cols": 80,
+      "history": [],
+      "name": "control-19-'abc'",
+      "tty": true,
+      "native": {
+        "kind": "more",
+        "before": "abc",
+        "after": "",
+        "history_before": [],
+        "history_after": []
+      }
+    },
+    {
+      "chunks": [
+        "abc\u0002",
+        "\u0013"
+      ],
+      "cols": 80,
+      "history": [],
+      "name": "control-19-'abc\\x02'",
+      "tty": true,
+      "native": {
+        "kind": "more",
+        "before": "ab",
+        "after": "c",
+        "history_before": [],
+        "history_after": []
+      }
+    },
+    {
+      "chunks": [
+        "",
+        "\u0014"
+      ],
+      "cols": 80,
+      "history": [],
+      "name": "control-20-''",
+      "tty": true,
+      "native": {
+        "kind": "more",
+        "before": "",
+        "after": "",
+        "history_before": [],
+        "history_after": []
+      }
+    },
+    {
+      "chunks": [
+        "abc",
+        "\u0014"
+      ],
+      "cols": 80,
+      "history": [],
+      "name": "control-20-'abc'",
+      "tty": true,
+      "native": {
+        "kind": "more",
+        "before": "acb",
+        "after": "",
+        "history_before": [],
+        "history_after": []
+      }
+    },
+    {
+      "chunks": [
+        "abc\u0002",
+        "\u0014"
+      ],
+      "cols": 80,
+      "history": [],
+      "name": "control-20-'abc\\x02'",
+      "tty": true,
+      "native": {
+        "kind": "more",
+        "before": "acb",
+        "after": "",
+        "history_before": [],
+        "history_after": []
+      }
+    },
+    {
+      "chunks": [
+        "",
+        "\u0015"
+      ],
+      "cols": 80,
+      "history": [],
+      "name": "control-21-''",
+      "tty": true,
+      "native": {
+        "kind": "more",
+        "before": "",
+        "after": "",
+        "history_before": [],
+        "history_after": []
+      }
+    },
+    {
+      "chunks": [
+        "abc",
+        "\u0015"
+      ],
+      "cols": 80,
+      "history": [],
+      "name": "control-21-'abc'",
+      "tty": true,
+      "native": {
+        "kind": "more",
+        "before": "",
+        "after": "",
+        "history_before": [],
+        "history_after": []
+      }
+    },
+    {
+      "chunks": [
+        "abc\u0002",
+        "\u0015"
+      ],
+      "cols": 80,
+      "history": [],
+      "name": "control-21-'abc\\x02'",
+      "tty": true,
+      "native": {
+        "kind": "more",
+        "before": "",
+        "after": "c",
+        "history_before": [],
+        "history_after": []
+      }
+    },
+    {
+      "chunks": [
+        "",
+        "\u0016"
+      ],
+      "cols": 80,
+      "history": [],
+      "name": "control-22-''",
+      "tty": true,
+      "native": {
+        "kind": "more",
+        "before": "",
+        "after": "",
+        "history_before": [],
+        "history_after": []
+      }
+    },
+    {
+      "chunks": [
+        "abc",
+        "\u0016"
+      ],
+      "cols": 80,
+      "history": [],
+      "name": "control-22-'abc'",
+      "tty": true,
+      "native": {
+        "kind": "more",
+        "before": "abc",
+        "after": "",
+        "history_before": [],
+        "history_after": []
+      }
+    },
+    {
+      "chunks": [
+        "abc\u0002",
+        "\u0016"
+      ],
+      "cols": 80,
+      "history": [],
+      "name": "control-22-'abc\\x02'",
+      "tty": true,
+      "native": {
+        "kind": "more",
+        "before": "ab",
+        "after": "c",
+        "history_before": [],
+        "history_after": []
+      }
+    },
+    {
+      "chunks": [
+        "",
+        "\u0017"
+      ],
+      "cols": 80,
+      "history": [],
+      "name": "control-23-''",
+      "tty": true,
+      "native": {
+        "kind": "more",
+        "before": "",
+        "after": "",
+        "history_before": [],
+        "history_after": []
+      }
+    },
+    {
+      "chunks": [
+        "abc",
+        "\u0017"
+      ],
+      "cols": 80,
+      "history": [],
+      "name": "control-23-'abc'",
+      "tty": true,
+      "native": {
+        "kind": "more",
+        "before": "",
+        "after": "",
+        "history_before": [],
+        "history_after": []
+      }
+    },
+    {
+      "chunks": [
+        "abc\u0002",
+        "\u0017"
+      ],
+      "cols": 80,
+      "history": [],
+      "name": "control-23-'abc\\x02'",
+      "tty": true,
+      "native": {
+        "kind": "more",
+        "before": "",
+        "after": "c",
+        "history_before": [],
+        "history_after": []
+      }
+    },
+    {
+      "chunks": [
+        "",
+        "\u0018"
+      ],
+      "cols": 80,
+      "history": [],
+      "name": "control-24-''",
+      "tty": true,
+      "native": {
+        "kind": "more",
+        "before": "",
+        "after": "",
+        "history_before": [],
+        "history_after": []
+      }
+    },
+    {
+      "chunks": [
+        "abc",
+        "\u0018"
+      ],
+      "cols": 80,
+      "history": [],
+      "name": "control-24-'abc'",
+      "tty": true,
+      "native": {
+        "kind": "more",
+        "before": "abc",
+        "after": "",
+        "history_before": [],
+        "history_after": []
+      }
+    },
+    {
+      "chunks": [
+        "abc\u0002",
+        "\u0018"
+      ],
+      "cols": 80,
+      "history": [],
+      "name": "control-24-'abc\\x02'",
+      "tty": true,
+      "native": {
+        "kind": "more",
+        "before": "ab",
+        "after": "c",
+        "history_before": [],
+        "history_after": []
+      }
+    },
+    {
+      "chunks": [
+        "",
+        "\u0019"
+      ],
+      "cols": 80,
+      "history": [],
+      "name": "control-25-''",
+      "tty": true,
+      "native": {
+        "kind": "exception"
+      },
+      "correction": {
+        "kind": "more",
+        "before": "",
+        "after": "",
+        "reason": "empty kill buffer is a no-op"
+      }
+    },
+    {
+      "chunks": [
+        "abc",
+        "\u0019"
+      ],
+      "cols": 80,
+      "history": [],
+      "name": "control-25-'abc'",
+      "tty": true,
+      "native": {
+        "kind": "exception"
+      },
+      "correction": {
+        "kind": "more",
+        "before": "abc",
+        "after": "",
+        "reason": "empty kill buffer is a no-op"
+      }
+    },
+    {
+      "chunks": [
+        "abc\u0002",
+        "\u0019"
+      ],
+      "cols": 80,
+      "history": [],
+      "name": "control-25-'abc\\x02'",
+      "tty": true,
+      "native": {
+        "kind": "exception"
+      },
+      "correction": {
+        "kind": "more",
+        "before": "ab",
+        "after": "c",
+        "reason": "empty kill buffer is a no-op"
+      }
+    },
+    {
+      "chunks": [
+        "",
+        "\u001a"
+      ],
+      "cols": 80,
+      "history": [],
+      "name": "control-26-''",
+      "tty": true,
+      "native": {
+        "kind": "more",
+        "before": "",
+        "after": "",
+        "history_before": [],
+        "history_after": []
+      }
+    },
+    {
+      "chunks": [
+        "abc",
+        "\u001a"
+      ],
+      "cols": 80,
+      "history": [],
+      "name": "control-26-'abc'",
+      "tty": true,
+      "native": {
+        "kind": "more",
+        "before": "abc",
+        "after": "",
+        "history_before": [],
+        "history_after": []
+      }
+    },
+    {
+      "chunks": [
+        "abc\u0002",
+        "\u001a"
+      ],
+      "cols": 80,
+      "history": [],
+      "name": "control-26-'abc\\x02'",
+      "tty": true,
+      "native": {
+        "kind": "more",
+        "before": "ab",
+        "after": "c",
+        "history_before": [],
+        "history_after": []
+      }
+    },
+    {
+      "chunks": [
+        "",
+        "\u001b"
+      ],
+      "cols": 80,
+      "history": [],
+      "name": "control-27-''",
+      "tty": true,
+      "native": {
+        "kind": "more",
+        "before": "",
+        "after": "",
+        "history_before": [],
+        "history_after": []
+      }
+    },
+    {
+      "chunks": [
+        "abc",
+        "\u001b"
+      ],
+      "cols": 80,
+      "history": [],
+      "name": "control-27-'abc'",
+      "tty": true,
+      "native": {
+        "kind": "more",
+        "before": "abc",
+        "after": "",
+        "history_before": [],
+        "history_after": []
+      }
+    },
+    {
+      "chunks": [
+        "abc\u0002",
+        "\u001b"
+      ],
+      "cols": 80,
+      "history": [],
+      "name": "control-27-'abc\\x02'",
+      "tty": true,
+      "native": {
+        "kind": "more",
+        "before": "ab",
+        "after": "c",
+        "history_before": [],
+        "history_after": []
+      }
+    },
+    {
+      "chunks": [
+        "",
+        "\u001c"
+      ],
+      "cols": 80,
+      "history": [],
+      "name": "control-28-''",
+      "tty": true,
+      "native": {
+        "kind": "more",
+        "before": "",
+        "after": "",
+        "history_before": [],
+        "history_after": []
+      }
+    },
+    {
+      "chunks": [
+        "abc",
+        "\u001c"
+      ],
+      "cols": 80,
+      "history": [],
+      "name": "control-28-'abc'",
+      "tty": true,
+      "native": {
+        "kind": "more",
+        "before": "abc",
+        "after": "",
+        "history_before": [],
+        "history_after": []
+      }
+    },
+    {
+      "chunks": [
+        "abc\u0002",
+        "\u001c"
+      ],
+      "cols": 80,
+      "history": [],
+      "name": "control-28-'abc\\x02'",
+      "tty": true,
+      "native": {
+        "kind": "more",
+        "before": "ab",
+        "after": "c",
+        "history_before": [],
+        "history_after": []
+      }
+    },
+    {
+      "chunks": [
+        "",
+        "\u001d"
+      ],
+      "cols": 80,
+      "history": [],
+      "name": "control-29-''",
+      "tty": true,
+      "native": {
+        "kind": "more",
+        "before": "",
+        "after": "",
+        "history_before": [],
+        "history_after": []
+      }
+    },
+    {
+      "chunks": [
+        "abc",
+        "\u001d"
+      ],
+      "cols": 80,
+      "history": [],
+      "name": "control-29-'abc'",
+      "tty": true,
+      "native": {
+        "kind": "more",
+        "before": "abc",
+        "after": "",
+        "history_before": [],
+        "history_after": []
+      }
+    },
+    {
+      "chunks": [
+        "abc\u0002",
+        "\u001d"
+      ],
+      "cols": 80,
+      "history": [],
+      "name": "control-29-'abc\\x02'",
+      "tty": true,
+      "native": {
+        "kind": "more",
+        "before": "ab",
+        "after": "c",
+        "history_before": [],
+        "history_after": []
+      }
+    },
+    {
+      "chunks": [
+        "",
+        "\u001e"
+      ],
+      "cols": 80,
+      "history": [],
+      "name": "control-30-''",
+      "tty": true,
+      "native": {
+        "kind": "more",
+        "before": "",
+        "after": "",
+        "history_before": [],
+        "history_after": []
+      }
+    },
+    {
+      "chunks": [
+        "abc",
+        "\u001e"
+      ],
+      "cols": 80,
+      "history": [],
+      "name": "control-30-'abc'",
+      "tty": true,
+      "native": {
+        "kind": "more",
+        "before": "abc",
+        "after": "",
+        "history_before": [],
+        "history_after": []
+      }
+    },
+    {
+      "chunks": [
+        "abc\u0002",
+        "\u001e"
+      ],
+      "cols": 80,
+      "history": [],
+      "name": "control-30-'abc\\x02'",
+      "tty": true,
+      "native": {
+        "kind": "more",
+        "before": "ab",
+        "after": "c",
+        "history_before": [],
+        "history_after": []
+      }
+    },
+    {
+      "chunks": [
+        "",
+        "\u001f"
+      ],
+      "cols": 80,
+      "history": [],
+      "name": "control-31-''",
+      "tty": true,
+      "native": {
+        "kind": "more",
+        "before": "",
+        "after": "",
+        "history_before": [],
+        "history_after": []
+      }
+    },
+    {
+      "chunks": [
+        "abc",
+        "\u001f"
+      ],
+      "cols": 80,
+      "history": [],
+      "name": "control-31-'abc'",
+      "tty": true,
+      "native": {
+        "kind": "more",
+        "before": "abc",
+        "after": "",
+        "history_before": [],
+        "history_after": []
+      }
+    },
+    {
+      "chunks": [
+        "abc\u0002",
+        "\u001f"
+      ],
+      "cols": 80,
+      "history": [],
+      "name": "control-31-'abc\\x02'",
+      "tty": true,
+      "native": {
+        "kind": "more",
+        "before": "ab",
+        "after": "c",
+        "history_before": [],
+        "history_after": []
+      }
+    },
+    {
+      "chunks": [
+        "",
+        ""
+      ],
+      "cols": 80,
+      "history": [],
+      "name": "control-127-''",
+      "tty": true,
+      "native": {
+        "kind": "more",
+        "before": "",
+        "after": "",
+        "history_before": [],
+        "history_after": []
+      }
+    },
+    {
+      "chunks": [
+        "abc",
+        ""
+      ],
+      "cols": 80,
+      "history": [],
+      "name": "control-127-'abc'",
+      "tty": true,
+      "native": {
+        "kind": "more",
+        "before": "ab",
+        "after": "",
+        "history_before": [],
+        "history_after": []
+      }
+    },
+    {
+      "chunks": [
+        "abc\u0002",
+        ""
+      ],
+      "cols": 80,
+      "history": [],
+      "name": "control-127-'abc\\x02'",
+      "tty": true,
+      "native": {
+        "kind": "more",
+        "before": "a",
+        "after": "c",
+        "history_before": [],
+        "history_after": []
+      }
+    },
+    {
+      "chunks": [
+        "one two three\u0001\u0006\u0006\u0006",
+        "\u001b[A"
+      ],
+      "cols": 80,
+      "history": [],
+      "name": "escape-'[A'",
+      "tty": true,
+      "native": {
+        "kind": "more",
+        "before": "one",
+        "after": " two three",
+        "history_before": [],
+        "history_after": []
+      }
+    },
+    {
+      "chunks": [
+        "one two three\u0001\u0006\u0006\u0006",
+        "\u001b[B"
+      ],
+      "cols": 80,
+      "history": [],
+      "name": "escape-'[B'",
+      "tty": true,
+      "native": {
+        "kind": "more",
+        "before": "one",
+        "after": " two three",
+        "history_before": [],
+        "history_after": []
+      }
+    },
+    {
+      "chunks": [
+        "one two three\u0001\u0006\u0006\u0006",
+        "\u001b[C"
+      ],
+      "cols": 80,
+      "history": [],
+      "name": "escape-'[C'",
+      "tty": true,
+      "native": {
+        "kind": "more",
+        "before": "one ",
+        "after": "two three",
+        "history_before": [],
+        "history_after": []
+      }
+    },
+    {
+      "chunks": [
+        "one two three\u0001\u0006\u0006\u0006",
+        "\u001b[D"
+      ],
+      "cols": 80,
+      "history": [],
+      "name": "escape-'[D'",
+      "tty": true,
+      "native": {
+        "kind": "more",
+        "before": "on",
+        "after": "e two three",
+        "history_before": [],
+        "history_after": []
+      }
+    },
+    {
+      "chunks": [
+        "one two three\u0001\u0006\u0006\u0006",
+        "\u001b[H"
+      ],
+      "cols": 80,
+      "history": [],
+      "name": "escape-'[H'",
+      "tty": true,
+      "native": {
+        "kind": "more",
+        "before": "",
+        "after": "one two three",
+        "history_before": [],
+        "history_after": []
+      }
+    },
+    {
+      "chunks": [
+        "one two three\u0001\u0006\u0006\u0006",
+        "\u001b[F"
+      ],
+      "cols": 80,
+      "history": [],
+      "name": "escape-'[F'",
+      "tty": true,
+      "native": {
+        "kind": "more",
+        "before": "one two three",
+        "after": "",
+        "history_before": [],
+        "history_after": []
+      }
+    },
+    {
+      "chunks": [
+        "one two three\u0001\u0006\u0006\u0006",
+        "\u001bOH"
+      ],
+      "cols": 80,
+      "history": [],
+      "name": "escape-'OH'",
+      "tty": true,
+      "native": {
+        "kind": "more",
+        "before": "",
+        "after": "one two three",
+        "history_before": [],
+        "history_after": []
+      }
+    },
+    {
+      "chunks": [
+        "one two three\u0001\u0006\u0006\u0006",
+        "\u001bOF"
+      ],
+      "cols": 80,
+      "history": [],
+      "name": "escape-'OF'",
+      "tty": true,
+      "native": {
+        "kind": "more",
+        "before": "one two three",
+        "after": "",
+        "history_before": [],
+        "history_after": []
+      }
+    },
+    {
+      "chunks": [
+        "one two three\u0001\u0006\u0006\u0006",
+        "\u001b[3~"
+      ],
+      "cols": 80,
+      "history": [],
+      "name": "escape-'[3~'",
+      "tty": true,
+      "native": {
+        "kind": "more",
+        "before": "one",
+        "after": "two three",
+        "history_before": [],
+        "history_after": []
+      }
+    },
+    {
+      "chunks": [
+        "one two three\u0001\u0006\u0006\u0006",
+        "\u001b[5C"
+      ],
+      "cols": 80,
+      "history": [],
+      "name": "escape-'[5C'",
+      "tty": true,
+      "native": {
+        "kind": "more",
+        "before": "one two",
+        "after": " three",
+        "history_before": [],
+        "history_after": []
+      }
+    },
+    {
+      "chunks": [
+        "one two three\u0001\u0006\u0006\u0006",
+        "\u001b[5D"
+      ],
+      "cols": 80,
+      "history": [],
+      "name": "escape-'[5D'",
+      "tty": true,
+      "native": {
+        "kind": "more",
+        "before": "",
+        "after": "one two three",
+        "history_before": [],
+        "history_after": []
+      }
+    },
+    {
+      "chunks": [
+        "one two three\u0001\u0006\u0006\u0006",
+        "\u001b[1;5C"
+      ],
+      "cols": 80,
+      "history": [],
+      "name": "escape-'[1;5C'",
+      "tty": true,
+      "native": {
+        "kind": "more",
+        "before": "one two",
+        "after": " three",
+        "history_before": [],
+        "history_after": []
+      }
+    },
+    {
+      "chunks": [
+        "one two three\u0001\u0006\u0006\u0006",
+        "\u001b[1;5D"
+      ],
+      "cols": 80,
+      "history": [],
+      "name": "escape-'[1;5D'",
+      "tty": true,
+      "native": {
+        "kind": "more",
+        "before": "",
+        "after": "one two three",
+        "history_before": [],
+        "history_after": []
+      }
+    },
+    {
+      "chunks": [
+        "one two three\u0001\u0006\u0006\u0006",
+        "\u001b\u001b[C"
+      ],
+      "cols": 80,
+      "history": [],
+      "name": "escape-'\\x1b[C'",
+      "tty": true,
+      "native": {
+        "kind": "more",
+        "before": "one two",
+        "after": " three",
+        "history_before": [],
+        "history_after": []
+      }
+    },
+    {
+      "chunks": [
+        "one two three\u0001\u0006\u0006\u0006",
+        "\u001b\u001b[D"
+      ],
+      "cols": 80,
+      "history": [],
+      "name": "escape-'\\x1b[D'",
+      "tty": true,
+      "native": {
+        "kind": "more",
+        "before": "",
+        "after": "one two three",
+        "history_before": [],
+        "history_after": []
+      }
+    },
+    {
+      "chunks": [
+        "one two three\u0001\u0006\u0006\u0006",
+        "\u001bb"
+      ],
+      "cols": 80,
+      "history": [],
+      "name": "escape-'b'",
+      "tty": true,
+      "native": {
+        "kind": "more",
+        "before": "",
+        "after": "one two three",
+        "history_before": [],
+        "history_after": []
+      }
+    },
+    {
+      "chunks": [
+        "one two three\u0001\u0006\u0006\u0006",
+        "\u001bB"
+      ],
+      "cols": 80,
+      "history": [],
+      "name": "escape-'B'",
+      "tty": true,
+      "native": {
+        "kind": "more",
+        "before": "",
+        "after": "one two three",
+        "history_before": [],
+        "history_after": []
+      }
+    },
+    {
+      "chunks": [
+        "one two three\u0001\u0006\u0006\u0006",
+        "\u001bd"
+      ],
+      "cols": 80,
+      "history": [],
+      "name": "escape-'d'",
+      "tty": true,
+      "native": {
+        "kind": "more",
+        "before": "one",
+        "after": " three",
+        "history_before": [],
+        "history_after": []
+      }
+    },
+    {
+      "chunks": [
+        "one two three\u0001\u0006\u0006\u0006",
+        "\u001bD"
+      ],
+      "cols": 80,
+      "history": [],
+      "name": "escape-'D'",
+      "tty": true,
+      "native": {
+        "kind": "more",
+        "before": "one",
+        "after": " three",
+        "history_before": [],
+        "history_after": []
+      }
+    },
+    {
+      "chunks": [
+        "one two three\u0001\u0006\u0006\u0006",
+        "\u001bf"
+      ],
+      "cols": 80,
+      "history": [],
+      "name": "escape-'f'",
+      "tty": true,
+      "native": {
+        "kind": "more",
+        "before": "one two",
+        "after": " three",
+        "history_before": [],
+        "history_after": []
+      }
+    },
+    {
+      "chunks": [
+        "one two three\u0001\u0006\u0006\u0006",
+        "\u001bF"
+      ],
+      "cols": 80,
+      "history": [],
+      "name": "escape-'F'",
+      "tty": true,
+      "native": {
+        "kind": "more",
+        "before": "one two",
+        "after": " three",
+        "history_before": [],
+        "history_after": []
+      }
+    },
+    {
+      "chunks": [
+        "one two three\u0001\u0006\u0006\u0006",
+        "\u001bt"
+      ],
+      "cols": 80,
+      "history": [],
+      "name": "escape-'t'",
+      "tty": true,
+      "native": {
+        "kind": "more",
+        "before": "one",
+        "after": " two three",
+        "history_before": [],
+        "history_after": []
+      }
+    },
+    {
+      "chunks": [
+        "one two three\u0001\u0006\u0006\u0006",
+        "\u001bT"
+      ],
+      "cols": 80,
+      "history": [],
+      "name": "escape-'T'",
+      "tty": true,
+      "native": {
+        "kind": "more",
+        "before": "one",
+        "after": " two three",
+        "history_before": [],
+        "history_after": []
+      }
+    },
+    {
+      "chunks": [
+        "one two three\u0001\u0006\u0006\u0006",
+        "\u001by"
+      ],
+      "cols": 80,
+      "history": [],
+      "name": "escape-'y'",
+      "tty": true,
+      "native": {
+        "kind": "more",
+        "before": "one",
+        "after": " two three",
+        "history_before": [],
+        "history_after": []
+      }
+    },
+    {
+      "chunks": [
+        "one two three\u0001\u0006\u0006\u0006",
+        "\u001bY"
+      ],
+      "cols": 80,
+      "history": [],
+      "name": "escape-'Y'",
+      "tty": true,
+      "native": {
+        "kind": "more",
+        "before": "one",
+        "after": " two three",
+        "history_before": [],
+        "history_after": []
+      }
+    },
+    {
+      "chunks": [
+        "one two three\u0001\u0006\u0006\u0006",
+        "\u001b"
+      ],
+      "cols": 80,
+      "history": [],
+      "name": "escape-'\\x7f'",
+      "tty": true,
+      "native": {
+        "kind": "more",
+        "before": "",
+        "after": " two three",
+        "history_before": [],
+        "history_after": []
+      }
+    },
+    {
+      "chunks": [
+        "áb",
+        "",
+        ""
+      ],
+      "cols": 80,
+      "history": [],
+      "name": "combining-append",
+      "tty": true,
+      "native": {
+        "kind": "more",
+        "before": "",
+        "after": "",
+        "history_before": [],
+        "history_after": []
+      }
+    },
+    {
+      "chunks": [
+        "👩‍💻x",
+        "",
+        ""
+      ],
+      "cols": 80,
+      "history": [],
+      "name": "emoji-append",
+      "tty": true,
+      "native": {
+        "kind": "more",
+        "before": "",
+        "after": "",
+        "history_before": [],
+        "history_after": []
+      }
+    },
+    {
+      "chunks": [
+        "été تجربة",
+        "\u0001\u001bf\u001bb"
+      ],
+      "cols": 80,
+      "history": [],
+      "name": "unicode-move",
+      "tty": true,
+      "native": {
+        "kind": "more",
+        "before": "",
+        "after": "été تجربة",
+        "history_before": [],
+        "history_after": []
+      }
+    },
+    {
+      "chunks": [
+        "ab\u0002",
+        "́",
+        ""
+      ],
+      "cols": 80,
+      "history": [],
+      "name": "combining-middle",
+      "tty": true,
+      "native": {
+        "kind": "more",
+        "before": "",
+        "after": "b",
+        "history_before": [],
+        "history_after": []
+      }
+    },
+    {
+      "chunks": [
+        "abc(){}[]"
+      ],
+      "cols": 80,
+      "history": [],
+      "name": "brackets",
+      "tty": true,
+      "native": {
+        "kind": "more",
+        "before": "abc({[",
+        "after": "",
+        "history_before": [],
+        "history_after": []
+      },
+      "correction": {
+        "kind": "more",
+        "before": "abc(){}[]",
+        "after": "",
+        "reason": "insert ordinary closing brackets"
+      }
+    },
+    {
+      "chunks": [
+        "one two three\u0001\u001bf\u000b",
+        "\u0019"
+      ],
+      "cols": 80,
+      "history": [],
+      "name": "kill-yank",
+      "tty": true,
+      "native": {
+        "kind": "more",
+        "before": "one two three",
+        "after": "",
+        "history_before": [],
+        "history_after": []
+      }
+    },
+    {
+      "chunks": [
+        "one two three\u0017",
+        "\u0019"
+      ],
+      "cols": 80,
+      "history": [],
+      "name": "backward-kill-yank",
+      "tty": true,
+      "native": {
+        "kind": "more",
+        "before": "one two three",
+        "after": "",
+        "history_before": [],
+        "history_after": []
+      }
+    },
+    {
+      "chunks": [
+        "one two\u0002\u0002\u0015",
+        "\u0019"
+      ],
+      "cols": 80,
+      "history": [],
+      "name": "kill-before-cursor",
+      "tty": true,
+      "native": {
+        "kind": "more",
+        "before": "one t",
+        "after": "wo",
+        "history_before": [],
+        "history_after": []
+      }
+    },
+    {
+      "chunks": [
+        "abcd\u0002\u0014"
+      ],
+      "cols": 80,
+      "history": [],
+      "name": "transpose-mid",
+      "tty": true,
+      "native": {
+        "kind": "more",
+        "before": "abdc",
+        "after": "",
+        "history_before": [],
+        "history_after": []
+      }
+    },
+    {
+      "chunks": [
+        "abc",
+        "\u001b",
+        "[",
+        "D"
+      ],
+      "cols": 80,
+      "history": [],
+      "name": "split-left",
+      "tty": true,
+      "native": {
+        "kind": "more",
+        "before": "abc[D",
+        "after": "",
+        "history_before": [],
+        "history_after": []
+      },
+      "correction": {
+        "kind": "more",
+        "before": "ab",
+        "after": "c",
+        "reason": "retain incomplete escape prefix across chunks"
+      }
+    },
+    {
+      "chunks": [
+        "abc",
+        "\u001b[D"
+      ],
+      "cols": 80,
+      "history": [],
+      "name": "whole-left",
+      "tty": true,
+      "native": {
+        "kind": "more",
+        "before": "ab",
+        "after": "c",
+        "history_before": [],
+        "history_after": []
+      }
+    },
+    {
+      "chunks": [
+        "one two",
+        "\u001b[1;",
+        "5D"
+      ],
+      "cols": 80,
+      "history": [],
+      "name": "split-long",
+      "tty": true,
+      "native": {
+        "kind": "more",
+        "before": "one two5D",
+        "after": "",
+        "history_before": [],
+        "history_after": []
+      },
+      "correction": {
+        "kind": "more",
+        "before": "one ",
+        "after": "two",
+        "reason": "retain incomplete escape prefix across chunks"
+      }
+    },
+    {
+      "chunks": [
+        "EOF"
+      ],
+      "cols": 80,
+      "history": [],
+      "name": "empty-eof",
+      "tty": true,
+      "native": {
+        "kind": "done",
+        "line": ""
+      }
+    },
+    {
+      "chunks": [
+        "abc\u0002",
+        "EOF"
+      ],
+      "cols": 80,
+      "history": [],
+      "name": "pending-eof",
+      "tty": true,
+      "native": {
+        "kind": "done",
+        "line": "abc"
+      }
+    },
+    {
+      "chunks": [
+        "one 'two three' four",
+        "\u001bb\u001bb"
+      ],
+      "cols": 80,
+      "history": [],
+      "name": "quoted-word",
+      "tty": true,
+      "native": {
+        "kind": "more",
+        "before": "one ",
+        "after": "'two three' four",
+        "history_before": [],
+        "history_after": []
+      }
+    },
+    {
+      "chunks": [
+        "abc\u0003ignored"
+      ],
+      "cols": 80,
+      "history": [],
+      "name": "cancel-rest",
+      "tty": true,
+      "native": {
+        "kind": "cancel"
+      }
+    },
+    {
+      "chunks": [
+        "abc\nrest"
+      ],
+      "cols": 80,
+      "history": [],
+      "name": "newline-rest",
+      "tty": true,
+      "native": {
+        "kind": "done",
+        "line": "abc"
+      }
+    },
+    {
+      "chunks": [
+        "sh\trest"
+      ],
+      "cols": 80,
+      "history": [],
+      "name": "tab-rest",
+      "tty": true,
+      "native": {
+        "kind": "expand",
+        "before": "sh",
+        "after": "",
+        "history_before": [],
+        "history_after": []
+      }
+    },
+    {
+      "chunks": [
+        "draft",
+        "\u0010",
+        "edit",
+        "\u0010",
+        "\u000e",
+        "\u000e"
+      ],
+      "cols": 80,
+      "history": [
+        "third",
+        "second",
+        "first"
+      ],
+      "name": "history-143",
+      "tty": true,
+      "native": {
+        "kind": "more",
+        "before": "draft",
+        "after": "",
+        "history_before": [
+          "thirdedit",
+          "second",
+          "first"
+        ],
+        "history_after": []
+      }
+    },
+    {
+      "chunks": [
+        "\u001b[A\u001b[A\u001b[A\u001b[A",
+        "\u001b[B\u001b[B\u001b[B\u001b[B"
+      ],
+      "cols": 80,
+      "history": [
+        "third",
+        "second",
+        "first"
+      ],
+      "name": "history-144",
+      "tty": true,
+      "native": {
+        "kind": "more",
+        "before": "",
+        "after": "",
+        "history_before": [
+          "third",
+          "second",
+          "first"
+        ],
+        "history_after": []
+      }
+    },
+    {
+      "chunks": [
+        "\u000e"
+      ],
+      "cols": 80,
+      "history": [
+        "third",
+        "second",
+        "first"
+      ],
+      "name": "history-145",
+      "tty": true,
+      "native": {
+        "kind": "more",
+        "before": "",
+        "after": "",
+        "history_before": [
+          "third",
+          "second",
+          "first"
+        ],
+        "history_after": []
+      }
+    },
+    {
+      "chunks": [
+        "\u0010\u0015edited\u000e\u0010"
+      ],
+      "cols": 80,
+      "history": [
+        "third",
+        "second",
+        "first"
+      ],
+      "name": "history-146",
+      "tty": true,
+      "native": {
+        "kind": "more",
+        "before": "edited",
+        "after": "",
+        "history_before": [
+          "second",
+          "first"
+        ],
+        "history_after": [
+          ""
+        ]
+      }
+    },
+    {
+      "chunks": [
+        "0123456789abc",
+        "\u0001",
+        "Z",
+        "\u0005",
+        "",
+        "\f",
+        "\n"
+      ],
+      "cols": 8,
+      "history": [],
+      "name": "terminal-False-8",
+      "tty": false,
+      "native": {
+        "kind": "done",
+        "line": "Z0123456789ab"
+      }
+    },
+    {
+      "chunks": [
+        "0123456789abc",
+        "\u0001",
+        "Z",
+        "\u0005",
+        "",
+        "\f",
+        "\n"
+      ],
+      "cols": 80,
+      "history": [],
+      "name": "terminal-False-80",
+      "tty": false,
+      "native": {
+        "kind": "done",
+        "line": "Z0123456789ab"
+      }
+    },
+    {
+      "chunks": [
+        "0123456789abc",
+        "\u0001",
+        "Z",
+        "\u0005",
+        "",
+        "\f",
+        "\n"
+      ],
+      "cols": 8,
+      "history": [],
+      "name": "terminal-True-8",
+      "tty": true,
+      "native": {
+        "kind": "done",
+        "line": "Z0123456789ab"
+      }
+    },
+    {
+      "chunks": [
+        "0123456789abc",
+        "\u0001",
+        "Z",
+        "\u0005",
+        "",
+        "\f",
+        "\n"
+      ],
+      "cols": 80,
+      "history": [],
+      "name": "terminal-True-80",
+      "tty": true,
+      "native": {
+        "kind": "done",
+        "line": "Z0123456789ab"
+      }
+    }
+  ]
+}

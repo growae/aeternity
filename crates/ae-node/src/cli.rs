@@ -3,10 +3,13 @@
 // Modified to use a fixed Aeternity tree, explicit errors and resource limits.
 // Apache-2.0: repository LICENSE-APACHE-2.0. Aeternity menu: repository LICENSE.
 mod complete;
+#[cfg(unix)]
+mod editor;
 pub mod format;
 mod menu;
 mod parse;
 mod plan;
+pub mod session;
 mod token;
 pub use complete::complete;
 pub use parse::parse;

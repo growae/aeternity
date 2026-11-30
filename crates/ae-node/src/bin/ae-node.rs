@@ -18,14 +18,19 @@ fn emit(value: serde_json::Value) -> io::Result<()> {
 fn main() -> ExitCode {
     let command = match Command::parse(std::env::args_os().skip(1)) {
         Ok(Command::Help) => {
-            println!("{USAGE}\n\n{}", ae_node::admin::USAGE);
+            println!(
+                "{USAGE}\n\n{}\n\n{}",
+                ae_node::admin::USAGE,
+                ae_node::cli::session::USAGE
+            );
             return ExitCode::SUCCESS;
         }
         Err(error) => {
             eprintln!(
-                "{error}: {}\n{USAGE}\n\n{}",
+                "{error}: {}\n{USAGE}\n\n{}\n\n{}",
                 error.detail(),
-                ae_node::admin::USAGE
+                ae_node::admin::USAGE,
+                ae_node::cli::session::USAGE
             );
             return ExitCode::from(2);
         }
@@ -45,6 +50,10 @@ fn main() -> ExitCode {
         Command::Run(args) => runtime.block_on(run(*args)).map(|()| ExitCode::SUCCESS),
         Command::Import(args) => runtime.block_on(import(*args)),
         Command::Admin(args) => runtime.block_on(admin(*args)),
+        Command::Cli(args) => runtime
+            .block_on(ae_node::cli::session::run(args))
+            .map(ExitCode::from)
+            .map_err(Into::into),
         Command::Help => unreachable!("handled before runtime startup"),
     };
     match result {

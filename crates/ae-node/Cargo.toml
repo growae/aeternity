@@ -13,7 +13,10 @@ base64.workspace = true
 ae-hyperchain.workspace = true
 fancy-regex.workspace = true
 zeroize.workspace = true
-rustix.workspace = true
+rustix = { workspace = true, features = ["termios"] }
+gethostname.workspace = true
+unicode-segmentation.workspace = true
+unicode-width.workspace = true
 yaml-rust2.workspace = true
 jsonschema.workspace = true
 serde_json.workspace = true
@@ -41,6 +44,7 @@ num-traits.workspace = true
 
 [dev-dependencies]
 rocksdb.workspace = true
+rustix = { workspace = true, features = ["pty"] }
 
 [lints]
 workspace = true

@@ -8,6 +8,7 @@ pub const USAGE: &str = "Usage: ae-node --execution-profile PROFILE.json [--conf
 #[derive(Debug)]
 pub enum Command {
     Help,
+    Cli(crate::cli::session::Arguments),
     Admin(Box<crate::admin::Arguments>),
     Run(Box<Arguments>),
     Import(Box<ImportArguments>),
@@ -38,6 +39,15 @@ struct Loaded {
 impl Command {
     pub fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Self, Error> {
         let mut args: Vec<_> = args.into_iter().collect();
+        if args.first().is_some_and(|s| s == "cli") {
+            args.remove(0);
+            if args.len() == 1 && matches!(args[0].to_str(), Some("--help" | "-h")) {
+                return Ok(Self::Help);
+            }
+            return crate::cli::session::Arguments::parse(args)
+                .map(Self::Cli)
+                .map_err(|e| Error::at("cli arguments", e));
+        }
         if args.first().is_some_and(|s| s == "admin") {
             args.remove(0);
             if args.len() == 1 && matches!(args[0].to_str(), Some("--help" | "-h")) {

@@ -9,7 +9,7 @@ mod mutations;
 #[path = "admin/peers.rs"]
 mod peers;
 #[path = "../common/admin_socket.rs"]
-mod socket;
+pub(super) mod socket;
 #[path = "admin/status.rs"]
 mod status;
 

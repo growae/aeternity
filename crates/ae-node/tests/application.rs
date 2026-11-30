@@ -543,6 +543,8 @@ mod stratum;
 
 #[path = "application/admin.rs"]
 mod admin;
+#[path = "application/cli.rs"]
+mod cli;
 #[path = "application/import.rs"]
 mod import;
 #[path = "application/memory.rs"]
