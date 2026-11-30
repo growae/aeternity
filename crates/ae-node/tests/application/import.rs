@@ -4,6 +4,9 @@ use ae_node::application::{command, import};
 use ae_storage::replay::Phase;
 use std::{collections::BTreeMap, ffi::OsString, sync::LazyLock};
 
+#[path = "import/on_demand.rs"]
+mod on_demand;
+
 static NATIVE: LazyLock<Value> = LazyLock::new(|| {
     serde_json::from_str(include_str!(
         "../../../ae-storage/tests/fixtures/erlang_replay.json"

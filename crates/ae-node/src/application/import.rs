@@ -7,7 +7,7 @@ use ae_chain::{
     repository::{Identity, ledger},
 };
 use ae_protocol::ConsensusAlgorithm;
-use ae_storage::replay::{Archive, Failure, Phase, Progress, Replay};
+use ae_storage::replay::{Archive, Failure, Phase, PreparedChunk, Progress, Replay};
 use std::path::{Component, Path, PathBuf};
 
 #[derive(Debug, Clone, Copy, Default)]
@@ -35,7 +35,7 @@ pub struct Import {
     rules: Rules,
     ledger: ledger::Limits,
     limits: Limits,
-    chunk: Option<(u64, Vec<u8>)>,
+    chunk: Option<(u64, PreparedChunk)>,
 }
 
 impl Prepared {
@@ -206,7 +206,11 @@ impl Import {
                         .archive
                         .chunk(index_usize)
                         .map_err(|e| Error::at("import chunk", e))?;
-                    self.chunk = Some((index, bytes));
+                    let prepared = self
+                        .replay
+                        .prepare_chunk(&bytes)
+                        .map_err(|e| Error::at("import chunk", e))?;
+                    self.chunk = Some((index, prepared));
                 }
                 self.rules.admission.now_ms = now_ms;
                 let genesis = self.configured.genesis();
@@ -220,7 +224,7 @@ impl Import {
                     .execution()
                     .execution()
                     .with_config(|config| {
-                        self.replay.apply_chunk(
+                        self.replay.apply_prepared(
                             &self.chunk.as_ref().expect("loaded chunk").1,
                             blocks,
                             |view, block| {

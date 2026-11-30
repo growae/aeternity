@@ -4,7 +4,7 @@ use ae_chain::{
     interchange::{self, Limits, Manifest},
 };
 use ae_trie::{Value, scan};
-use std::{fs::File, io::Read as IoRead, path::PathBuf};
+use std::{fs::File, io::Read as IoRead, path::PathBuf, sync::Arc};
 
 pub(crate) const MANIFEST: &[u8] = b"\0replay-manifest";
 pub(crate) const PROGRESS: &[u8] = b"\0replay-progress";
@@ -219,6 +219,16 @@ pub struct Replay {
     manifest: Manifest,
     progress: Progress,
     limits: Limits,
+    session: Arc<()>,
+}
+
+// Decoded once under this replay owner's manifest, read configuration and
+// limits. Private fields prevent replacing the checked frames. The session
+// also prevents reuse after reopening, even with the same archive/identity.
+pub struct PreparedChunk {
+    session: Arc<()>,
+    index: u64,
+    blocks: Box<[Block]>,
 }
 impl Replay {
     pub fn open(
@@ -337,6 +347,7 @@ impl Replay {
             manifest,
             progress,
             limits,
+            session: Arc::new(()),
         })
     }
     pub fn manifest(&self) -> &Manifest {
@@ -349,13 +360,20 @@ impl Replay {
         &mut self,
         bytes: &[u8],
         max_blocks: usize,
-        mut validate: impl FnMut(&View<Snapshot<'_>>, &Block) -> Result<Update, Failure>,
+        validate: impl FnMut(&View<Snapshot<'_>>, &Block) -> Result<Update, Failure>,
     ) -> Result<Progress, Failure> {
         if self.progress.phase != Phase::Replay {
             return Err(Error::Conflict.into());
         }
         if max_blocks == 0 {
             return Err(Error::ResourceLimit.into());
+        }
+        let chunk = self.prepare_chunk(bytes)?;
+        self.apply_prepared(&chunk, max_blocks, validate)
+    }
+    pub fn prepare_chunk(&self, bytes: &[u8]) -> Result<PreparedChunk, Failure> {
+        if self.progress.phase != Phase::Replay {
+            return Err(Error::Conflict.into());
         }
         let index = usize::try_from(self.progress.chunk).map_err(|_| Error::ResourceLimit)?;
         let blocks = interchange::decode_chunk(
@@ -365,8 +383,30 @@ impl Replay {
             &self.db.config,
             self.limits,
         )?;
+        Ok(PreparedChunk {
+            session: Arc::clone(&self.session),
+            index: self.progress.chunk,
+            blocks: blocks.into_boxed_slice(),
+        })
+    }
+    pub fn apply_prepared(
+        &mut self,
+        chunk: &PreparedChunk,
+        max_blocks: usize,
+        mut validate: impl FnMut(&View<Snapshot<'_>>, &Block) -> Result<Update, Failure>,
+    ) -> Result<Progress, Failure> {
+        if self.progress.phase != Phase::Replay
+            || !Arc::ptr_eq(&self.session, &chunk.session)
+            || chunk.index != self.progress.chunk
+        {
+            return Err(Error::Conflict.into());
+        }
+        if max_blocks == 0 {
+            return Err(Error::ResourceLimit.into());
+        }
+        let index = usize::try_from(chunk.index).map_err(|_| Error::ResourceLimit)?;
         let offset = usize::try_from(self.progress.offset).map_err(|_| Error::ResourceLimit)?;
-        for block in blocks.iter().skip(offset).take(max_blocks) {
+        for block in chunk.blocks.iter().skip(offset).take(max_blocks) {
             let view = self.db.view()?;
             if view.status().revision != self.progress.blocks {
                 return Err(Error::Conflict.into());

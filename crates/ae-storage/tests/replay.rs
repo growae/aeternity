@@ -150,6 +150,103 @@ fn descriptor(b: &[u8], count: u64) -> Chunk {
     }
 }
 #[test]
+fn prepared_chunk_reuses_checked_frames_and_keeps_only_committed_progress_on_failure() {
+    for n in [Network::Mainnet, Network::Uat] {
+        let t = Temp::new();
+        let m = manifest(n);
+        let mut r = open(&t, n, &m);
+        let mut bytes = chunks(n).remove(0);
+        let chunk = r.prepare_chunk(&bytes).unwrap();
+        bytes[0] ^= 1;
+        assert!(r.prepare_chunk(&bytes).is_err());
+        drop(bytes);
+        assert!(matches!(
+            r.apply_prepared(&chunk, 0, |_, _| panic!("zero batch")),
+            Err(Failure::Repository(repo::Error::ResourceLimit))
+        ));
+        let mut calls = 0;
+        assert!(matches!(
+            r.apply_prepared(&chunk, 2, |v, b| {
+                calls += 1;
+                if calls == 2 {
+                    return Err(Failure::Validation("interrupted validation".into()));
+                }
+                prepare(n, v, b)
+            }),
+            Err(Failure::Validation(_))
+        ));
+        assert_eq!(calls, 2);
+        assert_eq!(r.progress().blocks, 1);
+        assert_eq!(r.progress().offset, 1);
+        // The first committed frame is not executed again, and no encoded
+        // input is retained or needed to continue the prepared chunk.
+        r.apply_prepared(&chunk, 1, |v, b| {
+            assert_eq!(v.status().revision, 1);
+            prepare(n, v, b)
+        })
+        .unwrap();
+        assert_eq!(r.progress().blocks, 2);
+        assert_eq!(r.progress().chunk, 1);
+        assert!(matches!(
+            r.apply_prepared(&chunk, 1, |_, _| panic!("stale chunk")),
+            Err(Failure::Repository(repo::Error::Conflict))
+        ));
+        replay_all(&mut r, n);
+        verify_all(&mut r);
+        assert!(r.prepare_chunk(&chunks(n)[0]).is_err());
+        let db = r.into_database().unwrap();
+        assert_eq!(
+            db.view().unwrap().require_record(m.anchor).unwrap().roots,
+            m.roots
+        );
+    }
+}
+
+#[test]
+fn prepared_chunk_cannot_cross_replay_owners_limits_or_reopening() {
+    let n = Network::Mainnet;
+    let t = Temp::new();
+    let m = manifest(n);
+    let mut r = open(&t, n, &m);
+    let bytes = chunks(n).remove(0);
+    let chunk = r.prepare_chunk(&bytes).unwrap();
+    let other = Temp::new();
+    let mut restricted = Replay::open(
+        &other.0,
+        identity(n),
+        m.clone(),
+        ReadConfig {
+            max_block_bytes: 1,
+            ..Default::default()
+        },
+        Default::default(),
+    )
+    .unwrap();
+    assert!(restricted.prepare_chunk(&bytes).is_err());
+    assert!(matches!(
+        restricted.apply_prepared(&chunk, 1, |_, _| panic!("foreign owner")),
+        Err(Failure::Repository(repo::Error::Conflict))
+    ));
+    assert_eq!(restricted.progress().blocks, 0);
+    r.apply_prepared(&chunk, 1, |v, b| prepare(n, v, b))
+        .unwrap();
+    drop(r);
+    let mut r = open(&t, n, &m);
+    assert_eq!(r.progress().blocks, 1);
+    assert!(matches!(
+        r.apply_prepared(&chunk, 1, |_, _| panic!("previous owner")),
+        Err(Failure::Repository(repo::Error::Conflict))
+    ));
+    let resumed = r.prepare_chunk(&bytes).unwrap();
+    r.apply_prepared(&resumed, 1, |v, b| prepare(n, v, b))
+        .unwrap();
+    assert_eq!(r.progress().blocks, 2);
+    replay_all(&mut r, n);
+    verify_all(&mut r);
+    drop(r.into_database().unwrap());
+}
+
+#[test]
 fn schema_seven_replay_ownership_and_partial_progress_resume_after_upgrade() {
     let n = Network::Mainnet;
     let m = manifest(n);
