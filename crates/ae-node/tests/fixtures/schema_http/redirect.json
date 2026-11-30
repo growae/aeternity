@@ -1,0 +1,2600 @@
+[
+  {
+    "name": "initial-path-0",
+    "uri": "http://@HOST1@/p/%61",
+    "locations": [],
+    "strip_auth_after": null,
+    "result": {
+      "name": "initial-path-0",
+      "ok": true
+    },
+    "requests": [
+      {
+        "endpoint": 1,
+        "target": "/p/a",
+        "host": "@HOST1@",
+        "authorization": null
+      }
+    ]
+  },
+  {
+    "name": "initial-path-1",
+    "uri": "http://@HOST1@/p/%7e",
+    "locations": [],
+    "strip_auth_after": null,
+    "result": {
+      "name": "initial-path-1",
+      "ok": true
+    },
+    "requests": [
+      {
+        "endpoint": 1,
+        "target": "/p/~",
+        "host": "@HOST1@",
+        "authorization": null
+      }
+    ]
+  },
+  {
+    "name": "initial-path-2",
+    "uri": "http://@HOST1@/p/%2f",
+    "locations": [],
+    "strip_auth_after": null,
+    "result": {
+      "name": "initial-path-2",
+      "ok": true
+    },
+    "requests": [
+      {
+        "endpoint": 1,
+        "target": "/p/%2F",
+        "host": "@HOST1@",
+        "authorization": null
+      }
+    ]
+  },
+  {
+    "name": "initial-path-3",
+    "uri": "http://@HOST1@/p/%2F",
+    "locations": [],
+    "strip_auth_after": null,
+    "result": {
+      "name": "initial-path-3",
+      "ok": true
+    },
+    "requests": [
+      {
+        "endpoint": 1,
+        "target": "/p/%2F",
+        "host": "@HOST1@",
+        "authorization": null
+      }
+    ]
+  },
+  {
+    "name": "initial-path-4",
+    "uri": "http://@HOST1@/p/%2e/f",
+    "locations": [],
+    "strip_auth_after": null,
+    "result": {
+      "name": "initial-path-4",
+      "ok": true
+    },
+    "requests": [
+      {
+        "endpoint": 1,
+        "target": "/p/f",
+        "host": "@HOST1@",
+        "authorization": null
+      }
+    ]
+  },
+  {
+    "name": "initial-path-5",
+    "uri": "http://@HOST1@/p/a/%2E%2e/f",
+    "locations": [],
+    "strip_auth_after": null,
+    "result": {
+      "name": "initial-path-5",
+      "ok": true
+    },
+    "requests": [
+      {
+        "endpoint": 1,
+        "target": "/p/f",
+        "host": "@HOST1@",
+        "authorization": null
+      }
+    ]
+  },
+  {
+    "name": "initial-path-6",
+    "uri": "http://@HOST1@/p/%2e%2e/f",
+    "locations": [],
+    "strip_auth_after": null,
+    "result": {
+      "name": "initial-path-6",
+      "ok": true
+    },
+    "requests": [
+      {
+        "endpoint": 1,
+        "target": "/f",
+        "host": "@HOST1@",
+        "authorization": null
+      }
+    ]
+  },
+  {
+    "name": "initial-path-7",
+    "uri": "http://@HOST1@/p/%252e/f",
+    "locations": [],
+    "strip_auth_after": null,
+    "result": {
+      "name": "initial-path-7",
+      "ok": true
+    },
+    "requests": [
+      {
+        "endpoint": 1,
+        "target": "/p/%252e/f",
+        "host": "@HOST1@",
+        "authorization": null
+      }
+    ]
+  },
+  {
+    "name": "initial-path-8",
+    "uri": "http://@HOST1@/p//a/../b",
+    "locations": [],
+    "strip_auth_after": null,
+    "result": {
+      "name": "initial-path-8",
+      "ok": true
+    },
+    "requests": [
+      {
+        "endpoint": 1,
+        "target": "/p//b",
+        "host": "@HOST1@",
+        "authorization": null
+      }
+    ]
+  },
+  {
+    "name": "initial-path-9",
+    "uri": "http://@HOST1@/p/a/./b/",
+    "locations": [],
+    "strip_auth_after": null,
+    "result": {
+      "name": "initial-path-9",
+      "ok": true
+    },
+    "requests": [
+      {
+        "endpoint": 1,
+        "target": "/p/a/b/",
+        "host": "@HOST1@",
+        "authorization": null
+      }
+    ]
+  },
+  {
+    "name": "initial-path-10",
+    "uri": "http://@HOST1@/p/%",
+    "locations": [],
+    "strip_auth_after": null,
+    "result": {
+      "name": "initial-path-10",
+      "ok": true
+    },
+    "requests": [
+      {
+        "endpoint": 1,
+        "target": "/p/%",
+        "host": "@HOST1@",
+        "authorization": null
+      }
+    ]
+  },
+  {
+    "name": "initial-path-11",
+    "uri": "http://@HOST1@/p/%0",
+    "locations": [],
+    "strip_auth_after": null,
+    "result": {
+      "name": "initial-path-11",
+      "ok": true
+    },
+    "requests": [
+      {
+        "endpoint": 1,
+        "target": "/p/%0",
+        "host": "@HOST1@",
+        "authorization": null
+      }
+    ]
+  },
+  {
+    "name": "initial-path-12",
+    "uri": "http://@HOST1@/p/%GG",
+    "locations": [],
+    "strip_auth_after": null,
+    "result": {
+      "name": "initial-path-12",
+      "ok": false
+    },
+    "requests": []
+  },
+  {
+    "name": "initial-path-13",
+    "uri": "http://@HOST1@/p/%2",
+    "locations": [],
+    "strip_auth_after": null,
+    "result": {
+      "name": "initial-path-13",
+      "ok": true
+    },
+    "requests": [
+      {
+        "endpoint": 1,
+        "target": "/p/%2",
+        "host": "@HOST1@",
+        "authorization": null
+      }
+    ]
+  },
+  {
+    "name": "initial-path-14",
+    "uri": "http://@HOST1@/p/%e2%98%83",
+    "locations": [],
+    "strip_auth_after": null,
+    "result": {
+      "name": "initial-path-14",
+      "ok": true
+    },
+    "requests": [
+      {
+        "endpoint": 1,
+        "target": "/p/%E2%98%83",
+        "host": "@HOST1@",
+        "authorization": null
+      }
+    ]
+  },
+  {
+    "name": "initial-path-15",
+    "uri": "http://@HOST1@/p/start?x=%61&y=%2f",
+    "locations": [],
+    "strip_auth_after": null,
+    "result": {
+      "name": "initial-path-15",
+      "ok": true
+    },
+    "requests": [
+      {
+        "endpoint": 1,
+        "target": "/p/start?x=a&y=%2F",
+        "host": "@HOST1@",
+        "authorization": null
+      }
+    ]
+  },
+  {
+    "name": "initial-path-16",
+    "uri": "http://@HOST1@/p/start?q=%",
+    "locations": [],
+    "strip_auth_after": null,
+    "result": {
+      "name": "initial-path-16",
+      "ok": true
+    },
+    "requests": [
+      {
+        "endpoint": 1,
+        "target": "/p/start?q=%",
+        "host": "@HOST1@",
+        "authorization": null
+      }
+    ]
+  },
+  {
+    "name": "initial-path-17",
+    "uri": "http://@HOST1@/p/start?q=%0",
+    "locations": [],
+    "strip_auth_after": null,
+    "result": {
+      "name": "initial-path-17",
+      "ok": true
+    },
+    "requests": [
+      {
+        "endpoint": 1,
+        "target": "/p/start?q=%0",
+        "host": "@HOST1@",
+        "authorization": null
+      }
+    ]
+  },
+  {
+    "name": "initial-path-18",
+    "uri": "http://@HOST1@/p/start?q=%GG",
+    "locations": [],
+    "strip_auth_after": null,
+    "result": {
+      "name": "initial-path-18",
+      "ok": false
+    },
+    "requests": []
+  },
+  {
+    "name": "initial-path-19",
+    "uri": "http://@HOST1@/p/start?",
+    "locations": [],
+    "strip_auth_after": null,
+    "result": {
+      "name": "initial-path-19",
+      "ok": true
+    },
+    "requests": [
+      {
+        "endpoint": 1,
+        "target": "/p/start",
+        "host": "@HOST1@",
+        "authorization": null
+      }
+    ]
+  },
+  {
+    "name": "initial-path-20",
+    "uri": "http://@HOST1@/p/start#",
+    "locations": [],
+    "strip_auth_after": null,
+    "result": {
+      "name": "initial-path-20",
+      "ok": true
+    },
+    "requests": [
+      {
+        "endpoint": 1,
+        "target": "/p/start",
+        "host": "@HOST1@",
+        "authorization": null
+      }
+    ]
+  },
+  {
+    "name": "initial-path-21",
+    "uri": "http://@HOST1@/p/start?x=%2e%2e/../f",
+    "locations": [],
+    "strip_auth_after": null,
+    "result": {
+      "name": "initial-path-21",
+      "ok": true
+    },
+    "requests": [
+      {
+        "endpoint": 1,
+        "target": "/p/f",
+        "host": "@HOST1@",
+        "authorization": null
+      }
+    ]
+  },
+  {
+    "name": "initial-path-22",
+    "uri": "http://@HOST1@/p/start?q=a+b",
+    "locations": [],
+    "strip_auth_after": null,
+    "result": {
+      "name": "initial-path-22",
+      "ok": true
+    },
+    "requests": [
+      {
+        "endpoint": 1,
+        "target": "/p/start?q=a+b",
+        "host": "@HOST1@",
+        "authorization": null
+      }
+    ]
+  },
+  {
+    "name": "initial-path-23",
+    "uri": "http://@HOST1@/p/start?q=%2b",
+    "locations": [],
+    "strip_auth_after": null,
+    "result": {
+      "name": "initial-path-23",
+      "ok": true
+    },
+    "requests": [
+      {
+        "endpoint": 1,
+        "target": "/p/start?q=%2B",
+        "host": "@HOST1@",
+        "authorization": null
+      }
+    ]
+  },
+  {
+    "name": "initial-path-24",
+    "uri": "http://@HOST1@/p/%3f?q=%23",
+    "locations": [],
+    "strip_auth_after": null,
+    "result": {
+      "name": "initial-path-24",
+      "ok": true
+    },
+    "requests": [
+      {
+        "endpoint": 1,
+        "target": "/p/%3F?q=%23",
+        "host": "@HOST1@",
+        "authorization": null
+      }
+    ]
+  },
+  {
+    "name": "initial-user-25",
+    "uri": "http://fixture:password@@HOST1@/credential",
+    "locations": [],
+    "strip_auth_after": null,
+    "result": {
+      "name": "initial-user-25",
+      "ok": true
+    },
+    "requests": [
+      {
+        "endpoint": 1,
+        "target": "/credential",
+        "host": "@HOST1@",
+        "authorization": "Basic Zml4dHVyZTpwYXNzd29yZA=="
+      }
+    ]
+  },
+  {
+    "name": "initial-user-26",
+    "uri": "http://%66ixture:%70assword@@HOST1@/credential",
+    "locations": [],
+    "strip_auth_after": null,
+    "result": {
+      "name": "initial-user-26",
+      "ok": true
+    },
+    "requests": [
+      {
+        "endpoint": 1,
+        "target": "/credential",
+        "host": "@HOST1@",
+        "authorization": "Basic Zml4dHVyZTpwYXNzd29yZA=="
+      }
+    ]
+  },
+  {
+    "name": "initial-user-27",
+    "uri": "http://user@@HOST1@/credential",
+    "locations": [],
+    "strip_auth_after": null,
+    "result": {
+      "name": "initial-user-27",
+      "ok": true
+    },
+    "requests": [
+      {
+        "endpoint": 1,
+        "target": "/credential",
+        "host": "@HOST1@",
+        "authorization": "Basic dXNlcjo="
+      }
+    ]
+  },
+  {
+    "name": "initial-user-28",
+    "uri": "http://user:@@HOST1@/credential",
+    "locations": [],
+    "strip_auth_after": null,
+    "result": {
+      "name": "initial-user-28",
+      "ok": true
+    },
+    "requests": [
+      {
+        "endpoint": 1,
+        "target": "/credential",
+        "host": "@HOST1@",
+        "authorization": "Basic dXNlcjo="
+      }
+    ]
+  },
+  {
+    "name": "initial-user-29",
+    "uri": "http://:pass@@HOST1@/credential",
+    "locations": [],
+    "strip_auth_after": null,
+    "result": {
+      "name": "initial-user-29",
+      "ok": true
+    },
+    "requests": [
+      {
+        "endpoint": 1,
+        "target": "/credential",
+        "host": "@HOST1@",
+        "authorization": "Basic cGFzczo="
+      }
+    ]
+  },
+  {
+    "name": "initial-user-30",
+    "uri": "http://::@@HOST1@/credential",
+    "locations": [],
+    "strip_auth_after": null,
+    "result": {
+      "name": "initial-user-30",
+      "ok": true
+    },
+    "requests": [
+      {
+        "endpoint": 1,
+        "target": "/credential",
+        "host": "@HOST1@",
+        "authorization": null
+      }
+    ]
+  },
+  {
+    "name": "initial-user-31",
+    "uri": "http://u:p:q@@HOST1@/credential",
+    "locations": [],
+    "strip_auth_after": null,
+    "result": {
+      "name": "initial-user-31",
+      "ok": true
+    },
+    "requests": [
+      {
+        "endpoint": 1,
+        "target": "/credential",
+        "host": "@HOST1@",
+        "authorization": null
+      }
+    ]
+  },
+  {
+    "name": "initial-user-32",
+    "uri": "http://u::p@@HOST1@/credential",
+    "locations": [],
+    "strip_auth_after": null,
+    "result": {
+      "name": "initial-user-32",
+      "ok": true
+    },
+    "requests": [
+      {
+        "endpoint": 1,
+        "target": "/credential",
+        "host": "@HOST1@",
+        "authorization": "Basic dTpw"
+      }
+    ]
+  },
+  {
+    "name": "initial-user-33",
+    "uri": "http://:u:p:@@HOST1@/credential",
+    "locations": [],
+    "strip_auth_after": null,
+    "result": {
+      "name": "initial-user-33",
+      "ok": true
+    },
+    "requests": [
+      {
+        "endpoint": 1,
+        "target": "/credential",
+        "host": "@HOST1@",
+        "authorization": "Basic dTpw"
+      }
+    ]
+  },
+  {
+    "name": "initial-user-34",
+    "uri": "http://u%3ap@@HOST1@/credential",
+    "locations": [],
+    "strip_auth_after": null,
+    "result": {
+      "name": "initial-user-34",
+      "ok": true
+    },
+    "requests": [
+      {
+        "endpoint": 1,
+        "target": "/credential",
+        "host": "@HOST1@",
+        "authorization": "Basic dSUzQXA6"
+      }
+    ]
+  },
+  {
+    "name": "initial-user-35",
+    "uri": "http://u:p%3aq@@HOST1@/credential",
+    "locations": [],
+    "strip_auth_after": null,
+    "result": {
+      "name": "initial-user-35",
+      "ok": true
+    },
+    "requests": [
+      {
+        "endpoint": 1,
+        "target": "/credential",
+        "host": "@HOST1@",
+        "authorization": "Basic dTpwJTNBcQ=="
+      }
+    ]
+  },
+  {
+    "name": "initial-user-36",
+    "uri": "http://%00:p@@HOST1@/credential",
+    "locations": [],
+    "strip_auth_after": null,
+    "result": {
+      "name": "initial-user-36",
+      "ok": true
+    },
+    "requests": [
+      {
+        "endpoint": 1,
+        "target": "/credential",
+        "host": "@HOST1@",
+        "authorization": "Basic JTAwOnA="
+      }
+    ]
+  },
+  {
+    "name": "initial-user-37",
+    "uri": "http://%GG:p@@HOST1@/credential",
+    "locations": [],
+    "strip_auth_after": null,
+    "result": {
+      "name": "initial-user-37",
+      "ok": false
+    },
+    "requests": []
+  },
+  {
+    "name": "initial-user-38",
+    "uri": "http://@@HOST1@/credential",
+    "locations": [],
+    "strip_auth_after": null,
+    "result": {
+      "name": "initial-user-38",
+      "ok": true
+    },
+    "requests": [
+      {
+        "endpoint": 1,
+        "target": "/credential",
+        "host": "@HOST1@",
+        "authorization": null
+      }
+    ]
+  },
+  {
+    "name": "initial-user-39",
+    "uri": "http://%3a@@HOST1@/credential",
+    "locations": [],
+    "strip_auth_after": null,
+    "result": {
+      "name": "initial-user-39",
+      "ok": true
+    },
+    "requests": [
+      {
+        "endpoint": 1,
+        "target": "/credential",
+        "host": "@HOST1@",
+        "authorization": "Basic JTNBOg=="
+      }
+    ]
+  },
+  {
+    "name": "initial-user-40",
+    "uri": "http://:@@HOST1@/credential",
+    "locations": [],
+    "strip_auth_after": null,
+    "result": {
+      "name": "initial-user-40",
+      "ok": true
+    },
+    "requests": [
+      {
+        "endpoint": 1,
+        "target": "/credential",
+        "host": "@HOST1@",
+        "authorization": null
+      }
+    ]
+  },
+  {
+    "name": "initial-user-41",
+    "uri": "http://:u::@@HOST1@/credential",
+    "locations": [],
+    "strip_auth_after": null,
+    "result": {
+      "name": "initial-user-41",
+      "ok": true
+    },
+    "requests": [
+      {
+        "endpoint": 1,
+        "target": "/credential",
+        "host": "@HOST1@",
+        "authorization": "Basic dTo="
+      }
+    ]
+  },
+  {
+    "name": "initial-user-42",
+    "uri": "http://u:p:@@HOST1@/credential",
+    "locations": [],
+    "strip_auth_after": null,
+    "result": {
+      "name": "initial-user-42",
+      "ok": true
+    },
+    "requests": [
+      {
+        "endpoint": 1,
+        "target": "/credential",
+        "host": "@HOST1@",
+        "authorization": "Basic dTpw"
+      }
+    ]
+  },
+  {
+    "name": "initial-user-43",
+    "uri": "http://u:p::q@@HOST1@/credential",
+    "locations": [],
+    "strip_auth_after": null,
+    "result": {
+      "name": "initial-user-43",
+      "ok": true
+    },
+    "requests": [
+      {
+        "endpoint": 1,
+        "target": "/credential",
+        "host": "@HOST1@",
+        "authorization": null
+      }
+    ]
+  },
+  {
+    "name": "initial-host-44",
+    "uri": "http://LOCALHOST:@PORT1@/host",
+    "locations": [],
+    "strip_auth_after": null,
+    "result": {
+      "name": "initial-host-44",
+      "ok": true
+    },
+    "requests": [
+      {
+        "endpoint": 1,
+        "target": "/host",
+        "host": "localhost:@PORT1@",
+        "authorization": null
+      }
+    ]
+  },
+  {
+    "name": "initial-host-45",
+    "uri": "http://%4cOCALHOST:@PORT1@/host",
+    "locations": [],
+    "strip_auth_after": null,
+    "result": {
+      "name": "initial-host-45",
+      "ok": true
+    },
+    "requests": [
+      {
+        "endpoint": 1,
+        "target": "/host",
+        "host": "Localhost:@PORT1@",
+        "authorization": null
+      }
+    ]
+  },
+  {
+    "name": "initial-host-46",
+    "uri": "http://%31%32%37.0.0.1:@PORT1@/host",
+    "locations": [],
+    "strip_auth_after": null,
+    "result": {
+      "name": "initial-host-46",
+      "ok": true
+    },
+    "requests": [
+      {
+        "endpoint": 1,
+        "target": "/host",
+        "host": "@HOST1@",
+        "authorization": null
+      }
+    ]
+  },
+  {
+    "name": "initial-host-47",
+    "uri": "http://127%2e0%2e0%2e1:@PORT1@/host",
+    "locations": [],
+    "strip_auth_after": null,
+    "result": {
+      "name": "initial-host-47",
+      "ok": true
+    },
+    "requests": [
+      {
+        "endpoint": 1,
+        "target": "/host",
+        "host": "@HOST1@",
+        "authorization": null
+      }
+    ]
+  },
+  {
+    "name": "initial-host-48",
+    "uri": "http://localhost.:@PORT1@/host",
+    "locations": [],
+    "strip_auth_after": null,
+    "result": {
+      "name": "initial-host-48",
+      "ok": true
+    },
+    "requests": [
+      {
+        "endpoint": 1,
+        "target": "/host",
+        "host": "localhost.:@PORT1@",
+        "authorization": null
+      }
+    ]
+  },
+  {
+    "name": "location-49",
+    "uri": "http://@HOST1@/base/start?old=1",
+    "locations": [
+      ""
+    ],
+    "strip_auth_after": null,
+    "result": {
+      "name": "location-49",
+      "ok": true
+    },
+    "requests": [
+      {
+        "endpoint": 1,
+        "target": "/base/start?old=1",
+        "host": "@HOST1@",
+        "authorization": null
+      },
+      {
+        "endpoint": 1,
+        "target": "/base/",
+        "host": "@HOST1@",
+        "authorization": null
+      }
+    ]
+  },
+  {
+    "name": "location-50",
+    "uri": "http://@HOST1@/base/start?old=1",
+    "locations": [
+      "?"
+    ],
+    "strip_auth_after": null,
+    "result": {
+      "name": "location-50",
+      "ok": true
+    },
+    "requests": [
+      {
+        "endpoint": 1,
+        "target": "/base/start?old=1",
+        "host": "@HOST1@",
+        "authorization": null
+      },
+      {
+        "endpoint": 1,
+        "target": "/base/",
+        "host": "@HOST1@",
+        "authorization": null
+      }
+    ]
+  },
+  {
+    "name": "location-51",
+    "uri": "http://@HOST1@/base/start?old=1",
+    "locations": [
+      "?new=%61"
+    ],
+    "strip_auth_after": null,
+    "result": {
+      "name": "location-51",
+      "ok": true
+    },
+    "requests": [
+      {
+        "endpoint": 1,
+        "target": "/base/start?old=1",
+        "host": "@HOST1@",
+        "authorization": null
+      },
+      {
+        "endpoint": 1,
+        "target": "/base/?new=%61",
+        "host": "@HOST1@",
+        "authorization": null
+      }
+    ]
+  },
+  {
+    "name": "location-52",
+    "uri": "http://@HOST1@/base/start?old=1",
+    "locations": [
+      "#part"
+    ],
+    "strip_auth_after": null,
+    "result": {
+      "name": "location-52",
+      "ok": true
+    },
+    "requests": [
+      {
+        "endpoint": 1,
+        "target": "/base/start?old=1",
+        "host": "@HOST1@",
+        "authorization": null
+      },
+      {
+        "endpoint": 1,
+        "target": "/base/",
+        "host": "@HOST1@",
+        "authorization": null
+      }
+    ]
+  },
+  {
+    "name": "location-53",
+    "uri": "http://@HOST1@/base/start?old=1",
+    "locations": [
+      "#bad%GG"
+    ],
+    "strip_auth_after": null,
+    "result": {
+      "name": "location-53",
+      "ok": true
+    },
+    "requests": [
+      {
+        "endpoint": 1,
+        "target": "/base/start?old=1",
+        "host": "@HOST1@",
+        "authorization": null
+      },
+      {
+        "endpoint": 1,
+        "target": "/base/",
+        "host": "@HOST1@",
+        "authorization": null
+      }
+    ]
+  },
+  {
+    "name": "location-54",
+    "uri": "http://@HOST1@/base/start?old=1",
+    "locations": [
+      "final"
+    ],
+    "strip_auth_after": null,
+    "result": {
+      "name": "location-54",
+      "ok": true
+    },
+    "requests": [
+      {
+        "endpoint": 1,
+        "target": "/base/start?old=1",
+        "host": "@HOST1@",
+        "authorization": null
+      },
+      {
+        "endpoint": 1,
+        "target": "/base/final",
+        "host": "@HOST1@",
+        "authorization": null
+      }
+    ]
+  },
+  {
+    "name": "location-55",
+    "uri": "http://@HOST1@/base/start?old=1",
+    "locations": [
+      "./final"
+    ],
+    "strip_auth_after": null,
+    "result": {
+      "name": "location-55",
+      "ok": true
+    },
+    "requests": [
+      {
+        "endpoint": 1,
+        "target": "/base/start?old=1",
+        "host": "@HOST1@",
+        "authorization": null
+      },
+      {
+        "endpoint": 1,
+        "target": "/base/./final",
+        "host": "@HOST1@",
+        "authorization": null
+      }
+    ]
+  },
+  {
+    "name": "location-56",
+    "uri": "http://@HOST1@/base/start?old=1",
+    "locations": [
+      "../final"
+    ],
+    "strip_auth_after": null,
+    "result": {
+      "name": "location-56",
+      "ok": true
+    },
+    "requests": [
+      {
+        "endpoint": 1,
+        "target": "/base/start?old=1",
+        "host": "@HOST1@",
+        "authorization": null
+      },
+      {
+        "endpoint": 1,
+        "target": "/base/../final",
+        "host": "@HOST1@",
+        "authorization": null
+      }
+    ]
+  },
+  {
+    "name": "location-57",
+    "uri": "http://@HOST1@/base/start?old=1",
+    "locations": [
+      "/absolute"
+    ],
+    "strip_auth_after": null,
+    "result": {
+      "name": "location-57",
+      "ok": true
+    },
+    "requests": [
+      {
+        "endpoint": 1,
+        "target": "/base/start?old=1",
+        "host": "@HOST1@",
+        "authorization": null
+      },
+      {
+        "endpoint": 1,
+        "target": "/absolute",
+        "host": "@HOST1@",
+        "authorization": null
+      }
+    ]
+  },
+  {
+    "name": "location-58",
+    "uri": "http://@HOST1@/base/start?old=1",
+    "locations": [
+      "//@HOST1@/absolute"
+    ],
+    "strip_auth_after": null,
+    "result": {
+      "name": "location-58",
+      "ok": true
+    },
+    "requests": [
+      {
+        "endpoint": 1,
+        "target": "/base/start?old=1",
+        "host": "@HOST1@",
+        "authorization": null
+      },
+      {
+        "endpoint": 1,
+        "target": "/absolute",
+        "host": "@HOST1@",
+        "authorization": null
+      }
+    ]
+  },
+  {
+    "name": "location-59",
+    "uri": "http://@HOST1@/base/start?old=1",
+    "locations": [
+      "http://@HOST1@/absolute"
+    ],
+    "strip_auth_after": null,
+    "result": {
+      "name": "location-59",
+      "ok": true
+    },
+    "requests": [
+      {
+        "endpoint": 1,
+        "target": "/base/start?old=1",
+        "host": "@HOST1@",
+        "authorization": null
+      },
+      {
+        "endpoint": 1,
+        "target": "/absolute",
+        "host": "@HOST1@",
+        "authorization": null
+      }
+    ]
+  },
+  {
+    "name": "location-60",
+    "uri": "http://@HOST1@/base/start?old=1",
+    "locations": [
+      "http://@HOST1@"
+    ],
+    "strip_auth_after": null,
+    "result": {
+      "name": "location-60",
+      "ok": true
+    },
+    "requests": [
+      {
+        "endpoint": 1,
+        "target": "/base/start?old=1",
+        "host": "@HOST1@",
+        "authorization": null
+      },
+      {
+        "endpoint": 1,
+        "target": "",
+        "host": "@HOST1@",
+        "authorization": null
+      }
+    ]
+  },
+  {
+    "name": "location-61",
+    "uri": "http://@HOST1@/base/start?old=1",
+    "locations": [
+      "http://@HOST1@?new=1"
+    ],
+    "strip_auth_after": null,
+    "result": {
+      "name": "location-61",
+      "ok": true
+    },
+    "requests": [
+      {
+        "endpoint": 1,
+        "target": "/base/start?old=1",
+        "host": "@HOST1@",
+        "authorization": null
+      },
+      {
+        "endpoint": 1,
+        "target": "?new=1",
+        "host": "@HOST1@",
+        "authorization": null
+      }
+    ]
+  },
+  {
+    "name": "location-62",
+    "uri": "http://@HOST1@/base/start?old=1",
+    "locations": [
+      "//@HOST1@"
+    ],
+    "strip_auth_after": null,
+    "result": {
+      "name": "location-62",
+      "ok": true
+    },
+    "requests": [
+      {
+        "endpoint": 1,
+        "target": "/base/start?old=1",
+        "host": "@HOST1@",
+        "authorization": null
+      },
+      {
+        "endpoint": 1,
+        "target": "",
+        "host": "@HOST1@",
+        "authorization": null
+      }
+    ]
+  },
+  {
+    "name": "location-63",
+    "uri": "http://@HOST1@/base/start?old=1",
+    "locations": [
+      "//@HOST1@?new=1"
+    ],
+    "strip_auth_after": null,
+    "result": {
+      "name": "location-63",
+      "ok": true
+    },
+    "requests": [
+      {
+        "endpoint": 1,
+        "target": "/base/start?old=1",
+        "host": "@HOST1@",
+        "authorization": null
+      },
+      {
+        "endpoint": 1,
+        "target": "?new=1",
+        "host": "@HOST1@",
+        "authorization": null
+      }
+    ]
+  },
+  {
+    "name": "location-64",
+    "uri": "http://@HOST1@/base/start?old=1",
+    "locations": [
+      "/p/%61"
+    ],
+    "strip_auth_after": null,
+    "result": {
+      "name": "location-64",
+      "ok": true
+    },
+    "requests": [
+      {
+        "endpoint": 1,
+        "target": "/base/start?old=1",
+        "host": "@HOST1@",
+        "authorization": null
+      },
+      {
+        "endpoint": 1,
+        "target": "/p/%61",
+        "host": "@HOST1@",
+        "authorization": null
+      }
+    ]
+  },
+  {
+    "name": "location-65",
+    "uri": "http://@HOST1@/base/start?old=1",
+    "locations": [
+      "/p/%2f"
+    ],
+    "strip_auth_after": null,
+    "result": {
+      "name": "location-65",
+      "ok": true
+    },
+    "requests": [
+      {
+        "endpoint": 1,
+        "target": "/base/start?old=1",
+        "host": "@HOST1@",
+        "authorization": null
+      },
+      {
+        "endpoint": 1,
+        "target": "/p/%2f",
+        "host": "@HOST1@",
+        "authorization": null
+      }
+    ]
+  },
+  {
+    "name": "location-66",
+    "uri": "http://@HOST1@/base/start?old=1",
+    "locations": [
+      "/p/%2e%2e/f"
+    ],
+    "strip_auth_after": null,
+    "result": {
+      "name": "location-66",
+      "ok": true
+    },
+    "requests": [
+      {
+        "endpoint": 1,
+        "target": "/base/start?old=1",
+        "host": "@HOST1@",
+        "authorization": null
+      },
+      {
+        "endpoint": 1,
+        "target": "/p/%2e%2e/f",
+        "host": "@HOST1@",
+        "authorization": null
+      }
+    ]
+  },
+  {
+    "name": "location-67",
+    "uri": "http://@HOST1@/base/start?old=1",
+    "locations": [
+      "%"
+    ],
+    "strip_auth_after": null,
+    "result": {
+      "name": "location-67",
+      "ok": true
+    },
+    "requests": [
+      {
+        "endpoint": 1,
+        "target": "/base/start?old=1",
+        "host": "@HOST1@",
+        "authorization": null
+      },
+      {
+        "endpoint": 1,
+        "target": "/base/%",
+        "host": "@HOST1@",
+        "authorization": null
+      }
+    ]
+  },
+  {
+    "name": "location-68",
+    "uri": "http://@HOST1@/base/start?old=1",
+    "locations": [
+      "%0"
+    ],
+    "strip_auth_after": null,
+    "result": {
+      "name": "location-68",
+      "ok": true
+    },
+    "requests": [
+      {
+        "endpoint": 1,
+        "target": "/base/start?old=1",
+        "host": "@HOST1@",
+        "authorization": null
+      },
+      {
+        "endpoint": 1,
+        "target": "/base/%0",
+        "host": "@HOST1@",
+        "authorization": null
+      }
+    ]
+  },
+  {
+    "name": "location-69",
+    "uri": "http://@HOST1@/base/start?old=1",
+    "locations": [
+      "%GG"
+    ],
+    "strip_auth_after": null,
+    "result": {
+      "name": "location-69",
+      "ok": true
+    },
+    "requests": [
+      {
+        "endpoint": 1,
+        "target": "/base/start?old=1",
+        "host": "@HOST1@",
+        "authorization": null
+      },
+      {
+        "endpoint": 1,
+        "target": "/base/%GG",
+        "host": "@HOST1@",
+        "authorization": null
+      }
+    ]
+  },
+  {
+    "name": "location-70",
+    "uri": "http://@HOST1@/base/start?old=1",
+    "locations": [
+      "?bad=%GG"
+    ],
+    "strip_auth_after": null,
+    "result": {
+      "name": "location-70",
+      "ok": true
+    },
+    "requests": [
+      {
+        "endpoint": 1,
+        "target": "/base/start?old=1",
+        "host": "@HOST1@",
+        "authorization": null
+      },
+      {
+        "endpoint": 1,
+        "target": "/base/?bad=%GG",
+        "host": "@HOST1@",
+        "authorization": null
+      }
+    ]
+  },
+  {
+    "name": "location-71",
+    "uri": "http://@HOST1@/base/start?old=1",
+    "locations": [
+      "/p/f#bad%GG"
+    ],
+    "strip_auth_after": null,
+    "result": {
+      "name": "location-71",
+      "ok": true
+    },
+    "requests": [
+      {
+        "endpoint": 1,
+        "target": "/base/start?old=1",
+        "host": "@HOST1@",
+        "authorization": null
+      },
+      {
+        "endpoint": 1,
+        "target": "/p/f",
+        "host": "@HOST1@",
+        "authorization": null
+      }
+    ]
+  },
+  {
+    "name": "location-72",
+    "uri": "http://@HOST1@/base/start?old=1",
+    "locations": [
+      "http://new:secret@@HOST1@/credential"
+    ],
+    "strip_auth_after": null,
+    "result": {
+      "name": "location-72",
+      "ok": true
+    },
+    "requests": [
+      {
+        "endpoint": 1,
+        "target": "/base/start?old=1",
+        "host": "@HOST1@",
+        "authorization": null
+      },
+      {
+        "endpoint": 1,
+        "target": "/credential",
+        "host": "@HOST1@",
+        "authorization": null
+      }
+    ]
+  },
+  {
+    "name": "location-73",
+    "uri": "http://@HOST1@/base/start?old=1",
+    "locations": [
+      "http://%GG:secret@@HOST1@/credential"
+    ],
+    "strip_auth_after": null,
+    "result": {
+      "name": "location-73",
+      "ok": true
+    },
+    "requests": [
+      {
+        "endpoint": 1,
+        "target": "/base/start?old=1",
+        "host": "@HOST1@",
+        "authorization": null
+      },
+      {
+        "endpoint": 1,
+        "target": "/credential",
+        "host": "@HOST1@",
+        "authorization": null
+      }
+    ]
+  },
+  {
+    "name": "location-74",
+    "uri": "http://@HOST1@/base/start?old=1",
+    "locations": [
+      "HTTP://@HOST1@/upper"
+    ],
+    "strip_auth_after": null,
+    "result": {
+      "name": "location-74",
+      "outcome": "timeout"
+    },
+    "requests": [
+      {
+        "endpoint": 1,
+        "target": "/base/start?old=1",
+        "host": "@HOST1@",
+        "authorization": null
+      }
+    ]
+  },
+  {
+    "name": "location-75",
+    "uri": "http://@HOST1@/base/start?old=1",
+    "locations": [
+      "http:relative"
+    ],
+    "strip_auth_after": null,
+    "result": {
+      "name": "location-75",
+      "ok": false
+    },
+    "requests": [
+      {
+        "endpoint": 1,
+        "target": "/base/start?old=1",
+        "host": "@HOST1@",
+        "authorization": null
+      }
+    ]
+  },
+  {
+    "name": "location-76",
+    "uri": "http://@HOST1@/base/start?old=1",
+    "locations": [
+      "///empty"
+    ],
+    "strip_auth_after": null,
+    "result": {
+      "name": "location-76",
+      "ok": false
+    },
+    "requests": [
+      {
+        "endpoint": 1,
+        "target": "/base/start?old=1",
+        "host": "@HOST1@",
+        "authorization": null
+      }
+    ]
+  },
+  {
+    "name": "location-77",
+    "uri": "http://@HOST1@/base/start?old=1",
+    "locations": [
+      "/p//double"
+    ],
+    "strip_auth_after": null,
+    "result": {
+      "name": "location-77",
+      "ok": true
+    },
+    "requests": [
+      {
+        "endpoint": 1,
+        "target": "/base/start?old=1",
+        "host": "@HOST1@",
+        "authorization": null
+      },
+      {
+        "endpoint": 1,
+        "target": "/p//double",
+        "host": "@HOST1@",
+        "authorization": null
+      }
+    ]
+  },
+  {
+    "name": "location-78",
+    "uri": "http://@HOST1@/base/start?old=1",
+    "locations": [
+      "/p/./x/../final"
+    ],
+    "strip_auth_after": null,
+    "result": {
+      "name": "location-78",
+      "ok": true
+    },
+    "requests": [
+      {
+        "endpoint": 1,
+        "target": "/base/start?old=1",
+        "host": "@HOST1@",
+        "authorization": null
+      },
+      {
+        "endpoint": 1,
+        "target": "/p/./x/../final",
+        "host": "@HOST1@",
+        "authorization": null
+      }
+    ]
+  },
+  {
+    "name": "location-79",
+    "uri": "http://@HOST1@/base/start?old=1",
+    "locations": [
+      "?q=%2f&x=%61"
+    ],
+    "strip_auth_after": null,
+    "result": {
+      "name": "location-79",
+      "ok": true
+    },
+    "requests": [
+      {
+        "endpoint": 1,
+        "target": "/base/start?old=1",
+        "host": "@HOST1@",
+        "authorization": null
+      },
+      {
+        "endpoint": 1,
+        "target": "/base/?q=%2f&x=%61",
+        "host": "@HOST1@",
+        "authorization": null
+      }
+    ]
+  },
+  {
+    "name": "location-80",
+    "uri": "http://@HOST1@/base/start?old=1",
+    "locations": [
+      "http://LOCALHOST:@PORT1@/case"
+    ],
+    "strip_auth_after": null,
+    "result": {
+      "name": "location-80",
+      "ok": true
+    },
+    "requests": [
+      {
+        "endpoint": 1,
+        "target": "/base/start?old=1",
+        "host": "@HOST1@",
+        "authorization": null
+      },
+      {
+        "endpoint": 1,
+        "target": "/case",
+        "host": "LOCALHOST:@PORT1@",
+        "authorization": null
+      }
+    ]
+  },
+  {
+    "name": "base-81",
+    "uri": "http://@HOST1@",
+    "locations": [
+      ""
+    ],
+    "strip_auth_after": null,
+    "result": {
+      "name": "base-81",
+      "ok": true
+    },
+    "requests": [
+      {
+        "endpoint": 1,
+        "target": "/",
+        "host": "@HOST1@",
+        "authorization": null
+      },
+      {
+        "endpoint": 1,
+        "target": "/",
+        "host": "@HOST1@",
+        "authorization": null
+      }
+    ]
+  },
+  {
+    "name": "base-82",
+    "uri": "http://@HOST1@",
+    "locations": [
+      "?new=1"
+    ],
+    "strip_auth_after": null,
+    "result": {
+      "name": "base-82",
+      "ok": true
+    },
+    "requests": [
+      {
+        "endpoint": 1,
+        "target": "/",
+        "host": "@HOST1@",
+        "authorization": null
+      },
+      {
+        "endpoint": 1,
+        "target": "/?new=1",
+        "host": "@HOST1@",
+        "authorization": null
+      }
+    ]
+  },
+  {
+    "name": "base-83",
+    "uri": "http://@HOST1@",
+    "locations": [
+      "../next"
+    ],
+    "strip_auth_after": null,
+    "result": {
+      "name": "base-83",
+      "ok": true
+    },
+    "requests": [
+      {
+        "endpoint": 1,
+        "target": "/",
+        "host": "@HOST1@",
+        "authorization": null
+      },
+      {
+        "endpoint": 1,
+        "target": "/../next",
+        "host": "@HOST1@",
+        "authorization": null
+      }
+    ]
+  },
+  {
+    "name": "base-84",
+    "uri": "http://@HOST1@?old=1",
+    "locations": [
+      ""
+    ],
+    "strip_auth_after": null,
+    "result": {
+      "name": "base-84",
+      "ok": true
+    },
+    "requests": [
+      {
+        "endpoint": 1,
+        "target": "/?old=1",
+        "host": "@HOST1@",
+        "authorization": null
+      },
+      {
+        "endpoint": 1,
+        "target": "/",
+        "host": "@HOST1@",
+        "authorization": null
+      }
+    ]
+  },
+  {
+    "name": "base-85",
+    "uri": "http://@HOST1@?old=1",
+    "locations": [
+      "?new=1"
+    ],
+    "strip_auth_after": null,
+    "result": {
+      "name": "base-85",
+      "ok": true
+    },
+    "requests": [
+      {
+        "endpoint": 1,
+        "target": "/?old=1",
+        "host": "@HOST1@",
+        "authorization": null
+      },
+      {
+        "endpoint": 1,
+        "target": "/?new=1",
+        "host": "@HOST1@",
+        "authorization": null
+      }
+    ]
+  },
+  {
+    "name": "base-86",
+    "uri": "http://@HOST1@?old=1",
+    "locations": [
+      "../next"
+    ],
+    "strip_auth_after": null,
+    "result": {
+      "name": "base-86",
+      "ok": true
+    },
+    "requests": [
+      {
+        "endpoint": 1,
+        "target": "/?old=1",
+        "host": "@HOST1@",
+        "authorization": null
+      },
+      {
+        "endpoint": 1,
+        "target": "/../next",
+        "host": "@HOST1@",
+        "authorization": null
+      }
+    ]
+  },
+  {
+    "name": "base-87",
+    "uri": "http://@HOST1@/base/",
+    "locations": [
+      ""
+    ],
+    "strip_auth_after": null,
+    "result": {
+      "name": "base-87",
+      "ok": true
+    },
+    "requests": [
+      {
+        "endpoint": 1,
+        "target": "/base/",
+        "host": "@HOST1@",
+        "authorization": null
+      },
+      {
+        "endpoint": 1,
+        "target": "/base/",
+        "host": "@HOST1@",
+        "authorization": null
+      }
+    ]
+  },
+  {
+    "name": "base-88",
+    "uri": "http://@HOST1@/base/",
+    "locations": [
+      "?new=1"
+    ],
+    "strip_auth_after": null,
+    "result": {
+      "name": "base-88",
+      "ok": true
+    },
+    "requests": [
+      {
+        "endpoint": 1,
+        "target": "/base/",
+        "host": "@HOST1@",
+        "authorization": null
+      },
+      {
+        "endpoint": 1,
+        "target": "/base/?new=1",
+        "host": "@HOST1@",
+        "authorization": null
+      }
+    ]
+  },
+  {
+    "name": "base-89",
+    "uri": "http://@HOST1@/base/",
+    "locations": [
+      "../next"
+    ],
+    "strip_auth_after": null,
+    "result": {
+      "name": "base-89",
+      "ok": true
+    },
+    "requests": [
+      {
+        "endpoint": 1,
+        "target": "/base/",
+        "host": "@HOST1@",
+        "authorization": null
+      },
+      {
+        "endpoint": 1,
+        "target": "/base/../next",
+        "host": "@HOST1@",
+        "authorization": null
+      }
+    ]
+  },
+  {
+    "name": "base-90",
+    "uri": "http://@HOST1@/base/start?",
+    "locations": [
+      ""
+    ],
+    "strip_auth_after": null,
+    "result": {
+      "name": "base-90",
+      "ok": true
+    },
+    "requests": [
+      {
+        "endpoint": 1,
+        "target": "/base/start",
+        "host": "@HOST1@",
+        "authorization": null
+      },
+      {
+        "endpoint": 1,
+        "target": "/base/",
+        "host": "@HOST1@",
+        "authorization": null
+      }
+    ]
+  },
+  {
+    "name": "base-91",
+    "uri": "http://@HOST1@/base/start?",
+    "locations": [
+      "?new=1"
+    ],
+    "strip_auth_after": null,
+    "result": {
+      "name": "base-91",
+      "ok": true
+    },
+    "requests": [
+      {
+        "endpoint": 1,
+        "target": "/base/start",
+        "host": "@HOST1@",
+        "authorization": null
+      },
+      {
+        "endpoint": 1,
+        "target": "/base/?new=1",
+        "host": "@HOST1@",
+        "authorization": null
+      }
+    ]
+  },
+  {
+    "name": "base-92",
+    "uri": "http://@HOST1@/base/start?",
+    "locations": [
+      "../next"
+    ],
+    "strip_auth_after": null,
+    "result": {
+      "name": "base-92",
+      "ok": true
+    },
+    "requests": [
+      {
+        "endpoint": 1,
+        "target": "/base/start",
+        "host": "@HOST1@",
+        "authorization": null
+      },
+      {
+        "endpoint": 1,
+        "target": "/base/../next",
+        "host": "@HOST1@",
+        "authorization": null
+      }
+    ]
+  },
+  {
+    "name": "base-93",
+    "uri": "http://@HOST1@/base/%61",
+    "locations": [
+      ""
+    ],
+    "strip_auth_after": null,
+    "result": {
+      "name": "base-93",
+      "ok": true
+    },
+    "requests": [
+      {
+        "endpoint": 1,
+        "target": "/base/a",
+        "host": "@HOST1@",
+        "authorization": null
+      },
+      {
+        "endpoint": 1,
+        "target": "/base/",
+        "host": "@HOST1@",
+        "authorization": null
+      }
+    ]
+  },
+  {
+    "name": "base-94",
+    "uri": "http://@HOST1@/base/%61",
+    "locations": [
+      "?new=1"
+    ],
+    "strip_auth_after": null,
+    "result": {
+      "name": "base-94",
+      "ok": true
+    },
+    "requests": [
+      {
+        "endpoint": 1,
+        "target": "/base/a",
+        "host": "@HOST1@",
+        "authorization": null
+      },
+      {
+        "endpoint": 1,
+        "target": "/base/?new=1",
+        "host": "@HOST1@",
+        "authorization": null
+      }
+    ]
+  },
+  {
+    "name": "base-95",
+    "uri": "http://@HOST1@/base/%61",
+    "locations": [
+      "../next"
+    ],
+    "strip_auth_after": null,
+    "result": {
+      "name": "base-95",
+      "ok": true
+    },
+    "requests": [
+      {
+        "endpoint": 1,
+        "target": "/base/a",
+        "host": "@HOST1@",
+        "authorization": null
+      },
+      {
+        "endpoint": 1,
+        "target": "/base/../next",
+        "host": "@HOST1@",
+        "authorization": null
+      }
+    ]
+  },
+  {
+    "name": "auth-redirect-96",
+    "uri": "http://%66ixture:%70assword@@HOST1@/base/start",
+    "locations": [
+      "final"
+    ],
+    "strip_auth_after": null,
+    "result": {
+      "name": "auth-redirect-96",
+      "ok": true
+    },
+    "requests": [
+      {
+        "endpoint": 1,
+        "target": "/base/start",
+        "host": "@HOST1@",
+        "authorization": "Basic Zml4dHVyZTpwYXNzd29yZA=="
+      },
+      {
+        "endpoint": 1,
+        "target": "/base/final",
+        "host": "@HOST1@",
+        "authorization": "Basic Zml4dHVyZTpwYXNzd29yZA=="
+      }
+    ]
+  },
+  {
+    "name": "auth-redirect-97",
+    "uri": "http://%66ixture:%70assword@@HOST1@/base/start",
+    "locations": [
+      "http://new:secret@@HOST1@/next"
+    ],
+    "strip_auth_after": null,
+    "result": {
+      "name": "auth-redirect-97",
+      "ok": true
+    },
+    "requests": [
+      {
+        "endpoint": 1,
+        "target": "/base/start",
+        "host": "@HOST1@",
+        "authorization": "Basic Zml4dHVyZTpwYXNzd29yZA=="
+      },
+      {
+        "endpoint": 1,
+        "target": "/next",
+        "host": "@HOST1@",
+        "authorization": "Basic Zml4dHVyZTpwYXNzd29yZA=="
+      }
+    ]
+  },
+  {
+    "name": "auth-redirect-98",
+    "uri": "http://%66ixture:%70assword@@HOST1@/base/start",
+    "locations": [
+      "http://%GG:secret@@HOST1@/next"
+    ],
+    "strip_auth_after": null,
+    "result": {
+      "name": "auth-redirect-98",
+      "ok": true
+    },
+    "requests": [
+      {
+        "endpoint": 1,
+        "target": "/base/start",
+        "host": "@HOST1@",
+        "authorization": "Basic Zml4dHVyZTpwYXNzd29yZA=="
+      },
+      {
+        "endpoint": 1,
+        "target": "/next",
+        "host": "@HOST1@",
+        "authorization": "Basic Zml4dHVyZTpwYXNzd29yZA=="
+      }
+    ]
+  },
+  {
+    "name": "auth-redirect-99",
+    "uri": "http://%66ixture:%70assword@@HOST1@/base/start",
+    "locations": [
+      "http://LOCALHOST:@PORT1@/next"
+    ],
+    "strip_auth_after": 1,
+    "result": {
+      "name": "auth-redirect-99",
+      "ok": true
+    },
+    "requests": [
+      {
+        "endpoint": 1,
+        "target": "/base/start",
+        "host": "@HOST1@",
+        "authorization": "Basic Zml4dHVyZTpwYXNzd29yZA=="
+      },
+      {
+        "endpoint": 1,
+        "target": "/next",
+        "host": "LOCALHOST:@PORT1@",
+        "authorization": "Basic Zml4dHVyZTpwYXNzd29yZA=="
+      }
+    ]
+  },
+  {
+    "name": "auth-redirect-100",
+    "uri": "http://%66ixture:%70assword@@HOST1@/base/start",
+    "locations": [
+      "http://@HOST2@/next"
+    ],
+    "strip_auth_after": 1,
+    "result": {
+      "name": "auth-redirect-100",
+      "ok": true
+    },
+    "requests": [
+      {
+        "endpoint": 1,
+        "target": "/base/start",
+        "host": "@HOST1@",
+        "authorization": "Basic Zml4dHVyZTpwYXNzd29yZA=="
+      },
+      {
+        "endpoint": 2,
+        "target": "/next",
+        "host": "@HOST2@",
+        "authorization": "Basic Zml4dHVyZTpwYXNzd29yZA=="
+      }
+    ]
+  },
+  {
+    "name": "auth-redirect-101",
+    "uri": "http://%66ixture:%70assword@@HOST1@/base/start",
+    "locations": [
+      "https://@HOST3@/next"
+    ],
+    "strip_auth_after": 1,
+    "result": {
+      "name": "auth-redirect-101",
+      "ok": true
+    },
+    "requests": [
+      {
+        "endpoint": 1,
+        "target": "/base/start",
+        "host": "@HOST1@",
+        "authorization": "Basic Zml4dHVyZTpwYXNzd29yZA=="
+      },
+      {
+        "endpoint": 3,
+        "target": "/next",
+        "host": "@HOST3@",
+        "authorization": "Basic Zml4dHVyZTpwYXNzd29yZA=="
+      }
+    ]
+  },
+  {
+    "name": "auth-return",
+    "uri": "http://fixture:password@@HOST1@/base/start",
+    "locations": [
+      "http://@HOST2@/middle",
+      "http://@HOST1@/final"
+    ],
+    "strip_auth_after": 1,
+    "result": {
+      "name": "auth-return",
+      "ok": true
+    },
+    "requests": [
+      {
+        "endpoint": 1,
+        "target": "/base/start",
+        "host": "@HOST1@",
+        "authorization": "Basic Zml4dHVyZTpwYXNzd29yZA=="
+      },
+      {
+        "endpoint": 2,
+        "target": "/middle",
+        "host": "@HOST2@",
+        "authorization": "Basic Zml4dHVyZTpwYXNzd29yZA=="
+      },
+      {
+        "endpoint": 1,
+        "target": "/final",
+        "host": "@HOST1@",
+        "authorization": "Basic Zml4dHVyZTpwYXNzd29yZA=="
+      }
+    ]
+  },
+  {
+    "name": "auth-downgrade",
+    "uri": "https://fixture:password@@HOST3@/base/start",
+    "locations": [
+      "http://@HOST1@/final"
+    ],
+    "strip_auth_after": 1,
+    "result": {
+      "name": "auth-downgrade",
+      "ok": true
+    },
+    "requests": [
+      {
+        "endpoint": 3,
+        "target": "/base/start",
+        "host": "@HOST3@",
+        "authorization": "Basic Zml4dHVyZTpwYXNzd29yZA=="
+      },
+      {
+        "endpoint": 1,
+        "target": "/final",
+        "host": "@HOST1@",
+        "authorization": "Basic Zml4dHVyZTpwYXNzd29yZA=="
+      }
+    ]
+  },
+  {
+    "name": "syntax-104",
+    "uri": "http://@HOST1@/base/start?old=1",
+    "locations": [
+      ":"
+    ],
+    "strip_auth_after": null,
+    "result": {
+      "name": "syntax-104",
+      "ok": false
+    },
+    "requests": [
+      {
+        "endpoint": 1,
+        "target": "/base/start?old=1",
+        "host": "@HOST1@",
+        "authorization": null
+      }
+    ]
+  },
+  {
+    "name": "syntax-105",
+    "uri": "http://@HOST1@/base/start?old=1",
+    "locations": [
+      "1:foo"
+    ],
+    "strip_auth_after": null,
+    "result": {
+      "name": "syntax-105",
+      "ok": false
+    },
+    "requests": [
+      {
+        "endpoint": 1,
+        "target": "/base/start?old=1",
+        "host": "@HOST1@",
+        "authorization": null
+      }
+    ]
+  },
+  {
+    "name": "syntax-106",
+    "uri": "http://@HOST1@/base/start?old=1",
+    "locations": [
+      "a:b"
+    ],
+    "strip_auth_after": null,
+    "result": {
+      "name": "syntax-106",
+      "ok": false
+    },
+    "requests": [
+      {
+        "endpoint": 1,
+        "target": "/base/start?old=1",
+        "host": "@HOST1@",
+        "authorization": null
+      }
+    ]
+  },
+  {
+    "name": "syntax-107",
+    "uri": "http://@HOST1@/base/start?old=1",
+    "locations": [
+      "%3a"
+    ],
+    "strip_auth_after": null,
+    "result": {
+      "name": "syntax-107",
+      "ok": true
+    },
+    "requests": [
+      {
+        "endpoint": 1,
+        "target": "/base/start?old=1",
+        "host": "@HOST1@",
+        "authorization": null
+      },
+      {
+        "endpoint": 1,
+        "target": "/base/%3a",
+        "host": "@HOST1@",
+        "authorization": null
+      }
+    ]
+  },
+  {
+    "name": "syntax-108",
+    "uri": "http://@HOST1@/base/start?old=1",
+    "locations": [
+      "/p/a:b"
+    ],
+    "strip_auth_after": null,
+    "result": {
+      "name": "syntax-108",
+      "ok": true
+    },
+    "requests": [
+      {
+        "endpoint": 1,
+        "target": "/base/start?old=1",
+        "host": "@HOST1@",
+        "authorization": null
+      },
+      {
+        "endpoint": 1,
+        "target": "/p/a:b",
+        "host": "@HOST1@",
+        "authorization": null
+      }
+    ]
+  },
+  {
+    "name": "syntax-109",
+    "uri": "http://@HOST1@/base/start?old=1",
+    "locations": [
+      "HTTPS://@HOST3@/upper"
+    ],
+    "strip_auth_after": null,
+    "result": {
+      "name": "syntax-109",
+      "outcome": "timeout"
+    },
+    "requests": [
+      {
+        "endpoint": 1,
+        "target": "/base/start?old=1",
+        "host": "@HOST1@",
+        "authorization": null
+      }
+    ]
+  },
+  {
+    "name": "syntax-110",
+    "uri": "http://@HOST1@/base/start?old=1",
+    "locations": [
+      "ftp://@HOST1@/file"
+    ],
+    "strip_auth_after": null,
+    "result": {
+      "name": "syntax-110",
+      "outcome": "timeout"
+    },
+    "requests": [
+      {
+        "endpoint": 1,
+        "target": "/base/start?old=1",
+        "host": "@HOST1@",
+        "authorization": null
+      }
+    ]
+  },
+  {
+    "name": "syntax-111",
+    "uri": "http://@HOST1@/base/start?old=1",
+    "locations": [
+      "mailto:fixture"
+    ],
+    "strip_auth_after": null,
+    "result": {
+      "name": "syntax-111",
+      "ok": false
+    },
+    "requests": [
+      {
+        "endpoint": 1,
+        "target": "/base/start?old=1",
+        "host": "@HOST1@",
+        "authorization": null
+      }
+    ]
+  },
+  {
+    "name": "syntax-112",
+    "uri": "http://@HOST1@/base/start?old=1",
+    "locations": [
+      "http://@HOST1@/"
+    ],
+    "strip_auth_after": null,
+    "result": {
+      "name": "syntax-112",
+      "ok": true
+    },
+    "requests": [
+      {
+        "endpoint": 1,
+        "target": "/base/start?old=1",
+        "host": "@HOST1@",
+        "authorization": null
+      },
+      {
+        "endpoint": 1,
+        "target": "/",
+        "host": "@HOST1@",
+        "authorization": null
+      }
+    ]
+  },
+  {
+    "name": "scheme-port-113",
+    "uri": "http://@HOST1@/base/start?old=1",
+    "locations": [
+      "HTTP://127.0.0.1/path"
+    ],
+    "strip_auth_after": null,
+    "result": {
+      "name": "scheme-port-113",
+      "ok": false
+    },
+    "requests": [
+      {
+        "endpoint": 1,
+        "target": "/base/start?old=1",
+        "host": "@HOST1@",
+        "authorization": null
+      }
+    ]
+  },
+  {
+    "name": "scheme-port-114",
+    "uri": "http://@HOST1@/base/start?old=1",
+    "locations": [
+      "HTTPS://127.0.0.1/path"
+    ],
+    "strip_auth_after": null,
+    "result": {
+      "name": "scheme-port-114",
+      "ok": false
+    },
+    "requests": [
+      {
+        "endpoint": 1,
+        "target": "/base/start?old=1",
+        "host": "@HOST1@",
+        "authorization": null
+      }
+    ]
+  },
+  {
+    "name": "scheme-port-115",
+    "uri": "http://@HOST1@/base/start?old=1",
+    "locations": [
+      "ftp://127.0.0.1/path"
+    ],
+    "strip_auth_after": null,
+    "result": {
+      "name": "scheme-port-115",
+      "ok": false
+    },
+    "requests": [
+      {
+        "endpoint": 1,
+        "target": "/base/start?old=1",
+        "host": "@HOST1@",
+        "authorization": null
+      }
+    ]
+  },
+  {
+    "name": "scheme-port-116",
+    "uri": "http://@HOST1@/base/start?old=1",
+    "locations": [
+      "mailto://@HOST1@/path"
+    ],
+    "strip_auth_after": null,
+    "result": {
+      "name": "scheme-port-116",
+      "outcome": "timeout"
+    },
+    "requests": [
+      {
+        "endpoint": 1,
+        "target": "/base/start?old=1",
+        "host": "@HOST1@",
+        "authorization": null
+      }
+    ]
+  },
+  {
+    "name": "scheme-port-117",
+    "uri": "http://@HOST1@/base/start?old=1",
+    "locations": [
+      "other://127.0.0.1/path"
+    ],
+    "strip_auth_after": null,
+    "result": {
+      "name": "scheme-port-117",
+      "ok": false
+    },
+    "requests": [
+      {
+        "endpoint": 1,
+        "target": "/base/start?old=1",
+        "host": "@HOST1@",
+        "authorization": null
+      }
+    ]
+  },
+  {
+    "name": "scheme-port-118",
+    "uri": "http://@HOST1@/base/start?old=1",
+    "locations": [
+      "other://@HOST1@/path"
+    ],
+    "strip_auth_after": null,
+    "result": {
+      "name": "scheme-port-118",
+      "outcome": "timeout"
+    },
+    "requests": [
+      {
+        "endpoint": 1,
+        "target": "/base/start?old=1",
+        "host": "@HOST1@",
+        "authorization": null
+      }
+    ]
+  }
+]

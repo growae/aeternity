@@ -1,8 +1,8 @@
 // OTP26 httpc redirect/status behavior, Copyright Ericsson AB 2004-2024.
 // Apache-2.0: LICENSE-APACHE-2.0. Modified: owned worker, bounded resources,
 // verified Rustls transport and no cross-origin credential forwarding.
+use super::target::Target;
 use ae_sync::http;
-use base64::{Engine, engine::general_purpose::STANDARD};
 use std::{net::ToSocketAddrs, path::PathBuf, sync::Arc, time::Duration};
 use tokio::io::{AsyncRead, AsyncWrite};
 
@@ -16,122 +16,6 @@ pub(super) enum Error {
 pub(super) type Result<T> = std::result::Result<T, Error>;
 trait Stream: AsyncRead + AsyncWrite + Unpin + Send {}
 impl<T: AsyncRead + AsyncWrite + Unpin + Send> Stream for T {}
-
-#[derive(Clone)]
-struct Target {
-    secure: bool,
-    host: String,
-    port: u16,
-    path: String,
-    authorization: Option<String>,
-}
-impl Target {
-    fn parse(url: &str) -> Result<Self> {
-        if url.len() > super::super::uri::MAX_URI || !super::super::uri::absolute(url) {
-            return Err(Error::Invalid);
-        }
-        let (secure, rest) = if let Some(rest) = url.strip_prefix("http://") {
-            (false, rest)
-        } else if let Some(rest) = url.strip_prefix("https://") {
-            (true, rest)
-        } else {
-            return Err(Error::Invalid);
-        };
-        let rest = rest.split('#').next().unwrap();
-        let end = rest.find(['/', '?']).unwrap_or(rest.len());
-        let (authority, path) = rest.split_at(end);
-        let (authority, authorization) = if let Some((user, host)) = authority.split_once('@') {
-            let user = if user.contains(':') {
-                user.to_owned()
-            } else {
-                format!("{user}:")
-            };
-            (host, Some(format!("Basic {}", STANDARD.encode(user))))
-        } else {
-            (authority, None)
-        };
-        let (host, port) = if let Some(authority) = authority.strip_prefix('[') {
-            let (host, suffix) = authority.split_once(']').ok_or(Error::Invalid)?;
-            (
-                host,
-                if suffix.is_empty() {
-                    None
-                } else {
-                    Some(suffix.strip_prefix(':').ok_or(Error::Invalid)?)
-                },
-            )
-        } else {
-            authority
-                .split_once(':')
-                .map_or((authority, None), |(a, b)| (a, Some(b)))
-        };
-        if host.is_empty() || host.len() > 1024 {
-            return Err(Error::Invalid);
-        }
-        let port = port.map_or(Ok(if secure { 443 } else { 80 }), |p| {
-            p.parse().map_err(|_| Error::Invalid)
-        })?;
-        let path = if path.starts_with('/') {
-            path.into()
-        } else {
-            format!("/{path}")
-        };
-        Ok(Self {
-            secure,
-            host: host.into(),
-            port,
-            path,
-            authorization,
-        })
-    }
-    fn authority(&self) -> String {
-        let host = if self.host.contains(':') {
-            format!("[{}]", self.host)
-        } else {
-            self.host.clone()
-        };
-        if self.port == if self.secure { 443 } else { 80 } {
-            host
-        } else {
-            format!("{host}:{}", self.port)
-        }
-    }
-    fn redirect(&self, location: &str) -> Result<Self> {
-        if location.len() > 4096 {
-            return Err(Error::Limit);
-        }
-        let scheme = if self.secure { "https" } else { "http" };
-        let mut target = if super::super::uri::absolute(location) {
-            Self::parse(location)?
-        } else if location.starts_with("//") {
-            Self::parse(&format!("{scheme}:{location}"))?
-        } else {
-            if !super::super::uri::absolute(&format!("x:{location}")) {
-                return Err(Error::Invalid);
-            }
-            let location = location.split('#').next().unwrap();
-            let path = if location.starts_with('/') {
-                location.into()
-            } else {
-                let old = self.path.split('?').next().unwrap();
-                let parent = old.rsplit_once('/').map_or("", |(p, _)| p);
-                format!("{parent}/{location}")
-            };
-            Self::parse(&format!("{scheme}://{}{path}", self.authority()))?
-        };
-        // A redirect response cannot authorize sending supplied credentials to
-        // another origin, or introduce new credentials through its Location.
-        target.authorization = if self.secure == target.secure
-            && self.port == target.port
-            && self.host.eq_ignore_ascii_case(&target.host)
-        {
-            self.authorization.clone()
-        } else {
-            None
-        };
-        Ok(target)
-    }
-}
 
 pub(super) struct Client {
     roots: Vec<Vec<u8>>,

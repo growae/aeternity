@@ -167,11 +167,7 @@ impl Server {
                 let Ok(request) = String::from_utf8(bytes) else {
                     continue;
                 };
-                let Some(path) = request
-                    .lines()
-                    .next()
-                    .and_then(|l| l.split_whitespace().nth(1))
-                else {
+                let Some(path) = request.lines().next().and_then(|l| l.split(' ').nth(1)) else {
                     continue;
                 };
                 log.lock().unwrap().push(request.clone());
@@ -222,6 +218,8 @@ impl Server {
 
 #[path = "schema_http/address.rs"]
 mod address;
+#[path = "schema_http/redirect.rs"]
+mod redirect;
 #[path = "schema_http/session.rs"]
 mod session;
 #[path = "schema_http/wire.rs"]

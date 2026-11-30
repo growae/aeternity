@@ -100,7 +100,7 @@ impl Session {
             0 => Ok(body),
             1 => Err(Failure::Invalid),
             2 => Err(Failure::Limit("schema HTTP resources")),
-            _ => Err(Failure::Unsupported("schema native TLS trust")),
+            _ => Err(Failure::Unsupported("schema native transport")),
         }
     }
     fn send(&mut self, bytes: &[u8]) -> Result<()> {

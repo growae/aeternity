@@ -9,6 +9,7 @@ use std::{
 };
 mod client;
 mod response;
+mod target;
 mod trust;
 
 const REQUEST_BYTES: usize = 256 << 10;
