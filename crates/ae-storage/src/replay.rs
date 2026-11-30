@@ -58,6 +58,38 @@ pub struct Progress {
     pub blocks: u64,
     cursor: Vec<u8>,
 }
+// Built once from the immutable, validated manifest. Progress checks must not
+// re-encode/hash that entire manifest or sum earlier chunks for every block.
+struct ManifestIndex {
+    id: Hash256,
+    offsets: Box<[u64]>,
+}
+impl ManifestIndex {
+    fn new(manifest: &Manifest, id: Hash256) -> Result<Self, Error> {
+        let mut offsets = Vec::new();
+        offsets
+            .try_reserve_exact(
+                manifest
+                    .chunks
+                    .len()
+                    .checked_add(1)
+                    .ok_or(Error::ResourceLimit)?,
+            )
+            .map_err(|_| Error::ResourceLimit)?;
+        let mut total = 0u64;
+        offsets.push(total);
+        for chunk in &manifest.chunks {
+            total = total
+                .checked_add(chunk.blocks)
+                .ok_or(Error::ResourceLimit)?;
+            offsets.push(total);
+        }
+        Ok(Self {
+            id,
+            offsets: offsets.into_boxed_slice(),
+        })
+    }
+}
 fn binary(b: impl AsRef<[u8]>) -> Value {
     Value::Bytes(b.as_ref().to_vec())
 }
@@ -126,29 +158,23 @@ impl Progress {
         }
         Ok(state)
     }
-    fn validate(&self, manifest: &Manifest) -> Result<(), Error> {
-        if self.manifest != manifest.id() {
+    fn validate(&self, manifest: &ManifestIndex) -> Result<(), Error> {
+        if self.manifest != manifest.id {
             return Err(Error::Identity);
         }
         let index = usize::try_from(self.chunk).map_err(|_| Error::ResourceLimit)?;
         let prior = manifest
-            .chunks
-            .get(..index)
-            .ok_or(Error::Corrupt("replay chunk"))?
-            .iter()
-            .try_fold(0u64, |sum, c| {
-                sum.checked_add(c.blocks).ok_or(Error::ResourceLimit)
-            })?;
+            .offsets
+            .get(index)
+            .ok_or(Error::Corrupt("replay chunk"))?;
         if prior.checked_add(self.offset) != Some(self.blocks)
             || match self.phase {
                 Phase::Replay => manifest
-                    .chunks
-                    .get(index)
-                    .is_none_or(|c| self.offset >= c.blocks),
+                    .offsets
+                    .get(index + 1)
+                    .is_none_or(|end| self.blocks >= *end),
                 Phase::Verify | Phase::Complete => {
-                    index != manifest.chunks.len()
-                        || self.offset != 0
-                        || self.blocks != manifest.blocks
+                    index != manifest.offsets.len() - 1 || self.offset != 0
                 }
             }
         {
@@ -217,6 +243,7 @@ impl Archive {
 pub struct Replay {
     db: Database,
     manifest: Manifest,
+    manifest_index: ManifestIndex,
     progress: Progress,
     limits: Limits,
     session: Arc<()>,
@@ -259,9 +286,11 @@ impl Replay {
         if identity.network != manifest.network || identity.genesis != manifest.genesis {
             return Err(Error::Identity.into());
         }
+        let encoded_manifest = manifest.encode();
+        let manifest_index = ManifestIndex::new(&manifest, blake2b_256(&encoded_manifest))?;
         let path = path.as_ref();
         let mut binding = identity.binding();
-        binding.extend(manifest.id().0);
+        binding.extend(manifest_index.id.0);
         let name = format!(
             "{MARKER}{}",
             blake2b_256(&binding)
@@ -317,7 +346,7 @@ impl Replay {
                     .get(MANIFEST)
                     .map_err(backend)?
                     .ok_or(Error::Corrupt("missing replay manifest"))?;
-                if stored != manifest.encode() {
+                if stored != encoded_manifest {
                     return Err(Error::Identity.into());
                 }
                 Progress::decode(&bytes)?
@@ -327,7 +356,7 @@ impl Replay {
                     return Err(Error::NotEmpty.into());
                 }
                 let state = Progress {
-                    manifest: manifest.id(),
+                    manifest: manifest_index.id,
                     phase: Phase::Replay,
                     chunk: 0,
                     offset: 0,
@@ -335,16 +364,17 @@ impl Replay {
                     cursor: vec![],
                 };
                 let mut batch = WriteBatch::default();
-                batch.put(MANIFEST, manifest.encode());
+                batch.put(MANIFEST, &encoded_manifest);
                 batch.put(PROGRESS, state.encode());
                 db.db.write_opt(batch, &write_options()).map_err(backend)?;
                 state
             }
         };
-        progress.validate(&manifest)?;
+        progress.validate(&manifest_index)?;
         Ok(Self {
             db,
             manifest,
+            manifest_index,
             progress,
             limits,
             session: Arc::new(()),
@@ -444,7 +474,7 @@ impl Replay {
                     next.phase = Phase::Verify;
                 }
             }
-            next.validate(&self.manifest)?;
+            next.validate(&self.manifest_index)?;
             self.db
                 .commit_extra(update, Some((PROGRESS, &next.encode())), || Ok(()))?;
             self.progress = next;
@@ -536,7 +566,8 @@ impl Database {
             (None, None) => Ok(()),
             (Some(bytes), Some(manifest)) => {
                 let state = Progress::decode(&bytes)?;
-                if blake2b_256(&manifest) != state.manifest {
+                let manifest_id = blake2b_256(&manifest);
+                if manifest_id != state.manifest {
                     return Err(Error::Corrupt("replay manifest binding"));
                 }
                 // Admission budgets may differ between runs. Check the local
@@ -558,7 +589,7 @@ impl Database {
                 {
                     return Err(Error::Identity);
                 }
-                state.validate(&manifest)?;
+                state.validate(&ManifestIndex::new(&manifest, manifest_id)?)?;
                 let revision = self.view()?.status().revision;
                 if (state.phase != Phase::Complete && revision != state.blocks)
                     || revision < state.blocks

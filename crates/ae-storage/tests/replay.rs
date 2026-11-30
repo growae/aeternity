@@ -992,6 +992,92 @@ fn killed_importers_recover_a_complete_block_and_progress_pair() {
     }
 }
 #[test]
+fn canonical_journal_position_forgeries_fail_before_resuming() {
+    for network in [Network::Mainnet, Network::Uat] {
+        let manifest = manifest(network);
+        for committed in [1, 2, manifest.blocks] {
+            let temp = Temp::new();
+            let mut replay = open(&temp, network, &manifest);
+            while replay.progress().blocks < committed {
+                let index = replay.progress().chunk as usize;
+                replay
+                    .apply_chunk(&chunks(network)[index], 1, |view, block| {
+                        prepare(network, view, block)
+                    })
+                    .unwrap();
+            }
+            let progress = replay.progress().clone();
+            drop(replay);
+            let raw = rocksdb::DB::open_default(&temp.0).unwrap();
+            let original = raw.get(b"\0replay-progress").unwrap().unwrap();
+            let Value::List(fields) = value(&original) else {
+                panic!()
+            };
+            drop(raw);
+            let number = |n: u64| Value::Bytes(ae_types::Unsigned::from(n).as_bytes().to_vec());
+            // Valid canonical RLP with inconsistent semantic positions: inside
+            // a chunk, at its boundary, and after all blocks were committed.
+            let mut forged = vec![fields.clone(); 8];
+            forged[0][1] = Value::Bytes(vec![0; 32]);
+            forged[1][3] = number(manifest.chunks.len() as u64 + 1);
+            forged[2][4] = number(u64::MAX);
+            forged[3][5] = number(progress.blocks + 1);
+            forged[4][4] = number(progress.offset + 1);
+            forged[5][2] = number(0);
+            forged[5][3] = number(manifest.chunks.len() as u64);
+            for (case, phase) in [(6, 1), (7, 2)] {
+                forged[case][2] = number(phase);
+                forged[case][3] = number(0);
+                forged[case][4] = number(0);
+                forged[case][5] = number(0);
+            }
+            for (case, fields) in forged.into_iter().enumerate() {
+                let bytes = Value::List(fields).encode();
+                let raw = rocksdb::DB::open_default(&temp.0).unwrap();
+                raw.put(b"\0replay-progress", &bytes).unwrap();
+                raw.flush().unwrap();
+                drop(raw);
+                assert!(
+                    Replay::open(
+                        &temp.0,
+                        identity(network),
+                        manifest.clone(),
+                        Default::default(),
+                        Default::default(),
+                    )
+                    .is_err(),
+                    "accepted journal case {case} after {committed} blocks"
+                );
+                let raw = rocksdb::DB::open_default(&temp.0).unwrap();
+                assert_eq!(raw.get(b"\0replay-progress").unwrap(), Some(bytes));
+                assert_eq!(
+                    raw.get(b"\0replay-manifest").unwrap(),
+                    Some(manifest.encode())
+                );
+            }
+            let raw = rocksdb::DB::open_default(&temp.0).unwrap();
+            raw.put(b"\0replay-progress", original).unwrap();
+            raw.flush().unwrap();
+            drop(raw);
+            let mut replay = open(&temp, network, &manifest);
+            assert_eq!(replay.progress(), &progress);
+            replay_all(&mut replay, network);
+            verify_all(&mut replay);
+            let database = replay.into_database().unwrap();
+            assert_eq!(
+                database
+                    .view()
+                    .unwrap()
+                    .require_record(manifest.anchor)
+                    .unwrap()
+                    .roots,
+                manifest.roots
+            );
+        }
+    }
+}
+
+#[test]
 fn corrupt_journal_or_missing_anchor_nodes_fail_closed() {
     let n = Network::Uat;
     let m = manifest(n);
