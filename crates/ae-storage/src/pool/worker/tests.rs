@@ -188,13 +188,13 @@ fn queued_configuration_and_owner_drop_preserve_restart_and_reentry_policy() {
     assert_eq!(old.refresh().err(), Some(Error::Stopped));
     let worker = spawn(db);
     let client = worker.client();
-    let info = client.inspect(tx().hash()).unwrap().wait().unwrap();
+    let info = client.inspect(tx().hash()).unwrap().wait().unwrap().value;
     assert!(!info.visited);
     assert_eq!(info.failures, 0);
     client.delete(tx().hash()).unwrap().wait().unwrap();
     let mut cfg = config();
     cfg.policy.allow_reentry = true;
-    cfg.policy.tx_ttl = 7;
+    cfg.policy.tx_ttl = 7.into();
     client
         .reconfigure(cfg.policy, cfg.failures)
         .unwrap()
@@ -206,13 +206,25 @@ fn queued_configuration_and_owner_drop_preserve_restart_and_reentry_policy() {
         .wait()
         .unwrap();
     assert_eq!(
-        client.inspect(tx().hash()).unwrap().wait().unwrap().expires,
-        7
+        client
+            .inspect(tx().hash())
+            .unwrap()
+            .wait()
+            .unwrap()
+            .value
+            .expires,
+        7.into()
     );
     client.recover(config()).unwrap().wait().unwrap();
     assert_eq!(
-        client.inspect(tx().hash()).unwrap().wait().unwrap().expires,
-        20
+        client
+            .inspect(tx().hash())
+            .unwrap()
+            .wait()
+            .unwrap()
+            .value
+            .expires,
+        20.into()
     );
     worker.shutdown().unwrap();
 }
@@ -261,7 +273,7 @@ fn typed_requests_and_automatic_chain_notifications_preserve_durable_state() {
             .transactions,
         vec![t.clone()]
     );
-    assert!(client.inspect(h).unwrap().wait().unwrap().visited);
+    assert!(client.inspect(h).unwrap().wait().unwrap().value.visited);
     assert!(
         !client
             .record_failure(h, "insufficient_funds".into(), false)
@@ -269,7 +281,7 @@ fn typed_requests_and_automatic_chain_notifications_preserve_durable_state() {
             .wait()
             .unwrap()
     );
-    assert_eq!(client.inspect(h).unwrap().wait().unwrap().failures, 1);
+    assert_eq!(client.inspect(h).unwrap().wait().unwrap().value.failures, 1);
     client.sync_target(100).unwrap().wait().unwrap();
     assert_eq!(client.info().pool.gc_height, 100);
     assert!(client.collect(true, 1).unwrap().wait().unwrap().is_empty());
@@ -286,7 +298,7 @@ fn typed_requests_and_automatic_chain_notifications_preserve_durable_state() {
         Location::Block(_)
     ));
     assert_eq!(
-        client.inspect(h).unwrap().wait(),
+        client.inspect(h).unwrap().wait().map(|r| r.value),
         Err(Error::Service(Failure::Policy(
             policy::Error::AlreadyAccepted
         )))
@@ -473,7 +485,15 @@ fn queued_candidate_deadlines_include_time_spent_waiting() {
     // so an already elapsed ceiling may still return this first transaction.
     assert!(selected.expired);
     assert_eq!(selected.transactions, vec![tx()]);
-    assert!(client.inspect(tx().hash()).unwrap().wait().unwrap().visited);
+    assert!(
+        client
+            .inspect(tx().hash())
+            .unwrap()
+            .wait()
+            .unwrap()
+            .value
+            .visited
+    );
     let selected = client
         .candidate(
             1000000,
@@ -522,7 +542,7 @@ fn automatic_expiry_and_periodic_origin_cleanup_need_no_client_polling() {
         if origins {
             limits.origins_interval = Some(Duration::from_millis(20));
         } else {
-            cfg.policy.tx_ttl = 2;
+            cfg.policy.tx_ttl = 2.into();
         }
         let worker = Worker::spawn(db.clone(), NetworkProfile::mainnet(), cfg, limits).unwrap();
         let client = worker.client();
@@ -755,7 +775,7 @@ fn failure_batch_keeps_one_receipt_across_timeout_and_rejects_excessive_requests
         vec![false, false]
     );
     assert_eq!(batch.wait_timeout(Duration::ZERO), Err(Error::Disconnected));
-    assert_eq!(client.inspect(h).unwrap().wait().unwrap().failures, 2);
+    assert_eq!(client.inspect(h).unwrap().wait().unwrap().value.failures, 2);
     let submitted = client.info().submitted;
     assert_eq!(
         client

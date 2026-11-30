@@ -38,8 +38,8 @@ fn config() -> pool::Config {
         consensus: ConsensusType::Pos,
         policy: ae_mempool::pool::Config {
             minimum_miner_gas_price: 1.into(),
-            tx_ttl: 20,
-            future_nonce_ttl: 3,
+            tx_ttl: 20.into(),
+            future_nonce_ttl: 3.into(),
             ..Default::default()
         },
         ..Default::default()
@@ -110,7 +110,7 @@ fn pool_state(node: &Node, client: &worker::Client, expected: &J) {
     assert_eq!(json!(members), expected["members"]);
     for (field, visited) in [("active", false), ("visited", true)] {
         for e in expected[field].as_array().unwrap() {
-            let state = wait(client.inspect(hash(&e["hash"])).unwrap());
+            let state = wait(client.inspect(hash(&e["hash"])).unwrap()).value;
             assert_eq!(state.visited, visited);
             assert_eq!(state.failures, e["failures"].as_u64().unwrap());
         }
@@ -395,7 +395,7 @@ fn execution_limit_retains_selected_receipt_and_never_replays_pool_visits_or_fai
     packing.retry().unwrap();
     assert_eq!(packing.step(), Err(expected));
     assert_eq!(client.info().submitted, submitted);
-    let inspection = wait(client.inspect(tx.hash()).unwrap());
+    let inspection = wait(client.inspect(tx.hash()).unwrap()).value;
     assert!(inspection.visited);
     assert_eq!(inspection.failures, 0);
     drop(packing);

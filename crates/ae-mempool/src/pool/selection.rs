@@ -48,7 +48,8 @@ struct Selection<'a, F, T> {
     regular: BTreeMap<(Option<AccountPublicKey>, Unsigned), Chosen>,
     meta: Vec<Chosen>,
     bad: Vec<Chosen>,
-    expiry: BTreeMap<Hash256, u64>,
+    expiry: BTreeMap<Hash256, BigInt>,
+    expiry_bytes: usize,
 }
 #[derive(PartialEq, Eq)]
 enum Judgment {
@@ -204,13 +205,26 @@ impl<F: FnMut(AccountPublicKey) -> Result<Option<AccountInfo>, Error>, T: FnMut(
             }
             Ok(Judgment::Selected)
         } else {
-            let expires = self
-                .height
-                .checked_add(self.pool.config.invalid_tx_ttl)
+            let mut expires = self
+                .pool
+                .add_expiry(self.height, &self.pool.config.invalid_tx_ttl)?;
+            if let Some((current, _)) = self.pool.gc.get(&key.hash)
+                && current < &expires
+            {
+                expires = current.clone();
+            }
+            self.expiry_bytes = self
+                .expiry_bytes
+                .checked_add(integer_bytes(&expires))
+                .filter(|n| *n <= self.pool.limits.retained_expiry_bytes)
                 .ok_or(Error::ResourceLimit)?;
             self.expiry
                 .entry(key.hash)
-                .and_modify(|n| *n = (*n).min(expires))
+                .and_modify(|n| {
+                    if expires < *n {
+                        *n = expires.clone();
+                    }
+                })
                 .or_insert(expires);
             self.bad.push(chosen);
             Ok(Judgment::Invalid)
@@ -367,6 +381,7 @@ impl Pool {
             meta: vec![],
             bad: vec![],
             expiry: Default::default(),
+            expiry_bytes: 0,
         };
         selection.walk(false)?;
         selection.walk(true)?;
@@ -380,9 +395,13 @@ impl Pool {
             .chain(std::mem::take(&mut selection.bad))
             .collect();
         drop(selection);
+        let mut expiry_bytes = self.expiry_bytes;
+        for (hash, expires) in &expiry {
+            expiry_bytes = self.expiry_total(expiry_bytes, *hash, expires)?;
+        }
         for (hash, expires) in expiry {
-            if let Some((ttl, _)) = self.gc.get_mut(&hash) {
-                *ttl = (*ttl).min(i128::from(expires));
+            if let Some((_, key)) = self.gc.get(&hash) {
+                self.install_expiry(key.clone(), expires);
             }
         }
         for c in &chosen {

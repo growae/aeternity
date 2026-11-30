@@ -14,6 +14,8 @@ use std::{
 };
 pub mod accounts;
 mod admission;
+mod expiry;
+pub use expiry::integer_bytes;
 mod maintenance;
 mod selection;
 #[cfg(test)]
@@ -79,9 +81,9 @@ pub struct Config {
     pub nonce_offset: Unsigned,
     pub maximum_auth_gas: Unsigned,
     pub minimum_miner_gas_price: Unsigned,
-    pub tx_ttl: u64,
-    pub future_nonce_ttl: u64,
-    pub invalid_tx_ttl: u64,
+    pub tx_ttl: BigInt,
+    pub future_nonce_ttl: BigInt,
+    pub invalid_tx_ttl: BigInt,
     pub allow_reentry: bool,
 }
 impl Default for Config {
@@ -91,9 +93,9 @@ impl Default for Config {
             nonce_offset: 5.into(),
             maximum_auth_gas: 50_000.into(),
             minimum_miner_gas_price: 1_000_000_000u64.into(),
-            tx_ttl: 6720,
-            future_nonce_ttl: 480,
-            invalid_tx_ttl: 5,
+            tx_ttl: 6720.into(),
+            future_nonce_ttl: 480.into(),
+            invalid_tx_ttl: 5.into(),
             allow_reentry: false,
         }
     }
@@ -102,6 +104,8 @@ impl Default for Config {
 pub struct Limits {
     pub entries: usize,
     pub retained_record_bytes: usize,
+    pub expiry_bytes: usize,
+    pub retained_expiry_bytes: usize,
     pub record_bytes: usize,
     pub work: usize,
     pub selected: usize,
@@ -113,6 +117,8 @@ impl Default for Limits {
         Self {
             entries: 100_000,
             retained_record_bytes: 256 * 1024 * 1024,
+            expiry_bytes: 8192,
+            retained_expiry_bytes: 16 * 1024 * 1024,
             record_bytes: 16 * 1024 * 1024,
             work: 1_000_000,
             selected: 100_000,
@@ -175,11 +181,11 @@ struct Entry {
     bytes: usize,
     failures: u64,
 }
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Inspection {
     pub failures: u64,
     pub visited: bool,
-    pub expires: i128,
+    pub expires: BigInt,
 }
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PushOutcome {
@@ -201,9 +207,10 @@ pub struct Pool {
     active: BTreeMap<Key, Entry>,
     visited: BTreeMap<Key, Entry>,
     nonces: BTreeMap<Option<AccountPublicKey>, BTreeMap<Unsigned, BTreeSet<Key>>>,
-    gc: BTreeMap<Hash256, (i128, Key)>,
+    gc: BTreeMap<Hash256, (BigInt, Key)>,
     origins: BTreeMap<Option<AccountPublicKey>, Unsigned>,
     bytes: usize,
+    expiry_bytes: usize,
     gc_height: u64,
     config: Config,
     limits: Limits,
@@ -256,6 +263,7 @@ impl Pool {
             gc: Default::default(),
             origins: Default::default(),
             bytes: 0,
+            expiry_bytes: 0,
             gc_height,
             config,
             limits,
@@ -336,7 +344,7 @@ impl Pool {
         Ok(Inspection {
             failures: e.failures,
             visited,
-            expires: *expires,
+            expires: expires.clone(),
         })
     }
     fn entry(&self, key: &Key) -> Option<(bool, &Entry)> {
@@ -358,31 +366,25 @@ impl Pool {
             .map(|b| b.len())
             .map_err(Error::Record)
     }
-    fn expiry(&self, tx: &Signed, residency: u64) -> Result<u64, Error> {
-        let expiry = self
-            .gc_height
-            .checked_add(residency)
-            .ok_or(Error::ResourceLimit)?;
-        Ok(tx
-            .transaction()
-            .view()
-            .ttl()
-            .map_or(expiry, |n| n.to_u64().map_or(expiry, |n| expiry.min(n))))
-    }
     fn residency(
         &self,
         tx: &Signed,
         lookup: &mut impl FnMut(AccountPublicKey) -> Result<Option<AccountInfo>, Error>,
-    ) -> Result<u64, Error> {
+    ) -> Result<BigInt, Error> {
         let tx = innermost(tx.transaction().view());
         if let Ok(key) = tx.origin()
             && let Some(a) = lookup(key)?
             && !a.generalized
             && tx.nonce() > a.nonce.add(&self.config.nonce_offset)
         {
-            return Ok(self.config.future_nonce_ttl.min(self.config.tx_ttl));
+            let zero = BigInt::from(0);
+            let future = (&self.config.future_nonce_ttl).max(&zero);
+            let effective = future.min(&self.config.tx_ttl);
+            self.check_expiry(effective)?;
+            return Ok(effective.clone());
         }
-        Ok(self.config.tx_ttl)
+        self.check_expiry(&self.config.tx_ttl)?;
+        Ok(self.config.tx_ttl.clone())
     }
     fn check_capacity(&self, key: &Key, bytes: usize) -> Result<(), Error> {
         let replacing = self.active.get(key);
@@ -397,7 +399,7 @@ impl Pool {
         }
         Ok(())
     }
-    fn insert(&mut self, key: Key, tx: Arc<Signed>, bytes: usize, expiry: u64) {
+    fn insert(&mut self, key: Key, tx: Arc<Signed>, bytes: usize, expiry: BigInt) {
         if let Some(old) = self.active.insert(
             key.clone(),
             Entry {
@@ -415,10 +417,7 @@ impl Pool {
             .entry(key.nonce.clone())
             .or_default()
             .insert(key.clone());
-        self.gc
-            .entry(key.hash)
-            .and_modify(|(h, _)| *h = (*h).min(i128::from(expiry)))
-            .or_insert((i128::from(expiry), key));
+        self.install_expiry(key, expiry);
     }
     fn remove(&mut self, key: &Key) {
         for map in [&mut self.active, &mut self.visited] {
@@ -437,7 +436,9 @@ impl Pool {
                 self.nonces.remove(&key.origin);
             }
         }
-        self.gc.remove(&key.hash);
+        if let Some((ttl, _)) = self.gc.remove(&key.hash) {
+            self.expiry_bytes -= integer_bytes(&ttl);
+        }
     }
     pub fn delete(&mut self, hash: Hash256, location: Location) -> Result<(), Error> {
         if matches!(location, Location::Block(_)) {

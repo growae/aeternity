@@ -59,7 +59,7 @@ fn sustained_reorganization_fences_pool_mutations_from_a_displaced_candidate_par
     assert!(!current.is_canonical(parent).unwrap());
     assert!(current.is_canonical(key).unwrap());
     assert_eq!(current.location(hash).unwrap(), None);
-    let before = pool.inspect(hash).unwrap().wait().unwrap();
+    let before = pool.inspect(hash).unwrap().wait().unwrap().value;
     assert!(matches!(
         pool.candidate_at_canonical(
             captured.value.clone(),
@@ -86,7 +86,7 @@ fn sustained_reorganization_fences_pool_mutations_from_a_displaced_candidate_par
             .unwrap(),
         vec![false]
     );
-    let after = pool.inspect(hash).unwrap().wait().unwrap();
+    let after = pool.inspect(hash).unwrap().wait().unwrap().value;
     assert_eq!(before.expires, after.expires);
     assert_eq!(after.failures, 0);
     // A canonical ancestor remains a valid packing parent. Historical reads

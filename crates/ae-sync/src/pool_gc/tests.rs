@@ -30,14 +30,14 @@ async fn maintenance_rebinds_new_operations_and_preserves_durable_membership() {
             .origins_interval(),
         None
     );
-    gc.adjust_ttl(1).unwrap().await.unwrap();
+    gc.adjust_ttl(1.into()).unwrap().await.unwrap();
     handle
         .restart(crate::runtime::workers::Child::Admission, 1)
         .unwrap()
         .wait()
         .await
         .unwrap();
-    gc.adjust_ttl(-1).unwrap().await.unwrap();
+    gc.adjust_ttl((-1).into()).unwrap().await.unwrap();
     assert_eq!(gc.info().last_admission_generation, Some(2));
     assert_eq!(handle.status().pool_gc_generation, 1);
     handle
@@ -46,7 +46,7 @@ async fn maintenance_rebinds_new_operations_and_preserves_durable_membership() {
         .wait()
         .await
         .unwrap();
-    assert!(matches!(gc.adjust_ttl(0), Err(Error::Stopped)));
+    assert!(matches!(gc.adjust_ttl(0.into()), Err(Error::Stopped)));
     assert!(gc.info().joined);
     assert_eq!(handle.status().admission_generation, 2);
     let new = bindings.pool_gc.as_ref().unwrap().current().unwrap();
@@ -120,7 +120,7 @@ fn exact_accepted_operations_survive_rebinding_with_queue_limits_and_joined_shut
         binding.clone(),
         Config {
             requests: 2,
-            request_bytes: 256,
+            request_bytes: 264,
         },
         Duration::from_secs(3600),
         INTERVAL,
@@ -128,18 +128,18 @@ fn exact_accepted_operations_survive_rebinding_with_queue_limits_and_joined_shut
     .unwrap();
     let client = worker.client();
     client
-        .shorten_ttl(tx.hash(), -7)
+        .shorten_ttl(tx.hash(), (-7).into())
         .unwrap()
         .blocking_wait()
         .unwrap();
     let release = gate(&client);
     let old = client.ttl(tx.hash()).unwrap();
-    assert!(matches!(client.adjust_ttl(0), Err(Error::Busy)));
+    assert!(matches!(client.adjust_ttl(0.into()), Err(Error::Busy)));
     owner.withdraw();
     release.send(()).unwrap();
-    assert_eq!(old.blocking_wait().unwrap(), -7);
+    assert_eq!(old.blocking_wait().unwrap().value, (-7).into());
     assert!(matches!(
-        client.adjust_ttl(0),
+        client.adjust_ttl(0.into()),
         Err(Error::AdmissionUnavailable)
     ));
     node.stop_worker();
@@ -154,10 +154,23 @@ fn exact_accepted_operations_survive_rebinding_with_queue_limits_and_joined_shut
     )
     .unwrap();
     owner.install(bindings::Pool::new(next.client()), 2);
-    assert!(client.ttl(tx.hash()).unwrap().blocking_wait().unwrap() >= 0);
+    assert!(
+        client
+            .ttl(tx.hash())
+            .unwrap()
+            .blocking_wait()
+            .unwrap()
+            .value
+            >= 0.into()
+    );
     assert_eq!(client.info().last_admission_generation, Some(2));
     let release = gate(&client);
-    let accepted = client.adjust_ttl(1).unwrap();
+    assert!(matches!(
+        client.adjust_ttl(num_bigint::BigInt::from(1) << 512usize),
+        Err(Error::Busy)
+    ));
+    let accepted = client.adjust_ttl(1.into()).unwrap();
+    assert_eq!(client.info().pending_bytes, 264);
     worker.request_shutdown();
     assert!(matches!(client.ttl(tx.hash()), Err(Error::Stopped)));
     drop(accepted);
@@ -204,7 +217,7 @@ fn native_scheduler_boundaries_and_completion_relative_fairness() {
     let client = worker.client();
     let release = gate(&client);
     std::thread::sleep(Duration::from_millis(30));
-    let accepted = client.adjust_ttl(0).unwrap();
+    let accepted = client.adjust_ttl(0.into()).unwrap();
     release.send(()).unwrap();
     accepted.blocking_wait().unwrap();
     settle(&client, |i| i.background_runs == 1);
@@ -227,7 +240,7 @@ fn stopped_admission_closed_binding_and_double_timer_configuration_are_distinct(
     let client = worker.client();
     node.stop_worker();
     assert!(matches!(
-        client.adjust_ttl(0),
+        client.adjust_ttl(0.into()),
         Err(Error::Admission(admission::Error::Stopped))
     ));
     owner.close();

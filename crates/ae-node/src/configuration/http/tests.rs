@@ -289,7 +289,10 @@ fn original_settings_lookup_matches_nested_application_precedence_and_typed_pool
                         "{row}"
                     );
                 }
-                assert_eq!(Some(policy.tx_ttl), row["body"]["mempool_tx_ttl"].as_u64());
+                assert_eq!(
+                    policy.tx_ttl.to_string(),
+                    row["body"]["mempool_tx_ttl"].to_string()
+                );
                 pool_compared += 1;
             }
         } else if row["name"] == "external-shape" {

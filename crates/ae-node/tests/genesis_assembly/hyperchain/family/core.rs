@@ -97,7 +97,7 @@ async fn resolved_core_hyperchain_preserves_owned_services_and_applies_policies_
             .unwrap()
             .await
             .unwrap();
-        assert_eq!(pool.ttl(tx.hash()).unwrap().await.unwrap(), 73);
+        assert_eq!(pool.ttl(tx.hash()).unwrap().await.unwrap().value, 73.into());
         assert!(
             !pool
                 .record_failure(tx.hash(), "custom-runtime-failure".into(), false)

@@ -209,6 +209,7 @@ fn invalid_incremental_transaction_is_unchanged_without_pool_failure_report() {
             .unwrap()
             .wait_timeout(Duration::from_secs(5))
             .unwrap()
+            .value
             .failures,
         0
     );
@@ -553,6 +554,7 @@ fn initial_packing_reports_bad_signature_once_while_updates_do_not() {
             .unwrap()
             .wait_timeout(Duration::from_secs(5))
             .unwrap()
+            .value
             .failures,
         1
     );
@@ -567,6 +569,7 @@ fn initial_packing_reports_bad_signature_once_while_updates_do_not() {
             .unwrap()
             .wait_timeout(Duration::from_secs(5))
             .unwrap()
+            .value
             .failures,
         1
     );

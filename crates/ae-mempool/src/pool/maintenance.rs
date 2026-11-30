@@ -34,28 +34,6 @@ pub struct Reconcile<'a> {
     pub confirmed: &'a [Arc<Signed>],
 }
 impl Pool {
-    pub fn ttl(&self, hash: Hash256) -> Result<i128, Error> {
-        self.gc
-            .get(&hash)
-            .map(|(ttl, _)| *ttl)
-            .ok_or(Error::NotFound)
-    }
-    // Existing transaction keys stay attached to their original GC record.
-    pub fn shorten_ttl(&mut self, hash: Hash256, ttl: i128) -> Result<i128, Error> {
-        let (current, _) = self.gc.get_mut(&hash).ok_or(Error::NotFound)?;
-        *current = (*current).min(ttl);
-        Ok(*current)
-    }
-    pub fn adjust_ttl(&mut self, difference: i128) -> Result<(), Error> {
-        // Validate every subtraction before changing any metadata.
-        for (ttl, _) in self.gc.values() {
-            ttl.checked_sub(difference).ok_or(Error::ResourceLimit)?;
-        }
-        for (ttl, _) in self.gc.values_mut() {
-            *ttl -= difference;
-        }
-        Ok(())
-    }
     pub fn origins_len(&self) -> usize {
         self.origins.len()
     }
@@ -108,6 +86,7 @@ impl Pool {
             .collect::<Result<_, Error>>()?;
         let confirmed_hashes: BTreeSet<_> = confirmed.iter().map(|k| k.hash).collect();
         let mut pending = BTreeMap::new();
+        let mut staged_expiry_bytes = 0usize;
         let mut cache: BTreeMap<AccountPublicKey, Option<AccountInfo>> = BTreeMap::new();
         let mut cached = |k| {
             if let Some(a) = cache.get(&k) {
@@ -123,12 +102,25 @@ impl Pool {
             if confirmed_hashes.contains(&key.hash) || pending.contains_key(&key) {
                 continue;
             }
-            let expiry = self.expiry(tx, self.residency(tx, &mut cached)?)?;
+            let mut expiry = self.expiry(tx, &self.residency(tx, &mut cached)?)?;
+            if let Some((current, _)) = self.gc.get(&key.hash)
+                && current < &expiry
+            {
+                expiry = current.clone();
+            }
+            staged_expiry_bytes = staged_expiry_bytes
+                .checked_add(integer_bytes(&expiry))
+                .filter(|n| *n <= self.limits.retained_expiry_bytes)
+                .ok_or(Error::ResourceLimit)?;
             pending.insert(key, (tx.clone(), bytes, expiry));
         }
         let mut entries = self.len();
         let mut bytes = self.bytes;
+        let mut expiry_bytes = self.expiry_bytes;
         for key in &confirmed {
+            if let Some((ttl, _)) = self.gc.get(&key.hash) {
+                expiry_bytes -= integer_bytes(ttl);
+            }
             for map in [&self.active, &self.visited] {
                 if let Some(e) = map.get(key) {
                     entries -= 1;
@@ -136,7 +128,8 @@ impl Pool {
                 }
             }
         }
-        for (key, (_, n, _)) in &pending {
+        for (key, (_, n, expiry)) in &pending {
+            expiry_bytes = self.expiry_total(expiry_bytes, key.hash, expiry)?;
             if let Some(e) = self.active.get(key) {
                 bytes -= e.bytes;
             } else {
@@ -188,6 +181,7 @@ impl Pool {
     ) -> Result<Vec<Hash256>, Error> {
         let mut remove = vec![];
         let mut work = 0;
+        let height = BigInt::from(height);
         for (hash, (ttl, key)) in &self.gc {
             if remove.len() == max {
                 break;
@@ -196,7 +190,7 @@ impl Pool {
             if work > self.limits.work {
                 return Err(Error::ResourceLimit);
             }
-            if *ttl <= i128::from(height) && removable(*hash)? {
+            if ttl <= &height && removable(*hash)? {
                 remove.push(key.clone());
             }
         }

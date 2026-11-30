@@ -262,7 +262,7 @@ async fn retained_storage_keeps_blocks_pending_transactions_and_gas_policy_in_bo
             "POST /v3/transactions HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",body.len()
         ))).await.unwrap();
         assert_eq!(submitted, (200, json!({"tx_hash":hash})));
-        let inspection = old_pool.inspect(tx.hash()).unwrap().await.unwrap();
+        let inspection = old_pool.inspect(tx.hash()).unwrap().await.unwrap().value;
         let peer = query(address, "/v3/peers/pubkey").await;
         config["http"]["endpoints"]["chain"] = json!(false);
         lab.write("node.json", &config);
@@ -289,7 +289,7 @@ async fn retained_storage_keeps_blocks_pending_transactions_and_gas_policy_in_bo
         assert_eq!(query(address, "/v3/peers/pubkey").await, peer);
         let new_pool = pool(&running);
         assert_eq!(
-            new_pool.inspect(tx.hash()).unwrap().await.unwrap(),
+            new_pool.inspect(tx.hash()).unwrap().await.unwrap().value,
             inspection
         );
         assert_eq!(
@@ -305,7 +305,12 @@ async fn retained_storage_keeps_blocks_pending_transactions_and_gas_policy_in_bo
             (200, json!({"height":3}))
         );
         assert_eq!(
-            pool(&running).inspect(tx.hash()).unwrap().await.unwrap(),
+            pool(&running)
+                .inspect(tx.hash())
+                .unwrap()
+                .await
+                .unwrap()
+                .value,
             inspection
         );
         stop(running).await;

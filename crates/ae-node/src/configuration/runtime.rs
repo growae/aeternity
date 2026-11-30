@@ -52,6 +52,13 @@ fn unsigned(v: &Value, field: &'static str) -> Result<Unsigned, Error> {
     let n = v.as_number().ok_or(Error::Field(field))?;
     Unsigned::from_decimal(n.as_str()).map_err(|_| Error::Range(field))
 }
+fn signed(v: &Value, field: &'static str) -> Result<num_bigint::BigInt, Error> {
+    v.as_number()
+        .ok_or(Error::Field(field))?
+        .as_str()
+        .parse()
+        .map_err(|_| Error::Range(field))
+}
 fn flag(v: &Value, field: &'static str) -> Result<bool, Error> {
     v.as_bool().ok_or(Error::Field(field))
 }
@@ -90,11 +97,11 @@ pub fn pool_policy(r: &Resolved<'_>) -> Result<pool::Config, Error> {
     };
     // aec_tx_pool uses consumer constants, not a schema-default strategy.
     Ok(pool::Config {
-        tx_ttl: number(
+        tx_ttl: signed(
             &read("mempool", "tx_ttl", "mempool_tx_ttl", json!(6720))?,
             "tx_ttl",
         )?,
-        invalid_tx_ttl: number(
+        invalid_tx_ttl: signed(
             &read(
                 "mempool",
                 "invalid_tx_ttl",
@@ -103,7 +110,7 @@ pub fn pool_policy(r: &Resolved<'_>) -> Result<pool::Config, Error> {
             )?,
             "invalid_tx_ttl",
         )?,
-        future_nonce_ttl: number(
+        future_nonce_ttl: signed(
             &read(
                 "mempool",
                 "future_nonce_tx_ttl",

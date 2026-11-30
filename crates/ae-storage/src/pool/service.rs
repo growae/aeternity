@@ -70,7 +70,7 @@ pub struct PolicySettings {
     pub minimum_miner_gas_price: ae_types::Unsigned,
     pub maximum_auth_gas: ae_types::Unsigned,
     pub nonce_offset: ae_types::Unsigned,
-    pub tx_ttl: u64,
+    pub tx_ttl: num_bigint::BigInt,
 }
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Submission {
@@ -511,6 +511,7 @@ impl Service {
             .try_fold(std::mem::size_of::<PolicySettings>(), |size, n| {
                 size.checked_add(n.as_bytes().len())
             })
+            .and_then(|n| n.checked_add(policy::integer_bytes(&p.tx_ttl)))
             .filter(|n| *n <= maximum_bytes)
             .ok_or(policy::Error::ResourceLimit)?;
         debug_assert!(bytes <= maximum_bytes);
@@ -518,7 +519,7 @@ impl Service {
             minimum_miner_gas_price: price.clone(),
             maximum_auth_gas: p.maximum_auth_gas.clone(),
             nonce_offset: p.nonce_offset.clone(),
-            tx_ttl: p.tx_ttl,
+            tx_ttl: p.tx_ttl.clone(),
         })
     }
     pub fn push(
@@ -661,10 +662,23 @@ impl Service {
         Ok(values)
     }
     pub fn inspect(&mut self, hash: Hash256) -> Result<policy::Inspection, Failure> {
+        self.inspect_bounded(hash, usize::MAX)
+    }
+    pub(super) fn inspect_bounded(
+        &mut self,
+        hash: Hash256,
+        maximum_bytes: usize,
+    ) -> Result<policy::Inspection, Failure> {
         let db = self.db.clone();
         let stored = db.pool_view()?;
         let plan = self.plan(&stored)?;
-        let value = plan.live.pool.inspect(hash, stored.location(hash)?)?;
+        let location = stored.location(hash)?;
+        if !matches!(location, policy::Location::Block(_))
+            && plan.live.pool.expiry_size(hash)? > maximum_bytes
+        {
+            return Err(policy::Error::ResourceLimit.into());
+        }
+        let value = plan.live.pool.inspect(hash, location)?;
         self.finish(&stored, plan, || Ok(()))?;
         Ok(value)
     }
@@ -887,19 +901,46 @@ impl Service {
         self.finish(&stored, plan, || Ok(()))?;
         Ok(result)
     }
-    pub fn ttl(&mut self, hash: Hash256) -> Result<i128, Failure> {
+    pub fn ttl(&mut self, hash: Hash256) -> Result<num_bigint::BigInt, Failure> {
+        self.ttl_bounded(hash, usize::MAX)
+    }
+    pub(super) fn ttl_bounded(
+        &mut self,
+        hash: Hash256,
+        maximum_bytes: usize,
+    ) -> Result<num_bigint::BigInt, Failure> {
         self.refresh()?;
+        if self.live.pool.expiry_size(hash)? > maximum_bytes {
+            return Err(policy::Error::ResourceLimit.into());
+        }
         Ok(self.live.pool.ttl(hash)?)
     }
-    pub fn shorten_ttl(&mut self, hash: Hash256, ttl: i128) -> Result<i128, Failure> {
+    pub fn shorten_ttl(
+        &mut self,
+        hash: Hash256,
+        ttl: num_bigint::BigInt,
+    ) -> Result<num_bigint::BigInt, Failure> {
+        self.shorten_ttl_bounded(hash, ttl, usize::MAX)
+    }
+    pub(super) fn shorten_ttl_bounded(
+        &mut self,
+        hash: Hash256,
+        ttl: num_bigint::BigInt,
+        maximum_bytes: usize,
+    ) -> Result<num_bigint::BigInt, Failure> {
         let db = self.db.clone();
         let stored = db.pool_view()?;
         let mut plan = self.plan(&stored)?;
+        if plan.live.pool.expiry_size(hash)? > maximum_bytes
+            || policy::integer_bytes(&ttl) > maximum_bytes
+        {
+            return Err(policy::Error::ResourceLimit.into());
+        }
         let value = plan.live.pool.shorten_ttl(hash, ttl)?;
         self.finish(&stored, plan, || Ok(()))?;
         Ok(value)
     }
-    pub fn adjust_ttl(&mut self, difference: i128) -> Result<(), Failure> {
+    pub fn adjust_ttl(&mut self, difference: num_bigint::BigInt) -> Result<(), Failure> {
         let db = self.db.clone();
         let stored = db.pool_view()?;
         let mut plan = self.plan(&stored)?;

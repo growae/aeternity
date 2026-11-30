@@ -27,7 +27,7 @@ async fn admin_gas_price_changes_admission_without_rewriting_pending_and_survive
             .unwrap()
             .await
             .unwrap();
-        let inspection = pool.inspect(first.hash()).unwrap().await.unwrap();
+        let inspection = pool.inspect(first.hash()).unwrap().await.unwrap().value;
         let before = db.pool_view().unwrap().revision();
         let chain = db.view().unwrap().status();
         assert_eq!(
@@ -37,7 +37,7 @@ async fn admin_gas_price_changes_admission_without_rewriting_pending_and_survive
         assert_eq!(db.pool_view().unwrap().revision(), before);
         assert_eq!(db.view().unwrap().status(), chain);
         assert_eq!(
-            pool.inspect(first.hash()).unwrap().await.unwrap(),
+            pool.inspect(first.hash()).unwrap().await.unwrap().value,
             inspection
         );
         assert_eq!(read(&path, &["size"]).await, ok("1"));

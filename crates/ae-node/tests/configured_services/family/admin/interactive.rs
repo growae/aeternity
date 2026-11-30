@@ -62,7 +62,12 @@ async fn interactive_pool_commands_capture_live_tables_mutations_limits_and_repl
             .unwrap()
             .await
             .unwrap();
-        let info = pool.inspect(transaction.hash()).unwrap().await.unwrap();
+        let info = pool
+            .inspect(transaction.hash())
+            .unwrap()
+            .await
+            .unwrap()
+            .value;
         assert_eq!(
             cli(&path, &inspect, None).await,
             ok(&format!(

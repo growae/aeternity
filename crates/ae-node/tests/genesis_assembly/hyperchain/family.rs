@@ -301,7 +301,7 @@ async fn application_assembly(persist: bool, rebind: bool, policy_reload: bool) 
             .unwrap();
         assert_eq!(
             pool_settings.value.tx_ttl,
-            if policy_reload { 40 } else { 99 }
+            if policy_reload { 40.into() } else { 99.into() }
         );
         assert_eq!(pool_settings.value.maximum_auth_gas, 777.into());
         assert_eq!(db.view().unwrap().status(), before);

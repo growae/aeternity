@@ -49,6 +49,9 @@ fn policy_bytes(
         policy.nonce_offset.as_bytes().len(),
         policy.maximum_auth_gas.as_bytes().len(),
         policy.minimum_miner_gas_price.as_bytes().len(),
+        policy::integer_bytes(&policy.tx_ttl),
+        policy::integer_bytes(&policy.future_nonce_ttl),
+        policy::integer_bytes(&policy.invalid_tx_ttl),
     ])?;
     let mut charge = |sizes: [usize; 2]| -> Result<(), Error> {
         bytes = sum([bytes, sizes[0], sizes[1]])?;
@@ -224,8 +227,25 @@ impl Client {
             move |s| s.peek(max, account, nonce.as_ref()),
         )
     }
-    pub fn inspect(&self, hash: Hash256) -> Result<Ticket<policy::Inspection>, Error> {
-        self.submit(BASE_WEIGHT, move |s| s.inspect(hash))
+    pub fn inspect(
+        &self,
+        hash: Hash256,
+    ) -> Result<Ticket<accounts::Retained<policy::Inspection>>, Error> {
+        self.bounded_inspect(hash, 8192)
+    }
+    pub fn bounded_inspect(
+        &self,
+        hash: Hash256,
+        maximum_bytes: usize,
+    ) -> Result<Ticket<accounts::Retained<policy::Inspection>>, Error> {
+        let credits = self
+            .shared
+            .accounts
+            .reserve(sum([BASE_WEIGHT, maximum_bytes])?)?;
+        self.submit(BASE_WEIGHT, move |s| {
+            let value = s.inspect_bounded(hash, maximum_bytes)?;
+            Ok(accounts::Retained { value, credits })
+        })
     }
     pub fn minimum_miner_gas_price(&self) -> Result<Ticket<Unsigned>, Error> {
         self.submit(BASE_WEIGHT, |s| s.minimum_miner_gas_price())
@@ -363,14 +383,33 @@ impl Client {
             s.record_failure(hash, &reason, tuple)
         })
     }
-    pub fn ttl(&self, hash: Hash256) -> Result<Ticket<i128>, Error> {
-        self.submit(BASE_WEIGHT, move |s| s.ttl(hash))
+    pub fn ttl(
+        &self,
+        hash: Hash256,
+    ) -> Result<Ticket<accounts::Retained<num_bigint::BigInt>>, Error> {
+        let credits = self.shared.accounts.reserve(BASE_WEIGHT + 8192)?;
+        self.submit(BASE_WEIGHT, move |s| {
+            let value = s.ttl_bounded(hash, 8192)?;
+            Ok(accounts::Retained { value, credits })
+        })
     }
-    pub fn shorten_ttl(&self, hash: Hash256, ttl: i128) -> Result<Ticket<i128>, Error> {
-        self.submit(BASE_WEIGHT, move |s| s.shorten_ttl(hash, ttl))
+    pub fn shorten_ttl(
+        &self,
+        hash: Hash256,
+        ttl: num_bigint::BigInt,
+    ) -> Result<Ticket<accounts::Retained<num_bigint::BigInt>>, Error> {
+        let bytes = sum([BASE_WEIGHT, policy::integer_bytes(&ttl)])?;
+        let credits = self.shared.accounts.reserve(sum([bytes, 8192])?)?;
+        self.submit(bytes, move |s| {
+            let value = s.shorten_ttl_bounded(hash, ttl, 8192)?;
+            Ok(accounts::Retained { value, credits })
+        })
     }
-    pub fn adjust_ttl(&self, difference: i128) -> Result<Ticket<()>, Error> {
-        self.submit(BASE_WEIGHT, move |s| s.adjust_ttl(difference))
+    pub fn adjust_ttl(&self, difference: num_bigint::BigInt) -> Result<Ticket<()>, Error> {
+        self.submit(
+            sum([BASE_WEIGHT, policy::integer_bytes(&difference)])?,
+            move |s| s.adjust_ttl(difference),
+        )
     }
     pub fn note_origin(
         &self,

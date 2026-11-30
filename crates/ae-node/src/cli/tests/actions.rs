@@ -178,7 +178,7 @@ fn native_action_arguments_and_all_read_formats_match_declared_service_inputs() 
                     format::inspection(
                         n("failures"),
                         input["was_visited"].as_bool().unwrap(),
-                        i128::from(n("ttl")),
+                        &num_bigint::BigInt::from(n("ttl")),
                     )
                     .unwrap()
                 })

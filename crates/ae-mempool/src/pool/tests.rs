@@ -52,7 +52,7 @@ fn forced_reentry_preserves_both_queues_until_revisit_and_height_is_monotonic() 
         };
         json!({"peek":hashes(p.peek(10000,None,None)),"account":hashes(p.peek(10000,Some(account),None)),
             "active":fields(&p.active),"visited":fields(&p.visited),
-            "expiry":p.gc.iter().map(|(h,(ttl,_))|json!([hex::encode(h.0),ttl])).collect::<Vec<_>>(),
+            "expiry":p.gc.iter().map(|(h,(ttl,_))|json!([hex::encode(h.0),ttl.to_string().parse::<serde_json::Number>().unwrap()])).collect::<Vec<_>>(),
             "maximum":p.max_nonce(account).map(|n|n.to_u64().unwrap())})
     };
     for r in data["forced"].as_array().unwrap() {
@@ -61,8 +61,8 @@ fn forced_reentry_preserves_both_queues_until_revisit_and_height_is_monotonic() 
         let mut p = Pool::new(
             Config {
                 minimum_miner_gas_price: 1.into(),
-                tx_ttl: 20,
-                future_nonce_ttl: 3,
+                tx_ttl: 20.into(),
+                future_nonce_ttl: 3.into(),
                 ..Default::default()
             },
             Default::default(),
@@ -127,3 +127,5 @@ fn forced_reentry_preserves_both_queues_until_revisit_and_height_is_monotonic() 
         assert_eq!(p.gc_height(), r["result"]);
     }
 }
+
+mod ttl;

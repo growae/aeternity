@@ -327,7 +327,7 @@ enum Pending {
     Forks(Box<forks::Pending>),
     Peer(peers::Pending),
     Size(worker::Ticket<ae_storage::pool::Inspection>, Selection),
-    Inspect(worker::Ticket<ae_mempool::pool::Inspection>),
+    Inspect(worker::Ticket<worker::accounts::Retained<ae_mempool::pool::Inspection>>),
     Gas(worker::Ticket<worker::accounts::Retained<Unsigned>>),
     SetGas(worker::Ticket<u64>, Unsigned),
     Push(worker::Ticket<ae_storage::pool::Submission>),
@@ -372,7 +372,17 @@ impl Pending {
             Self::Size(ticket, show) => ticket
                 .await
                 .map(|info| Response::size(info.active, info.visited, show)),
-            Self::Inspect(ticket) => ticket.await.map(Response::inspection),
+            Self::Inspect(ticket) => {
+                return match ticket.await {
+                    Ok(info) => Completed {
+                        response: Response::inspection(info.value),
+                        _pool: Some(info.credits),
+                        _chain: None,
+                        _peers: None,
+                    },
+                    Err(error) => Response::failure(error).into(),
+                };
+            }
             Self::Gas(ticket) => {
                 // Bound conversion; keep reply credit until materialization.
                 ticket.await.map(|price| Response::gas(&price.value))

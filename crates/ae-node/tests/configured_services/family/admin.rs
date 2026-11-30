@@ -128,7 +128,12 @@ async fn admin_reads_live_tables_policy_and_replacement_without_changing_readonl
             read(&path, &["size", "--show", "not_visited"]).await,
             ok("1")
         );
-        let info = pool.inspect(transaction.hash()).unwrap().await.unwrap();
+        let info = pool
+            .inspect(transaction.hash())
+            .unwrap()
+            .await
+            .unwrap()
+            .value;
         assert_eq!(
             read(&path, &["inspect", &hash]).await,
             ok(&format!(

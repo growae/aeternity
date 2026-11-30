@@ -79,8 +79,8 @@ pub(super) fn config() -> Config {
     Config {
         policy: ae_mempool::pool::Config {
             minimum_miner_gas_price: 1.into(),
-            tx_ttl: 20,
-            future_nonce_ttl: 3,
+            tx_ttl: 20.into(),
+            future_nonce_ttl: 3.into(),
             ..Default::default()
         },
         ..Default::default()
@@ -211,7 +211,7 @@ fn membership_records_and_restart_restore_original_transient_lifecycle() {
         ae_mempool::pool::Inspection {
             failures: 0,
             visited: false,
-            expires: 20
+            expires: 20.into()
         }
     );
     assert_eq!(service.refresh().unwrap().gc_height, 0);
@@ -381,7 +381,7 @@ fn snapshot(service: &mut Service, db: &Database, txs: &[Arc<Signed>]) -> J {
             .map(|t| hex::encode(t.hash().0))
             .collect::<Vec<_>>()
     };
-    let memory = json!({"peek":hash_list(all),"account":hash_list(service.peek(10000,Some(origin),None).unwrap()),"active":active,"visited":visited,"expiry":expiry.into_iter().map(|(h,t)|json!([h,t])).collect::<Vec<_>>(),"maximum":service.max_nonce(origin).unwrap().map(|n|n.to_u64().unwrap())});
+    let memory = json!({"peek":hash_list(all),"account":hash_list(service.peek(10000,Some(origin),None).unwrap()),"active":active,"visited":visited,"expiry":expiry.into_iter().map(|(h,t)|json!([h,t.to_string().parse::<serde_json::Number>().unwrap()])).collect::<Vec<_>>(),"maximum":service.max_nonce(origin).unwrap().map(|n|n.to_u64().unwrap())});
     let stored = db.pool_view().unwrap();
     let hashes: BTreeSet<_> = txs.iter().map(|t| t.hash()).collect();
     let records: Vec<_> = hashes
@@ -531,7 +531,7 @@ fn original_mnesia_membership_deletion_and_restart_match_at_every_operation() {
                 "gc" => {
                     for tx in service.peek(10000, None, None).unwrap() {
                         if service.inspect(tx.hash()).unwrap().expires
-                            <= i128::from(step["height"].as_u64().unwrap())
+                            <= num_bigint::BigInt::from(step["height"].as_u64().unwrap())
                         {
                             service.delete(tx.hash()).unwrap();
                         }

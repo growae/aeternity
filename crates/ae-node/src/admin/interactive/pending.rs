@@ -11,7 +11,7 @@ pub(in crate::admin) enum Pending {
 enum Ticket {
     Summary(pool::Ticket<Inspection>),
     Size(pool::Ticket<Inspection>),
-    Inspect(pool::Ticket<ae_mempool::pool::Inspection>),
+    Inspect(pool::Ticket<pool::accounts::Retained<ae_mempool::pool::Inspection>>),
     Gas(pool::Ticket<pool::accounts::Retained<Unsigned>>),
     SetGas(pool::Ticket<u64>),
     Delete(pool::Ticket<()>),
@@ -24,7 +24,7 @@ pub(in crate::admin) struct Pool {
 enum Read {
     Summary(Inspection),
     Size(Inspection),
-    Inspect(ae_mempool::pool::Inspection),
+    Inspect(pool::accounts::Retained<ae_mempool::pool::Inspection>),
     Gas(pool::accounts::Retained<Unsigned>),
 }
 fn unavailable() -> Response {
@@ -159,14 +159,18 @@ impl Pool {
                             .checked_add(i.visited as u64)
                             .ok_or(cli::Error::Limit)
                             .and_then(format::pool_size),
-                        Read::Inspect(i) => format::inspection(i.failures, i.visited, i.expires),
+                        Read::Inspect(i) => {
+                            format::inspection(i.value.failures, i.value.visited, &i.value.expires)
+                        }
                         Read::Gas(price) => format::gas_price(&price.value),
                     })
                 } else {
                     None
                 };
-                if let Read::Gas(price) = read {
-                    credits = Some(price.credits);
+                match read {
+                    Read::Gas(price) => credits = Some(price.credits),
+                    Read::Inspect(info) => credits = Some(info.credits),
+                    _ => (),
                 }
                 Completed {
                     response: text.map_or_else(unavailable, rendered),

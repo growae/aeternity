@@ -265,7 +265,7 @@ fn cancelled_pow_failure_report_is_recorded_once_without_replaying_the_mutation(
     assert_eq!(report.failure_reports, Some(Ok(vec![false])));
     assert_eq!(report.selection, None);
     assert_eq!(client.info().submitted, submitted);
-    assert_eq!(wait(client.inspect(bad.hash()).unwrap()).failures, 1);
+    assert_eq!(wait(client.inspect(bad.hash()).unwrap()).value.failures, 1);
     assert_eq!(node.db.view().unwrap().status(), before);
     assert_eq!(owner.live_snapshots(), 0);
     assert_eq!(metrics.count(), 0);

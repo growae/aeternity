@@ -35,7 +35,7 @@ async fn optional_admission_and_maintenance_follow_pool_generations_without_owni
     ));
     assert_eq!(maintenance.info().submitted, submitted);
     replaced(&mut c, 2);
-    assert!(within(pending).await.unwrap() >= 0);
+    assert!(within(pending).await.unwrap().value >= 0.into());
     within(async {
         while !h.status().ready || h.status().admission_generation != 2 {
             h.changed().await.unwrap();
@@ -43,7 +43,13 @@ async fn optional_admission_and_maintenance_follow_pool_generations_without_owni
     })
     .await;
     assert!(old.info().joined);
-    assert!(within(maintenance.ttl(tx.hash()).unwrap()).await.unwrap() >= 0);
+    assert!(
+        within(maintenance.ttl(tx.hash()).unwrap())
+            .await
+            .unwrap()
+            .value
+            >= 0.into()
+    );
     assert_eq!(maintenance.info().last_admission_generation, Some(2));
     assert_eq!(h.status().restart_attempts, 1);
     h.shutdown();

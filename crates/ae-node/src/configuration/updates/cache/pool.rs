@@ -27,18 +27,22 @@ pub(super) fn file_changes(before: &Config, after: &Config, current: &Config) ->
         minimum_miner_gas_price
     );
     if before.tx_ttl != after.tx_ttl {
-        value.tx_ttl = after.tx_ttl;
+        value.tx_ttl = after.tx_ttl.clone();
     }
     if before.future_nonce_ttl != after.future_nonce_ttl {
-        value.future_nonce_ttl = after.future_nonce_ttl;
+        value.future_nonce_ttl = after.future_nonce_ttl.clone();
     }
     if before.invalid_tx_ttl != after.invalid_tx_ttl {
-        value.invalid_tx_ttl = after.invalid_tx_ttl;
+        value.invalid_tx_ttl = after.invalid_tx_ttl.clone();
     }
     if before.allow_reentry != after.allow_reentry {
         value.allow_reentry = after.allow_reentry;
     }
     value
+}
+
+fn signed(value: &num_bigint::BigInt) -> Value {
+    Value::Number(value.to_string().parse().expect("canonical integer"))
 }
 
 fn integer(value: &ae_types::Unsigned) -> Value {
@@ -63,16 +67,9 @@ pub(super) fn reflect(
     }
     copy!(mempool, "nonce_baseline", nonce_baseline, integer);
     copy!(mempool, "nonce_offset", nonce_offset, integer);
-    copy!(mempool, "tx_ttl", tx_ttl, |v: &u64| json!(v));
-    copy!(
-        mempool,
-        "future_nonce_tx_ttl",
-        future_nonce_ttl,
-        |v: &u64| json!(v)
-    );
-    copy!(mempool, "invalid_tx_ttl", invalid_tx_ttl, |v: &u64| json!(
-        v
-    ));
+    copy!(mempool, "tx_ttl", tx_ttl, signed);
+    copy!(mempool, "future_nonce_tx_ttl", future_nonce_ttl, signed);
+    copy!(mempool, "invalid_tx_ttl", invalid_tx_ttl, signed);
     copy!(
         mempool,
         "allow_reentry_of_txs",

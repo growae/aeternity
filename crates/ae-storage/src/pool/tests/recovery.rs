@@ -104,7 +104,7 @@ fn coalesced_confirm_and_requeue_events_match_immediate_reconciliation() {
                 let inspection = service.inspect(pending.hash()).unwrap();
                 assert_eq!(inspection.failures, 0);
                 assert!(!inspection.visited);
-                assert_eq!(inspection.expires, 26);
+                assert_eq!(inspection.expires, 26.into());
             }
             results.push((
                 final_state,
@@ -172,7 +172,7 @@ fn retention_gc_preserves_pending_records_and_delayed_owner_rebuilds_from_curren
     let temp = Temp::new();
     let db = database(&temp);
     let mut cfg = config();
-    cfg.policy.tx_ttl = 100;
+    cfg.policy.tx_ttl = 100.into();
     let mut service = Service::start(db.clone(), NetworkProfile::mainnet(), cfg).unwrap();
     // This real transaction is never submitted to the selected chain here.
     // A second local transaction with different signatures remains pending.

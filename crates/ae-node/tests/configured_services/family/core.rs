@@ -89,7 +89,7 @@ async fn resolved_core_settings_reach_real_pow_owners_and_survive_reopen() {
                 .unwrap()
                 .await
                 .unwrap();
-            assert_eq!(pool.ttl(tx.hash()).unwrap().await.unwrap(), 73);
+            assert_eq!(pool.ttl(tx.hash()).unwrap().await.unwrap().value, 73.into());
             assert!(
                 !pool
                     .record_failure(tx.hash(), "custom-runtime-failure".into(), false)

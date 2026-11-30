@@ -31,7 +31,6 @@ fn native_pool_configuration_reads_follow_silent_patches_and_application_fallbac
     let fixture: Value =
         serde_json::from_str(include_str!("fixtures/erlang_pool_configuration.json")).unwrap();
     let mut compared = 0;
-    let mut wide = 0;
     for case in fixture["scenarios"].as_array().unwrap() {
         let mut ctx = context();
         for (key, value) in case["environment"].as_object().unwrap() {
@@ -44,18 +43,13 @@ fn native_pool_configuration_reads_follow_silent_patches_and_application_fallbac
             let configuration = Configuration::from_value(row["cache"].clone()).unwrap();
             let resolved = configuration.resolve(&ctx).unwrap();
             let p = ae_node::configuration::runtime::pool_policy(&resolved);
-            if row["tx_ttl"].as_u64().is_none() {
-                assert!(matches!(p, Err(Error::Range("tx_ttl"))));
-                wide += 1;
-                continue;
-            }
             let p = p.unwrap();
             for (got, key) in [
-                (p.tx_ttl, "tx_ttl"),
-                (p.future_nonce_ttl, "future_nonce_ttl"),
-                (p.invalid_tx_ttl, "invalid_tx_ttl"),
+                (&p.tx_ttl, "tx_ttl"),
+                (&p.future_nonce_ttl, "future_nonce_ttl"),
+                (&p.invalid_tx_ttl, "invalid_tx_ttl"),
             ] {
-                assert_eq!(got, row[key].as_u64().unwrap());
+                assert_eq!(got.to_string(), row[key].to_string());
             }
             assert_eq!(p.allow_reentry, row["allow_reentry"].as_bool().unwrap());
             for (got, key) in [
@@ -70,7 +64,14 @@ fn native_pool_configuration_reads_follow_silent_patches_and_application_fallbac
                 );
             }
             assert_eq!(
-                json!([p.tx_ttl, p.tx_ttl.min(p.future_nonce_ttl)]),
+                json!([
+                    p.tx_ttl.to_string().parse::<serde_json::Number>().unwrap(),
+                    p.tx_ttl
+                        .min(p.future_nonce_ttl.max(0.into()))
+                        .to_string()
+                        .parse::<serde_json::Number>()
+                        .unwrap()
+                ]),
                 row["effective_ttls"]
             );
             // Native failure thresholds are separately cached after first read;
@@ -80,7 +81,7 @@ fn native_pool_configuration_reads_follow_silent_patches_and_application_fallbac
             compared += 1;
         }
     }
-    assert_eq!((compared, wide), (12, 4));
+    assert_eq!(compared, 16);
 }
 #[test]
 fn original_core_consumer_defaults_precedence_merges_and_tree_expansion() {
@@ -113,7 +114,7 @@ fn original_core_consumer_defaults_precedence_merges_and_tree_expansion() {
         // domain. They are rejected, not coerced or called equivalent startup.
         match name {
             "negative-runtime-values" => {
-                assert!(matches!(got, Err(Error::Range("tx_ttl"))));
+                assert!(matches!(got, Err(Error::Range("nonce_baseline"))));
                 boundaries += 1;
                 continue;
             }
@@ -128,15 +129,28 @@ fn original_core_consumer_defaults_precedence_merges_and_tree_expansion() {
         let want = &c["result"];
         let p = got.pool();
         let q = &want["policy"];
-        assert_eq!(p.tx_ttl, q["tx_ttl"].as_u64().unwrap(), "{name}");
+        assert_eq!(
+            p.tx_ttl,
+            q["tx_ttl"]
+                .to_string()
+                .parse::<num_bigint::BigInt>()
+                .unwrap(),
+            "{name}"
+        );
         assert_eq!(
             p.invalid_tx_ttl,
-            q["invalid_tx_ttl"].as_u64().unwrap(),
+            q["invalid_tx_ttl"]
+                .to_string()
+                .parse::<num_bigint::BigInt>()
+                .unwrap(),
             "{name}"
         );
         assert_eq!(
             p.future_nonce_ttl,
-            q["future_nonce_tx_ttl"].as_u64().unwrap(),
+            q["future_nonce_tx_ttl"]
+                .to_string()
+                .parse::<num_bigint::BigInt>()
+                .unwrap(),
             "{name}"
         );
         assert_eq!(
@@ -291,7 +305,7 @@ fn applying_core_is_atomic_and_keeps_resource_and_consensus_settings() {
     let Settings::Cuckoo(v) = &mut s else {
         unreachable!()
     };
-    assert_eq!(v.config.workers.pool.policy.tx_ttl, 6720);
+    assert_eq!(v.config.workers.pool.policy.tx_ttl, 6720.into());
     assert_eq!(
         v.config.workers.keys.as_ref().unwrap().directory,
         Path::new("original-keys")
@@ -302,7 +316,7 @@ fn applying_core_is_atomic_and_keeps_resource_and_consensus_settings() {
         unreachable!()
     };
     assert_eq!(v.config.cache_entries, 7);
-    assert_eq!(v.config.workers.pool.policy.tx_ttl, 73);
+    assert_eq!(v.config.workers.pool.policy.tx_ttl, 73.into());
     assert_eq!(v.config.workers.pool.limits.entries, 123);
     assert_eq!(v.config.workers.pool.events, 19);
     assert_eq!(

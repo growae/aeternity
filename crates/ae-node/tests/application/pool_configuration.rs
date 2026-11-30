@@ -86,8 +86,14 @@ async fn live_pool_policy_changes_admission_expiry_reentry_and_http_without_chai
                     .await
                     .unwrap();
                 assert_eq!(
-                    client.inspect(tx.hash()).unwrap().await.unwrap().expires,
-                    expiry
+                    client
+                        .inspect(tx.hash())
+                        .unwrap()
+                        .await
+                        .unwrap()
+                        .value
+                        .expires,
+                    num_bigint::BigInt::from(expiry)
                 );
             }
             patch(
@@ -100,8 +106,9 @@ async fn live_pool_policy_changes_admission_expiry_reentry_and_http_without_chai
                     .unwrap()
                     .await
                     .unwrap()
+                    .value
                     .expires,
-                40
+                40.into()
             );
             let far = transaction(&payer, 10);
             client
@@ -110,8 +117,14 @@ async fn live_pool_policy_changes_admission_expiry_reentry_and_http_without_chai
                 .await
                 .unwrap();
             assert_eq!(
-                client.inspect(far.hash()).unwrap().await.unwrap().expires,
-                2
+                client
+                    .inspect(far.hash())
+                    .unwrap()
+                    .await
+                    .unwrap()
+                    .value
+                    .expires,
+                2.into()
             );
             let second = transaction(&payer, 2);
             assert_eq!(
@@ -186,8 +199,9 @@ async fn live_pool_policy_changes_admission_expiry_reentry_and_http_without_chai
                     .unwrap()
                     .await
                     .unwrap()
+                    .value
                     .expires,
-                1
+                1.into()
             );
             let address = running.handle().http().unwrap().status().address;
             let (code, settings) = query(address, "/v3/node-settings").await;
@@ -201,7 +215,7 @@ async fn live_pool_policy_changes_admission_expiry_reentry_and_http_without_chai
                 before
             );
             let prior = cache.snapshot().unwrap();
-            assert!(cache.update(Configuration::from_value(json!({"mempool":{"tx_ttl":18446744073709551616u128},"sync":{"sync_allowed_height_from_top":7}})).unwrap(),true,None,||true).is_err());
+            assert!(cache.update(Configuration::from_value(json!({"mempool":{"nonce_baseline":-1},"sync":{"sync_allowed_height_from_top":7}})).unwrap(),true,None,||true).is_err());
             let after = cache.snapshot().unwrap();
             assert_eq!(after.revision, prior.revision);
             assert_eq!(after.source, prior.source);
@@ -248,7 +262,7 @@ async fn live_pool_policy_changes_admission_expiry_reentry_and_http_without_chai
                     .unwrap()
                     .value
                     .tx_ttl,
-                9
+                9.into()
             );
             // Replay uses current policy, unlike an in-place patch of old entries.
             assert_eq!(
@@ -257,8 +271,9 @@ async fn live_pool_policy_changes_admission_expiry_reentry_and_http_without_chai
                     .unwrap()
                     .await
                     .unwrap()
+                    .value
                     .expires,
-                9
+                9.into()
             );
             stop(running).await;
             assert_eq!(
@@ -320,8 +335,9 @@ async fn pool_configuration_reload_preserves_overrides_and_recovers_one_authorit
                 .unwrap()
                 .await
                 .unwrap()
+                .value
                 .expires,
-            99
+            99.into()
         );
         let mut guard = cache.begin_transition().unwrap();
         assert_eq!(
@@ -352,20 +368,20 @@ async fn pool_configuration_reload_preserves_overrides_and_recovers_one_authorit
                 .unwrap()
                 .value
                 .tx_ttl,
-            99
+            99.into()
         );
         running
             .apply_reload(&original, &candidate, &mut guard)
             .await
             .unwrap();
         let active = ConfigurationSource::read(&cache).unwrap();
-        assert_eq!(active.tx_ttl, 50);
+        assert_eq!(active.tx_ttl, 50.into());
         assert_eq!(active.nonce_baseline, 7.into());
         assert_eq!(active.maximum_auth_gas, 777.into());
         assert_eq!(active.minimum_miner_gas_price, 3_000_000u64.into());
         stop(running).await;
         guard.prepare_rollback().unwrap();
-        assert_eq!(ConfigurationSource::read(&cache).unwrap().tx_ttl, 99);
+        assert_eq!(ConfigurationSource::read(&cache).unwrap().tx_ttl, 99.into());
         let mut recovered = original
             .clone()
             .bind_reload(&storage, &guard)
@@ -383,8 +399,9 @@ async fn pool_configuration_reload_preserves_overrides_and_recovers_one_authorit
                 .unwrap()
                 .await
                 .unwrap()
+                .value
                 .expires,
-            99
+            99.into()
         );
         assert_eq!(
             pool(&recovered)
@@ -394,7 +411,7 @@ async fn pool_configuration_reload_preserves_overrides_and_recovers_one_authorit
                 .unwrap()
                 .value
                 .tx_ttl,
-            99
+            99.into()
         );
         assert_eq!(
             pool(&recovered)
@@ -420,5 +437,97 @@ async fn pool_configuration_reload_preserves_overrides_and_recovers_one_authorit
             ConfigurationSource::read(&cache).err(),
             Some(ConfigurationError::Closed)
         );
+    }
+}
+
+#[tokio::test]
+async fn signed_and_wide_pool_ttls_survive_live_updates_http_and_worker_replay() {
+    for persist in [false, true] {
+        let lab = Lab::new("on_demand", false);
+        let payer = ae_crypto::Ed25519SecretKey::from_seed(&[91; 32]);
+        let address =
+            ae_codec::api::encode(ae_codec::api::ApiType::AccountPubkey, &payer.public_key().0);
+        lab.write("alloc.json", &json!({address:1_000_000_000_000_000_000u64}));
+        let mut config = lab.config();
+        config["chain"]["persist"] = json!(persist);
+        config["http"]["endpoints"]["node_settings"] = json!(true);
+        lab.write("node.json", &config);
+        let plan = stage(&lab).unwrap();
+        let running = launch(&plan).await;
+        let client = pool(&running);
+        let before = running.storage().database().view().unwrap().status();
+        let wide = (num_bigint::BigInt::from(1) << 256usize).to_string();
+        let values = [wide.clone(), format!("-{wide}"), "9".repeat(4096)];
+        for (i, decimal) in values.iter().enumerate() {
+            let number: serde_json::Number = decimal.parse().unwrap();
+            let future = if decimal.starts_with('-') {
+                json!(0)
+            } else {
+                json!(number)
+            };
+            patch(
+                &running,
+                json!({"mempool":{"tx_ttl":number,"future_nonce_tx_ttl":future,"invalid_tx_ttl":number},"mining":{"min_miner_gas_price":1000000}}),
+            );
+            let tx = transaction(&payer, i as u64 + 1);
+            client
+                .push(tx.clone(), Event::Created, false)
+                .unwrap()
+                .await
+                .unwrap();
+            let info = client.inspect(tx.hash()).unwrap().await.unwrap();
+            assert_eq!(info.value.expires.to_string(), *decimal);
+            assert!(
+                ae_node::cli::format::inspection(0, false, &info.value.expires)
+                    .unwrap()
+                    .contains(decimal)
+            );
+            drop(info);
+            assert_eq!(
+                client
+                    .policy_settings(4096)
+                    .unwrap()
+                    .await
+                    .unwrap()
+                    .value
+                    .tx_ttl
+                    .to_string(),
+                *decimal
+            );
+            let address = running.handle().http().unwrap().status().address;
+            assert_eq!(query(address, "/v3/node-settings").await.0, 500);
+            let (code, body) = query(address, "/v3/node-settings?int-as-string=true").await;
+            assert_eq!(code, 200);
+            assert_eq!(body["mempool_tx_ttl"], *decimal);
+        }
+        assert_eq!(
+            running.storage().database().view().unwrap().status(),
+            before
+        );
+        let pow = running.handle().pow().unwrap();
+        let workers = pow.workers().unwrap();
+        workers
+            .restart(
+                ae_sync::runtime::workers::Child::Admission,
+                workers.status().admission_generation,
+            )
+            .unwrap()
+            .wait()
+            .await
+            .unwrap();
+        let replacement = pool(&running);
+        assert!(!replacement.same_worker(&client));
+        assert_eq!(
+            replacement
+                .inspect(transaction(&payer, 3).hash())
+                .unwrap()
+                .await
+                .unwrap()
+                .value
+                .expires
+                .to_string(),
+            values[2]
+        );
+        stop(running).await;
     }
 }

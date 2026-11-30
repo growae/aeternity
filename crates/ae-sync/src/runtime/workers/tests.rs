@@ -759,7 +759,7 @@ async fn actual_pool_maintenance_exits_share_restart_budget_without_erasing_pool
         .unwrap()
         .current()
         .unwrap()
-        .shorten_ttl(tx.hash(), -9)
+        .shorten_ttl(tx.hash(), (-9).into())
         .unwrap()
         .await
         .unwrap();
@@ -786,8 +786,9 @@ async fn actual_pool_maintenance_exits_share_restart_budget_without_erasing_pool
                 .ttl(tx.hash())
                 .unwrap()
                 .await
-                .unwrap(),
-            -9
+                .unwrap()
+                .value,
+            (-9).into()
         );
         assert_eq!(handle.status().admission_generation, 1);
         assert!(old.info().joined);

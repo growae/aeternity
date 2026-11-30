@@ -20,7 +20,7 @@ fn gc_ttl_minimum_signed_adjustment_and_height_gate_match_native() {
         let initial = r["initial"].as_u64().unwrap();
         let mut pool = Pool::new(
             Config {
-                tx_ttl: initial,
+                tx_ttl: initial.into(),
                 ..Default::default()
             },
             Default::default(),
@@ -30,20 +30,20 @@ fn gc_ttl_minimum_signed_adjustment_and_height_gate_match_native() {
         let result = pool
             .shorten_ttl(tx.hash(), r["offered"].as_i64().unwrap().into())
             .unwrap();
-        assert_eq!(result, i128::from(r["minimum"].as_i64().unwrap()));
+        assert_eq!(result, BigInt::from(r["minimum"].as_i64().unwrap()));
         pool.adjust_ttl(r["difference"].as_i64().unwrap().into())
             .unwrap();
         assert_eq!(
             pool.ttl(tx.hash()).unwrap(),
-            i128::from(r["adjusted"].as_i64().unwrap())
+            BigInt::from(r["adjusted"].as_i64().unwrap())
         );
         assert_eq!(pool.ttl(Hash256([255; 32])), Err(Error::NotFound));
         let before = pool.ttl(tx.hash()).unwrap();
-        // At least one positive entry overflows when subtracting MIN.
-        if before >= 0 {
-            assert!(pool.adjust_ttl(i128::MIN).is_err());
-            assert_eq!(pool.ttl(tx.hash()).unwrap(), before);
-        }
+        pool.adjust_ttl(i128::MIN.into()).unwrap();
+        assert_eq!(
+            pool.ttl(tx.hash()).unwrap(),
+            before - BigInt::from(i128::MIN)
+        );
     }
     for row in fixture()["gc"].as_array().unwrap() {
         if row["synchronized"] == true && row["gate"].is_null() {
@@ -51,7 +51,7 @@ fn gc_ttl_minimum_signed_adjustment_and_height_gate_match_native() {
         }
         let mut p = Pool::new(
             Config {
-                tx_ttl: 5,
+                tx_ttl: 5.into(),
                 ..Default::default()
             },
             Default::default(),

@@ -73,7 +73,7 @@ async fn node_settings_reads_live_policy_after_reconfiguration_recovery_and_repl
     recovered.policy.minimum_miner_gas_price = 987.into();
     recovered.policy.maximum_auth_gas = 654.into();
     recovered.policy.nonce_offset = 32.into();
-    recovered.policy.tx_ttl = 10;
+    recovered.policy.tx_ttl = 10.into();
     pool.reconfigure(recovered.policy.clone(), recovered.failures.clone())
         .unwrap()
         .await
@@ -84,7 +84,7 @@ async fn node_settings_reads_live_policy_after_reconfiguration_recovery_and_repl
         get(address, "/v3/node-settings?int-as-string=true").await.2,
         json!({"min_miner_gas_price":"987","max_auth_fun_gas":"654","mempool_tx_ttl":"10","mempool_nonce_offset":"32","dry_run_gas_limit":"321","block_gas_limit":"7654321"})
     );
-    recovered.policy.tx_ttl = 11;
+    recovered.policy.tx_ttl = 11.into();
     pool.recover(recovered).unwrap().await.unwrap();
     assert_eq!(
         get(address, "/v3/node-settings").await.2["mempool_tx_ttl"],

@@ -9,7 +9,7 @@ fn gas_price_override_survives_recovery_reconfiguration_and_replacement_but_not_
     let client = worker.client();
     until(&client, |i| i.background_runs > 0 && !i.in_flight);
     client.force_push(tx()).unwrap().wait().unwrap();
-    let before = client.inspect(tx().hash()).unwrap().wait().unwrap();
+    let before = client.inspect(tx().hash()).unwrap().wait().unwrap().value;
     let revision = db.pool_view().unwrap().revision;
     let chain = db.view().unwrap().status();
     assert_eq!(
@@ -22,12 +22,15 @@ fn gas_price_override_survives_recovery_reconfiguration_and_replacement_but_not_
     );
     assert_eq!(db.pool_view().unwrap().revision, revision);
     assert_eq!(db.view().unwrap().status(), chain);
-    assert_eq!(client.inspect(tx().hash()).unwrap().wait().unwrap(), before);
+    assert_eq!(
+        client.inspect(tx().hash()).unwrap().wait().unwrap().value,
+        before
+    );
     let mut updated = config();
     updated.policy.minimum_miner_gas_price = 99.into();
     updated.policy.nonce_offset = 13.into();
     updated.policy.maximum_auth_gas = 89.into();
-    updated.policy.tx_ttl = 123;
+    updated.policy.tx_ttl = 123.into();
     client
         .reconfigure(updated.policy.clone(), updated.failures.clone())
         .unwrap()
@@ -39,9 +42,9 @@ fn gas_price_override_survives_recovery_reconfiguration_and_replacement_but_not_
         (
             read.value.nonce_offset.clone(),
             read.value.maximum_auth_gas.clone(),
-            read.value.tx_ttl
+            read.value.tx_ttl.clone()
         ),
-        (13.into(), 89.into(), 123)
+        (13.into(), 89.into(), 123.into())
     );
     drop(read);
     client.recover(config()).unwrap().wait().unwrap();

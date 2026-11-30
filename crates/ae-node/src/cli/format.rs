@@ -60,7 +60,7 @@ pub fn pool_size(size: u64) -> Result<String, Error> {
 pub fn gas_price(price: &Unsigned) -> Result<String, Error> {
     fields(&[("Expected minumum gas_price", Value::Integer(price))])
 }
-pub fn inspection(failures: u64, visited: bool, ttl: i128) -> Result<String, Error> {
+pub fn inspection(failures: u64, visited: bool, ttl: &num_bigint::BigInt) -> Result<String, Error> {
     fields(&[
         ("Failures", Value::Count(failures)),
         ("Visited", Value::Boolean(visited)),
@@ -83,7 +83,7 @@ pub enum Value<'a> {
     Binary(&'a [u8]),
     Integer(&'a Unsigned),
     Count(u64),
-    Signed(i128),
+    Signed(&'a num_bigint::BigInt),
     Boolean(bool),
     Float(f64),
     Undefined,
@@ -104,7 +104,12 @@ impl<'a> Value<'a> {
                 Cow::Owned(num_bigint::BigUint::from_bytes_be(n.as_bytes()).to_string())
             }
             Self::Count(n) => Cow::Owned(n.to_string()),
-            Self::Signed(n) => Cow::Owned(n.to_string()),
+            Self::Signed(n) => {
+                if n.bits() > ((VALUE_BYTES - 1) * 3) as u64 {
+                    return Err(Error::Limit);
+                }
+                Cow::Owned(n.to_string())
+            }
             Self::Boolean(b) => Cow::Borrowed(if b { "true" } else { "false" }),
             Self::Float(n) => Cow::Owned(
                 ae_vm_fate::diagnostic::float(n.to_bits()).map_err(|_| Error::UnsupportedOutput)?,

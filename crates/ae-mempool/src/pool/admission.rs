@@ -40,7 +40,7 @@ impl Pool {
         tx: &Signed,
         options: PushOptions,
         env: &Admission<'_, A, C>,
-    ) -> Result<Option<(usize, u64)>, Error> {
+    ) -> Result<Option<(usize, BigInt)>, Error> {
         let PushOptions {
             event,
             location,
@@ -75,13 +75,14 @@ impl Pool {
         record: ae_tx::storage::Config<'_>,
     ) -> Result<PushOutcome, Error> {
         let bytes = self.encode_size(&tx, record)?;
-        self.accept(tx, bytes, self.config.tx_ttl, Event::Created)
+        self.check_expiry(&self.config.tx_ttl)?;
+        self.accept(tx, bytes, self.config.tx_ttl.clone(), Event::Created)
     }
     fn accept(
         &mut self,
         tx: Arc<Signed>,
         bytes: usize,
-        residency: u64,
+        residency: BigInt,
         event: Event,
     ) -> Result<PushOutcome, Error> {
         let key = Key::of(&tx)?;
@@ -93,7 +94,8 @@ impl Pool {
             });
         }
         self.check_capacity(&key, bytes)?;
-        let expiry = self.expiry(&tx, residency)?;
+        let expiry = self.expiry(&tx, &residency)?;
+        self.expiry_total(self.expiry_bytes, key.hash, &expiry)?;
         let hash = key.hash;
         self.insert(key, tx, bytes, expiry);
         Ok(PushOutcome::Accepted {

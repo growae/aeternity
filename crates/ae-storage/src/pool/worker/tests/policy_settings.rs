@@ -25,7 +25,7 @@ fn settings_reads_follow_committed_reconfiguration_and_recovery_without_writes()
     updated.policy.minimum_miner_gas_price = 7.into();
     updated.policy.maximum_auth_gas = 89.into();
     updated.policy.nonce_offset = 13.into();
-    updated.policy.tx_ttl = 123;
+    updated.policy.tx_ttl = 123.into();
     client
         .reconfigure(updated.policy.clone(), updated.failures.clone())
         .unwrap()
@@ -38,12 +38,12 @@ fn settings_reads_follow_committed_reconfiguration_and_recovery_without_writes()
             minimum_miner_gas_price: 7.into(),
             maximum_auth_gas: 89.into(),
             nonce_offset: 13.into(),
-            tx_ttl: 123
+            tx_ttl: 123.into()
         }
     );
     // Failed recovery must not publish an unapplied policy snapshot.
     updated.limits.record_bytes = 1;
-    updated.policy.tx_ttl = 456;
+    updated.policy.tx_ttl = 456.into();
     assert!(client.recover(updated).unwrap().wait().is_err());
     assert_eq!(
         client.policy_settings(1024).unwrap().wait().unwrap().value,
@@ -101,4 +101,50 @@ fn settings_and_account_reads_share_retained_credits_across_worker_retirement() 
     drop(held);
     assert_eq!(client.account_query_usage(), (0, 0));
     replacement.shutdown().unwrap();
+}
+
+#[test]
+fn wide_expiry_replies_are_bounded_and_retain_credits_after_retirement() {
+    let temp = Temp::new();
+    let db = database(&temp);
+    let worker = spawn(db.clone());
+    let client = worker.client();
+    let wide = num_bigint::BigInt::from(1) << 256usize;
+    let mut updated = config();
+    updated.policy.tx_ttl = wide.clone();
+    client
+        .reconfigure(updated.policy.clone(), updated.failures.clone())
+        .unwrap()
+        .wait()
+        .unwrap();
+    client.force_push(tx()).unwrap().wait().unwrap();
+    let revision = db.pool_view().unwrap().revision;
+    assert!(matches!(
+        client.bounded_inspect(tx().hash(), 8).unwrap().wait(),
+        Err(Error::Service(crate::pool::Failure::Policy(
+            policy::Error::ResourceLimit
+        )))
+    ));
+    assert_eq!(client.account_query_usage(), (0, 0));
+    assert_eq!(db.pool_view().unwrap().revision, revision);
+    let held = client.inspect(tx().hash()).unwrap().wait().unwrap();
+    assert_eq!(
+        held.value.expires,
+        wide.clone() + client.info().pool.gc_height
+    );
+    let read = client.ttl(tx().hash()).unwrap().wait().unwrap();
+    assert_eq!(read.value, held.value.expires);
+    assert_eq!(client.account_query_usage().0, 2);
+    let changed = client
+        .shorten_ttl(tx().hash(), -wide.clone())
+        .unwrap()
+        .wait()
+        .unwrap();
+    assert_eq!(changed.value, -wide);
+    assert_eq!(client.account_query_usage().0, 3);
+    drop(changed);
+    worker.shutdown().unwrap();
+    assert_eq!(client.account_query_usage().0, 2);
+    drop((held, read));
+    assert_eq!(client.account_query_usage(), (0, 0));
 }

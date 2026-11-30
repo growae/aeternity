@@ -188,14 +188,31 @@ impl Client {
         self.shared.changed.notify_all();
         Ok(Ticket(result))
     }
-    pub fn ttl(&self, hash: Hash256) -> Result<Ticket<i128>, Error> {
+    pub fn ttl(
+        &self,
+        hash: Hash256,
+    ) -> Result<Ticket<admission::accounts::Retained<num_bigint::BigInt>>, Error> {
         self.submit(128, |c| c.ttl(hash))
     }
-    pub fn shorten_ttl(&self, hash: Hash256, ttl: i128) -> Result<Ticket<i128>, Error> {
-        self.submit(128, |c| c.shorten_ttl(hash, ttl))
+    pub fn shorten_ttl(
+        &self,
+        hash: Hash256,
+        ttl: num_bigint::BigInt,
+    ) -> Result<Ticket<admission::accounts::Retained<num_bigint::BigInt>>, Error> {
+        self.submit(
+            128usize
+                .checked_add(ae_mempool::pool::integer_bytes(&ttl))
+                .ok_or(Error::Busy)?,
+            |c| c.shorten_ttl(hash, ttl),
+        )
     }
-    pub fn adjust_ttl(&self, difference: i128) -> Result<Ticket<()>, Error> {
-        self.submit(128, |c| c.adjust_ttl(difference))
+    pub fn adjust_ttl(&self, difference: num_bigint::BigInt) -> Result<Ticket<()>, Error> {
+        self.submit(
+            128usize
+                .checked_add(ae_mempool::pool::integer_bytes(&difference))
+                .ok_or(Error::Busy)?,
+            |c| c.adjust_ttl(difference),
+        )
     }
     pub fn note_origin(
         &self,

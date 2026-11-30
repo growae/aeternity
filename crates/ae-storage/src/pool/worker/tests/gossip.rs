@@ -157,7 +157,15 @@ fn committed_publications_survive_lost_replies_and_include_forced_visited_and_ca
         .unwrap()
         .wait()
         .unwrap();
-    assert!(client.inspect(tx().hash()).unwrap().wait().unwrap().visited);
+    assert!(
+        client
+            .inspect(tx().hash())
+            .unwrap()
+            .wait()
+            .unwrap()
+            .value
+            .visited
+    );
     client.force_push(tx()).unwrap().wait().unwrap();
     assert_eq!(
         (client.info().pool.active, client.info().pool.visited),

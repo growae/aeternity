@@ -120,11 +120,11 @@ fn discovery_precedence_read_limits_and_immutable_environment() {
             deprecated: true
         })
     );
-    let rel = d.file("release/aeternity.yaml", "mempool: {tx_ttl: 1}");
+    let rel = d.file("release/aeternity.yaml", "mempool: {tx_ttl: 1.into()}");
     assert_eq!(select.select(&env).unwrap().path, rel);
     let home = d.file(
         ".aeternity/aeternity/aeternity.yaml",
-        "mempool: {tx_ttl: 2}",
+        "mempool: {tx_ttl: 2.into()}",
     );
     assert_eq!(select.select(&env).unwrap().path, home);
     let json = d.file(

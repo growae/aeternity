@@ -25,7 +25,7 @@ fn real_key_events_expire_membership_and_sync_target_defers_collection() {
         let h = t.hash();
         let mut service = Service::start(db.clone(), NetworkProfile::mainnet(), config()).unwrap();
         service.force_push(t.clone()).unwrap();
-        assert_eq!(service.inspect(h).unwrap().expires, 5);
+        assert_eq!(service.inspect(h).unwrap().expires, 5.into());
         if syncing {
             service.sync_target(100).unwrap();
         }
@@ -119,7 +119,7 @@ fn delayed_rollback_rebuilds_without_requeueing_deleted_canonical_transactions()
         Location::Unknown
     );
     assert_eq!(service.peek(100, None, None).unwrap(), vec![local.clone()]);
-    assert_eq!(service.inspect(local.hash()).unwrap().expires, 5);
+    assert_eq!(service.inspect(local.hash()).unwrap().expires, 5.into());
     assert_eq!(
         service.refresh().unwrap().chain,
         db.view().unwrap().status()
@@ -298,21 +298,21 @@ fn explicit_gc_signed_ttl_metrics_and_failed_commit_preserve_durable_records() {
         events.take(),
         vec![(ae_chain::instrumentation::Counter::PoolPush, 1)]
     );
-    assert_eq!(service.ttl(t.hash()).unwrap(), 5);
-    service.adjust_ttl(10).unwrap();
-    assert_eq!(service.ttl(t.hash()).unwrap(), -5);
+    assert_eq!(service.ttl(t.hash()).unwrap(), 5.into());
+    service.adjust_ttl(10.into()).unwrap();
+    assert_eq!(service.ttl(t.hash()).unwrap(), (-5).into());
     service.sync_target(100).unwrap();
     assert!(service.collect_at(0, true, 100).unwrap().is_empty());
     let mut limited = config();
     limited.commit_bytes = 0;
     service.recover(limited).unwrap();
-    service.adjust_ttl(10).unwrap();
+    service.adjust_ttl(10.into()).unwrap();
     service.sync_target(100).unwrap();
     assert!(matches!(
         service.collect_at(0, false, 100),
         Err(Failure::Repository(Error::ResourceLimit))
     ));
-    assert_eq!(service.ttl(t.hash()).unwrap(), -5);
+    assert_eq!(service.ttl(t.hash()).unwrap(), (-5).into());
     assert_eq!(service.inspection().maintenance, Maintenance::default());
     assert!(events.take().is_empty());
     assert_eq!(
@@ -320,7 +320,7 @@ fn explicit_gc_signed_ttl_metrics_and_failed_commit_preserve_durable_records() {
         Location::Pool
     );
     service.recover(config()).unwrap();
-    service.adjust_ttl(10).unwrap();
+    service.adjust_ttl(10.into()).unwrap();
     assert_eq!(service.collect_at(0, false, 100).unwrap(), vec![t.hash()]);
     assert_eq!(service.inspection().maintenance.gced, 1);
     assert_eq!(

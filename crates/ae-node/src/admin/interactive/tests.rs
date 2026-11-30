@@ -65,7 +65,7 @@ fn raw_signed_ports_and_full_ttl_range_match_original_interactive_formatters() {
             cli::format::inspection(
                 input["failures"].as_u64().unwrap(),
                 input["was_visited"].as_bool().unwrap(),
-                input["ttl"].as_str().unwrap().parse().unwrap(),
+                &input["ttl"].as_str().unwrap().parse().unwrap(),
             )
             .unwrap()
         } else {

@@ -30,8 +30,8 @@ fn hashes(t: &[Arc<Signed>]) -> J {
 fn config() -> Config {
     Config {
         minimum_miner_gas_price: 1.into(),
-        tx_ttl: 20,
-        future_nonce_ttl: 3,
+        tx_ttl: 20.into(),
+        future_nonce_ttl: 3.into(),
         ..Default::default()
     }
 }
@@ -51,7 +51,7 @@ fn snapshot(pool: &Pool, account: AccountPublicKey) -> J {
         }
         expiry.insert(hex::encode(hash.0), inspect.expires);
     }
-    json!({"peek":hashes(&all),"account":hashes(&pool.peek(10000,Some(account),None)),"active":active,"visited":visited,"expiry":expiry.into_iter().map(|(h,t)|json!([h,t])).collect::<Vec<_>>(),"maximum":pool.max_nonce(account).map(|n|n.to_u64().unwrap())})
+    json!({"peek":hashes(&all),"account":hashes(&pool.peek(10000,Some(account),None)),"active":active,"visited":visited,"expiry":expiry.into_iter().map(|(h,t)|json!([h,t.to_string().parse::<serde_json::Number>().unwrap()])).collect::<Vec<_>>(),"maximum":pool.max_nonce(account).map(|n|n.to_u64().unwrap())})
 }
 fn lookup_for(
     row: &J,
@@ -401,7 +401,7 @@ fn admission_matches_original_signatures_nonces_fees_payability_and_expiry() {
                 .unwrap_or(u64::MAX);
             assert_eq!(
                 p.inspect(t.hash(), Location::Pool).unwrap().expires,
-                i128::from(ttl.min(10 + row["residency"].as_u64().unwrap())),
+                num_bigint::BigInt::from(ttl.min(10 + row["residency"].as_u64().unwrap())),
                 "expiry {i}"
             );
             assert_eq!(p.len(), 1);
@@ -659,7 +659,10 @@ fn admission_cache_reentry_force_and_reconfiguration_preserve_pool_semantics() {
         &env,
     )
     .unwrap();
-    assert_eq!(p.inspect(bad.hash(), Location::Pool).unwrap().expires, 13);
+    assert_eq!(
+        p.inspect(bad.hash(), Location::Pool).unwrap().expires,
+        13.into()
+    );
     p.record_failure(bad.hash(), None).unwrap();
     let before = snapshot(&p, account);
     p.force_push(bad.clone(), Default::default()).unwrap();
@@ -674,19 +677,28 @@ fn admission_cache_reentry_force_and_reconfiguration_preserve_pool_semantics() {
     );
     p.delete(bad.hash(), Location::Pool).unwrap();
     p.force_push(t.clone(), Default::default()).unwrap();
-    assert_eq!(p.inspect(t.hash(), Location::Pool).unwrap().expires, 30);
+    assert_eq!(
+        p.inspect(t.hash(), Location::Pool).unwrap().expires,
+        30.into()
+    );
     p.reconfigure(Config {
-        tx_ttl: 1,
-        future_nonce_ttl: 10,
+        tx_ttl: 1.into(),
+        future_nonce_ttl: 10.into(),
         ..config()
     });
     p.update_gc_height(9, 12);
     p.update_gc_height(1, 1);
     assert_eq!(p.gc_height(), 12);
-    assert_eq!(p.inspect(t.hash(), Location::Pool).unwrap().expires, 30);
+    assert_eq!(
+        p.inspect(t.hash(), Location::Pool).unwrap().expires,
+        30.into()
+    );
     p.delete(t.hash(), Location::Pool).unwrap();
     p.push(t.clone(), options, &env).unwrap();
-    assert_eq!(p.inspect(t.hash(), Location::Pool).unwrap().expires, 13);
+    assert_eq!(
+        p.inspect(t.hash(), Location::Pool).unwrap().expires,
+        13.into()
+    );
 }
 #[test]
 fn admission_and_garbage_collection_failures_are_atomic_and_retryable() {
@@ -744,11 +756,8 @@ fn admission_and_garbage_collection_failures_are_atomic_and_retryable() {
         assert_eq!(p.retained_record_bytes(), 0);
     }
     let mut p = Pool::new(config(), Default::default(), u64::MAX);
-    assert_eq!(
-        p.force_push(t, Default::default()),
-        Err(pool::Error::ResourceLimit)
-    );
-    assert!(p.is_empty());
+    p.force_push(t, Default::default()).unwrap();
+    assert_eq!(p.len(), 1);
     let row = &DATA["selection"][2];
     let txs: Vec<_> = row["txs"].as_array().unwrap().iter().map(tx).collect();
     let (account, accounts) = lookup_for(row, &txs);

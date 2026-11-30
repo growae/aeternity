@@ -43,7 +43,10 @@ async fn pool_maintenance_and_admission_replace_without_restarting_encrypted_con
         .await
         .unwrap();
     let old = bindings.pool_gc.as_ref().unwrap().current().unwrap();
-    old.shorten_ttl(tx.hash(), -1).unwrap().await.unwrap();
+    old.shorten_ttl(tx.hash(), (-1).into())
+        .unwrap()
+        .await
+        .unwrap();
     assert_eq!(
         workers
             .restart(workers::Child::PoolMaintenance, 1)
@@ -54,7 +57,7 @@ async fn pool_maintenance_and_admission_replace_without_restarting_encrypted_con
     );
     assert!(old.info().joined);
     let gc = bindings.pool_gc.as_ref().unwrap().current().unwrap();
-    assert_eq!(gc.ttl(tx.hash()).unwrap().await.unwrap(), -1);
+    assert_eq!(gc.ttl(tx.hash()).unwrap().await.unwrap().value, (-1).into());
     assert_eq!(
         workers
             .restart(workers::Child::Admission, 1)
@@ -63,7 +66,7 @@ async fn pool_maintenance_and_admission_replace_without_restarting_encrypted_con
             .await,
         Ok(2)
     );
-    assert!(gc.ttl(tx.hash()).unwrap().await.unwrap() >= 0);
+    assert!(gc.ttl(tx.hash()).unwrap().await.unwrap().value >= 0.into());
     assert_eq!(gc.info().last_admission_generation, Some(2));
     assert_eq!(owner.status().generation, 1);
     assert!(!remote.is_closed());
