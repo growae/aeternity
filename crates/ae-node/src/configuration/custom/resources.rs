@@ -1,6 +1,6 @@
 // Bounded per-check schema document storage. Jesse source/ID cache behavior:
 // Copyright 2012- Klarna AB, 2015- AUTHORS; Apache-2.0.
-use super::{Failure, Result, uri};
+use super::{Failure, Result, network, uri};
 use crate::configuration::{MAX_BYTES, MAX_NODES, budget, files, json};
 use serde_json::{Map, Value};
 use std::{cell::RefCell, collections::BTreeMap, path::Path};
@@ -21,6 +21,8 @@ pub(super) struct Resources {
     nodes: usize,
     attempts: usize,
     observations: RefCell<Vec<Observation>>,
+    pub(super) network: Option<network::Settings>,
+    network_deadline: Option<std::time::Instant>,
     #[cfg(test)]
     pub fixed: Option<Map<String, Value>>,
 }
@@ -45,6 +47,8 @@ impl Resources {
             nodes: 0,
             attempts: 0,
             observations: RefCell::new(Vec::new()),
+            network: None,
+            network_deadline: None,
             #[cfg(test)]
             fixed: None,
         })
@@ -115,8 +119,8 @@ impl Resources {
 
     pub(super) fn fetch(&mut self, key: &str, work: &mut usize) -> Result {
         // Evaluation suspends before I/O. Restarting from the immutable root
-        // uses this cache and the remaining shared work allowance; no async
-        // task, detached worker, background reader or runtime is created.
+        // uses this cache and the remaining shared work allowance. HTTP runs
+        // in an owned fetch process; file reads stay in the checking process.
         self.attempts += 1;
         if self.attempts > 64 {
             return Err(Failure::Limit("schema documents"));
@@ -132,15 +136,23 @@ impl Resources {
     }
 
     fn read(&mut self, key: &str, work: &mut usize) -> Result {
-        if key.starts_with("http://") || key.starts_with("https://") {
-            return Err(Failure::Unsupported("HTTP custom schema loading"));
-        }
-        if !key.starts_with("file://") {
-            return Err(Failure::Invalid);
-        }
         let source = uri::canonical(key, key, &self.cwd)?;
-        let path = source.strip_prefix("file://").ok_or(Failure::Invalid)?;
-        let bytes = files::bytes(Path::new(path)).map_err(file_error)?;
+        let bytes = if key.starts_with("http://") || key.starts_with("https://") {
+            if self.network.is_none() {
+                self.network = Some(network::Settings::installed()?);
+            }
+            let settings = self.network.as_ref().unwrap();
+            settings.validate()?;
+            let deadline = *self
+                .network_deadline
+                .get_or_insert_with(|| std::time::Instant::now() + settings.timeout);
+            network::fetch(&source, MAX_BYTES - self.bytes, settings, deadline)?
+        } else if key.starts_with("file://") {
+            let path = source.strip_prefix("file://").ok_or(Failure::Invalid)?;
+            files::bytes(Path::new(path)).map_err(file_error)?
+        } else {
+            return Err(Failure::Invalid);
+        };
         self.bytes = self
             .bytes
             .checked_add(bytes.len())
@@ -148,7 +160,8 @@ impl Resources {
             .ok_or(Failure::Limit("schema document bytes"))?;
         // The pinned JSX decoder returns maps even with return_maps=false.
         // Duplicate object keys therefore use their last value.
-        let mut schema = json(&bytes).map_err(file_error)?;
+        let mut schema =
+            json(bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(&bytes)).map_err(file_error)?;
         let (nodes, _, _) = budget(&schema).map_err(file_error)?;
         self.nodes = self
             .nodes

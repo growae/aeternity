@@ -32,6 +32,9 @@ ae-p2p.workspace = true
 ae-vm-fate.workspace = true
 tokio = { workspace = true, features = ["io-util", "signal"] }
 httparse.workspace = true
+rustls.workspace = true
+tokio-rustls.workspace = true
+webpki-roots.workspace = true
 ae-codec.workspace = true
 ae-crypto.workspace = true
 ae-execution.workspace = true

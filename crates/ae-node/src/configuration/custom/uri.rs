@@ -153,7 +153,7 @@ fn pchar(b: u8) -> bool {
 
 // Only the parse success/scheme distinction is needed. Like OTP26 this
 // accepts a raw '%' without validating a percent escape, and rejects IRIs.
-fn absolute(reference: &str) -> bool {
+pub(super) fn absolute(reference: &str) -> bool {
     let Some((scheme, rest)) = reference.split_once(':') else {
         return false;
     };

@@ -1,12 +1,12 @@
 use std::{future::poll_fn, pin::Pin};
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 #[derive(Debug, Clone, Copy)]
-pub(crate) struct Limits {
+pub struct Limits {
     pub header_bytes: usize,
     pub body_bytes: usize,
 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Error {
+pub enum Error {
     Http,
     Limit,
     Io(std::io::ErrorKind),
@@ -23,18 +23,24 @@ impl From<std::io::Error> for Error {
     }
 }
 #[derive(Debug)]
-pub(crate) struct Response {
+pub struct Response {
     pub status: u16,
     pub body: Vec<u8>,
 }
-pub(crate) struct Received {
+pub struct Received {
     pub response: Response,
     pub location: Option<String>,
+    pub retry_after: Option<String>,
 }
-pub(crate) async fn write<S: AsyncWrite + Unpin>(
-    stream: &mut S,
-    mut bytes: &[u8],
-) -> Result<(), Error> {
+#[derive(Debug, Default, Clone, Copy)]
+pub struct ReadPolicy {
+    pub raw_content_encoding: bool,
+    pub identical_content_lengths: bool,
+    pub ignore_surplus: bool,
+    pub interim_responses: usize,
+    pub retry_after: bool,
+}
+pub async fn write<S: AsyncWrite + Unpin>(stream: &mut S, mut bytes: &[u8]) -> Result<(), Error> {
     while !bytes.is_empty() {
         let n = poll_fn(|cx| Pin::new(&mut *stream).poll_write(cx, bytes)).await?;
         if n == 0 {
@@ -52,7 +58,15 @@ pub(crate) enum Framing {
     Chunked,
     Close,
 }
+#[cfg(test)]
 pub(crate) fn headers(raw: &[u8], settings: &Limits) -> Result<(u16, usize, Framing), Error> {
+    headers_with_policy(raw, settings, ReadPolicy::default())
+}
+fn headers_with_policy(
+    raw: &[u8],
+    settings: &Limits,
+    policy: ReadPolicy,
+) -> Result<(u16, usize, Framing), Error> {
     let mut fields = [httparse::EMPTY_HEADER; 64];
     let mut response = httparse::Response::new(&mut fields);
     let end = match response.parse(raw).map_err(|e| {
@@ -69,9 +83,6 @@ pub(crate) fn headers(raw: &[u8], settings: &Limits) -> Result<(u16, usize, Fram
     let mut chunked = false;
     for h in response.headers.iter() {
         if h.name.eq_ignore_ascii_case("Content-Length") {
-            if length.is_some() {
-                return Err(Error::Http);
-            }
             let value = std::str::from_utf8(h.value)
                 .map_err(|_| Error::Http)?
                 .trim();
@@ -79,6 +90,9 @@ pub(crate) fn headers(raw: &[u8], settings: &Limits) -> Result<(u16, usize, Fram
                 return Err(Error::Http);
             }
             let n = value.parse::<usize>().map_err(|_| Error::Limit)?;
+            if length.is_some_and(|old| !policy.identical_content_lengths || old != n) {
+                return Err(Error::Http);
+            }
             if n > settings.body_bytes {
                 return Err(Error::Limit);
             }
@@ -89,6 +103,7 @@ pub(crate) fn headers(raw: &[u8], settings: &Limits) -> Result<(u16, usize, Fram
             }
             chunked = true;
         } else if h.name.eq_ignore_ascii_case("Content-Encoding")
+            && !policy.raw_content_encoding
             && !h.value.eq_ignore_ascii_case(b"identity")
         {
             return Err(Error::Http);
@@ -190,7 +205,7 @@ impl Chunks {
     }
 }
 
-fn redirect_location(raw: &[u8]) -> Result<Option<String>, Error> {
+fn response_field(raw: &[u8], name: &str) -> Result<Option<String>, Error> {
     let mut fields = [httparse::EMPTY_HEADER; 64];
     let mut response = httparse::Response::new(&mut fields);
     response.parse(raw).map_err(|_| Error::Http)?;
@@ -198,7 +213,7 @@ fn redirect_location(raw: &[u8]) -> Result<Option<String>, Error> {
     for h in response
         .headers
         .iter()
-        .filter(|h| h.name.eq_ignore_ascii_case("Location"))
+        .filter(|h| h.name.eq_ignore_ascii_case(name))
     {
         if location.is_some() {
             return Err(Error::Http);
@@ -215,13 +230,23 @@ fn redirect_location(raw: &[u8]) -> Result<Option<String>, Error> {
     }
     Ok(location)
 }
-pub(crate) async fn read<S: AsyncRead + Unpin>(
+pub async fn read<S: AsyncRead + Unpin>(
     stream: &mut S,
     settings: &Limits,
+) -> Result<Received, Error> {
+    read_with_policy(stream, settings, ReadPolicy::default()).await
+}
+pub async fn read_with_policy<S: AsyncRead + Unpin>(
+    stream: &mut S,
+    settings: &Limits,
+    policy: ReadPolicy,
 ) -> Result<Received, Error> {
     let mut raw = Vec::new();
     let mut parsed = None;
     let mut chunks = Chunks::default();
+    let mut interim = 0;
+    let mut header_bytes = 0;
+    let mut wire_bytes = 0;
     let wire_limit = settings
         .body_bytes
         .checked_add(settings.header_bytes)
@@ -232,25 +257,54 @@ pub(crate) async fn read<S: AsyncRead + Unpin>(
         let mut target = ReadBuf::new(&mut buffer);
         poll_fn(|cx| Pin::new(&mut *stream).poll_read(cx, &mut target)).await?;
         let n = target.filled().len();
-        if n > wire_limit.saturating_sub(raw.len()) {
+        if n > wire_limit.saturating_sub(wire_bytes) {
             return Err(Error::Limit);
         }
+        wire_bytes += n;
         raw.extend_from_slice(&buffer[..n]);
-        if parsed.is_none() {
+        while parsed.is_none() {
             if raw.windows(4).any(|w| w == b"\r\n\r\n") {
-                let (status, end, framing) = headers(&raw, settings)?;
-                parsed = Some((status, end, framing, redirect_location(&raw[..end])?));
-            } else if raw.len() > settings.header_bytes {
+                let (status, end, framing) = headers_with_policy(&raw, settings, policy)?;
+                header_bytes += end;
+                if header_bytes > settings.header_bytes {
+                    return Err(Error::Limit);
+                }
+                if (100..200).contains(&status) && policy.interim_responses != 0 {
+                    interim += 1;
+                    if interim > policy.interim_responses {
+                        return Err(Error::Limit);
+                    }
+                    raw.drain(..end);
+                    continue;
+                }
+                parsed = Some((
+                    status,
+                    end,
+                    framing,
+                    response_field(&raw[..end], "Location")?,
+                    if policy.retry_after {
+                        response_field(&raw[..end], "Retry-After")?
+                    } else {
+                        None
+                    },
+                ));
+            } else if raw.len() > settings.header_bytes.saturating_sub(header_bytes) {
                 return Err(Error::Limit);
             } else if n == 0 {
                 return Err(Error::Http);
             } else {
-                continue;
+                break;
             }
         }
-        let (status, end, ref framing, ref location) = *parsed.as_ref().expect("parsed response");
+        let Some((status, end, framing, location, retry_after)) = parsed.as_ref() else {
+            continue;
+        };
+        let (status, end) = (*status, *end);
         let body = &raw[end..];
         let complete = match framing {
+            Framing::Length(length) if body.len() > *length && policy.ignore_surplus => {
+                Some(body[..*length].to_vec())
+            }
             Framing::Length(length) if body.len() > *length => return Err(Error::Http),
             Framing::Length(length) if body.len() == *length => Some(body.to_vec()),
             Framing::Length(_) => None,
@@ -266,6 +320,7 @@ pub(crate) async fn read<S: AsyncRead + Unpin>(
             return Ok(Received {
                 response: Response { status, body },
                 location: location.clone(),
+                retry_after: retry_after.clone(),
             });
         }
         if n == 0 {

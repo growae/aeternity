@@ -1,0 +1,1652 @@
+[
+  {
+    "name": "status-200-redirFalse",
+    "routes": {
+      "start": "SFRUUC8xLjEgMjAwIEZpeHR1cmUNCkNvbnRlbnQtTGVuZ3RoOiAyDQpDb25uZWN0aW9uOiBjbG9zZQ0KDQp7fQ==",
+      "final": "SFRUUC8xLjEgMjAwIEZpeHR1cmUNCkNvbnRlbnQtTGVuZ3RoOiAyDQpDb25uZWN0aW9uOiBjbG9zZQ0KDQp7fQ=="
+    },
+    "schema": {
+      "$ref": "@HTTP@/status-200-redirFalse/start"
+    },
+    "value": {},
+    "trust": false,
+    "secure": false,
+    "ok": true
+  },
+  {
+    "name": "status-201-redirFalse",
+    "routes": {
+      "start": "SFRUUC8xLjEgMjAxIEZpeHR1cmUNCkNvbnRlbnQtTGVuZ3RoOiAyDQpDb25uZWN0aW9uOiBjbG9zZQ0KDQp7fQ==",
+      "final": "SFRUUC8xLjEgMjAwIEZpeHR1cmUNCkNvbnRlbnQtTGVuZ3RoOiAyDQpDb25uZWN0aW9uOiBjbG9zZQ0KDQp7fQ=="
+    },
+    "schema": {
+      "$ref": "@HTTP@/status-201-redirFalse/start"
+    },
+    "value": {},
+    "trust": false,
+    "secure": false,
+    "ok": false
+  },
+  {
+    "name": "status-202-redirFalse",
+    "routes": {
+      "start": "SFRUUC8xLjEgMjAyIEZpeHR1cmUNCkNvbnRlbnQtTGVuZ3RoOiAyDQpDb25uZWN0aW9uOiBjbG9zZQ0KDQp7fQ==",
+      "final": "SFRUUC8xLjEgMjAwIEZpeHR1cmUNCkNvbnRlbnQtTGVuZ3RoOiAyDQpDb25uZWN0aW9uOiBjbG9zZQ0KDQp7fQ=="
+    },
+    "schema": {
+      "$ref": "@HTTP@/status-202-redirFalse/start"
+    },
+    "value": {},
+    "trust": false,
+    "secure": false,
+    "ok": false
+  },
+  {
+    "name": "status-204-redirFalse",
+    "routes": {
+      "start": "SFRUUC8xLjEgMjA0IEZpeHR1cmUNCkNvbnRlbnQtTGVuZ3RoOiAyDQpDb25uZWN0aW9uOiBjbG9zZQ0KDQp7fQ==",
+      "final": "SFRUUC8xLjEgMjAwIEZpeHR1cmUNCkNvbnRlbnQtTGVuZ3RoOiAyDQpDb25uZWN0aW9uOiBjbG9zZQ0KDQp7fQ=="
+    },
+    "schema": {
+      "$ref": "@HTTP@/status-204-redirFalse/start"
+    },
+    "value": {},
+    "trust": false,
+    "secure": false,
+    "ok": false
+  },
+  {
+    "name": "status-206-redirFalse",
+    "routes": {
+      "start": "SFRUUC8xLjEgMjA2IEZpeHR1cmUNCkNvbnRlbnQtTGVuZ3RoOiAyDQpDb25uZWN0aW9uOiBjbG9zZQ0KDQp7fQ==",
+      "final": "SFRUUC8xLjEgMjAwIEZpeHR1cmUNCkNvbnRlbnQtTGVuZ3RoOiAyDQpDb25uZWN0aW9uOiBjbG9zZQ0KDQp7fQ=="
+    },
+    "schema": {
+      "$ref": "@HTTP@/status-206-redirFalse/start"
+    },
+    "value": {},
+    "trust": false,
+    "secure": false,
+    "ok": false
+  },
+  {
+    "name": "status-300-redirFalse",
+    "routes": {
+      "start": "SFRUUC8xLjEgMzAwIEZpeHR1cmUNCkNvbnRlbnQtTGVuZ3RoOiAyDQpDb25uZWN0aW9uOiBjbG9zZQ0KDQp7fQ==",
+      "final": "SFRUUC8xLjEgMjAwIEZpeHR1cmUNCkNvbnRlbnQtTGVuZ3RoOiAyDQpDb25uZWN0aW9uOiBjbG9zZQ0KDQp7fQ=="
+    },
+    "schema": {
+      "$ref": "@HTTP@/status-300-redirFalse/start"
+    },
+    "value": {},
+    "trust": false,
+    "secure": false,
+    "ok": false
+  },
+  {
+    "name": "status-300-redirTrue",
+    "routes": {
+      "start": "SFRUUC8xLjEgMzAwIEZpeHR1cmUNCkxvY2F0aW9uOiAvc3RhdHVzLTMwMC1yZWRpclRydWUvZmluYWwNCkNvbnRlbnQtTGVuZ3RoOiAyDQpDb25uZWN0aW9uOiBjbG9zZQ0KDQp7fQ==",
+      "final": "SFRUUC8xLjEgMjAwIEZpeHR1cmUNCkNvbnRlbnQtTGVuZ3RoOiAyDQpDb25uZWN0aW9uOiBjbG9zZQ0KDQp7fQ=="
+    },
+    "schema": {
+      "$ref": "@HTTP@/status-300-redirTrue/start"
+    },
+    "value": {},
+    "trust": false,
+    "secure": false,
+    "ok": true
+  },
+  {
+    "name": "status-301-redirFalse",
+    "routes": {
+      "start": "SFRUUC8xLjEgMzAxIEZpeHR1cmUNCkNvbnRlbnQtTGVuZ3RoOiAyDQpDb25uZWN0aW9uOiBjbG9zZQ0KDQp7fQ==",
+      "final": "SFRUUC8xLjEgMjAwIEZpeHR1cmUNCkNvbnRlbnQtTGVuZ3RoOiAyDQpDb25uZWN0aW9uOiBjbG9zZQ0KDQp7fQ=="
+    },
+    "schema": {
+      "$ref": "@HTTP@/status-301-redirFalse/start"
+    },
+    "value": {},
+    "trust": false,
+    "secure": false,
+    "ok": false
+  },
+  {
+    "name": "status-301-redirTrue",
+    "routes": {
+      "start": "SFRUUC8xLjEgMzAxIEZpeHR1cmUNCkxvY2F0aW9uOiAvc3RhdHVzLTMwMS1yZWRpclRydWUvZmluYWwNCkNvbnRlbnQtTGVuZ3RoOiAyDQpDb25uZWN0aW9uOiBjbG9zZQ0KDQp7fQ==",
+      "final": "SFRUUC8xLjEgMjAwIEZpeHR1cmUNCkNvbnRlbnQtTGVuZ3RoOiAyDQpDb25uZWN0aW9uOiBjbG9zZQ0KDQp7fQ=="
+    },
+    "schema": {
+      "$ref": "@HTTP@/status-301-redirTrue/start"
+    },
+    "value": {},
+    "trust": false,
+    "secure": false,
+    "ok": true
+  },
+  {
+    "name": "status-302-redirFalse",
+    "routes": {
+      "start": "SFRUUC8xLjEgMzAyIEZpeHR1cmUNCkNvbnRlbnQtTGVuZ3RoOiAyDQpDb25uZWN0aW9uOiBjbG9zZQ0KDQp7fQ==",
+      "final": "SFRUUC8xLjEgMjAwIEZpeHR1cmUNCkNvbnRlbnQtTGVuZ3RoOiAyDQpDb25uZWN0aW9uOiBjbG9zZQ0KDQp7fQ=="
+    },
+    "schema": {
+      "$ref": "@HTTP@/status-302-redirFalse/start"
+    },
+    "value": {},
+    "trust": false,
+    "secure": false,
+    "ok": false
+  },
+  {
+    "name": "status-302-redirTrue",
+    "routes": {
+      "start": "SFRUUC8xLjEgMzAyIEZpeHR1cmUNCkxvY2F0aW9uOiAvc3RhdHVzLTMwMi1yZWRpclRydWUvZmluYWwNCkNvbnRlbnQtTGVuZ3RoOiAyDQpDb25uZWN0aW9uOiBjbG9zZQ0KDQp7fQ==",
+      "final": "SFRUUC8xLjEgMjAwIEZpeHR1cmUNCkNvbnRlbnQtTGVuZ3RoOiAyDQpDb25uZWN0aW9uOiBjbG9zZQ0KDQp7fQ=="
+    },
+    "schema": {
+      "$ref": "@HTTP@/status-302-redirTrue/start"
+    },
+    "value": {},
+    "trust": false,
+    "secure": false,
+    "ok": true
+  },
+  {
+    "name": "status-303-redirFalse",
+    "routes": {
+      "start": "SFRUUC8xLjEgMzAzIEZpeHR1cmUNCkNvbnRlbnQtTGVuZ3RoOiAyDQpDb25uZWN0aW9uOiBjbG9zZQ0KDQp7fQ==",
+      "final": "SFRUUC8xLjEgMjAwIEZpeHR1cmUNCkNvbnRlbnQtTGVuZ3RoOiAyDQpDb25uZWN0aW9uOiBjbG9zZQ0KDQp7fQ=="
+    },
+    "schema": {
+      "$ref": "@HTTP@/status-303-redirFalse/start"
+    },
+    "value": {},
+    "trust": false,
+    "secure": false,
+    "ok": false
+  },
+  {
+    "name": "status-303-redirTrue",
+    "routes": {
+      "start": "SFRUUC8xLjEgMzAzIEZpeHR1cmUNCkxvY2F0aW9uOiAvc3RhdHVzLTMwMy1yZWRpclRydWUvZmluYWwNCkNvbnRlbnQtTGVuZ3RoOiAyDQpDb25uZWN0aW9uOiBjbG9zZQ0KDQp7fQ==",
+      "final": "SFRUUC8xLjEgMjAwIEZpeHR1cmUNCkNvbnRlbnQtTGVuZ3RoOiAyDQpDb25uZWN0aW9uOiBjbG9zZQ0KDQp7fQ=="
+    },
+    "schema": {
+      "$ref": "@HTTP@/status-303-redirTrue/start"
+    },
+    "value": {},
+    "trust": false,
+    "secure": false,
+    "ok": true
+  },
+  {
+    "name": "status-304-redirFalse",
+    "routes": {
+      "start": "SFRUUC8xLjEgMzA0IEZpeHR1cmUNCkNvbnRlbnQtTGVuZ3RoOiAyDQpDb25uZWN0aW9uOiBjbG9zZQ0KDQp7fQ==",
+      "final": "SFRUUC8xLjEgMjAwIEZpeHR1cmUNCkNvbnRlbnQtTGVuZ3RoOiAyDQpDb25uZWN0aW9uOiBjbG9zZQ0KDQp7fQ=="
+    },
+    "schema": {
+      "$ref": "@HTTP@/status-304-redirFalse/start"
+    },
+    "value": {},
+    "trust": false,
+    "secure": false,
+    "ok": false
+  },
+  {
+    "name": "status-304-redirTrue",
+    "routes": {
+      "start": "SFRUUC8xLjEgMzA0IEZpeHR1cmUNCkxvY2F0aW9uOiAvc3RhdHVzLTMwNC1yZWRpclRydWUvZmluYWwNCkNvbnRlbnQtTGVuZ3RoOiAyDQpDb25uZWN0aW9uOiBjbG9zZQ0KDQp7fQ==",
+      "final": "SFRUUC8xLjEgMjAwIEZpeHR1cmUNCkNvbnRlbnQtTGVuZ3RoOiAyDQpDb25uZWN0aW9uOiBjbG9zZQ0KDQp7fQ=="
+    },
+    "schema": {
+      "$ref": "@HTTP@/status-304-redirTrue/start"
+    },
+    "value": {},
+    "trust": false,
+    "secure": false,
+    "ok": false
+  },
+  {
+    "name": "status-305-redirFalse",
+    "routes": {
+      "start": "SFRUUC8xLjEgMzA1IEZpeHR1cmUNCkNvbnRlbnQtTGVuZ3RoOiAyDQpDb25uZWN0aW9uOiBjbG9zZQ0KDQp7fQ==",
+      "final": "SFRUUC8xLjEgMjAwIEZpeHR1cmUNCkNvbnRlbnQtTGVuZ3RoOiAyDQpDb25uZWN0aW9uOiBjbG9zZQ0KDQp7fQ=="
+    },
+    "schema": {
+      "$ref": "@HTTP@/status-305-redirFalse/start"
+    },
+    "value": {},
+    "trust": false,
+    "secure": false,
+    "ok": false
+  },
+  {
+    "name": "status-305-redirTrue",
+    "routes": {
+      "start": "SFRUUC8xLjEgMzA1IEZpeHR1cmUNCkxvY2F0aW9uOiAvc3RhdHVzLTMwNS1yZWRpclRydWUvZmluYWwNCkNvbnRlbnQtTGVuZ3RoOiAyDQpDb25uZWN0aW9uOiBjbG9zZQ0KDQp7fQ==",
+      "final": "SFRUUC8xLjEgMjAwIEZpeHR1cmUNCkNvbnRlbnQtTGVuZ3RoOiAyDQpDb25uZWN0aW9uOiBjbG9zZQ0KDQp7fQ=="
+    },
+    "schema": {
+      "$ref": "@HTTP@/status-305-redirTrue/start"
+    },
+    "value": {},
+    "trust": false,
+    "secure": false,
+    "ok": false
+  },
+  {
+    "name": "status-307-redirFalse",
+    "routes": {
+      "start": "SFRUUC8xLjEgMzA3IEZpeHR1cmUNCkNvbnRlbnQtTGVuZ3RoOiAyDQpDb25uZWN0aW9uOiBjbG9zZQ0KDQp7fQ==",
+      "final": "SFRUUC8xLjEgMjAwIEZpeHR1cmUNCkNvbnRlbnQtTGVuZ3RoOiAyDQpDb25uZWN0aW9uOiBjbG9zZQ0KDQp7fQ=="
+    },
+    "schema": {
+      "$ref": "@HTTP@/status-307-redirFalse/start"
+    },
+    "value": {},
+    "trust": false,
+    "secure": false,
+    "ok": false
+  },
+  {
+    "name": "status-307-redirTrue",
+    "routes": {
+      "start": "SFRUUC8xLjEgMzA3IEZpeHR1cmUNCkxvY2F0aW9uOiAvc3RhdHVzLTMwNy1yZWRpclRydWUvZmluYWwNCkNvbnRlbnQtTGVuZ3RoOiAyDQpDb25uZWN0aW9uOiBjbG9zZQ0KDQp7fQ==",
+      "final": "SFRUUC8xLjEgMjAwIEZpeHR1cmUNCkNvbnRlbnQtTGVuZ3RoOiAyDQpDb25uZWN0aW9uOiBjbG9zZQ0KDQp7fQ=="
+    },
+    "schema": {
+      "$ref": "@HTTP@/status-307-redirTrue/start"
+    },
+    "value": {},
+    "trust": false,
+    "secure": false,
+    "ok": true
+  },
+  {
+    "name": "status-308-redirFalse",
+    "routes": {
+      "start": "SFRUUC8xLjEgMzA4IEZpeHR1cmUNCkNvbnRlbnQtTGVuZ3RoOiAyDQpDb25uZWN0aW9uOiBjbG9zZQ0KDQp7fQ==",
+      "final": "SFRUUC8xLjEgMjAwIEZpeHR1cmUNCkNvbnRlbnQtTGVuZ3RoOiAyDQpDb25uZWN0aW9uOiBjbG9zZQ0KDQp7fQ=="
+    },
+    "schema": {
+      "$ref": "@HTTP@/status-308-redirFalse/start"
+    },
+    "value": {},
+    "trust": false,
+    "secure": false,
+    "ok": false
+  },
+  {
+    "name": "status-308-redirTrue",
+    "routes": {
+      "start": "SFRUUC8xLjEgMzA4IEZpeHR1cmUNCkxvY2F0aW9uOiAvc3RhdHVzLTMwOC1yZWRpclRydWUvZmluYWwNCkNvbnRlbnQtTGVuZ3RoOiAyDQpDb25uZWN0aW9uOiBjbG9zZQ0KDQp7fQ==",
+      "final": "SFRUUC8xLjEgMjAwIEZpeHR1cmUNCkNvbnRlbnQtTGVuZ3RoOiAyDQpDb25uZWN0aW9uOiBjbG9zZQ0KDQp7fQ=="
+    },
+    "schema": {
+      "$ref": "@HTTP@/status-308-redirTrue/start"
+    },
+    "value": {},
+    "trust": false,
+    "secure": false,
+    "ok": true
+  },
+  {
+    "name": "status-400-redirFalse",
+    "routes": {
+      "start": "SFRUUC8xLjEgNDAwIEZpeHR1cmUNCkNvbnRlbnQtTGVuZ3RoOiAyDQpDb25uZWN0aW9uOiBjbG9zZQ0KDQp7fQ==",
+      "final": "SFRUUC8xLjEgMjAwIEZpeHR1cmUNCkNvbnRlbnQtTGVuZ3RoOiAyDQpDb25uZWN0aW9uOiBjbG9zZQ0KDQp7fQ=="
+    },
+    "schema": {
+      "$ref": "@HTTP@/status-400-redirFalse/start"
+    },
+    "value": {},
+    "trust": false,
+    "secure": false,
+    "ok": false
+  },
+  {
+    "name": "status-401-redirFalse",
+    "routes": {
+      "start": "SFRUUC8xLjEgNDAxIEZpeHR1cmUNCkNvbnRlbnQtTGVuZ3RoOiAyDQpDb25uZWN0aW9uOiBjbG9zZQ0KDQp7fQ==",
+      "final": "SFRUUC8xLjEgMjAwIEZpeHR1cmUNCkNvbnRlbnQtTGVuZ3RoOiAyDQpDb25uZWN0aW9uOiBjbG9zZQ0KDQp7fQ=="
+    },
+    "schema": {
+      "$ref": "@HTTP@/status-401-redirFalse/start"
+    },
+    "value": {},
+    "trust": false,
+    "secure": false,
+    "ok": false
+  },
+  {
+    "name": "status-403-redirFalse",
+    "routes": {
+      "start": "SFRUUC8xLjEgNDAzIEZpeHR1cmUNCkNvbnRlbnQtTGVuZ3RoOiAyDQpDb25uZWN0aW9uOiBjbG9zZQ0KDQp7fQ==",
+      "final": "SFRUUC8xLjEgMjAwIEZpeHR1cmUNCkNvbnRlbnQtTGVuZ3RoOiAyDQpDb25uZWN0aW9uOiBjbG9zZQ0KDQp7fQ=="
+    },
+    "schema": {
+      "$ref": "@HTTP@/status-403-redirFalse/start"
+    },
+    "value": {},
+    "trust": false,
+    "secure": false,
+    "ok": false
+  },
+  {
+    "name": "status-404-redirFalse",
+    "routes": {
+      "start": "SFRUUC8xLjEgNDA0IEZpeHR1cmUNCkNvbnRlbnQtTGVuZ3RoOiAyDQpDb25uZWN0aW9uOiBjbG9zZQ0KDQp7fQ==",
+      "final": "SFRUUC8xLjEgMjAwIEZpeHR1cmUNCkNvbnRlbnQtTGVuZ3RoOiAyDQpDb25uZWN0aW9uOiBjbG9zZQ0KDQp7fQ=="
+    },
+    "schema": {
+      "$ref": "@HTTP@/status-404-redirFalse/start"
+    },
+    "value": {},
+    "trust": false,
+    "secure": false,
+    "ok": false
+  },
+  {
+    "name": "status-418-redirFalse",
+    "routes": {
+      "start": "SFRUUC8xLjEgNDE4IEZpeHR1cmUNCkNvbnRlbnQtTGVuZ3RoOiAyDQpDb25uZWN0aW9uOiBjbG9zZQ0KDQp7fQ==",
+      "final": "SFRUUC8xLjEgMjAwIEZpeHR1cmUNCkNvbnRlbnQtTGVuZ3RoOiAyDQpDb25uZWN0aW9uOiBjbG9zZQ0KDQp7fQ=="
+    },
+    "schema": {
+      "$ref": "@HTTP@/status-418-redirFalse/start"
+    },
+    "value": {},
+    "trust": false,
+    "secure": false,
+    "ok": false
+  },
+  {
+    "name": "status-500-redirFalse",
+    "routes": {
+      "start": "SFRUUC8xLjEgNTAwIEZpeHR1cmUNCkNvbnRlbnQtTGVuZ3RoOiAyDQpDb25uZWN0aW9uOiBjbG9zZQ0KDQp7fQ==",
+      "final": "SFRUUC8xLjEgMjAwIEZpeHR1cmUNCkNvbnRlbnQtTGVuZ3RoOiAyDQpDb25uZWN0aW9uOiBjbG9zZQ0KDQp7fQ=="
+    },
+    "schema": {
+      "$ref": "@HTTP@/status-500-redirFalse/start"
+    },
+    "value": {},
+    "trust": false,
+    "secure": false,
+    "ok": false
+  },
+  {
+    "name": "status-502-redirFalse",
+    "routes": {
+      "start": "SFRUUC8xLjEgNTAyIEZpeHR1cmUNCkNvbnRlbnQtTGVuZ3RoOiAyDQpDb25uZWN0aW9uOiBjbG9zZQ0KDQp7fQ==",
+      "final": "SFRUUC8xLjEgMjAwIEZpeHR1cmUNCkNvbnRlbnQtTGVuZ3RoOiAyDQpDb25uZWN0aW9uOiBjbG9zZQ0KDQp7fQ=="
+    },
+    "schema": {
+      "$ref": "@HTTP@/status-502-redirFalse/start"
+    },
+    "value": {},
+    "trust": false,
+    "secure": false,
+    "ok": false
+  },
+  {
+    "name": "status-503-redirFalse",
+    "routes": {
+      "start": "SFRUUC8xLjEgNTAzIEZpeHR1cmUNCkNvbnRlbnQtTGVuZ3RoOiAyDQpDb25uZWN0aW9uOiBjbG9zZQ0KDQp7fQ==",
+      "final": "SFRUUC8xLjEgMjAwIEZpeHR1cmUNCkNvbnRlbnQtTGVuZ3RoOiAyDQpDb25uZWN0aW9uOiBjbG9zZQ0KDQp7fQ=="
+    },
+    "schema": {
+      "$ref": "@HTTP@/status-503-redirFalse/start"
+    },
+    "value": {},
+    "trust": false,
+    "secure": false,
+    "ok": false
+  },
+  {
+    "name": "close",
+    "routes": {
+      "start": "SFRUUC8xLjEgMjAwIEZpeHR1cmUNCkNvbm5lY3Rpb246IGNsb3NlDQoNCnt9"
+    },
+    "schema": {
+      "$ref": "@HTTP@/close/start"
+    },
+    "value": {},
+    "trust": false,
+    "secure": false,
+    "ok": true
+  },
+  {
+    "name": "chunked",
+    "routes": {
+      "start": "SFRUUC8xLjEgMjAwIEZpeHR1cmUNClRyYW5zZmVyLUVuY29kaW5nOiBjaHVua2VkDQpDb25uZWN0aW9uOiBjbG9zZQ0KDQoyDQp7fQ0KMA0KDQo="
+    },
+    "schema": {
+      "$ref": "@HTTP@/chunked/start"
+    },
+    "value": {},
+    "trust": false,
+    "secure": false,
+    "ok": true
+  },
+  {
+    "name": "chunk-extension",
+    "routes": {
+      "start": "SFRUUC8xLjEgMjAwIEZpeHR1cmUNClRyYW5zZmVyLUVuY29kaW5nOiBjaHVua2VkDQpDb25uZWN0aW9uOiBjbG9zZQ0KDQoyO3g9eQ0Ke30NCjANClgtVGVzdDogeWVzDQoNCg=="
+    },
+    "schema": {
+      "$ref": "@HTTP@/chunk-extension/start"
+    },
+    "value": {},
+    "trust": false,
+    "secure": false,
+    "ok": true
+  },
+  {
+    "name": "duplicate-length-equal",
+    "routes": {
+      "start": "SFRUUC8xLjEgMjAwIEZpeHR1cmUNCkNvbnRlbnQtTGVuZ3RoOiAyDQpDb250ZW50LUxlbmd0aDogMg0KQ29ubmVjdGlvbjogY2xvc2UNCg0Ke30="
+    },
+    "schema": {
+      "$ref": "@HTTP@/duplicate-length-equal/start"
+    },
+    "value": {},
+    "trust": false,
+    "secure": false,
+    "ok": true
+  },
+  {
+    "name": "duplicate-length-conflict",
+    "routes": {
+      "start": "SFRUUC8xLjEgMjAwIEZpeHR1cmUNCkNvbnRlbnQtTGVuZ3RoOiAzDQpDb250ZW50LUxlbmd0aDogMg0KQ29ubmVjdGlvbjogY2xvc2UNCg0Ke30="
+    },
+    "schema": {
+      "$ref": "@HTTP@/duplicate-length-conflict/start"
+    },
+    "value": {},
+    "trust": false,
+    "secure": false,
+    "ok": false
+  },
+  {
+    "name": "chunk-and-length",
+    "routes": {
+      "start": "SFRUUC8xLjEgMjAwIEZpeHR1cmUNClRyYW5zZmVyLUVuY29kaW5nOiBjaHVua2VkDQpDb250ZW50LUxlbmd0aDogMg0KQ29ubmVjdGlvbjogY2xvc2UNCg0KMg0Ke30NCjANCg0K"
+    },
+    "schema": {
+      "$ref": "@HTTP@/chunk-and-length/start"
+    },
+    "value": {},
+    "trust": false,
+    "secure": false,
+    "ok": false
+  },
+  {
+    "name": "gzip-labelled-plain",
+    "routes": {
+      "start": "SFRUUC8xLjEgMjAwIEZpeHR1cmUNCkNvbnRlbnQtRW5jb2Rpbmc6IGd6aXANCkNvbnRlbnQtTGVuZ3RoOiAyDQpDb25uZWN0aW9uOiBjbG9zZQ0KDQp7fQ=="
+    },
+    "schema": {
+      "$ref": "@HTTP@/gzip-labelled-plain/start"
+    },
+    "value": {},
+    "trust": false,
+    "secure": false,
+    "ok": true
+  },
+  {
+    "name": "gzip-body",
+    "routes": {
+      "start": "SFRUUC8xLjEgMjAwIEZpeHR1cmUNCkNvbnRlbnQtRW5jb2Rpbmc6IGd6aXANCkNvbnRlbnQtTGVuZ3RoOiAyMg0KQ29ubmVjdGlvbjogY2xvc2UNCg0KH4sIAAAAAAAC/6uuBQBDv6ajAgAAAA=="
+    },
+    "schema": {
+      "$ref": "@HTTP@/gzip-body/start"
+    },
+    "value": {},
+    "trust": false,
+    "secure": false,
+    "ok": false
+  },
+  {
+    "name": "identity",
+    "routes": {
+      "start": "SFRUUC8xLjEgMjAwIEZpeHR1cmUNCkNvbnRlbnQtRW5jb2Rpbmc6IGlkZW50aXR5DQpDb250ZW50LUxlbmd0aDogMg0KQ29ubmVjdGlvbjogY2xvc2UNCg0Ke30="
+    },
+    "schema": {
+      "$ref": "@HTTP@/identity/start"
+    },
+    "value": {},
+    "trust": false,
+    "secure": false,
+    "ok": true
+  },
+  {
+    "name": "wrong-type",
+    "routes": {
+      "start": "SFRUUC8xLjEgMjAwIEZpeHR1cmUNCkNvbnRlbnQtVHlwZTogaW1hZ2UvcG5nDQpDb250ZW50LUxlbmd0aDogMg0KQ29ubmVjdGlvbjogY2xvc2UNCg0Ke30="
+    },
+    "schema": {
+      "$ref": "@HTTP@/wrong-type/start"
+    },
+    "value": {},
+    "trust": false,
+    "secure": false,
+    "ok": true
+  },
+  {
+    "name": "utf8-bom",
+    "routes": {
+      "start": "SFRUUC8xLjEgMjAwIEZpeHR1cmUNCkNvbnRlbnQtTGVuZ3RoOiA1DQpDb25uZWN0aW9uOiBjbG9zZQ0KDQrvu797fQ=="
+    },
+    "schema": {
+      "$ref": "@HTTP@/utf8-bom/start"
+    },
+    "value": {},
+    "trust": false,
+    "secure": false,
+    "ok": true
+  },
+  {
+    "name": "extra-body",
+    "routes": {
+      "start": "SFRUUC8xLjEgMjAwIEZpeHR1cmUNCkNvbnRlbnQtTGVuZ3RoOiAyDQpDb25uZWN0aW9uOiBjbG9zZQ0KDQp7fWp1bms="
+    },
+    "schema": {
+      "$ref": "@HTTP@/extra-body/start"
+    },
+    "value": {},
+    "trust": false,
+    "secure": false,
+    "ok": true
+  },
+  {
+    "name": "short-body",
+    "routes": {
+      "start": "SFRUUC8xLjEgMjAwIEZpeHR1cmUNCkNvbnRlbnQtTGVuZ3RoOiAxMA0KQ29ubmVjdGlvbjogY2xvc2UNCg0Ke30="
+    },
+    "schema": {
+      "$ref": "@HTTP@/short-body/start"
+    },
+    "value": {},
+    "trust": false,
+    "secure": false,
+    "ok": false
+  },
+  {
+    "name": "interim",
+    "routes": {
+      "start": "SFRUUC8xLjEgMTAwIENvbnRpbnVlDQoNCkhUVFAvMS4xIDIwMCBGaXh0dXJlDQpDb250ZW50LUxlbmd0aDogMg0KQ29ubmVjdGlvbjogY2xvc2UNCg0Ke30="
+    },
+    "schema": {
+      "$ref": "@HTTP@/interim/start"
+    },
+    "value": {},
+    "trust": false,
+    "secure": false,
+    "ok": true
+  },
+  {
+    "name": "early-hints",
+    "routes": {
+      "start": "SFRUUC8xLjEgMTAzIEVhcmx5IEhpbnRzDQpMaW5rOiA8L3g+DQoNCkhUVFAvMS4xIDIwMCBGaXh0dXJlDQpDb250ZW50LUxlbmd0aDogMg0KQ29ubmVjdGlvbjogY2xvc2UNCg0Ke30="
+    },
+    "schema": {
+      "$ref": "@HTTP@/early-hints/start"
+    },
+    "value": {},
+    "trust": false,
+    "secure": false,
+    "ok": true
+  },
+  {
+    "name": "bad-modified",
+    "routes": {
+      "start": "SFRUUC8xLjEgMjAwIEZpeHR1cmUNCkxhc3QtTW9kaWZpZWQ6IG5vbnNlbnNlDQpDb250ZW50LUxlbmd0aDogMg0KQ29ubmVjdGlvbjogY2xvc2UNCg0Ke30="
+    },
+    "schema": {
+      "$ref": "@HTTP@/bad-modified/start"
+    },
+    "value": {},
+    "trust": false,
+    "secure": false,
+    "ok": true
+  },
+  {
+    "name": "valid-modified",
+    "routes": {
+      "start": "SFRUUC8xLjEgMjAwIEZpeHR1cmUNCkxhc3QtTW9kaWZpZWQ6IFN1biwgMjkgTm92IDIwMjYgMTI6MDA6MDAgR01UDQpDb250ZW50LUxlbmd0aDogMg0KQ29ubmVjdGlvbjogY2xvc2UNCg0Ke30="
+    },
+    "schema": {
+      "$ref": "@HTTP@/valid-modified/start"
+    },
+    "value": {},
+    "trust": false,
+    "secure": false,
+    "ok": true
+  },
+  {
+    "name": "empty",
+    "routes": {
+      "start": "SFRUUC8xLjEgMjAwIEZpeHR1cmUNCkNvbnRlbnQtTGVuZ3RoOiAwDQpDb25uZWN0aW9uOiBjbG9zZQ0KDQo="
+    },
+    "schema": {
+      "$ref": "@HTTP@/empty/start"
+    },
+    "value": {},
+    "trust": false,
+    "secure": false,
+    "ok": false
+  },
+  {
+    "name": "array",
+    "routes": {
+      "start": "SFRUUC8xLjEgMjAwIEZpeHR1cmUNCkNvbnRlbnQtTGVuZ3RoOiAyDQpDb25uZWN0aW9uOiBjbG9zZQ0KDQpbXQ=="
+    },
+    "schema": {
+      "$ref": "@HTTP@/array/start"
+    },
+    "value": {},
+    "trust": false,
+    "secure": false,
+    "ok": false
+  },
+  {
+    "name": "duplicate-json",
+    "routes": {
+      "start": "SFRUUC8xLjEgMjAwIEZpeHR1cmUNCkNvbnRlbnQtTGVuZ3RoOiAzMw0KQ29ubmVjdGlvbjogY2xvc2UNCg0KeyJ0eXBlIjoic3RyaW5nIiwidHlwZSI6Im9iamVjdCJ9"
+    },
+    "schema": {
+      "$ref": "@HTTP@/duplicate-json/start"
+    },
+    "value": {},
+    "trust": false,
+    "secure": false,
+    "ok": true
+  },
+  {
+    "name": "redirect-49",
+    "routes": {
+      "start": "SFRUUC8xLjEgMzAyIEZpeHR1cmUNCkxvY2F0aW9uOiBmaW5hbA0KQ29udGVudC1MZW5ndGg6IDINCkNvbm5lY3Rpb246IGNsb3NlDQoNCnt9",
+      "final": "SFRUUC8xLjEgMjAwIEZpeHR1cmUNCkNvbnRlbnQtTGVuZ3RoOiAyDQpDb25uZWN0aW9uOiBjbG9zZQ0KDQp7fQ=="
+    },
+    "schema": {
+      "$ref": "@HTTP@/redirect-49/start"
+    },
+    "value": {},
+    "trust": false,
+    "secure": false,
+    "ok": true
+  },
+  {
+    "name": "redirect-50",
+    "routes": {
+      "start": "SFRUUC8xLjEgMzAyIEZpeHR1cmUNCkxvY2F0aW9uOiAuLi9maW5hbA0KQ29udGVudC1MZW5ndGg6IDINCkNvbm5lY3Rpb246IGNsb3NlDQoNCnt9",
+      "final": "SFRUUC8xLjEgMjAwIEZpeHR1cmUNCkNvbnRlbnQtTGVuZ3RoOiAyDQpDb25uZWN0aW9uOiBjbG9zZQ0KDQp7fQ=="
+    },
+    "schema": {
+      "$ref": "@HTTP@/redirect-50/start"
+    },
+    "value": {},
+    "trust": false,
+    "secure": false,
+    "ok": false
+  },
+  {
+    "name": "redirect-51",
+    "routes": {
+      "start": "SFRUUC8xLjEgMzAyIEZpeHR1cmUNCkxvY2F0aW9uOiA/bmV4dD15ZXMNCkNvbnRlbnQtTGVuZ3RoOiAyDQpDb25uZWN0aW9uOiBjbG9zZQ0KDQp7fQ==",
+      "final": "SFRUUC8xLjEgMjAwIEZpeHR1cmUNCkNvbnRlbnQtTGVuZ3RoOiAyDQpDb25uZWN0aW9uOiBjbG9zZQ0KDQp7fQ=="
+    },
+    "schema": {
+      "$ref": "@HTTP@/redirect-51/start"
+    },
+    "value": {},
+    "trust": false,
+    "secure": false,
+    "ok": false
+  },
+  {
+    "name": "redirect-52",
+    "routes": {
+      "start": "SFRUUC8xLjEgMzAyIEZpeHR1cmUNCkxvY2F0aW9uOiAjZnJhZ21lbnQNCkNvbnRlbnQtTGVuZ3RoOiAyDQpDb25uZWN0aW9uOiBjbG9zZQ0KDQp7fQ==",
+      "final": "SFRUUC8xLjEgMjAwIEZpeHR1cmUNCkNvbnRlbnQtTGVuZ3RoOiAyDQpDb25uZWN0aW9uOiBjbG9zZQ0KDQp7fQ=="
+    },
+    "schema": {
+      "$ref": "@HTTP@/redirect-52/start"
+    },
+    "value": {},
+    "trust": false,
+    "secure": false,
+    "ok": false
+  },
+  {
+    "name": "redirect-53",
+    "routes": {
+      "start": "SFRUUC8xLjEgMzAyIEZpeHR1cmUNCkxvY2F0aW9uOiBASFRUUEAvcmVkaXJlY3QtYWJzb2x1dGUvZmluYWwNCkNvbnRlbnQtTGVuZ3RoOiAyDQpDb25uZWN0aW9uOiBjbG9zZQ0KDQp7fQ==",
+      "final": "SFRUUC8xLjEgMjAwIEZpeHR1cmUNCkNvbnRlbnQtTGVuZ3RoOiAyDQpDb25uZWN0aW9uOiBjbG9zZQ0KDQp7fQ=="
+    },
+    "schema": {
+      "$ref": "@HTTP@/redirect-53/start"
+    },
+    "value": {},
+    "trust": false,
+    "secure": false,
+    "ok": false
+  },
+  {
+    "name": "redirect-54",
+    "routes": {
+      "start": "SFRUUC8xLjEgMzAyIEZpeHR1cmUNCkxvY2F0aW9uOiAvL0BBVVRIT1JJVFlAL3JlZGlyZWN0LWF1dGhvcml0eS9maW5hbA0KQ29udGVudC1MZW5ndGg6IDINCkNvbm5lY3Rpb246IGNsb3NlDQoNCnt9",
+      "final": "SFRUUC8xLjEgMjAwIEZpeHR1cmUNCkNvbnRlbnQtTGVuZ3RoOiAyDQpDb25uZWN0aW9uOiBjbG9zZQ0KDQp7fQ=="
+    },
+    "schema": {
+      "$ref": "@HTTP@/redirect-54/start"
+    },
+    "value": {},
+    "trust": false,
+    "secure": false,
+    "ok": false
+  },
+  {
+    "name": "redirect-55",
+    "routes": {
+      "start": "SFRUUC8xLjEgMzAyIEZpeHR1cmUNCkxvY2F0aW9uOiBmdHA6Ly9sb2NhbGhvc3Qvc2NoZW1hDQpDb250ZW50LUxlbmd0aDogMg0KQ29ubmVjdGlvbjogY2xvc2UNCg0Ke30=",
+      "final": "SFRUUC8xLjEgMjAwIEZpeHR1cmUNCkNvbnRlbnQtTGVuZ3RoOiAyDQpDb25uZWN0aW9uOiBjbG9zZQ0KDQp7fQ=="
+    },
+    "schema": {
+      "$ref": "@HTTP@/redirect-55/start"
+    },
+    "value": {},
+    "trust": false,
+    "secure": false,
+    "ok": false
+  },
+  {
+    "name": "redirect-56",
+    "routes": {
+      "start": "SFRUUC8xLjEgMzAyIEZpeHR1cmUNCkxvY2F0aW9uOiBodHRwOi8vW2JhZF0veA0KQ29udGVudC1MZW5ndGg6IDINCkNvbm5lY3Rpb246IGNsb3NlDQoNCnt9",
+      "final": "SFRUUC8xLjEgMjAwIEZpeHR1cmUNCkNvbnRlbnQtTGVuZ3RoOiAyDQpDb25uZWN0aW9uOiBjbG9zZQ0KDQp7fQ=="
+    },
+    "schema": {
+      "$ref": "@HTTP@/redirect-56/start"
+    },
+    "value": {},
+    "trust": false,
+    "secure": false,
+    "ok": false
+  },
+  {
+    "name": "chain-4",
+    "routes": {
+      "start": "SFRUUC8xLjEgMzAyIEZpeHR1cmUNCkxvY2F0aW9uOiAvY2hhaW4tNC8xDQpDb250ZW50LUxlbmd0aDogMg0KQ29ubmVjdGlvbjogY2xvc2UNCg0Ke30=",
+      "1": "SFRUUC8xLjEgMzAyIEZpeHR1cmUNCkxvY2F0aW9uOiAvY2hhaW4tNC8yDQpDb250ZW50LUxlbmd0aDogMg0KQ29ubmVjdGlvbjogY2xvc2UNCg0Ke30=",
+      "2": "SFRUUC8xLjEgMzAyIEZpeHR1cmUNCkxvY2F0aW9uOiAvY2hhaW4tNC8zDQpDb250ZW50LUxlbmd0aDogMg0KQ29ubmVjdGlvbjogY2xvc2UNCg0Ke30=",
+      "3": "SFRUUC8xLjEgMzAyIEZpeHR1cmUNCkxvY2F0aW9uOiAvY2hhaW4tNC80DQpDb250ZW50LUxlbmd0aDogMg0KQ29ubmVjdGlvbjogY2xvc2UNCg0Ke30=",
+      "4": "SFRUUC8xLjEgMjAwIEZpeHR1cmUNCkNvbnRlbnQtTGVuZ3RoOiAyDQpDb25uZWN0aW9uOiBjbG9zZQ0KDQp7fQ=="
+    },
+    "schema": {
+      "$ref": "@HTTP@/chain-4/start"
+    },
+    "value": {},
+    "trust": false,
+    "secure": false,
+    "ok": true
+  },
+  {
+    "name": "chain-5",
+    "routes": {
+      "start": "SFRUUC8xLjEgMzAyIEZpeHR1cmUNCkxvY2F0aW9uOiAvY2hhaW4tNS8xDQpDb250ZW50LUxlbmd0aDogMg0KQ29ubmVjdGlvbjogY2xvc2UNCg0Ke30=",
+      "1": "SFRUUC8xLjEgMzAyIEZpeHR1cmUNCkxvY2F0aW9uOiAvY2hhaW4tNS8yDQpDb250ZW50LUxlbmd0aDogMg0KQ29ubmVjdGlvbjogY2xvc2UNCg0Ke30=",
+      "2": "SFRUUC8xLjEgMzAyIEZpeHR1cmUNCkxvY2F0aW9uOiAvY2hhaW4tNS8zDQpDb250ZW50LUxlbmd0aDogMg0KQ29ubmVjdGlvbjogY2xvc2UNCg0Ke30=",
+      "3": "SFRUUC8xLjEgMzAyIEZpeHR1cmUNCkxvY2F0aW9uOiAvY2hhaW4tNS80DQpDb250ZW50LUxlbmd0aDogMg0KQ29ubmVjdGlvbjogY2xvc2UNCg0Ke30=",
+      "4": "SFRUUC8xLjEgMzAyIEZpeHR1cmUNCkxvY2F0aW9uOiAvY2hhaW4tNS81DQpDb250ZW50LUxlbmd0aDogMg0KQ29ubmVjdGlvbjogY2xvc2UNCg0Ke30=",
+      "5": "SFRUUC8xLjEgMjAwIEZpeHR1cmUNCkNvbnRlbnQtTGVuZ3RoOiAyDQpDb25uZWN0aW9uOiBjbG9zZQ0KDQp7fQ=="
+    },
+    "schema": {
+      "$ref": "@HTTP@/chain-5/start"
+    },
+    "value": {},
+    "trust": false,
+    "secure": false,
+    "ok": true
+  },
+  {
+    "name": "chain-6",
+    "routes": {
+      "start": "SFRUUC8xLjEgMzAyIEZpeHR1cmUNCkxvY2F0aW9uOiAvY2hhaW4tNi8xDQpDb250ZW50LUxlbmd0aDogMg0KQ29ubmVjdGlvbjogY2xvc2UNCg0Ke30=",
+      "1": "SFRUUC8xLjEgMzAyIEZpeHR1cmUNCkxvY2F0aW9uOiAvY2hhaW4tNi8yDQpDb250ZW50LUxlbmd0aDogMg0KQ29ubmVjdGlvbjogY2xvc2UNCg0Ke30=",
+      "2": "SFRUUC8xLjEgMzAyIEZpeHR1cmUNCkxvY2F0aW9uOiAvY2hhaW4tNi8zDQpDb250ZW50LUxlbmd0aDogMg0KQ29ubmVjdGlvbjogY2xvc2UNCg0Ke30=",
+      "3": "SFRUUC8xLjEgMzAyIEZpeHR1cmUNCkxvY2F0aW9uOiAvY2hhaW4tNi80DQpDb250ZW50LUxlbmd0aDogMg0KQ29ubmVjdGlvbjogY2xvc2UNCg0Ke30=",
+      "4": "SFRUUC8xLjEgMzAyIEZpeHR1cmUNCkxvY2F0aW9uOiAvY2hhaW4tNi81DQpDb250ZW50LUxlbmd0aDogMg0KQ29ubmVjdGlvbjogY2xvc2UNCg0Ke30=",
+      "5": "SFRUUC8xLjEgMzAyIEZpeHR1cmUNCkxvY2F0aW9uOiAvY2hhaW4tNi82DQpDb250ZW50LUxlbmd0aDogMg0KQ29ubmVjdGlvbjogY2xvc2UNCg0Ke30=",
+      "6": "SFRUUC8xLjEgMjAwIEZpeHR1cmUNCkNvbnRlbnQtTGVuZ3RoOiAyDQpDb25uZWN0aW9uOiBjbG9zZQ0KDQp7fQ=="
+    },
+    "schema": {
+      "$ref": "@HTTP@/chain-6/start"
+    },
+    "value": {},
+    "trust": false,
+    "secure": false,
+    "ok": false
+  },
+  {
+    "name": "chain-8",
+    "routes": {
+      "start": "SFRUUC8xLjEgMzAyIEZpeHR1cmUNCkxvY2F0aW9uOiAvY2hhaW4tOC8xDQpDb250ZW50LUxlbmd0aDogMg0KQ29ubmVjdGlvbjogY2xvc2UNCg0Ke30=",
+      "1": "SFRUUC8xLjEgMzAyIEZpeHR1cmUNCkxvY2F0aW9uOiAvY2hhaW4tOC8yDQpDb250ZW50LUxlbmd0aDogMg0KQ29ubmVjdGlvbjogY2xvc2UNCg0Ke30=",
+      "2": "SFRUUC8xLjEgMzAyIEZpeHR1cmUNCkxvY2F0aW9uOiAvY2hhaW4tOC8zDQpDb250ZW50LUxlbmd0aDogMg0KQ29ubmVjdGlvbjogY2xvc2UNCg0Ke30=",
+      "3": "SFRUUC8xLjEgMzAyIEZpeHR1cmUNCkxvY2F0aW9uOiAvY2hhaW4tOC80DQpDb250ZW50LUxlbmd0aDogMg0KQ29ubmVjdGlvbjogY2xvc2UNCg0Ke30=",
+      "4": "SFRUUC8xLjEgMzAyIEZpeHR1cmUNCkxvY2F0aW9uOiAvY2hhaW4tOC81DQpDb250ZW50LUxlbmd0aDogMg0KQ29ubmVjdGlvbjogY2xvc2UNCg0Ke30=",
+      "5": "SFRUUC8xLjEgMzAyIEZpeHR1cmUNCkxvY2F0aW9uOiAvY2hhaW4tOC82DQpDb250ZW50LUxlbmd0aDogMg0KQ29ubmVjdGlvbjogY2xvc2UNCg0Ke30=",
+      "6": "SFRUUC8xLjEgMzAyIEZpeHR1cmUNCkxvY2F0aW9uOiAvY2hhaW4tOC83DQpDb250ZW50LUxlbmd0aDogMg0KQ29ubmVjdGlvbjogY2xvc2UNCg0Ke30=",
+      "7": "SFRUUC8xLjEgMzAyIEZpeHR1cmUNCkxvY2F0aW9uOiAvY2hhaW4tOC84DQpDb250ZW50LUxlbmd0aDogMg0KQ29ubmVjdGlvbjogY2xvc2UNCg0Ke30=",
+      "8": "SFRUUC8xLjEgMjAwIEZpeHR1cmUNCkNvbnRlbnQtTGVuZ3RoOiAyDQpDb25uZWN0aW9uOiBjbG9zZQ0KDQp7fQ=="
+    },
+    "schema": {
+      "$ref": "@HTTP@/chain-8/start"
+    },
+    "value": {},
+    "trust": false,
+    "secure": false,
+    "ok": false
+  },
+  {
+    "name": "dialect-3-None-1",
+    "routes": {
+      "start": "SFRUUC8xLjEgMjAwIEZpeHR1cmUNCkNvbnRlbnQtTGVuZ3RoOiA0Mg0KQ29ubmVjdGlvbjogY2xvc2UNCg0KeyJwcm9wZXJ0aWVzIjogeyJ4IjogeyJ0eXBlIjogImludGVnZXIifX19"
+    },
+    "schema": {
+      "$schema": "http://json-schema.org/draft-03/schema#",
+      "$ref": "@HTTP@/dialect-3-None-1/start"
+    },
+    "value": {
+      "x": 1
+    },
+    "trust": false,
+    "secure": false,
+    "ok": true
+  },
+  {
+    "name": "dialect-3-None-1.0",
+    "routes": {
+      "start": "SFRUUC8xLjEgMjAwIEZpeHR1cmUNCkNvbnRlbnQtTGVuZ3RoOiA0Mg0KQ29ubmVjdGlvbjogY2xvc2UNCg0KeyJwcm9wZXJ0aWVzIjogeyJ4IjogeyJ0eXBlIjogImludGVnZXIifX19"
+    },
+    "schema": {
+      "$schema": "http://json-schema.org/draft-03/schema#",
+      "$ref": "@HTTP@/dialect-3-None-1.0/start"
+    },
+    "value": {
+      "x": 1.0
+    },
+    "trust": false,
+    "secure": false,
+    "ok": false
+  },
+  {
+    "name": "dialect-3-None-'s'",
+    "routes": {
+      "start": "SFRUUC8xLjEgMjAwIEZpeHR1cmUNCkNvbnRlbnQtTGVuZ3RoOiA0Mg0KQ29ubmVjdGlvbjogY2xvc2UNCg0KeyJwcm9wZXJ0aWVzIjogeyJ4IjogeyJ0eXBlIjogImludGVnZXIifX19"
+    },
+    "schema": {
+      "$schema": "http://json-schema.org/draft-03/schema#",
+      "$ref": "@HTTP@/dialect-3-None-'s'/start"
+    },
+    "value": {
+      "x": "s"
+    },
+    "trust": false,
+    "secure": false,
+    "ok": false
+  },
+  {
+    "name": "dialect-3-3-1",
+    "routes": {
+      "start": "SFRUUC8xLjEgMjAwIEZpeHR1cmUNCkNvbnRlbnQtTGVuZ3RoOiA5Ng0KQ29ubmVjdGlvbjogY2xvc2UNCg0KeyJwcm9wZXJ0aWVzIjogeyJ4IjogeyJ0eXBlIjogImludGVnZXIifX0sICIkc2NoZW1hIjogImh0dHA6Ly9qc29uLXNjaGVtYS5vcmcvZHJhZnQtMDMvc2NoZW1hIyJ9"
+    },
+    "schema": {
+      "$schema": "http://json-schema.org/draft-03/schema#",
+      "$ref": "@HTTP@/dialect-3-3-1/start"
+    },
+    "value": {
+      "x": 1
+    },
+    "trust": false,
+    "secure": false,
+    "ok": true
+  },
+  {
+    "name": "dialect-3-3-1.0",
+    "routes": {
+      "start": "SFRUUC8xLjEgMjAwIEZpeHR1cmUNCkNvbnRlbnQtTGVuZ3RoOiA5Ng0KQ29ubmVjdGlvbjogY2xvc2UNCg0KeyJwcm9wZXJ0aWVzIjogeyJ4IjogeyJ0eXBlIjogImludGVnZXIifX0sICIkc2NoZW1hIjogImh0dHA6Ly9qc29uLXNjaGVtYS5vcmcvZHJhZnQtMDMvc2NoZW1hIyJ9"
+    },
+    "schema": {
+      "$schema": "http://json-schema.org/draft-03/schema#",
+      "$ref": "@HTTP@/dialect-3-3-1.0/start"
+    },
+    "value": {
+      "x": 1.0
+    },
+    "trust": false,
+    "secure": false,
+    "ok": false
+  },
+  {
+    "name": "dialect-3-3-'s'",
+    "routes": {
+      "start": "SFRUUC8xLjEgMjAwIEZpeHR1cmUNCkNvbnRlbnQtTGVuZ3RoOiA5Ng0KQ29ubmVjdGlvbjogY2xvc2UNCg0KeyJwcm9wZXJ0aWVzIjogeyJ4IjogeyJ0eXBlIjogImludGVnZXIifX0sICIkc2NoZW1hIjogImh0dHA6Ly9qc29uLXNjaGVtYS5vcmcvZHJhZnQtMDMvc2NoZW1hIyJ9"
+    },
+    "schema": {
+      "$schema": "http://json-schema.org/draft-03/schema#",
+      "$ref": "@HTTP@/dialect-3-3-'s'/start"
+    },
+    "value": {
+      "x": "s"
+    },
+    "trust": false,
+    "secure": false,
+    "ok": false
+  },
+  {
+    "name": "dialect-3-4-1",
+    "routes": {
+      "start": "SFRUUC8xLjEgMjAwIEZpeHR1cmUNCkNvbnRlbnQtTGVuZ3RoOiA5Ng0KQ29ubmVjdGlvbjogY2xvc2UNCg0KeyJwcm9wZXJ0aWVzIjogeyJ4IjogeyJ0eXBlIjogImludGVnZXIifX0sICIkc2NoZW1hIjogImh0dHA6Ly9qc29uLXNjaGVtYS5vcmcvZHJhZnQtMDQvc2NoZW1hIyJ9"
+    },
+    "schema": {
+      "$schema": "http://json-schema.org/draft-03/schema#",
+      "$ref": "@HTTP@/dialect-3-4-1/start"
+    },
+    "value": {
+      "x": 1
+    },
+    "trust": false,
+    "secure": false,
+    "ok": true
+  },
+  {
+    "name": "dialect-3-4-1.0",
+    "routes": {
+      "start": "SFRUUC8xLjEgMjAwIEZpeHR1cmUNCkNvbnRlbnQtTGVuZ3RoOiA5Ng0KQ29ubmVjdGlvbjogY2xvc2UNCg0KeyJwcm9wZXJ0aWVzIjogeyJ4IjogeyJ0eXBlIjogImludGVnZXIifX0sICIkc2NoZW1hIjogImh0dHA6Ly9qc29uLXNjaGVtYS5vcmcvZHJhZnQtMDQvc2NoZW1hIyJ9"
+    },
+    "schema": {
+      "$schema": "http://json-schema.org/draft-03/schema#",
+      "$ref": "@HTTP@/dialect-3-4-1.0/start"
+    },
+    "value": {
+      "x": 1.0
+    },
+    "trust": false,
+    "secure": false,
+    "ok": false
+  },
+  {
+    "name": "dialect-3-4-'s'",
+    "routes": {
+      "start": "SFRUUC8xLjEgMjAwIEZpeHR1cmUNCkNvbnRlbnQtTGVuZ3RoOiA5Ng0KQ29ubmVjdGlvbjogY2xvc2UNCg0KeyJwcm9wZXJ0aWVzIjogeyJ4IjogeyJ0eXBlIjogImludGVnZXIifX0sICIkc2NoZW1hIjogImh0dHA6Ly9qc29uLXNjaGVtYS5vcmcvZHJhZnQtMDQvc2NoZW1hIyJ9"
+    },
+    "schema": {
+      "$schema": "http://json-schema.org/draft-03/schema#",
+      "$ref": "@HTTP@/dialect-3-4-'s'/start"
+    },
+    "value": {
+      "x": "s"
+    },
+    "trust": false,
+    "secure": false,
+    "ok": false
+  },
+  {
+    "name": "dialect-3-6-1",
+    "routes": {
+      "start": "SFRUUC8xLjEgMjAwIEZpeHR1cmUNCkNvbnRlbnQtTGVuZ3RoOiA5Ng0KQ29ubmVjdGlvbjogY2xvc2UNCg0KeyJwcm9wZXJ0aWVzIjogeyJ4IjogeyJ0eXBlIjogImludGVnZXIifX0sICIkc2NoZW1hIjogImh0dHA6Ly9qc29uLXNjaGVtYS5vcmcvZHJhZnQtMDYvc2NoZW1hIyJ9"
+    },
+    "schema": {
+      "$schema": "http://json-schema.org/draft-03/schema#",
+      "$ref": "@HTTP@/dialect-3-6-1/start"
+    },
+    "value": {
+      "x": 1
+    },
+    "trust": false,
+    "secure": false,
+    "ok": true
+  },
+  {
+    "name": "dialect-3-6-1.0",
+    "routes": {
+      "start": "SFRUUC8xLjEgMjAwIEZpeHR1cmUNCkNvbnRlbnQtTGVuZ3RoOiA5Ng0KQ29ubmVjdGlvbjogY2xvc2UNCg0KeyJwcm9wZXJ0aWVzIjogeyJ4IjogeyJ0eXBlIjogImludGVnZXIifX0sICIkc2NoZW1hIjogImh0dHA6Ly9qc29uLXNjaGVtYS5vcmcvZHJhZnQtMDYvc2NoZW1hIyJ9"
+    },
+    "schema": {
+      "$schema": "http://json-schema.org/draft-03/schema#",
+      "$ref": "@HTTP@/dialect-3-6-1.0/start"
+    },
+    "value": {
+      "x": 1.0
+    },
+    "trust": false,
+    "secure": false,
+    "ok": true
+  },
+  {
+    "name": "dialect-3-6-'s'",
+    "routes": {
+      "start": "SFRUUC8xLjEgMjAwIEZpeHR1cmUNCkNvbnRlbnQtTGVuZ3RoOiA5Ng0KQ29ubmVjdGlvbjogY2xvc2UNCg0KeyJwcm9wZXJ0aWVzIjogeyJ4IjogeyJ0eXBlIjogImludGVnZXIifX0sICIkc2NoZW1hIjogImh0dHA6Ly9qc29uLXNjaGVtYS5vcmcvZHJhZnQtMDYvc2NoZW1hIyJ9"
+    },
+    "schema": {
+      "$schema": "http://json-schema.org/draft-03/schema#",
+      "$ref": "@HTTP@/dialect-3-6-'s'/start"
+    },
+    "value": {
+      "x": "s"
+    },
+    "trust": false,
+    "secure": false,
+    "ok": false
+  },
+  {
+    "name": "dialect-4-None-1",
+    "routes": {
+      "start": "SFRUUC8xLjEgMjAwIEZpeHR1cmUNCkNvbnRlbnQtTGVuZ3RoOiA0Mg0KQ29ubmVjdGlvbjogY2xvc2UNCg0KeyJwcm9wZXJ0aWVzIjogeyJ4IjogeyJ0eXBlIjogImludGVnZXIifX19"
+    },
+    "schema": {
+      "$schema": "http://json-schema.org/draft-04/schema#",
+      "$ref": "@HTTP@/dialect-4-None-1/start"
+    },
+    "value": {
+      "x": 1
+    },
+    "trust": false,
+    "secure": false,
+    "ok": true
+  },
+  {
+    "name": "dialect-4-None-1.0",
+    "routes": {
+      "start": "SFRUUC8xLjEgMjAwIEZpeHR1cmUNCkNvbnRlbnQtTGVuZ3RoOiA0Mg0KQ29ubmVjdGlvbjogY2xvc2UNCg0KeyJwcm9wZXJ0aWVzIjogeyJ4IjogeyJ0eXBlIjogImludGVnZXIifX19"
+    },
+    "schema": {
+      "$schema": "http://json-schema.org/draft-04/schema#",
+      "$ref": "@HTTP@/dialect-4-None-1.0/start"
+    },
+    "value": {
+      "x": 1.0
+    },
+    "trust": false,
+    "secure": false,
+    "ok": false
+  },
+  {
+    "name": "dialect-4-None-'s'",
+    "routes": {
+      "start": "SFRUUC8xLjEgMjAwIEZpeHR1cmUNCkNvbnRlbnQtTGVuZ3RoOiA0Mg0KQ29ubmVjdGlvbjogY2xvc2UNCg0KeyJwcm9wZXJ0aWVzIjogeyJ4IjogeyJ0eXBlIjogImludGVnZXIifX19"
+    },
+    "schema": {
+      "$schema": "http://json-schema.org/draft-04/schema#",
+      "$ref": "@HTTP@/dialect-4-None-'s'/start"
+    },
+    "value": {
+      "x": "s"
+    },
+    "trust": false,
+    "secure": false,
+    "ok": false
+  },
+  {
+    "name": "dialect-4-3-1",
+    "routes": {
+      "start": "SFRUUC8xLjEgMjAwIEZpeHR1cmUNCkNvbnRlbnQtTGVuZ3RoOiA5Ng0KQ29ubmVjdGlvbjogY2xvc2UNCg0KeyJwcm9wZXJ0aWVzIjogeyJ4IjogeyJ0eXBlIjogImludGVnZXIifX0sICIkc2NoZW1hIjogImh0dHA6Ly9qc29uLXNjaGVtYS5vcmcvZHJhZnQtMDMvc2NoZW1hIyJ9"
+    },
+    "schema": {
+      "$schema": "http://json-schema.org/draft-04/schema#",
+      "$ref": "@HTTP@/dialect-4-3-1/start"
+    },
+    "value": {
+      "x": 1
+    },
+    "trust": false,
+    "secure": false,
+    "ok": true
+  },
+  {
+    "name": "dialect-4-3-1.0",
+    "routes": {
+      "start": "SFRUUC8xLjEgMjAwIEZpeHR1cmUNCkNvbnRlbnQtTGVuZ3RoOiA5Ng0KQ29ubmVjdGlvbjogY2xvc2UNCg0KeyJwcm9wZXJ0aWVzIjogeyJ4IjogeyJ0eXBlIjogImludGVnZXIifX0sICIkc2NoZW1hIjogImh0dHA6Ly9qc29uLXNjaGVtYS5vcmcvZHJhZnQtMDMvc2NoZW1hIyJ9"
+    },
+    "schema": {
+      "$schema": "http://json-schema.org/draft-04/schema#",
+      "$ref": "@HTTP@/dialect-4-3-1.0/start"
+    },
+    "value": {
+      "x": 1.0
+    },
+    "trust": false,
+    "secure": false,
+    "ok": false
+  },
+  {
+    "name": "dialect-4-3-'s'",
+    "routes": {
+      "start": "SFRUUC8xLjEgMjAwIEZpeHR1cmUNCkNvbnRlbnQtTGVuZ3RoOiA5Ng0KQ29ubmVjdGlvbjogY2xvc2UNCg0KeyJwcm9wZXJ0aWVzIjogeyJ4IjogeyJ0eXBlIjogImludGVnZXIifX0sICIkc2NoZW1hIjogImh0dHA6Ly9qc29uLXNjaGVtYS5vcmcvZHJhZnQtMDMvc2NoZW1hIyJ9"
+    },
+    "schema": {
+      "$schema": "http://json-schema.org/draft-04/schema#",
+      "$ref": "@HTTP@/dialect-4-3-'s'/start"
+    },
+    "value": {
+      "x": "s"
+    },
+    "trust": false,
+    "secure": false,
+    "ok": false
+  },
+  {
+    "name": "dialect-4-4-1",
+    "routes": {
+      "start": "SFRUUC8xLjEgMjAwIEZpeHR1cmUNCkNvbnRlbnQtTGVuZ3RoOiA5Ng0KQ29ubmVjdGlvbjogY2xvc2UNCg0KeyJwcm9wZXJ0aWVzIjogeyJ4IjogeyJ0eXBlIjogImludGVnZXIifX0sICIkc2NoZW1hIjogImh0dHA6Ly9qc29uLXNjaGVtYS5vcmcvZHJhZnQtMDQvc2NoZW1hIyJ9"
+    },
+    "schema": {
+      "$schema": "http://json-schema.org/draft-04/schema#",
+      "$ref": "@HTTP@/dialect-4-4-1/start"
+    },
+    "value": {
+      "x": 1
+    },
+    "trust": false,
+    "secure": false,
+    "ok": true
+  },
+  {
+    "name": "dialect-4-4-1.0",
+    "routes": {
+      "start": "SFRUUC8xLjEgMjAwIEZpeHR1cmUNCkNvbnRlbnQtTGVuZ3RoOiA5Ng0KQ29ubmVjdGlvbjogY2xvc2UNCg0KeyJwcm9wZXJ0aWVzIjogeyJ4IjogeyJ0eXBlIjogImludGVnZXIifX0sICIkc2NoZW1hIjogImh0dHA6Ly9qc29uLXNjaGVtYS5vcmcvZHJhZnQtMDQvc2NoZW1hIyJ9"
+    },
+    "schema": {
+      "$schema": "http://json-schema.org/draft-04/schema#",
+      "$ref": "@HTTP@/dialect-4-4-1.0/start"
+    },
+    "value": {
+      "x": 1.0
+    },
+    "trust": false,
+    "secure": false,
+    "ok": false
+  },
+  {
+    "name": "dialect-4-4-'s'",
+    "routes": {
+      "start": "SFRUUC8xLjEgMjAwIEZpeHR1cmUNCkNvbnRlbnQtTGVuZ3RoOiA5Ng0KQ29ubmVjdGlvbjogY2xvc2UNCg0KeyJwcm9wZXJ0aWVzIjogeyJ4IjogeyJ0eXBlIjogImludGVnZXIifX0sICIkc2NoZW1hIjogImh0dHA6Ly9qc29uLXNjaGVtYS5vcmcvZHJhZnQtMDQvc2NoZW1hIyJ9"
+    },
+    "schema": {
+      "$schema": "http://json-schema.org/draft-04/schema#",
+      "$ref": "@HTTP@/dialect-4-4-'s'/start"
+    },
+    "value": {
+      "x": "s"
+    },
+    "trust": false,
+    "secure": false,
+    "ok": false
+  },
+  {
+    "name": "dialect-4-6-1",
+    "routes": {
+      "start": "SFRUUC8xLjEgMjAwIEZpeHR1cmUNCkNvbnRlbnQtTGVuZ3RoOiA5Ng0KQ29ubmVjdGlvbjogY2xvc2UNCg0KeyJwcm9wZXJ0aWVzIjogeyJ4IjogeyJ0eXBlIjogImludGVnZXIifX0sICIkc2NoZW1hIjogImh0dHA6Ly9qc29uLXNjaGVtYS5vcmcvZHJhZnQtMDYvc2NoZW1hIyJ9"
+    },
+    "schema": {
+      "$schema": "http://json-schema.org/draft-04/schema#",
+      "$ref": "@HTTP@/dialect-4-6-1/start"
+    },
+    "value": {
+      "x": 1
+    },
+    "trust": false,
+    "secure": false,
+    "ok": true
+  },
+  {
+    "name": "dialect-4-6-1.0",
+    "routes": {
+      "start": "SFRUUC8xLjEgMjAwIEZpeHR1cmUNCkNvbnRlbnQtTGVuZ3RoOiA5Ng0KQ29ubmVjdGlvbjogY2xvc2UNCg0KeyJwcm9wZXJ0aWVzIjogeyJ4IjogeyJ0eXBlIjogImludGVnZXIifX0sICIkc2NoZW1hIjogImh0dHA6Ly9qc29uLXNjaGVtYS5vcmcvZHJhZnQtMDYvc2NoZW1hIyJ9"
+    },
+    "schema": {
+      "$schema": "http://json-schema.org/draft-04/schema#",
+      "$ref": "@HTTP@/dialect-4-6-1.0/start"
+    },
+    "value": {
+      "x": 1.0
+    },
+    "trust": false,
+    "secure": false,
+    "ok": true
+  },
+  {
+    "name": "dialect-4-6-'s'",
+    "routes": {
+      "start": "SFRUUC8xLjEgMjAwIEZpeHR1cmUNCkNvbnRlbnQtTGVuZ3RoOiA5Ng0KQ29ubmVjdGlvbjogY2xvc2UNCg0KeyJwcm9wZXJ0aWVzIjogeyJ4IjogeyJ0eXBlIjogImludGVnZXIifX0sICIkc2NoZW1hIjogImh0dHA6Ly9qc29uLXNjaGVtYS5vcmcvZHJhZnQtMDYvc2NoZW1hIyJ9"
+    },
+    "schema": {
+      "$schema": "http://json-schema.org/draft-04/schema#",
+      "$ref": "@HTTP@/dialect-4-6-'s'/start"
+    },
+    "value": {
+      "x": "s"
+    },
+    "trust": false,
+    "secure": false,
+    "ok": false
+  },
+  {
+    "name": "dialect-6-None-1",
+    "routes": {
+      "start": "SFRUUC8xLjEgMjAwIEZpeHR1cmUNCkNvbnRlbnQtTGVuZ3RoOiA0Mg0KQ29ubmVjdGlvbjogY2xvc2UNCg0KeyJwcm9wZXJ0aWVzIjogeyJ4IjogeyJ0eXBlIjogImludGVnZXIifX19"
+    },
+    "schema": {
+      "$schema": "http://json-schema.org/draft-06/schema#",
+      "$ref": "@HTTP@/dialect-6-None-1/start"
+    },
+    "value": {
+      "x": 1
+    },
+    "trust": false,
+    "secure": false,
+    "ok": false
+  },
+  {
+    "name": "dialect-6-None-1.0",
+    "routes": {
+      "start": "SFRUUC8xLjEgMjAwIEZpeHR1cmUNCkNvbnRlbnQtTGVuZ3RoOiA0Mg0KQ29ubmVjdGlvbjogY2xvc2UNCg0KeyJwcm9wZXJ0aWVzIjogeyJ4IjogeyJ0eXBlIjogImludGVnZXIifX19"
+    },
+    "schema": {
+      "$schema": "http://json-schema.org/draft-06/schema#",
+      "$ref": "@HTTP@/dialect-6-None-1.0/start"
+    },
+    "value": {
+      "x": 1.0
+    },
+    "trust": false,
+    "secure": false,
+    "ok": false
+  },
+  {
+    "name": "dialect-6-None-'s'",
+    "routes": {
+      "start": "SFRUUC8xLjEgMjAwIEZpeHR1cmUNCkNvbnRlbnQtTGVuZ3RoOiA0Mg0KQ29ubmVjdGlvbjogY2xvc2UNCg0KeyJwcm9wZXJ0aWVzIjogeyJ4IjogeyJ0eXBlIjogImludGVnZXIifX19"
+    },
+    "schema": {
+      "$schema": "http://json-schema.org/draft-06/schema#",
+      "$ref": "@HTTP@/dialect-6-None-'s'/start"
+    },
+    "value": {
+      "x": "s"
+    },
+    "trust": false,
+    "secure": false,
+    "ok": false
+  },
+  {
+    "name": "dialect-6-3-1",
+    "routes": {
+      "start": "SFRUUC8xLjEgMjAwIEZpeHR1cmUNCkNvbnRlbnQtTGVuZ3RoOiA5Ng0KQ29ubmVjdGlvbjogY2xvc2UNCg0KeyJwcm9wZXJ0aWVzIjogeyJ4IjogeyJ0eXBlIjogImludGVnZXIifX0sICIkc2NoZW1hIjogImh0dHA6Ly9qc29uLXNjaGVtYS5vcmcvZHJhZnQtMDMvc2NoZW1hIyJ9"
+    },
+    "schema": {
+      "$schema": "http://json-schema.org/draft-06/schema#",
+      "$ref": "@HTTP@/dialect-6-3-1/start"
+    },
+    "value": {
+      "x": 1
+    },
+    "trust": false,
+    "secure": false,
+    "ok": true
+  },
+  {
+    "name": "dialect-6-3-1.0",
+    "routes": {
+      "start": "SFRUUC8xLjEgMjAwIEZpeHR1cmUNCkNvbnRlbnQtTGVuZ3RoOiA5Ng0KQ29ubmVjdGlvbjogY2xvc2UNCg0KeyJwcm9wZXJ0aWVzIjogeyJ4IjogeyJ0eXBlIjogImludGVnZXIifX0sICIkc2NoZW1hIjogImh0dHA6Ly9qc29uLXNjaGVtYS5vcmcvZHJhZnQtMDMvc2NoZW1hIyJ9"
+    },
+    "schema": {
+      "$schema": "http://json-schema.org/draft-06/schema#",
+      "$ref": "@HTTP@/dialect-6-3-1.0/start"
+    },
+    "value": {
+      "x": 1.0
+    },
+    "trust": false,
+    "secure": false,
+    "ok": false
+  },
+  {
+    "name": "dialect-6-3-'s'",
+    "routes": {
+      "start": "SFRUUC8xLjEgMjAwIEZpeHR1cmUNCkNvbnRlbnQtTGVuZ3RoOiA5Ng0KQ29ubmVjdGlvbjogY2xvc2UNCg0KeyJwcm9wZXJ0aWVzIjogeyJ4IjogeyJ0eXBlIjogImludGVnZXIifX0sICIkc2NoZW1hIjogImh0dHA6Ly9qc29uLXNjaGVtYS5vcmcvZHJhZnQtMDMvc2NoZW1hIyJ9"
+    },
+    "schema": {
+      "$schema": "http://json-schema.org/draft-06/schema#",
+      "$ref": "@HTTP@/dialect-6-3-'s'/start"
+    },
+    "value": {
+      "x": "s"
+    },
+    "trust": false,
+    "secure": false,
+    "ok": false
+  },
+  {
+    "name": "dialect-6-4-1",
+    "routes": {
+      "start": "SFRUUC8xLjEgMjAwIEZpeHR1cmUNCkNvbnRlbnQtTGVuZ3RoOiA5Ng0KQ29ubmVjdGlvbjogY2xvc2UNCg0KeyJwcm9wZXJ0aWVzIjogeyJ4IjogeyJ0eXBlIjogImludGVnZXIifX0sICIkc2NoZW1hIjogImh0dHA6Ly9qc29uLXNjaGVtYS5vcmcvZHJhZnQtMDQvc2NoZW1hIyJ9"
+    },
+    "schema": {
+      "$schema": "http://json-schema.org/draft-06/schema#",
+      "$ref": "@HTTP@/dialect-6-4-1/start"
+    },
+    "value": {
+      "x": 1
+    },
+    "trust": false,
+    "secure": false,
+    "ok": true
+  },
+  {
+    "name": "dialect-6-4-1.0",
+    "routes": {
+      "start": "SFRUUC8xLjEgMjAwIEZpeHR1cmUNCkNvbnRlbnQtTGVuZ3RoOiA5Ng0KQ29ubmVjdGlvbjogY2xvc2UNCg0KeyJwcm9wZXJ0aWVzIjogeyJ4IjogeyJ0eXBlIjogImludGVnZXIifX0sICIkc2NoZW1hIjogImh0dHA6Ly9qc29uLXNjaGVtYS5vcmcvZHJhZnQtMDQvc2NoZW1hIyJ9"
+    },
+    "schema": {
+      "$schema": "http://json-schema.org/draft-06/schema#",
+      "$ref": "@HTTP@/dialect-6-4-1.0/start"
+    },
+    "value": {
+      "x": 1.0
+    },
+    "trust": false,
+    "secure": false,
+    "ok": false
+  },
+  {
+    "name": "dialect-6-4-'s'",
+    "routes": {
+      "start": "SFRUUC8xLjEgMjAwIEZpeHR1cmUNCkNvbnRlbnQtTGVuZ3RoOiA5Ng0KQ29ubmVjdGlvbjogY2xvc2UNCg0KeyJwcm9wZXJ0aWVzIjogeyJ4IjogeyJ0eXBlIjogImludGVnZXIifX0sICIkc2NoZW1hIjogImh0dHA6Ly9qc29uLXNjaGVtYS5vcmcvZHJhZnQtMDQvc2NoZW1hIyJ9"
+    },
+    "schema": {
+      "$schema": "http://json-schema.org/draft-06/schema#",
+      "$ref": "@HTTP@/dialect-6-4-'s'/start"
+    },
+    "value": {
+      "x": "s"
+    },
+    "trust": false,
+    "secure": false,
+    "ok": false
+  },
+  {
+    "name": "dialect-6-6-1",
+    "routes": {
+      "start": "SFRUUC8xLjEgMjAwIEZpeHR1cmUNCkNvbnRlbnQtTGVuZ3RoOiA5Ng0KQ29ubmVjdGlvbjogY2xvc2UNCg0KeyJwcm9wZXJ0aWVzIjogeyJ4IjogeyJ0eXBlIjogImludGVnZXIifX0sICIkc2NoZW1hIjogImh0dHA6Ly9qc29uLXNjaGVtYS5vcmcvZHJhZnQtMDYvc2NoZW1hIyJ9"
+    },
+    "schema": {
+      "$schema": "http://json-schema.org/draft-06/schema#",
+      "$ref": "@HTTP@/dialect-6-6-1/start"
+    },
+    "value": {
+      "x": 1
+    },
+    "trust": false,
+    "secure": false,
+    "ok": true
+  },
+  {
+    "name": "dialect-6-6-1.0",
+    "routes": {
+      "start": "SFRUUC8xLjEgMjAwIEZpeHR1cmUNCkNvbnRlbnQtTGVuZ3RoOiA5Ng0KQ29ubmVjdGlvbjogY2xvc2UNCg0KeyJwcm9wZXJ0aWVzIjogeyJ4IjogeyJ0eXBlIjogImludGVnZXIifX0sICIkc2NoZW1hIjogImh0dHA6Ly9qc29uLXNjaGVtYS5vcmcvZHJhZnQtMDYvc2NoZW1hIyJ9"
+    },
+    "schema": {
+      "$schema": "http://json-schema.org/draft-06/schema#",
+      "$ref": "@HTTP@/dialect-6-6-1.0/start"
+    },
+    "value": {
+      "x": 1.0
+    },
+    "trust": false,
+    "secure": false,
+    "ok": true
+  },
+  {
+    "name": "dialect-6-6-'s'",
+    "routes": {
+      "start": "SFRUUC8xLjEgMjAwIEZpeHR1cmUNCkNvbnRlbnQtTGVuZ3RoOiA5Ng0KQ29ubmVjdGlvbjogY2xvc2UNCg0KeyJwcm9wZXJ0aWVzIjogeyJ4IjogeyJ0eXBlIjogImludGVnZXIifX0sICIkc2NoZW1hIjogImh0dHA6Ly9qc29uLXNjaGVtYS5vcmcvZHJhZnQtMDYvc2NoZW1hIyJ9"
+    },
+    "schema": {
+      "$schema": "http://json-schema.org/draft-06/schema#",
+      "$ref": "@HTTP@/dialect-6-6-'s'/start"
+    },
+    "value": {
+      "x": "s"
+    },
+    "trust": false,
+    "secure": false,
+    "ok": false
+  },
+  {
+    "name": "tls-False",
+    "routes": {
+      "start": "SFRUUC8xLjEgMjAwIEZpeHR1cmUNCkNvbnRlbnQtTGVuZ3RoOiAyDQpDb25uZWN0aW9uOiBjbG9zZQ0KDQp7fQ=="
+    },
+    "schema": {
+      "$ref": "@HTTPS@/tls-False/start"
+    },
+    "value": {},
+    "trust": false,
+    "secure": true,
+    "ok": false
+  },
+  {
+    "name": "tls-True",
+    "routes": {
+      "start": "SFRUUC8xLjEgMjAwIEZpeHR1cmUNCkNvbnRlbnQtTGVuZ3RoOiAyDQpDb25uZWN0aW9uOiBjbG9zZQ0KDQp7fQ=="
+    },
+    "schema": {
+      "$ref": "@HTTPS@/tls-True/start"
+    },
+    "value": {},
+    "trust": true,
+    "secure": true,
+    "ok": true
+  },
+  {
+    "name": "credentials",
+    "routes": {
+      "start": "SFRUUC8xLjEgMjAwIEZpeHR1cmUNCkNvbnRlbnQtTGVuZ3RoOiAyDQpDb25uZWN0aW9uOiBjbG9zZQ0KDQp7fQ=="
+    },
+    "schema": {
+      "$ref": "http://fixture:password@@AUTHORITY@/credentials/start"
+    },
+    "value": {},
+    "trust": false,
+    "secure": false,
+    "ok": true
+  },
+  {
+    "name": "redirect-base",
+    "routes": {
+      "start": "SFRUUC8xLjEgMzAyIEZpeHR1cmUNCkxvY2F0aW9uOiAvZGVzdGluYXRpb24vc2NoZW1hDQpDb250ZW50LUxlbmd0aDogMg0KQ29ubmVjdGlvbjogY2xvc2UNCg0Ke30=",
+      "child.json": "SFRUUC8xLjEgMjAwIEZpeHR1cmUNCkNvbnRlbnQtTGVuZ3RoOiAxOA0KQ29ubmVjdGlvbjogY2xvc2UNCg0KeyJ0eXBlIjoiaW50ZWdlciJ9"
+    },
+    "schema": {
+      "$ref": "@HTTP@/redirect-base/start"
+    },
+    "value": {
+      "x": 1
+    },
+    "trust": false,
+    "secure": false,
+    "ok": true
+  },
+  {
+    "name": "cache",
+    "routes": {
+      "start": "SFRUUC8xLjEgMjAwIEZpeHR1cmUNCkNvbnRlbnQtTGVuZ3RoOiAyDQpDb25uZWN0aW9uOiBjbG9zZQ0KDQp7fQ=="
+    },
+    "schema": {
+      "$schema": "http://json-schema.org/draft-04/schema#",
+      "allOf": [
+        {
+          "$ref": "@HTTP@/cache/start"
+        },
+        {
+          "$ref": "@HTTP@/cache/start"
+        }
+      ]
+    },
+    "value": {},
+    "trust": false,
+    "secure": false,
+    "ok": true
+  },
+  {
+    "name": "absolute-ok",
+    "routes": {
+      "start": "SFRUUC8xLjEgMzAyIEZpeHR1cmUNCkxvY2F0aW9uOiBASFRUUEAvYWJzb2x1dGUtb2svZmluYWwNCkNvbnRlbnQtTGVuZ3RoOiAyDQpDb25uZWN0aW9uOiBjbG9zZQ0KDQp7fQ==",
+      "final": "SFRUUC8xLjEgMjAwIEZpeHR1cmUNCkNvbnRlbnQtTGVuZ3RoOiAyDQpDb25uZWN0aW9uOiBjbG9zZQ0KDQp7fQ=="
+    },
+    "schema": {
+      "$ref": "@HTTP@/absolute-ok/start"
+    },
+    "value": {},
+    "trust": false,
+    "secure": false,
+    "ok": true
+  },
+  {
+    "name": "authority-ok",
+    "routes": {
+      "start": "SFRUUC8xLjEgMzAyIEZpeHR1cmUNCkxvY2F0aW9uOiAvL0BBVVRIT1JJVFlAL2F1dGhvcml0eS1vay9maW5hbA0KQ29udGVudC1MZW5ndGg6IDINCkNvbm5lY3Rpb246IGNsb3NlDQoNCnt9",
+      "final": "SFRUUC8xLjEgMjAwIEZpeHR1cmUNCkNvbnRlbnQtTGVuZ3RoOiAyDQpDb25uZWN0aW9uOiBjbG9zZQ0KDQp7fQ=="
+    },
+    "schema": {
+      "$ref": "@HTTP@/authority-ok/start"
+    },
+    "value": {},
+    "trust": false,
+    "secure": false,
+    "ok": true
+  },
+  {
+    "name": "dot-ok",
+    "routes": {
+      "start": "SFRUUC8xLjEgMzAyIEZpeHR1cmUNCkxvY2F0aW9uOiAuLi9vdGhlcg0KQ29udGVudC1MZW5ndGg6IDINCkNvbm5lY3Rpb246IGNsb3NlDQoNCnt9",
+      "../other": "SFRUUC8xLjEgMjAwIEZpeHR1cmUNCkNvbnRlbnQtTGVuZ3RoOiAyDQpDb25uZWN0aW9uOiBjbG9zZQ0KDQp7fQ=="
+    },
+    "schema": {
+      "$ref": "@HTTP@/dot-ok/start"
+    },
+    "value": {},
+    "trust": false,
+    "secure": false,
+    "ok": true
+  },
+  {
+    "name": "query-ok",
+    "routes": {
+      "start": "SFRUUC8xLjEgMzAyIEZpeHR1cmUNCkxvY2F0aW9uOiA/bmV4dD15ZXMNCkNvbnRlbnQtTGVuZ3RoOiAyDQpDb25uZWN0aW9uOiBjbG9zZQ0KDQp7fQ==",
+      "?next=yes": "SFRUUC8xLjEgMjAwIEZpeHR1cmUNCkNvbnRlbnQtTGVuZ3RoOiAyDQpDb25uZWN0aW9uOiBjbG9zZQ0KDQp7fQ=="
+    },
+    "schema": {
+      "$ref": "@HTTP@/query-ok/start"
+    },
+    "value": {},
+    "trust": false,
+    "secure": false,
+    "ok": true
+  },
+  {
+    "name": "fragment-ok",
+    "routes": {
+      "start": "SFRUUC8xLjEgMzAyIEZpeHR1cmUNCkxvY2F0aW9uOiAjcGFydA0KQ29udGVudC1MZW5ndGg6IDINCkNvbm5lY3Rpb246IGNsb3NlDQoNCnt9",
+      "": "SFRUUC8xLjEgMjAwIEZpeHR1cmUNCkNvbnRlbnQtTGVuZ3RoOiAyDQpDb25uZWN0aW9uOiBjbG9zZQ0KDQp7fQ=="
+    },
+    "schema": {
+      "$ref": "@HTTP@/fragment-ok/start"
+    },
+    "value": {},
+    "trust": false,
+    "secure": false,
+    "ok": true
+  },
+  {
+    "name": "upgrade-ok",
+    "routes": {
+      "start": "SFRUUC8xLjEgMzAyIEZpeHR1cmUNCkxvY2F0aW9uOiBASFRUUFNAL3VwZ3JhZGUtb2svZmluYWwNCkNvbnRlbnQtTGVuZ3RoOiAyDQpDb25uZWN0aW9uOiBjbG9zZQ0KDQp7fQ==",
+      "final": "SFRUUC8xLjEgMjAwIEZpeHR1cmUNCkNvbnRlbnQtTGVuZ3RoOiAyDQpDb25uZWN0aW9uOiBjbG9zZQ0KDQp7fQ=="
+    },
+    "schema": {
+      "$ref": "@HTTP@/upgrade-ok/start"
+    },
+    "value": {},
+    "trust": true,
+    "secure": false,
+    "ok": true
+  },
+  {
+    "name": "downgrade-ok",
+    "routes": {
+      "start": "SFRUUC8xLjEgMzAyIEZpeHR1cmUNCkxvY2F0aW9uOiBASFRUUEAvZG93bmdyYWRlLW9rL2ZpbmFsDQpDb250ZW50LUxlbmd0aDogMg0KQ29ubmVjdGlvbjogY2xvc2UNCg0Ke30=",
+      "final": "SFRUUC8xLjEgMjAwIEZpeHR1cmUNCkNvbnRlbnQtTGVuZ3RoOiAyDQpDb25uZWN0aW9uOiBjbG9zZQ0KDQp7fQ=="
+    },
+    "schema": {
+      "$ref": "@HTTPS@/downgrade-ok/start"
+    },
+    "value": {},
+    "trust": true,
+    "secure": true,
+    "ok": true
+  },
+  {
+    "name": "cross-auth",
+    "routes": {
+      "start": "SFRUUC8xLjEgMzAyIEZpeHR1cmUNCkxvY2F0aW9uOiBodHRwOi8vbG9jYWxob3N0OkBQT1JUQC9jcm9zcy1hdXRoL2ZpbmFsDQpDb250ZW50LUxlbmd0aDogMg0KQ29ubmVjdGlvbjogY2xvc2UNCg0Ke30=",
+      "final": "SFRUUC8xLjEgMjAwIEZpeHR1cmUNCkNvbnRlbnQtTGVuZ3RoOiAyDQpDb25uZWN0aW9uOiBjbG9zZQ0KDQp7fQ=="
+    },
+    "schema": {
+      "$ref": "http://fixture:password@@AUTHORITY@/cross-auth/start"
+    },
+    "value": {},
+    "trust": false,
+    "secure": false,
+    "ok": true
+  },
+  {
+    "name": "retry-1",
+    "routes": {
+      "start": [
+        "SFRUUC8xLjEgNTAzIEZpeHR1cmUNClJldHJ5LUFmdGVyOiAwDQpDb250ZW50LUxlbmd0aDogMg0KQ29ubmVjdGlvbjogY2xvc2UNCg0Ke30=",
+        "SFRUUC8xLjEgMjAwIEZpeHR1cmUNCkNvbnRlbnQtTGVuZ3RoOiAyDQpDb25uZWN0aW9uOiBjbG9zZQ0KDQp7fQ=="
+      ]
+    },
+    "schema": {
+      "$ref": "@HTTP@/retry-1/start"
+    },
+    "value": {},
+    "trust": false,
+    "secure": false,
+    "ok": true
+  },
+  {
+    "name": "retry-2",
+    "routes": {
+      "start": [
+        "SFRUUC8xLjEgNTAzIEZpeHR1cmUNClJldHJ5LUFmdGVyOiAwDQpDb250ZW50LUxlbmd0aDogMg0KQ29ubmVjdGlvbjogY2xvc2UNCg0Ke30=",
+        "SFRUUC8xLjEgNTAzIEZpeHR1cmUNClJldHJ5LUFmdGVyOiAwDQpDb250ZW50LUxlbmd0aDogMg0KQ29ubmVjdGlvbjogY2xvc2UNCg0Ke30=",
+        "SFRUUC8xLjEgMjAwIEZpeHR1cmUNCkNvbnRlbnQtTGVuZ3RoOiAyDQpDb25uZWN0aW9uOiBjbG9zZQ0KDQp7fQ=="
+      ]
+    },
+    "schema": {
+      "$ref": "@HTTP@/retry-2/start"
+    },
+    "value": {},
+    "trust": false,
+    "secure": false,
+    "ok": true
+  }
+]

@@ -5,14 +5,14 @@ use std::{
     io,
     process::{Command, ExitStatus},
 };
-pub(crate) struct Child {
+pub struct Child {
     child: Option<std::process::Child>,
     pid: Pid,
     termination: Option<Termination>,
     owned: bool,
 }
 impl Child {
-    pub(crate) fn spawn(mut command: Command) -> io::Result<Self> {
+    pub fn spawn(mut command: Command) -> io::Result<Self> {
         command.process_group(0);
         let child = command.spawn()?;
         let pid = Pid::from_raw(child.id() as i32).expect("positive OS child PID");
@@ -23,10 +23,10 @@ impl Child {
             owned: true,
         })
     }
-    pub(crate) fn id(&self) -> u32 {
+    pub fn id(&self) -> u32 {
         self.pid.as_raw_nonzero().get() as u32
     }
-    pub(crate) fn exited(&mut self) -> Result<bool, super::Error> {
+    pub fn exited(&mut self) -> Result<bool, super::Error> {
         match waitid(
             rustix::process::WaitId::Pid(self.pid),
             WaitIdOptions::EXITED | WaitIdOptions::NOHANG | WaitIdOptions::NOWAIT,
@@ -40,7 +40,7 @@ impl Child {
             Err(e) => Err(error(Operation::Inspect, e)),
         }
     }
-    pub(crate) fn stop(&mut self) -> Result<(), super::Error> {
+    pub fn stop(&mut self) -> Result<(), super::Error> {
         if !self.owned {
             return Err(super::Error::OwnershipLost);
         }
@@ -75,10 +75,10 @@ impl Child {
         }
         Ok(())
     }
-    pub(crate) fn termination(&self) -> Option<Termination> {
+    pub fn termination(&self) -> Option<Termination> {
         self.termination
     }
-    pub(crate) fn finish(&mut self) -> Result<ExitStatus, super::Error> {
+    pub fn finish(&mut self) -> Result<ExitStatus, super::Error> {
         self.stop()?;
         let status = match self.child.as_mut().expect("owned child").wait() {
             Ok(status) => status,

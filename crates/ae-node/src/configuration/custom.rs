@@ -8,6 +8,7 @@ use serde_json::{Map, Value};
 use std::{collections::BTreeMap, path::Path, sync::OnceLock};
 
 mod formats;
+mod network;
 mod numeric;
 mod patterns;
 #[cfg(test)]
@@ -31,8 +32,27 @@ enum Failure {
     NeedResource(String),
 }
 type Result<T = ()> = std::result::Result<T, Failure>;
+pub use network::Settings as NetworkSettings;
+
+pub fn schema_fetch_worker() -> std::process::ExitCode {
+    network::serve()
+}
 
 pub fn check_files(configuration: &Path, schema: &Path) -> std::result::Result<(), Error> {
+    check_files_inner(configuration, schema, None)
+}
+pub fn check_files_with_network(
+    configuration: &Path,
+    schema: &Path,
+    settings: NetworkSettings,
+) -> std::result::Result<(), Error> {
+    check_files_inner(configuration, schema, Some(settings))
+}
+fn check_files_inner(
+    configuration: &Path,
+    schema: &Path,
+    network: Option<NetworkSettings>,
+) -> std::result::Result<(), Error> {
     let format = files::format(configuration)?;
     let bytes = files::bytes(configuration)?;
     let value = match format {
@@ -41,14 +61,19 @@ pub fn check_files(configuration: &Path, schema: &Path) -> std::result::Result<(
     };
     // Native custom schemas are JSON irrespective of the schema file suffix.
     let schema = json(&files::bytes(schema)?)?;
-    run(value, schema, true)
+    run(value, schema, true, network)
 }
 
 pub fn validate(value: Value, schema: Value) -> std::result::Result<(), Error> {
-    run(value, schema, false)
+    run(value, schema, false, None)
 }
 
-fn run(mut value: Value, mut schema: Value, files: bool) -> std::result::Result<(), Error> {
+fn run(
+    mut value: Value,
+    mut schema: Value,
+    files: bool,
+    network: Option<NetworkSettings>,
+) -> std::result::Result<(), Error> {
     budget(&value)?;
     budget(&schema)?;
     normalize_numbers(&mut value)?;
@@ -56,6 +81,7 @@ fn run(mut value: Value, mut schema: Value, files: bool) -> std::result::Result<
     let result = (|| {
         require(value.is_object() && schema.is_object())?;
         let mut resources = resources::Resources::new(files)?;
+        resources.network = network;
         let mut remaining = 2_000_000;
         loop {
             let mut evaluator = Evaluator::new(&schema, &resources, remaining)?;

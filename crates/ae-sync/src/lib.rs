@@ -14,7 +14,7 @@ pub mod conductor;
 pub mod dry_run;
 pub mod events;
 pub mod gossip;
-mod http;
+pub mod http;
 pub mod keys;
 pub mod maintenance;
 pub mod network;

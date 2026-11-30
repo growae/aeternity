@@ -1,4 +1,4 @@
-//! Offline file checking shared by the standalone and release entry points.
+//! File checking shared by the standalone and release entry points.
 use super::Source;
 use std::{ffi::OsString, io::Write, path::PathBuf, process::ExitCode};
 

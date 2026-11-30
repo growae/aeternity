@@ -7,9 +7,9 @@ mod unix;
 #[cfg(windows)]
 mod windows;
 #[cfg(unix)]
-pub(crate) use unix::Child;
+pub use unix::Child;
 #[cfg(windows)]
-pub(crate) use windows::Child;
+pub use windows::Child;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Operation {
