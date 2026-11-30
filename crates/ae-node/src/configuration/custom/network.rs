@@ -8,6 +8,7 @@ use std::{
     time::Duration,
 };
 mod client;
+mod response;
 mod trust;
 
 const REQUEST_BYTES: usize = 256 << 10;

@@ -1,7 +1,7 @@
 // OTP26 httpc redirect/status behavior, Copyright Ericsson AB 2004-2024.
 // Apache-2.0: LICENSE-APACHE-2.0. Modified: owned worker, bounded resources,
 // verified Rustls transport and no cross-origin credential forwarding.
-use ae_sync::http::{self, ReadPolicy};
+use ae_sync::http;
 use base64::{Engine, engine::general_purpose::STANDARD};
 use std::{net::ToSocketAddrs, path::PathBuf, sync::Arc, time::Duration};
 use tokio::io::{AsyncRead, AsyncWrite};
@@ -233,18 +233,11 @@ impl Client {
             http::write(&mut stream, request.as_bytes())
                 .await
                 .map_err(http_error)?;
-            let received = http::read_with_policy(
+            let received = super::response::read(
                 &mut stream,
                 &http::Limits {
                     header_bytes: 64 << 10,
                     body_bytes: remaining,
-                },
-                ReadPolicy {
-                    raw_content_encoding: true,
-                    identical_content_lengths: true,
-                    ignore_surplus: true,
-                    interim_responses: 16,
-                    retry_after: true,
                 },
             )
             .await
@@ -269,7 +262,11 @@ impl Client {
                 if retry.len() >= 3 {
                     return Err(Error::Invalid);
                 }
-                let seconds: u64 = retry.parse().map_err(|_| Error::Invalid)?;
+                let seconds = retry
+                    .parse::<i64>()
+                    .ok()
+                    .and_then(|n| u64::try_from(n).ok())
+                    .ok_or(Error::Invalid)?;
                 if retries == 16 {
                     return Err(Error::Limit);
                 }

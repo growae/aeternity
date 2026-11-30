@@ -224,6 +224,8 @@ impl Server {
 mod address;
 #[path = "schema_http/session.rs"]
 mod session;
+#[path = "schema_http/wire.rs"]
+mod wire;
 impl Drop for Server {
     fn drop(&mut self) {
         self.stop.store(true, Ordering::Release);
