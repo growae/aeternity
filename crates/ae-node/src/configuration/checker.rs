@@ -4,7 +4,10 @@ use std::{ffi::OsString, io::Write, path::PathBuf, process::ExitCode};
 
 #[derive(Debug)]
 pub enum Arguments {
-    File(PathBuf),
+    File {
+        path: PathBuf,
+        schema: Option<PathBuf>,
+    },
     Help,
     Usage,
 }
@@ -15,13 +18,17 @@ impl Arguments {
         let Some(file) = args.next() else {
             return Self::Usage;
         };
+        let schema = args.next().map(PathBuf::from);
         if args.next().is_some() {
             return Self::Usage;
         }
-        if matches!(file.to_str(), Some("--help" | "-h")) {
+        if schema.is_none() && matches!(file.to_str(), Some("--help" | "-h")) {
             Self::Help
         } else {
-            Self::File(file.into())
+            Self::File {
+                path: file.into(),
+                schema,
+            }
         }
     }
 }
@@ -35,12 +42,17 @@ pub enum Interface {
 pub fn run(arguments: Arguments, interface: Interface) -> ExitCode {
     let release = matches!(interface, Interface::Release);
     let (code, output, diagnostic) = match arguments {
-        Arguments::File(path) => match (Source {
-            path,
-            deprecated: false,
-        })
-        .read()
-        {
+        Arguments::File { path, schema } => match schema.map_or_else(
+            || {
+                (Source {
+                    path: path.clone(),
+                    deprecated: false,
+                })
+                .read()
+                .map(|_| ())
+            },
+            |schema| super::custom::check_files(&path, &schema),
+        ) {
             Ok(_) => (
                 0,
                 if release {
@@ -61,12 +73,10 @@ pub fn run(arguments: Arguments, interface: Interface) -> ExitCode {
             } else {
                 2
             };
-            // Custom-schema validation remains a separate compatibility
-            // boundary; never accept and silently ignore a second argument.
             let usage = if release {
-                "Usage: ae-node check_config FILE.json|FILE.yaml\n"
+                "Usage: ae-node check_config FILE.json|FILE.yaml [SCHEMA.json]\n"
             } else {
-                "Usage: ae-check-config FILE.json|FILE.yaml\n"
+                "Usage: ae-check-config FILE.json|FILE.yaml [SCHEMA.json]\n"
             };
             let usage =
                 format!("{usage}Validate a node configuration file without starting services.\n");

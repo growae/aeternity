@@ -337,8 +337,7 @@ fn release_checker_matches_native_exit_status_without_loading_environment_or_dat
             }
             assert!(command.arg(flag).output().unwrap().status.success());
         }
-        // A custom schema must not be silently ignored before its historical
-        // draft semantics are implemented.
+        // A supplied schema must be read rather than silently ignored.
         let mut command = Command::new(executable);
         if executable == env!("CARGO_BIN_EXE_ae-node") {
             command.arg("check_config");

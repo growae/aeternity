@@ -92,11 +92,17 @@ impl Source {
     }
 }
 pub fn read(path: &Path) -> Result<Configuration, Error> {
-    let format = match path.extension().and_then(|s| s.to_str()) {
-        Some("json") => Format::Json,
-        Some("yaml") => Format::Yaml,
-        _ => return Err(Error::Format),
-    };
+    let format = format(path)?;
+    Configuration::parse(&bytes(path)?, format)
+}
+pub(super) fn format(path: &Path) -> Result<Format, Error> {
+    match path.extension().and_then(|s| s.to_str()) {
+        Some("json") => Ok(Format::Json),
+        Some("yaml") => Ok(Format::Yaml),
+        _ => Err(Error::Format),
+    }
+}
+pub(super) fn bytes(path: &Path) -> Result<Vec<u8>, Error> {
     // Nonblocking open prevents named pipes from hanging the config checker.
     #[cfg(unix)]
     let file: File = rustix::fs::open(
@@ -119,5 +125,8 @@ pub fn read(path: &Path) -> Result<Configuration, Error> {
     file.take((MAX_BYTES + 1) as u64)
         .read_to_end(&mut bytes)
         .map_err(|e| Error::Io(e.kind()))?;
-    Configuration::parse(&bytes, format)
+    if bytes.len() > MAX_BYTES {
+        return Err(Error::Limit("input bytes"));
+    }
+    Ok(bytes)
 }
