@@ -1,6 +1,7 @@
 // Bounded ordered ingress for the live Stratum transport. Accounting is
 // durable before a positive miner response. Mining adds joined chain admission.
 pub mod configured;
+pub mod deploy;
 pub mod mining;
 use ae_storage::{
     Database,

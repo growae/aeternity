@@ -3,6 +3,7 @@
 // Transport, persistence and node admission are separate.
 pub mod accounting;
 pub mod candidate;
+pub mod deploy;
 pub mod ingress;
 pub mod job;
 pub mod nonce;

@@ -6,6 +6,8 @@ use ae_node::{
 use ae_tx::{CanonicalTransaction, ContractTransaction, SignedTransaction};
 use ae_types::{ContractPublicKey, Id, IdTag};
 use std::sync::Arc;
+#[path = "payout/deployment.rs"]
+mod deployment;
 #[path = "payout/standalone.rs"]
 mod standalone;
 
@@ -238,21 +240,6 @@ fn deploy(
         contract,
     )
 }
-fn post(app: &App, tx: &SignedTransaction<ContractTransaction>) {
-    let body = json!({"tx":api::encode(api::ApiType::Transaction,&tx.encode())}).to_string();
-    let (code, response) = request(
-        app.address(),
-        &format!(
-            "POST /v3/transactions HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
-            body.len()
-        ),
-    );
-    assert_eq!(code, 200, "{response}");
-    assert_eq!(
-        response["tx_hash"],
-        api::encode(api::ApiType::TxHash, tx.hash().as_ref())
-    );
-}
 fn included(app: &App, hash: Hash256) -> Value {
     let path = format!(
         "/v3/transactions/{}",
@@ -419,10 +406,11 @@ fn payout(on_demand: bool, reward_delay: u64) {
     cfg["mining"]["micro_block_cycle"] = json!(100);
     lab.write("node.json", &cfg);
     let remote = peer_key(&lab);
-    let (create, contract) = deploy(&secret);
     let app = App::start(&lab, None);
     let peer = advance(&app, remote);
-    post(&app, &create);
+    let deployed = deployment::submit(&app, &secret);
+    let create = deployed.transaction;
+    let contract = deployed.contract;
     assert_eq!(included(&app, create.hash())["block_height"], 1);
     let deployed = read(
         app.address(),
