@@ -22,7 +22,7 @@ pub(super) struct Resources {
     attempts: usize,
     observations: RefCell<Vec<Observation>>,
     pub(super) network: Option<network::Settings>,
-    network_deadline: Option<std::time::Instant>,
+    network_session: Option<network::Session>,
     #[cfg(test)]
     pub fixed: Option<Map<String, Value>>,
 }
@@ -48,7 +48,7 @@ impl Resources {
             attempts: 0,
             observations: RefCell::new(Vec::new()),
             network: None,
-            network_deadline: None,
+            network_session: None,
             #[cfg(test)]
             fixed: None,
         })
@@ -141,12 +141,13 @@ impl Resources {
             if self.network.is_none() {
                 self.network = Some(network::Settings::installed()?);
             }
-            let settings = self.network.as_ref().unwrap();
-            settings.validate()?;
-            let deadline = *self
-                .network_deadline
-                .get_or_insert_with(|| std::time::Instant::now() + settings.timeout);
-            network::fetch(&source, MAX_BYTES - self.bytes, settings, deadline)?
+            if self.network_session.is_none() {
+                self.network_session = Some(network::Session::new(self.network.as_ref().unwrap())?);
+            }
+            self.network_session
+                .as_mut()
+                .unwrap()
+                .fetch(&source, MAX_BYTES - self.bytes)?
         } else if key.starts_with("file://") {
             let path = source.strip_prefix("file://").ok_or(Failure::Invalid)?;
             files::bytes(Path::new(path)).map_err(file_error)?
@@ -191,6 +192,13 @@ impl Resources {
         };
         map.insert(tag.into(), Value::String(id.clone()));
         self.documents.insert(source, Document { id, schema });
+        Ok(())
+    }
+
+    pub(super) fn finish(&mut self) -> Result<()> {
+        if let Some(session) = self.network_session.take() {
+            session.finish()?;
+        }
         Ok(())
     }
 }

@@ -82,16 +82,20 @@ fn run(
         require(value.is_object() && schema.is_object())?;
         let mut resources = resources::Resources::new(files)?;
         resources.network = network;
-        let mut remaining = 2_000_000;
-        loop {
-            let mut evaluator = Evaluator::new(&schema, &resources, remaining)?;
-            let result = evaluator.check(&value, &schema, 0, false);
-            remaining = evaluator.remaining;
-            match result {
-                Err(Failure::NeedResource(key)) => resources.fetch(&key, &mut remaining)?,
-                result => break result,
+        let result = (|| {
+            let mut remaining = 2_000_000;
+            loop {
+                let mut evaluator = Evaluator::new(&schema, &resources, remaining)?;
+                let result = evaluator.check(&value, &schema, 0, false);
+                remaining = evaluator.remaining;
+                match result {
+                    Err(Failure::NeedResource(key)) => resources.fetch(&key, &mut remaining)?,
+                    result => break result,
+                }
             }
-        }
+        })();
+        resources.finish()?;
+        result
     })();
     result.map_err(|error| match error {
         Failure::Limit(limit) => Error::Limit(limit),

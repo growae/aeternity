@@ -63,6 +63,7 @@ fn response(status: u16, body: &[u8]) -> Vec<u8> {
 }
 trait Stream: Read + Write {}
 impl<T: Read + Write> Stream for T {}
+type RequestHook = Box<dyn Fn(&str) + Send>;
 struct Server {
     stop: Arc<AtomicBool>,
     task: Option<thread::JoinHandle<()>>,
@@ -84,6 +85,16 @@ impl Server {
         routes: BTreeMap<String, Vec<u8>>,
         replacements: Vec<(String, String)>,
         sequences: BTreeMap<String, Vec<Vec<u8>>>,
+    ) -> Self {
+        Self::with_hook(listener, tls, routes, replacements, sequences, None)
+    }
+    fn with_hook(
+        listener: TcpListener,
+        tls: bool,
+        routes: BTreeMap<String, Vec<u8>>,
+        replacements: Vec<(String, String)>,
+        sequences: BTreeMap<String, Vec<Vec<u8>>>,
+        hook: Option<RequestHook>,
     ) -> Self {
         let stop = Arc::new(AtomicBool::new(false));
         let stopped = stop.clone();
@@ -164,6 +175,9 @@ impl Server {
                     continue;
                 };
                 log.lock().unwrap().push(request.clone());
+                if let Some(hook) = &hook {
+                    hook(path);
+                }
                 if path == "/stall" {
                     thread::sleep(Duration::from_millis(500));
                     continue;
@@ -205,6 +219,9 @@ impl Server {
         }
     }
 }
+
+#[path = "schema_http/session.rs"]
+mod session;
 impl Drop for Server {
     fn drop(&mut self) {
         self.stop.store(true, Ordering::Release);

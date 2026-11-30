@@ -1,0 +1,158 @@
+[
+  {
+    "name": "http-200-empty",
+    "scheme": "http",
+    "status": 200,
+    "mutation": "empty",
+    "result": {
+      "cache_retained_after_reload_failure": true,
+      "name": "http-200-empty",
+      "ok": true,
+      "reload_ok": false,
+      "snapshot_equal": true
+    }
+  },
+  {
+    "name": "http-200-invalid",
+    "scheme": "http",
+    "status": 200,
+    "mutation": "invalid",
+    "result": {
+      "cache_retained_after_reload_failure": true,
+      "name": "http-200-invalid",
+      "ok": true,
+      "reload_ok": false,
+      "snapshot_equal": true
+    }
+  },
+  {
+    "name": "http-200-remove",
+    "scheme": "http",
+    "status": 200,
+    "mutation": "remove",
+    "result": {
+      "cache_retained_after_reload_failure": true,
+      "name": "http-200-remove",
+      "ok": true,
+      "reload_ok": false,
+      "snapshot_equal": true
+    }
+  },
+  {
+    "name": "http-404-empty",
+    "scheme": "http",
+    "status": 404,
+    "mutation": "empty",
+    "result": {
+      "cache_retained_after_reload_failure": true,
+      "name": "http-404-empty",
+      "ok": true,
+      "reload_ok": false,
+      "snapshot_equal": true
+    }
+  },
+  {
+    "name": "http-404-invalid",
+    "scheme": "http",
+    "status": 404,
+    "mutation": "invalid",
+    "result": {
+      "cache_retained_after_reload_failure": true,
+      "name": "http-404-invalid",
+      "ok": true,
+      "reload_ok": false,
+      "snapshot_equal": true
+    }
+  },
+  {
+    "name": "http-404-remove",
+    "scheme": "http",
+    "status": 404,
+    "mutation": "remove",
+    "result": {
+      "cache_retained_after_reload_failure": true,
+      "name": "http-404-remove",
+      "ok": true,
+      "reload_ok": false,
+      "snapshot_equal": true
+    }
+  },
+  {
+    "name": "https-200-empty",
+    "scheme": "https",
+    "status": 200,
+    "mutation": "empty",
+    "result": {
+      "cache_retained_after_reload_failure": true,
+      "name": "https-200-empty",
+      "ok": true,
+      "reload_ok": false,
+      "snapshot_equal": true
+    }
+  },
+  {
+    "name": "https-200-invalid",
+    "scheme": "https",
+    "status": 200,
+    "mutation": "invalid",
+    "result": {
+      "cache_retained_after_reload_failure": true,
+      "name": "https-200-invalid",
+      "ok": true,
+      "reload_ok": false,
+      "snapshot_equal": true
+    }
+  },
+  {
+    "name": "https-200-remove",
+    "scheme": "https",
+    "status": 200,
+    "mutation": "remove",
+    "result": {
+      "cache_retained_after_reload_failure": true,
+      "name": "https-200-remove",
+      "ok": true,
+      "reload_ok": false,
+      "snapshot_equal": true
+    }
+  },
+  {
+    "name": "https-404-empty",
+    "scheme": "https",
+    "status": 404,
+    "mutation": "empty",
+    "result": {
+      "cache_retained_after_reload_failure": true,
+      "name": "https-404-empty",
+      "ok": true,
+      "reload_ok": false,
+      "snapshot_equal": true
+    }
+  },
+  {
+    "name": "https-404-invalid",
+    "scheme": "https",
+    "status": 404,
+    "mutation": "invalid",
+    "result": {
+      "cache_retained_after_reload_failure": true,
+      "name": "https-404-invalid",
+      "ok": true,
+      "reload_ok": false,
+      "snapshot_equal": true
+    }
+  },
+  {
+    "name": "https-404-remove",
+    "scheme": "https",
+    "status": 404,
+    "mutation": "remove",
+    "result": {
+      "cache_retained_after_reload_failure": true,
+      "name": "https-404-remove",
+      "ok": true,
+      "reload_ok": false,
+      "snapshot_equal": true
+    }
+  }
+]
