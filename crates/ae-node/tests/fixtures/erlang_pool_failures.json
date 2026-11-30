@@ -1,0 +1,272 @@
+{
+  "rows": [
+    {
+      "count": 1,
+      "enabled": true,
+      "reason": "custom",
+      "removed": true,
+      "limit": -115792089237316195423570985008687907853269984665640564039457584007913129639936,
+      "specific": {},
+      "threshold": -115792089237316195423570985008687907853269984665640564039457584007913129639936
+    },
+    {
+      "count": 2,
+      "enabled": true,
+      "reason": "custom",
+      "removed": true,
+      "limit": -115792089237316195423570985008687907853269984665640564039457584007913129639936,
+      "specific": {},
+      "threshold": -115792089237316195423570985008687907853269984665640564039457584007913129639936
+    },
+    {
+      "count": 3,
+      "enabled": true,
+      "reason": "custom",
+      "removed": true,
+      "limit": -115792089237316195423570985008687907853269984665640564039457584007913129639936,
+      "specific": {},
+      "threshold": -115792089237316195423570985008687907853269984665640564039457584007913129639936
+    },
+    {
+      "count": 1,
+      "enabled": true,
+      "reason": "custom",
+      "removed": true,
+      "limit": -1,
+      "specific": {},
+      "threshold": -1
+    },
+    {
+      "count": 2,
+      "enabled": true,
+      "reason": "custom",
+      "removed": true,
+      "limit": -1,
+      "specific": {},
+      "threshold": -1
+    },
+    {
+      "count": 3,
+      "enabled": true,
+      "reason": "custom",
+      "removed": true,
+      "limit": -1,
+      "specific": {},
+      "threshold": -1
+    },
+    {
+      "count": 1,
+      "enabled": true,
+      "reason": "custom",
+      "removed": true,
+      "limit": 0,
+      "specific": {},
+      "threshold": 0
+    },
+    {
+      "count": 2,
+      "enabled": true,
+      "reason": "custom",
+      "removed": true,
+      "limit": 0,
+      "specific": {},
+      "threshold": 0
+    },
+    {
+      "count": 3,
+      "enabled": true,
+      "reason": "custom",
+      "removed": true,
+      "limit": 0,
+      "specific": {},
+      "threshold": 0
+    },
+    {
+      "count": 1,
+      "enabled": true,
+      "reason": "custom",
+      "removed": true,
+      "limit": 1,
+      "specific": {},
+      "threshold": 1
+    },
+    {
+      "count": 2,
+      "enabled": true,
+      "reason": "custom",
+      "removed": true,
+      "limit": 1,
+      "specific": {},
+      "threshold": 1
+    },
+    {
+      "count": 3,
+      "enabled": true,
+      "reason": "custom",
+      "removed": true,
+      "limit": 1,
+      "specific": {},
+      "threshold": 1
+    },
+    {
+      "count": 1,
+      "enabled": true,
+      "reason": "custom",
+      "removed": false,
+      "limit": 3,
+      "specific": {},
+      "threshold": 3
+    },
+    {
+      "count": 2,
+      "enabled": true,
+      "reason": "custom",
+      "removed": false,
+      "limit": 3,
+      "specific": {},
+      "threshold": 3
+    },
+    {
+      "count": 3,
+      "enabled": true,
+      "reason": "custom",
+      "removed": true,
+      "limit": 3,
+      "specific": {},
+      "threshold": 3
+    },
+    {
+      "count": 1,
+      "enabled": true,
+      "reason": "custom",
+      "removed": false,
+      "limit": 18446744073709551616,
+      "specific": {},
+      "threshold": 18446744073709551616
+    },
+    {
+      "count": 2,
+      "enabled": true,
+      "reason": "custom",
+      "removed": false,
+      "limit": 18446744073709551616,
+      "specific": {},
+      "threshold": 18446744073709551616
+    },
+    {
+      "count": 3,
+      "enabled": true,
+      "reason": "custom",
+      "removed": false,
+      "limit": 18446744073709551616,
+      "specific": {},
+      "threshold": 18446744073709551616
+    },
+    {
+      "count": 1,
+      "enabled": true,
+      "reason": "custom",
+      "removed": false,
+      "limit": 115792089237316195423570985008687907853269984665640564039457584007913129639936,
+      "specific": {},
+      "threshold": 115792089237316195423570985008687907853269984665640564039457584007913129639936
+    },
+    {
+      "count": 2,
+      "enabled": true,
+      "reason": "custom",
+      "removed": false,
+      "limit": 115792089237316195423570985008687907853269984665640564039457584007913129639936,
+      "specific": {},
+      "threshold": 115792089237316195423570985008687907853269984665640564039457584007913129639936
+    },
+    {
+      "count": 3,
+      "enabled": true,
+      "reason": "custom",
+      "removed": false,
+      "limit": 115792089237316195423570985008687907853269984665640564039457584007913129639936,
+      "specific": {},
+      "threshold": 115792089237316195423570985008687907853269984665640564039457584007913129639936
+    },
+    {
+      "count": 1,
+      "enabled": false,
+      "reason": "custom",
+      "removed": false,
+      "limit": null,
+      "specific": {},
+      "threshold": -115792089237316195423570985008687907853269984665640564039457584007913129639936
+    },
+    {
+      "count": 1,
+      "enabled": true,
+      "reason": "custom",
+      "removed": true,
+      "limit": -2,
+      "specific": {
+        "custom": -2
+      },
+      "threshold": 115792089237316195423570985008687907853269984665640564039457584007913129639936
+    },
+    {
+      "count": 1,
+      "enabled": true,
+      "reason": "custom",
+      "removed": false,
+      "limit": 115792089237316195423570985008687907853269984665640564039457584007913129639936,
+      "specific": {
+        "custom": 115792089237316195423570985008687907853269984665640564039457584007913129639936
+      },
+      "threshold": -115792089237316195423570985008687907853269984665640564039457584007913129639936
+    },
+    {
+      "count": 1,
+      "enabled": true,
+      "reason": "invalid_name",
+      "removed": true,
+      "limit": -1,
+      "specific": {},
+      "threshold": -1
+    },
+    {
+      "count": 1,
+      "enabled": true,
+      "reason": "invalid_name",
+      "removed": true,
+      "limit": 0,
+      "specific": {},
+      "threshold": 0
+    },
+    {
+      "count": 1,
+      "enabled": true,
+      "reason": "unknown",
+      "removed": false,
+      "limit": 115792089237316195423570985008687907853269984665640564039457584007913129639936,
+      "specific": {
+        "fallback": 115792089237316195423570985008687907853269984665640564039457584007913129639936
+      },
+      "threshold": -1
+    }
+  ],
+  "bare": {
+    "first": 7,
+    "after_patch": 7,
+    "after_owner_exit": -9,
+    "owner_is_first_reader": true,
+    "table_gone_after_owner_exit": true
+  },
+  "full_node": false,
+  "lifecycle": {
+    "after_application_restart": -3,
+    "after_patch": 2,
+    "after_unload_reload": 115792089237316195423570985008687907853269984665640564039457584007913129639936,
+    "after_worker_replacement": 2,
+    "new_owner": true,
+    "owner_not_caller": true,
+    "owner_survived_workers": true,
+    "table_gone_after_application_stop": true,
+    "warm_before_worker": true
+  }
+}

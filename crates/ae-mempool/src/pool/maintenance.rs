@@ -1,12 +1,13 @@
 use super::*;
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FailureSettings {
     pub enabled: bool,
-    pub common: BTreeMap<String, u64>,
-    pub transactions: BTreeMap<String, BTreeMap<String, u64>>,
+    pub common: BTreeMap<String, BigInt>,
+    pub transactions: BTreeMap<String, BTreeMap<String, BigInt>>,
 }
 impl FailureSettings {
-    pub fn limit(&self, kind: &str, reason: &str) -> Option<u64> {
+    pub fn limit(&self, kind: &str, reason: &str) -> Option<&BigInt> {
+        static FALLBACK: std::sync::LazyLock<BigInt> = std::sync::LazyLock::new(|| 20.into());
         if !self.enabled {
             return None;
         }
@@ -16,8 +17,7 @@ impl FailureSettings {
             .or_else(|| self.common.get(reason))
             .or_else(|| specific.and_then(|m| m.get("fallback")))
             .or_else(|| self.common.get("fallback"))
-            .copied()
-            .or(Some(20))
+            .or(Some(&FALLBACK))
     }
     pub fn reason<'a>(&self, tag: &'a str, tuple: bool) -> &'a str {
         if tuple && matches!(tag, "bad_label" | "invalid_codepoint") {
@@ -41,7 +41,7 @@ impl Pool {
     pub fn update_gc_height(&mut self, local: u64, target: u64) {
         self.gc_height = self.gc_height.max(local).max(target);
     }
-    pub fn record_failure(&mut self, hash: Hash256, limit: Option<u64>) -> Result<bool, Error> {
+    pub fn record_failure(&mut self, hash: Hash256, limit: Option<&BigInt>) -> Result<bool, Error> {
         let Some((_, key)) = self.gc.get(&hash) else {
             return Ok(false);
         };
@@ -52,7 +52,7 @@ impl Pool {
             .or_else(|| self.active.get_mut(&key))
             .ok_or(Error::NotFound)?;
         let next = entry.failures.checked_add(1).ok_or(Error::ResourceLimit)?;
-        if limit.is_some_and(|l| next >= l) {
+        if limit.is_some_and(|l| BigInt::from(next) >= *l) {
             self.remove(&key);
             Ok(true)
         } else {

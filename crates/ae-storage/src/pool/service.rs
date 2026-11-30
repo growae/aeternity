@@ -233,6 +233,7 @@ impl Service {
         }
         let live = {
             config.policy = db.pool_policy(&config.policy)?;
+            config.failures = db.pool_failures(&config.failures)?;
             let stored = db.pool_view()?;
             let live = restore(&stored, &config)?;
             db.commit_pool(&stored, Default::default(), config.commit_bytes, || Ok(()))?;
@@ -252,6 +253,7 @@ impl Service {
     pub fn recover(&mut self, mut config: Config) -> Result<(), Failure> {
         let db = self.db.clone();
         config.policy = db.pool_policy(&config.policy)?;
+        config.failures = db.pool_failures(&config.failures)?;
         let stored = db.pool_view()?;
         let live = restore(&stored, &config)?;
         db.commit_pool(&stored, Default::default(), config.commit_bytes, || Ok(()))?;

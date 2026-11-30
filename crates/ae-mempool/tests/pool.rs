@@ -421,10 +421,14 @@ fn failure_limits_match_original_schema_defaults_and_overrides() {
     };
     let overrides = FailureSettings {
         enabled: true,
-        common: [("fallback".into(), 17), ("insufficient_funds".into(), 3)].into(),
+        common: [
+            ("fallback".into(), 17.into()),
+            ("insufficient_funds".into(), 3.into()),
+        ]
+        .into(),
         transactions: [(
             "spend_tx".into(),
-            [("fallback".into(), 7), ("crash".into(), 2)].into(),
+            [("fallback".into(), 7.into()), ("crash".into(), 2.into())].into(),
         )]
         .into(),
     };
@@ -441,7 +445,7 @@ fn failure_limits_match_original_schema_defaults_and_overrides() {
         );
         assert_eq!(
             settings.limit(row["kind"].as_str().unwrap(), reason),
-            row["limit"].as_u64(),
+            row["limit"].as_u64().map(num_bigint::BigInt::from).as_ref(),
             "limit {i}"
         );
     }

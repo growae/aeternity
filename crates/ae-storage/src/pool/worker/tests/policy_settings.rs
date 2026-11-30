@@ -1,6 +1,167 @@
 use super::*;
 
 #[test]
+fn application_failure_source_overrides_start_and_recovery_inputs_atomically() {
+    use crate::pool::{ConfigurationError, ConfigurationSource};
+    use std::sync::atomic::{AtomicBool, Ordering};
+    struct Source {
+        policy: Arc<policy::Config>,
+        failures: Arc<policy::FailureSettings>,
+        closed: AtomicBool,
+    }
+    impl ConfigurationSource for Source {
+        fn read(&self) -> Result<Arc<policy::Config>, ConfigurationError> {
+            Ok(self.policy.clone())
+        }
+        fn failure_settings(
+            &self,
+        ) -> Result<Option<Arc<policy::FailureSettings>>, ConfigurationError> {
+            if self.closed.load(Ordering::SeqCst) {
+                Err(ConfigurationError::Closed)
+            } else {
+                Ok(Some(self.failures.clone()))
+            }
+        }
+        fn set_miner_gas_price(&self, _: ae_types::Unsigned) -> Result<u64, ConfigurationError> {
+            Err(ConfigurationError::Invalid)
+        }
+    }
+    let temp = Temp::new();
+    let db = database(&temp);
+    let source = Arc::new(Source {
+        policy: Arc::new(config().policy),
+        failures: Arc::new(policy::FailureSettings {
+            enabled: true,
+            common: [("fallback".into(), 2.into())].into(),
+            transactions: Default::default(),
+        }),
+        closed: AtomicBool::new(false),
+    });
+    db.bind_pool_configuration(source.clone()).unwrap();
+    let mut supplied = config();
+    supplied.failures.enabled = false;
+    let worker = Worker::spawn(
+        db.clone(),
+        NetworkProfile::mainnet(),
+        supplied.clone(),
+        settings(),
+    )
+    .unwrap();
+    let client = worker.client();
+    client.force_push(tx()).unwrap().wait().unwrap();
+    assert!(
+        !client
+            .record_failure(tx().hash(), "unknown".into(), false)
+            .unwrap()
+            .wait()
+            .unwrap()
+    );
+    client.recover(supplied.clone()).unwrap().wait().unwrap();
+    assert!(
+        !client
+            .record_failure(tx().hash(), "unknown".into(), false)
+            .unwrap()
+            .wait()
+            .unwrap()
+    );
+    let revision = db.pool_view().unwrap().revision;
+    source.closed.store(true, Ordering::SeqCst);
+    assert_eq!(
+        client.recover(supplied.clone()).unwrap().wait(),
+        Err(Error::Service(crate::pool::Failure::Configuration(
+            ConfigurationError::Closed
+        )))
+    );
+    assert_eq!(db.pool_view().unwrap().revision, revision);
+    source.closed.store(false, Ordering::SeqCst);
+    assert!(
+        client
+            .record_failure(tx().hash(), "unknown".into(), false)
+            .unwrap()
+            .wait()
+            .unwrap()
+    );
+    worker.shutdown().unwrap();
+    let worker = Worker::spawn(db, NetworkProfile::mainnet(), supplied, settings()).unwrap();
+    let client = worker.client();
+    client.force_push(tx()).unwrap().wait().unwrap();
+    assert!(
+        !client
+            .record_failure(tx().hash(), "unknown".into(), false)
+            .unwrap()
+            .wait()
+            .unwrap()
+    );
+    assert!(
+        client
+            .record_failure(tx().hash(), "unknown".into(), false)
+            .unwrap()
+            .wait()
+            .unwrap()
+    );
+    worker.shutdown().unwrap();
+}
+
+#[test]
+fn failure_threshold_magnitudes_are_charged_before_queue_admission() {
+    let temp = Temp::new();
+    let db = database(&temp);
+    let limits = Settings {
+        single_request_bytes: 4096,
+        ..settings()
+    };
+    let worker = Worker::spawn(db, NetworkProfile::mainnet(), config(), limits).unwrap();
+    let client = worker.client();
+    let mut failures = policy::FailureSettings {
+        enabled: true,
+        common: Default::default(),
+        transactions: Default::default(),
+    };
+    let threshold = num_bigint::BigInt::from(1) << 4096usize;
+    failures.common.insert("wide".into(), threshold.clone());
+    failures.transactions.insert(
+        "spend_tx".into(),
+        [("specific".into(), -threshold.clone())].into(),
+    );
+    let cfg = config().policy;
+    let expected = BASE_WEIGHT
+        + cfg.nonce_baseline.as_bytes().len()
+        + cfg.nonce_offset.as_bytes().len()
+        + cfg.maximum_auth_gas.as_bytes().len()
+        + cfg.minimum_miner_gas_price.as_bytes().len()
+        + policy::integer_bytes(&cfg.tx_ttl)
+        + policy::integer_bytes(&cfg.future_nonce_ttl)
+        + policy::integer_bytes(&cfg.invalid_tx_ttl)
+        + 3 * 64
+        + failures.common.keys().next().unwrap().capacity()
+        + failures.transactions.keys().next().unwrap().capacity()
+        + failures.transactions["spend_tx"]
+            .keys()
+            .next()
+            .unwrap()
+            .capacity()
+        + 2 * policy::integer_bytes(&threshold);
+    let (release, first) = gate(&client);
+    let second = client.reconfigure(cfg.clone(), failures.clone()).unwrap();
+    assert_eq!(client.info().retained_request_bytes, BASE_WEIGHT + expected);
+    let submitted = client.info().submitted;
+    failures
+        .common
+        .insert("wide".into(), num_bigint::BigInt::from(1) << 65536usize);
+    assert_eq!(
+        client.reconfigure(cfg, failures).err(),
+        Some(Error::RequestTooLarge)
+    );
+    assert_eq!(client.info().submitted, submitted);
+    assert_eq!(client.info().retained_request_bytes, BASE_WEIGHT + expected);
+    release.send(()).unwrap();
+    first.wait().unwrap();
+    second.wait().unwrap();
+    until(&client, |i| i.retained_request_bytes == 0);
+    worker.shutdown().unwrap();
+}
+
+#[test]
 fn settings_reads_follow_committed_reconfiguration_and_recovery_without_writes() {
     let temp = Temp::new();
     let db = database(&temp);

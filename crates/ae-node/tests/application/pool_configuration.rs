@@ -8,6 +8,8 @@ use ae_node::{
 use ae_storage::pool::{ConfigurationError, ConfigurationSource, Failure, worker};
 use ae_tx::CanonicalTransaction;
 use std::sync::Arc;
+#[path = "pool_configuration/failures.rs"]
+mod failures;
 
 fn pool(running: &application::Running) -> worker::Client {
     running

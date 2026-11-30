@@ -112,18 +112,10 @@ fn original_core_consumer_defaults_precedence_merges_and_tree_expansion() {
         let got = Core::resolve(&resolved, Path::new("/startup"));
         // These are native lookup values outside the existing typed owners'
         // domain. They are rejected, not coerced or called equivalent startup.
-        match name {
-            "negative-runtime-values" => {
-                assert!(matches!(got, Err(Error::Range("nonce_baseline"))));
-                boundaries += 1;
-                continue;
-            }
-            "failure-negative-values" => {
-                assert!(matches!(got, Err(Error::Range("tx_failures"))));
-                boundaries += 1;
-                continue;
-            }
-            _ => (),
+        if name == "negative-runtime-values" {
+            assert!(matches!(got, Err(Error::Range("nonce_baseline"))));
+            boundaries += 1;
+            continue;
         }
         let got = got.unwrap_or_else(|e| panic!("{name}: {e:?}"));
         let want = &c["result"];
@@ -178,12 +170,18 @@ fn original_core_consumer_defaults_precedence_merges_and_tree_expansion() {
             "{name}"
         );
         assert_eq!(
-            json!(failures.common),
+            thresholds(&failures.common),
             expected.remove("common").unwrap(),
             "{name}"
         );
         assert_eq!(
-            json!(failures.transactions),
+            Value::Object(
+                failures
+                    .transactions
+                    .iter()
+                    .map(|(k, v)| (k.clone(), thresholds(v)))
+                    .collect()
+            ),
             Value::Object(expected),
             "{name}"
         );
@@ -219,9 +217,9 @@ fn original_core_consumer_defaults_precedence_merges_and_tree_expansion() {
         }
         comparisons += 1;
     }
-    assert_eq!((comparisons, boundaries, schema_boundaries), (42, 2, 1));
+    assert_eq!((comparisons, boundaries, schema_boundaries), (43, 1, 1));
     println!(
-        "Core configuration: 42 native policy/merge/GC comparisons, two typed-owner boundaries and one schema rejection"
+        "Core configuration: 43 native policy/merge/GC comparisons, one typed-owner boundary and one schema rejection"
     );
 }
 #[test]
@@ -368,4 +366,79 @@ fn idle_cache_configuration_keeps_binding_hard_limit_and_incarnation_rules() {
         control.configure_idle(1),
         Err(CacheConfigurationError::Lifecycle(LifecycleError::Closed))
     );
+}
+
+fn thresholds(values: &std::collections::BTreeMap<String, num_bigint::BigInt>) -> Value {
+    Value::Object(
+        values
+            .iter()
+            .map(|(k, v)| (k.clone(), serde_json::from_str(&v.to_string()).unwrap()))
+            .collect(),
+    )
+}
+
+#[test]
+fn signed_failure_thresholds_match_native_merging_and_transaction_eviction() {
+    use ae_mempool::pool::{Location, Pool};
+    let fixture: Value =
+        serde_json::from_str(include_str!("fixtures/erlang_pool_failures.json")).unwrap();
+    let rows = fixture["rows"].as_array().unwrap();
+    assert_eq!(rows.len(), 27);
+    for row in rows {
+        let settings = core(json!({"mempool":{"tx_failures":{
+            "enabled":row["enabled"],
+            "common":{"fallback":91,"custom":row["threshold"],"invalid_name":row["threshold"]},
+            "spend_tx":row["specific"]
+        }}}));
+        let limit = settings
+            .failures()
+            .limit("spend_tx", row["reason"].as_str().unwrap());
+        assert_eq!(
+            limit.map(ToString::to_string),
+            (!row["limit"].is_null()).then(|| row["limit"].to_string())
+        );
+        let mut spend = ae_tx::Spend::new(
+            ae_types::AccountPublicKey([1; 32]),
+            ae_types::Id::new(ae_types::IdTag::Account, [2; 32]),
+        )
+        .unwrap();
+        spend.set_nonce(1.into());
+        spend.set_fee(1_000_000_000_000u64.into());
+        let tx = Arc::new(ae_tx::SignedTransaction::new(
+            ae_tx::Transaction::new(ae_tx::TransactionLeaf::Spend(spend)),
+            vec![],
+        ));
+        let mut pool = Pool::new(settings.pool().clone(), Default::default(), 0);
+        pool.force_push(tx.clone(), Default::default()).unwrap();
+        let count = row["count"].as_u64().unwrap();
+        for _ in 1..count {
+            assert!(!pool.record_failure(tx.hash(), None).unwrap());
+        }
+        let removed = pool.record_failure(tx.hash(), limit).unwrap();
+        assert_eq!(removed, row["removed"].as_bool().unwrap(), "{row}");
+        if !removed {
+            assert_eq!(
+                pool.inspect(tx.hash(), Location::Pool).unwrap().failures,
+                count
+            );
+        } else {
+            assert!(pool.is_empty());
+            assert_eq!(pool.retained_record_bytes(), 0);
+        }
+    }
+    // The node's bounded configuration parser accepts its maximum integer
+    // magnitude without narrowing the failure policy to a machine integer.
+    for sign in ["", "-"] {
+        let decimal = format!("{sign}{}", "9".repeat(4096 - sign.len()));
+        let value: Value = serde_json::from_str(&decimal).unwrap();
+        let settings = core(json!({"mempool":{"tx_failures":{"spend_tx":{"fallback":value}}}}));
+        assert_eq!(
+            settings
+                .failures()
+                .limit("spend_tx", "unknown")
+                .unwrap()
+                .to_string(),
+            decimal
+        );
+    }
 }

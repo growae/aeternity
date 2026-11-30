@@ -61,13 +61,19 @@ fn policy_bytes(
             Ok(())
         }
     };
-    for reason in failures.common.keys() {
-        charge([reason.capacity(), 64])?;
+    for (reason, threshold) in &failures.common {
+        charge([
+            reason.capacity(),
+            sum([64, policy::integer_bytes(threshold)])?,
+        ])?;
     }
     for (kind, reasons) in &failures.transactions {
         charge([kind.capacity(), 64])?;
-        for reason in reasons.keys() {
-            charge([reason.capacity(), 64])?;
+        for (reason, threshold) in reasons {
+            charge([
+                reason.capacity(),
+                sum([64, policy::integer_bytes(threshold)])?,
+            ])?;
         }
     }
     Ok(bytes)

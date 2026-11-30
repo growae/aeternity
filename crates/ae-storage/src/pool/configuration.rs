@@ -14,6 +14,11 @@ pub enum ConfigurationError {
 // chain state. A source is bound before workers start and lives with this DB.
 pub trait ConfigurationSource: Send + Sync {
     fn read(&self) -> Result<Arc<policy::Config>, ConfigurationError>;
+    // Some binds an immutable application-lifetime snapshot. None preserves
+    // caller-owned failure settings for standalone service embeddings.
+    fn failure_settings(&self) -> Result<Option<Arc<policy::FailureSettings>>, ConfigurationError> {
+        Ok(None)
+    }
     fn set_miner_gas_price(&self, price: Unsigned) -> Result<u64, ConfigurationError>;
 }
 
@@ -54,5 +59,16 @@ impl Database {
             policy.minimum_miner_gas_price = price.clone();
         }
         Ok(policy)
+    }
+    pub(super) fn pool_failures(
+        &self,
+        fallback: &policy::FailureSettings,
+    ) -> Result<policy::FailureSettings, Failure> {
+        if let Some(source) = self.pool_configuration()
+            && let Some(settings) = source.failure_settings().map_err(Failure::Configuration)?
+        {
+            return Ok((*settings).clone());
+        }
+        Ok(fallback.clone())
     }
 }

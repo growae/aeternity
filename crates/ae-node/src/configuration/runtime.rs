@@ -66,9 +66,12 @@ fn schema(r: &Resolved<'_>, path: &[&str]) -> Result<Value, Error> {
     r.find(path, &[Strategy::User, Strategy::SchemaDefault])?
         .ok_or(Error::Field("schema default"))
 }
-fn merge_thresholds(target: &mut BTreeMap<String, u64>, v: &Value) -> Result<(), Error> {
+fn merge_thresholds(
+    target: &mut BTreeMap<String, num_bigint::BigInt>,
+    v: &Value,
+) -> Result<(), Error> {
     for (key, value) in v.as_object().ok_or(Error::Field("tx_failures"))? {
-        target.insert(key.clone(), number(value, "tx_failures")?);
+        target.insert(key.clone(), signed(value, "tx_failures")?);
     }
     Ok(())
 }
@@ -161,6 +164,21 @@ pub fn pool_policy(r: &Resolved<'_>) -> Result<pool::Config, Error> {
         )?,
     })
 }
+pub(crate) fn failure_settings(r: &Resolved<'_>) -> Result<pool::FailureSettings, Error> {
+    let mut failures = pool::FailureSettings::default();
+    if let Some(v) = r.get(&["mempool", "tx_failures"])? {
+        for (key, value) in v.as_object().ok_or(Error::Field("tx_failures"))? {
+            match key.as_str() {
+                "enabled" => failures.enabled = flag(value, "tx_failures.enabled")?,
+                "common" => merge_thresholds(&mut failures.common, value)?,
+                _ => {
+                    merge_thresholds(failures.transactions.entry(key.clone()).or_default(), value)?
+                }
+            }
+        }
+    }
+    Ok(failures)
+}
 impl Core {
     // cwd is the original explicit startup directory, never the ambient cwd.
     // No file, database, socket or worker is opened by resolution.
@@ -169,19 +187,7 @@ impl Core {
             return Err(Error::WorkingDirectory);
         }
         let pool = pool_policy(r)?;
-        let mut failures = pool::FailureSettings::default();
-        if let Some(v) = r.get(&["mempool", "tx_failures"])? {
-            for (key, value) in v.as_object().ok_or(Error::Field("tx_failures"))? {
-                match key.as_str() {
-                    "enabled" => failures.enabled = flag(value, "tx_failures.enabled")?,
-                    "common" => merge_thresholds(&mut failures.common, value)?,
-                    _ => merge_thresholds(
-                        failures.transactions.entry(key.clone()).or_default(),
-                        value,
-                    )?,
-                }
-            }
-        }
+        let failures = failure_settings(r)?;
         let gc_read = |name| schema(r, &["chain", "garbage_collection", name]);
         let selected = gc_read("trees")?;
         let trees = selected

@@ -29,6 +29,7 @@ struct State {
 }
 struct Shared {
     source: resilience::Source,
+    failures: Arc<ae_mempool::pool::FailureSettings>,
     state: Mutex<State>,
 }
 pub struct Owner(Arc<Shared>);
@@ -125,8 +126,18 @@ impl Owner {
             return Err(Error::Conflict);
         }
         let pool = pool::project(&configuration, &context)?;
+        // Native aeutils_app claims the failure-settings table during startup.
+        // Configuration publication and service replacement retain this owner.
+        let resolved = configuration
+            .resolve(&context)
+            .map_err(|e| Error::Publication(PublishError::Resolution(e)))?;
+        let failures = Arc::new(
+            runtime::failure_settings(&resolved)
+                .map_err(|e| Error::Publication(PublishError::Policy(e)))?,
+        );
         Ok(Self(Arc::new(Shared {
             source,
+            failures,
             state: Mutex::new(State {
                 configuration,
                 context,

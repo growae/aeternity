@@ -74,7 +74,7 @@ fn forced_reentry_preserves_both_queues_until_revisit_and_height_is_monotonic() 
                     p.force_push(t.clone(), Default::default()).unwrap();
                 }
                 "failure" => {
-                    p.record_failure(t.hash(), Some(5)).unwrap();
+                    p.record_failure(t.hash(), Some(&5.into())).unwrap();
                 }
                 "revisit" => p.revisit(),
                 "candidate" => {

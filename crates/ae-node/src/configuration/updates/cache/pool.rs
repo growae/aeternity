@@ -110,6 +110,13 @@ fn failure(error: Error) -> ConfigurationError {
 }
 
 impl ConfigurationSource for Client {
+    fn failure_settings(
+        &self,
+    ) -> Result<Option<Arc<ae_mempool::pool::FailureSettings>>, ConfigurationError> {
+        let shared = self.0.upgrade().ok_or(ConfigurationError::Closed)?;
+        let _state = shared.lock().map_err(failure)?;
+        Ok(Some(shared.failures.clone()))
+    }
     fn read(&self) -> Result<Arc<Config>, ConfigurationError> {
         let shared = self.0.upgrade().ok_or(ConfigurationError::Closed)?;
         let state = shared.lock().map_err(failure)?;
