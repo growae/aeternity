@@ -12,6 +12,7 @@ async fn timed_out_and_disconnected_mutations_retain_work_and_capacity_until_com
         ("transaction", true),
         ("peer command", true),
         ("status", false),
+        ("fork analysis", false),
     ] {
         for disconnected in [false, true] {
             let (server, mut client) = UnixStream::pair().unwrap();

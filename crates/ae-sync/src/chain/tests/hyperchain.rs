@@ -1,5 +1,6 @@
 use super::*;
 use crate::test_support::hyperchain as fixture;
+use std::collections::BTreeSet;
 
 const HC_NOW: u64 = 1_000_000;
 struct BeforeInsert {
@@ -683,6 +684,7 @@ async fn hc_competing_native_branches_keep_side_publications_and_reorganize_the_
         Arc::make_mut(&mut node.config.profile).order = fixture::order(&corpus[profile]);
         let importer = importer(&node, Default::default(), Default::default());
         let mut sides = 0;
+        let mut admitted = Vec::new();
         for row in corpus["rows"].as_array().unwrap() {
             let block = fixture::block(row);
             let source = node.db.events();
@@ -727,9 +729,70 @@ async fn hc_competing_native_branches_keep_side_publications_and_reorganize_the_
                     .count(),
                 journal.events.len()
             );
+            admitted.push(block);
+            check_fork_reports(&importer, &admitted).await;
         }
         assert_eq!(sides, 2);
         importer.stop();
         importer.join().await;
     }
+}
+
+async fn check_fork_reports(importer: &Importer, admitted: &[Block]) {
+    use repository::forks::{Limits, Request};
+    let view = importer.database().view().unwrap();
+    let top = view
+        .require_header(view.status().tip.unwrap())
+        .unwrap()
+        .common()
+        .height;
+    let mut height = top;
+    if view.canonical_key(top).unwrap().is_none() {
+        assert!(
+            matches!(importer.forks(Request::default(), Limits::default(), 0, |r| r).unwrap().wait().await,
+            Err(Error::Storage(repository::Error::MissingCanonicalKey(h))) if h == top)
+        );
+        height -= 1;
+    }
+    let report = importer
+        .forks(
+            Request {
+                top: Some(height as u32),
+                depth: 100,
+            },
+            Limits::default(),
+            0,
+            |r| r,
+        )
+        .unwrap()
+        .wait()
+        .await
+        .unwrap();
+    assert_eq!(report.revision, view.status().revision);
+    let expected: BTreeSet<_> = admitted
+        .iter()
+        .filter(|b| matches!(b, Block::Key(_)) && b.header().common().height <= height)
+        .map(|b| b.hash().unwrap())
+        .filter(|hash| !view.is_canonical(*hash).unwrap())
+        .collect();
+    let mut reported = BTreeSet::new();
+    for fork in report.forks {
+        let mut hash = fork.last;
+        let mut micros = 0;
+        for i in 0..fork.keys {
+            assert!(expected.contains(&hash));
+            reported.insert(hash);
+            let header = view.require_header(hash).unwrap();
+            assert_eq!(header.common().height, fork.height - i as u64);
+            micros += admitted.iter().filter(|b| matches!(b, Block::Micro(m) if m.header.common.height == header.common().height && m.header.common.previous_key_hash == hash.0)).count();
+            if i + 1 == fork.keys {
+                assert_eq!(hash, fork.first);
+            }
+            hash = Hash256(header.common().previous_key_hash);
+        }
+        assert!(view.is_canonical(hash).unwrap());
+        assert_eq!(micros, fork.micros);
+    }
+    assert_eq!(reported, expected);
+    assert_eq!(view.status(), importer.database().view().unwrap().status());
 }

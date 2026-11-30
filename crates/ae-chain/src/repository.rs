@@ -15,6 +15,7 @@ mod codec;
 mod consensus;
 mod decoding;
 pub mod execution;
+pub mod forks;
 mod history;
 pub mod hyperchain;
 pub mod point;

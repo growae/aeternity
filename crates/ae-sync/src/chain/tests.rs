@@ -11,6 +11,7 @@ use std::sync::{Mutex, atomic::AtomicU64};
 static NEXT: AtomicU64 = AtomicU64::new(0);
 mod consensus_switch;
 mod query;
+mod query_forks;
 struct Temporary(std::path::PathBuf);
 impl Drop for Temporary {
     fn drop(&mut self) {

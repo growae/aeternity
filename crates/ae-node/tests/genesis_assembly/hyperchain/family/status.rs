@@ -80,6 +80,20 @@ async fn status_admin_uses_hyperchain_raw_difficulty_and_borrowed_pool_in_both_m
             fields["Pending transactions count"],
             (pool.active + pool.visited).to_string()
         );
+        let args = [
+            std::ffi::OsString::from("--socket"),
+            path.as_os_str().to_owned(),
+            std::ffi::OsString::from("forks"),
+        ];
+        let response = execute(Arguments::parse(args).unwrap()).await.unwrap();
+        assert!(response.success, "{response:?}");
+        assert_eq!(
+            response.text,
+            format!(
+                "fork_check({}, 100)\nNo forks found\r\n",
+                key.selected.height
+            )
+        );
         admin.stop_accepting();
         let exit = running.shutdown().await.unwrap();
         admin.join().await.unwrap();

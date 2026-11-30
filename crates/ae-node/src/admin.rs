@@ -4,6 +4,7 @@
 use ae_storage::pool::{Failure, worker};
 #[cfg(unix)]
 mod admission;
+mod forks;
 mod peers;
 mod status;
 use ae_types::{Hash256, Unsigned};
@@ -19,6 +20,7 @@ mod unsupported;
 pub use unsupported::{Listener, Server, execute};
 
 pub const USAGE: &str = concat!(
+    "ae-node admin --socket PATH forks [--top UINT32] [--depth UINT32] [-t MILLISECONDS]\nFork analysis defaults to the current height and depth 100, excluding the lower boundary. It reports complete branches, including ancestors below that boundary, from one database snapshot. Limits: 4096 indexed heights, 16384 headers plus index rows, 131072 work steps, 1024 forks and 2 MiB response. Exceeding a limit fails the whole request.\n       ",
     "ae-node admin --socket PATH status [-t MILLISECONDS]\nStatus uses a 5000 ms default, a 60000 ms maximum and a 16 KiB response limit. Chain fields share one selected snapshot; other services are sampled independently. A changed owner makes the request unavailable.\n       ",
     "ae-node admin --socket PATH tx_pool size [--show all|visited|not_visited] [-t MILLISECONDS]\n       ae-node admin --socket PATH tx_pool inspect HASH [-t MILLISECONDS]\n       ae-node admin --socket PATH tx_pool miner_gas_price get [-t MILLISECONDS]\n       ae-node admin --socket PATH tx_pool miner_gas_price set NUMBER [-t MILLISECONDS]\n       ae-node admin --socket PATH tx_pool push TRANSACTION [-f|--force] [-t MILLISECONDS]\n       ae-node admin --socket PATH tx_pool delete HASH [-t MILLISECONDS]\nEnable the local Unix socket with --admin-socket PATH in an existing private directory (mode 0700). The timeout defaults to 10000 ms and is limited to 60000 ms. --force bypasses normal pool admission checks, including signature and fee checks, and permits deleted transactions to reenter. Block validation still applies. Gas-price updates require at least 1000000, accept up to 1024 binary bytes, survive worker replacement and reset when the database is closed. They do not rewrite pending transactions. A lost response or a timeout after submission does not cancel the command; do not automatically repeat it.",
     "\n       ae-node admin --socket PATH peers list connected [--show all|inbound|outbound] [-c|--count] [-t MILLISECONDS]\n       ae-node admin --socket PATH peers list verified|unverified|blocked [-c|--count] [-t MILLISECONDS]\n       ae-node admin --socket PATH peers add ADDRESS [-c|--trusted] [-t MILLISECONDS]\n       ae-node admin --socket PATH peers remove PEER_ID | block ADDRESS | unblock PEER_ID [-t MILLISECONDS]\nPeer lists are complete or return an explicit limit error (1024 entries, 1 MiB retained addresses, 2 MiB response). Peer commands require active networking. Add accepts IPv4-compatible hosts and ports 1..65535. Block preserves raw address ports. Boolean flags accept explicit true/false. Unverified list output preserves native concatenation. Lost responses never authorize automatic retries."
@@ -40,6 +42,7 @@ enum Selection {
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Operation {
     Status,
+    Forks(ae_chain::repository::forks::Request),
     Peer(peers::Operation),
     Size(Selection),
     Inspect(Hash256),
@@ -114,6 +117,9 @@ impl Arguments {
 }
 impl Request {
     fn parse(arguments: Vec<String>) -> io::Result<Self> {
+        if arguments.first().map(String::as_str) == Some("forks") {
+            return forks::parse(arguments);
+        }
         if arguments.first().map(String::as_str) == Some("status") {
             return status::parse(arguments);
         }
@@ -291,6 +297,7 @@ impl Response {
 #[cfg(unix)]
 enum Pending {
     Status(Box<status::Pending>),
+    Forks(Box<forks::Pending>),
     Peer(peers::Pending),
     Size(worker::Ticket<ae_storage::pool::Inspection>, Selection),
     Inspect(worker::Ticket<ae_mempool::pool::Inspection>),
@@ -331,6 +338,7 @@ impl Pending {
     async fn finish(self, cpu: &ae_sync::blocking::Pool) -> Completed {
         let result = match self {
             Self::Status(pending) => return pending.finish(cpu).await,
+            Self::Forks(pending) => return pending.finish().await,
             Self::Peer(pending) => return pending.finish(cpu).await,
             Self::Size(ticket, show) => ticket
                 .await

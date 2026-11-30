@@ -210,6 +210,8 @@ async fn serve(
                     "Peer network unavailable"
                 } else if matches!(request.operation, Operation::Status) {
                     "Status not available {error,unavailable}"
+                } else if matches!(request.operation, Operation::Forks(_)) {
+                    "Fork analysis unavailable"
                 } else {
                     "Transaction pool unavailable"
                 };
@@ -225,6 +227,19 @@ async fn serve(
                     return status::Pending::submit(parent).map(|pending| {
                         (
                             Pending::Status(Box::new(pending)),
+                            request.timeout,
+                            false,
+                            outcome,
+                        )
+                    });
+                }
+                if let Operation::Forks(query) = request.operation {
+                    if request.timeout.is_zero() {
+                        return Err(Response::error("Admin request timed out"));
+                    }
+                    return forks::Pending::submit(parent, query).map(|pending| {
+                        (
+                            Pending::Forks(Box::new(pending)),
                             request.timeout,
                             false,
                             outcome,
