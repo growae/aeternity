@@ -383,7 +383,27 @@ fn native_certificate_paths_control_tls_and_keep_limits_unnegatable() {
     let invalid = directory.0.join("empty.pem");
     fs::write(&invalid, b"").unwrap();
     let mut options = settings();
-    options.trust_paths = Some(vec![invalid.clone(), ca]);
+    options.trust_paths = Some(vec![invalid.clone(), ca.clone()]);
+    directory
+        .check(json!({"$ref": url}), json!({}), options)
+        .unwrap();
+    let pkcs8: Value =
+        serde_json::from_str(include_str!("fixtures/schema_http/pkcs8.json")).unwrap();
+    fs::OpenOptions::new()
+        .append(true)
+        .open(&ca)
+        .unwrap()
+        .write_all(&STANDARD.decode(pkcs8[0]["pem"].as_str().unwrap()).unwrap())
+        .unwrap();
+    let mut options = settings();
+    options.trust_paths = Some(vec![ca]);
+    assert!(
+        directory
+            .check(json!({"$ref": url}), json!({}), options)
+            .is_err()
+    );
+    let mut options = settings();
+    options.trust_paths = Some(vec![directory.0.clone()]);
     directory
         .check(json!({"$ref": url}), json!({}), options)
         .unwrap();

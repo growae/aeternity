@@ -4,6 +4,7 @@
 use super::client::{Error, Result, io_error};
 use rustls::{RootCertStore, pki_types::CertificateDer};
 use std::{fs, io::Read, path::PathBuf};
+mod encrypted;
 
 const BYTES: usize = 16 << 20;
 const ENTRIES: usize = 4096;
@@ -227,14 +228,19 @@ fn decode(
             .is_some_and(|l| l.starts_with(b"Proc-Type: 4,ENCRYPTED"));
         if encrypted {
             lines.next();
-            let header = std::str::from_utf8(lines.next().ok_or(Error::Invalid)?)
-                .map_err(|_| Error::Invalid)?;
-            let parts: Vec<_> = header.split([':', ' ']).filter(|s| !s.is_empty()).collect();
+            let header = lines.next().ok_or(Error::Invalid)?;
+            let parts: Vec<_> = header
+                .split(|b| matches!(b, b':' | b' '))
+                .filter(|s| !s.is_empty())
+                .collect();
             if parts.len() != 2 {
                 return Err(Error::Invalid);
             }
-            let parts: Vec<_> = parts[1].split(',').filter(|s| !s.is_empty()).collect();
-            if parts.len() != 2 || hex::decode(parts[1]).is_err() {
+            let parts: Vec<_> = parts[1]
+                .split(|b| *b == b',')
+                .filter(|s| !s.is_empty())
+                .collect();
+            if parts.len() != 2 || !legacy_salt(parts[1]) {
                 return Err(Error::Invalid);
             }
         }
@@ -253,10 +259,13 @@ fn decode(
         // A single-file loader rejects other/encrypted entries. Directory
         // loading filters those entries, but rejects a file with invalid DER.
         if label != b"CERTIFICATE" || encrypted {
-            if !directory || label == b"ENCRYPTED PRIVATE KEY" {
+            if !directory {
                 return Err(Error::Invalid);
             }
-            mime(&body)?;
+            let decoded = mime(&body)?;
+            if label == b"ENCRYPTED PRIVATE KEY" && !encrypted {
+                encrypted::validate(&decoded)?;
+            }
             continue;
         }
         let cert = CertificateDer::from(mime(&body)?);
@@ -270,6 +279,16 @@ fn decode(
         roots.reverse();
     }
     Ok(roots)
+}
+
+fn legacy_salt(bytes: &[u8]) -> bool {
+    bytes.len().is_multiple_of(2)
+        && bytes.chunks_exact(2).all(|pair| match pair {
+            [b'+', value] => value.is_ascii_hexdigit(),
+            [b'-', b'0'] => true,
+            [a, b] => a.is_ascii_hexdigit() && b.is_ascii_hexdigit(),
+            _ => false,
+        })
 }
 
 pub(super) fn add(store: &mut RootCertStore, cert: &[u8]) -> Result<()> {
