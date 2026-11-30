@@ -1,0 +1,5235 @@
+{
+  "rows": [
+    {
+      "input": {
+        "active": 4,
+        "counts": {
+          "inbound": 3,
+          "outbound": 2,
+          "peers": 11
+        },
+        "delete": "ok",
+        "difficulty": "1338",
+        "failures": 2,
+        "gas": "1000000000",
+        "height": 42,
+        "inspect": "ok",
+        "line": "",
+        "mutation": "ok",
+        "network": "ae_test",
+        "peers": "empty",
+        "progress": 100.0,
+        "revision": "",
+        "syncing": false,
+        "ttl": 99,
+        "version": "0.1.0-rust",
+        "visited": 3,
+        "was_visited": true
+      },
+      "result": {
+        "output": ""
+      },
+      "calls": []
+    },
+    {
+      "input": {
+        "active": 4,
+        "counts": {
+          "inbound": 3,
+          "outbound": 2,
+          "peers": 11
+        },
+        "delete": "ok",
+        "difficulty": "1338",
+        "failures": 2,
+        "gas": "1000000000",
+        "height": 42,
+        "inspect": "ok",
+        "line": "unknown",
+        "mutation": "ok",
+        "network": "ae_test",
+        "peers": "empty",
+        "progress": 100.0,
+        "revision": "",
+        "syncing": false,
+        "ttl": 99,
+        "version": "0.1.0-rust",
+        "visited": 3,
+        "was_visited": true
+      },
+      "result": {
+        "output": "436f6d6d616e64206e6f7420756e64657273746f6f64"
+      },
+      "calls": []
+    },
+    {
+      "input": {
+        "active": 4,
+        "counts": {
+          "inbound": 3,
+          "outbound": 2,
+          "peers": 11
+        },
+        "delete": "ok",
+        "difficulty": "1338",
+        "failures": 2,
+        "gas": "1000000000",
+        "height": 42,
+        "inspect": "ok",
+        "line": "show",
+        "mutation": "ok",
+        "network": "ae_test",
+        "peers": "empty",
+        "progress": 100.0,
+        "revision": "",
+        "syncing": false,
+        "ttl": 99,
+        "version": "0.1.0-rust",
+        "visited": 3,
+        "was_visited": true
+      },
+      "result": {
+        "output": "446966666963756c74792020202020202020202020202020202020203a20313333380d0a47656e6573697320626c6f636b2048617368202020202020202020203a206b685f3131313131313131313131313131313131313131313131313131313131313138716a6e45720d0a4e6574776f726b2069642020202020202020202020202020202020203a2061655f746573740d0a4e6f6465207265766973696f6e2020202020202020202020202020203a200d0a4e6f64652076657273696f6e202020202020202020202020202020203a20302e312e302d727573740d0a5065657220636f6e6e656374696f6e732028696e626f756e642920203a20330d0a5065657220636f6e6e656374696f6e7320286f7574626f756e6429203a20320d0a5065657220636f756e742020202020202020202020202020202020203a2031310d0a50656572207075626b657920202020202020202020202020202020203a2070705f313131313131313131313131313131313131313131313131313131313131314872743646470d0a50656e64696e67207472616e73616374696f6e7320636f756e7420203a20370d0a53796e632070726f67726573732020202020202020202020202020203a203130302e300d0a53796e63696e672020202020202020202020202020202020202020203a2066616c73650d0a546f7020626c6f636b206865696768742020202020202020202020203a2034320d0a546f70206b657920626c6f636b2068617368202020202020202020203a206b685f31313131313131313131313131313131313131313131313131313131313131526e7a7931560d0a"
+      },
+      "calls": [
+        {
+          "args": [
+            "list",
+            []
+          ],
+          "function": "top_key_block"
+        },
+        {
+          "args": [
+            "list",
+            []
+          ],
+          "function": "get_genesis_hash"
+        },
+        {
+          "args": [
+            "list",
+            []
+          ],
+          "function": "difficulty"
+        },
+        {
+          "args": [
+            "list",
+            []
+          ],
+          "function": "sync_progress"
+        },
+        {
+          "args": [
+            "list",
+            []
+          ],
+          "function": "get_version"
+        },
+        {
+          "args": [
+            "list",
+            []
+          ],
+          "function": "get_revision"
+        },
+        {
+          "args": [
+            "list",
+            [
+              [
+                "atom",
+                "peers"
+              ]
+            ]
+          ],
+          "function": "count"
+        },
+        {
+          "args": [
+            "list",
+            []
+          ],
+          "function": "size"
+        },
+        {
+          "args": [
+            "list",
+            []
+          ],
+          "function": "peer_pubkey"
+        },
+        {
+          "args": [
+            "list",
+            []
+          ],
+          "function": "top_block"
+        },
+        {
+          "args": [
+            "list",
+            []
+          ],
+          "function": "height"
+        },
+        {
+          "args": [
+            "list",
+            []
+          ],
+          "function": "top_key_block_hash"
+        },
+        {
+          "args": [
+            "list",
+            [
+              [
+                "atom",
+                "inbound"
+              ]
+            ]
+          ],
+          "function": "count"
+        },
+        {
+          "args": [
+            "list",
+            [
+              [
+                "atom",
+                "outbound"
+              ]
+            ]
+          ],
+          "function": "count"
+        },
+        {
+          "args": [
+            "list",
+            []
+          ],
+          "function": "get_network_id"
+        }
+      ]
+    },
+    {
+      "input": {
+        "active": 4,
+        "counts": {
+          "inbound": 3,
+          "outbound": 2,
+          "peers": 11
+        },
+        "delete": "ok",
+        "difficulty": "1338",
+        "failures": 2,
+        "gas": "1000000000",
+        "height": 42,
+        "inspect": "ok",
+        "line": "show status",
+        "mutation": "ok",
+        "network": "ae_test",
+        "peers": "empty",
+        "progress": 100.0,
+        "revision": "",
+        "syncing": false,
+        "ttl": 99,
+        "version": "0.1.0-rust",
+        "visited": 3,
+        "was_visited": true
+      },
+      "result": {
+        "output": "446966666963756c74792020202020202020202020202020202020203a20313333380d0a47656e6573697320626c6f636b2048617368202020202020202020203a206b685f3131313131313131313131313131313131313131313131313131313131313138716a6e45720d0a4e6574776f726b2069642020202020202020202020202020202020203a2061655f746573740d0a4e6f6465207265766973696f6e2020202020202020202020202020203a200d0a4e6f64652076657273696f6e202020202020202020202020202020203a20302e312e302d727573740d0a5065657220636f6e6e656374696f6e732028696e626f756e642920203a20330d0a5065657220636f6e6e656374696f6e7320286f7574626f756e6429203a20320d0a5065657220636f756e742020202020202020202020202020202020203a2031310d0a50656572207075626b657920202020202020202020202020202020203a2070705f313131313131313131313131313131313131313131313131313131313131314872743646470d0a50656e64696e67207472616e73616374696f6e7320636f756e7420203a20370d0a53796e632070726f67726573732020202020202020202020202020203a203130302e300d0a53796e63696e672020202020202020202020202020202020202020203a2066616c73650d0a546f7020626c6f636b206865696768742020202020202020202020203a2034320d0a546f70206b657920626c6f636b2068617368202020202020202020203a206b685f31313131313131313131313131313131313131313131313131313131313131526e7a7931560d0a"
+      },
+      "calls": [
+        {
+          "args": [
+            "list",
+            []
+          ],
+          "function": "top_key_block"
+        },
+        {
+          "args": [
+            "list",
+            []
+          ],
+          "function": "get_genesis_hash"
+        },
+        {
+          "args": [
+            "list",
+            []
+          ],
+          "function": "difficulty"
+        },
+        {
+          "args": [
+            "list",
+            []
+          ],
+          "function": "sync_progress"
+        },
+        {
+          "args": [
+            "list",
+            []
+          ],
+          "function": "get_version"
+        },
+        {
+          "args": [
+            "list",
+            []
+          ],
+          "function": "get_revision"
+        },
+        {
+          "args": [
+            "list",
+            [
+              [
+                "atom",
+                "peers"
+              ]
+            ]
+          ],
+          "function": "count"
+        },
+        {
+          "args": [
+            "list",
+            []
+          ],
+          "function": "size"
+        },
+        {
+          "args": [
+            "list",
+            []
+          ],
+          "function": "peer_pubkey"
+        },
+        {
+          "args": [
+            "list",
+            []
+          ],
+          "function": "top_block"
+        },
+        {
+          "args": [
+            "list",
+            []
+          ],
+          "function": "height"
+        },
+        {
+          "args": [
+            "list",
+            []
+          ],
+          "function": "top_key_block_hash"
+        },
+        {
+          "args": [
+            "list",
+            [
+              [
+                "atom",
+                "inbound"
+              ]
+            ]
+          ],
+          "function": "count"
+        },
+        {
+          "args": [
+            "list",
+            [
+              [
+                "atom",
+                "outbound"
+              ]
+            ]
+          ],
+          "function": "count"
+        },
+        {
+          "args": [
+            "list",
+            []
+          ],
+          "function": "get_network_id"
+        }
+      ]
+    },
+    {
+      "input": {
+        "active": 4,
+        "counts": {
+          "inbound": 3,
+          "outbound": 2,
+          "peers": 11
+        },
+        "delete": "ok",
+        "difficulty": "1338",
+        "failures": 2,
+        "gas": "1000000000",
+        "height": 42,
+        "inspect": "ok",
+        "line": "show peers",
+        "mutation": "ok",
+        "network": "ae_test",
+        "peers": "empty",
+        "progress": 100.0,
+        "revision": "",
+        "syncing": false,
+        "ttl": 99,
+        "version": "0.1.0-rust",
+        "visited": 3,
+        "was_visited": true
+      },
+      "result": {
+        "output": "4e6f20706565727320666f756e640d0a"
+      },
+      "calls": [
+        {
+          "args": [
+            "list",
+            [
+              [
+                "atom",
+                "all"
+              ]
+            ]
+          ],
+          "function": "connected_peers"
+        }
+      ]
+    },
+    {
+      "input": {
+        "active": 4,
+        "counts": {
+          "inbound": 3,
+          "outbound": 2,
+          "peers": 11
+        },
+        "delete": "ok",
+        "difficulty": "1338",
+        "failures": 2,
+        "gas": "1000000000",
+        "height": 42,
+        "inspect": "ok",
+        "line": "show peers connected",
+        "mutation": "ok",
+        "network": "ae_test",
+        "peers": "empty",
+        "progress": 100.0,
+        "revision": "",
+        "syncing": false,
+        "ttl": 99,
+        "version": "0.1.0-rust",
+        "visited": 3,
+        "was_visited": true
+      },
+      "result": {
+        "output": "4e6f20706565727320666f756e640d0a"
+      },
+      "calls": [
+        {
+          "args": [
+            "list",
+            [
+              [
+                "atom",
+                "all"
+              ]
+            ]
+          ],
+          "function": "connected_peers"
+        }
+      ]
+    },
+    {
+      "input": {
+        "active": 4,
+        "counts": {
+          "inbound": 3,
+          "outbound": 2,
+          "peers": 11
+        },
+        "delete": "ok",
+        "difficulty": "1338",
+        "failures": 2,
+        "gas": "1000000000",
+        "height": 42,
+        "inspect": "ok",
+        "line": "show peers connected all",
+        "mutation": "ok",
+        "network": "ae_test",
+        "peers": "empty",
+        "progress": 100.0,
+        "revision": "",
+        "syncing": false,
+        "ttl": 99,
+        "version": "0.1.0-rust",
+        "visited": 3,
+        "was_visited": true
+      },
+      "result": {
+        "output": "4e6f20706565727320666f756e640d0a"
+      },
+      "calls": [
+        {
+          "args": [
+            "list",
+            [
+              [
+                "atom",
+                "all"
+              ]
+            ]
+          ],
+          "function": "connected_peers"
+        }
+      ]
+    },
+    {
+      "input": {
+        "active": 4,
+        "counts": {
+          "inbound": 3,
+          "outbound": 2,
+          "peers": 11
+        },
+        "delete": "ok",
+        "difficulty": "1338",
+        "failures": 2,
+        "gas": "1000000000",
+        "height": 42,
+        "inspect": "ok",
+        "line": "show peers connected inbound",
+        "mutation": "ok",
+        "network": "ae_test",
+        "peers": "empty",
+        "progress": 100.0,
+        "revision": "",
+        "syncing": false,
+        "ttl": 99,
+        "version": "0.1.0-rust",
+        "visited": 3,
+        "was_visited": true
+      },
+      "result": {
+        "output": "4e6f20706565727320666f756e640d0a"
+      },
+      "calls": [
+        {
+          "args": [
+            "list",
+            [
+              [
+                "atom",
+                "inbound"
+              ]
+            ]
+          ],
+          "function": "connected_peers"
+        }
+      ]
+    },
+    {
+      "input": {
+        "active": 4,
+        "counts": {
+          "inbound": 3,
+          "outbound": 2,
+          "peers": 11
+        },
+        "delete": "ok",
+        "difficulty": "1338",
+        "failures": 2,
+        "gas": "1000000000",
+        "height": 42,
+        "inspect": "ok",
+        "line": "show peers connected outbound",
+        "mutation": "ok",
+        "network": "ae_test",
+        "peers": "empty",
+        "progress": 100.0,
+        "revision": "",
+        "syncing": false,
+        "ttl": 99,
+        "version": "0.1.0-rust",
+        "visited": 3,
+        "was_visited": true
+      },
+      "result": {
+        "output": "4e6f20706565727320666f756e640d0a"
+      },
+      "calls": [
+        {
+          "args": [
+            "list",
+            [
+              [
+                "atom",
+                "outbound"
+              ]
+            ]
+          ],
+          "function": "connected_peers"
+        }
+      ]
+    },
+    {
+      "input": {
+        "active": 4,
+        "counts": {
+          "inbound": 3,
+          "outbound": 2,
+          "peers": 11
+        },
+        "delete": "ok",
+        "difficulty": "1338",
+        "failures": 2,
+        "gas": "1000000000",
+        "height": 42,
+        "inspect": "ok",
+        "line": "show peers verified",
+        "mutation": "ok",
+        "network": "ae_test",
+        "peers": "empty",
+        "progress": 100.0,
+        "revision": "",
+        "syncing": false,
+        "ttl": 99,
+        "version": "0.1.0-rust",
+        "visited": 3,
+        "was_visited": true
+      },
+      "result": {
+        "output": "4e6f20706565727320666f756e640d0a"
+      },
+      "calls": [
+        {
+          "args": [
+            "list",
+            [
+              [
+                "atom",
+                "verified"
+              ]
+            ]
+          ],
+          "function": "available_peers"
+        }
+      ]
+    },
+    {
+      "input": {
+        "active": 4,
+        "counts": {
+          "inbound": 3,
+          "outbound": 2,
+          "peers": 11
+        },
+        "delete": "ok",
+        "difficulty": "1338",
+        "failures": 2,
+        "gas": "1000000000",
+        "height": 42,
+        "inspect": "ok",
+        "line": "show peers unverified",
+        "mutation": "ok",
+        "network": "ae_test",
+        "peers": "empty",
+        "progress": 100.0,
+        "revision": "",
+        "syncing": false,
+        "ttl": 99,
+        "version": "0.1.0-rust",
+        "visited": 3,
+        "was_visited": true
+      },
+      "result": {
+        "output": "4e6f20706565727320666f756e640d0a"
+      },
+      "calls": [
+        {
+          "args": [
+            "list",
+            [
+              [
+                "atom",
+                "unverified"
+              ]
+            ]
+          ],
+          "function": "available_peers"
+        }
+      ]
+    },
+    {
+      "input": {
+        "active": 4,
+        "counts": {
+          "inbound": 3,
+          "outbound": 2,
+          "peers": 11
+        },
+        "delete": "ok",
+        "difficulty": "1338",
+        "failures": 2,
+        "gas": "1000000000",
+        "height": 42,
+        "inspect": "ok",
+        "line": "show peers blocked",
+        "mutation": "ok",
+        "network": "ae_test",
+        "peers": "empty",
+        "progress": 100.0,
+        "revision": "",
+        "syncing": false,
+        "ttl": 99,
+        "version": "0.1.0-rust",
+        "visited": 3,
+        "was_visited": true
+      },
+      "result": {
+        "output": "4e6f20706565727320666f756e640d0a"
+      },
+      "calls": [
+        {
+          "args": [
+            "list",
+            []
+          ],
+          "function": "blocked_peers"
+        }
+      ]
+    },
+    {
+      "input": {
+        "active": 4,
+        "counts": {
+          "inbound": 3,
+          "outbound": 2,
+          "peers": 11
+        },
+        "delete": "ok",
+        "difficulty": "1338",
+        "failures": 2,
+        "gas": "1000000000",
+        "height": 42,
+        "inspect": "ok",
+        "line": "show forks",
+        "mutation": "ok",
+        "network": "ae_test",
+        "peers": "empty",
+        "progress": 100.0,
+        "revision": "",
+        "syncing": false,
+        "ttl": 99,
+        "version": "0.1.0-rust",
+        "visited": 3,
+        "was_visited": true
+      },
+      "result": {
+        "output": "4e6f20666f726b7320666f756e640d0a"
+      },
+      "calls": []
+    },
+    {
+      "input": {
+        "active": 4,
+        "counts": {
+          "inbound": 3,
+          "outbound": 2,
+          "peers": 11
+        },
+        "delete": "ok",
+        "difficulty": "1338",
+        "failures": 2,
+        "gas": "1000000000",
+        "height": 42,
+        "inspect": "ok",
+        "line": "show forks top 0 depth 0",
+        "mutation": "ok",
+        "network": "ae_test",
+        "peers": "empty",
+        "progress": 100.0,
+        "revision": "",
+        "syncing": false,
+        "ttl": 99,
+        "version": "0.1.0-rust",
+        "visited": 3,
+        "was_visited": true
+      },
+      "result": {
+        "output": "4e6f20666f726b7320666f756e640d0a"
+      },
+      "calls": []
+    },
+    {
+      "input": {
+        "active": 4,
+        "counts": {
+          "inbound": 3,
+          "outbound": 2,
+          "peers": 11
+        },
+        "delete": "ok",
+        "difficulty": "1338",
+        "failures": 2,
+        "gas": "1000000000",
+        "height": 42,
+        "inspect": "ok",
+        "line": "show forks top 43",
+        "mutation": "ok",
+        "network": "ae_test",
+        "peers": "empty",
+        "progress": 100.0,
+        "revision": "",
+        "syncing": false,
+        "ttl": 99,
+        "version": "0.1.0-rust",
+        "visited": 3,
+        "was_visited": true
+      },
+      "result": {
+        "output": "4572726f7220657865637574696e6720636f6d6d616e64"
+      },
+      "calls": []
+    },
+    {
+      "input": {
+        "active": 4,
+        "counts": {
+          "inbound": 3,
+          "outbound": 2,
+          "peers": 11
+        },
+        "delete": "ok",
+        "difficulty": "1338",
+        "failures": 2,
+        "gas": "1000000000",
+        "height": 42,
+        "inspect": "ok",
+        "line": "show tx_pool",
+        "mutation": "ok",
+        "network": "ae_test",
+        "peers": "empty",
+        "progress": 100.0,
+        "revision": "",
+        "syncing": false,
+        "ttl": 99,
+        "version": "0.1.0-rust",
+        "visited": 3,
+        "was_visited": true
+      },
+      "result": {
+        "output": "416c6c2020202020202020203a20370d0a4e6f742076697369746564203a20340d0a5669736974656420202020203a20330d0a"
+      },
+      "calls": [
+        {
+          "args": [
+            "list",
+            []
+          ],
+          "function": "size"
+        },
+        {
+          "args": [
+            "list",
+            [
+              [
+                "atom",
+                "visited"
+              ]
+            ]
+          ],
+          "function": "size"
+        },
+        {
+          "args": [
+            "list",
+            [
+              [
+                "atom",
+                "not_visited"
+              ]
+            ]
+          ],
+          "function": "size"
+        }
+      ]
+    },
+    {
+      "input": {
+        "active": 4,
+        "counts": {
+          "inbound": 3,
+          "outbound": 2,
+          "peers": 11
+        },
+        "delete": "ok",
+        "difficulty": "1338",
+        "failures": 2,
+        "gas": "1000000000",
+        "height": 42,
+        "inspect": "ok",
+        "line": "show tx_pool size",
+        "mutation": "ok",
+        "network": "ae_test",
+        "peers": "empty",
+        "progress": 100.0,
+        "revision": "",
+        "syncing": false,
+        "ttl": 99,
+        "version": "0.1.0-rust",
+        "visited": 3,
+        "was_visited": true
+      },
+      "result": {
+        "output": "416c6c203a20370d0a"
+      },
+      "calls": [
+        {
+          "args": [
+            "list",
+            []
+          ],
+          "function": "size"
+        }
+      ]
+    },
+    {
+      "input": {
+        "active": 4,
+        "counts": {
+          "inbound": 3,
+          "outbound": 2,
+          "peers": 11
+        },
+        "delete": "ok",
+        "difficulty": "1338",
+        "failures": 2,
+        "gas": "1000000000",
+        "height": 42,
+        "inspect": "ok",
+        "line": "show tx_pool miner_gas_price",
+        "mutation": "ok",
+        "network": "ae_test",
+        "peers": "empty",
+        "progress": 100.0,
+        "revision": "",
+        "syncing": false,
+        "ttl": 99,
+        "version": "0.1.0-rust",
+        "visited": 3,
+        "was_visited": true
+      },
+      "result": {
+        "output": "4578706563746564206d696e756d756d206761735f7072696365203a20313030303030303030300d0a"
+      },
+      "calls": [
+        {
+          "args": [
+            "list",
+            []
+          ],
+          "function": "minimum_miner_gas_price"
+        }
+      ]
+    },
+    {
+      "input": {
+        "active": 4,
+        "counts": {
+          "inbound": 3,
+          "outbound": 2,
+          "peers": 11
+        },
+        "delete": "ok",
+        "difficulty": "1338",
+        "failures": 2,
+        "gas": "1000000000",
+        "height": 42,
+        "inspect": "ok",
+        "line": "show tx_pool transaction",
+        "mutation": "ok",
+        "network": "ae_test",
+        "peers": "empty",
+        "progress": 100.0,
+        "revision": "",
+        "syncing": false,
+        "ttl": 99,
+        "version": "0.1.0-rust",
+        "visited": 3,
+        "was_visited": true
+      },
+      "result": {
+        "output": "436f6d6d616e64206e6f7420756e64657273746f6f64"
+      },
+      "calls": []
+    },
+    {
+      "input": {
+        "active": 4,
+        "counts": {
+          "inbound": 3,
+          "outbound": 2,
+          "peers": 11
+        },
+        "delete": "ok",
+        "difficulty": "1338",
+        "failures": 2,
+        "gas": "1000000000",
+        "height": 42,
+        "inspect": "ok",
+        "line": "show tx_pool transaction hash th_1111111111111111111111111111111uwumEe",
+        "mutation": "ok",
+        "network": "ae_test",
+        "peers": "empty",
+        "progress": 100.0,
+        "revision": "",
+        "syncing": false,
+        "ttl": 99,
+        "version": "0.1.0-rust",
+        "visited": 3,
+        "was_visited": true
+      },
+      "result": {
+        "output": "4661696c75726573203a20320d0a54544c2020202020203a2039390d0a5669736974656420203a20747275650d0a"
+      },
+      "calls": [
+        {
+          "args": [
+            "list",
+            [
+              [
+                "binary",
+                "0000000000000000000000000000000000000000000000000000000000000008"
+              ]
+            ]
+          ],
+          "function": "inspect"
+        }
+      ]
+    },
+    {
+      "input": {
+        "active": 4,
+        "counts": {
+          "inbound": 3,
+          "outbound": 2,
+          "peers": 11
+        },
+        "delete": "ok",
+        "difficulty": "1338",
+        "failures": 2,
+        "gas": "1000000000",
+        "height": 42,
+        "inspect": "ok",
+        "line": "show tx_pool transaction hash bad",
+        "mutation": "ok",
+        "network": "ae_test",
+        "peers": "empty",
+        "progress": 100.0,
+        "revision": "",
+        "syncing": false,
+        "ttl": 99,
+        "version": "0.1.0-rust",
+        "visited": 3,
+        "was_visited": true
+      },
+      "result": {
+        "output": "496e76616c69642054782048617368"
+      },
+      "calls": []
+    },
+    {
+      "input": {
+        "active": 4,
+        "counts": {
+          "inbound": 3,
+          "outbound": 2,
+          "peers": 11
+        },
+        "delete": "ok",
+        "difficulty": "1338",
+        "failures": 2,
+        "gas": "1000000000",
+        "height": 42,
+        "inspect": "ok",
+        "line": "admin",
+        "mutation": "ok",
+        "network": "ae_test",
+        "peers": "empty",
+        "progress": 100.0,
+        "revision": "",
+        "syncing": false,
+        "ttl": 99,
+        "version": "0.1.0-rust",
+        "visited": 3,
+        "was_visited": true
+      },
+      "result": {
+        "output": "496e636f6d706c65746520636f6d6d616e64"
+      },
+      "calls": []
+    },
+    {
+      "input": {
+        "active": 4,
+        "counts": {
+          "inbound": 3,
+          "outbound": 2,
+          "peers": 11
+        },
+        "delete": "ok",
+        "difficulty": "1338",
+        "failures": 2,
+        "gas": "1000000000",
+        "height": 42,
+        "inspect": "ok",
+        "line": "admin peers",
+        "mutation": "ok",
+        "network": "ae_test",
+        "peers": "empty",
+        "progress": 100.0,
+        "revision": "",
+        "syncing": false,
+        "ttl": 99,
+        "version": "0.1.0-rust",
+        "visited": 3,
+        "was_visited": true
+      },
+      "result": {
+        "output": "496e636f6d706c65746520636f6d6d616e64"
+      },
+      "calls": []
+    },
+    {
+      "input": {
+        "active": 4,
+        "counts": {
+          "inbound": 3,
+          "outbound": 2,
+          "peers": 11
+        },
+        "delete": "ok",
+        "difficulty": "1338",
+        "failures": 2,
+        "gas": "1000000000",
+        "height": 42,
+        "inspect": "ok",
+        "line": "admin peers add",
+        "mutation": "ok",
+        "network": "ae_test",
+        "peers": "empty",
+        "progress": 100.0,
+        "revision": "",
+        "syncing": false,
+        "ttl": 99,
+        "version": "0.1.0-rust",
+        "visited": 3,
+        "was_visited": true
+      },
+      "result": {
+        "output": "4d697373696e6720706172616d657465722c2070656572206e6f74206164646564"
+      },
+      "calls": []
+    },
+    {
+      "input": {
+        "active": 4,
+        "counts": {
+          "inbound": 3,
+          "outbound": 2,
+          "peers": 11
+        },
+        "delete": "ok",
+        "difficulty": "1338",
+        "failures": 2,
+        "gas": "1000000000",
+        "height": 42,
+        "inspect": "ok",
+        "line": "admin peers add host example.org",
+        "mutation": "ok",
+        "network": "ae_test",
+        "peers": "empty",
+        "progress": 100.0,
+        "revision": "",
+        "syncing": false,
+        "ttl": 99,
+        "version": "0.1.0-rust",
+        "visited": 3,
+        "was_visited": true
+      },
+      "result": {
+        "output": "4d697373696e6720706172616d657465722c2070656572206e6f74206164646564"
+      },
+      "calls": []
+    },
+    {
+      "input": {
+        "active": 4,
+        "counts": {
+          "inbound": 3,
+          "outbound": 2,
+          "peers": 11
+        },
+        "delete": "ok",
+        "difficulty": "1338",
+        "failures": 2,
+        "gas": "1000000000",
+        "height": 42,
+        "inspect": "ok",
+        "line": "admin peers add host example.org port 3015 pubkey pp_1111111111111111111111111111111tjbQD3",
+        "mutation": "ok",
+        "network": "ae_test",
+        "peers": "empty",
+        "progress": 100.0,
+        "revision": "",
+        "syncing": false,
+        "ttl": 99,
+        "version": "0.1.0-rust",
+        "visited": 3,
+        "was_visited": true
+      },
+      "result": {
+        "output": "50656572206164646564"
+      },
+      "calls": [
+        {
+          "args": [
+            "list",
+            [
+              [
+                "atom",
+                "undefined"
+              ],
+              [
+                "map",
+                [
+                  [
+                    [
+                      "atom",
+                      "host"
+                    ],
+                    [
+                      "list",
+                      [
+                        [
+                          "integer",
+                          "101"
+                        ],
+                        [
+                          "integer",
+                          "120"
+                        ],
+                        [
+                          "integer",
+                          "97"
+                        ],
+                        [
+                          "integer",
+                          "109"
+                        ],
+                        [
+                          "integer",
+                          "112"
+                        ],
+                        [
+                          "integer",
+                          "108"
+                        ],
+                        [
+                          "integer",
+                          "101"
+                        ],
+                        [
+                          "integer",
+                          "46"
+                        ],
+                        [
+                          "integer",
+                          "111"
+                        ],
+                        [
+                          "integer",
+                          "114"
+                        ],
+                        [
+                          "integer",
+                          "103"
+                        ]
+                      ]
+                    ]
+                  ],
+                  [
+                    [
+                      "atom",
+                      "port"
+                    ],
+                    [
+                      "integer",
+                      "3015"
+                    ]
+                  ],
+                  [
+                    [
+                      "atom",
+                      "pubkey"
+                    ],
+                    [
+                      "binary",
+                      "0000000000000000000000000000000000000000000000000000000000000007"
+                    ]
+                  ]
+                ]
+              ]
+            ]
+          ],
+          "function": "add_peers"
+        }
+      ]
+    },
+    {
+      "input": {
+        "active": 4,
+        "counts": {
+          "inbound": 3,
+          "outbound": 2,
+          "peers": 11
+        },
+        "delete": "ok",
+        "difficulty": "1338",
+        "failures": 2,
+        "gas": "1000000000",
+        "height": 42,
+        "inspect": "ok",
+        "line": "admin peers add host example.org port 3015 pubkey pp_1111111111111111111111111111111tjbQD3 trusted true",
+        "mutation": "ok",
+        "network": "ae_test",
+        "peers": "empty",
+        "progress": 100.0,
+        "revision": "",
+        "syncing": false,
+        "ttl": 99,
+        "version": "0.1.0-rust",
+        "visited": 3,
+        "was_visited": true
+      },
+      "result": {
+        "output": "50656572206164646564"
+      },
+      "calls": [
+        {
+          "args": [
+            "list",
+            [
+              [
+                "map",
+                [
+                  [
+                    [
+                      "atom",
+                      "host"
+                    ],
+                    [
+                      "list",
+                      [
+                        [
+                          "integer",
+                          "101"
+                        ],
+                        [
+                          "integer",
+                          "120"
+                        ],
+                        [
+                          "integer",
+                          "97"
+                        ],
+                        [
+                          "integer",
+                          "109"
+                        ],
+                        [
+                          "integer",
+                          "112"
+                        ],
+                        [
+                          "integer",
+                          "108"
+                        ],
+                        [
+                          "integer",
+                          "101"
+                        ],
+                        [
+                          "integer",
+                          "46"
+                        ],
+                        [
+                          "integer",
+                          "111"
+                        ],
+                        [
+                          "integer",
+                          "114"
+                        ],
+                        [
+                          "integer",
+                          "103"
+                        ]
+                      ]
+                    ]
+                  ],
+                  [
+                    [
+                      "atom",
+                      "port"
+                    ],
+                    [
+                      "integer",
+                      "3015"
+                    ]
+                  ],
+                  [
+                    [
+                      "atom",
+                      "pubkey"
+                    ],
+                    [
+                      "binary",
+                      "0000000000000000000000000000000000000000000000000000000000000007"
+                    ]
+                  ]
+                ]
+              ]
+            ]
+          ],
+          "function": "add_trusted"
+        }
+      ]
+    },
+    {
+      "input": {
+        "active": 4,
+        "counts": {
+          "inbound": 3,
+          "outbound": 2,
+          "peers": 11
+        },
+        "delete": "ok",
+        "difficulty": "1338",
+        "failures": 2,
+        "gas": "1000000000",
+        "height": 42,
+        "inspect": "ok",
+        "line": "admin peers add host example.org port 3015 pubkey pp_1111111111111111111111111111111tjbQD3 trusted false",
+        "mutation": "ok",
+        "network": "ae_test",
+        "peers": "empty",
+        "progress": 100.0,
+        "revision": "",
+        "syncing": false,
+        "ttl": 99,
+        "version": "0.1.0-rust",
+        "visited": 3,
+        "was_visited": true
+      },
+      "result": {
+        "output": "50656572206164646564"
+      },
+      "calls": [
+        {
+          "args": [
+            "list",
+            [
+              [
+                "atom",
+                "undefined"
+              ],
+              [
+                "map",
+                [
+                  [
+                    [
+                      "atom",
+                      "host"
+                    ],
+                    [
+                      "list",
+                      [
+                        [
+                          "integer",
+                          "101"
+                        ],
+                        [
+                          "integer",
+                          "120"
+                        ],
+                        [
+                          "integer",
+                          "97"
+                        ],
+                        [
+                          "integer",
+                          "109"
+                        ],
+                        [
+                          "integer",
+                          "112"
+                        ],
+                        [
+                          "integer",
+                          "108"
+                        ],
+                        [
+                          "integer",
+                          "101"
+                        ],
+                        [
+                          "integer",
+                          "46"
+                        ],
+                        [
+                          "integer",
+                          "111"
+                        ],
+                        [
+                          "integer",
+                          "114"
+                        ],
+                        [
+                          "integer",
+                          "103"
+                        ]
+                      ]
+                    ]
+                  ],
+                  [
+                    [
+                      "atom",
+                      "port"
+                    ],
+                    [
+                      "integer",
+                      "3015"
+                    ]
+                  ],
+                  [
+                    [
+                      "atom",
+                      "pubkey"
+                    ],
+                    [
+                      "binary",
+                      "0000000000000000000000000000000000000000000000000000000000000007"
+                    ]
+                  ]
+                ]
+              ]
+            ]
+          ],
+          "function": "add_peers"
+        }
+      ]
+    },
+    {
+      "input": {
+        "active": 4,
+        "counts": {
+          "inbound": 3,
+          "outbound": 2,
+          "peers": 11
+        },
+        "delete": "ok",
+        "difficulty": "1338",
+        "failures": 2,
+        "gas": "1000000000",
+        "height": 42,
+        "inspect": "ok",
+        "line": "admin peers add host example.org port 3015 pubkey pp_1111111111111111111111111111111tjbQD3 trusted invalid",
+        "mutation": "ok",
+        "network": "ae_test",
+        "peers": "empty",
+        "progress": 100.0,
+        "revision": "",
+        "syncing": false,
+        "ttl": 99,
+        "version": "0.1.0-rust",
+        "visited": 3,
+        "was_visited": true
+      },
+      "result": {
+        "output": "4d697373696e6720706172616d657465722c2070656572206e6f74206164646564"
+      },
+      "calls": []
+    },
+    {
+      "input": {
+        "active": 4,
+        "counts": {
+          "inbound": 3,
+          "outbound": 2,
+          "peers": 11
+        },
+        "delete": "ok",
+        "difficulty": "1338",
+        "failures": 2,
+        "gas": "1000000000",
+        "height": 42,
+        "inspect": "ok",
+        "line": "admin peers add host example.org port 65536 pubkey pp_1111111111111111111111111111111tjbQD3",
+        "mutation": "ok",
+        "network": "ae_test",
+        "peers": "empty",
+        "progress": 100.0,
+        "revision": "",
+        "syncing": false,
+        "ttl": 99,
+        "version": "0.1.0-rust",
+        "visited": 3,
+        "was_visited": true
+      },
+      "result": {
+        "output": "50656572206164646564"
+      },
+      "calls": [
+        {
+          "args": [
+            "list",
+            [
+              [
+                "atom",
+                "undefined"
+              ],
+              [
+                "map",
+                [
+                  [
+                    [
+                      "atom",
+                      "host"
+                    ],
+                    [
+                      "list",
+                      [
+                        [
+                          "integer",
+                          "101"
+                        ],
+                        [
+                          "integer",
+                          "120"
+                        ],
+                        [
+                          "integer",
+                          "97"
+                        ],
+                        [
+                          "integer",
+                          "109"
+                        ],
+                        [
+                          "integer",
+                          "112"
+                        ],
+                        [
+                          "integer",
+                          "108"
+                        ],
+                        [
+                          "integer",
+                          "101"
+                        ],
+                        [
+                          "integer",
+                          "46"
+                        ],
+                        [
+                          "integer",
+                          "111"
+                        ],
+                        [
+                          "integer",
+                          "114"
+                        ],
+                        [
+                          "integer",
+                          "103"
+                        ]
+                      ]
+                    ]
+                  ],
+                  [
+                    [
+                      "atom",
+                      "port"
+                    ],
+                    [
+                      "integer",
+                      "65536"
+                    ]
+                  ],
+                  [
+                    [
+                      "atom",
+                      "pubkey"
+                    ],
+                    [
+                      "binary",
+                      "0000000000000000000000000000000000000000000000000000000000000007"
+                    ]
+                  ]
+                ]
+              ]
+            ]
+          ],
+          "function": "add_peers"
+        }
+      ]
+    },
+    {
+      "input": {
+        "active": 4,
+        "counts": {
+          "inbound": 3,
+          "outbound": 2,
+          "peers": 11
+        },
+        "delete": "ok",
+        "difficulty": "1338",
+        "failures": 2,
+        "gas": "1000000000",
+        "height": 42,
+        "inspect": "ok",
+        "line": "admin peers remove",
+        "mutation": "ok",
+        "network": "ae_test",
+        "peers": "empty",
+        "progress": 100.0,
+        "revision": "",
+        "syncing": false,
+        "ttl": 99,
+        "version": "0.1.0-rust",
+        "visited": 3,
+        "was_visited": true
+      },
+      "result": {
+        "output": "436f6d6d616e64206e6f7420756e64657273746f6f64"
+      },
+      "calls": []
+    },
+    {
+      "input": {
+        "active": 4,
+        "counts": {
+          "inbound": 3,
+          "outbound": 2,
+          "peers": 11
+        },
+        "delete": "ok",
+        "difficulty": "1338",
+        "failures": 2,
+        "gas": "1000000000",
+        "height": 42,
+        "inspect": "ok",
+        "line": "admin peers remove pubkey pp_1111111111111111111111111111111tjbQD3",
+        "mutation": "ok",
+        "network": "ae_test",
+        "peers": "empty",
+        "progress": 100.0,
+        "revision": "",
+        "syncing": false,
+        "ttl": 99,
+        "version": "0.1.0-rust",
+        "visited": 3,
+        "was_visited": true
+      },
+      "result": {
+        "output": "506565722072656d6f766564"
+      },
+      "calls": [
+        {
+          "args": [
+            "list",
+            [
+              [
+                "binary",
+                "0000000000000000000000000000000000000000000000000000000000000007"
+              ]
+            ]
+          ],
+          "function": "del_peer"
+        }
+      ]
+    },
+    {
+      "input": {
+        "active": 4,
+        "counts": {
+          "inbound": 3,
+          "outbound": 2,
+          "peers": 11
+        },
+        "delete": "ok",
+        "difficulty": "1338",
+        "failures": 2,
+        "gas": "1000000000",
+        "height": 42,
+        "inspect": "ok",
+        "line": "admin peers block pubkey pp_1111111111111111111111111111111tjbQD3",
+        "mutation": "ok",
+        "network": "ae_test",
+        "peers": "empty",
+        "progress": 100.0,
+        "revision": "",
+        "syncing": false,
+        "ttl": 99,
+        "version": "0.1.0-rust",
+        "visited": 3,
+        "was_visited": true
+      },
+      "result": {
+        "output": "5065657220626c6f636b6564"
+      },
+      "calls": [
+        {
+          "args": [
+            "list",
+            [
+              [
+                "binary",
+                "0000000000000000000000000000000000000000000000000000000000000007"
+              ]
+            ]
+          ],
+          "function": "block_peer"
+        }
+      ]
+    },
+    {
+      "input": {
+        "active": 4,
+        "counts": {
+          "inbound": 3,
+          "outbound": 2,
+          "peers": 11
+        },
+        "delete": "ok",
+        "difficulty": "1338",
+        "failures": 2,
+        "gas": "1000000000",
+        "height": 42,
+        "inspect": "ok",
+        "line": "admin peers unblock pubkey pp_1111111111111111111111111111111tjbQD3",
+        "mutation": "ok",
+        "network": "ae_test",
+        "peers": "empty",
+        "progress": 100.0,
+        "revision": "",
+        "syncing": false,
+        "ttl": 99,
+        "version": "0.1.0-rust",
+        "visited": 3,
+        "was_visited": true
+      },
+      "result": {
+        "output": "5065657220756e626c6f636b6564"
+      },
+      "calls": [
+        {
+          "args": [
+            "list",
+            [
+              [
+                "binary",
+                "0000000000000000000000000000000000000000000000000000000000000007"
+              ]
+            ]
+          ],
+          "function": "unblock_peer"
+        }
+      ]
+    },
+    {
+      "input": {
+        "active": 4,
+        "counts": {
+          "inbound": 3,
+          "outbound": 2,
+          "peers": 11
+        },
+        "delete": "ok",
+        "difficulty": "1338",
+        "failures": 2,
+        "gas": "1000000000",
+        "height": 42,
+        "inspect": "ok",
+        "line": "admin tx_pool",
+        "mutation": "ok",
+        "network": "ae_test",
+        "peers": "empty",
+        "progress": 100.0,
+        "revision": "",
+        "syncing": false,
+        "ttl": 99,
+        "version": "0.1.0-rust",
+        "visited": 3,
+        "was_visited": true
+      },
+      "result": {
+        "output": "496e636f6d706c65746520636f6d6d616e64"
+      },
+      "calls": []
+    },
+    {
+      "input": {
+        "active": 4,
+        "counts": {
+          "inbound": 3,
+          "outbound": 2,
+          "peers": 11
+        },
+        "delete": "ok",
+        "difficulty": "1338",
+        "failures": 2,
+        "gas": "1000000000",
+        "height": 42,
+        "inspect": "ok",
+        "line": "admin tx_pool set",
+        "mutation": "ok",
+        "network": "ae_test",
+        "peers": "empty",
+        "progress": 100.0,
+        "revision": "",
+        "syncing": false,
+        "ttl": 99,
+        "version": "0.1.0-rust",
+        "visited": 3,
+        "was_visited": true
+      },
+      "result": {
+        "output": "436f6d6d616e64206e6f7420756e64657273746f6f64"
+      },
+      "calls": []
+    },
+    {
+      "input": {
+        "active": 4,
+        "counts": {
+          "inbound": 3,
+          "outbound": 2,
+          "peers": 11
+        },
+        "delete": "ok",
+        "difficulty": "1338",
+        "failures": 2,
+        "gas": "1000000000",
+        "height": 42,
+        "inspect": "ok",
+        "line": "admin tx_pool set minimum_gas_price 1000000",
+        "mutation": "ok",
+        "network": "ae_test",
+        "peers": "empty",
+        "progress": 100.0,
+        "revision": "",
+        "syncing": false,
+        "ttl": 99,
+        "version": "0.1.0-rust",
+        "visited": 3,
+        "was_visited": true
+      },
+      "result": {
+        "output": "4761732070726963652075706461746564"
+      },
+      "calls": [
+        {
+          "args": [
+            "list",
+            [
+              [
+                "map",
+                [
+                  [
+                    [
+                      "binary",
+                      "6d696e696e67"
+                    ],
+                    [
+                      "map",
+                      [
+                        [
+                          [
+                            "binary",
+                            "6d696e5f6d696e65725f6761735f7072696365"
+                          ],
+                          [
+                            "integer",
+                            "1000000"
+                          ]
+                        ]
+                      ]
+                    ]
+                  ]
+                ]
+              ],
+              [
+                "atom",
+                "true"
+              ],
+              [
+                "atom",
+                "silent"
+              ]
+            ]
+          ],
+          "function": "update_config"
+        }
+      ]
+    },
+    {
+      "input": {
+        "active": 4,
+        "counts": {
+          "inbound": 3,
+          "outbound": 2,
+          "peers": 11
+        },
+        "delete": "ok",
+        "difficulty": "1338",
+        "failures": 2,
+        "gas": "1000000000",
+        "height": 42,
+        "inspect": "ok",
+        "line": "admin tx_pool set minimum_gas_price 18446744073709551615",
+        "mutation": "ok",
+        "network": "ae_test",
+        "peers": "empty",
+        "progress": 100.0,
+        "revision": "",
+        "syncing": false,
+        "ttl": 99,
+        "version": "0.1.0-rust",
+        "visited": 3,
+        "was_visited": true
+      },
+      "result": {
+        "output": "4761732070726963652075706461746564"
+      },
+      "calls": [
+        {
+          "args": [
+            "list",
+            [
+              [
+                "map",
+                [
+                  [
+                    [
+                      "binary",
+                      "6d696e696e67"
+                    ],
+                    [
+                      "map",
+                      [
+                        [
+                          [
+                            "binary",
+                            "6d696e5f6d696e65725f6761735f7072696365"
+                          ],
+                          [
+                            "integer",
+                            "18446744073709551615"
+                          ]
+                        ]
+                      ]
+                    ]
+                  ]
+                ]
+              ],
+              [
+                "atom",
+                "true"
+              ],
+              [
+                "atom",
+                "silent"
+              ]
+            ]
+          ],
+          "function": "update_config"
+        }
+      ]
+    },
+    {
+      "input": {
+        "active": 4,
+        "counts": {
+          "inbound": 3,
+          "outbound": 2,
+          "peers": 11
+        },
+        "delete": "ok",
+        "difficulty": "1338",
+        "failures": 2,
+        "gas": "1000000000",
+        "height": 42,
+        "inspect": "ok",
+        "line": "admin tx_pool set minimum_gas_price 999999",
+        "mutation": "ok",
+        "network": "ae_test",
+        "peers": "empty",
+        "progress": 100.0,
+        "revision": "",
+        "syncing": false,
+        "ttl": 99,
+        "version": "0.1.0-rust",
+        "visited": 3,
+        "was_visited": true
+      },
+      "result": {
+        "output": "56616c7565206f7574206f662072616e6765"
+      },
+      "calls": []
+    },
+    {
+      "input": {
+        "active": 4,
+        "counts": {
+          "inbound": 3,
+          "outbound": 2,
+          "peers": 11
+        },
+        "delete": "ok",
+        "difficulty": "1338",
+        "failures": 2,
+        "gas": "1000000000",
+        "height": 42,
+        "inspect": "ok",
+        "line": "admin tx_pool delete",
+        "mutation": "ok",
+        "network": "ae_test",
+        "peers": "empty",
+        "progress": 100.0,
+        "revision": "",
+        "syncing": false,
+        "ttl": 99,
+        "version": "0.1.0-rust",
+        "visited": 3,
+        "was_visited": true
+      },
+      "result": {
+        "output": "436f6d6d616e64206e6f7420756e64657273746f6f64"
+      },
+      "calls": []
+    },
+    {
+      "input": {
+        "active": 4,
+        "counts": {
+          "inbound": 3,
+          "outbound": 2,
+          "peers": 11
+        },
+        "delete": "ok",
+        "difficulty": "1338",
+        "failures": 2,
+        "gas": "1000000000",
+        "height": 42,
+        "inspect": "ok",
+        "line": "admin tx_pool delete hash th_1111111111111111111111111111111uwumEe",
+        "mutation": "ok",
+        "network": "ae_test",
+        "peers": "empty",
+        "progress": 100.0,
+        "revision": "",
+        "syncing": false,
+        "ttl": 99,
+        "version": "0.1.0-rust",
+        "visited": 3,
+        "was_visited": true
+      },
+      "result": {
+        "output": "54782064656c657465642066726f6d2074686520706f6f6c"
+      },
+      "calls": [
+        {
+          "args": [
+            "list",
+            [
+              [
+                "binary",
+                "0000000000000000000000000000000000000000000000000000000000000008"
+              ]
+            ]
+          ],
+          "function": "delete"
+        }
+      ]
+    },
+    {
+      "input": {
+        "active": 4,
+        "counts": {
+          "inbound": 3,
+          "outbound": 2,
+          "peers": 11
+        },
+        "delete": "ok",
+        "difficulty": "1338",
+        "failures": 2,
+        "gas": "1000000000",
+        "height": 42,
+        "inspect": "ok",
+        "line": "exit",
+        "mutation": "ok",
+        "network": "ae_test",
+        "peers": "empty",
+        "progress": 100.0,
+        "revision": "",
+        "syncing": false,
+        "ttl": 99,
+        "version": "0.1.0-rust",
+        "visited": 3,
+        "was_visited": true
+      },
+      "result": {
+        "stop": true
+      },
+      "calls": []
+    },
+    {
+      "input": {
+        "active": 4,
+        "counts": {
+          "inbound": 3,
+          "outbound": 2,
+          "peers": 11
+        },
+        "delete": "ok",
+        "difficulty": "1338",
+        "failures": 2,
+        "gas": "1000000000",
+        "height": 42,
+        "inspect": "ok",
+        "line": "exit foo",
+        "mutation": "ok",
+        "network": "ae_test",
+        "peers": "empty",
+        "progress": 100.0,
+        "revision": "",
+        "syncing": false,
+        "ttl": 99,
+        "version": "0.1.0-rust",
+        "visited": 3,
+        "was_visited": true
+      },
+      "result": {
+        "stop": true
+      },
+      "calls": []
+    },
+    {
+      "input": {
+        "active": 4,
+        "counts": {
+          "inbound": 3,
+          "outbound": 2,
+          "peers": 11
+        },
+        "delete": "ok",
+        "difficulty": "1338",
+        "failures": 2,
+        "gas": "1000000000",
+        "height": 42,
+        "inspect": "ok",
+        "line": "show peers",
+        "mutation": "ok",
+        "network": "ae_test",
+        "peers": "normal",
+        "progress": 100.0,
+        "revision": "",
+        "syncing": false,
+        "ttl": 99,
+        "version": "0.1.0-rust",
+        "visited": 3,
+        "was_visited": true
+      },
+      "result": {
+        "output": "706f727420686f737420202020202020207075626b65790d0a2d2d2d2d202d2d2d2d20202020202020202d2d2d2d2d2d0d0a33303135206578616d706c652e6f72672070705f31313131313131313131313131313131313131313131313131313131313131746a625144330d0a31202020203132372e302e302e3120202070705f313131313131313131313131313131313131313131313131313131313131317577756d45650d0a"
+      },
+      "calls": [
+        {
+          "args": [
+            "list",
+            [
+              [
+                "atom",
+                "all"
+              ]
+            ]
+          ],
+          "function": "connected_peers"
+        }
+      ]
+    },
+    {
+      "input": {
+        "active": 4,
+        "counts": {
+          "inbound": 3,
+          "outbound": 2,
+          "peers": 11
+        },
+        "delete": "ok",
+        "difficulty": "1338",
+        "failures": 2,
+        "gas": "1000000000",
+        "height": 42,
+        "inspect": "ok",
+        "line": "show peers",
+        "mutation": "ok",
+        "network": "ae_test",
+        "peers": "unicode",
+        "progress": 100.0,
+        "revision": "",
+        "syncing": false,
+        "ttl": 99,
+        "version": "0.1.0-rust",
+        "visited": 3,
+        "was_visited": true
+      },
+      "result": {
+        "output": "706f727420686f7374202020202020207075626b65790d0a2d2d2d2d202d2d2d2d202020202020202d2d2d2d2d2d0d0a3330313520c3a92e6578616d706c652070705f31313131313131313131313131313131313131313131313131313131313131746a625144330d0a31202020203132372e302e302e31202070705f313131313131313131313131313131313131313131313131313131313131317577756d45650d0a"
+      },
+      "calls": [
+        {
+          "args": [
+            "list",
+            [
+              [
+                "atom",
+                "all"
+              ]
+            ]
+          ],
+          "function": "connected_peers"
+        }
+      ]
+    },
+    {
+      "input": {
+        "active": 4,
+        "counts": {
+          "inbound": 3,
+          "outbound": 2,
+          "peers": 11
+        },
+        "delete": "ok",
+        "difficulty": "1338",
+        "failures": 2,
+        "gas": "1000000000",
+        "height": 42,
+        "inspect": "ok",
+        "line": "show peers",
+        "mutation": "ok",
+        "network": "ae_test",
+        "peers": "raw_port",
+        "progress": 100.0,
+        "revision": "",
+        "syncing": false,
+        "ttl": 99,
+        "version": "0.1.0-rust",
+        "visited": 3,
+        "was_visited": true
+      },
+      "result": {
+        "output": "706f72742020202020202020202020202020202020686f737420202020202020207075626b65790d0a2d2d2d2d20202020202020202020202020202020202d2d2d2d20202020202020202d2d2d2d2d2d0d0a3138343436373434303733373039353531363137206578616d706c652e6f72672070705f31313131313131313131313131313131313131313131313131313131313131746a625144330d0a3120202020202020202020202020202020202020203132372e302e302e3120202070705f313131313131313131313131313131313131313131313131313131313131317577756d45650d0a"
+      },
+      "calls": [
+        {
+          "args": [
+            "list",
+            [
+              [
+                "atom",
+                "all"
+              ]
+            ]
+          ],
+          "function": "connected_peers"
+        }
+      ]
+    },
+    {
+      "input": {
+        "active": 4,
+        "counts": {
+          "inbound": 3,
+          "outbound": 2,
+          "peers": 11
+        },
+        "delete": "ok",
+        "difficulty": "1338",
+        "failures": 2,
+        "gas": "1000000000",
+        "height": 42,
+        "inspect": "ok",
+        "line": "show peers",
+        "mutation": "ok",
+        "network": "ae_test",
+        "peers": "undefined_port",
+        "progress": 100.0,
+        "revision": "",
+        "syncing": false,
+        "ttl": 99,
+        "version": "0.1.0-rust",
+        "visited": 3,
+        "was_visited": true
+      },
+      "result": {
+        "output": "706f7274202020202020686f737420202020202020207075626b65790d0a2d2d2d2d2020202020202d2d2d2d20202020202020202d2d2d2d2d2d0d0a756e646566696e6564206578616d706c652e6f72672070705f31313131313131313131313131313131313131313131313131313131313131746a625144330d0a312020202020202020203132372e302e302e3120202070705f313131313131313131313131313131313131313131313131313131313131317577756d45650d0a"
+      },
+      "calls": [
+        {
+          "args": [
+            "list",
+            [
+              [
+                "atom",
+                "all"
+              ]
+            ]
+          ],
+          "function": "connected_peers"
+        }
+      ]
+    },
+    {
+      "input": {
+        "active": 4,
+        "counts": {
+          "inbound": 3,
+          "outbound": 2,
+          "peers": 11
+        },
+        "delete": "ok",
+        "difficulty": "1338",
+        "failures": 2,
+        "gas": "1000000000",
+        "height": 42,
+        "inspect": "ok",
+        "line": "show peers connected",
+        "mutation": "ok",
+        "network": "ae_test",
+        "peers": "normal",
+        "progress": 100.0,
+        "revision": "",
+        "syncing": false,
+        "ttl": 99,
+        "version": "0.1.0-rust",
+        "visited": 3,
+        "was_visited": true
+      },
+      "result": {
+        "output": "706f727420686f737420202020202020207075626b65790d0a2d2d2d2d202d2d2d2d20202020202020202d2d2d2d2d2d0d0a33303135206578616d706c652e6f72672070705f31313131313131313131313131313131313131313131313131313131313131746a625144330d0a31202020203132372e302e302e3120202070705f313131313131313131313131313131313131313131313131313131313131317577756d45650d0a"
+      },
+      "calls": [
+        {
+          "args": [
+            "list",
+            [
+              [
+                "atom",
+                "all"
+              ]
+            ]
+          ],
+          "function": "connected_peers"
+        }
+      ]
+    },
+    {
+      "input": {
+        "active": 4,
+        "counts": {
+          "inbound": 3,
+          "outbound": 2,
+          "peers": 11
+        },
+        "delete": "ok",
+        "difficulty": "1338",
+        "failures": 2,
+        "gas": "1000000000",
+        "height": 42,
+        "inspect": "ok",
+        "line": "show peers connected",
+        "mutation": "ok",
+        "network": "ae_test",
+        "peers": "unicode",
+        "progress": 100.0,
+        "revision": "",
+        "syncing": false,
+        "ttl": 99,
+        "version": "0.1.0-rust",
+        "visited": 3,
+        "was_visited": true
+      },
+      "result": {
+        "output": "706f727420686f7374202020202020207075626b65790d0a2d2d2d2d202d2d2d2d202020202020202d2d2d2d2d2d0d0a3330313520c3a92e6578616d706c652070705f31313131313131313131313131313131313131313131313131313131313131746a625144330d0a31202020203132372e302e302e31202070705f313131313131313131313131313131313131313131313131313131313131317577756d45650d0a"
+      },
+      "calls": [
+        {
+          "args": [
+            "list",
+            [
+              [
+                "atom",
+                "all"
+              ]
+            ]
+          ],
+          "function": "connected_peers"
+        }
+      ]
+    },
+    {
+      "input": {
+        "active": 4,
+        "counts": {
+          "inbound": 3,
+          "outbound": 2,
+          "peers": 11
+        },
+        "delete": "ok",
+        "difficulty": "1338",
+        "failures": 2,
+        "gas": "1000000000",
+        "height": 42,
+        "inspect": "ok",
+        "line": "show peers connected",
+        "mutation": "ok",
+        "network": "ae_test",
+        "peers": "raw_port",
+        "progress": 100.0,
+        "revision": "",
+        "syncing": false,
+        "ttl": 99,
+        "version": "0.1.0-rust",
+        "visited": 3,
+        "was_visited": true
+      },
+      "result": {
+        "output": "706f72742020202020202020202020202020202020686f737420202020202020207075626b65790d0a2d2d2d2d20202020202020202020202020202020202d2d2d2d20202020202020202d2d2d2d2d2d0d0a3138343436373434303733373039353531363137206578616d706c652e6f72672070705f31313131313131313131313131313131313131313131313131313131313131746a625144330d0a3120202020202020202020202020202020202020203132372e302e302e3120202070705f313131313131313131313131313131313131313131313131313131313131317577756d45650d0a"
+      },
+      "calls": [
+        {
+          "args": [
+            "list",
+            [
+              [
+                "atom",
+                "all"
+              ]
+            ]
+          ],
+          "function": "connected_peers"
+        }
+      ]
+    },
+    {
+      "input": {
+        "active": 4,
+        "counts": {
+          "inbound": 3,
+          "outbound": 2,
+          "peers": 11
+        },
+        "delete": "ok",
+        "difficulty": "1338",
+        "failures": 2,
+        "gas": "1000000000",
+        "height": 42,
+        "inspect": "ok",
+        "line": "show peers connected",
+        "mutation": "ok",
+        "network": "ae_test",
+        "peers": "undefined_port",
+        "progress": 100.0,
+        "revision": "",
+        "syncing": false,
+        "ttl": 99,
+        "version": "0.1.0-rust",
+        "visited": 3,
+        "was_visited": true
+      },
+      "result": {
+        "output": "706f7274202020202020686f737420202020202020207075626b65790d0a2d2d2d2d2020202020202d2d2d2d20202020202020202d2d2d2d2d2d0d0a756e646566696e6564206578616d706c652e6f72672070705f31313131313131313131313131313131313131313131313131313131313131746a625144330d0a312020202020202020203132372e302e302e3120202070705f313131313131313131313131313131313131313131313131313131313131317577756d45650d0a"
+      },
+      "calls": [
+        {
+          "args": [
+            "list",
+            [
+              [
+                "atom",
+                "all"
+              ]
+            ]
+          ],
+          "function": "connected_peers"
+        }
+      ]
+    },
+    {
+      "input": {
+        "active": 4,
+        "counts": {
+          "inbound": 3,
+          "outbound": 2,
+          "peers": 11
+        },
+        "delete": "ok",
+        "difficulty": "1338",
+        "failures": 2,
+        "gas": "1000000000",
+        "height": 42,
+        "inspect": "ok",
+        "line": "show peers connected all",
+        "mutation": "ok",
+        "network": "ae_test",
+        "peers": "normal",
+        "progress": 100.0,
+        "revision": "",
+        "syncing": false,
+        "ttl": 99,
+        "version": "0.1.0-rust",
+        "visited": 3,
+        "was_visited": true
+      },
+      "result": {
+        "output": "706f727420686f737420202020202020207075626b65790d0a2d2d2d2d202d2d2d2d20202020202020202d2d2d2d2d2d0d0a33303135206578616d706c652e6f72672070705f31313131313131313131313131313131313131313131313131313131313131746a625144330d0a31202020203132372e302e302e3120202070705f313131313131313131313131313131313131313131313131313131313131317577756d45650d0a"
+      },
+      "calls": [
+        {
+          "args": [
+            "list",
+            [
+              [
+                "atom",
+                "all"
+              ]
+            ]
+          ],
+          "function": "connected_peers"
+        }
+      ]
+    },
+    {
+      "input": {
+        "active": 4,
+        "counts": {
+          "inbound": 3,
+          "outbound": 2,
+          "peers": 11
+        },
+        "delete": "ok",
+        "difficulty": "1338",
+        "failures": 2,
+        "gas": "1000000000",
+        "height": 42,
+        "inspect": "ok",
+        "line": "show peers connected all",
+        "mutation": "ok",
+        "network": "ae_test",
+        "peers": "unicode",
+        "progress": 100.0,
+        "revision": "",
+        "syncing": false,
+        "ttl": 99,
+        "version": "0.1.0-rust",
+        "visited": 3,
+        "was_visited": true
+      },
+      "result": {
+        "output": "706f727420686f7374202020202020207075626b65790d0a2d2d2d2d202d2d2d2d202020202020202d2d2d2d2d2d0d0a3330313520c3a92e6578616d706c652070705f31313131313131313131313131313131313131313131313131313131313131746a625144330d0a31202020203132372e302e302e31202070705f313131313131313131313131313131313131313131313131313131313131317577756d45650d0a"
+      },
+      "calls": [
+        {
+          "args": [
+            "list",
+            [
+              [
+                "atom",
+                "all"
+              ]
+            ]
+          ],
+          "function": "connected_peers"
+        }
+      ]
+    },
+    {
+      "input": {
+        "active": 4,
+        "counts": {
+          "inbound": 3,
+          "outbound": 2,
+          "peers": 11
+        },
+        "delete": "ok",
+        "difficulty": "1338",
+        "failures": 2,
+        "gas": "1000000000",
+        "height": 42,
+        "inspect": "ok",
+        "line": "show peers connected all",
+        "mutation": "ok",
+        "network": "ae_test",
+        "peers": "raw_port",
+        "progress": 100.0,
+        "revision": "",
+        "syncing": false,
+        "ttl": 99,
+        "version": "0.1.0-rust",
+        "visited": 3,
+        "was_visited": true
+      },
+      "result": {
+        "output": "706f72742020202020202020202020202020202020686f737420202020202020207075626b65790d0a2d2d2d2d20202020202020202020202020202020202d2d2d2d20202020202020202d2d2d2d2d2d0d0a3138343436373434303733373039353531363137206578616d706c652e6f72672070705f31313131313131313131313131313131313131313131313131313131313131746a625144330d0a3120202020202020202020202020202020202020203132372e302e302e3120202070705f313131313131313131313131313131313131313131313131313131313131317577756d45650d0a"
+      },
+      "calls": [
+        {
+          "args": [
+            "list",
+            [
+              [
+                "atom",
+                "all"
+              ]
+            ]
+          ],
+          "function": "connected_peers"
+        }
+      ]
+    },
+    {
+      "input": {
+        "active": 4,
+        "counts": {
+          "inbound": 3,
+          "outbound": 2,
+          "peers": 11
+        },
+        "delete": "ok",
+        "difficulty": "1338",
+        "failures": 2,
+        "gas": "1000000000",
+        "height": 42,
+        "inspect": "ok",
+        "line": "show peers connected all",
+        "mutation": "ok",
+        "network": "ae_test",
+        "peers": "undefined_port",
+        "progress": 100.0,
+        "revision": "",
+        "syncing": false,
+        "ttl": 99,
+        "version": "0.1.0-rust",
+        "visited": 3,
+        "was_visited": true
+      },
+      "result": {
+        "output": "706f7274202020202020686f737420202020202020207075626b65790d0a2d2d2d2d2020202020202d2d2d2d20202020202020202d2d2d2d2d2d0d0a756e646566696e6564206578616d706c652e6f72672070705f31313131313131313131313131313131313131313131313131313131313131746a625144330d0a312020202020202020203132372e302e302e3120202070705f313131313131313131313131313131313131313131313131313131313131317577756d45650d0a"
+      },
+      "calls": [
+        {
+          "args": [
+            "list",
+            [
+              [
+                "atom",
+                "all"
+              ]
+            ]
+          ],
+          "function": "connected_peers"
+        }
+      ]
+    },
+    {
+      "input": {
+        "active": 4,
+        "counts": {
+          "inbound": 3,
+          "outbound": 2,
+          "peers": 11
+        },
+        "delete": "ok",
+        "difficulty": "1338",
+        "failures": 2,
+        "gas": "1000000000",
+        "height": 42,
+        "inspect": "ok",
+        "line": "show peers connected inbound",
+        "mutation": "ok",
+        "network": "ae_test",
+        "peers": "normal",
+        "progress": 100.0,
+        "revision": "",
+        "syncing": false,
+        "ttl": 99,
+        "version": "0.1.0-rust",
+        "visited": 3,
+        "was_visited": true
+      },
+      "result": {
+        "output": "706f727420686f737420202020202020207075626b65790d0a2d2d2d2d202d2d2d2d20202020202020202d2d2d2d2d2d0d0a33303135206578616d706c652e6f72672070705f31313131313131313131313131313131313131313131313131313131313131746a625144330d0a31202020203132372e302e302e3120202070705f313131313131313131313131313131313131313131313131313131313131317577756d45650d0a"
+      },
+      "calls": [
+        {
+          "args": [
+            "list",
+            [
+              [
+                "atom",
+                "inbound"
+              ]
+            ]
+          ],
+          "function": "connected_peers"
+        }
+      ]
+    },
+    {
+      "input": {
+        "active": 4,
+        "counts": {
+          "inbound": 3,
+          "outbound": 2,
+          "peers": 11
+        },
+        "delete": "ok",
+        "difficulty": "1338",
+        "failures": 2,
+        "gas": "1000000000",
+        "height": 42,
+        "inspect": "ok",
+        "line": "show peers connected inbound",
+        "mutation": "ok",
+        "network": "ae_test",
+        "peers": "unicode",
+        "progress": 100.0,
+        "revision": "",
+        "syncing": false,
+        "ttl": 99,
+        "version": "0.1.0-rust",
+        "visited": 3,
+        "was_visited": true
+      },
+      "result": {
+        "output": "706f727420686f7374202020202020207075626b65790d0a2d2d2d2d202d2d2d2d202020202020202d2d2d2d2d2d0d0a3330313520c3a92e6578616d706c652070705f31313131313131313131313131313131313131313131313131313131313131746a625144330d0a31202020203132372e302e302e31202070705f313131313131313131313131313131313131313131313131313131313131317577756d45650d0a"
+      },
+      "calls": [
+        {
+          "args": [
+            "list",
+            [
+              [
+                "atom",
+                "inbound"
+              ]
+            ]
+          ],
+          "function": "connected_peers"
+        }
+      ]
+    },
+    {
+      "input": {
+        "active": 4,
+        "counts": {
+          "inbound": 3,
+          "outbound": 2,
+          "peers": 11
+        },
+        "delete": "ok",
+        "difficulty": "1338",
+        "failures": 2,
+        "gas": "1000000000",
+        "height": 42,
+        "inspect": "ok",
+        "line": "show peers connected inbound",
+        "mutation": "ok",
+        "network": "ae_test",
+        "peers": "raw_port",
+        "progress": 100.0,
+        "revision": "",
+        "syncing": false,
+        "ttl": 99,
+        "version": "0.1.0-rust",
+        "visited": 3,
+        "was_visited": true
+      },
+      "result": {
+        "output": "706f72742020202020202020202020202020202020686f737420202020202020207075626b65790d0a2d2d2d2d20202020202020202020202020202020202d2d2d2d20202020202020202d2d2d2d2d2d0d0a3138343436373434303733373039353531363137206578616d706c652e6f72672070705f31313131313131313131313131313131313131313131313131313131313131746a625144330d0a3120202020202020202020202020202020202020203132372e302e302e3120202070705f313131313131313131313131313131313131313131313131313131313131317577756d45650d0a"
+      },
+      "calls": [
+        {
+          "args": [
+            "list",
+            [
+              [
+                "atom",
+                "inbound"
+              ]
+            ]
+          ],
+          "function": "connected_peers"
+        }
+      ]
+    },
+    {
+      "input": {
+        "active": 4,
+        "counts": {
+          "inbound": 3,
+          "outbound": 2,
+          "peers": 11
+        },
+        "delete": "ok",
+        "difficulty": "1338",
+        "failures": 2,
+        "gas": "1000000000",
+        "height": 42,
+        "inspect": "ok",
+        "line": "show peers connected inbound",
+        "mutation": "ok",
+        "network": "ae_test",
+        "peers": "undefined_port",
+        "progress": 100.0,
+        "revision": "",
+        "syncing": false,
+        "ttl": 99,
+        "version": "0.1.0-rust",
+        "visited": 3,
+        "was_visited": true
+      },
+      "result": {
+        "output": "706f7274202020202020686f737420202020202020207075626b65790d0a2d2d2d2d2020202020202d2d2d2d20202020202020202d2d2d2d2d2d0d0a756e646566696e6564206578616d706c652e6f72672070705f31313131313131313131313131313131313131313131313131313131313131746a625144330d0a312020202020202020203132372e302e302e3120202070705f313131313131313131313131313131313131313131313131313131313131317577756d45650d0a"
+      },
+      "calls": [
+        {
+          "args": [
+            "list",
+            [
+              [
+                "atom",
+                "inbound"
+              ]
+            ]
+          ],
+          "function": "connected_peers"
+        }
+      ]
+    },
+    {
+      "input": {
+        "active": 4,
+        "counts": {
+          "inbound": 3,
+          "outbound": 2,
+          "peers": 11
+        },
+        "delete": "ok",
+        "difficulty": "1338",
+        "failures": 2,
+        "gas": "1000000000",
+        "height": 42,
+        "inspect": "ok",
+        "line": "show peers connected outbound",
+        "mutation": "ok",
+        "network": "ae_test",
+        "peers": "normal",
+        "progress": 100.0,
+        "revision": "",
+        "syncing": false,
+        "ttl": 99,
+        "version": "0.1.0-rust",
+        "visited": 3,
+        "was_visited": true
+      },
+      "result": {
+        "output": "706f727420686f737420202020202020207075626b65790d0a2d2d2d2d202d2d2d2d20202020202020202d2d2d2d2d2d0d0a33303135206578616d706c652e6f72672070705f31313131313131313131313131313131313131313131313131313131313131746a625144330d0a31202020203132372e302e302e3120202070705f313131313131313131313131313131313131313131313131313131313131317577756d45650d0a"
+      },
+      "calls": [
+        {
+          "args": [
+            "list",
+            [
+              [
+                "atom",
+                "outbound"
+              ]
+            ]
+          ],
+          "function": "connected_peers"
+        }
+      ]
+    },
+    {
+      "input": {
+        "active": 4,
+        "counts": {
+          "inbound": 3,
+          "outbound": 2,
+          "peers": 11
+        },
+        "delete": "ok",
+        "difficulty": "1338",
+        "failures": 2,
+        "gas": "1000000000",
+        "height": 42,
+        "inspect": "ok",
+        "line": "show peers connected outbound",
+        "mutation": "ok",
+        "network": "ae_test",
+        "peers": "unicode",
+        "progress": 100.0,
+        "revision": "",
+        "syncing": false,
+        "ttl": 99,
+        "version": "0.1.0-rust",
+        "visited": 3,
+        "was_visited": true
+      },
+      "result": {
+        "output": "706f727420686f7374202020202020207075626b65790d0a2d2d2d2d202d2d2d2d202020202020202d2d2d2d2d2d0d0a3330313520c3a92e6578616d706c652070705f31313131313131313131313131313131313131313131313131313131313131746a625144330d0a31202020203132372e302e302e31202070705f313131313131313131313131313131313131313131313131313131313131317577756d45650d0a"
+      },
+      "calls": [
+        {
+          "args": [
+            "list",
+            [
+              [
+                "atom",
+                "outbound"
+              ]
+            ]
+          ],
+          "function": "connected_peers"
+        }
+      ]
+    },
+    {
+      "input": {
+        "active": 4,
+        "counts": {
+          "inbound": 3,
+          "outbound": 2,
+          "peers": 11
+        },
+        "delete": "ok",
+        "difficulty": "1338",
+        "failures": 2,
+        "gas": "1000000000",
+        "height": 42,
+        "inspect": "ok",
+        "line": "show peers connected outbound",
+        "mutation": "ok",
+        "network": "ae_test",
+        "peers": "raw_port",
+        "progress": 100.0,
+        "revision": "",
+        "syncing": false,
+        "ttl": 99,
+        "version": "0.1.0-rust",
+        "visited": 3,
+        "was_visited": true
+      },
+      "result": {
+        "output": "706f72742020202020202020202020202020202020686f737420202020202020207075626b65790d0a2d2d2d2d20202020202020202020202020202020202d2d2d2d20202020202020202d2d2d2d2d2d0d0a3138343436373434303733373039353531363137206578616d706c652e6f72672070705f31313131313131313131313131313131313131313131313131313131313131746a625144330d0a3120202020202020202020202020202020202020203132372e302e302e3120202070705f313131313131313131313131313131313131313131313131313131313131317577756d45650d0a"
+      },
+      "calls": [
+        {
+          "args": [
+            "list",
+            [
+              [
+                "atom",
+                "outbound"
+              ]
+            ]
+          ],
+          "function": "connected_peers"
+        }
+      ]
+    },
+    {
+      "input": {
+        "active": 4,
+        "counts": {
+          "inbound": 3,
+          "outbound": 2,
+          "peers": 11
+        },
+        "delete": "ok",
+        "difficulty": "1338",
+        "failures": 2,
+        "gas": "1000000000",
+        "height": 42,
+        "inspect": "ok",
+        "line": "show peers connected outbound",
+        "mutation": "ok",
+        "network": "ae_test",
+        "peers": "undefined_port",
+        "progress": 100.0,
+        "revision": "",
+        "syncing": false,
+        "ttl": 99,
+        "version": "0.1.0-rust",
+        "visited": 3,
+        "was_visited": true
+      },
+      "result": {
+        "output": "706f7274202020202020686f737420202020202020207075626b65790d0a2d2d2d2d2020202020202d2d2d2d20202020202020202d2d2d2d2d2d0d0a756e646566696e6564206578616d706c652e6f72672070705f31313131313131313131313131313131313131313131313131313131313131746a625144330d0a312020202020202020203132372e302e302e3120202070705f313131313131313131313131313131313131313131313131313131313131317577756d45650d0a"
+      },
+      "calls": [
+        {
+          "args": [
+            "list",
+            [
+              [
+                "atom",
+                "outbound"
+              ]
+            ]
+          ],
+          "function": "connected_peers"
+        }
+      ]
+    },
+    {
+      "input": {
+        "active": 4,
+        "counts": {
+          "inbound": 3,
+          "outbound": 2,
+          "peers": 11
+        },
+        "delete": "ok",
+        "difficulty": "1338",
+        "failures": 2,
+        "gas": "1000000000",
+        "height": 42,
+        "inspect": "ok",
+        "line": "show peers verified",
+        "mutation": "ok",
+        "network": "ae_test",
+        "peers": "normal",
+        "progress": 100.0,
+        "revision": "",
+        "syncing": false,
+        "ttl": 99,
+        "version": "0.1.0-rust",
+        "visited": 3,
+        "was_visited": true
+      },
+      "result": {
+        "output": "706f727420686f737420202020202020207075626b65790d0a2d2d2d2d202d2d2d2d20202020202020202d2d2d2d2d2d0d0a33303135206578616d706c652e6f72672070705f31313131313131313131313131313131313131313131313131313131313131746a625144330d0a31202020203132372e302e302e3120202070705f313131313131313131313131313131313131313131313131313131313131317577756d45650d0a"
+      },
+      "calls": [
+        {
+          "args": [
+            "list",
+            [
+              [
+                "atom",
+                "verified"
+              ]
+            ]
+          ],
+          "function": "available_peers"
+        }
+      ]
+    },
+    {
+      "input": {
+        "active": 4,
+        "counts": {
+          "inbound": 3,
+          "outbound": 2,
+          "peers": 11
+        },
+        "delete": "ok",
+        "difficulty": "1338",
+        "failures": 2,
+        "gas": "1000000000",
+        "height": 42,
+        "inspect": "ok",
+        "line": "show peers verified",
+        "mutation": "ok",
+        "network": "ae_test",
+        "peers": "unicode",
+        "progress": 100.0,
+        "revision": "",
+        "syncing": false,
+        "ttl": 99,
+        "version": "0.1.0-rust",
+        "visited": 3,
+        "was_visited": true
+      },
+      "result": {
+        "output": "706f727420686f7374202020202020207075626b65790d0a2d2d2d2d202d2d2d2d202020202020202d2d2d2d2d2d0d0a3330313520c3a92e6578616d706c652070705f31313131313131313131313131313131313131313131313131313131313131746a625144330d0a31202020203132372e302e302e31202070705f313131313131313131313131313131313131313131313131313131313131317577756d45650d0a"
+      },
+      "calls": [
+        {
+          "args": [
+            "list",
+            [
+              [
+                "atom",
+                "verified"
+              ]
+            ]
+          ],
+          "function": "available_peers"
+        }
+      ]
+    },
+    {
+      "input": {
+        "active": 4,
+        "counts": {
+          "inbound": 3,
+          "outbound": 2,
+          "peers": 11
+        },
+        "delete": "ok",
+        "difficulty": "1338",
+        "failures": 2,
+        "gas": "1000000000",
+        "height": 42,
+        "inspect": "ok",
+        "line": "show peers verified",
+        "mutation": "ok",
+        "network": "ae_test",
+        "peers": "raw_port",
+        "progress": 100.0,
+        "revision": "",
+        "syncing": false,
+        "ttl": 99,
+        "version": "0.1.0-rust",
+        "visited": 3,
+        "was_visited": true
+      },
+      "result": {
+        "output": "706f72742020202020202020202020202020202020686f737420202020202020207075626b65790d0a2d2d2d2d20202020202020202020202020202020202d2d2d2d20202020202020202d2d2d2d2d2d0d0a3138343436373434303733373039353531363137206578616d706c652e6f72672070705f31313131313131313131313131313131313131313131313131313131313131746a625144330d0a3120202020202020202020202020202020202020203132372e302e302e3120202070705f313131313131313131313131313131313131313131313131313131313131317577756d45650d0a"
+      },
+      "calls": [
+        {
+          "args": [
+            "list",
+            [
+              [
+                "atom",
+                "verified"
+              ]
+            ]
+          ],
+          "function": "available_peers"
+        }
+      ]
+    },
+    {
+      "input": {
+        "active": 4,
+        "counts": {
+          "inbound": 3,
+          "outbound": 2,
+          "peers": 11
+        },
+        "delete": "ok",
+        "difficulty": "1338",
+        "failures": 2,
+        "gas": "1000000000",
+        "height": 42,
+        "inspect": "ok",
+        "line": "show peers verified",
+        "mutation": "ok",
+        "network": "ae_test",
+        "peers": "undefined_port",
+        "progress": 100.0,
+        "revision": "",
+        "syncing": false,
+        "ttl": 99,
+        "version": "0.1.0-rust",
+        "visited": 3,
+        "was_visited": true
+      },
+      "result": {
+        "output": "706f7274202020202020686f737420202020202020207075626b65790d0a2d2d2d2d2020202020202d2d2d2d20202020202020202d2d2d2d2d2d0d0a756e646566696e6564206578616d706c652e6f72672070705f31313131313131313131313131313131313131313131313131313131313131746a625144330d0a312020202020202020203132372e302e302e3120202070705f313131313131313131313131313131313131313131313131313131313131317577756d45650d0a"
+      },
+      "calls": [
+        {
+          "args": [
+            "list",
+            [
+              [
+                "atom",
+                "verified"
+              ]
+            ]
+          ],
+          "function": "available_peers"
+        }
+      ]
+    },
+    {
+      "input": {
+        "active": 4,
+        "counts": {
+          "inbound": 3,
+          "outbound": 2,
+          "peers": 11
+        },
+        "delete": "ok",
+        "difficulty": "1338",
+        "failures": 2,
+        "gas": "1000000000",
+        "height": 42,
+        "inspect": "ok",
+        "line": "show peers unverified",
+        "mutation": "ok",
+        "network": "ae_test",
+        "peers": "normal",
+        "progress": 100.0,
+        "revision": "",
+        "syncing": false,
+        "ttl": 99,
+        "version": "0.1.0-rust",
+        "visited": 3,
+        "was_visited": true
+      },
+      "result": {
+        "output": "706f727420686f737420202020202020207075626b65790d0a2d2d2d2d202d2d2d2d20202020202020202d2d2d2d2d2d0d0a33303135206578616d706c652e6f72672070705f31313131313131313131313131313131313131313131313131313131313131746a625144330d0a31202020203132372e302e302e3120202070705f313131313131313131313131313131313131313131313131313131313131317577756d45650d0a"
+      },
+      "calls": [
+        {
+          "args": [
+            "list",
+            [
+              [
+                "atom",
+                "unverified"
+              ]
+            ]
+          ],
+          "function": "available_peers"
+        }
+      ]
+    },
+    {
+      "input": {
+        "active": 4,
+        "counts": {
+          "inbound": 3,
+          "outbound": 2,
+          "peers": 11
+        },
+        "delete": "ok",
+        "difficulty": "1338",
+        "failures": 2,
+        "gas": "1000000000",
+        "height": 42,
+        "inspect": "ok",
+        "line": "show peers unverified",
+        "mutation": "ok",
+        "network": "ae_test",
+        "peers": "unicode",
+        "progress": 100.0,
+        "revision": "",
+        "syncing": false,
+        "ttl": 99,
+        "version": "0.1.0-rust",
+        "visited": 3,
+        "was_visited": true
+      },
+      "result": {
+        "output": "706f727420686f7374202020202020207075626b65790d0a2d2d2d2d202d2d2d2d202020202020202d2d2d2d2d2d0d0a3330313520c3a92e6578616d706c652070705f31313131313131313131313131313131313131313131313131313131313131746a625144330d0a31202020203132372e302e302e31202070705f313131313131313131313131313131313131313131313131313131313131317577756d45650d0a"
+      },
+      "calls": [
+        {
+          "args": [
+            "list",
+            [
+              [
+                "atom",
+                "unverified"
+              ]
+            ]
+          ],
+          "function": "available_peers"
+        }
+      ]
+    },
+    {
+      "input": {
+        "active": 4,
+        "counts": {
+          "inbound": 3,
+          "outbound": 2,
+          "peers": 11
+        },
+        "delete": "ok",
+        "difficulty": "1338",
+        "failures": 2,
+        "gas": "1000000000",
+        "height": 42,
+        "inspect": "ok",
+        "line": "show peers unverified",
+        "mutation": "ok",
+        "network": "ae_test",
+        "peers": "raw_port",
+        "progress": 100.0,
+        "revision": "",
+        "syncing": false,
+        "ttl": 99,
+        "version": "0.1.0-rust",
+        "visited": 3,
+        "was_visited": true
+      },
+      "result": {
+        "output": "706f72742020202020202020202020202020202020686f737420202020202020207075626b65790d0a2d2d2d2d20202020202020202020202020202020202d2d2d2d20202020202020202d2d2d2d2d2d0d0a3138343436373434303733373039353531363137206578616d706c652e6f72672070705f31313131313131313131313131313131313131313131313131313131313131746a625144330d0a3120202020202020202020202020202020202020203132372e302e302e3120202070705f313131313131313131313131313131313131313131313131313131313131317577756d45650d0a"
+      },
+      "calls": [
+        {
+          "args": [
+            "list",
+            [
+              [
+                "atom",
+                "unverified"
+              ]
+            ]
+          ],
+          "function": "available_peers"
+        }
+      ]
+    },
+    {
+      "input": {
+        "active": 4,
+        "counts": {
+          "inbound": 3,
+          "outbound": 2,
+          "peers": 11
+        },
+        "delete": "ok",
+        "difficulty": "1338",
+        "failures": 2,
+        "gas": "1000000000",
+        "height": 42,
+        "inspect": "ok",
+        "line": "show peers unverified",
+        "mutation": "ok",
+        "network": "ae_test",
+        "peers": "undefined_port",
+        "progress": 100.0,
+        "revision": "",
+        "syncing": false,
+        "ttl": 99,
+        "version": "0.1.0-rust",
+        "visited": 3,
+        "was_visited": true
+      },
+      "result": {
+        "output": "706f7274202020202020686f737420202020202020207075626b65790d0a2d2d2d2d2020202020202d2d2d2d20202020202020202d2d2d2d2d2d0d0a756e646566696e6564206578616d706c652e6f72672070705f31313131313131313131313131313131313131313131313131313131313131746a625144330d0a312020202020202020203132372e302e302e3120202070705f313131313131313131313131313131313131313131313131313131313131317577756d45650d0a"
+      },
+      "calls": [
+        {
+          "args": [
+            "list",
+            [
+              [
+                "atom",
+                "unverified"
+              ]
+            ]
+          ],
+          "function": "available_peers"
+        }
+      ]
+    },
+    {
+      "input": {
+        "active": 4,
+        "counts": {
+          "inbound": 3,
+          "outbound": 2,
+          "peers": 11
+        },
+        "delete": "ok",
+        "difficulty": "1338",
+        "failures": 2,
+        "gas": "1000000000",
+        "height": 42,
+        "inspect": "ok",
+        "line": "show peers blocked",
+        "mutation": "ok",
+        "network": "ae_test",
+        "peers": "normal",
+        "progress": 100.0,
+        "revision": "",
+        "syncing": false,
+        "ttl": 99,
+        "version": "0.1.0-rust",
+        "visited": 3,
+        "was_visited": true
+      },
+      "result": {
+        "output": "706f727420686f737420202020202020207075626b65790d0a2d2d2d2d202d2d2d2d20202020202020202d2d2d2d2d2d0d0a33303135206578616d706c652e6f72672070705f31313131313131313131313131313131313131313131313131313131313131746a625144330d0a31202020203132372e302e302e3120202070705f313131313131313131313131313131313131313131313131313131313131317577756d45650d0a"
+      },
+      "calls": [
+        {
+          "args": [
+            "list",
+            []
+          ],
+          "function": "blocked_peers"
+        }
+      ]
+    },
+    {
+      "input": {
+        "active": 4,
+        "counts": {
+          "inbound": 3,
+          "outbound": 2,
+          "peers": 11
+        },
+        "delete": "ok",
+        "difficulty": "1338",
+        "failures": 2,
+        "gas": "1000000000",
+        "height": 42,
+        "inspect": "ok",
+        "line": "show peers blocked",
+        "mutation": "ok",
+        "network": "ae_test",
+        "peers": "unicode",
+        "progress": 100.0,
+        "revision": "",
+        "syncing": false,
+        "ttl": 99,
+        "version": "0.1.0-rust",
+        "visited": 3,
+        "was_visited": true
+      },
+      "result": {
+        "output": "706f727420686f7374202020202020207075626b65790d0a2d2d2d2d202d2d2d2d202020202020202d2d2d2d2d2d0d0a3330313520c3a92e6578616d706c652070705f31313131313131313131313131313131313131313131313131313131313131746a625144330d0a31202020203132372e302e302e31202070705f313131313131313131313131313131313131313131313131313131313131317577756d45650d0a"
+      },
+      "calls": [
+        {
+          "args": [
+            "list",
+            []
+          ],
+          "function": "blocked_peers"
+        }
+      ]
+    },
+    {
+      "input": {
+        "active": 4,
+        "counts": {
+          "inbound": 3,
+          "outbound": 2,
+          "peers": 11
+        },
+        "delete": "ok",
+        "difficulty": "1338",
+        "failures": 2,
+        "gas": "1000000000",
+        "height": 42,
+        "inspect": "ok",
+        "line": "show peers blocked",
+        "mutation": "ok",
+        "network": "ae_test",
+        "peers": "raw_port",
+        "progress": 100.0,
+        "revision": "",
+        "syncing": false,
+        "ttl": 99,
+        "version": "0.1.0-rust",
+        "visited": 3,
+        "was_visited": true
+      },
+      "result": {
+        "output": "706f72742020202020202020202020202020202020686f737420202020202020207075626b65790d0a2d2d2d2d20202020202020202020202020202020202d2d2d2d20202020202020202d2d2d2d2d2d0d0a3138343436373434303733373039353531363137206578616d706c652e6f72672070705f31313131313131313131313131313131313131313131313131313131313131746a625144330d0a3120202020202020202020202020202020202020203132372e302e302e3120202070705f313131313131313131313131313131313131313131313131313131313131317577756d45650d0a"
+      },
+      "calls": [
+        {
+          "args": [
+            "list",
+            []
+          ],
+          "function": "blocked_peers"
+        }
+      ]
+    },
+    {
+      "input": {
+        "active": 4,
+        "counts": {
+          "inbound": 3,
+          "outbound": 2,
+          "peers": 11
+        },
+        "delete": "ok",
+        "difficulty": "1338",
+        "failures": 2,
+        "gas": "1000000000",
+        "height": 42,
+        "inspect": "ok",
+        "line": "show peers blocked",
+        "mutation": "ok",
+        "network": "ae_test",
+        "peers": "undefined_port",
+        "progress": 100.0,
+        "revision": "",
+        "syncing": false,
+        "ttl": 99,
+        "version": "0.1.0-rust",
+        "visited": 3,
+        "was_visited": true
+      },
+      "result": {
+        "output": "706f7274202020202020686f737420202020202020207075626b65790d0a2d2d2d2d2020202020202d2d2d2d20202020202020202d2d2d2d2d2d0d0a756e646566696e6564206578616d706c652e6f72672070705f31313131313131313131313131313131313131313131313131313131313131746a625144330d0a312020202020202020203132372e302e302e3120202070705f313131313131313131313131313131313131313131313131313131313131317577756d45650d0a"
+      },
+      "calls": [
+        {
+          "args": [
+            "list",
+            []
+          ],
+          "function": "blocked_peers"
+        }
+      ]
+    },
+    {
+      "input": {
+        "active": 4,
+        "counts": {
+          "inbound": 3,
+          "outbound": 2,
+          "peers": 11
+        },
+        "delete": "ok",
+        "difficulty": "115792089237316195423570985008687907853269984665640564039457584007913129639937",
+        "failures": 2,
+        "gas": "1000000000",
+        "height": 42,
+        "inspect": "ok",
+        "line": "show status",
+        "mutation": "ok",
+        "network": "ae_test",
+        "peers": "empty",
+        "progress": 0.0,
+        "revision": "",
+        "syncing": true,
+        "ttl": 99,
+        "version": "0.1.0-rust",
+        "visited": 3,
+        "was_visited": true
+      },
+      "result": {
+        "output": "446966666963756c74792020202020202020202020202020202020203a203131353739323038393233373331363139353432333537303938353030383638373930373835333236393938343636353634303536343033393435373538343030373931333132393633393933370d0a47656e6573697320626c6f636b2048617368202020202020202020203a206b685f3131313131313131313131313131313131313131313131313131313131313138716a6e45720d0a4e6574776f726b2069642020202020202020202020202020202020203a2061655f746573740d0a4e6f6465207265766973696f6e2020202020202020202020202020203a200d0a4e6f64652076657273696f6e202020202020202020202020202020203a20302e312e302d727573740d0a5065657220636f6e6e656374696f6e732028696e626f756e642920203a20330d0a5065657220636f6e6e656374696f6e7320286f7574626f756e6429203a20320d0a5065657220636f756e742020202020202020202020202020202020203a2031310d0a50656572207075626b657920202020202020202020202020202020203a2070705f313131313131313131313131313131313131313131313131313131313131314872743646470d0a50656e64696e67207472616e73616374696f6e7320636f756e7420203a20370d0a53796e632070726f67726573732020202020202020202020202020203a20302e300d0a53796e63696e672020202020202020202020202020202020202020203a20747275650d0a546f7020626c6f636b206865696768742020202020202020202020203a2034320d0a546f70206b657920626c6f636b2068617368202020202020202020203a206b685f31313131313131313131313131313131313131313131313131313131313131526e7a7931560d0a"
+      },
+      "calls": [
+        {
+          "args": [
+            "list",
+            []
+          ],
+          "function": "top_key_block"
+        },
+        {
+          "args": [
+            "list",
+            []
+          ],
+          "function": "get_genesis_hash"
+        },
+        {
+          "args": [
+            "list",
+            []
+          ],
+          "function": "difficulty"
+        },
+        {
+          "args": [
+            "list",
+            []
+          ],
+          "function": "sync_progress"
+        },
+        {
+          "args": [
+            "list",
+            []
+          ],
+          "function": "get_version"
+        },
+        {
+          "args": [
+            "list",
+            []
+          ],
+          "function": "get_revision"
+        },
+        {
+          "args": [
+            "list",
+            [
+              [
+                "atom",
+                "peers"
+              ]
+            ]
+          ],
+          "function": "count"
+        },
+        {
+          "args": [
+            "list",
+            []
+          ],
+          "function": "size"
+        },
+        {
+          "args": [
+            "list",
+            []
+          ],
+          "function": "peer_pubkey"
+        },
+        {
+          "args": [
+            "list",
+            []
+          ],
+          "function": "top_block"
+        },
+        {
+          "args": [
+            "list",
+            []
+          ],
+          "function": "height"
+        },
+        {
+          "args": [
+            "list",
+            []
+          ],
+          "function": "top_key_block_hash"
+        },
+        {
+          "args": [
+            "list",
+            [
+              [
+                "atom",
+                "inbound"
+              ]
+            ]
+          ],
+          "function": "count"
+        },
+        {
+          "args": [
+            "list",
+            [
+              [
+                "atom",
+                "outbound"
+              ]
+            ]
+          ],
+          "function": "count"
+        },
+        {
+          "args": [
+            "list",
+            []
+          ],
+          "function": "get_network_id"
+        }
+      ]
+    },
+    {
+      "input": {
+        "active": 4,
+        "counts": {
+          "inbound": 3,
+          "outbound": 2,
+          "peers": 11
+        },
+        "delete": "ok",
+        "difficulty": "115792089237316195423570985008687907853269984665640564039457584007913129639937",
+        "failures": 2,
+        "gas": "1000000000",
+        "height": 42,
+        "inspect": "ok",
+        "line": "show status",
+        "mutation": "ok",
+        "network": "ae_test",
+        "peers": "empty",
+        "progress": -0.0,
+        "revision": "",
+        "syncing": true,
+        "ttl": 99,
+        "version": "0.1.0-rust",
+        "visited": 3,
+        "was_visited": true
+      },
+      "result": {
+        "output": "446966666963756c74792020202020202020202020202020202020203a203131353739323038393233373331363139353432333537303938353030383638373930373835333236393938343636353634303536343033393435373538343030373931333132393633393933370d0a47656e6573697320626c6f636b2048617368202020202020202020203a206b685f3131313131313131313131313131313131313131313131313131313131313138716a6e45720d0a4e6574776f726b2069642020202020202020202020202020202020203a2061655f746573740d0a4e6f6465207265766973696f6e2020202020202020202020202020203a200d0a4e6f64652076657273696f6e202020202020202020202020202020203a20302e312e302d727573740d0a5065657220636f6e6e656374696f6e732028696e626f756e642920203a20330d0a5065657220636f6e6e656374696f6e7320286f7574626f756e6429203a20320d0a5065657220636f756e742020202020202020202020202020202020203a2031310d0a50656572207075626b657920202020202020202020202020202020203a2070705f313131313131313131313131313131313131313131313131313131313131314872743646470d0a50656e64696e67207472616e73616374696f6e7320636f756e7420203a20370d0a53796e632070726f67726573732020202020202020202020202020203a202d302e300d0a53796e63696e672020202020202020202020202020202020202020203a20747275650d0a546f7020626c6f636b206865696768742020202020202020202020203a2034320d0a546f70206b657920626c6f636b2068617368202020202020202020203a206b685f31313131313131313131313131313131313131313131313131313131313131526e7a7931560d0a"
+      },
+      "calls": [
+        {
+          "args": [
+            "list",
+            []
+          ],
+          "function": "top_key_block"
+        },
+        {
+          "args": [
+            "list",
+            []
+          ],
+          "function": "get_genesis_hash"
+        },
+        {
+          "args": [
+            "list",
+            []
+          ],
+          "function": "difficulty"
+        },
+        {
+          "args": [
+            "list",
+            []
+          ],
+          "function": "sync_progress"
+        },
+        {
+          "args": [
+            "list",
+            []
+          ],
+          "function": "get_version"
+        },
+        {
+          "args": [
+            "list",
+            []
+          ],
+          "function": "get_revision"
+        },
+        {
+          "args": [
+            "list",
+            [
+              [
+                "atom",
+                "peers"
+              ]
+            ]
+          ],
+          "function": "count"
+        },
+        {
+          "args": [
+            "list",
+            []
+          ],
+          "function": "size"
+        },
+        {
+          "args": [
+            "list",
+            []
+          ],
+          "function": "peer_pubkey"
+        },
+        {
+          "args": [
+            "list",
+            []
+          ],
+          "function": "top_block"
+        },
+        {
+          "args": [
+            "list",
+            []
+          ],
+          "function": "height"
+        },
+        {
+          "args": [
+            "list",
+            []
+          ],
+          "function": "top_key_block_hash"
+        },
+        {
+          "args": [
+            "list",
+            [
+              [
+                "atom",
+                "inbound"
+              ]
+            ]
+          ],
+          "function": "count"
+        },
+        {
+          "args": [
+            "list",
+            [
+              [
+                "atom",
+                "outbound"
+              ]
+            ]
+          ],
+          "function": "count"
+        },
+        {
+          "args": [
+            "list",
+            []
+          ],
+          "function": "get_network_id"
+        }
+      ]
+    },
+    {
+      "input": {
+        "active": 4,
+        "counts": {
+          "inbound": 3,
+          "outbound": 2,
+          "peers": 11
+        },
+        "delete": "ok",
+        "difficulty": "115792089237316195423570985008687907853269984665640564039457584007913129639937",
+        "failures": 2,
+        "gas": "1000000000",
+        "height": 42,
+        "inspect": "ok",
+        "line": "show status",
+        "mutation": "ok",
+        "network": "ae_test",
+        "peers": "empty",
+        "progress": 1e-05,
+        "revision": "",
+        "syncing": true,
+        "ttl": 99,
+        "version": "0.1.0-rust",
+        "visited": 3,
+        "was_visited": true
+      },
+      "result": {
+        "output": "446966666963756c74792020202020202020202020202020202020203a203131353739323038393233373331363139353432333537303938353030383638373930373835333236393938343636353634303536343033393435373538343030373931333132393633393933370d0a47656e6573697320626c6f636b2048617368202020202020202020203a206b685f3131313131313131313131313131313131313131313131313131313131313138716a6e45720d0a4e6574776f726b2069642020202020202020202020202020202020203a2061655f746573740d0a4e6f6465207265766973696f6e2020202020202020202020202020203a200d0a4e6f64652076657273696f6e202020202020202020202020202020203a20302e312e302d727573740d0a5065657220636f6e6e656374696f6e732028696e626f756e642920203a20330d0a5065657220636f6e6e656374696f6e7320286f7574626f756e6429203a20320d0a5065657220636f756e742020202020202020202020202020202020203a2031310d0a50656572207075626b657920202020202020202020202020202020203a2070705f313131313131313131313131313131313131313131313131313131313131314872743646470d0a50656e64696e67207472616e73616374696f6e7320636f756e7420203a20370d0a53796e632070726f67726573732020202020202020202020202020203a20312e30652d350d0a53796e63696e672020202020202020202020202020202020202020203a20747275650d0a546f7020626c6f636b206865696768742020202020202020202020203a2034320d0a546f70206b657920626c6f636b2068617368202020202020202020203a206b685f31313131313131313131313131313131313131313131313131313131313131526e7a7931560d0a"
+      },
+      "calls": [
+        {
+          "args": [
+            "list",
+            []
+          ],
+          "function": "top_key_block"
+        },
+        {
+          "args": [
+            "list",
+            []
+          ],
+          "function": "get_genesis_hash"
+        },
+        {
+          "args": [
+            "list",
+            []
+          ],
+          "function": "difficulty"
+        },
+        {
+          "args": [
+            "list",
+            []
+          ],
+          "function": "sync_progress"
+        },
+        {
+          "args": [
+            "list",
+            []
+          ],
+          "function": "get_version"
+        },
+        {
+          "args": [
+            "list",
+            []
+          ],
+          "function": "get_revision"
+        },
+        {
+          "args": [
+            "list",
+            [
+              [
+                "atom",
+                "peers"
+              ]
+            ]
+          ],
+          "function": "count"
+        },
+        {
+          "args": [
+            "list",
+            []
+          ],
+          "function": "size"
+        },
+        {
+          "args": [
+            "list",
+            []
+          ],
+          "function": "peer_pubkey"
+        },
+        {
+          "args": [
+            "list",
+            []
+          ],
+          "function": "top_block"
+        },
+        {
+          "args": [
+            "list",
+            []
+          ],
+          "function": "height"
+        },
+        {
+          "args": [
+            "list",
+            []
+          ],
+          "function": "top_key_block_hash"
+        },
+        {
+          "args": [
+            "list",
+            [
+              [
+                "atom",
+                "inbound"
+              ]
+            ]
+          ],
+          "function": "count"
+        },
+        {
+          "args": [
+            "list",
+            [
+              [
+                "atom",
+                "outbound"
+              ]
+            ]
+          ],
+          "function": "count"
+        },
+        {
+          "args": [
+            "list",
+            []
+          ],
+          "function": "get_network_id"
+        }
+      ]
+    },
+    {
+      "input": {
+        "active": 4,
+        "counts": {
+          "inbound": 3,
+          "outbound": 2,
+          "peers": 11
+        },
+        "delete": "ok",
+        "difficulty": "115792089237316195423570985008687907853269984665640564039457584007913129639937",
+        "failures": 2,
+        "gas": "1000000000",
+        "height": 42,
+        "inspect": "ok",
+        "line": "show status",
+        "mutation": "ok",
+        "network": "ae_test",
+        "peers": "empty",
+        "progress": 0.01234,
+        "revision": "",
+        "syncing": true,
+        "ttl": 99,
+        "version": "0.1.0-rust",
+        "visited": 3,
+        "was_visited": true
+      },
+      "result": {
+        "output": "446966666963756c74792020202020202020202020202020202020203a203131353739323038393233373331363139353432333537303938353030383638373930373835333236393938343636353634303536343033393435373538343030373931333132393633393933370d0a47656e6573697320626c6f636b2048617368202020202020202020203a206b685f3131313131313131313131313131313131313131313131313131313131313138716a6e45720d0a4e6574776f726b2069642020202020202020202020202020202020203a2061655f746573740d0a4e6f6465207265766973696f6e2020202020202020202020202020203a200d0a4e6f64652076657273696f6e202020202020202020202020202020203a20302e312e302d727573740d0a5065657220636f6e6e656374696f6e732028696e626f756e642920203a20330d0a5065657220636f6e6e656374696f6e7320286f7574626f756e6429203a20320d0a5065657220636f756e742020202020202020202020202020202020203a2031310d0a50656572207075626b657920202020202020202020202020202020203a2070705f313131313131313131313131313131313131313131313131313131313131314872743646470d0a50656e64696e67207472616e73616374696f6e7320636f756e7420203a20370d0a53796e632070726f67726573732020202020202020202020202020203a20302e30313233340d0a53796e63696e672020202020202020202020202020202020202020203a20747275650d0a546f7020626c6f636b206865696768742020202020202020202020203a2034320d0a546f70206b657920626c6f636b2068617368202020202020202020203a206b685f31313131313131313131313131313131313131313131313131313131313131526e7a7931560d0a"
+      },
+      "calls": [
+        {
+          "args": [
+            "list",
+            []
+          ],
+          "function": "top_key_block"
+        },
+        {
+          "args": [
+            "list",
+            []
+          ],
+          "function": "get_genesis_hash"
+        },
+        {
+          "args": [
+            "list",
+            []
+          ],
+          "function": "difficulty"
+        },
+        {
+          "args": [
+            "list",
+            []
+          ],
+          "function": "sync_progress"
+        },
+        {
+          "args": [
+            "list",
+            []
+          ],
+          "function": "get_version"
+        },
+        {
+          "args": [
+            "list",
+            []
+          ],
+          "function": "get_revision"
+        },
+        {
+          "args": [
+            "list",
+            [
+              [
+                "atom",
+                "peers"
+              ]
+            ]
+          ],
+          "function": "count"
+        },
+        {
+          "args": [
+            "list",
+            []
+          ],
+          "function": "size"
+        },
+        {
+          "args": [
+            "list",
+            []
+          ],
+          "function": "peer_pubkey"
+        },
+        {
+          "args": [
+            "list",
+            []
+          ],
+          "function": "top_block"
+        },
+        {
+          "args": [
+            "list",
+            []
+          ],
+          "function": "height"
+        },
+        {
+          "args": [
+            "list",
+            []
+          ],
+          "function": "top_key_block_hash"
+        },
+        {
+          "args": [
+            "list",
+            [
+              [
+                "atom",
+                "inbound"
+              ]
+            ]
+          ],
+          "function": "count"
+        },
+        {
+          "args": [
+            "list",
+            [
+              [
+                "atom",
+                "outbound"
+              ]
+            ]
+          ],
+          "function": "count"
+        },
+        {
+          "args": [
+            "list",
+            []
+          ],
+          "function": "get_network_id"
+        }
+      ]
+    },
+    {
+      "input": {
+        "active": 4,
+        "counts": {
+          "inbound": 3,
+          "outbound": 2,
+          "peers": 11
+        },
+        "delete": "ok",
+        "difficulty": "115792089237316195423570985008687907853269984665640564039457584007913129639937",
+        "failures": 2,
+        "gas": "1000000000",
+        "height": 42,
+        "inspect": "ok",
+        "line": "show status",
+        "mutation": "ok",
+        "network": "ae_test",
+        "peers": "empty",
+        "progress": 33.33333,
+        "revision": "",
+        "syncing": true,
+        "ttl": 99,
+        "version": "0.1.0-rust",
+        "visited": 3,
+        "was_visited": true
+      },
+      "result": {
+        "output": "446966666963756c74792020202020202020202020202020202020203a203131353739323038393233373331363139353432333537303938353030383638373930373835333236393938343636353634303536343033393435373538343030373931333132393633393933370d0a47656e6573697320626c6f636b2048617368202020202020202020203a206b685f3131313131313131313131313131313131313131313131313131313131313138716a6e45720d0a4e6574776f726b2069642020202020202020202020202020202020203a2061655f746573740d0a4e6f6465207265766973696f6e2020202020202020202020202020203a200d0a4e6f64652076657273696f6e202020202020202020202020202020203a20302e312e302d727573740d0a5065657220636f6e6e656374696f6e732028696e626f756e642920203a20330d0a5065657220636f6e6e656374696f6e7320286f7574626f756e6429203a20320d0a5065657220636f756e742020202020202020202020202020202020203a2031310d0a50656572207075626b657920202020202020202020202020202020203a2070705f313131313131313131313131313131313131313131313131313131313131314872743646470d0a50656e64696e67207472616e73616374696f6e7320636f756e7420203a20370d0a53796e632070726f67726573732020202020202020202020202020203a2033332e33333333330d0a53796e63696e672020202020202020202020202020202020202020203a20747275650d0a546f7020626c6f636b206865696768742020202020202020202020203a2034320d0a546f70206b657920626c6f636b2068617368202020202020202020203a206b685f31313131313131313131313131313131313131313131313131313131313131526e7a7931560d0a"
+      },
+      "calls": [
+        {
+          "args": [
+            "list",
+            []
+          ],
+          "function": "top_key_block"
+        },
+        {
+          "args": [
+            "list",
+            []
+          ],
+          "function": "get_genesis_hash"
+        },
+        {
+          "args": [
+            "list",
+            []
+          ],
+          "function": "difficulty"
+        },
+        {
+          "args": [
+            "list",
+            []
+          ],
+          "function": "sync_progress"
+        },
+        {
+          "args": [
+            "list",
+            []
+          ],
+          "function": "get_version"
+        },
+        {
+          "args": [
+            "list",
+            []
+          ],
+          "function": "get_revision"
+        },
+        {
+          "args": [
+            "list",
+            [
+              [
+                "atom",
+                "peers"
+              ]
+            ]
+          ],
+          "function": "count"
+        },
+        {
+          "args": [
+            "list",
+            []
+          ],
+          "function": "size"
+        },
+        {
+          "args": [
+            "list",
+            []
+          ],
+          "function": "peer_pubkey"
+        },
+        {
+          "args": [
+            "list",
+            []
+          ],
+          "function": "top_block"
+        },
+        {
+          "args": [
+            "list",
+            []
+          ],
+          "function": "height"
+        },
+        {
+          "args": [
+            "list",
+            []
+          ],
+          "function": "top_key_block_hash"
+        },
+        {
+          "args": [
+            "list",
+            [
+              [
+                "atom",
+                "inbound"
+              ]
+            ]
+          ],
+          "function": "count"
+        },
+        {
+          "args": [
+            "list",
+            [
+              [
+                "atom",
+                "outbound"
+              ]
+            ]
+          ],
+          "function": "count"
+        },
+        {
+          "args": [
+            "list",
+            []
+          ],
+          "function": "get_network_id"
+        }
+      ]
+    },
+    {
+      "input": {
+        "active": 4,
+        "counts": {
+          "inbound": 3,
+          "outbound": 2,
+          "peers": 11
+        },
+        "delete": "ok",
+        "difficulty": "115792089237316195423570985008687907853269984665640564039457584007913129639937",
+        "failures": 2,
+        "gas": "1000000000",
+        "height": 42,
+        "inspect": "ok",
+        "line": "show status",
+        "mutation": "ok",
+        "network": "ae_test",
+        "peers": "empty",
+        "progress": 99.9,
+        "revision": "",
+        "syncing": true,
+        "ttl": 99,
+        "version": "0.1.0-rust",
+        "visited": 3,
+        "was_visited": true
+      },
+      "result": {
+        "output": "446966666963756c74792020202020202020202020202020202020203a203131353739323038393233373331363139353432333537303938353030383638373930373835333236393938343636353634303536343033393435373538343030373931333132393633393933370d0a47656e6573697320626c6f636b2048617368202020202020202020203a206b685f3131313131313131313131313131313131313131313131313131313131313138716a6e45720d0a4e6574776f726b2069642020202020202020202020202020202020203a2061655f746573740d0a4e6f6465207265766973696f6e2020202020202020202020202020203a200d0a4e6f64652076657273696f6e202020202020202020202020202020203a20302e312e302d727573740d0a5065657220636f6e6e656374696f6e732028696e626f756e642920203a20330d0a5065657220636f6e6e656374696f6e7320286f7574626f756e6429203a20320d0a5065657220636f756e742020202020202020202020202020202020203a2031310d0a50656572207075626b657920202020202020202020202020202020203a2070705f313131313131313131313131313131313131313131313131313131313131314872743646470d0a50656e64696e67207472616e73616374696f6e7320636f756e7420203a20370d0a53796e632070726f67726573732020202020202020202020202020203a2039392e390d0a53796e63696e672020202020202020202020202020202020202020203a20747275650d0a546f7020626c6f636b206865696768742020202020202020202020203a2034320d0a546f70206b657920626c6f636b2068617368202020202020202020203a206b685f31313131313131313131313131313131313131313131313131313131313131526e7a7931560d0a"
+      },
+      "calls": [
+        {
+          "args": [
+            "list",
+            []
+          ],
+          "function": "top_key_block"
+        },
+        {
+          "args": [
+            "list",
+            []
+          ],
+          "function": "get_genesis_hash"
+        },
+        {
+          "args": [
+            "list",
+            []
+          ],
+          "function": "difficulty"
+        },
+        {
+          "args": [
+            "list",
+            []
+          ],
+          "function": "sync_progress"
+        },
+        {
+          "args": [
+            "list",
+            []
+          ],
+          "function": "get_version"
+        },
+        {
+          "args": [
+            "list",
+            []
+          ],
+          "function": "get_revision"
+        },
+        {
+          "args": [
+            "list",
+            [
+              [
+                "atom",
+                "peers"
+              ]
+            ]
+          ],
+          "function": "count"
+        },
+        {
+          "args": [
+            "list",
+            []
+          ],
+          "function": "size"
+        },
+        {
+          "args": [
+            "list",
+            []
+          ],
+          "function": "peer_pubkey"
+        },
+        {
+          "args": [
+            "list",
+            []
+          ],
+          "function": "top_block"
+        },
+        {
+          "args": [
+            "list",
+            []
+          ],
+          "function": "height"
+        },
+        {
+          "args": [
+            "list",
+            []
+          ],
+          "function": "top_key_block_hash"
+        },
+        {
+          "args": [
+            "list",
+            [
+              [
+                "atom",
+                "inbound"
+              ]
+            ]
+          ],
+          "function": "count"
+        },
+        {
+          "args": [
+            "list",
+            [
+              [
+                "atom",
+                "outbound"
+              ]
+            ]
+          ],
+          "function": "count"
+        },
+        {
+          "args": [
+            "list",
+            []
+          ],
+          "function": "get_network_id"
+        }
+      ]
+    },
+    {
+      "input": {
+        "active": 4,
+        "counts": {
+          "inbound": 3,
+          "outbound": 2,
+          "peers": 11
+        },
+        "delete": "ok",
+        "difficulty": "1338",
+        "failures": 2,
+        "gas": "1000000000",
+        "height": 42,
+        "inspect": "ok",
+        "line": "show status",
+        "mutation": "ok",
+        "network": "ae_\u062a\u062c\u0631\u0628\u0629",
+        "peers": "empty",
+        "progress": 100.0,
+        "revision": "",
+        "syncing": false,
+        "ttl": 99,
+        "version": "\u00e9 node",
+        "visited": 3,
+        "was_visited": true
+      },
+      "result": {
+        "output": "446966666963756c74792020202020202020202020202020202020203a20313333380d0a47656e6573697320626c6f636b2048617368202020202020202020203a206b685f3131313131313131313131313131313131313131313131313131313131313138716a6e45720d0a4e6574776f726b2069642020202020202020202020202020202020203a2061655fd8aad8acd8b1d8a8d8a90d0a4e6f6465207265766973696f6e2020202020202020202020202020203a200d0a4e6f64652076657273696f6e202020202020202020202020202020203a20c3a9206e6f64650d0a5065657220636f6e6e656374696f6e732028696e626f756e642920203a20330d0a5065657220636f6e6e656374696f6e7320286f7574626f756e6429203a20320d0a5065657220636f756e742020202020202020202020202020202020203a2031310d0a50656572207075626b657920202020202020202020202020202020203a2070705f313131313131313131313131313131313131313131313131313131313131314872743646470d0a50656e64696e67207472616e73616374696f6e7320636f756e7420203a20370d0a53796e632070726f67726573732020202020202020202020202020203a203130302e300d0a53796e63696e672020202020202020202020202020202020202020203a2066616c73650d0a546f7020626c6f636b206865696768742020202020202020202020203a2034320d0a546f70206b657920626c6f636b2068617368202020202020202020203a206b685f31313131313131313131313131313131313131313131313131313131313131526e7a7931560d0a"
+      },
+      "calls": [
+        {
+          "args": [
+            "list",
+            []
+          ],
+          "function": "top_key_block"
+        },
+        {
+          "args": [
+            "list",
+            []
+          ],
+          "function": "get_genesis_hash"
+        },
+        {
+          "args": [
+            "list",
+            []
+          ],
+          "function": "difficulty"
+        },
+        {
+          "args": [
+            "list",
+            []
+          ],
+          "function": "sync_progress"
+        },
+        {
+          "args": [
+            "list",
+            []
+          ],
+          "function": "get_version"
+        },
+        {
+          "args": [
+            "list",
+            []
+          ],
+          "function": "get_revision"
+        },
+        {
+          "args": [
+            "list",
+            [
+              [
+                "atom",
+                "peers"
+              ]
+            ]
+          ],
+          "function": "count"
+        },
+        {
+          "args": [
+            "list",
+            []
+          ],
+          "function": "size"
+        },
+        {
+          "args": [
+            "list",
+            []
+          ],
+          "function": "peer_pubkey"
+        },
+        {
+          "args": [
+            "list",
+            []
+          ],
+          "function": "top_block"
+        },
+        {
+          "args": [
+            "list",
+            []
+          ],
+          "function": "height"
+        },
+        {
+          "args": [
+            "list",
+            []
+          ],
+          "function": "top_key_block_hash"
+        },
+        {
+          "args": [
+            "list",
+            [
+              [
+                "atom",
+                "inbound"
+              ]
+            ]
+          ],
+          "function": "count"
+        },
+        {
+          "args": [
+            "list",
+            [
+              [
+                "atom",
+                "outbound"
+              ]
+            ]
+          ],
+          "function": "count"
+        },
+        {
+          "args": [
+            "list",
+            []
+          ],
+          "function": "get_network_id"
+        }
+      ]
+    },
+    {
+      "input": {
+        "active": 4,
+        "counts": {
+          "inbound": 3,
+          "outbound": 2,
+          "peers": 11
+        },
+        "delete": "ok",
+        "difficulty": "1338",
+        "failures": 2,
+        "gas": "1000000000",
+        "height": 42,
+        "inspect": "ok",
+        "line": "show status",
+        "mutation": "ok",
+        "network": "nnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnn",
+        "peers": "empty",
+        "progress": 100.0,
+        "revision": "rrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrr",
+        "syncing": false,
+        "ttl": 99,
+        "version": "vvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvv",
+        "visited": 3,
+        "was_visited": true
+      },
+      "result": {
+        "output": "446966666963756c74792020202020202020202020202020202020203a20313333380d0a47656e6573697320626c6f636b2048617368202020202020202020203a206b685f3131313131313131313131313131313131313131313131313131313131313138716a6e45720d0a4e6574776f726b2069642020202020202020202020202020202020203a206e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e0d0a4e6f6465207265766973696f6e2020202020202020202020202020203a20727272727272727272727272727272727272727272727272727272727272727272727272727272727272727272727272727272727272727272727272727272727272727272727272727272727272727272727272727272727272727272727272727272727272727272727272727272727272727272727272727272727272727272727272727272727272727272727272727272727272727272727272727272727272727272727272727272727272727272727272727272727272727272727272727272727272727272727272727272727272727272727272727272727272727272727272727272727272727272727272727272727272727272727272727272727272727272727272727272727272727272727272727272727272727272727272727272727272727272727272727272727272727272727272727272727272727272727272727272727272727272727272727272727272727272727272727272727272727272727272727272727272727272727272727272727272727272727272727272727272727272727272727272727272727272727272727272727272727272727272727272727272727272727272727272727272727272727272727272727272727272727272727272727272727272727272727272727272727272727272727272727272727272727272727272727272727272727272727272727272727272727272727272727272727272727272727272727272727272727272727272727272727272727272727272727272727272727272727272727272727272727272727272727272727272727272727272727272727272727272727272727272727272727272727272727272727272727272727272727272727272727272727272727272727272727272727272727272727272727272727272727272727272727272727272727272727272727272727272727272727272727272727272727272727272727272727272727272727272727272727272727272727272727272727272727272727272727272727272727272727272727272727272727272727272727272727272727272727272727272727272727272727272727272727272727272727272727272727272727272727272727272727272727272727272727272727272727272727272727272727272727272727272727272727272727272727272727272727272727272727272727272727272727272727272727272727272727272727272727272727272727272727272727272727272727272727272727272727272727272727272727272727272727272727272727272727272727272727272727272727272727272727272727272727272727272727272727272727272727272727272727272727272727272727272727272727272727272727272727272727272720d0a4e6f64652076657273696f6e202020202020202020202020202020203a20767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676767676760d0a5065657220636f6e6e656374696f6e732028696e626f756e642920203a20330d0a5065657220636f6e6e656374696f6e7320286f7574626f756e6429203a20320d0a5065657220636f756e742020202020202020202020202020202020203a2031310d0a50656572207075626b657920202020202020202020202020202020203a2070705f313131313131313131313131313131313131313131313131313131313131314872743646470d0a50656e64696e67207472616e73616374696f6e7320636f756e7420203a20370d0a53796e632070726f67726573732020202020202020202020202020203a203130302e300d0a53796e63696e672020202020202020202020202020202020202020203a2066616c73650d0a546f7020626c6f636b206865696768742020202020202020202020203a2034320d0a546f70206b657920626c6f636b2068617368202020202020202020203a206b685f31313131313131313131313131313131313131313131313131313131313131526e7a7931560d0a"
+      },
+      "calls": [
+        {
+          "args": [
+            "list",
+            []
+          ],
+          "function": "top_key_block"
+        },
+        {
+          "args": [
+            "list",
+            []
+          ],
+          "function": "get_genesis_hash"
+        },
+        {
+          "args": [
+            "list",
+            []
+          ],
+          "function": "difficulty"
+        },
+        {
+          "args": [
+            "list",
+            []
+          ],
+          "function": "sync_progress"
+        },
+        {
+          "args": [
+            "list",
+            []
+          ],
+          "function": "get_version"
+        },
+        {
+          "args": [
+            "list",
+            []
+          ],
+          "function": "get_revision"
+        },
+        {
+          "args": [
+            "list",
+            [
+              [
+                "atom",
+                "peers"
+              ]
+            ]
+          ],
+          "function": "count"
+        },
+        {
+          "args": [
+            "list",
+            []
+          ],
+          "function": "size"
+        },
+        {
+          "args": [
+            "list",
+            []
+          ],
+          "function": "peer_pubkey"
+        },
+        {
+          "args": [
+            "list",
+            []
+          ],
+          "function": "top_block"
+        },
+        {
+          "args": [
+            "list",
+            []
+          ],
+          "function": "height"
+        },
+        {
+          "args": [
+            "list",
+            []
+          ],
+          "function": "top_key_block_hash"
+        },
+        {
+          "args": [
+            "list",
+            [
+              [
+                "atom",
+                "inbound"
+              ]
+            ]
+          ],
+          "function": "count"
+        },
+        {
+          "args": [
+            "list",
+            [
+              [
+                "atom",
+                "outbound"
+              ]
+            ]
+          ],
+          "function": "count"
+        },
+        {
+          "args": [
+            "list",
+            []
+          ],
+          "function": "get_network_id"
+        }
+      ]
+    },
+    {
+      "input": {
+        "active": 4,
+        "counts": {
+          "inbound": 3,
+          "outbound": 2,
+          "peers": 11
+        },
+        "delete": "ok",
+        "difficulty": "1338",
+        "failures": 2,
+        "gas": "1000000000",
+        "height": 42,
+        "inspect": "not_found",
+        "line": "show tx_pool transaction hash th_1111111111111111111111111111111uwumEe",
+        "mutation": "ok",
+        "network": "ae_test",
+        "peers": "empty",
+        "progress": 100.0,
+        "revision": "",
+        "syncing": false,
+        "ttl": 99,
+        "version": "0.1.0-rust",
+        "visited": 3,
+        "was_visited": true
+      },
+      "result": {
+        "output": "5472616e73616374696f6e206e6f742070726573656e7420696e2074686520545820506f6f6c"
+      },
+      "calls": [
+        {
+          "args": [
+            "list",
+            [
+              [
+                "binary",
+                "0000000000000000000000000000000000000000000000000000000000000008"
+              ]
+            ]
+          ],
+          "function": "inspect"
+        }
+      ]
+    },
+    {
+      "input": {
+        "active": 4,
+        "counts": {
+          "inbound": 3,
+          "outbound": 2,
+          "peers": 11
+        },
+        "delete": "ok",
+        "difficulty": "1338",
+        "failures": 2,
+        "gas": "1000000000",
+        "height": 42,
+        "inspect": "accepted",
+        "line": "show tx_pool transaction hash th_1111111111111111111111111111111uwumEe",
+        "mutation": "ok",
+        "network": "ae_test",
+        "peers": "empty",
+        "progress": 100.0,
+        "revision": "",
+        "syncing": false,
+        "ttl": 99,
+        "version": "0.1.0-rust",
+        "visited": 3,
+        "was_visited": true
+      },
+      "result": {
+        "output": "5472616e73616374696f6e20616c72656164792061636365707465642c206e6f206c6f6e67657220696e20545820506f6f6c"
+      },
+      "calls": [
+        {
+          "args": [
+            "list",
+            [
+              [
+                "binary",
+                "0000000000000000000000000000000000000000000000000000000000000008"
+              ]
+            ]
+          ],
+          "function": "inspect"
+        }
+      ]
+    },
+    {
+      "input": {
+        "active": 4,
+        "counts": {
+          "inbound": 3,
+          "outbound": 2,
+          "peers": 11
+        },
+        "delete": "not_found",
+        "difficulty": "1338",
+        "failures": 2,
+        "gas": "1000000000",
+        "height": 42,
+        "inspect": "ok",
+        "line": "admin tx_pool delete hash th_1111111111111111111111111111111uwumEe",
+        "mutation": "ok",
+        "network": "ae_test",
+        "peers": "empty",
+        "progress": 100.0,
+        "revision": "",
+        "syncing": false,
+        "ttl": 99,
+        "version": "0.1.0-rust",
+        "visited": 3,
+        "was_visited": true
+      },
+      "result": {
+        "output": "5472616e73616374696f6e206e6f742070726573656e7420696e2074686520545820506f6f6c"
+      },
+      "calls": [
+        {
+          "args": [
+            "list",
+            [
+              [
+                "binary",
+                "0000000000000000000000000000000000000000000000000000000000000008"
+              ]
+            ]
+          ],
+          "function": "delete"
+        }
+      ]
+    },
+    {
+      "input": {
+        "active": 4,
+        "counts": {
+          "inbound": 3,
+          "outbound": 2,
+          "peers": 11
+        },
+        "delete": "accepted",
+        "difficulty": "1338",
+        "failures": 2,
+        "gas": "1000000000",
+        "height": 42,
+        "inspect": "ok",
+        "line": "admin tx_pool delete hash th_1111111111111111111111111111111uwumEe",
+        "mutation": "ok",
+        "network": "ae_test",
+        "peers": "empty",
+        "progress": 100.0,
+        "revision": "",
+        "syncing": false,
+        "ttl": 99,
+        "version": "0.1.0-rust",
+        "visited": 3,
+        "was_visited": true
+      },
+      "result": {
+        "output": "5472616e73616374696f6e20616c72656164792061636365707465642c206e6f206c6f6e67657220696e20545820506f6f6c"
+      },
+      "calls": [
+        {
+          "args": [
+            "list",
+            [
+              [
+                "binary",
+                "0000000000000000000000000000000000000000000000000000000000000008"
+              ]
+            ]
+          ],
+          "function": "delete"
+        }
+      ]
+    },
+    {
+      "input": {
+        "active": 4,
+        "counts": {
+          "inbound": 3,
+          "outbound": 2,
+          "peers": 11
+        },
+        "delete": "ok",
+        "difficulty": "1338",
+        "failures": 2,
+        "gas": "1000000000",
+        "height": 42,
+        "inspect": "ok",
+        "line": "admin peers remove pubkey pp_1111111111111111111111111111111tjbQD3",
+        "mutation": "error",
+        "network": "ae_test",
+        "peers": "empty",
+        "progress": 100.0,
+        "revision": "",
+        "syncing": false,
+        "ttl": 99,
+        "version": "0.1.0-rust",
+        "visited": 3,
+        "was_visited": true
+      },
+      "result": {
+        "output": "4572726f7220657865637574696e6720636f6d6d616e64"
+      },
+      "calls": [
+        {
+          "args": [
+            "list",
+            [
+              [
+                "binary",
+                "0000000000000000000000000000000000000000000000000000000000000007"
+              ]
+            ]
+          ],
+          "function": "del_peer"
+        }
+      ]
+    },
+    {
+      "input": {
+        "active": 4,
+        "counts": {
+          "inbound": 3,
+          "outbound": 2,
+          "peers": 11
+        },
+        "delete": "ok",
+        "difficulty": "1338",
+        "failures": 2,
+        "gas": "1000000000",
+        "height": 42,
+        "inspect": "ok",
+        "line": "admin peers block pubkey pp_1111111111111111111111111111111tjbQD3",
+        "mutation": "error",
+        "network": "ae_test",
+        "peers": "empty",
+        "progress": 100.0,
+        "revision": "",
+        "syncing": false,
+        "ttl": 99,
+        "version": "0.1.0-rust",
+        "visited": 3,
+        "was_visited": true
+      },
+      "result": {
+        "output": "4572726f7220657865637574696e6720636f6d6d616e64"
+      },
+      "calls": [
+        {
+          "args": [
+            "list",
+            [
+              [
+                "binary",
+                "0000000000000000000000000000000000000000000000000000000000000007"
+              ]
+            ]
+          ],
+          "function": "block_peer"
+        }
+      ]
+    },
+    {
+      "input": {
+        "active": 4,
+        "counts": {
+          "inbound": 3,
+          "outbound": 2,
+          "peers": 11
+        },
+        "delete": "ok",
+        "difficulty": "1338",
+        "failures": 2,
+        "gas": "1000000000",
+        "height": 42,
+        "inspect": "ok",
+        "line": "admin peers unblock pubkey pp_1111111111111111111111111111111tjbQD3",
+        "mutation": "error",
+        "network": "ae_test",
+        "peers": "empty",
+        "progress": 100.0,
+        "revision": "",
+        "syncing": false,
+        "ttl": 99,
+        "version": "0.1.0-rust",
+        "visited": 3,
+        "was_visited": true
+      },
+      "result": {
+        "output": "4572726f7220657865637574696e6720636f6d6d616e64"
+      },
+      "calls": [
+        {
+          "args": [
+            "list",
+            [
+              [
+                "binary",
+                "0000000000000000000000000000000000000000000000000000000000000007"
+              ]
+            ]
+          ],
+          "function": "unblock_peer"
+        }
+      ]
+    },
+    {
+      "input": {
+        "active": 4,
+        "counts": {
+          "inbound": 3,
+          "outbound": 2,
+          "peers": 11
+        },
+        "delete": "ok",
+        "difficulty": "1338",
+        "failures": 2,
+        "gas": "0",
+        "height": 42,
+        "inspect": "ok",
+        "line": "show tx_pool miner_gas_price",
+        "mutation": "ok",
+        "network": "ae_test",
+        "peers": "empty",
+        "progress": 100.0,
+        "revision": "",
+        "syncing": false,
+        "ttl": 99,
+        "version": "0.1.0-rust",
+        "visited": 3,
+        "was_visited": true
+      },
+      "result": {
+        "output": "4578706563746564206d696e756d756d206761735f7072696365203a20300d0a"
+      },
+      "calls": [
+        {
+          "args": [
+            "list",
+            []
+          ],
+          "function": "minimum_miner_gas_price"
+        }
+      ]
+    },
+    {
+      "input": {
+        "active": 4,
+        "counts": {
+          "inbound": 3,
+          "outbound": 2,
+          "peers": 11
+        },
+        "delete": "ok",
+        "difficulty": "1338",
+        "failures": 2,
+        "gas": "115792089237316195423570985008687907853269984665640564039457584007913129639937",
+        "height": 42,
+        "inspect": "ok",
+        "line": "show tx_pool miner_gas_price",
+        "mutation": "ok",
+        "network": "ae_test",
+        "peers": "empty",
+        "progress": 100.0,
+        "revision": "",
+        "syncing": false,
+        "ttl": 99,
+        "version": "0.1.0-rust",
+        "visited": 3,
+        "was_visited": true
+      },
+      "result": {
+        "output": "4578706563746564206d696e756d756d206761735f7072696365203a203131353739323038393233373331363139353432333537303938353030383638373930373835333236393938343636353634303536343033393435373538343030373931333132393633393933370d0a"
+      },
+      "calls": [
+        {
+          "args": [
+            "list",
+            []
+          ],
+          "function": "minimum_miner_gas_price"
+        }
+      ]
+    }
+  ]
+}
