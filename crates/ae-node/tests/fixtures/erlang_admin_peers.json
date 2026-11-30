@@ -1,0 +1,1960 @@
+{
+  "reference_commit": "fa2a6d714e7f94c5edb508f9e04dc27b491968c6",
+  "assets": {
+    "id": "pp_11111111111111111111111111111118qjnEr",
+    "address": "aenode://pp_11111111111111111111111111111118qjnEr@Example.COM:3015",
+    "peers": [
+      {
+        "id": "0000000000000000000000000000000000000000000000000000000000000001",
+        "port": "3015",
+        "host": "4578616d706c652e434f4d"
+      },
+      {
+        "id": "0000000000000000000000000000000000000000000000000000000000000002",
+        "port": "3016",
+        "host": "706565722d74776f"
+      }
+    ],
+    "wrong_id": "ak_11111111111111111111111111111118qjnEr"
+  },
+  "cases": [
+    {
+      "options": {
+        "timeout": 10000,
+        "count": false,
+        "show": "all"
+      },
+      "rpc": {
+        "timeout": 10000,
+        "args": [
+          "all"
+        ],
+        "function": "connected_peers"
+      },
+      "called": true,
+      "parsed": true,
+      "arguments": [
+        "peers",
+        "list",
+        "connected"
+      ],
+      "peers": [],
+      "exit_code": 0,
+      "stdout": "\n",
+      "stderr": ""
+    },
+    {
+      "options": {
+        "timeout": 10000,
+        "count": false,
+        "show": "all"
+      },
+      "rpc": {
+        "timeout": 10000,
+        "args": [
+          "all"
+        ],
+        "function": "connected_peers"
+      },
+      "called": true,
+      "parsed": true,
+      "arguments": [
+        "peers",
+        "list",
+        "connected"
+      ],
+      "peers": [
+        1
+      ],
+      "exit_code": 0,
+      "stdout": "aenode://pp_11111111111111111111111111111118qjnEr@Example.COM:3015\n",
+      "stderr": ""
+    },
+    {
+      "options": {
+        "timeout": 10000,
+        "count": false,
+        "show": "all"
+      },
+      "rpc": {
+        "timeout": 10000,
+        "args": [
+          "all"
+        ],
+        "function": "connected_peers"
+      },
+      "called": true,
+      "parsed": true,
+      "arguments": [
+        "peers",
+        "list",
+        "connected"
+      ],
+      "peers": [
+        1,
+        2
+      ],
+      "exit_code": 0,
+      "stdout": "aenode://pp_11111111111111111111111111111118qjnEr@Example.COM:3015\naenode://pp_1111111111111111111111111111111Hrt6FG@peer-two:3016\n",
+      "stderr": ""
+    },
+    {
+      "options": {
+        "timeout": 10000,
+        "count": true,
+        "show": "all"
+      },
+      "rpc": {
+        "timeout": 10000,
+        "args": [
+          "all"
+        ],
+        "function": "connected_peers"
+      },
+      "called": true,
+      "parsed": true,
+      "arguments": [
+        "peers",
+        "list",
+        "connected",
+        "-c"
+      ],
+      "peers": [
+        1,
+        2
+      ],
+      "exit_code": 0,
+      "stdout": "2\n",
+      "stderr": ""
+    },
+    {
+      "options": {
+        "timeout": 10000,
+        "count": true,
+        "show": "all"
+      },
+      "rpc": {
+        "timeout": 10000,
+        "args": [
+          "all"
+        ],
+        "function": "connected_peers"
+      },
+      "called": true,
+      "parsed": true,
+      "arguments": [
+        "peers",
+        "list",
+        "connected",
+        "--count"
+      ],
+      "peers": [
+        1,
+        2
+      ],
+      "exit_code": 0,
+      "stdout": "2\n",
+      "stderr": ""
+    },
+    {
+      "options": {
+        "timeout": 10000,
+        "count": true,
+        "show": "all"
+      },
+      "rpc": {
+        "timeout": 10000,
+        "args": [
+          "all"
+        ],
+        "function": "connected_peers"
+      },
+      "called": true,
+      "parsed": true,
+      "arguments": [
+        "peers",
+        "list",
+        "connected",
+        "--count=true"
+      ],
+      "peers": [
+        1,
+        2
+      ],
+      "exit_code": 0,
+      "stdout": "2\n",
+      "stderr": ""
+    },
+    {
+      "options": {
+        "timeout": 10000,
+        "count": false,
+        "show": "all"
+      },
+      "rpc": {
+        "timeout": 10000,
+        "args": [
+          "all"
+        ],
+        "function": "connected_peers"
+      },
+      "called": true,
+      "parsed": true,
+      "arguments": [
+        "peers",
+        "list",
+        "connected",
+        "--count=false"
+      ],
+      "peers": [
+        1,
+        2
+      ],
+      "exit_code": 0,
+      "stdout": "aenode://pp_11111111111111111111111111111118qjnEr@Example.COM:3015\naenode://pp_1111111111111111111111111111111Hrt6FG@peer-two:3016\n",
+      "stderr": ""
+    },
+    {
+      "options": {
+        "timeout": 10000,
+        "count": false,
+        "show": "all"
+      },
+      "rpc": {
+        "timeout": 10000,
+        "args": [
+          "all"
+        ],
+        "function": "connected_peers"
+      },
+      "called": true,
+      "parsed": true,
+      "arguments": [
+        "peers",
+        "list",
+        "connected",
+        "-c",
+        "false"
+      ],
+      "peers": [
+        1,
+        2
+      ],
+      "exit_code": 0,
+      "stdout": "aenode://pp_11111111111111111111111111111118qjnEr@Example.COM:3015\naenode://pp_1111111111111111111111111111111Hrt6FG@peer-two:3016\n",
+      "stderr": ""
+    },
+    {
+      "options": {
+        "timeout": 10000,
+        "count": true,
+        "show": "all"
+      },
+      "rpc": {
+        "timeout": 10000,
+        "args": [
+          "all"
+        ],
+        "function": "connected_peers"
+      },
+      "called": true,
+      "parsed": true,
+      "arguments": [
+        "peers",
+        "list",
+        "connected",
+        "--count",
+        "true"
+      ],
+      "peers": [
+        1,
+        2
+      ],
+      "exit_code": 0,
+      "stdout": "2\n",
+      "stderr": ""
+    },
+    {
+      "options": {
+        "timeout": 10000,
+        "count": false
+      },
+      "rpc": {
+        "timeout": 10000,
+        "args": [
+          "verified"
+        ],
+        "function": "available_peers"
+      },
+      "called": true,
+      "parsed": true,
+      "arguments": [
+        "peers",
+        "list",
+        "verified"
+      ],
+      "peers": [],
+      "exit_code": 0,
+      "stdout": "\n",
+      "stderr": ""
+    },
+    {
+      "options": {
+        "timeout": 10000,
+        "count": false
+      },
+      "rpc": {
+        "timeout": 10000,
+        "args": [
+          "verified"
+        ],
+        "function": "available_peers"
+      },
+      "called": true,
+      "parsed": true,
+      "arguments": [
+        "peers",
+        "list",
+        "verified"
+      ],
+      "peers": [
+        1
+      ],
+      "exit_code": 0,
+      "stdout": "aenode://pp_11111111111111111111111111111118qjnEr@Example.COM:3015\n",
+      "stderr": ""
+    },
+    {
+      "options": {
+        "timeout": 10000,
+        "count": false
+      },
+      "rpc": {
+        "timeout": 10000,
+        "args": [
+          "verified"
+        ],
+        "function": "available_peers"
+      },
+      "called": true,
+      "parsed": true,
+      "arguments": [
+        "peers",
+        "list",
+        "verified"
+      ],
+      "peers": [
+        1,
+        2
+      ],
+      "exit_code": 0,
+      "stdout": "aenode://pp_11111111111111111111111111111118qjnEr@Example.COM:3015\naenode://pp_1111111111111111111111111111111Hrt6FG@peer-two:3016\n",
+      "stderr": ""
+    },
+    {
+      "options": {
+        "timeout": 10000,
+        "count": true
+      },
+      "rpc": {
+        "timeout": 10000,
+        "args": [
+          "verified"
+        ],
+        "function": "available_peers"
+      },
+      "called": true,
+      "parsed": true,
+      "arguments": [
+        "peers",
+        "list",
+        "verified",
+        "-c"
+      ],
+      "peers": [
+        1,
+        2
+      ],
+      "exit_code": 0,
+      "stdout": "2\n",
+      "stderr": ""
+    },
+    {
+      "options": {
+        "timeout": 10000,
+        "count": true
+      },
+      "rpc": {
+        "timeout": 10000,
+        "args": [
+          "verified"
+        ],
+        "function": "available_peers"
+      },
+      "called": true,
+      "parsed": true,
+      "arguments": [
+        "peers",
+        "list",
+        "verified",
+        "--count"
+      ],
+      "peers": [
+        1,
+        2
+      ],
+      "exit_code": 0,
+      "stdout": "2\n",
+      "stderr": ""
+    },
+    {
+      "options": {
+        "timeout": 10000,
+        "count": true
+      },
+      "rpc": {
+        "timeout": 10000,
+        "args": [
+          "verified"
+        ],
+        "function": "available_peers"
+      },
+      "called": true,
+      "parsed": true,
+      "arguments": [
+        "peers",
+        "list",
+        "verified",
+        "--count=true"
+      ],
+      "peers": [
+        1,
+        2
+      ],
+      "exit_code": 0,
+      "stdout": "2\n",
+      "stderr": ""
+    },
+    {
+      "options": {
+        "timeout": 10000,
+        "count": false
+      },
+      "rpc": {
+        "timeout": 10000,
+        "args": [
+          "verified"
+        ],
+        "function": "available_peers"
+      },
+      "called": true,
+      "parsed": true,
+      "arguments": [
+        "peers",
+        "list",
+        "verified",
+        "--count=false"
+      ],
+      "peers": [
+        1,
+        2
+      ],
+      "exit_code": 0,
+      "stdout": "aenode://pp_11111111111111111111111111111118qjnEr@Example.COM:3015\naenode://pp_1111111111111111111111111111111Hrt6FG@peer-two:3016\n",
+      "stderr": ""
+    },
+    {
+      "options": {
+        "timeout": 10000,
+        "count": false
+      },
+      "rpc": {
+        "timeout": 10000,
+        "args": [
+          "verified"
+        ],
+        "function": "available_peers"
+      },
+      "called": true,
+      "parsed": true,
+      "arguments": [
+        "peers",
+        "list",
+        "verified",
+        "-c",
+        "false"
+      ],
+      "peers": [
+        1,
+        2
+      ],
+      "exit_code": 0,
+      "stdout": "aenode://pp_11111111111111111111111111111118qjnEr@Example.COM:3015\naenode://pp_1111111111111111111111111111111Hrt6FG@peer-two:3016\n",
+      "stderr": ""
+    },
+    {
+      "options": {
+        "timeout": 10000,
+        "count": true
+      },
+      "rpc": {
+        "timeout": 10000,
+        "args": [
+          "verified"
+        ],
+        "function": "available_peers"
+      },
+      "called": true,
+      "parsed": true,
+      "arguments": [
+        "peers",
+        "list",
+        "verified",
+        "--count",
+        "true"
+      ],
+      "peers": [
+        1,
+        2
+      ],
+      "exit_code": 0,
+      "stdout": "2\n",
+      "stderr": ""
+    },
+    {
+      "options": {
+        "timeout": 10000,
+        "count": false
+      },
+      "rpc": {
+        "timeout": 10000,
+        "args": [
+          "unverified"
+        ],
+        "function": "available_peers"
+      },
+      "called": true,
+      "parsed": true,
+      "arguments": [
+        "peers",
+        "list",
+        "unverified"
+      ],
+      "peers": [],
+      "exit_code": 0,
+      "stdout": "\n",
+      "stderr": ""
+    },
+    {
+      "options": {
+        "timeout": 10000,
+        "count": false
+      },
+      "rpc": {
+        "timeout": 10000,
+        "args": [
+          "unverified"
+        ],
+        "function": "available_peers"
+      },
+      "called": true,
+      "parsed": true,
+      "arguments": [
+        "peers",
+        "list",
+        "unverified"
+      ],
+      "peers": [
+        1
+      ],
+      "exit_code": 0,
+      "stdout": "aenode://pp_11111111111111111111111111111118qjnEr@Example.COM:3015\n",
+      "stderr": ""
+    },
+    {
+      "options": {
+        "timeout": 10000,
+        "count": false
+      },
+      "rpc": {
+        "timeout": 10000,
+        "args": [
+          "unverified"
+        ],
+        "function": "available_peers"
+      },
+      "called": true,
+      "parsed": true,
+      "arguments": [
+        "peers",
+        "list",
+        "unverified"
+      ],
+      "peers": [
+        1,
+        2
+      ],
+      "exit_code": 0,
+      "stdout": "aenode://pp_11111111111111111111111111111118qjnEr@Example.COM:3015aenode://pp_1111111111111111111111111111111Hrt6FG@peer-two:3016\n",
+      "stderr": ""
+    },
+    {
+      "options": {
+        "timeout": 10000,
+        "count": true
+      },
+      "rpc": {
+        "timeout": 10000,
+        "args": [
+          "unverified"
+        ],
+        "function": "available_peers"
+      },
+      "called": true,
+      "parsed": true,
+      "arguments": [
+        "peers",
+        "list",
+        "unverified",
+        "-c"
+      ],
+      "peers": [
+        1,
+        2
+      ],
+      "exit_code": 0,
+      "stdout": "2\n",
+      "stderr": ""
+    },
+    {
+      "options": {
+        "timeout": 10000,
+        "count": true
+      },
+      "rpc": {
+        "timeout": 10000,
+        "args": [
+          "unverified"
+        ],
+        "function": "available_peers"
+      },
+      "called": true,
+      "parsed": true,
+      "arguments": [
+        "peers",
+        "list",
+        "unverified",
+        "--count"
+      ],
+      "peers": [
+        1,
+        2
+      ],
+      "exit_code": 0,
+      "stdout": "2\n",
+      "stderr": ""
+    },
+    {
+      "options": {
+        "timeout": 10000,
+        "count": true
+      },
+      "rpc": {
+        "timeout": 10000,
+        "args": [
+          "unverified"
+        ],
+        "function": "available_peers"
+      },
+      "called": true,
+      "parsed": true,
+      "arguments": [
+        "peers",
+        "list",
+        "unverified",
+        "--count=true"
+      ],
+      "peers": [
+        1,
+        2
+      ],
+      "exit_code": 0,
+      "stdout": "2\n",
+      "stderr": ""
+    },
+    {
+      "options": {
+        "timeout": 10000,
+        "count": false
+      },
+      "rpc": {
+        "timeout": 10000,
+        "args": [
+          "unverified"
+        ],
+        "function": "available_peers"
+      },
+      "called": true,
+      "parsed": true,
+      "arguments": [
+        "peers",
+        "list",
+        "unverified",
+        "--count=false"
+      ],
+      "peers": [
+        1,
+        2
+      ],
+      "exit_code": 0,
+      "stdout": "aenode://pp_11111111111111111111111111111118qjnEr@Example.COM:3015aenode://pp_1111111111111111111111111111111Hrt6FG@peer-two:3016\n",
+      "stderr": ""
+    },
+    {
+      "options": {
+        "timeout": 10000,
+        "count": false
+      },
+      "rpc": {
+        "timeout": 10000,
+        "args": [
+          "unverified"
+        ],
+        "function": "available_peers"
+      },
+      "called": true,
+      "parsed": true,
+      "arguments": [
+        "peers",
+        "list",
+        "unverified",
+        "-c",
+        "false"
+      ],
+      "peers": [
+        1,
+        2
+      ],
+      "exit_code": 0,
+      "stdout": "aenode://pp_11111111111111111111111111111118qjnEr@Example.COM:3015aenode://pp_1111111111111111111111111111111Hrt6FG@peer-two:3016\n",
+      "stderr": ""
+    },
+    {
+      "options": {
+        "timeout": 10000,
+        "count": true
+      },
+      "rpc": {
+        "timeout": 10000,
+        "args": [
+          "unverified"
+        ],
+        "function": "available_peers"
+      },
+      "called": true,
+      "parsed": true,
+      "arguments": [
+        "peers",
+        "list",
+        "unverified",
+        "--count",
+        "true"
+      ],
+      "peers": [
+        1,
+        2
+      ],
+      "exit_code": 0,
+      "stdout": "2\n",
+      "stderr": ""
+    },
+    {
+      "options": {
+        "timeout": 10000,
+        "count": false
+      },
+      "rpc": {
+        "timeout": 10000,
+        "args": [],
+        "function": "blocked_peers"
+      },
+      "called": true,
+      "parsed": true,
+      "arguments": [
+        "peers",
+        "list",
+        "blocked"
+      ],
+      "peers": [],
+      "exit_code": 0,
+      "stdout": "\n",
+      "stderr": ""
+    },
+    {
+      "options": {
+        "timeout": 10000,
+        "count": false
+      },
+      "rpc": {
+        "timeout": 10000,
+        "args": [],
+        "function": "blocked_peers"
+      },
+      "called": true,
+      "parsed": true,
+      "arguments": [
+        "peers",
+        "list",
+        "blocked"
+      ],
+      "peers": [
+        1
+      ],
+      "exit_code": 0,
+      "stdout": "aenode://pp_11111111111111111111111111111118qjnEr@Example.COM:3015\n",
+      "stderr": ""
+    },
+    {
+      "options": {
+        "timeout": 10000,
+        "count": false
+      },
+      "rpc": {
+        "timeout": 10000,
+        "args": [],
+        "function": "blocked_peers"
+      },
+      "called": true,
+      "parsed": true,
+      "arguments": [
+        "peers",
+        "list",
+        "blocked"
+      ],
+      "peers": [
+        1,
+        2
+      ],
+      "exit_code": 0,
+      "stdout": "aenode://pp_11111111111111111111111111111118qjnEr@Example.COM:3015\naenode://pp_1111111111111111111111111111111Hrt6FG@peer-two:3016\n",
+      "stderr": ""
+    },
+    {
+      "options": {
+        "timeout": 10000,
+        "count": true
+      },
+      "rpc": {
+        "timeout": 10000,
+        "args": [],
+        "function": "blocked_peers"
+      },
+      "called": true,
+      "parsed": true,
+      "arguments": [
+        "peers",
+        "list",
+        "blocked",
+        "-c"
+      ],
+      "peers": [
+        1,
+        2
+      ],
+      "exit_code": 0,
+      "stdout": "2\n",
+      "stderr": ""
+    },
+    {
+      "options": {
+        "timeout": 10000,
+        "count": true
+      },
+      "rpc": {
+        "timeout": 10000,
+        "args": [],
+        "function": "blocked_peers"
+      },
+      "called": true,
+      "parsed": true,
+      "arguments": [
+        "peers",
+        "list",
+        "blocked",
+        "--count"
+      ],
+      "peers": [
+        1,
+        2
+      ],
+      "exit_code": 0,
+      "stdout": "2\n",
+      "stderr": ""
+    },
+    {
+      "options": {
+        "timeout": 10000,
+        "count": true
+      },
+      "rpc": {
+        "timeout": 10000,
+        "args": [],
+        "function": "blocked_peers"
+      },
+      "called": true,
+      "parsed": true,
+      "arguments": [
+        "peers",
+        "list",
+        "blocked",
+        "--count=true"
+      ],
+      "peers": [
+        1,
+        2
+      ],
+      "exit_code": 0,
+      "stdout": "2\n",
+      "stderr": ""
+    },
+    {
+      "options": {
+        "timeout": 10000,
+        "count": false
+      },
+      "rpc": {
+        "timeout": 10000,
+        "args": [],
+        "function": "blocked_peers"
+      },
+      "called": true,
+      "parsed": true,
+      "arguments": [
+        "peers",
+        "list",
+        "blocked",
+        "--count=false"
+      ],
+      "peers": [
+        1,
+        2
+      ],
+      "exit_code": 0,
+      "stdout": "aenode://pp_11111111111111111111111111111118qjnEr@Example.COM:3015\naenode://pp_1111111111111111111111111111111Hrt6FG@peer-two:3016\n",
+      "stderr": ""
+    },
+    {
+      "options": {
+        "timeout": 10000,
+        "count": false
+      },
+      "rpc": {
+        "timeout": 10000,
+        "args": [],
+        "function": "blocked_peers"
+      },
+      "called": true,
+      "parsed": true,
+      "arguments": [
+        "peers",
+        "list",
+        "blocked",
+        "-c",
+        "false"
+      ],
+      "peers": [
+        1,
+        2
+      ],
+      "exit_code": 0,
+      "stdout": "aenode://pp_11111111111111111111111111111118qjnEr@Example.COM:3015\naenode://pp_1111111111111111111111111111111Hrt6FG@peer-two:3016\n",
+      "stderr": ""
+    },
+    {
+      "options": {
+        "timeout": 10000,
+        "count": true
+      },
+      "rpc": {
+        "timeout": 10000,
+        "args": [],
+        "function": "blocked_peers"
+      },
+      "called": true,
+      "parsed": true,
+      "arguments": [
+        "peers",
+        "list",
+        "blocked",
+        "--count",
+        "true"
+      ],
+      "peers": [
+        1,
+        2
+      ],
+      "exit_code": 0,
+      "stdout": "2\n",
+      "stderr": ""
+    },
+    {
+      "options": {
+        "timeout": 12,
+        "count": false,
+        "show": "all"
+      },
+      "rpc": {
+        "timeout": 12,
+        "args": [
+          "all"
+        ],
+        "function": "connected_peers"
+      },
+      "called": true,
+      "parsed": true,
+      "arguments": [
+        "peers",
+        "list",
+        "connected",
+        "--show=all",
+        "-t",
+        "12"
+      ],
+      "peers": [
+        1,
+        2
+      ],
+      "exit_code": 0,
+      "stdout": "aenode://pp_11111111111111111111111111111118qjnEr@Example.COM:3015\naenode://pp_1111111111111111111111111111111Hrt6FG@peer-two:3016\n",
+      "stderr": ""
+    },
+    {
+      "options": {
+        "timeout": 12,
+        "count": false,
+        "show": "inbound"
+      },
+      "rpc": {
+        "timeout": 12,
+        "args": [
+          "inbound"
+        ],
+        "function": "connected_peers"
+      },
+      "called": true,
+      "parsed": true,
+      "arguments": [
+        "peers",
+        "list",
+        "connected",
+        "--show=inbound",
+        "-t",
+        "12"
+      ],
+      "peers": [
+        1,
+        2
+      ],
+      "exit_code": 0,
+      "stdout": "aenode://pp_11111111111111111111111111111118qjnEr@Example.COM:3015\naenode://pp_1111111111111111111111111111111Hrt6FG@peer-two:3016\n",
+      "stderr": ""
+    },
+    {
+      "options": {
+        "timeout": 12,
+        "count": false,
+        "show": "outbound"
+      },
+      "rpc": {
+        "timeout": 12,
+        "args": [
+          "outbound"
+        ],
+        "function": "connected_peers"
+      },
+      "called": true,
+      "parsed": true,
+      "arguments": [
+        "peers",
+        "list",
+        "connected",
+        "--show=outbound",
+        "-t",
+        "12"
+      ],
+      "peers": [
+        1,
+        2
+      ],
+      "exit_code": 0,
+      "stdout": "aenode://pp_11111111111111111111111111111118qjnEr@Example.COM:3015\naenode://pp_1111111111111111111111111111111Hrt6FG@peer-two:3016\n",
+      "stderr": ""
+    },
+    {
+      "options": {
+        "timeout": 12,
+        "count": false,
+        "show": "wrong"
+      },
+      "called": false,
+      "parsed": true,
+      "arguments": [
+        "peers",
+        "list",
+        "connected",
+        "--show=wrong",
+        "-t",
+        "12"
+      ],
+      "peers": [
+        1,
+        2
+      ],
+      "exit_code": 1,
+      "stdout": "Not supported option for argument 'show': {all|inbound|outbound}\n",
+      "stderr": ""
+    },
+    {
+      "options": {
+        "timeout": 10000,
+        "address": "aenode://pp_11111111111111111111111111111118qjnEr@Example.COM:3015",
+        "trusted": false
+      },
+      "rpc": {
+        "timeout": 10000,
+        "args": [
+          "undefined",
+          {
+            "id": "0000000000000000000000000000000000000000000000000000000000000001",
+            "port": "3015",
+            "host": "4578616d706c652e434f4d"
+          }
+        ],
+        "function": "add_peers"
+      },
+      "called": true,
+      "parsed": true,
+      "arguments": [
+        "peers",
+        "add",
+        "aenode://pp_11111111111111111111111111111118qjnEr@Example.COM:3015"
+      ],
+      "peers": [],
+      "exit_code": 0,
+      "stdout": "Ok.\n",
+      "stderr": ""
+    },
+    {
+      "options": {
+        "timeout": 10000,
+        "address": "aenode://pp_11111111111111111111111111111118qjnEr@Example.COM:3015",
+        "trusted": true
+      },
+      "rpc": {
+        "timeout": 10000,
+        "args": [
+          {
+            "id": "0000000000000000000000000000000000000000000000000000000000000001",
+            "port": "3015",
+            "host": "4578616d706c652e434f4d"
+          }
+        ],
+        "function": "add_trusted"
+      },
+      "called": true,
+      "parsed": true,
+      "arguments": [
+        "peers",
+        "add",
+        "aenode://pp_11111111111111111111111111111118qjnEr@Example.COM:3015",
+        "-c"
+      ],
+      "peers": [],
+      "exit_code": 0,
+      "stdout": "Ok.\n",
+      "stderr": ""
+    },
+    {
+      "options": {
+        "timeout": 10000,
+        "address": "aenode://pp_11111111111111111111111111111118qjnEr@Example.COM:3015",
+        "trusted": true
+      },
+      "rpc": {
+        "timeout": 10000,
+        "args": [
+          {
+            "id": "0000000000000000000000000000000000000000000000000000000000000001",
+            "port": "3015",
+            "host": "4578616d706c652e434f4d"
+          }
+        ],
+        "function": "add_trusted"
+      },
+      "called": true,
+      "parsed": true,
+      "arguments": [
+        "peers",
+        "add",
+        "aenode://pp_11111111111111111111111111111118qjnEr@Example.COM:3015",
+        "--trusted"
+      ],
+      "peers": [],
+      "exit_code": 0,
+      "stdout": "Ok.\n",
+      "stderr": ""
+    },
+    {
+      "options": {
+        "timeout": 10000,
+        "address": "aenode://pp_11111111111111111111111111111118qjnEr@Example.COM:3015",
+        "trusted": true
+      },
+      "rpc": {
+        "timeout": 10000,
+        "args": [
+          {
+            "id": "0000000000000000000000000000000000000000000000000000000000000001",
+            "port": "3015",
+            "host": "4578616d706c652e434f4d"
+          }
+        ],
+        "function": "add_trusted"
+      },
+      "called": true,
+      "parsed": true,
+      "arguments": [
+        "peers",
+        "add",
+        "aenode://pp_11111111111111111111111111111118qjnEr@Example.COM:3015",
+        "--trusted=true"
+      ],
+      "peers": [],
+      "exit_code": 0,
+      "stdout": "Ok.\n",
+      "stderr": ""
+    },
+    {
+      "options": {
+        "timeout": 10000,
+        "address": "aenode://pp_11111111111111111111111111111118qjnEr@Example.COM:3015",
+        "trusted": false
+      },
+      "rpc": {
+        "timeout": 10000,
+        "args": [
+          "undefined",
+          {
+            "id": "0000000000000000000000000000000000000000000000000000000000000001",
+            "port": "3015",
+            "host": "4578616d706c652e434f4d"
+          }
+        ],
+        "function": "add_peers"
+      },
+      "called": true,
+      "parsed": true,
+      "arguments": [
+        "peers",
+        "add",
+        "aenode://pp_11111111111111111111111111111118qjnEr@Example.COM:3015",
+        "--trusted=false"
+      ],
+      "peers": [],
+      "exit_code": 0,
+      "stdout": "Ok.\n",
+      "stderr": ""
+    },
+    {
+      "options": {
+        "timeout": 10000,
+        "address": "aenode://pp_11111111111111111111111111111118qjnEr@Example.COM:3015",
+        "trusted": false
+      },
+      "rpc": {
+        "timeout": 10000,
+        "args": [
+          "undefined",
+          {
+            "id": "0000000000000000000000000000000000000000000000000000000000000001",
+            "port": "3015",
+            "host": "4578616d706c652e434f4d"
+          }
+        ],
+        "function": "add_peers"
+      },
+      "called": true,
+      "parsed": true,
+      "arguments": [
+        "peers",
+        "add",
+        "aenode://pp_11111111111111111111111111111118qjnEr@Example.COM:3015",
+        "-c",
+        "false"
+      ],
+      "peers": [],
+      "exit_code": 0,
+      "stdout": "Ok.\n",
+      "stderr": ""
+    },
+    {
+      "options": {
+        "timeout": 10000,
+        "address": "aenode://pp_11111111111111111111111111111118qjnEr@Example.COM:3015",
+        "trusted": true
+      },
+      "rpc": {
+        "timeout": 10000,
+        "args": [
+          {
+            "id": "0000000000000000000000000000000000000000000000000000000000000001",
+            "port": "3015",
+            "host": "4578616d706c652e434f4d"
+          }
+        ],
+        "function": "add_trusted"
+      },
+      "called": true,
+      "parsed": true,
+      "arguments": [
+        "peers",
+        "add",
+        "aenode://pp_11111111111111111111111111111118qjnEr@Example.COM:3015",
+        "--trusted",
+        "true"
+      ],
+      "peers": [],
+      "exit_code": 0,
+      "stdout": "Ok.\n",
+      "stderr": ""
+    },
+    {
+      "options": {
+        "timeout": 10000,
+        "peer_id": "pp_11111111111111111111111111111118qjnEr"
+      },
+      "rpc": {
+        "timeout": 10000,
+        "args": [
+          {
+            "binary": "0000000000000000000000000000000000000000000000000000000000000001"
+          }
+        ],
+        "function": "del_peer"
+      },
+      "called": true,
+      "parsed": true,
+      "arguments": [
+        "peers",
+        "remove",
+        "pp_11111111111111111111111111111118qjnEr"
+      ],
+      "peers": [],
+      "exit_code": 0,
+      "stdout": "Ok.\n",
+      "stderr": ""
+    },
+    {
+      "error": "decode",
+      "options": {
+        "timeout": 10000,
+        "peer_id": "ak_11111111111111111111111111111118qjnEr"
+      },
+      "called": false,
+      "parsed": true,
+      "argument": "peer_id",
+      "arguments": [
+        "peers",
+        "remove",
+        "ak_11111111111111111111111111111118qjnEr"
+      ],
+      "peers": [],
+      "exit_code": 1,
+      "stdout": "",
+      "stderr": "Decode error, the peer_id is invalid\n"
+    },
+    {
+      "error": "decode",
+      "options": {
+        "timeout": 10000,
+        "peer_id": "pp_bad"
+      },
+      "called": false,
+      "parsed": true,
+      "argument": "peer_id",
+      "arguments": [
+        "peers",
+        "remove",
+        "pp_bad"
+      ],
+      "peers": [],
+      "exit_code": 1,
+      "stdout": "",
+      "stderr": "Decode error, the peer_id is invalid\n"
+    },
+    {
+      "options": {
+        "timeout": 10000,
+        "peer_id": "pp_11111111111111111111111111111118qjnEr"
+      },
+      "rpc": {
+        "timeout": 10000,
+        "args": [
+          {
+            "binary": "0000000000000000000000000000000000000000000000000000000000000001"
+          }
+        ],
+        "function": "unblock_peer"
+      },
+      "called": true,
+      "parsed": true,
+      "arguments": [
+        "peers",
+        "unblock",
+        "pp_11111111111111111111111111111118qjnEr"
+      ],
+      "peers": [],
+      "exit_code": 0,
+      "stdout": "Ok.\n",
+      "stderr": ""
+    },
+    {
+      "error": "decode",
+      "options": {
+        "timeout": 10000,
+        "peer_id": "ak_11111111111111111111111111111118qjnEr"
+      },
+      "called": false,
+      "parsed": true,
+      "argument": "peer_id",
+      "arguments": [
+        "peers",
+        "unblock",
+        "ak_11111111111111111111111111111118qjnEr"
+      ],
+      "peers": [],
+      "exit_code": 1,
+      "stdout": "",
+      "stderr": "Decode error, the peer_id is invalid\n"
+    },
+    {
+      "error": "decode",
+      "options": {
+        "timeout": 10000,
+        "peer_id": "pp_bad"
+      },
+      "called": false,
+      "parsed": true,
+      "argument": "peer_id",
+      "arguments": [
+        "peers",
+        "unblock",
+        "pp_bad"
+      ],
+      "peers": [],
+      "exit_code": 1,
+      "stdout": "",
+      "stderr": "Decode error, the peer_id is invalid\n"
+    },
+    {
+      "options": {
+        "timeout": 10000,
+        "address": "aenode://pp_11111111111111111111111111111118qjnEr@Example.COM:3015",
+        "trusted": false
+      },
+      "rpc": {
+        "timeout": 10000,
+        "args": [
+          "undefined",
+          {
+            "id": "0000000000000000000000000000000000000000000000000000000000000001",
+            "port": "3015",
+            "host": "4578616d706c652e434f4d"
+          }
+        ],
+        "function": "add_peers"
+      },
+      "called": true,
+      "parsed": true,
+      "arguments": [
+        "peers",
+        "add",
+        "aenode://pp_11111111111111111111111111111118qjnEr@Example.COM:3015"
+      ],
+      "peers": [],
+      "exit_code": 0,
+      "stdout": "Ok.\n",
+      "stderr": ""
+    },
+    {
+      "options": {
+        "timeout": 10000,
+        "address": "aenode://pp_11111111111111111111111111111118qjnEr@[::1]:65536",
+        "trusted": false
+      },
+      "rpc": {
+        "timeout": 10000,
+        "args": [
+          "undefined",
+          {
+            "id": "0000000000000000000000000000000000000000000000000000000000000001",
+            "port": "65536",
+            "host": "3a3a31"
+          }
+        ],
+        "function": "add_peers"
+      },
+      "called": true,
+      "parsed": true,
+      "arguments": [
+        "peers",
+        "add",
+        "aenode://pp_11111111111111111111111111111118qjnEr@[::1]:65536"
+      ],
+      "peers": [],
+      "exit_code": 0,
+      "stdout": "Ok.\n",
+      "stderr": ""
+    },
+    {
+      "options": {
+        "timeout": 10000,
+        "address": "aenode://pp_11111111111111111111111111111118qjnEr@host:",
+        "trusted": false
+      },
+      "rpc": {
+        "timeout": 10000,
+        "args": [
+          "undefined",
+          {
+            "id": "0000000000000000000000000000000000000000000000000000000000000001",
+            "port": null,
+            "host": "686f7374"
+          }
+        ],
+        "function": "add_peers"
+      },
+      "called": true,
+      "parsed": true,
+      "arguments": [
+        "peers",
+        "add",
+        "aenode://pp_11111111111111111111111111111118qjnEr@host:"
+      ],
+      "peers": [],
+      "exit_code": 0,
+      "stdout": "Ok.\n",
+      "stderr": ""
+    },
+    {
+      "error": "decode",
+      "options": {
+        "timeout": 10000,
+        "address": "aenode://pp_11111111111111111111111111111118qjnEr@host:-1",
+        "trusted": false
+      },
+      "called": false,
+      "parsed": true,
+      "argument": "address",
+      "arguments": [
+        "peers",
+        "add",
+        "aenode://pp_11111111111111111111111111111118qjnEr@host:-1"
+      ],
+      "peers": [],
+      "exit_code": 1,
+      "stdout": "",
+      "stderr": "Decode error, the address is invalid\n"
+    },
+    {
+      "error": "decode",
+      "options": {
+        "timeout": 10000,
+        "address": "aenode://pp_bad@host:3015",
+        "trusted": false
+      },
+      "called": false,
+      "parsed": true,
+      "argument": "address",
+      "arguments": [
+        "peers",
+        "add",
+        "aenode://pp_bad@host:3015"
+      ],
+      "peers": [],
+      "exit_code": 1,
+      "stdout": "",
+      "stderr": "Decode error, the address is invalid\n"
+    },
+    {
+      "error": "handler",
+      "reason": "{case_clause,#{scheme => <<\"aenode\">>,path => <<>>,host => <<\"host\">>,\n               userinfo => <<\"pp_11111111111111111111111111111118qjnEr\">>}}",
+      "options": {
+        "timeout": 10000,
+        "address": "aenode://pp_11111111111111111111111111111118qjnEr@host",
+        "trusted": false
+      },
+      "called": false,
+      "parsed": true,
+      "arguments": [
+        "peers",
+        "add",
+        "aenode://pp_11111111111111111111111111111118qjnEr@host"
+      ],
+      "peers": [],
+      "exit_code": 3,
+      "stdout": "",
+      "stderr": ""
+    },
+    {
+      "error": "handler",
+      "reason": "{case_clause,#{port => 3015,scheme => <<\"other\">>,path => <<>>,\n               host => <<\"host\">>,\n               userinfo => <<\"pp_11111111111111111111111111111118qjnEr\">>}}",
+      "options": {
+        "timeout": 10000,
+        "address": "other://pp_11111111111111111111111111111118qjnEr@host:3015",
+        "trusted": false
+      },
+      "called": false,
+      "parsed": true,
+      "arguments": [
+        "peers",
+        "add",
+        "other://pp_11111111111111111111111111111118qjnEr@host:3015"
+      ],
+      "peers": [],
+      "exit_code": 3,
+      "stdout": "",
+      "stderr": ""
+    },
+    {
+      "options": {
+        "timeout": 10000,
+        "address": "aenode://pp_11111111111111111111111111111118qjnEr@Example.COM:3015"
+      },
+      "rpc": {
+        "timeout": 10000,
+        "args": [
+          {
+            "id": "0000000000000000000000000000000000000000000000000000000000000001",
+            "port": "3015",
+            "host": "4578616d706c652e434f4d"
+          }
+        ],
+        "function": "block_peer"
+      },
+      "called": true,
+      "parsed": true,
+      "arguments": [
+        "peers",
+        "block",
+        "aenode://pp_11111111111111111111111111111118qjnEr@Example.COM:3015"
+      ],
+      "peers": [],
+      "exit_code": 0,
+      "stdout": "Ok.\n",
+      "stderr": ""
+    },
+    {
+      "options": {
+        "timeout": 10000,
+        "address": "aenode://pp_11111111111111111111111111111118qjnEr@[::1]:65536"
+      },
+      "rpc": {
+        "timeout": 10000,
+        "args": [
+          {
+            "id": "0000000000000000000000000000000000000000000000000000000000000001",
+            "port": "65536",
+            "host": "3a3a31"
+          }
+        ],
+        "function": "block_peer"
+      },
+      "called": true,
+      "parsed": true,
+      "arguments": [
+        "peers",
+        "block",
+        "aenode://pp_11111111111111111111111111111118qjnEr@[::1]:65536"
+      ],
+      "peers": [],
+      "exit_code": 0,
+      "stdout": "Ok.\n",
+      "stderr": ""
+    },
+    {
+      "options": {
+        "timeout": 10000,
+        "address": "aenode://pp_11111111111111111111111111111118qjnEr@host:"
+      },
+      "rpc": {
+        "timeout": 10000,
+        "args": [
+          {
+            "id": "0000000000000000000000000000000000000000000000000000000000000001",
+            "port": null,
+            "host": "686f7374"
+          }
+        ],
+        "function": "block_peer"
+      },
+      "called": true,
+      "parsed": true,
+      "arguments": [
+        "peers",
+        "block",
+        "aenode://pp_11111111111111111111111111111118qjnEr@host:"
+      ],
+      "peers": [],
+      "exit_code": 0,
+      "stdout": "Ok.\n",
+      "stderr": ""
+    },
+    {
+      "error": "decode",
+      "options": {
+        "timeout": 10000,
+        "address": "aenode://pp_11111111111111111111111111111118qjnEr@host:-1"
+      },
+      "called": false,
+      "parsed": true,
+      "argument": "address",
+      "arguments": [
+        "peers",
+        "block",
+        "aenode://pp_11111111111111111111111111111118qjnEr@host:-1"
+      ],
+      "peers": [],
+      "exit_code": 1,
+      "stdout": "",
+      "stderr": "Decode error, the address is invalid\n"
+    },
+    {
+      "error": "decode",
+      "options": {
+        "timeout": 10000,
+        "address": "aenode://pp_bad@host:3015"
+      },
+      "called": false,
+      "parsed": true,
+      "argument": "address",
+      "arguments": [
+        "peers",
+        "block",
+        "aenode://pp_bad@host:3015"
+      ],
+      "peers": [],
+      "exit_code": 1,
+      "stdout": "",
+      "stderr": "Decode error, the address is invalid\n"
+    },
+    {
+      "error": "handler",
+      "reason": "{case_clause,#{scheme => <<\"aenode\">>,path => <<>>,host => <<\"host\">>,\n               userinfo => <<\"pp_11111111111111111111111111111118qjnEr\">>}}",
+      "options": {
+        "timeout": 10000,
+        "address": "aenode://pp_11111111111111111111111111111118qjnEr@host"
+      },
+      "called": false,
+      "parsed": true,
+      "arguments": [
+        "peers",
+        "block",
+        "aenode://pp_11111111111111111111111111111118qjnEr@host"
+      ],
+      "peers": [],
+      "exit_code": 3,
+      "stdout": "",
+      "stderr": ""
+    },
+    {
+      "error": "handler",
+      "reason": "{case_clause,#{port => 3015,scheme => <<\"other\">>,path => <<>>,\n               host => <<\"host\">>,\n               userinfo => <<\"pp_11111111111111111111111111111118qjnEr\">>}}",
+      "options": {
+        "timeout": 10000,
+        "address": "other://pp_11111111111111111111111111111118qjnEr@host:3015"
+      },
+      "called": false,
+      "parsed": true,
+      "arguments": [
+        "peers",
+        "block",
+        "other://pp_11111111111111111111111111111118qjnEr@host:3015"
+      ],
+      "peers": [],
+      "exit_code": 3,
+      "stdout": "",
+      "stderr": ""
+    },
+    {
+      "options": {
+        "timeout": 0,
+        "count": false
+      },
+      "rpc": {
+        "timeout": 0,
+        "args": [
+          "verified"
+        ],
+        "function": "available_peers"
+      },
+      "called": true,
+      "parsed": true,
+      "arguments": [
+        "peers",
+        "list",
+        "verified",
+        "-t",
+        "0"
+      ],
+      "peers": [
+        1
+      ],
+      "exit_code": 0,
+      "stdout": "aenode://pp_11111111111111111111111111111118qjnEr@Example.COM:3015\n",
+      "stderr": ""
+    },
+    {
+      "options": {
+        "timeout": 12,
+        "count": false
+      },
+      "rpc": {
+        "timeout": 12,
+        "args": [
+          "verified"
+        ],
+        "function": "available_peers"
+      },
+      "called": true,
+      "parsed": true,
+      "arguments": [
+        "peers",
+        "list",
+        "verified",
+        "-t",
+        "+12"
+      ],
+      "peers": [
+        1
+      ],
+      "exit_code": 0,
+      "stdout": "aenode://pp_11111111111111111111111111111118qjnEr@Example.COM:3015\n",
+      "stderr": ""
+    },
+    {
+      "options": {
+        "timeout": 12,
+        "count": false
+      },
+      "rpc": {
+        "timeout": 12,
+        "args": [
+          "verified"
+        ],
+        "function": "available_peers"
+      },
+      "called": true,
+      "parsed": true,
+      "arguments": [
+        "peers",
+        "list",
+        "verified",
+        "-t12"
+      ],
+      "peers": [
+        1
+      ],
+      "exit_code": 0,
+      "stdout": "aenode://pp_11111111111111111111111111111118qjnEr@Example.COM:3015\n",
+      "stderr": ""
+    },
+    {
+      "error": "parser",
+      "called": false,
+      "parsed": false,
+      "arguments": [
+        "peers",
+        "list",
+        "verified",
+        "-t=12"
+      ],
+      "peers": [
+        1
+      ],
+      "exit_code": 2,
+      "stdout": "",
+      "stderr": ""
+    },
+    {
+      "error": "parser",
+      "called": false,
+      "parsed": false,
+      "arguments": [
+        "peers",
+        "list",
+        "verified",
+        "--count=bad"
+      ],
+      "peers": [
+        1
+      ],
+      "exit_code": 2,
+      "stdout": "",
+      "stderr": ""
+    },
+    {
+      "error": "parser",
+      "called": false,
+      "parsed": false,
+      "arguments": [
+        "peers",
+        "list",
+        "verified",
+        "--show",
+        "inbound"
+      ],
+      "peers": [
+        1
+      ],
+      "exit_code": 2,
+      "stdout": "",
+      "stderr": ""
+    },
+    {
+      "error": "parser",
+      "called": false,
+      "parsed": false,
+      "arguments": [
+        "peers",
+        "list",
+        "verified",
+        "--trusted"
+      ],
+      "peers": [
+        1
+      ],
+      "exit_code": 2,
+      "stdout": "",
+      "stderr": ""
+    },
+    {
+      "error": "parser",
+      "called": false,
+      "parsed": false,
+      "arguments": [
+        "peers",
+        "list",
+        "verified",
+        "-t",
+        "-1"
+      ],
+      "peers": [
+        1
+      ],
+      "exit_code": 2,
+      "stdout": "",
+      "stderr": ""
+    }
+  ]
+}

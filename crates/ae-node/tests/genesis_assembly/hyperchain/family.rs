@@ -4,6 +4,9 @@ use ae_sync::chain::hyperchain::eoe::owner::production;
 use producer::supervision::{self, Notice};
 use std::sync::atomic::Ordering;
 
+#[cfg(unix)]
+#[path = "../../common/admin_socket.rs"]
+mod admin_socket;
 #[path = "family/core.rs"]
 mod core;
 #[cfg(unix)]
@@ -13,6 +16,9 @@ mod gas_price;
 mod http_checks;
 #[path = "../../common/network_settings.rs"]
 mod network_settings;
+#[cfg(unix)]
+#[path = "family/peers.rs"]
+mod peers;
 
 #[tokio::test]
 async fn application_assembly_starts_hyperchain_from_files_and_joins_all_owners() {

@@ -6,6 +6,8 @@ use serde_json::Value;
 mod gas_price;
 #[path = "tests/mutations.rs"]
 mod mutations;
+#[path = "tests/peers.rs"]
+mod peers;
 
 #[test]
 fn operator_read_output_matches_original_erlang_handlers() {
@@ -88,7 +90,7 @@ fn admin_parser_rejects_ambiguous_unbounded_and_unsupported_requests_before_io()
         vec!["tx_pool", "push", "tx_invalid", "-f", "--force"],
         vec!["tx_pool", "push", "tx_invalid", "--force=other"],
         vec!["tx_pool", "push", "tx_invalid", "--show", "all"],
-        vec!["peers", "list", "connected"],
+        vec!["peers", "list", "unsupported"],
     ] {
         assert!(
             Request::parse(args.iter().map(|s| (*s).into()).collect()).is_err(),

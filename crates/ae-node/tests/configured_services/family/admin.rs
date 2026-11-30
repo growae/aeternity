@@ -9,6 +9,8 @@ use tokio::{
 mod gas_price;
 #[path = "admin/mutations.rs"]
 mod mutations;
+#[path = "admin/peers.rs"]
+mod peers;
 #[path = "../../common/admin_socket.rs"]
 mod socket;
 

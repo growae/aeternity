@@ -8,90 +8,101 @@ mod socket;
 
 #[tokio::test]
 async fn timed_out_and_disconnected_mutations_retain_work_and_capacity_until_completion() {
-    for disconnected in [false, true] {
-        let (server, mut client) = UnixStream::pair().unwrap();
-        let (send, wait) = tokio::sync::oneshot::channel();
-        let calls = Arc::new(AtomicUsize::new(0));
-        let completed = calls.clone();
-        let permits = Arc::new(tokio::sync::Semaphore::new(1));
-        let credit = permits.clone().acquire_owned().await.unwrap();
-        let task = tokio::spawn(async move {
-            let _credit = credit;
-            respond(
-                server,
-                async move {
-                    wait.await.unwrap();
-                    completed.fetch_add(1, Ordering::SeqCst);
-                    admission::pushed()
-                },
-                Duration::from_millis(5),
-                true,
-            )
-            .await;
-        });
-        if disconnected {
-            drop(client);
-            tokio::time::sleep(Duration::from_millis(20)).await;
-        } else {
-            assert_eq!(
-                tokio::time::timeout(Duration::from_secs(2), client.read_u8())
-                    .await
-                    .unwrap()
-                    .unwrap(),
-                1
-            );
-            assert_eq!(
-                read_frame(&mut client, RESPONSE_BYTES).await.unwrap(),
-                b"Admin request timed out; transaction outcome is unknown\n"
-            );
-            drop(client);
+    for outcome in ["transaction", "peer command"] {
+        for disconnected in [false, true] {
+            let (server, mut client) = UnixStream::pair().unwrap();
+            let (send, wait) = tokio::sync::oneshot::channel();
+            let calls = Arc::new(AtomicUsize::new(0));
+            let completed = calls.clone();
+            let permits = Arc::new(tokio::sync::Semaphore::new(1));
+            let credit = permits.clone().acquire_owned().await.unwrap();
+            let task = tokio::spawn(async move {
+                let _credit = credit;
+                respond(
+                    server,
+                    async move {
+                        wait.await.unwrap();
+                        completed.fetch_add(1, Ordering::SeqCst);
+                        admission::pushed()
+                    },
+                    Duration::from_millis(5),
+                    true,
+                    outcome,
+                )
+                .await;
+            });
+            if disconnected {
+                drop(client);
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            } else {
+                assert_eq!(
+                    tokio::time::timeout(Duration::from_secs(2), client.read_u8())
+                        .await
+                        .unwrap()
+                        .unwrap(),
+                    1
+                );
+                assert_eq!(
+                    read_frame(&mut client, RESPONSE_BYTES).await.unwrap(),
+                    format!("Admin request timed out; {outcome} outcome is unknown\n").as_bytes()
+                );
+                drop(client);
+            }
+            assert!(!task.is_finished());
+            assert_eq!(permits.available_permits(), 0);
+            assert_eq!(calls.load(Ordering::SeqCst), 0);
+            send.send(()).unwrap();
+            tokio::time::timeout(Duration::from_secs(2), task)
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(permits.available_permits(), 1);
+            assert_eq!(calls.load(Ordering::SeqCst), 1);
         }
-        assert!(!task.is_finished());
-        assert_eq!(permits.available_permits(), 0);
-        assert_eq!(calls.load(Ordering::SeqCst), 0);
-        send.send(()).unwrap();
-        tokio::time::timeout(Duration::from_secs(2), task)
-            .await
-            .unwrap()
-            .unwrap();
-        assert_eq!(permits.available_permits(), 1);
-        assert_eq!(calls.load(Ordering::SeqCst), 1);
     }
 }
 
 #[tokio::test]
 async fn client_never_retries_a_mutation_after_missing_or_invalid_acknowledgement() {
-    for malformed in [false, true] {
-        let directory = socket::Directory::new();
-        let path = directory.path();
-        let listener = UnixListener::bind(&path).unwrap();
-        let server = tokio::spawn(async move {
-            let (mut socket, _) = listener.accept().await.unwrap();
-            let request = read_frame(&mut socket, FRAME_BYTES).await.unwrap();
-            assert_eq!(
-                serde_json::from_slice::<Vec<String>>(&request).unwrap(),
-                ["tx_pool", "push", "TX"]
-            );
-            if malformed {
-                socket.write_u8(7).await.unwrap();
-            }
-            drop(socket);
+    for (args, outcome) in [
+        (vec!["tx_pool", "push", "TX"], "transaction"),
+        (vec!["peers", "block", "ADDRESS"], "peer command"),
+    ] {
+        for malformed in [false, true] {
+            let directory = socket::Directory::new();
+            let path = directory.path();
+            let listener = UnixListener::bind(&path).unwrap();
+            let expected = args.clone();
+            let server = tokio::spawn(async move {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                let request = read_frame(&mut socket, FRAME_BYTES).await.unwrap();
+                assert_eq!(
+                    serde_json::from_slice::<Vec<String>>(&request).unwrap(),
+                    expected
+                );
+                if malformed {
+                    socket.write_u8(7).await.unwrap();
+                }
+                drop(socket);
+                assert!(
+                    tokio::time::timeout(Duration::from_millis(30), listener.accept())
+                        .await
+                        .is_err()
+                );
+            });
+            let arguments = Arguments::parse(
+                ["--socket".into(), path.into_os_string()]
+                    .into_iter()
+                    .chain(args.iter().map(OsString::from)),
+            )
+            .unwrap();
+            let error = execute(arguments).await.unwrap_err();
             assert!(
-                tokio::time::timeout(Duration::from_millis(30), listener.accept())
-                    .await
-                    .is_err()
+                error
+                    .to_string()
+                    .contains(&format!("{outcome} outcome is unknown"))
             );
-        });
-        let arguments = Arguments::parse([
-            "--socket".into(),
-            path.into_os_string(),
-            "tx_pool".into(),
-            "push".into(),
-            "TX".into(),
-        ])
-        .unwrap();
-        let error = execute(arguments).await.unwrap_err();
-        assert!(error.to_string().contains("transaction outcome is unknown"));
-        server.await.unwrap();
+            server.await.unwrap();
+        }
     }
 }

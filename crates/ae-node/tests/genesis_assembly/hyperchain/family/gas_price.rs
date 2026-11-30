@@ -1,7 +1,6 @@
+use super::admin_socket as socket;
 use super::*;
 use ae_node::admin::{Arguments, Listener, execute};
-#[path = "../../../common/admin_socket.rs"]
-mod socket;
 
 #[tokio::test]
 async fn gas_price_admin_and_http_share_hyperchain_producer_owned_admission() {

@@ -4,6 +4,7 @@
 use ae_storage::pool::{Failure, worker};
 #[cfg(unix)]
 mod admission;
+mod peers;
 use ae_types::{Hash256, Unsigned};
 use std::{ffi::OsString, io, path::PathBuf, time::Duration};
 
@@ -16,10 +17,13 @@ mod unsupported;
 #[cfg(not(unix))]
 pub use unsupported::{Listener, Server, execute};
 
-pub const USAGE: &str = "ae-node admin --socket PATH tx_pool size [--show all|visited|not_visited] [-t MILLISECONDS]\n       ae-node admin --socket PATH tx_pool inspect HASH [-t MILLISECONDS]\n       ae-node admin --socket PATH tx_pool miner_gas_price get [-t MILLISECONDS]\n       ae-node admin --socket PATH tx_pool miner_gas_price set NUMBER [-t MILLISECONDS]\n       ae-node admin --socket PATH tx_pool push TRANSACTION [-f|--force] [-t MILLISECONDS]\n       ae-node admin --socket PATH tx_pool delete HASH [-t MILLISECONDS]\nEnable the local Unix socket with --admin-socket PATH in an existing private directory (mode 0700). The timeout defaults to 10000 ms and is limited to 60000 ms. --force bypasses normal pool admission checks, including signature and fee checks, and permits deleted transactions to reenter. Block validation still applies. Gas-price updates require at least 1000000, accept up to 1024 binary bytes, survive worker replacement and reset when the database is closed. They do not rewrite pending transactions. A lost response or a timeout after submission does not cancel the command; do not automatically repeat it.";
+pub const USAGE: &str = concat!(
+    "ae-node admin --socket PATH tx_pool size [--show all|visited|not_visited] [-t MILLISECONDS]\n       ae-node admin --socket PATH tx_pool inspect HASH [-t MILLISECONDS]\n       ae-node admin --socket PATH tx_pool miner_gas_price get [-t MILLISECONDS]\n       ae-node admin --socket PATH tx_pool miner_gas_price set NUMBER [-t MILLISECONDS]\n       ae-node admin --socket PATH tx_pool push TRANSACTION [-f|--force] [-t MILLISECONDS]\n       ae-node admin --socket PATH tx_pool delete HASH [-t MILLISECONDS]\nEnable the local Unix socket with --admin-socket PATH in an existing private directory (mode 0700). The timeout defaults to 10000 ms and is limited to 60000 ms. --force bypasses normal pool admission checks, including signature and fee checks, and permits deleted transactions to reenter. Block validation still applies. Gas-price updates require at least 1000000, accept up to 1024 binary bytes, survive worker replacement and reset when the database is closed. They do not rewrite pending transactions. A lost response or a timeout after submission does not cancel the command; do not automatically repeat it.",
+    "\n       ae-node admin --socket PATH peers list connected [--show all|inbound|outbound] [-c|--count] [-t MILLISECONDS]\n       ae-node admin --socket PATH peers list verified|unverified|blocked [-c|--count] [-t MILLISECONDS]\n       ae-node admin --socket PATH peers add ADDRESS [-c|--trusted] [-t MILLISECONDS]\n       ae-node admin --socket PATH peers remove PEER_ID | block ADDRESS | unblock PEER_ID [-t MILLISECONDS]\nPeer lists are complete or return an explicit limit error (1024 entries, 1 MiB retained addresses, 2 MiB response). Peer commands require active networking. Add accepts IPv4-compatible hosts and ports 1..65535. Block preserves raw address ports. Boolean flags accept explicit true/false. Unverified list output preserves native concatenation. Lost responses never authorize automatic retries."
+);
 const FRAME_BYTES: usize = 16 << 20;
 #[cfg(unix)]
-const RESPONSE_BYTES: usize = 4096;
+const RESPONSE_BYTES: usize = 2 << 20;
 #[cfg(unix)]
 const IO_TIMEOUT: Duration = Duration::from_secs(10);
 #[cfg(unix)]
@@ -33,6 +37,7 @@ enum Selection {
 }
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Operation {
+    Peer(peers::Operation),
     Size(Selection),
     Inspect(Hash256),
     MinerGasPrice,
@@ -46,7 +51,15 @@ impl Operation {
         matches!(
             self,
             Self::Delete(_) | Self::Push { .. } | Self::SetMinerGasPrice(_)
-        )
+        ) || matches!(self, Self::Peer(operation) if operation.mutates())
+    }
+    #[cfg(unix)]
+    fn outcome(&self) -> &'static str {
+        if matches!(self, Self::Peer(_)) {
+            "peer command"
+        } else {
+            "transaction"
+        }
     }
 }
 #[derive(Debug)]
@@ -95,6 +108,9 @@ impl Arguments {
 }
 impl Request {
     fn parse(arguments: Vec<String>) -> io::Result<Self> {
+        if arguments.first().map(String::as_str) == Some("peers") {
+            return peers::parse(arguments);
+        }
         if arguments.len() > 8
             || serde_json::to_vec(&arguments)?.len() > FRAME_BYTES
             || arguments.first().map(String::as_str) != Some("tx_pool")
@@ -265,6 +281,7 @@ impl Response {
 }
 #[cfg(unix)]
 enum Pending {
+    Peer(peers::Pending),
     Size(worker::Ticket<ae_storage::pool::Inspection>, Selection),
     Inspect(worker::Ticket<ae_mempool::pool::Inspection>),
     Gas(worker::Ticket<worker::accounts::Retained<Unsigned>>),
@@ -301,8 +318,9 @@ impl Pending {
             ),
         })
     }
-    async fn finish(self) -> Response {
+    async fn finish(self, cpu: &ae_sync::blocking::Pool) -> Completed {
         let result = match self {
+            Self::Peer(pending) => return pending.finish(cpu).await,
             Self::Size(ticket, show) => ticket
                 .await
                 .map(|info| Response::size(info.active, info.visited, show)),
@@ -315,22 +333,42 @@ impl Pending {
                 return match ticket.await {
                     Ok(_) => Response::updated_gas(&price),
                     Err(error) => admission::mutation_failure(error, false),
-                };
+                }
+                .into();
             }
             Self::Push(ticket) => {
                 return match ticket.await {
                     Ok(_) => admission::pushed(),
                     Err(error) => admission::mutation_failure(error, true),
-                };
+                }
+                .into();
             }
             Self::Delete(ticket) => {
                 return match ticket.await {
                     Ok(()) => admission::deleted(),
                     Err(error) => admission::mutation_failure(error, false),
-                };
+                }
+                .into();
             }
         };
-        result.unwrap_or_else(Response::failure)
+        result.unwrap_or_else(Response::failure).into()
+    }
+}
+
+#[cfg(unix)]
+struct Completed {
+    response: Response,
+    // Keep both registry and network credits through delivery, including a
+    // slow client or the timeout path that settles accepted work.
+    _peers: Option<ae_sync::network::admin::Retained>,
+}
+#[cfg(unix)]
+impl From<Response> for Completed {
+    fn from(response: Response) -> Self {
+        Self {
+            response,
+            _peers: None,
+        }
     }
 }
 

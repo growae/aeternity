@@ -206,14 +206,40 @@ async fn serve(
                     .map_err(io::Error::from)
                     .and_then(Request::parse)
                     .map_err(|_| Response::error("Invalid admin request"))?;
+                let unavailable = if matches!(request.operation, Operation::Peer(_)) {
+                    "Peer network unavailable"
+                } else {
+                    "Transaction pool unavailable"
+                };
+                let outcome = request.operation.outcome();
+                let mutates = request.operation.mutates();
                 if *stopped.borrow() || !parent.status().ready || cancel.cancelled() {
-                    return Err(Response::error("Transaction pool unavailable"));
+                    return Err(Response::error(unavailable));
+                }
+                if let Operation::Peer(operation) = request.operation {
+                    let generation = parent
+                        .connections()
+                        .and_then(|h| h.current())
+                        .ok_or_else(|| Response::error(unavailable))?;
+                    let operation = peers::decode(operation)?;
+                    if request.timeout.is_zero() {
+                        return Err(Response::error(if mutates {
+                            "Admin request timed out before submission"
+                        } else {
+                            "Admin request timed out"
+                        }));
+                    }
+                    if *stopped.borrow() || cancel.cancelled() {
+                        return Err(Response::error(unavailable));
+                    }
+                    return peers::Pending::submit(&generation.network, operation).map(|pending| {
+                        (Pending::Peer(pending), request.timeout, mutates, outcome)
+                    });
                 }
                 let pool = parent
                     .worker_bindings()
                     .and_then(|b| b.admission.current())
                     .ok_or_else(|| Response::error("Transaction pool unavailable"))?;
-                let mutates = request.operation.mutates();
                 let operation = admission::decode(request.operation)?;
                 if request.timeout.is_zero() {
                     return Err(Response::error(if mutates {
@@ -226,7 +252,7 @@ async fn serve(
                     return Err(Response::error("Transaction pool unavailable"));
                 }
                 Pending::submit(&pool.client, operation)
-                    .map(|pending| (pending, request.timeout, mutates))
+                    .map(|pending| (pending, request.timeout, mutates, outcome))
             })
         });
     let job = match job {
@@ -254,31 +280,36 @@ async fn serve(
     // Explicitly retain preparation credit through the eventual worker result,
     // including socket timeout/disconnect. It must not end at CPU handoff.
     let _credits = prepared.credits;
-    let (pending, timeout, mutates) = match prepared.value {
+    let (pending, timeout, mutates, outcome) = match prepared.value {
         Ok(value) => value,
         Err(response) => {
             write_response(&mut socket, response).await;
             return;
         }
     };
-    respond(socket, pending.finish(), timeout, mutates).await;
+    respond(socket, pending.finish(&cpu), timeout, mutates, outcome).await;
 }
-async fn respond(
+async fn respond<T: Into<Completed>>(
     mut socket: UnixStream,
-    read: impl std::future::Future<Output = Response>,
+    read: impl std::future::Future<Output = T>,
     timeout: Duration,
     mutates: bool,
+    outcome: &'static str,
 ) {
     tokio::pin!(read);
     match tokio::time::timeout(timeout, &mut read).await {
-        Ok(response) => write_response(&mut socket, response).await,
+        Ok(response) => {
+            let completed = response.into();
+            write_response(&mut socket, completed.response).await;
+            drop(completed._peers);
+        }
         Err(_) => {
             write_response(
                 &mut socket,
-                Response::error(if mutates {
-                    "Admin request timed out; transaction outcome is unknown"
+                Response::error(&if mutates {
+                    format!("Admin request timed out; {outcome} outcome is unknown")
                 } else {
-                    "Admin request timed out"
+                    "Admin request timed out".into()
                 }),
             )
             .await;
@@ -291,6 +322,7 @@ pub async fn execute(arguments: Arguments) -> io::Result<Response> {
     let timeout = arguments.request.timeout + IO_TIMEOUT;
     let mut attempted = false;
     let mutates = arguments.request.operation.mutates();
+    let outcome = arguments.request.operation.outcome();
     let result = tokio::time::timeout(timeout, async {
         let mut socket = UnixStream::connect(&arguments.socket).await?;
         if socket.peer_cred()?.uid() != rustix::process::geteuid().as_raw() {
@@ -322,7 +354,7 @@ pub async fn execute(arguments: Arguments) -> io::Result<Response> {
         if mutates && attempted {
             io::Error::new(
                 error.kind(),
-                format!("Admin response unavailable; transaction outcome is unknown: {error}"),
+                format!("Admin response unavailable; {outcome} outcome is unknown: {error}"),
             )
         } else {
             error

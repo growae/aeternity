@@ -1,0 +1,64 @@
+use super::admin_socket as socket;
+use super::*;
+use ae_node::admin::{Arguments, Listener, execute};
+
+#[tokio::test]
+async fn peer_admin_uses_hyperchain_network_with_borrowed_admission() {
+    let parent = Parent::start();
+    let lab = Hc::new(8, json!({}), &parent);
+    let p = prepare(&lab, Default::default());
+    let clock = Clock::new();
+    let s = settings(&lab, &p, Arc::new(move |_| Ok(clock.clone())));
+    let running = p.launch(s, || Ok(Default::default())).unwrap();
+    let mut h = running.handle();
+    ready(&mut h).await;
+    assert!(
+        h.hyperchain()
+            .unwrap()
+            .workers()
+            .unwrap()
+            .status()
+            .borrowed_producer
+    );
+    let mut connections = h.connections().unwrap();
+    tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            if connections
+                .current()
+                .is_some_and(|g| g.network.status().ready)
+            {
+                break;
+            }
+            connections.changed().await.unwrap();
+        }
+    })
+    .await
+    .unwrap();
+    let directory = socket::Directory::new();
+    let path = directory.path();
+    let admin = Listener::bind(&path).unwrap().start(h.clone());
+    let key = api::encode(ApiType::PeerPubkey, &[77; 32]);
+    let address = format!("aenode://{key}@[::1]:65536");
+    for (args, expected) in [
+        (vec!["list", "connected", "-c"], "0\n"),
+        (vec!["block", &address], "Ok.\n"),
+        (vec!["list", "blocked", "--count=true"], "1\n"),
+        (vec!["unblock", &key], "Ok.\n"),
+        (vec!["list", "blocked"], "\n"),
+    ] {
+        let arguments = [
+            std::ffi::OsString::from("--socket"),
+            path.as_os_str().to_owned(),
+            std::ffi::OsString::from("peers"),
+        ]
+        .into_iter()
+        .chain(args.into_iter().map(std::ffi::OsString::from));
+        let response = execute(Arguments::parse(arguments).unwrap()).await.unwrap();
+        assert!(response.success, "{response:?}");
+        assert_eq!(response.text, expected);
+    }
+    admin.stop_accepting();
+    let exit = running.shutdown().await.unwrap();
+    admin.join().await.unwrap();
+    assert!(exit.status().joined && exit.status().failure.is_none());
+}
