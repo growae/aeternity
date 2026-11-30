@@ -1,0 +1,821 @@
+{
+  "full_node": false,
+  "scenarios": [
+    {
+      "actions": [
+        {
+          "name": "all_fields_silent",
+          "notify": false,
+          "op": "patch",
+          "value": {
+            "mempool": {
+              "allow_reentry_of_txs": true,
+              "future_nonce_tx_ttl": 3,
+              "invalid_tx_ttl": 2,
+              "nonce_baseline": 0,
+              "nonce_offset": 2,
+              "tx_ttl": 11
+            },
+            "mining": {
+              "max_auth_fun_gas": 900,
+              "min_miner_gas_price": 2000000
+            }
+          }
+        },
+        {
+          "name": "lower_ttl_notified",
+          "notify": true,
+          "op": "patch",
+          "value": {
+            "mempool": {
+              "tx_ttl": 2
+            }
+          }
+        },
+        {
+          "name": "gas_and_auth",
+          "notify": false,
+          "op": "patch",
+          "value": {
+            "mining": {
+              "max_auth_fun_gas": 999,
+              "min_miner_gas_price": 7000000
+            }
+          }
+        },
+        {
+          "name": "cached_failures",
+          "notify": true,
+          "op": "patch",
+          "value": {
+            "mempool": {
+              "tx_failures": {
+                "common": {
+                  "fallback": 3
+                },
+                "enabled": false
+              }
+            }
+          }
+        },
+        {
+          "name": "invalid",
+          "notify": true,
+          "op": "patch",
+          "value": {
+            "mempool": {
+              "tx_ttl": -1
+            }
+          }
+        },
+        {
+          "name": "reset",
+          "notify": false,
+          "op": "replace",
+          "value": {}
+        },
+        {
+          "name": "wide_ttl",
+          "notify": false,
+          "op": "patch",
+          "value": {
+            "mempool": {
+              "tx_ttl": 18446744073709551616
+            }
+          }
+        }
+      ],
+      "base": {},
+      "environment": {},
+      "initial": {
+        "cache": {},
+        "tx_ttl": 6720,
+        "invalid_tx_ttl": 5,
+        "nonce_baseline": 1,
+        "nonce_offset": 5,
+        "allow_reentry": false,
+        "minimum_miner_gas_price": 1000000000,
+        "effective_ttls": [
+          6720,
+          480
+        ],
+        "failure_enabled": true,
+        "failure_fallback": 5,
+        "future_nonce_ttl": 480,
+        "maximum_auth_gas": 50000,
+        "notices": 0
+      },
+      "name": "defaults",
+      "rows": [
+        {
+          "name": "all_fields_silent",
+          "notify": false,
+          "ok": true,
+          "op": "patch",
+          "state": {
+            "cache": {
+              "mempool": {
+                "allow_reentry_of_txs": true,
+                "future_nonce_tx_ttl": 3,
+                "invalid_tx_ttl": 2,
+                "nonce_baseline": 0,
+                "nonce_offset": 2,
+                "tx_ttl": 11
+              },
+              "mining": {
+                "max_auth_fun_gas": 900,
+                "min_miner_gas_price": 2000000
+              }
+            },
+            "tx_ttl": 11,
+            "invalid_tx_ttl": 2,
+            "nonce_baseline": 0,
+            "nonce_offset": 2,
+            "allow_reentry": true,
+            "minimum_miner_gas_price": 2000000,
+            "effective_ttls": [
+              11,
+              3
+            ],
+            "failure_enabled": true,
+            "failure_fallback": 5,
+            "future_nonce_ttl": 3,
+            "maximum_auth_gas": 900,
+            "notices": 0
+          },
+          "value": {
+            "mempool": {
+              "allow_reentry_of_txs": true,
+              "future_nonce_tx_ttl": 3,
+              "invalid_tx_ttl": 2,
+              "nonce_baseline": 0,
+              "nonce_offset": 2,
+              "tx_ttl": 11
+            },
+            "mining": {
+              "max_auth_fun_gas": 900,
+              "min_miner_gas_price": 2000000
+            }
+          }
+        },
+        {
+          "name": "lower_ttl_notified",
+          "notify": true,
+          "ok": true,
+          "op": "patch",
+          "state": {
+            "cache": {
+              "mempool": {
+                "allow_reentry_of_txs": true,
+                "future_nonce_tx_ttl": 3,
+                "invalid_tx_ttl": 2,
+                "nonce_baseline": 0,
+                "nonce_offset": 2,
+                "tx_ttl": 2
+              },
+              "mining": {
+                "max_auth_fun_gas": 900,
+                "min_miner_gas_price": 2000000
+              }
+            },
+            "tx_ttl": 2,
+            "invalid_tx_ttl": 2,
+            "nonce_baseline": 0,
+            "nonce_offset": 2,
+            "allow_reentry": true,
+            "minimum_miner_gas_price": 2000000,
+            "effective_ttls": [
+              2,
+              2
+            ],
+            "failure_enabled": true,
+            "failure_fallback": 5,
+            "future_nonce_ttl": 3,
+            "maximum_auth_gas": 900,
+            "notices": 1
+          },
+          "value": {
+            "mempool": {
+              "tx_ttl": 2
+            }
+          }
+        },
+        {
+          "name": "gas_and_auth",
+          "notify": false,
+          "ok": true,
+          "op": "patch",
+          "state": {
+            "cache": {
+              "mempool": {
+                "allow_reentry_of_txs": true,
+                "future_nonce_tx_ttl": 3,
+                "invalid_tx_ttl": 2,
+                "nonce_baseline": 0,
+                "nonce_offset": 2,
+                "tx_ttl": 2
+              },
+              "mining": {
+                "max_auth_fun_gas": 999,
+                "min_miner_gas_price": 7000000
+              }
+            },
+            "tx_ttl": 2,
+            "invalid_tx_ttl": 2,
+            "nonce_baseline": 0,
+            "nonce_offset": 2,
+            "allow_reentry": true,
+            "minimum_miner_gas_price": 7000000,
+            "effective_ttls": [
+              2,
+              2
+            ],
+            "failure_enabled": true,
+            "failure_fallback": 5,
+            "future_nonce_ttl": 3,
+            "maximum_auth_gas": 999,
+            "notices": 1
+          },
+          "value": {
+            "mining": {
+              "max_auth_fun_gas": 999,
+              "min_miner_gas_price": 7000000
+            }
+          }
+        },
+        {
+          "name": "cached_failures",
+          "notify": true,
+          "ok": true,
+          "op": "patch",
+          "state": {
+            "cache": {
+              "mempool": {
+                "allow_reentry_of_txs": true,
+                "future_nonce_tx_ttl": 3,
+                "invalid_tx_ttl": 2,
+                "nonce_baseline": 0,
+                "nonce_offset": 2,
+                "tx_failures": {
+                  "common": {
+                    "fallback": 3
+                  },
+                  "enabled": false
+                },
+                "tx_ttl": 2
+              },
+              "mining": {
+                "max_auth_fun_gas": 999,
+                "min_miner_gas_price": 7000000
+              }
+            },
+            "tx_ttl": 2,
+            "invalid_tx_ttl": 2,
+            "nonce_baseline": 0,
+            "nonce_offset": 2,
+            "allow_reentry": true,
+            "minimum_miner_gas_price": 7000000,
+            "effective_ttls": [
+              2,
+              2
+            ],
+            "failure_enabled": true,
+            "failure_fallback": 5,
+            "future_nonce_ttl": 3,
+            "maximum_auth_gas": 999,
+            "notices": 2
+          },
+          "value": {
+            "mempool": {
+              "tx_failures": {
+                "common": {
+                  "fallback": 3
+                },
+                "enabled": false
+              }
+            }
+          }
+        },
+        {
+          "name": "invalid",
+          "notify": true,
+          "ok": true,
+          "op": "patch",
+          "state": {
+            "cache": {
+              "mempool": {
+                "allow_reentry_of_txs": true,
+                "future_nonce_tx_ttl": 3,
+                "invalid_tx_ttl": 2,
+                "nonce_baseline": 0,
+                "nonce_offset": 2,
+                "tx_failures": {
+                  "common": {
+                    "fallback": 3
+                  },
+                  "enabled": false
+                },
+                "tx_ttl": -1
+              },
+              "mining": {
+                "max_auth_fun_gas": 999,
+                "min_miner_gas_price": 7000000
+              }
+            },
+            "tx_ttl": -1,
+            "invalid_tx_ttl": 2,
+            "nonce_baseline": 0,
+            "nonce_offset": 2,
+            "allow_reentry": true,
+            "minimum_miner_gas_price": 7000000,
+            "effective_ttls": [
+              -1,
+              -1
+            ],
+            "failure_enabled": true,
+            "failure_fallback": 5,
+            "future_nonce_ttl": 3,
+            "maximum_auth_gas": 999,
+            "notices": 3
+          },
+          "value": {
+            "mempool": {
+              "tx_ttl": -1
+            }
+          }
+        },
+        {
+          "name": "reset",
+          "notify": false,
+          "ok": true,
+          "op": "replace",
+          "state": {
+            "cache": {},
+            "tx_ttl": 6720,
+            "invalid_tx_ttl": 5,
+            "nonce_baseline": 1,
+            "nonce_offset": 5,
+            "allow_reentry": false,
+            "minimum_miner_gas_price": 1000000000,
+            "effective_ttls": [
+              6720,
+              480
+            ],
+            "failure_enabled": true,
+            "failure_fallback": 5,
+            "future_nonce_ttl": 480,
+            "maximum_auth_gas": 50000,
+            "notices": 3
+          },
+          "value": {}
+        },
+        {
+          "name": "wide_ttl",
+          "notify": false,
+          "ok": true,
+          "op": "patch",
+          "state": {
+            "cache": {
+              "mempool": {
+                "tx_ttl": 18446744073709551616
+              }
+            },
+            "tx_ttl": 18446744073709551616,
+            "invalid_tx_ttl": 5,
+            "nonce_baseline": 1,
+            "nonce_offset": 5,
+            "allow_reentry": false,
+            "minimum_miner_gas_price": 1000000000,
+            "effective_ttls": [
+              18446744073709551616,
+              480
+            ],
+            "failure_enabled": true,
+            "failure_fallback": 5,
+            "future_nonce_ttl": 480,
+            "maximum_auth_gas": 50000,
+            "notices": 3
+          },
+          "value": {
+            "mempool": {
+              "tx_ttl": 18446744073709551616
+            }
+          }
+        }
+      ]
+    },
+    {
+      "actions": [
+        {
+          "name": "all_fields_silent",
+          "notify": false,
+          "op": "patch",
+          "value": {
+            "mempool": {
+              "allow_reentry_of_txs": true,
+              "future_nonce_tx_ttl": 3,
+              "invalid_tx_ttl": 2,
+              "nonce_baseline": 0,
+              "nonce_offset": 2,
+              "tx_ttl": 11
+            },
+            "mining": {
+              "max_auth_fun_gas": 900,
+              "min_miner_gas_price": 2000000
+            }
+          }
+        },
+        {
+          "name": "lower_ttl_notified",
+          "notify": true,
+          "op": "patch",
+          "value": {
+            "mempool": {
+              "tx_ttl": 2
+            }
+          }
+        },
+        {
+          "name": "gas_and_auth",
+          "notify": false,
+          "op": "patch",
+          "value": {
+            "mining": {
+              "max_auth_fun_gas": 999,
+              "min_miner_gas_price": 7000000
+            }
+          }
+        },
+        {
+          "name": "cached_failures",
+          "notify": true,
+          "op": "patch",
+          "value": {
+            "mempool": {
+              "tx_failures": {
+                "common": {
+                  "fallback": 3
+                },
+                "enabled": false
+              }
+            }
+          }
+        },
+        {
+          "name": "invalid",
+          "notify": true,
+          "op": "patch",
+          "value": {
+            "mempool": {
+              "tx_ttl": -1
+            }
+          }
+        },
+        {
+          "name": "reset",
+          "notify": false,
+          "op": "replace",
+          "value": {}
+        },
+        {
+          "name": "wide_ttl",
+          "notify": false,
+          "op": "patch",
+          "value": {
+            "mempool": {
+              "tx_ttl": 18446744073709551616
+            }
+          }
+        }
+      ],
+      "base": {},
+      "environment": {
+        "mempool_allow_reentry": true,
+        "mempool_future_nonce_tx_ttl": 4,
+        "mempool_invalid_tx_ttl": 3,
+        "mempool_nonce_baseline": 2,
+        "mempool_nonce_offset": 6,
+        "mempool_tx_ttl": 21,
+        "mining_max_auth_fun_gas": 700,
+        "mining_min_miner_gas_price": 5000000
+      },
+      "initial": {
+        "cache": {},
+        "tx_ttl": 21,
+        "invalid_tx_ttl": 3,
+        "nonce_baseline": 2,
+        "nonce_offset": 6,
+        "allow_reentry": true,
+        "minimum_miner_gas_price": 5000000,
+        "effective_ttls": [
+          21,
+          4
+        ],
+        "failure_enabled": true,
+        "failure_fallback": 5,
+        "future_nonce_ttl": 4,
+        "maximum_auth_gas": 700,
+        "notices": 0
+      },
+      "name": "application_env",
+      "rows": [
+        {
+          "name": "all_fields_silent",
+          "notify": false,
+          "ok": true,
+          "op": "patch",
+          "state": {
+            "cache": {
+              "mempool": {
+                "allow_reentry_of_txs": true,
+                "future_nonce_tx_ttl": 3,
+                "invalid_tx_ttl": 2,
+                "nonce_baseline": 0,
+                "nonce_offset": 2,
+                "tx_ttl": 11
+              },
+              "mining": {
+                "max_auth_fun_gas": 900,
+                "min_miner_gas_price": 2000000
+              }
+            },
+            "tx_ttl": 11,
+            "invalid_tx_ttl": 2,
+            "nonce_baseline": 0,
+            "nonce_offset": 2,
+            "allow_reentry": true,
+            "minimum_miner_gas_price": 2000000,
+            "effective_ttls": [
+              11,
+              3
+            ],
+            "failure_enabled": true,
+            "failure_fallback": 5,
+            "future_nonce_ttl": 3,
+            "maximum_auth_gas": 900,
+            "notices": 0
+          },
+          "value": {
+            "mempool": {
+              "allow_reentry_of_txs": true,
+              "future_nonce_tx_ttl": 3,
+              "invalid_tx_ttl": 2,
+              "nonce_baseline": 0,
+              "nonce_offset": 2,
+              "tx_ttl": 11
+            },
+            "mining": {
+              "max_auth_fun_gas": 900,
+              "min_miner_gas_price": 2000000
+            }
+          }
+        },
+        {
+          "name": "lower_ttl_notified",
+          "notify": true,
+          "ok": true,
+          "op": "patch",
+          "state": {
+            "cache": {
+              "mempool": {
+                "allow_reentry_of_txs": true,
+                "future_nonce_tx_ttl": 3,
+                "invalid_tx_ttl": 2,
+                "nonce_baseline": 0,
+                "nonce_offset": 2,
+                "tx_ttl": 2
+              },
+              "mining": {
+                "max_auth_fun_gas": 900,
+                "min_miner_gas_price": 2000000
+              }
+            },
+            "tx_ttl": 2,
+            "invalid_tx_ttl": 2,
+            "nonce_baseline": 0,
+            "nonce_offset": 2,
+            "allow_reentry": true,
+            "minimum_miner_gas_price": 2000000,
+            "effective_ttls": [
+              2,
+              2
+            ],
+            "failure_enabled": true,
+            "failure_fallback": 5,
+            "future_nonce_ttl": 3,
+            "maximum_auth_gas": 900,
+            "notices": 1
+          },
+          "value": {
+            "mempool": {
+              "tx_ttl": 2
+            }
+          }
+        },
+        {
+          "name": "gas_and_auth",
+          "notify": false,
+          "ok": true,
+          "op": "patch",
+          "state": {
+            "cache": {
+              "mempool": {
+                "allow_reentry_of_txs": true,
+                "future_nonce_tx_ttl": 3,
+                "invalid_tx_ttl": 2,
+                "nonce_baseline": 0,
+                "nonce_offset": 2,
+                "tx_ttl": 2
+              },
+              "mining": {
+                "max_auth_fun_gas": 999,
+                "min_miner_gas_price": 7000000
+              }
+            },
+            "tx_ttl": 2,
+            "invalid_tx_ttl": 2,
+            "nonce_baseline": 0,
+            "nonce_offset": 2,
+            "allow_reentry": true,
+            "minimum_miner_gas_price": 7000000,
+            "effective_ttls": [
+              2,
+              2
+            ],
+            "failure_enabled": true,
+            "failure_fallback": 5,
+            "future_nonce_ttl": 3,
+            "maximum_auth_gas": 999,
+            "notices": 1
+          },
+          "value": {
+            "mining": {
+              "max_auth_fun_gas": 999,
+              "min_miner_gas_price": 7000000
+            }
+          }
+        },
+        {
+          "name": "cached_failures",
+          "notify": true,
+          "ok": true,
+          "op": "patch",
+          "state": {
+            "cache": {
+              "mempool": {
+                "allow_reentry_of_txs": true,
+                "future_nonce_tx_ttl": 3,
+                "invalid_tx_ttl": 2,
+                "nonce_baseline": 0,
+                "nonce_offset": 2,
+                "tx_failures": {
+                  "common": {
+                    "fallback": 3
+                  },
+                  "enabled": false
+                },
+                "tx_ttl": 2
+              },
+              "mining": {
+                "max_auth_fun_gas": 999,
+                "min_miner_gas_price": 7000000
+              }
+            },
+            "tx_ttl": 2,
+            "invalid_tx_ttl": 2,
+            "nonce_baseline": 0,
+            "nonce_offset": 2,
+            "allow_reentry": true,
+            "minimum_miner_gas_price": 7000000,
+            "effective_ttls": [
+              2,
+              2
+            ],
+            "failure_enabled": true,
+            "failure_fallback": 5,
+            "future_nonce_ttl": 3,
+            "maximum_auth_gas": 999,
+            "notices": 2
+          },
+          "value": {
+            "mempool": {
+              "tx_failures": {
+                "common": {
+                  "fallback": 3
+                },
+                "enabled": false
+              }
+            }
+          }
+        },
+        {
+          "name": "invalid",
+          "notify": true,
+          "ok": true,
+          "op": "patch",
+          "state": {
+            "cache": {
+              "mempool": {
+                "allow_reentry_of_txs": true,
+                "future_nonce_tx_ttl": 3,
+                "invalid_tx_ttl": 2,
+                "nonce_baseline": 0,
+                "nonce_offset": 2,
+                "tx_failures": {
+                  "common": {
+                    "fallback": 3
+                  },
+                  "enabled": false
+                },
+                "tx_ttl": -1
+              },
+              "mining": {
+                "max_auth_fun_gas": 999,
+                "min_miner_gas_price": 7000000
+              }
+            },
+            "tx_ttl": -1,
+            "invalid_tx_ttl": 2,
+            "nonce_baseline": 0,
+            "nonce_offset": 2,
+            "allow_reentry": true,
+            "minimum_miner_gas_price": 7000000,
+            "effective_ttls": [
+              -1,
+              -1
+            ],
+            "failure_enabled": true,
+            "failure_fallback": 5,
+            "future_nonce_ttl": 3,
+            "maximum_auth_gas": 999,
+            "notices": 3
+          },
+          "value": {
+            "mempool": {
+              "tx_ttl": -1
+            }
+          }
+        },
+        {
+          "name": "reset",
+          "notify": false,
+          "ok": true,
+          "op": "replace",
+          "state": {
+            "cache": {},
+            "tx_ttl": 21,
+            "invalid_tx_ttl": 3,
+            "nonce_baseline": 2,
+            "nonce_offset": 6,
+            "allow_reentry": true,
+            "minimum_miner_gas_price": 5000000,
+            "effective_ttls": [
+              21,
+              4
+            ],
+            "failure_enabled": true,
+            "failure_fallback": 5,
+            "future_nonce_ttl": 4,
+            "maximum_auth_gas": 700,
+            "notices": 3
+          },
+          "value": {}
+        },
+        {
+          "name": "wide_ttl",
+          "notify": false,
+          "ok": true,
+          "op": "patch",
+          "state": {
+            "cache": {
+              "mempool": {
+                "tx_ttl": 18446744073709551616
+              }
+            },
+            "tx_ttl": 18446744073709551616,
+            "invalid_tx_ttl": 3,
+            "nonce_baseline": 2,
+            "nonce_offset": 6,
+            "allow_reentry": true,
+            "minimum_miner_gas_price": 5000000,
+            "effective_ttls": [
+              18446744073709551616,
+              4
+            ],
+            "failure_enabled": true,
+            "failure_fallback": 5,
+            "future_nonce_ttl": 4,
+            "maximum_auth_gas": 700,
+            "notices": 3
+          },
+          "value": {
+            "mempool": {
+              "tx_ttl": 18446744073709551616
+            }
+          }
+        }
+      ]
+    }
+  ],
+  "source_commit": "fa2a6d714e7f94c5edb508f9e04dc27b491968c6"
+}

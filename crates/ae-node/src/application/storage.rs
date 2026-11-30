@@ -12,6 +12,7 @@ struct Inner {
     path: PathBuf,
     configuration: configuration::updates::Owner,
     resilience: ae_sync::resilience::Parent,
+    initial_pool: Arc<ae_mempool::pool::Config>,
 }
 impl Storage {
     pub(super) fn new(
@@ -32,15 +33,25 @@ impl Storage {
         let configuration =
             configuration::updates::Owner::new(configuration, context, resilience.source())
                 .map_err(|e| Error::at("configuration owner", e))?;
+        let initial_pool = ae_storage::pool::ConfigurationSource::read(&configuration.client())
+            .map_err(|e| Error::at("pool configuration owner", e))?;
+        chain
+            .database()
+            .bind_pool_configuration(Arc::new(configuration.client()))
+            .map_err(|e| Error::at("pool configuration owner", e))?;
         Ok(Self(Arc::new(Inner {
             chain: chain.clone(),
             path,
             resilience,
             configuration,
+            initial_pool,
         })))
     }
     pub(super) fn parent(&self) -> &ae_sync::resilience::Parent {
         &self.0.resilience
+    }
+    pub(super) fn initial_pool(&self) -> &ae_mempool::pool::Config {
+        &self.0.initial_pool
     }
     pub fn resilience(&self) -> ae_sync::resilience::Source {
         self.0.resilience.source()

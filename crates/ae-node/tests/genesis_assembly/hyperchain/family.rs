@@ -119,6 +119,30 @@ async fn application_assembly(persist: bool, rebind: bool, policy_reload: bool) 
     let policy = workers.bindings().resilience.unwrap().current().unwrap();
     let source = storage.resilience();
     let old_importer = h.importer().unwrap();
+    if rebind {
+        storage
+            .configuration()
+            .update(
+                Configuration::from_value(
+                    json!({"mempool":{"tx_ttl":99},"mining":{"max_auth_fun_gas":777}}),
+                )
+                .unwrap(),
+                false,
+                None,
+                || true,
+            )
+            .unwrap();
+        workers
+            .bindings()
+            .admission
+            .current()
+            .unwrap()
+            .client
+            .set_minimum_miner_gas_price(2_000_000_000u64.into())
+            .unwrap()
+            .await
+            .unwrap();
+    }
     let policy_before = if rebind {
         source
             .configure(ae_chain::resilience::Config {
@@ -147,8 +171,10 @@ async fn application_assembly(persist: bool, rebind: bool, policy_reload: bool) 
         .unwrap();
         let updated = config
             .update(
-                Configuration::from_value(json!({"sync":{"sync_allowed_height_from_top":9}}))
-                    .unwrap(),
+                Configuration::from_value(
+                    json!({"sync":{"sync_allowed_height_from_top":9},"mempool":{"tx_ttl":40}}),
+                )
+                .unwrap(),
                 false,
             )
             .unwrap()
@@ -169,16 +195,6 @@ async fn application_assembly(persist: bool, rebind: bool, policy_reload: bool) 
         None
     };
     let candidate = if rebind {
-        workers
-            .bindings()
-            .admission
-            .current()
-            .unwrap()
-            .client
-            .set_minimum_miner_gas_price(2_000_000_000u64.into())
-            .unwrap()
-            .await
-            .unwrap();
         Some(if let Some((_, candidate, guard)) = &coordinated {
             candidate.clone().bind_reload(&storage, guard).unwrap()
         } else {
@@ -273,6 +289,21 @@ async fn application_assembly(persist: bool, rebind: bool, policy_reload: bool) 
                 .unwrap(),
             2_000_000_000u64.into()
         );
+        let pool_settings = workers
+            .bindings()
+            .admission
+            .current()
+            .unwrap()
+            .client
+            .policy_settings(1024)
+            .unwrap()
+            .await
+            .unwrap();
+        assert_eq!(
+            pool_settings.value.tx_ttl,
+            if policy_reload { 40 } else { 99 }
+        );
+        assert_eq!(pool_settings.value.maximum_auth_gas, 777.into());
         assert_eq!(db.view().unwrap().status(), before);
         let exit = tokio::time::timeout(Duration::from_secs(20), running.shutdown())
             .await

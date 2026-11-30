@@ -25,6 +25,83 @@ fn update(path: &Path, value: &str, notify: bool) -> Value {
 }
 
 #[test]
+fn pool_policy_commands_share_configuration_and_follow_file_reload() {
+    for persist in [false, true] {
+        let lab = Lab::new("on_demand", false);
+        let mut config = lab.config();
+        config["chain"]["persist"] = json!(persist);
+        config["http"]["endpoints"]["node_settings"] = json!(true);
+        lab.write("node.json", &config);
+        let directory = socket::Directory::new();
+        let path = directory.path();
+        let release = path.with_file_name("control");
+        let mut cmd = lab.command();
+        cmd.arg("--admin-socket")
+            .arg(&path)
+            .arg("--control-socket")
+            .arg(&release);
+        let mut process = Process::spawn(&lab, cmd, "pool-configuration");
+        let initial = ready(&process);
+        assert!(
+            command(&path, &["tx_pool", "miner_gas_price", "set", "3000000"])
+                .status
+                .success()
+        );
+        assert_eq!(status(&path)["revision"], 1);
+        update(
+            &path,
+            r#"{"mining":{"min_miner_gas_price":4000000,"max_auth_fun_gas":123},"mempool":{"tx_ttl":17}}"#,
+            false,
+        );
+        assert_eq!(
+            command(&path, &["tx_pool", "miner_gas_price", "get"]).stdout,
+            b"4000000"
+        );
+        let read = |ready: &Value| {
+            request(
+                addresses(ready)[0],
+                "GET /v3/node-settings HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n",
+            )
+        };
+        let (code, settings) = read(&initial);
+        assert_eq!(code, 200);
+        assert_eq!(settings["mempool_tx_ttl"], 17);
+        assert_eq!(settings["max_auth_fun_gas"], 123);
+        config["mempool"]["tx_ttl"] = json!(50);
+        lab.write("node.json", &config);
+        assert_eq!(control(&release, "reload")["result"], "applied");
+        let after = ready(&process);
+        assert_eq!(read(&after).1["mempool_tx_ttl"], 50);
+        assert_eq!(
+            command(&path, &["tx_pool", "miner_gas_price", "get"]).stdout,
+            b"4000000"
+        );
+        let occupied = TcpListener::bind("127.0.0.1:0").unwrap();
+        let mut failed = config.clone();
+        failed["mining"]["min_miner_gas_price"] = json!(9000000);
+        failed["http"]["external"]["port"] = json!(occupied.local_addr().unwrap().port());
+        lab.write("node.json", &failed);
+        assert_eq!(control(&release, "reload")["result"], "recovered");
+        let after = ready(&process);
+        assert_eq!(read(&after).1["mempool_tx_ttl"], 50);
+        assert_eq!(
+            command(&path, &["tx_pool", "miner_gas_price", "get"]).stdout,
+            b"4000000"
+        );
+        lab.write("node.json", &config);
+        assert_eq!(control(&release, "restart")["ok"], true);
+        let after = ready(&process);
+        assert_eq!(read(&after).1["mempool_tx_ttl"], 50);
+        assert_eq!(
+            command(&path, &["tx_pool", "miner_gas_price", "get"]).stdout,
+            b"1000000000"
+        );
+        assert_eq!(control(&release, "stop")["ok"], true);
+        process.wait(true);
+    }
+}
+
+#[test]
 fn foreground_cache_commands_fence_writes_survive_reload_and_reset_on_restart() {
     for persist in [false, true] {
         let lab = Lab::new("on_demand", false);

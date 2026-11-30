@@ -73,7 +73,7 @@ impl Error {
         }
     }
 }
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Config {
     pub nonce_baseline: Unsigned,
     pub nonce_offset: Unsigned,

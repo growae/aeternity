@@ -35,6 +35,7 @@ pub enum Failure {
     Policy(policy::Error),
     AlreadyRunning,
     RestartRequired,
+    Configuration(super::ConfigurationError),
 }
 impl From<Error> for Failure {
     fn from(e: Error) -> Self {
@@ -217,7 +218,7 @@ impl Service {
     pub fn start(
         db: Arc<Database>,
         network: NetworkProfile,
-        config: Config,
+        mut config: Config,
     ) -> Result<Self, Failure> {
         if !db.identity.matches(&network) {
             return Err(Error::Identity.into());
@@ -231,6 +232,7 @@ impl Service {
             *owner = Arc::downgrade(&lease);
         }
         let live = {
+            config.policy = db.pool_policy(&config.policy)?;
             let stored = db.pool_view()?;
             let live = restore(&stored, &config)?;
             db.commit_pool(&stored, Default::default(), config.commit_bytes, || Ok(()))?;
@@ -247,8 +249,9 @@ impl Service {
             before_submit_commit: None,
         })
     }
-    pub fn recover(&mut self, config: Config) -> Result<(), Failure> {
+    pub fn recover(&mut self, mut config: Config) -> Result<(), Failure> {
         let db = self.db.clone();
+        config.policy = db.pool_policy(&config.policy)?;
         let stored = db.pool_view()?;
         let live = restore(&stored, &config)?;
         db.commit_pool(&stored, Default::default(), config.commit_bytes, || Ok(()))?;
@@ -258,14 +261,13 @@ impl Service {
         Ok(())
     }
     fn plan(&self, stored: &Stored<Snapshot<'_>>) -> Result<Plan, Failure> {
-        let mut plan = self.plan_inner(stored)?;
-        // One operational snapshot per admission/candidate operation. The
-        // worker serializes setters with these operations; replacement owners
-        // share the database lifetime, including borrowed Hyperchain admission.
-        self.apply_miner_gas_price(&mut plan.live.pool);
-        Ok(plan)
+        // Capture before reconciliation too: requeued transactions settle TTL
+        // from the current policy, while existing entries retain their expiry.
+        let mut config = self.config.clone();
+        config.policy = self.db.pool_policy(&config.policy)?;
+        self.plan_inner(stored, &config)
     }
-    fn plan_inner(&self, stored: &Stored<Snapshot<'_>>) -> Result<Plan, Failure> {
+    fn plan_inner(&self, stored: &Stored<Snapshot<'_>>, config: &Config) -> Result<Plan, Failure> {
         if self.uncertain {
             return Err(Failure::RestartRequired);
         }
@@ -277,8 +279,10 @@ impl Service {
             if stored.revision != self.live.revision {
                 return Err(Failure::RestartRequired);
             }
+            let mut live = self.live.clone();
+            live.pool.reconfigure(config.policy.clone());
             return Ok(Plan {
-                live: self.live.clone(),
+                live,
                 writes: Default::default(),
                 cleanup: vec![],
             });
@@ -308,12 +312,13 @@ impl Service {
                     .any(|h| discarded.contains(h))
         }) {
             return Ok(Plan {
-                live: restore(stored, &self.config)?,
+                live: restore(stored, config)?,
                 writes: Default::default(),
                 cleanup: vec![],
             });
         }
         let mut live = self.live.clone();
+        live.pool.reconfigure(config.policy.clone());
         let mut collected = BTreeSet::new();
         let mut cleanup = vec![];
         for event in events {
@@ -338,7 +343,7 @@ impl Service {
                         Ok(t) => t,
                         Err(Error::Pruned { .. }) => {
                             return Ok(Plan {
-                                live: restore(stored, &self.config)?,
+                                live: restore(stored, config)?,
                                 writes: Default::default(),
                                 cleanup: vec![],
                             });
@@ -490,7 +495,12 @@ impl Service {
         if self.uncertain {
             return Err(Failure::RestartRequired);
         }
-        let p = &self.config.policy;
+        let source = self.db.pool_configuration();
+        let current = source
+            .map(|s| s.read())
+            .transpose()
+            .map_err(Failure::Configuration)?;
+        let p = current.as_deref().unwrap_or(&self.config.policy);
         let operational = self.operational();
         let price = operational
             .price
@@ -683,12 +693,8 @@ impl Service {
             .account_nonce(owner, state, strategy, limits)
             .map_err(Into::into)
     }
-    pub fn minimum_miner_gas_price(&self) -> Unsigned {
-        self.operational()
-            .price
-            .as_ref()
-            .unwrap_or(&self.config.policy.minimum_miner_gas_price)
-            .clone()
+    pub fn minimum_miner_gas_price(&self) -> Result<Unsigned, Failure> {
+        self.read_miner_gas_price(usize::MAX)
     }
     // Native max strategy: generalized accounts use zero; otherwise choose
     // max(selected account nonce, pooled nonce)+1. Missing accounts stay None.
@@ -989,6 +995,9 @@ impl Service {
         policy: policy::Config,
         failures: policy::FailureSettings,
     ) -> Result<(), Failure> {
+        if self.db.pool_configuration().is_some() {
+            return Err(Failure::Configuration(super::ConfigurationError::Conflict));
+        }
         let db = self.db.clone();
         let stored = db.pool_view()?;
         let mut plan = self.plan(&stored)?;

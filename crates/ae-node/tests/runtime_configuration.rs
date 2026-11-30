@@ -27,6 +27,62 @@ fn core(value: Value) -> Core {
         .unwrap()
 }
 #[test]
+fn native_pool_configuration_reads_follow_silent_patches_and_application_fallbacks() {
+    let fixture: Value =
+        serde_json::from_str(include_str!("fixtures/erlang_pool_configuration.json")).unwrap();
+    let mut compared = 0;
+    let mut wide = 0;
+    for case in fixture["scenarios"].as_array().unwrap() {
+        let mut ctx = context();
+        for (key, value) in case["environment"].as_object().unwrap() {
+            ctx.set("aecore".into(), key.clone(), value.clone())
+                .unwrap();
+        }
+        for row in std::iter::once(&case["initial"])
+            .chain(case["rows"].as_array().unwrap().iter().map(|r| &r["state"]))
+        {
+            let configuration = Configuration::from_value(row["cache"].clone()).unwrap();
+            let resolved = configuration.resolve(&ctx).unwrap();
+            let p = ae_node::configuration::runtime::pool_policy(&resolved);
+            if row["tx_ttl"].as_u64().is_none() {
+                assert!(matches!(p, Err(Error::Range("tx_ttl"))));
+                wide += 1;
+                continue;
+            }
+            let p = p.unwrap();
+            for (got, key) in [
+                (p.tx_ttl, "tx_ttl"),
+                (p.future_nonce_ttl, "future_nonce_ttl"),
+                (p.invalid_tx_ttl, "invalid_tx_ttl"),
+            ] {
+                assert_eq!(got, row[key].as_u64().unwrap());
+            }
+            assert_eq!(p.allow_reentry, row["allow_reentry"].as_bool().unwrap());
+            for (got, key) in [
+                (&p.nonce_baseline, "nonce_baseline"),
+                (&p.nonce_offset, "nonce_offset"),
+                (&p.minimum_miner_gas_price, "minimum_miner_gas_price"),
+                (&p.maximum_auth_gas, "maximum_auth_gas"),
+            ] {
+                assert_eq!(
+                    got,
+                    &Unsigned::from_decimal(row[key].as_number().unwrap().as_str()).unwrap()
+                );
+            }
+            assert_eq!(
+                json!([p.tx_ttl, p.tx_ttl.min(p.future_nonce_ttl)]),
+                row["effective_ttls"]
+            );
+            // Native failure thresholds are separately cached after first read;
+            // a generic config patch does not reload that ETS-owned snapshot.
+            assert_eq!(row["failure_enabled"], true);
+            assert_eq!(row["failure_fallback"], case["initial"]["failure_fallback"]);
+            compared += 1;
+        }
+    }
+    assert_eq!((compared, wide), (12, 4));
+}
+#[test]
 fn original_core_consumer_defaults_precedence_merges_and_tree_expansion() {
     let fixture: Value =
         serde_json::from_str(include_str!("fixtures/erlang_core_runtime_config.json")).unwrap();

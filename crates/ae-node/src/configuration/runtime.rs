@@ -84,6 +84,76 @@ pub fn resilience(r: &Resolved<'_>) -> Result<resilience::Config, Error> {
         )?,
     })
 }
+pub fn pool_policy(r: &Resolved<'_>) -> Result<pool::Config, Error> {
+    let read = |section, name, application, fallback| {
+        r.user_or_application(&[section, name], "aecore", application, &fallback)
+    };
+    // aec_tx_pool uses consumer constants, not a schema-default strategy.
+    Ok(pool::Config {
+        tx_ttl: number(
+            &read("mempool", "tx_ttl", "mempool_tx_ttl", json!(6720))?,
+            "tx_ttl",
+        )?,
+        invalid_tx_ttl: number(
+            &read(
+                "mempool",
+                "invalid_tx_ttl",
+                "mempool_invalid_tx_ttl",
+                json!(5),
+            )?,
+            "invalid_tx_ttl",
+        )?,
+        future_nonce_ttl: number(
+            &read(
+                "mempool",
+                "future_nonce_tx_ttl",
+                "mempool_future_nonce_tx_ttl",
+                json!(480),
+            )?,
+            "future_nonce_tx_ttl",
+        )?,
+        nonce_baseline: unsigned(
+            &read(
+                "mempool",
+                "nonce_baseline",
+                "mempool_nonce_baseline",
+                json!(1),
+            )?,
+            "nonce_baseline",
+        )?,
+        nonce_offset: unsigned(
+            &read("mempool", "nonce_offset", "mempool_nonce_offset", json!(5))?,
+            "nonce_offset",
+        )?,
+        allow_reentry: flag(
+            &read(
+                "mempool",
+                "allow_reentry_of_txs",
+                "mempool_allow_reentry",
+                json!(false),
+            )?,
+            "allow_reentry_of_txs",
+        )?,
+        minimum_miner_gas_price: unsigned(
+            &read(
+                "mining",
+                "min_miner_gas_price",
+                "mining_min_miner_gas_price",
+                json!(1_000_000_000u64),
+            )?,
+            "min_miner_gas_price",
+        )?,
+        maximum_auth_gas: unsigned(
+            &read(
+                "mining",
+                "max_auth_fun_gas",
+                "mining_max_auth_fun_gas",
+                json!(50_000),
+            )?,
+            "max_auth_fun_gas",
+        )?,
+    })
+}
 impl Core {
     // cwd is the original explicit startup directory, never the ambient cwd.
     // No file, database, socket or worker is opened by resolution.
@@ -91,74 +161,7 @@ impl Core {
         if !cwd.is_absolute() {
             return Err(Error::WorkingDirectory);
         }
-        let read = |section, name, application, fallback| {
-            r.user_or_application(&[section, name], "aecore", application, &fallback)
-        };
-        // aec_tx_pool uses consumer constants, not a schema-default strategy.
-        let pool = pool::Config {
-            tx_ttl: number(
-                &read("mempool", "tx_ttl", "mempool_tx_ttl", json!(6720))?,
-                "tx_ttl",
-            )?,
-            invalid_tx_ttl: number(
-                &read(
-                    "mempool",
-                    "invalid_tx_ttl",
-                    "mempool_invalid_tx_ttl",
-                    json!(5),
-                )?,
-                "invalid_tx_ttl",
-            )?,
-            future_nonce_ttl: number(
-                &read(
-                    "mempool",
-                    "future_nonce_tx_ttl",
-                    "mempool_future_nonce_tx_ttl",
-                    json!(480),
-                )?,
-                "future_nonce_tx_ttl",
-            )?,
-            nonce_baseline: unsigned(
-                &read(
-                    "mempool",
-                    "nonce_baseline",
-                    "mempool_nonce_baseline",
-                    json!(1),
-                )?,
-                "nonce_baseline",
-            )?,
-            nonce_offset: unsigned(
-                &read("mempool", "nonce_offset", "mempool_nonce_offset", json!(5))?,
-                "nonce_offset",
-            )?,
-            allow_reentry: flag(
-                &read(
-                    "mempool",
-                    "allow_reentry_of_txs",
-                    "mempool_allow_reentry",
-                    json!(false),
-                )?,
-                "allow_reentry_of_txs",
-            )?,
-            minimum_miner_gas_price: unsigned(
-                &read(
-                    "mining",
-                    "min_miner_gas_price",
-                    "mining_min_miner_gas_price",
-                    json!(1_000_000_000u64),
-                )?,
-                "min_miner_gas_price",
-            )?,
-            maximum_auth_gas: unsigned(
-                &read(
-                    "mining",
-                    "max_auth_fun_gas",
-                    "mining_max_auth_fun_gas",
-                    json!(50_000),
-                )?,
-                "max_auth_fun_gas",
-            )?,
-        };
+        let pool = pool_policy(r)?;
         let mut failures = pool::FailureSettings::default();
         if let Some(v) = r.get(&["mempool", "tx_failures"])? {
             for (key, value) in v.as_object().ok_or(Error::Field("tx_failures"))? {
@@ -203,7 +206,12 @@ impl Core {
             .map_err(|_| Error::Range("garbage_collection.history"))?;
         let resilience = resilience(r)?;
         let cache_size = usize::try_from(number(
-            &read("mempool", "cache_size", "cache_size", json!(200))?,
+            &r.user_or_application(
+                &["mempool", "cache_size"],
+                "aecore",
+                "cache_size",
+                &json!(200),
+            )?,
             "cache_size",
         )?)
         .map_err(|_| Error::Range("cache_size"))?;

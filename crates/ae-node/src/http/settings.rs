@@ -66,6 +66,14 @@ fn failure(error: worker::Error) -> Response {
             ae_mempool::pool::Error::ResourceLimit,
         )) => Response::unavailable(true),
         worker::Error::Stopped | worker::Error::Disconnected => Response::unavailable(false),
+        worker::Error::Service(ae_storage::pool::Failure::Configuration(error)) => {
+            use ae_storage::pool::ConfigurationError::*;
+            match error {
+                Closed => Response::unavailable(false),
+                Busy | Conflict => Response::unavailable(true),
+                Invalid => Response::internal(),
+            }
+        }
         _ => Response::internal(),
     }
 }

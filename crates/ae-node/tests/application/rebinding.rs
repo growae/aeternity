@@ -340,6 +340,20 @@ async fn failed_listener_rebind_keeps_the_store_for_explicit_old_plan_recovery()
         .unwrap()
         .await
         .unwrap();
+    // The gas command now uses the revisioned configuration cache. It records
+    // a publication without changing resilience state or emitting its callback.
+    let after_gas = policy.snapshot().unwrap().await.unwrap();
+    assert_eq!(after_gas.configuration.value, before.configuration.value);
+    assert_eq!(
+        after_gas.configuration.revision,
+        before.configuration.revision + 1
+    );
+    assert_eq!(after_gas.policy, before.policy);
+    assert_eq!(
+        after_gas.configuration_callbacks,
+        before.configuration_callbacks
+    );
+    let before = after_gas;
     let occupied = TcpListener::bind("127.0.0.1:0").unwrap();
     config["http"]["external"]["port"] = json!(occupied.local_addr().unwrap().port());
     lab.write("node.json", &config);

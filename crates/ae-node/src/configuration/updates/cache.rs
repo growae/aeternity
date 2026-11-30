@@ -25,6 +25,7 @@ struct State {
     revision: u64,
     closed: bool,
     transitioning: bool,
+    pool: Arc<ae_mempool::pool::Config>,
 }
 struct Shared {
     source: resilience::Source,
@@ -34,6 +35,7 @@ pub struct Owner(Arc<Shared>);
 // A client cannot keep the application cache or policy parent alive.
 #[derive(Clone)]
 pub struct Client(Weak<Shared>);
+mod pool;
 mod transition;
 
 pub struct Transition {
@@ -122,6 +124,7 @@ impl Owner {
         if policy(&configuration, &context)? != current.value {
             return Err(Error::Conflict);
         }
+        let pool = pool::project(&configuration, &context)?;
         Ok(Self(Arc::new(Shared {
             source,
             state: Mutex::new(State {
@@ -131,6 +134,7 @@ impl Owner {
                 revision: 0,
                 closed: false,
                 transitioning: false,
+                pool,
             }),
         })))
     }
@@ -149,6 +153,7 @@ impl Owner {
         let source = self.0.source.configuration().map_err(Error::Source)?;
         let revision = state.revision.checked_add(1).ok_or(Error::Revision)?;
         let configuration = reflect(configuration, &context, source.value)?;
+        let configuration = pool::reflect(configuration, &context, &state.pool)?;
         state.configuration = configuration;
         state.context = context;
         state.source = source;
@@ -223,6 +228,9 @@ impl Client {
             .configuration
             .update(patch, notify)
             .map_err(Error::Configuration)?;
+        // Prepare every connected lazy consumer before accepting any source
+        // publication. The shared lock makes the cache and projection one read.
+        let pool = pool::project(update.configuration(), &state.context)?;
         if !accepting() {
             return Err(Error::Closed);
         }
@@ -231,6 +239,7 @@ impl Client {
             .map_err(Error::Publication)?;
         // A rejected/unavailable notification does not undo the stored value.
         state.configuration = update.into_configuration();
+        state.pool = pool;
         state.source = publication.configuration;
         state.revision = revision;
         Ok(Accepted {

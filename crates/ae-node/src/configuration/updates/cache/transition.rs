@@ -32,6 +32,8 @@ impl Transition {
         context: Arc<resolution::Context>,
         before: ae_chain::resilience::Config,
         after: ae_chain::resilience::Config,
+        before_pool: &ae_mempool::pool::Config,
+        after_pool: &ae_mempool::pool::Config,
     ) -> Result<(), Error> {
         let mut state = self.shared.lock()?;
         if !state.transitioning || self.installed {
@@ -52,6 +54,8 @@ impl Transition {
             value.from_start = after.from_start;
         }
         let configuration = reflect(configuration, &context, value)?;
+        let pool = pool::file_changes(before_pool, after_pool, &state.pool);
+        let configuration = pool::reflect(configuration, &context, &pool)?;
         let publication = if changed {
             Some(
                 self.shared
@@ -71,6 +75,7 @@ impl Transition {
             });
         }
         state.configuration = configuration;
+        state.pool = Arc::new(pool);
         state.context = context;
         state.source = source;
         state.revision = revision;
@@ -82,11 +87,11 @@ impl Transition {
         }
         Ok(())
     }
-    // Restore the source before starting recovery services, so startup cannot
-    // activate a failed candidate's from-start setting. Never overwrite a
-    // newer writer, even when that writer happened to publish the same value.
+    // Restore sources before recovery startup: resilience must not activate a
+    // failed from-start setting, and pool replay must use the old TTL policy.
+    // Never overwrite a newer resilience writer, even with an identical value.
     pub fn prepare_rollback(&mut self) -> Result<(), Error> {
-        let _state = self.shared.lock()?;
+        let mut state = self.shared.lock()?;
         if let Some(applied) = self.applied {
             match self
                 .shared
@@ -100,6 +105,17 @@ impl Transition {
                 Err(resilience::Error::Conflict) => self.applied = None,
                 Err(error) => return Err(Error::Source(error)),
             }
+        }
+        if let Some((configuration, context)) = &self.previous {
+            let source = self.shared.source.configuration().map_err(Error::Source)?;
+            let revision = state.revision.checked_add(1).ok_or(Error::Revision)?;
+            let configuration = reflect(configuration.clone(), context, source.value)?;
+            let pool = pool::project(&configuration, context)?;
+            state.configuration = configuration;
+            state.pool = pool;
+            state.context = context.clone();
+            state.source = source;
+            state.revision = revision;
         }
         Ok(())
     }
@@ -121,17 +137,7 @@ impl Transition {
     }
     fn restore(&mut self, release: bool) -> Result<(), Error> {
         self.prepare_rollback()?;
-        let Some((configuration, context)) = &self.previous else {
-            return Ok(());
-        };
         let mut state = self.shared.lock()?;
-        let source = self.shared.source.configuration().map_err(Error::Source)?;
-        let revision = state.revision.checked_add(1).ok_or(Error::Revision)?;
-        let configuration = reflect(configuration.clone(), context, source.value)?;
-        state.configuration = configuration;
-        state.context = context.clone();
-        state.source = source;
-        state.revision = revision;
         if self.notify_recovery {
             delivered(self.shared.source.notify_depth_changed())?;
             self.notify_recovery = false;

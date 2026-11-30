@@ -133,6 +133,12 @@ impl Plan {
     // equality is lexical and conservative; aliases require an explicit restart.
     pub fn bind(self, storage: &Storage) -> Result<Rebind, Error> {
         self.check_storage(storage)?;
+        if &self.assembly.core.pool != storage.initial_pool() {
+            return Err(Error::at(
+                "pool policy binding",
+                "changed policy requires coordinated reload",
+            ));
+        }
         // Ordinary embedding reassembly cannot change the lifetime seed.
         storage
             .parent()
@@ -185,6 +191,8 @@ impl Plan {
                 self.assembly.snapshot.context(),
                 previous.assembly.core.resilience(),
                 self.assembly.core.resilience(),
+                &previous.assembly.core.pool,
+                &self.assembly.core.pool,
             )
             .map_err(|e| Error::at("configuration publication", e))
     }
