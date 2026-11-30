@@ -104,10 +104,10 @@ pub fn micro<S: Read, O: MapOrder + Clone>(
         .discovered_proof(Hash256(key.common.previous_key_hash))
         .map_err(repository)?
         .map(Box::new);
-    let begin = if view.identity().algorithm == ConsensusAlgorithm::OnDemand {
-        candidate::Micro::begin_on_demand
-    } else {
-        candidate::Micro::begin_pow
+    let begin = match view.identity().algorithm_at(key.common.height) {
+        ConsensusAlgorithm::OnDemand => candidate::Micro::begin_on_demand,
+        ConsensusAlgorithm::Cuckoo => candidate::Micro::begin_pow,
+        ConsensusAlgorithm::Hyperchain => return Err(repository(super::Error::Identity)),
     };
     let candidate = begin(
         candidate::PowParent {

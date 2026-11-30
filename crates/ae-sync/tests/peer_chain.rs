@@ -68,22 +68,26 @@ fn mode(profile: &Json) -> HeaderMode {
 }
 fn database(profile: &Json, scenario: &Json) -> Store {
     let mut values = BTreeMap::new();
-    let identity = Identity {
-        algorithm: if mode(profile) == HeaderMode::Hyperchain {
-            ae_protocol::ConsensusAlgorithm::Hyperchain
-        } else {
-            ae_protocol::ConsensusAlgorithm::Cuckoo
-        },
-        consensus: if mode(profile) == HeaderMode::Hyperchain {
+    let network = ae_protocol::NetworkProfile::custom(
+        b"ae_dev_peer_chain".to_vec(),
+        vec![ae_protocol::Activation {
+            height: 0,
+            protocol: ae_protocol::Protocol::Roma,
+        }],
+    )
+    .unwrap();
+    let mut identity = Identity::for_consensus(
+        &network,
+        hash(&profile["genesis"]),
+        Hash256::ZERO,
+        if mode(profile) == HeaderMode::Hyperchain {
             ae_protocol::ConsensusType::Pos
         } else {
             ae_protocol::ConsensusType::Pow
         },
-        network: b"ae_dev_peer_chain".to_vec(),
-        genesis: hash(&profile["genesis"]),
-        protocols: Hash256([0; 32]),
-        execution_profile: Hash256([0; 32]),
-    };
+    );
+    // These query-only native records do not bind an execution profile.
+    identity.protocols = Hash256::ZERO;
     values.insert(repo::IDENTITY.to_vec(), identity.encode());
     let tip = (!scenario["top"].is_null()).then(|| hash(&scenario["top"]));
     values.insert(

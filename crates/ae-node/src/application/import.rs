@@ -111,12 +111,12 @@ impl Prepared {
             .map_err(|e| Error::at("import identity", e))?;
         // The replay archive currently carries the selected PoW chain only.
         // Hyperchain requires its independently verified parent/epoch inputs.
-        if settings.consensus().entries().len() != 1
-            || !matches!(
-                identity.algorithm,
+        if identity.consensus_schedule().iter().any(|(_, algorithm)| {
+            !matches!(
+                algorithm,
                 ConsensusAlgorithm::Cuckoo | ConsensusAlgorithm::OnDemand
             )
-        {
+        }) {
             return Err(Error::at("import consensus", "unsupported replay schedule"));
         }
         if archive.manifest().network != identity.network

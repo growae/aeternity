@@ -753,7 +753,11 @@ pub fn prepare_observed<S: Read, O: MapOrder>(
     if config.consensus != ConsensusType::Pow || view.identity.consensus != ConsensusType::Pow {
         return Err(InsertError::WrongConsensus);
     }
-    let on_demand = view.identity.algorithm == ConsensusAlgorithm::OnDemand;
+    let on_demand = match view.identity.algorithm_at(block.header().common().height) {
+        ConsensusAlgorithm::OnDemand => true,
+        ConsensusAlgorithm::Cuckoo => false,
+        ConsensusAlgorithm::Hyperchain => return Err(InsertError::WrongConsensus),
+    };
     if !view.identity.matches(config.network) || view.identity.genesis != rules.genesis_hash {
         return Err(Error::Identity.into());
     }

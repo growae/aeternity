@@ -19,6 +19,7 @@ pub enum Error {
     MicroCycle,
     CuckooGraph,
     Genesis,
+    ConsensusBinding,
 }
 impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -177,12 +178,26 @@ impl Settings {
             Kind::Hyperchain => ConsensusAlgorithm::Hyperchain,
             Kind::Unknown => unreachable!("checked consensus"),
         };
-        Ok(Identity::for_algorithm(
-            &self.profile,
-            hash,
-            execution_profile,
-            algorithm,
-        ))
+        let schedule = self
+            .consensus
+            .entries()
+            .iter()
+            .map(|(height, specification)| {
+                let (_, bytes) = height.to_bytes_be();
+                let height = ae_types::Unsigned::from_field_bytes(&bytes)
+                    .map_err(|_| Error::ConsensusBinding)?;
+                let algorithm = match specification.kind() {
+                    Kind::PowCuckoo => ConsensusAlgorithm::Cuckoo,
+                    Kind::OnDemand => ConsensusAlgorithm::OnDemand,
+                    Kind::Hyperchain => ConsensusAlgorithm::Hyperchain,
+                    Kind::Unknown => unreachable!("checked consensus"),
+                };
+                Ok((height, algorithm))
+            })
+            .collect::<Result<_, Error>>()?;
+        Identity::for_algorithm(&self.profile, hash, execution_profile, algorithm)
+            .with_consensus_schedule(schedule)
+            .map_err(|_| Error::ConsensusBinding)
     }
 }
 

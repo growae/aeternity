@@ -90,12 +90,16 @@ pub fn prepare<S: Read, O: MapOrder>(
         .height
         .checked_add(1)
         .ok_or_else(|| repository(repo::Error::ResourceLimit))?;
+    let algorithm = expected.algorithm_at(height);
+    if algorithm == ConsensusAlgorithm::Hyperchain {
+        return Err(repository(repo::Error::Identity));
+    }
     let network = view
         .protocol_profile(execution.network, height, limits.history)
         .map_err(repository)?;
     // The original builder looks up target history before calculating state.
     let mut adjustment = Vec::new();
-    if expected.algorithm == ConsensusAlgorithm::Cuckoo
+    if algorithm == ConsensusAlgorithm::Cuckoo
         && previous.common().height >= (DIFFICULTY_WINDOW + 1) as u64
     {
         if limits.history < DIFFICULTY_WINDOW + 1 {
@@ -120,7 +124,7 @@ pub fn prepare<S: Read, O: MapOrder>(
         &key,
         &network,
         input.production,
-        expected.algorithm,
+        algorithm,
     )
     .map_err(Error::Candidate)?;
     let state = view
@@ -147,7 +151,7 @@ pub fn prepare<S: Read, O: MapOrder>(
     };
     let candidate =
         repo::history::with_history(execution, vm_history.clone(), &network, |config| {
-            if expected.algorithm == ConsensusAlgorithm::OnDemand {
+            if algorithm == ConsensusAlgorithm::OnDemand {
                 candidate::Candidate::prepare_on_demand(
                     &state,
                     &parent,

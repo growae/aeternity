@@ -4,6 +4,8 @@ use ae_node::application::{command, import};
 use ae_storage::replay::Phase;
 use std::{collections::BTreeMap, ffi::OsString, sync::LazyLock};
 
+#[path = "import/consensus_switch.rs"]
+mod consensus_switch;
 #[path = "import/on_demand.rs"]
 mod on_demand;
 

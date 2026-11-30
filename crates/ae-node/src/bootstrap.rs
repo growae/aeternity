@@ -57,8 +57,8 @@ impl Opened {
         execution_profile: Hash256,
         mut config: Config,
     ) -> Result<Self, Error> {
-        // The current ledger is bound to one consensus family. Preserve native
-        // schedule parsing, but do not silently start without transition dispatch.
+        // Durable execution supports PoW schedules, but live startup also needs
+        // coordinated producer/service transitions. Keep that gate until ready.
         if settings.consensus().entries().len() != 1 {
             return Err(Error::UnsupportedSchedule);
         }

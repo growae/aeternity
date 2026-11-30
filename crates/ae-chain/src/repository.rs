@@ -12,6 +12,7 @@ use ae_types::{Hash256, Unsigned};
 use std::collections::BTreeMap;
 mod blocks;
 mod codec;
+mod consensus;
 mod decoding;
 pub mod execution;
 mod history;
@@ -139,12 +140,14 @@ pub trait Read: NodeReader + Clone {
 }
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Identity {
+    // Genesis algorithm and family. Active block rules come from algorithm_at.
     pub algorithm: ConsensusAlgorithm,
     pub consensus: ConsensusType,
     pub network: Vec<u8>,
     pub genesis: Hash256,
     pub protocols: Hash256,
     pub execution_profile: Hash256,
+    consensus_schedule: Vec<(Unsigned, ConsensusAlgorithm)>,
 }
 impl Identity {
     pub fn new(network: &NetworkProfile, genesis: Hash256, execution_profile: Hash256) -> Self {
@@ -179,15 +182,18 @@ impl Identity {
             genesis,
             protocols: protocols(network),
             execution_profile,
+            consensus_schedule: vec![(0.into(), algorithm)],
         }
     }
     pub fn matches(&self, network: &NetworkProfile) -> bool {
         self.network == network.network_id() && self.protocols == protocols(network)
     }
     pub fn encode(&self) -> Vec<u8> {
-        // Existing NG/HC writer capabilities and stable bindings are unchanged.
-        // Version 23 adds local zero-seal presence. Older writers reject it.
-        self.encode_version(if self.algorithm == ConsensusAlgorithm::OnDemand {
+        // Version 24 binds every activation. Older writers must reject mixed
+        // databases rather than applying the genesis rules at every height.
+        self.encode_version(if self.consensus_schedule.len() > 1 {
+            24
+        } else if self.algorithm == ConsensusAlgorithm::OnDemand {
             23
         } else {
             21
@@ -196,6 +202,9 @@ impl Identity {
     // Archive ownership was introduced with version 7. Bind the identity
     // fields using that stable layout, independently of writer capabilities.
     pub fn binding(&self) -> Vec<u8> {
+        if self.consensus_schedule.len() > 1 {
+            return self.encode_version(24);
+        }
         if self.algorithm == ConsensusAlgorithm::OnDemand {
             return self.encode_version(22);
         }
@@ -225,11 +234,20 @@ impl Identity {
             }));
         }
         if version >= 22 {
-            fields.push(number(match self.algorithm {
-                ConsensusAlgorithm::Cuckoo => 0,
-                ConsensusAlgorithm::OnDemand => 1,
-                ConsensusAlgorithm::Hyperchain => 2,
-            }));
+            fields.push(number(consensus::tag(self.algorithm)));
+        }
+        if version >= 24 {
+            fields.push(list(
+                self.consensus_schedule
+                    .iter()
+                    .map(|(height, algorithm)| {
+                        list(vec![
+                            binary(height.as_bytes()),
+                            number(consensus::tag(*algorithm)),
+                        ])
+                    })
+                    .collect(),
+            ));
         }
         list(fields).encode()
     }
@@ -237,12 +255,14 @@ impl Identity {
         let v = decode(bytes)?;
         let all = items(&v)?;
         let version = integer(all.first().ok_or(Error::Corrupt("identity fields"))?)?;
-        if !matches!(version, 1..=23) {
+        if !matches!(version, 1..=24) {
             return Err(Error::Corrupt("schema version"));
         }
         let a = fields(
             &v,
-            if version >= 22 {
+            if version >= 24 {
+                8
+            } else if version >= 22 {
                 7
             } else if version >= 10 {
                 6
@@ -263,7 +283,9 @@ impl Identity {
         if network.is_empty() || network.len() > 1024 {
             return Err(Error::Identity);
         }
-        let algorithm = if version >= 22 {
+        let algorithm = if version >= 24 {
+            consensus::algorithm(&a[6])?
+        } else if version >= 22 {
             if consensus != ConsensusType::Pow
                 || integer(&a[6])? != 1
                 || matches!(network.as_slice(), b"ae_mainnet" | b"ae_uat")
@@ -277,14 +299,32 @@ impl Identity {
                 ConsensusType::Pos => ConsensusAlgorithm::Hyperchain,
             }
         };
-        let id = Self {
+        let mut id = Self {
             algorithm,
             consensus,
             network,
             genesis: hash(&a[2])?,
             protocols: hash(&a[3])?,
             execution_profile: hash(&a[4])?,
+            consensus_schedule: vec![(0.into(), algorithm)],
         };
+        if version >= 24 {
+            let schedule = items(&a[7])?;
+            if !(2..=consensus::MAX_ACTIVATIONS).contains(&schedule.len()) {
+                return Err(Error::Corrupt("identity schedule length"));
+            }
+            let schedule = schedule
+                .iter()
+                .map(|value| {
+                    let pair = fields(value, 2)?;
+                    if blob(&pair[0])?.len() > consensus::MAX_HEIGHT_BYTES {
+                        return Err(Error::ResourceLimit);
+                    }
+                    Ok((unsigned(&pair[0])?, consensus::algorithm(&pair[1])?))
+                })
+                .collect::<Result<_, Error>>()?;
+            id = id.with_consensus_schedule(schedule)?;
+        }
         if id.encode_version(version) != bytes {
             return Err(Error::Corrupt("identity encoding"));
         }

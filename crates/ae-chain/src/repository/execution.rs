@@ -138,7 +138,7 @@ impl<S: Read> Snapshot<S> {
             .map_err(|_| backend(Error::Corrupt("context protocol")))?;
         let history =
             Arc::new(vm_history(view, &key, self.config.maximum_history_headers).map_err(backend)?);
-        let (consensus, difficulty) = match view.identity().algorithm {
+        let (consensus, difficulty) = match view.identity().algorithm_at(key.common.height) {
             ConsensusAlgorithm::Hyperchain => (Consensus::Pos, BigInt::from(key.target)),
             ConsensusAlgorithm::OnDemand => (Consensus::Pow, ae_consensus::on_demand::TAG.into()),
             ConsensusAlgorithm::Cuckoo => {

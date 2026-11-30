@@ -232,6 +232,32 @@ fn unsupported_dispatch_and_bad_public_genesis_fail_before_creating_a_database()
         assert!(!tmp.0.exists());
     }
 }
+
+#[test]
+fn future_consensus_activation_is_bound_without_truncating_the_configured_height() {
+    use ae_protocol::ConsensusAlgorithm;
+    let mut configuration = json!({"chain":{"consensus":{"0":{"type":"pow_cuckoo"}}}});
+    let mut identities = vec![];
+    for height in ["18446744073709551616", "18446744073709551617"] {
+        configuration["chain"]["consensus"] = json!({"0":{"type":"pow_cuckoo"}});
+        configuration["chain"]["consensus"][height] = json!({"type":"on_demand"});
+        let settings = settings(configuration.clone(), b"private");
+        let identity = settings
+            .identity(trees().roots().hash(), execution())
+            .unwrap();
+        assert_eq!(identity.algorithm_at(u64::MAX), ConsensusAlgorithm::Cuckoo);
+        assert_eq!(
+            identity.consensus_schedule()[1].0,
+            ae_types::Unsigned::from_decimal(height).unwrap()
+        );
+        assert_eq!(
+            repository::Identity::decode(&identity.encode()).unwrap(),
+            identity
+        );
+        identities.push(identity);
+    }
+    assert_ne!(identities[0].binding(), identities[1].binding());
+}
 #[test]
 fn bounded_bootstrap_failure_leaves_no_published_genesis_and_allows_retry() {
     let tmp = Temp::new();
