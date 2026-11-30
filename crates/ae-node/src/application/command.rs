@@ -2,12 +2,14 @@ use super::*;
 use configuration::{Discovery, resolution::Directories};
 use std::{collections::BTreeMap, ffi::OsString, path::Path};
 
-pub const USAGE: &str = "Usage: ae-node --execution-profile PROFILE.json [--config FILE] [--database DIR] [--resource-dir DIR] [--release-home DIR] [--network-id ID] [--dry-run-worker FILE] [--stratum-contract ADDRESS] [--admin-socket PATH]\n       ae-node import --archive DIR --execution-profile PROFILE.json [--config FILE] [--database DIR] [--resource-dir DIR] [--release-home DIR] [--network-id ID]\nRun the Rust node in the foreground, or replay a verified archive into a separate persistent database without starting network services. Repeating import resumes durable progress. SIGINT or SIGTERM requests joined shutdown or interrupts import between committed blocks.\n--stratum-contract selects an already-deployed ABI-1 payout contract when Stratum is enabled; reward and confirmation delays remain 180 key blocks. Otherwise the network's default payout contract is used.\nThe execution profile and release resources are explicit inputs; mainnet compatibility validation remains incomplete.";
+pub const USAGE: &str = "Usage: ae-node --execution-profile PROFILE.json [--config FILE] [--database DIR] [--resource-dir DIR] [--release-home DIR] [--network-id ID] [--dry-run-worker FILE] [--stratum-contract ADDRESS] [--admin-socket PATH]\n       ae-node import --archive DIR --execution-profile PROFILE.json [--config FILE] [--database DIR] [--resource-dir DIR] [--release-home DIR] [--network-id ID]\n       ae-node foreground <runtime options above>\n       ae-node check_config FILE.json|FILE.yaml\n       ae-node version\nRun the Rust node in the foreground, or replay a verified archive into a separate persistent database without starting network services. Repeating import resumes durable progress. SIGINT or SIGTERM requests joined shutdown or interrupts import between committed blocks.\n--stratum-contract selects an already-deployed ABI-1 payout contract when Stratum is enabled; reward and confirmation delays remain 180 key blocks. Otherwise the network's default payout contract is used.\nThe execution profile and release resources are explicit inputs; mainnet compatibility validation remains incomplete.";
 
 // Parsing is pure; --help and invalid arguments cannot open a database.
 #[derive(Debug)]
 pub enum Command {
     Help,
+    Version,
+    CheckConfig(configuration::checker::Arguments),
     Cli(crate::cli::session::Arguments),
     Admin(Box<crate::admin::Arguments>),
     Run(Box<Arguments>),
@@ -39,6 +41,14 @@ struct Loaded {
 impl Command {
     pub fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Self, Error> {
         let mut args: Vec<_> = args.into_iter().collect();
+        if args.first().is_some_and(|s| s == "check_config") {
+            return Ok(Self::CheckConfig(configuration::checker::Arguments::parse(
+                args.into_iter().skip(1),
+            )));
+        }
+        if args.len() == 1 && matches!(args[0].to_str(), Some("version" | "--version" | "-V")) {
+            return Ok(Self::Version);
+        }
         if args.first().is_some_and(|s| s == "cli") {
             args.remove(0);
             if args.len() == 1 && matches!(args[0].to_str(), Some("--help" | "-h")) {
@@ -57,7 +67,11 @@ impl Command {
                 .map(|a| Self::Admin(Box::new(a)))
                 .map_err(|e| Error::at("admin arguments", e));
         }
-        let import = args.first().is_some_and(|s| s == "import");
+        let foreground = args.first().is_some_and(|s| s == "foreground");
+        if foreground {
+            args.remove(0);
+        }
+        let import = !foreground && args.first().is_some_and(|s| s == "import");
         if import {
             args.remove(0);
         }

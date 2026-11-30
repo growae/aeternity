@@ -1,0 +1,81 @@
+[
+  {
+    "name": "json-empty",
+    "format": "json",
+    "text": "{}",
+    "code": 0,
+    "ok": true
+  },
+  {
+    "name": "yaml-empty",
+    "format": "yaml",
+    "text": "{}",
+    "code": 0,
+    "ok": true
+  },
+  {
+    "name": "integer",
+    "format": "json",
+    "text": "{\"sync\":{\"port\":3015}}",
+    "code": 0,
+    "ok": true
+  },
+  {
+    "name": "float-integer",
+    "format": "json",
+    "text": "{\"sync\":{\"port\":3015.0}}",
+    "code": 1,
+    "ok": false
+  },
+  {
+    "name": "invalid-secret",
+    "format": "json",
+    "text": "{\"sync\":{\"port\":\"SYNTHETIC_SECRET\"}}",
+    "code": 1,
+    "ok": false
+  },
+  {
+    "name": "root-list",
+    "format": "json",
+    "text": "[]",
+    "code": 1,
+    "ok": false
+  },
+  {
+    "name": "unknown-property",
+    "format": "json",
+    "text": "{\"unknown_setting\":true}",
+    "code": 1,
+    "ok": false
+  },
+  {
+    "name": "bad-json",
+    "format": "json",
+    "text": "{",
+    "code": 1,
+    "ok": false
+  },
+  {
+    "name": "missing-file",
+    "format": "json",
+    "missing": true,
+    "code": 1,
+    "ok": false
+  },
+  {
+    "name": "no-arguments",
+    "arguments": [],
+    "code": 1,
+    "ok": false
+  },
+  {
+    "name": "too-many-arguments",
+    "arguments": [
+      "a",
+      "b",
+      "c"
+    ],
+    "code": 1,
+    "ok": false
+  }
+]

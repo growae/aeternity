@@ -17,6 +17,19 @@ fn emit(value: serde_json::Value) -> io::Result<()> {
 }
 fn main() -> ExitCode {
     let command = match Command::parse(std::env::args_os().skip(1)) {
+        Ok(Command::Version) => {
+            return if writeln!(io::stdout().lock(), "{}", env!("CARGO_PKG_VERSION")).is_ok() {
+                ExitCode::SUCCESS
+            } else {
+                ExitCode::FAILURE
+            };
+        }
+        Ok(Command::CheckConfig(arguments)) => {
+            return ae_node::configuration::checker::run(
+                arguments,
+                ae_node::configuration::checker::Interface::Release,
+            );
+        }
         Ok(Command::Help) => {
             println!(
                 "{USAGE}\n\n{}\n\n{}",
@@ -54,7 +67,9 @@ fn main() -> ExitCode {
             .block_on(ae_node::cli::session::run(args))
             .map(ExitCode::from)
             .map_err(Into::into),
-        Command::Help => unreachable!("handled before runtime startup"),
+        Command::Help | Command::Version | Command::CheckConfig(_) => {
+            unreachable!("handled before runtime startup")
+        }
     };
     match result {
         Ok(code) => code,

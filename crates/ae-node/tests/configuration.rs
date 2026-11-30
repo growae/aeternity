@@ -285,6 +285,141 @@ fn checker_process_exit_status_and_secret_redaction() {
 }
 
 #[test]
+fn release_checker_matches_native_exit_status_without_loading_environment_or_database() {
+    let d = Directory::new();
+    let cases: Value =
+        serde_json::from_str(include_str!("fixtures/erlang_release_configuration.json")).unwrap();
+    for case in cases.as_array().unwrap() {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_ae-node"));
+        command
+            .current_dir(&d.0)
+            .arg("check_config")
+            .env("AE__SYNC__PORT", "not an integer")
+            .env("AETERNITY_CONFIG", "SYNTHETIC_SECRET.yaml");
+        if let Some(arguments) = case["arguments"].as_array() {
+            command.args(arguments.iter().map(|s| s.as_str().unwrap()));
+        } else {
+            let name = format!(
+                "{}.{}",
+                case["name"].as_str().unwrap(),
+                case["format"].as_str().unwrap()
+            );
+            let path = if case["missing"] == true {
+                d.0.join(name)
+            } else {
+                d.file(&name, case["text"].as_str().unwrap())
+            };
+            command.arg(path);
+        }
+        let output = command.output().unwrap();
+        assert_eq!(
+            output.status.code().map(i64::from),
+            case["code"].as_i64(),
+            "{}: {output:?}",
+            case["name"]
+        );
+        if case["ok"] == true {
+            assert_eq!(output.stdout, b"OK\n");
+            assert!(output.stderr.is_empty());
+        }
+        assert!(!String::from_utf8_lossy(&output.stdout).contains("SYNTHETIC_SECRET"));
+        assert!(!String::from_utf8_lossy(&output.stderr).contains("SYNTHETIC_SECRET"));
+        assert!(!d.0.join("chain").exists());
+    }
+    for executable in [
+        env!("CARGO_BIN_EXE_ae-node"),
+        env!("CARGO_BIN_EXE_ae-check-config"),
+    ] {
+        for flag in ["--help", "-h"] {
+            let mut command = Command::new(executable);
+            if executable == env!("CARGO_BIN_EXE_ae-node") {
+                command.arg("check_config");
+            }
+            assert!(command.arg(flag).output().unwrap().status.success());
+        }
+        // A custom schema must not be silently ignored before its historical
+        // draft semantics are implemented.
+        let mut command = Command::new(executable);
+        if executable == env!("CARGO_BIN_EXE_ae-node") {
+            command.arg("check_config");
+        }
+        let valid = d.file("valid.json", "{}");
+        let output = command
+            .arg(valid)
+            .arg("missing-schema.json")
+            .output()
+            .unwrap();
+        assert!(!output.status.success());
+    }
+}
+
+#[test]
+fn release_version_is_the_rust_package_version_and_foreground_alias_preserves_arguments() {
+    use ae_node::application::command;
+    let d = Directory::new();
+    for flag in ["version", "--version", "-V"] {
+        let output = Command::new(env!("CARGO_BIN_EXE_ae-node"))
+            .current_dir(&d.0)
+            .env("AETERNITY_CONFIG", "missing.yaml")
+            .arg(flag)
+            .output()
+            .unwrap();
+        assert!(output.status.success());
+        assert_eq!(
+            output.stdout,
+            concat!(env!("CARGO_PKG_VERSION"), "\n").as_bytes()
+        );
+        assert!(output.stderr.is_empty());
+        assert!(!d.0.join("chain").exists());
+    }
+    let args: Vec<OsString> = [
+        "--execution-profile",
+        "profile.json",
+        "--config",
+        "node.yaml",
+        "--database",
+        "db",
+        "--resource-dir",
+        "resources",
+        "--release-home",
+        "release",
+        "--network-id",
+        "ae_test",
+        "--dry-run-worker",
+        "worker",
+        "--admin-socket",
+        "admin",
+    ]
+    .into_iter()
+    .map(Into::into)
+    .collect();
+    let command::Command::Run(bare) = command::Command::parse(args.clone()).unwrap() else {
+        panic!("bare foreground command");
+    };
+    let command::Command::Run(named) =
+        command::Command::parse(std::iter::once(OsString::from("foreground")).chain(args)).unwrap()
+    else {
+        panic!("named foreground command");
+    };
+    assert_eq!(bare.profile, named.profile);
+    assert_eq!(bare.config, named.config);
+    assert_eq!(bare.database, named.database);
+    assert_eq!(bare.resources, named.resources);
+    assert_eq!(bare.release_home, named.release_home);
+    assert_eq!(bare.network, named.network);
+    assert_eq!(bare.worker, named.worker);
+    assert_eq!(bare.admin_socket, named.admin_socket);
+    for args in [
+        vec!["foreground"],
+        vec!["foreground", "import"],
+        vec!["version", "extra"],
+        vec!["foreground", "version"],
+    ] {
+        assert!(command::Command::parse(args.into_iter().map(OsString::from)).is_err());
+    }
+}
+
+#[test]
 fn original_yaml_aliases_and_version_specific_scalars() {
     let cases: Value = serde_json::from_str(include_str!(
         "fixtures/erlang_node_configuration_aliases.json"

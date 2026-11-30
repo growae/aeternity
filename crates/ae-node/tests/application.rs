@@ -187,6 +187,20 @@ fn foreground_node_serves_captured_configuration_and_reopens_after_both_signals(
         .enumerate()
     {
         let mut command = lab.command();
+        if round == 1 {
+            // Reopen through the release spelling of the same owned runtime.
+            let arguments = command
+                .get_args()
+                .map(ToOwned::to_owned)
+                .collect::<Vec<_>>();
+            command = Command::new(env!("CARGO_BIN_EXE_ae-node"));
+            command
+                .current_dir(&lab.0)
+                .env_clear()
+                .env("HOME", &lab.0)
+                .arg("foreground")
+                .args(arguments);
+        }
         if round == 0 {
             command.env("AE__HTTP__ENDPOINTS__CHAIN", "false");
         }
