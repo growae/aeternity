@@ -4,6 +4,7 @@ impl State {
     pub(super) fn validate_command(&self, command: &Command) -> Result<(), Error> {
         let host = match command {
             Command::Add(p) => Some(&p.host),
+            Command::BlockAddress(p) => Some(&p.host),
             Command::Block(p)
             | Command::Resolve { peer: p, .. }
             | Command::Accept { peer: p, .. } => Some(&p.host),
@@ -246,6 +247,11 @@ impl State {
             }
             Command::Block(info) => {
                 let result = self.block(info, effects)?;
+                self.schedule_connect(None)?;
+                Ok(result)
+            }
+            Command::BlockAddress(info) => {
+                let result = self.block_address(info, effects)?;
                 self.schedule_connect(None)?;
                 Ok(result)
             }

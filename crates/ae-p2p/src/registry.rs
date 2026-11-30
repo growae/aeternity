@@ -8,6 +8,7 @@ use std::{
 };
 use zeroize::Zeroizing;
 
+pub mod admin;
 mod connections;
 mod metrics;
 pub use metrics::{PeerMetrics, TimerCallback};
@@ -291,6 +292,7 @@ pub enum Command {
     Add(Peer),
     Delete(PeerPublicKey),
     Block(Info),
+    BlockAddress(crate::address::Address),
     Unblock(PeerPublicKey),
     UnblockAll,
     IsBlocked(PeerPublicKey),

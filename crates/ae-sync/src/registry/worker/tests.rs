@@ -1,6 +1,7 @@
 use super::*;
 use crate::registry::tests::{Temp, config, db, peer, service};
 use std::time::{Duration, Instant};
+mod admin;
 fn runtime() -> tokio::runtime::Runtime {
     tokio::runtime::Builder::new_current_thread()
         .enable_all()

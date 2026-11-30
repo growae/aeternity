@@ -11,8 +11,13 @@ use std::{
 };
 use tokio::sync::oneshot;
 
+pub mod admin;
+pub use admin::Retained;
+
 #[derive(Debug, Clone, Copy)]
 pub struct Settings {
+    // Work and retained admin results each have a separate quota of this
+    // size. A slow result consumer cannot consume the owner's work budget.
     pub requests: usize,
     pub bytes: usize,
     pub single_request_bytes: usize,
@@ -79,6 +84,8 @@ struct State {
     stopped: bool,
     outstanding: usize,
     bytes: usize,
+    results: usize,
+    result_bytes: usize,
 }
 struct Shared {
     state: Mutex<State>,
@@ -191,6 +198,8 @@ impl Worker {
                 stopped: false,
                 outstanding: 0,
                 bytes: 0,
+                results: 0,
+                result_bytes: 0,
             }),
             wake: Condvar::new(),
             settings,
@@ -305,6 +314,11 @@ impl Client {
     pub fn apply(&self, now: u64, command: Command) -> Result<Ticket<Outcome>, Error> {
         let extra = match &command {
             Command::Add(p) => p.host.len(),
+            Command::BlockAddress(p) => p
+                .host
+                .len()
+                .checked_add(p.port.as_ref().map_or(0, |p| p.as_decimal().len()))
+                .ok_or(Error::RequestTooLarge)?,
             Command::Block(p)
             | Command::Resolve { peer: p, .. }
             | Command::Accept { peer: p, .. } => p.host.len(),

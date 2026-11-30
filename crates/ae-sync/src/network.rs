@@ -5,6 +5,7 @@ use ae_storage::{Database, pool::worker as admission};
 use std::{net::SocketAddrV4, sync::Arc, time::Duration};
 use tokio::sync::{OwnedSemaphorePermit, Semaphore, mpsc, oneshot, watch};
 
+pub mod admin;
 pub mod listener;
 mod service;
 pub use service::{Exit, Service};
@@ -262,6 +263,10 @@ impl ConnectionTicket {
     }
 }
 enum Work {
+    AdminPeers {
+        query: policy::admin::Query,
+        reply: Option<oneshot::Sender<registry::worker::Retained<policy::admin::Snapshot>>>,
+    },
     Metrics(Option<oneshot::Sender<registry::worker::Metrics>>),
     Policy(policy::Command),
     PingReceived(net::Client),
@@ -391,6 +396,11 @@ impl Handle {
         use policy::Command as C;
         let bytes = match &command {
             C::Add(peer) => peer.host.len(),
+            C::BlockAddress(peer) => peer
+                .host
+                .len()
+                .checked_add(peer.port.as_ref().map_or(0, |p| p.as_decimal().len()))
+                .ok_or(Error::Busy)?,
             C::Resolve { peer, .. } | C::Block(peer) => peer.host.len(),
             C::Delete(_)
             | C::Unblock(_)

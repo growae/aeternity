@@ -32,6 +32,8 @@ fn assert_pings(store: &ae_sync::observe::registry::Store, success: u64, failure
         );
     }
 }
+#[path = "network_runtime/admin.rs"]
+mod admin;
 mod common;
 #[path = "network_runtime/listener.rs"]
 mod listener;

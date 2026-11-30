@@ -1,0 +1,272 @@
+use super::*;
+use crate::{
+    address::{Address, Port},
+    registry::admin::{Query, Selection as Select, Snapshot},
+};
+
+fn query(selection: Select) -> Query {
+    Query {
+        selection,
+        count: false,
+        entries: 100,
+        bytes: 65536,
+    }
+}
+fn raw(n: u64, port: Option<&str>) -> Address {
+    Address {
+        id: key(n),
+        host: b"::1".to_vec(),
+        port: port.map(|s| Port::from_decimal(s).unwrap()),
+    }
+}
+fn mixed() -> Registry {
+    let mut r = registry(config());
+    for n in 1..=10 {
+        r.state.pool.update(1, peer(n, n % 2 == 0)).unwrap();
+    }
+    r.state.pool.verify(2, key(7)).unwrap();
+    for n in 1..=8 {
+        r.state.pool.select(3, key(n)).unwrap();
+    }
+    for n in [3, 4] {
+        r.state.pool.reject(4, key(n)).unwrap();
+    }
+    // Match the native capture's controlled connection records. Full
+    // lifecycle construction is covered by the registry and network tests.
+    for (n, status, direction, kind, probe) in [
+        (
+            1,
+            Status::Connecting,
+            Direction::Outbound,
+            Kind::Permanent,
+            None,
+        ),
+        (
+            2,
+            Status::Connected,
+            Direction::Outbound,
+            Kind::Permanent,
+            None,
+        ),
+        (
+            5,
+            Status::Connected,
+            Direction::Inbound,
+            Kind::Temporary,
+            None,
+        ),
+        (
+            6,
+            Status::Connected,
+            Direction::Inbound,
+            Kind::Permanent,
+            None,
+        ),
+        (
+            7,
+            Status::Connecting,
+            Direction::Outbound,
+            Kind::Permanent,
+            Some(Class::Verified),
+        ),
+        (
+            8,
+            Status::Connecting,
+            Direction::Inbound,
+            Kind::Temporary,
+            None,
+        ),
+    ] {
+        r.state.connections.insert(
+            key(n),
+            OwnedConnection {
+                connection: Connection {
+                    peer: peer(n, n % 2 == 0),
+                    token: Token {
+                        registry: r.state.registry,
+                        sequence: n,
+                    },
+                    direction,
+                    status,
+                    kind,
+                    probe,
+                },
+                timer: None,
+            },
+        );
+    }
+    r.state
+        .blocked
+        .insert(key(20), raw(20, Some("123456789012345678901234567890")));
+    let mut absent = raw(21, None);
+    absent.host = b"empty-port".to_vec();
+    r.state.blocked.insert(key(21), absent);
+    r.state.next_unblock = Some(1);
+    r.state.now = 4;
+    r
+}
+fn selected(name: &str) -> Select {
+    match name {
+        "connected-all" => Select::Connected(None),
+        "connected-inbound" => Select::Connected(Some(Direction::Inbound)),
+        "connected-outbound" => Select::Connected(Some(Direction::Outbound)),
+        "available-both" => Select::Available(Target::Both),
+        "available-verified" => Select::Available(Target::Verified),
+        "available-unverified" => Select::Available(Target::Unverified),
+        "blocked" => Select::Blocked,
+        _ => panic!(),
+    }
+}
+#[test]
+fn exact_queries_match_native_membership_counts_and_leave_expiry_unchanged() {
+    let fixture: Value = serde_json::from_str(include_str!(
+        "../../../tests/fixtures/erlang_admin_peer_queries.json"
+    ))
+    .unwrap();
+    for scenario in fixture["scenarios"].as_array().unwrap() {
+        let mut r = if scenario["name"] == "empty" {
+            registry(config())
+        } else {
+            mixed()
+        };
+        if scenario["name"] == "elapsed-without-standby-or-block-expiry" {
+            r.state.pool.select(1_000_005, key(9)).unwrap();
+            r.state.now = 1_000_005;
+        }
+        let before = (
+            r.revision(),
+            r.state.now,
+            r.state.next_unblock,
+            r.state.sequence,
+            r.state.random.clone().next_u64(),
+        );
+        for row in scenario["queries"].as_array().unwrap() {
+            let q = query(selected(row["selection"].as_str().unwrap()));
+            let Snapshot::Peers(peers) = r.admin_peers(q).unwrap() else {
+                panic!()
+            };
+            let actual: Vec<_> = peers.iter().map(|p| json!({"id":number(p.id),"host":hex::encode(&p.host),"port":p.port.as_ref().map(Port::as_decimal)})).collect();
+            assert_eq!(json!(actual), row["peers"], "{scenario}");
+            assert_eq!(
+                r.admin_peers(Query {
+                    count: true,
+                    entries: 0,
+                    bytes: 0,
+                    ..q
+                })
+                .unwrap(),
+                Snapshot::Count(row["count"].as_u64().unwrap() as usize)
+            );
+        }
+        assert_eq!(
+            before,
+            (
+                r.revision(),
+                r.state.now,
+                r.state.next_unblock,
+                r.state.sequence,
+                r.state.random.clone().next_u64()
+            )
+        );
+    }
+}
+#[test]
+fn list_limits_are_complete_or_error_and_counts_need_no_list_budget() {
+    let mut r = registry(config());
+    let address = raw(20, Some(&"9".repeat(4096)));
+    apply(&mut r, 1, Command::BlockAddress(address.clone()));
+    let bytes = std::mem::size_of::<Snapshot>()
+        + std::mem::size_of::<Address>()
+        + address.host.len()
+        + 4096;
+    let q = Query {
+        selection: Select::Blocked,
+        count: false,
+        entries: 1,
+        bytes,
+    };
+    assert_eq!(r.admin_peers(q).unwrap(), Snapshot::Peers(vec![address]));
+    assert_eq!(
+        r.admin_peers(Query {
+            bytes: bytes - 1,
+            ..q
+        }),
+        Err(Error::ResourceLimit)
+    );
+    assert_eq!(
+        r.admin_peers(Query { entries: 0, ..q }),
+        Err(Error::ResourceLimit)
+    );
+    assert_eq!(
+        r.admin_peers(Query {
+            count: true,
+            entries: usize::MAX,
+            bytes: usize::MAX,
+            ..q
+        })
+        .unwrap(),
+        Snapshot::Count(1)
+    );
+    apply(&mut r, 2, Command::Unblock(key(20)));
+    assert_eq!(
+        r.admin_peers(Query {
+            bytes: std::mem::size_of::<Snapshot>(),
+            entries: 0,
+            ..q
+        })
+        .unwrap(),
+        Snapshot::Peers(vec![])
+    );
+    assert_eq!(
+        r.admin_peers(Query { bytes: 0, ..q }),
+        Err(Error::ResourceLimit)
+    );
+    apply(&mut r, 3, Command::Shutdown);
+    assert_eq!(r.admin_peers(q), Err(Error::Closed));
+    assert_eq!(
+        r.admin_peers(Query { count: true, ..q }),
+        Err(Error::Closed)
+    );
+}
+#[test]
+fn blocking_raw_addresses_preserves_native_trust_and_known_address_precedence() {
+    let mut r = registry(config());
+    apply(&mut r, 1, Command::Add(peer(1, true)));
+    assert_eq!(
+        apply(&mut r, 2, Command::BlockAddress(raw(1, None))).result,
+        Outcome::Ignored
+    );
+    assert_eq!(r.blocked().count(), 0);
+    let token = add_connected(&mut r, 3, peer(2, false));
+    let change = apply(
+        &mut r,
+        4,
+        Command::BlockAddress(raw(2, Some("99999999999999999"))),
+    );
+    assert!(change.effects.contains(&Effect::Close(token)));
+    assert_eq!(
+        r.blocked().next().unwrap(),
+        &Address {
+            id: key(2),
+            host: b"peer2".to_vec(),
+            port: Some(3002u16.into())
+        }
+    );
+    let mut huge = raw(3, None);
+    huge.host = vec![0; config().pool.maximum_host_bytes + 1];
+    let before = r.revision();
+    assert!(matches!(
+        r.prepare(5, Command::BlockAddress(huge)),
+        Err(Error::ResourceLimit)
+    ));
+    assert_eq!(r.revision(), before);
+    apply(&mut r, 5, Command::BlockAddress(raw(3, None)));
+    assert_eq!(
+        r.admin_peers(Query {
+            count: true,
+            ..query(Select::Blocked)
+        })
+        .unwrap(),
+        Snapshot::Count(2)
+    );
+}

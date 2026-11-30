@@ -543,6 +543,16 @@ impl Service {
             return;
         }
         let result = match &mut command.work {
+            Work::AdminPeers { query, reply } => match self.client.admin_peers(*query) {
+                Ok(ticket) => match self.wait(ticket).await {
+                    Ok(snapshot) => {
+                        let _ = reply.take().unwrap().send(snapshot);
+                        Ok(policy::Outcome::Done)
+                    }
+                    Err(error) => Err(error.into()),
+                },
+                Err(error) => Err(error.into()),
+            },
             Work::Metrics(reply) => match self.client.metrics() {
                 Ok(ticket) => match self.wait(ticket).await {
                     Ok(metrics) => {
