@@ -212,11 +212,11 @@ impl<O: MapOrder + Send + Sync + 'static> Importer<O> {
         })
     }
     // The selected top can be a microblock. Resolve its key header in the
-    // same bounded storage job and snapshot, retaining this importer's fixed
-    // network/consensus identity. This does not sample other node services.
+    // same bounded storage job and snapshot. Select the algorithm at that
+    // header's height while retaining the fixed network/genesis identity.
+    // This does not sample other node services.
     pub fn top_key(&self) -> Result<Ticket<Key>, Error> {
         let context = self.context.clone();
-        let algorithm = self.algorithm();
         let pending = self.reserve_header()?.submit(move |cancel| {
             context.check(&cancel, None)?;
             let (view, cursor) = context.db.event_snapshot()?;
@@ -238,6 +238,7 @@ impl<O: MapOrder + Send + Sync + 'static> Importer<O> {
             };
             context.check(&cancel, None)?;
             context.height.seed(cursor, height);
+            let algorithm = view.identity().algorithm_at(header.common.height);
             Ok(Key {
                 selected: Current {
                     revision: status.revision,

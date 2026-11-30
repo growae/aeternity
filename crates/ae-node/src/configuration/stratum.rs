@@ -57,6 +57,8 @@ pub struct Rewards {
     pub reward_delay: u64,
     pub confirmation_delay: u64,
 }
+pub const REWARD_DELAY: u64 = 180;
+pub const CONFIRMATION_DELAY: u64 = 180;
 fn integer(value: &Value, field: &'static str) -> Result<BigInt, Error> {
     let text = value.as_number().ok_or(Error::Field(field))?.to_string();
     if text.len() > 4096 {
@@ -234,8 +236,8 @@ impl Plan {
                         .collect::<String>()
                 ),
             ),
-            ("reward_keyblock_delay".into(), json!(180)),
-            ("payout_keyblock_delay".into(), json!(180)),
+            ("reward_keyblock_delay".into(), json!(REWARD_DELAY)),
+            ("payout_keyblock_delay".into(), json!(CONFIRMATION_DELAY)),
         ]);
         let directory = if directory.is_absolute() {
             directory
@@ -342,8 +344,8 @@ impl Plan {
             contract: self.contract,
             weights,
             last_n: self.last_n,
-            reward_delay: 180,
-            confirmation_delay: 180,
+            reward_delay: REWARD_DELAY,
+            confirmation_delay: CONFIRMATION_DELAY,
             keys: ae_hyperchain::signing::Keys::new([key]),
         })
     }

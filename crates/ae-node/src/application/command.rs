@@ -2,7 +2,7 @@ use super::*;
 use configuration::{Discovery, resolution::Directories};
 use std::{collections::BTreeMap, ffi::OsString, path::Path};
 
-pub const USAGE: &str = "Usage: ae-node --execution-profile PROFILE.json [--config FILE] [--database DIR] [--resource-dir DIR] [--release-home DIR] [--network-id ID] [--dry-run-worker FILE]\n       ae-node import --archive DIR --execution-profile PROFILE.json [--config FILE] [--database DIR] [--resource-dir DIR] [--release-home DIR] [--network-id ID]\nRun the Rust node in the foreground, or replay a verified archive into a separate persistent database without starting network services. Repeating import resumes durable progress. SIGINT or SIGTERM requests joined shutdown or interrupts import between committed blocks.\nThe execution profile and release resources are explicit inputs; mainnet compatibility validation remains incomplete.";
+pub const USAGE: &str = "Usage: ae-node --execution-profile PROFILE.json [--config FILE] [--database DIR] [--resource-dir DIR] [--release-home DIR] [--network-id ID] [--dry-run-worker FILE] [--stratum-contract ADDRESS]\n       ae-node import --archive DIR --execution-profile PROFILE.json [--config FILE] [--database DIR] [--resource-dir DIR] [--release-home DIR] [--network-id ID]\nRun the Rust node in the foreground, or replay a verified archive into a separate persistent database without starting network services. Repeating import resumes durable progress. SIGINT or SIGTERM requests joined shutdown or interrupts import between committed blocks.\n--stratum-contract selects an already-deployed ABI-1 payout contract when Stratum is enabled; reward and confirmation delays remain 180 key blocks. Otherwise the network's default payout contract is used.\nThe execution profile and release resources are explicit inputs; mainnet compatibility validation remains incomplete.";
 
 // Parsing is pure; --help and invalid arguments cannot open a database.
 #[derive(Debug)]
@@ -20,6 +20,7 @@ pub struct Arguments {
     pub release_home: Option<PathBuf>,
     pub network: Option<Vec<u8>>,
     pub worker: Option<PathBuf>,
+    pub stratum_contract: Option<ae_types::ContractPublicKey>,
 }
 #[derive(Debug)]
 pub struct ImportArguments {
@@ -49,6 +50,7 @@ impl Command {
                 .to_str()
                 .filter(|k| {
                     (import && *k == "--archive")
+                        || (!import && *k == "--stratum-contract")
                         || matches!(
                             *k,
                             "--execution-profile"
@@ -90,6 +92,20 @@ impl Command {
             resources: values.remove("--resource-dir").map(Into::into),
             release_home: values.remove("--release-home").map(Into::into),
             worker: values.remove("--dry-run-worker").map(Into::into),
+            stratum_contract: values
+                .remove("--stratum-contract")
+                .map(|v| -> Result<_, Error> {
+                    let text = v
+                        .into_string()
+                        .map_err(|_| Error::at("Stratum contract", "UTF-8 required"))?;
+                    let bytes =
+                        ae_codec::api::decode_as(ae_codec::api::ApiType::ContractPubkey, &text)
+                            .map_err(|e| Error::at("Stratum contract", e))?;
+                    Ok(ae_types::ContractPublicKey(bytes.try_into().map_err(
+                        |_| Error::at("Stratum contract", "invalid public key"),
+                    )?))
+                })
+                .transpose()?,
         };
         if import {
             let archive = values
@@ -192,6 +208,13 @@ impl Arguments {
             http::DryRunConfig::new(worker, std::env::temp_dir()),
         );
         options.network = self.network;
+        options.stratum_rewards =
+            self.stratum_contract
+                .map(|contract| configuration::stratum::Rewards {
+                    contract,
+                    reward_delay: configuration::stratum::REWARD_DELAY,
+                    confirmation_delay: configuration::stratum::CONFIRMATION_DELAY,
+                });
         options.miner_directories = ae_sync::chain::pow::configuration::Directories {
             cuckoo: Some(release.join("lib/aecuckoo/bin")),
             prebuilt: Some(release.join("lib/aecuckooprebuilt/bin")),

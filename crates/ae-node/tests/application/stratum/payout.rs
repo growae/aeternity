@@ -6,6 +6,8 @@ use ae_node::{
 use ae_tx::{CanonicalTransaction, ContractTransaction, SignedTransaction};
 use ae_types::{ContractPublicKey, Id, IdTag};
 use std::sync::Arc;
+#[path = "payout/standalone.rs"]
+mod standalone;
 
 struct App {
     ready: Value,

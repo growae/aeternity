@@ -100,6 +100,13 @@ fn post(address: SocketAddr, tx: &ae_tx::SignedTransaction<ae_tx::Transaction>) 
             body.len()
         ),
     );
+    if result.0 != 200 {
+        eprintln!(
+            "submission {hash} at {address}: {result:?}; transaction {:?}; status {:?}",
+            get(address, &format!("/v3/transactions/{hash}")),
+            get(address, "/v3/status")
+        );
+    }
     assert_eq!(result, (200, json!({"tx_hash":hash})));
     hash
 }

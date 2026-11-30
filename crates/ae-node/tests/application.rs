@@ -315,6 +315,25 @@ fn foreground_arguments_and_native_database_guard_fail_without_mutation() {
             vec!["--execution-profile", "a", "--execution-profile", "b"],
             2,
         ),
+        (
+            vec![
+                "--execution-profile",
+                "missing",
+                "--stratum-contract",
+                "ct_bad",
+            ],
+            2,
+        ),
+        (
+            vec![
+                "import",
+                "--execution-profile",
+                "missing",
+                "--stratum-contract",
+                "ct_bad",
+            ],
+            2,
+        ),
     ] {
         let output = Command::new(env!("CARGO_BIN_EXE_ae-node"))
             .current_dir(&lab.0)
@@ -324,6 +343,24 @@ fn foreground_arguments_and_native_database_guard_fail_without_mutation() {
         assert_eq!(output.status.code(), Some(code));
         assert!(!lab.0.join("chain").exists());
     }
+    let account = ae_codec::api::encode(ae_codec::api::ApiType::AccountPubkey, &[7; 32]);
+    let output = Command::new(env!("CARGO_BIN_EXE_ae-node"))
+        .current_dir(&lab.0)
+        .args([
+            "--execution-profile",
+            "missing",
+            "--stratum-contract",
+            &account,
+        ])
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(2));
+    assert!(
+        String::from_utf8(output.stderr)
+            .unwrap()
+            .contains("Stratum contract")
+    );
+    assert!(!lab.0.join("chain").exists());
     let original = lab.config();
     {
         let mut config = original.clone();

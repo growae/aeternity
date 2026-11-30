@@ -72,6 +72,19 @@ async fn live_native_mixed_admission_uses_height_rules_and_filters_only_on_deman
             let hash = block.hash().unwrap();
             assert_eq!(view.status().tip, Some(hash));
             assert_eq!(view.require_block(hash).unwrap(), *block);
+            let key = importer.top_key().unwrap().wait().await.unwrap();
+            assert_eq!(key.selected.top, hash);
+            assert_eq!(
+                key.algorithm,
+                if key.header.common.height < fixture.switch {
+                    ae_protocol::ConsensusAlgorithm::Cuckoo
+                } else {
+                    ae_protocol::ConsensusAlgorithm::OnDemand
+                }
+            );
+            assert_eq!(key.genesis, fixture.identity.genesis);
+            assert_eq!(key.network, fixture.network);
+            assert_eq!(Header::Key(key.header).hash().unwrap(), key.selected.key);
             let record = view.require_record(hash).unwrap();
             assert_eq!(
                 serde_json::to_value(
@@ -107,6 +120,25 @@ async fn live_native_mixed_admission_uses_height_rules_and_filters_only_on_deman
             restarted.algorithm_at(fixture.switch),
             ae_protocol::ConsensusAlgorithm::OnDemand
         );
+        assert_eq!(
+            restarted.top_key().unwrap().wait().await.unwrap().algorithm,
+            ae_protocol::ConsensusAlgorithm::OnDemand
+        );
+        for height in [fixture.switch - 1, 0] {
+            fixture
+                .db
+                .rollback(
+                    repository::rollback::Target::Height(height),
+                    Default::default(),
+                )
+                .unwrap();
+            let key = restarted.top_key().unwrap().wait().await.unwrap();
+            assert_eq!(key.algorithm, ae_protocol::ConsensusAlgorithm::Cuckoo);
+            assert_eq!(key.header.common.height, height);
+            assert_eq!(key.selected.height, height);
+            assert_eq!(key.genesis, fixture.identity.genesis);
+            assert_eq!(key.network, fixture.network);
+        }
         restarted.stop();
         restarted.join().await;
     }
