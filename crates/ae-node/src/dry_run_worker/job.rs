@@ -51,7 +51,8 @@ pub(super) struct Job {
 }
 impl Wire for Job {
     fn put(&self, e: &mut Encoder) -> Result<(), Error> {
-        e.raw(b"AED5")?;
+        e.raw(b"AED6")?;
+        e.raw(crate::release::BUILD.as_bytes())?;
         self.roots.put(e)?;
         self.context.put(e)?;
         self.funding.put(e)?;
@@ -71,7 +72,7 @@ impl Wire for Job {
         self.metering_notification.put(e)
     }
     fn get(d: &mut Decoder<'_>) -> Result<Self, Error> {
-        if d.raw(4)? != b"AED5" {
+        if d.raw(4)? != b"AED6" || d.raw(64)? != crate::release::BUILD.as_bytes() {
             return Err(Error::Invalid);
         }
         Ok(Self {
@@ -151,7 +152,8 @@ pub enum Reply {
 }
 impl Wire for Reply {
     fn put(&self, e: &mut Encoder) -> Result<(), Error> {
-        e.raw(b"AER2")?;
+        e.raw(b"AER3")?;
+        e.raw(crate::release::BUILD.as_bytes())?;
         match self {
             Self::Done(v) => {
                 0_u8.put(e)?;
@@ -164,7 +166,7 @@ impl Wire for Reply {
         }
     }
     fn get(d: &mut Decoder<'_>) -> Result<Self, Error> {
-        if d.raw(4)? != b"AER2" {
+        if d.raw(4)? != b"AER3" || d.raw(64)? != crate::release::BUILD.as_bytes() {
             return Err(Error::Invalid);
         }
         match u8::get(d)? {
@@ -174,6 +176,7 @@ impl Wire for Reply {
         }
     }
 }
+
 fn diagnostic(v: &impl std::fmt::Debug) -> String {
     struct Text(String);
     impl std::fmt::Write for Text {
@@ -450,4 +453,80 @@ pub(super) fn execute<R: std::io::Read, W: std::io::Write>(
             &e,
         )),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn complete_jobs_check_build_identity_before_resolving_controls() {
+        let network = ae_protocol::NetworkProfile::mainnet();
+        let mut execution =
+            Execution::capture(&ae_execution::transactions::Config::primitives(&network));
+        execution.control = Some(ae_types::work::Control::new(|| false));
+        let job = Job {
+            roots: ae_chain::repository::Roots {
+                state: Default::default(),
+                names: None,
+                oracles: None,
+            },
+            context: Context::transaction(0, ae_protocol::Protocol::Roma),
+            funding: vec![],
+            inputs: vec![],
+            execution,
+            options: Default::default(),
+            preparation: Default::default(),
+            state: Default::default(),
+            atoms: None,
+            overlays: Default::default(),
+            node_decode: Default::default(),
+            rendering: Default::default(),
+            reporting_floor: None,
+            output_bytes: 4096,
+            core_notification: false,
+            native_heap: None,
+            metering_notification: false,
+        };
+        let (bytes, controls) = super::super::codec::capture(&job, 8192).unwrap();
+        assert_eq!(controls.len(), 1);
+        let calls = std::cell::Cell::new(0);
+        let resolver = |_| {
+            calls.set(calls.get() + 1);
+            ae_types::work::Control::new(|| false)
+        };
+        assert!(super::super::codec::decode_with::<Job>(&bytes, Some(&resolver)).is_ok());
+        assert_eq!(calls.replace(0), 1);
+        for position in 0..68 {
+            let mut changed = bytes.clone();
+            changed[position] ^= 1;
+            assert!(super::super::codec::decode_with::<Job>(&changed, Some(&resolver)).is_err());
+            assert_eq!(calls.get(), 0);
+        }
+        let old = [b"AED5".as_slice(), &bytes[68..]].concat();
+        assert!(super::super::codec::decode_with::<Job>(&old, Some(&resolver)).is_err());
+        assert_eq!(calls.get(), 0);
+    }
+    #[test]
+    fn replies_require_the_current_worker_build() {
+        let reply = Reply::Failed(Failure::new(
+            Stage::Execution,
+            Kind::Operational,
+            &"fixture",
+        ));
+        let bytes = super::super::codec::encode(&reply, 4096).unwrap();
+        assert!(matches!(
+            super::super::codec::decode::<Reply>(&bytes),
+            Ok(Reply::Failed(_))
+        ));
+        for length in 0..68 {
+            assert!(super::super::codec::decode::<Reply>(&bytes[..length]).is_err());
+        }
+        for position in 0..68 {
+            let mut changed = bytes.clone();
+            changed[position] ^= 1;
+            assert!(super::super::codec::decode::<Reply>(&changed).is_err());
+        }
+        let old = [b"AER2".as_slice(), &bytes[68..]].concat();
+        assert!(super::super::codec::decode::<Reply>(&old).is_err());
+    }
 }

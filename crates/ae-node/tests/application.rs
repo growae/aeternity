@@ -567,5 +567,7 @@ mod memory;
 mod miners;
 #[path = "application/on_demand.rs"]
 mod on_demand;
+#[path = "application/release.rs"]
+mod release;
 #[path = "application/startup.rs"]
 mod startup;

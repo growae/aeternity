@@ -16,6 +16,9 @@ fn emit(value: serde_json::Value) -> io::Result<()> {
     out.flush()
 }
 fn main() -> ExitCode {
+    if let Some(code) = ae_node::release::identity_command(ae_node::release::Binary::Node) {
+        return code;
+    }
     let command = match Command::parse(std::env::args_os().skip(1)) {
         Ok(Command::Version) => {
             return if writeln!(io::stdout().lock(), "{}", env!("CARGO_PKG_VERSION")).is_ok() {

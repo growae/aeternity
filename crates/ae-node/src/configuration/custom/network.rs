@@ -107,7 +107,7 @@ fn frame(input: &mut impl Read) -> std::result::Result<Option<Vec<u8>>, ()> {
 }
 fn bootstrap(bytes: &[u8]) -> Option<client::Client> {
     let value: Value = serde_json::from_slice(bytes).ok()?;
-    if value["version"] != 2 {
+    if value["version"] != 3 || value["build"] != crate::release::BUILD {
         return None;
     }
     let roots: Vec<_> = value["roots"]
@@ -137,7 +137,7 @@ fn bootstrap(bytes: &[u8]) -> Option<client::Client> {
     ))
 }
 pub(super) fn serve() -> ExitCode {
-    if std::env::args_os().skip(1).collect::<Vec<_>>() != [std::ffi::OsString::from("--stdio-v2")] {
+    if std::env::args_os().skip(1).collect::<Vec<_>>() != [std::ffi::OsString::from("--stdio-v3")] {
         return ExitCode::from(2);
     }
     let mut input = std::io::stdin().lock();
@@ -154,6 +154,14 @@ pub(super) fn serve() -> ExitCode {
         return ExitCode::from(3);
     };
     let mut output = std::io::stdout().lock();
+    if output
+        .write_all(b"AES3")
+        .and_then(|_| output.write_all(crate::release::BUILD.as_bytes()))
+        .and_then(|_| output.flush())
+        .is_err()
+    {
+        return ExitCode::from(3);
+    }
     let mut next = 0u32;
     loop {
         let bytes = match frame(&mut input) {

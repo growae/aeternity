@@ -48,5 +48,8 @@ num-traits.workspace = true
 rocksdb.workspace = true
 rustix = { workspace = true, features = ["pty"] }
 
+[build-dependencies]
+sha2.workspace = true
+
 [lints]
 workspace = true

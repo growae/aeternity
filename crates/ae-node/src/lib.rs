@@ -8,5 +8,6 @@ pub mod dry_run_worker;
 pub mod http;
 pub mod hyperchain;
 pub mod pow;
+pub mod release;
 pub mod runtime;
 pub mod stratum;

@@ -38,7 +38,7 @@ impl Session {
         check(deadline)?;
         let mut command = Command::new(&settings.worker);
         command
-            .arg("--stdio-v2")
+            .arg("--stdio-v3")
             .env_clear()
             .stdin(Stdio::from(input_child))
             .stdout(Stdio::from(output_child))
@@ -53,8 +53,13 @@ impl Session {
             next: 0,
             failed: false,
         };
-        let bootstrap = json!({"version":2,"roots":settings.additional_roots.iter().map(|r|STANDARD.encode(r)).collect::<Vec<_>>(),"trust_paths":settings.trust_paths});
+        let bootstrap = json!({"version":3,"build":crate::release::BUILD,"roots":settings.additional_roots.iter().map(|r|STANDARD.encode(r)).collect::<Vec<_>>(),"trust_paths":settings.trust_paths});
         session.send(&bootstrap.to_string().into_bytes())?;
+        let mut identity = [0; 68];
+        session.read(&mut identity)?;
+        if &identity[..4] != b"AES3" || &identity[4..] != crate::release::BUILD.as_bytes() {
+            return Err(Failure::Unsupported("schema worker build mismatch"));
+        }
         Ok(session)
     }
     pub(in crate::configuration::custom) fn fetch(

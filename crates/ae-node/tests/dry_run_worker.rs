@@ -202,6 +202,8 @@ async fn production_worker_preserves_native_pipeline_results_profiles_and_retain
 
 #[path = "dry_run_worker/aevm.rs"]
 mod aevm;
+#[path = "dry_run_worker/build.rs"]
+mod build;
 #[path = "dry_run_worker/control.rs"]
 mod control;
 #[path = "dry_run_worker/failure.rs"]

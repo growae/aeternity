@@ -136,6 +136,9 @@ fn reply(id: u32, tag: u8, body: &[u8]) -> Vec<u8> {
 fn shell_bytes(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("\\{b:03o}")).collect()
 }
+fn identity() -> Vec<u8> {
+    [b"AES3".as_slice(), ae_node::release::BUILD.as_bytes()].concat()
+}
 
 #[test]
 fn worker_session_rejects_bad_frames_and_checks_final_exit() {
@@ -167,7 +170,7 @@ fn worker_session_rejects_bad_frames_and_checks_final_exit() {
             &format!(
                 "#!/bin/sh\necho $$ > '{}'\nprintf '{}'\n{ending}\n",
                 pid.display(),
-                shell_bytes(&bytes)
+                shell_bytes(&[identity(), bytes].concat())
             ),
         );
         let mut options = NetworkSettings::new(worker);
@@ -203,7 +206,7 @@ fn worker_session_shutdown_stops_descendants_and_has_a_drain_bound() {
                 "#!/bin/sh\necho $$ > '{}'\n/bin/sleep 30 >/dev/null &\necho $! > '{}'\nprintf '{}'\n/bin/cat >/dev/null\n{}\n",
                 leader.display(),
                 descendant.display(),
-                shell_bytes(&reply(0, 0, b"{}")),
+                shell_bytes(&[identity(), reply(0, 0, b"{}")].concat()),
                 if hang { "wait" } else { "exit 0" }
             ),
         );
@@ -231,6 +234,7 @@ struct Worker {
     child: Option<Child>,
     input: Option<PipeWriter>,
     output: PipeReader,
+    identified: bool,
 }
 impl Worker {
     fn new() -> Self {
@@ -239,7 +243,7 @@ impl Worker {
         fcntl_setfl(&output, fcntl_getfl(&output).unwrap() | OFlags::NONBLOCK).unwrap();
         let mut command = Command::new(env!("CARGO_BIN_EXE_ae-schema-fetch"));
         command
-            .arg("--stdio-v2")
+            .arg("--stdio-v3")
             .stdin(Stdio::from(child_input))
             .stdout(Stdio::from(child_output))
             .stderr(Stdio::null());
@@ -247,6 +251,7 @@ impl Worker {
             child: Some(Child::spawn(command).unwrap()),
             input: Some(input),
             output,
+            identified: false,
         }
     }
     fn write(&mut self, bytes: &[u8]) {
@@ -269,6 +274,12 @@ impl Worker {
         }
     }
     fn reply(&mut self) -> (u32, u8, Vec<u8>) {
+        if !self.identified {
+            let mut bytes = [0; 68];
+            self.read(&mut bytes);
+            assert_eq!(bytes.as_slice(), identity());
+            self.identified = true;
+        }
         let mut header = [0; 9];
         self.read(&mut header);
         let len = u32::from_be_bytes(header[5..].try_into().unwrap()) as usize;
@@ -312,7 +323,7 @@ fn frame(value: Value) -> Vec<u8> {
     [(bytes.len() as u32).to_be_bytes().as_slice(), &bytes].concat()
 }
 fn boot(paths: Value) -> Vec<u8> {
-    frame(json!({"version":2,"roots":[],"trust_paths":paths}))
+    frame(json!({"version":3,"build":ae_node::release::BUILD,"roots":[],"trust_paths":paths}))
 }
 fn request(id: u32, url: &str) -> Vec<u8> {
     frame(json!({"id":id,"url":url,"maximum":4096}))
@@ -373,4 +384,64 @@ fn actual_worker_checks_sequence_bounds_and_retries_unloaded_trust() {
     assert_eq!(worker.reply(), (2, 0, b"{}".to_vec()));
     let (status, bytes) = worker.finish();
     assert!(status.success() && bytes.is_empty());
+}
+
+#[test]
+fn mismatched_worker_builds_fail_before_fetch_and_cannot_be_negated() {
+    let dir = Directory::new();
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}/schema", listener.local_addr().unwrap());
+    let server = Server::new(
+        listener,
+        false,
+        BTreeMap::from([("/schema".into(), response(200, b"{}"))]),
+        vec![],
+    );
+    for bootstrap in [
+        json!({"version":2,"roots":[]}),
+        json!({"version":3,"roots":[]}),
+        json!({"version":3,"build":"0".repeat(64),"roots":[]}),
+    ] {
+        let mut worker = Worker::new();
+        worker.write(&[frame(bootstrap), request(0, &url)].concat());
+        let (status, output) = worker.finish();
+        assert_eq!(status.code(), Some(2));
+        assert!(output.is_empty());
+    }
+    assert!(server.requests.lock().unwrap().is_empty());
+    for (name, header) in [
+        (
+            "old",
+            [b"AES2".as_slice(), ae_node::release::BUILD.as_bytes()].concat(),
+        ),
+        ("short", identity()[..60].to_vec()),
+        ("mismatch", [b"AES3".as_slice(), &[b'0'; 64]].concat()),
+    ] {
+        for negate in [false, true] {
+            let path = dir.0.join(name);
+            let (bytes, ending) = if name == "short" {
+                (header.clone(), "exit 0")
+            } else {
+                (
+                    [header.clone(), reply(0, 0, b"{}")].concat(),
+                    "/bin/cat >/dev/null",
+                )
+            };
+            executable(
+                &path,
+                &format!("#!/bin/sh\nprintf '{}'\n{ending}\n", shell_bytes(&bytes)),
+            );
+            let reference = json!({"$ref":url});
+            let schema = if negate {
+                json!({"$schema":"http://json-schema.org/draft-04/schema#","not":reference})
+            } else {
+                reference
+            };
+            assert!(matches!(
+                dir.check(schema, json!({}), NetworkSettings::new(path)),
+                Err(Error::Unsupported(_))
+            ));
+        }
+    }
+    assert!(server.requests.lock().unwrap().is_empty());
 }
