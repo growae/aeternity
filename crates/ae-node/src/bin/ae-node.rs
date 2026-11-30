@@ -15,6 +15,13 @@ fn emit(value: serde_json::Value) -> io::Result<()> {
     writeln!(out)?;
     out.flush()
 }
+fn daemon_process(command: &Command) -> bool {
+    #[cfg(unix)]
+    if matches!(command, Command::SupervisorDaemon(..)) {
+        return true;
+    }
+    matches!(command, Command::DaemonChild(_))
+}
 fn main() -> ExitCode {
     if let Some(code) = ae_node::release::identity_command(ae_node::release::Binary::Node) {
         return code;
@@ -41,6 +48,8 @@ fn main() -> ExitCode {
                 ae_node::release::control::USAGE,
                 ae_node::release::daemon::USAGE
             );
+            #[cfg(unix)]
+            println!("\n{}", ae_node::release::supervision::USAGE);
             return ExitCode::SUCCESS;
         }
         Err(error) => {
@@ -56,13 +65,13 @@ fn main() -> ExitCode {
         }
         Ok(command) => command,
     };
-    if matches!(command, Command::DaemonChild(_))
+    if daemon_process(&command)
         && let Err(error) = ae_node::release::daemon::detach()
     {
         eprintln!("Cannot detach daemon: {error}");
         return ExitCode::FAILURE;
     }
-    if matches!(command, Command::DaemonChild(_))
+    if daemon_process(&command)
         && let Err(error) =
             emit(serde_json::json!({"event":"daemon_starting","pid":std::process::id()}))
     {
@@ -95,6 +104,27 @@ fn main() -> ExitCode {
                 let notification =
                     ae_node::release::daemon::Notification::connect(&args.notification).await?;
                 run::run(*args.runtime, Some(notification)).await
+            })
+            .map(|()| ExitCode::SUCCESS),
+        #[cfg(unix)]
+        Command::Supervise(args) => runtime
+            .block_on(ae_node::release::supervision::run(*args, None))
+            .map(|()| ExitCode::SUCCESS)
+            .map_err(Into::into),
+        #[cfg(unix)]
+        Command::SupervisorDaemon(args, path) => runtime
+            .block_on(async {
+                let notification = ae_node::release::daemon::Notification::connect(&path).await?;
+                ae_node::release::supervision::run(*args, Some(notification)).await
+            })
+            .map(|()| ExitCode::SUCCESS)
+            .map_err(Into::into),
+        #[cfg(unix)]
+        Command::SupervisedChild(args) => runtime
+            .block_on(async {
+                let monitor =
+                    ae_node::release::supervision::Node::connect(&args.notification).await?;
+                run::monitored(*args.runtime, monitor).await
             })
             .map(|()| ExitCode::SUCCESS),
         Command::Import(args) => runtime.block_on(import(*args)),

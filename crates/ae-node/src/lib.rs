@@ -13,3 +13,7 @@ mod private_socket;
 pub mod release;
 pub mod runtime;
 pub mod stratum;
+
+#[cfg(all(test, unix))]
+#[path = "../tests/common/admin_socket.rs"]
+mod test_socket;

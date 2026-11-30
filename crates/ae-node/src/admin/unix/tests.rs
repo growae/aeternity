@@ -1,10 +1,9 @@
 use super::*;
+use crate::test_socket as socket;
 use std::sync::{
     Arc,
     atomic::{AtomicUsize, Ordering},
 };
-#[path = "../../../tests/common/admin_socket.rs"]
-mod socket;
 
 #[tokio::test]
 async fn timed_out_and_disconnected_mutations_retain_work_and_capacity_until_completion() {

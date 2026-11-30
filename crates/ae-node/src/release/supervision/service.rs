@@ -1,0 +1,362 @@
+use super::*;
+use crate::release::{
+    control::{self, Action, Endpoint},
+    daemon::Notification,
+};
+use std::{
+    io::Write,
+    path::Path,
+    sync::{Arc, Mutex},
+};
+use tokio::sync::{mpsc, oneshot, watch};
+
+struct State {
+    pid: u32,
+    phase: &'static str,
+    generation: u64,
+    busy: bool,
+    stopping: bool,
+}
+impl State {
+    fn reply(&self, ok: bool) -> serde_json::Value {
+        serde_json::json!({"version":1,"ok":ok,"pid":self.pid,"supervisor_pid":std::process::id(),"generation":self.generation,"phase":self.phase})
+    }
+}
+struct Request {
+    action: Action,
+    reply: oneshot::Sender<serde_json::Value>,
+}
+#[derive(Clone)]
+struct Handle {
+    state: Arc<Mutex<State>>,
+    send: mpsc::Sender<Request>,
+    stop: mpsc::Sender<Request>,
+}
+impl Endpoint for Handle {
+    async fn request(&self, action: Action) -> serde_json::Value {
+        let receive = {
+            let mut state = self.state.lock().unwrap();
+            if state.phase == "closed" {
+                return state.reply(false);
+            }
+            if matches!(action, Action::Ping | Action::Pid) {
+                return state.reply(state.phase == "ready" && !state.stopping);
+            }
+            if state.stopping || (action != Action::Stop && (state.busy || state.phase != "ready"))
+            {
+                return state.reply(false);
+            }
+            let (reply, receive) = oneshot::channel();
+            let sender = if action == Action::Stop {
+                &self.stop
+            } else {
+                &self.send
+            };
+            if sender.try_send(Request { action, reply }).is_err() {
+                return state.reply(false);
+            }
+            if action == Action::Stop {
+                state.stopping = true;
+            } else {
+                state.busy = true;
+            }
+            receive
+        };
+        receive
+            .await
+            .unwrap_or_else(|_| self.state.lock().unwrap().reply(false))
+    }
+}
+struct Owner {
+    handle: Handle,
+    requests: mpsc::Receiver<Request>,
+    stops: mpsc::Receiver<Request>,
+}
+impl Owner {
+    fn new() -> Self {
+        let (send, requests) = mpsc::channel(1);
+        let (stop, stops) = mpsc::channel(1);
+        Self {
+            handle: Handle {
+                state: Arc::new(Mutex::new(State {
+                    pid: std::process::id(),
+                    phase: "starting",
+                    generation: 0,
+                    busy: false,
+                    stopping: false,
+                })),
+                send,
+                stop,
+            },
+            requests,
+            stops,
+        }
+    }
+    fn phase(&self, phase: &'static str, pid: Option<u32>) {
+        let mut state = self.handle.state.lock().unwrap();
+        state.phase = phase;
+        if let Some(pid) = pid {
+            state.pid = pid;
+        }
+    }
+    fn ready(&self) -> io::Result<()> {
+        let mut state = self.handle.state.lock().unwrap();
+        state.phase = "ready";
+        state.generation = state
+            .generation
+            .checked_add(1)
+            .ok_or_else(|| io::Error::other("supervised generation exhausted"))?;
+        state.busy = !self.requests.is_empty();
+        Ok(())
+    }
+    fn reply(&self, request: Request, ok: bool, uncertain: bool) {
+        let mut value = self.handle.state.lock().unwrap().reply(ok);
+        if uncertain {
+            value["uncertain"] = true.into();
+        }
+        let _ = request.reply.send(value);
+    }
+    fn stop(&mut self, request: Option<Request>) {
+        {
+            let mut state = self.handle.state.lock().unwrap();
+            state.phase = "stopping";
+            state.stopping = true;
+            state.busy = true;
+        }
+        // Commit the terminal intent before the acknowledgement and before
+        // signalling the child. A crash during teardown cannot re-enable it.
+        if let Some(request) = request {
+            self.reply(request, true, false);
+        }
+        self.discard();
+    }
+    fn discard(&mut self) {
+        while let Ok(request) = self.requests.try_recv() {
+            self.reply(request, false, false);
+        }
+    }
+    fn close(&mut self) {
+        self.stop(None);
+        self.phase("closed", None);
+        while let Ok(request) = self.stops.try_recv() {
+            self.reply(request, false, false);
+        }
+    }
+}
+impl Drop for Owner {
+    fn drop(&mut self) {
+        self.close();
+    }
+}
+fn event(name: &str, pid: u32, detail: &str) -> io::Result<()> {
+    let mut out = io::stdout().lock();
+    serde_json::to_writer(
+        &mut out,
+        &serde_json::json!({"event":name,"pid":pid,"supervisor_pid":std::process::id(),"detail":detail}),
+    )?;
+    writeln!(out)?;
+    out.flush()
+}
+enum End {
+    Stop,
+    Fault(&'static str),
+    Reboot,
+}
+
+pub async fn run(arguments: Arguments, mut notification: Option<Notification>) -> io::Result<()> {
+    if arguments.policy.startup.is_zero() {
+        return Err(io::Error::new(
+            io::ErrorKind::TimedOut,
+            "supervisor startup timeout before spawning",
+        ));
+    }
+    let mut terminate = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
+    let mut interrupt = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::interrupt())?;
+    let mut owner = Owner::new();
+    let public = arguments.runtime.control_socket.as_ref().unwrap();
+    let control = control::Server::bind_endpoint(public, owner.handle.clone())?;
+    let parent = std::fs::canonicalize(
+        public
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .unwrap_or(Path::new(".")),
+    )?;
+    let (target, targets) = watch::channel(None);
+    let proxy = arguments
+        .runtime
+        .admin_socket
+        .as_ref()
+        .map(|p| proxy::Proxy::bind(p, targets))
+        .transpose()?;
+    let mut child = None;
+    let result=async {
+        let mut budget=Budget::new(&arguments.policy);
+        let mut launched=false;
+        loop {
+            tokio::select! {
+                biased;
+                _=terminate.recv()=>{owner.stop(None);return Ok(());},
+                _=interrupt.recv()=>{owner.stop(None);return Ok(());},
+                request=owner.stops.recv()=>{owner.stop(request);return Ok(());},
+                _=tokio::task::yield_now()=>(),
+            }
+            owner.phase("starting",None);
+            child=Some(process::Process::spawn(&arguments,&parent)?);
+            let current=child.as_mut().unwrap();let pid=current.id();owner.phase("starting",Some(pid));
+            event("supervised_starting",pid,"")?;
+            let mut ready=0;
+            let mut transition_deadline=Some(Instant::now()+arguments.policy.startup);
+            let mut end=loop {
+                // Accept stop before inspecting exit or consuming any recovery budget.
+                if let Ok(request)=owner.stops.try_recv(){owner.stop(Some(request));break End::Stop;}
+                if let Some(status)=current.status()? {
+                    let observed=current.finish_monitor().await;
+                    if status && observed.is_ok() && current.state.borrow().orderly {break End::Stop;}
+                    break End::Fault("child exited");
+                }
+                let observed=current.state.borrow().clone();
+                if observed.orderly {break End::Stop;}
+                if observed.ready>ready {
+                    ready=observed.ready;transition_deadline=None;owner.ready()?;
+                    target.send_replace(arguments.runtime.admin_socket.as_ref().map(|_|current.admin()));
+                    event("supervised_ready",pid,"")?;
+                    if let Some(handoff)=notification.take(){
+                        tokio::select! {
+                            biased;
+                            _=terminate.recv()=>{owner.stop(None);break End::Stop;},
+                            _=interrupt.recv()=>{owner.stop(None);break End::Stop;},
+                            request=owner.stops.recv()=>{owner.stop(request);break End::Stop;},
+                            result=handoff.ready()=>result?,
+                        }
+                    }
+                    launched=true;
+                }
+                if control.is_finished() || proxy.as_ref().is_some_and(|p|p.is_finished()){return Err(io::Error::other("supervisor service stopped unexpectedly"));}
+                if transition_deadline.is_some_and(|end|Instant::now()>=end){break End::Fault("child startup or restart timed out");}
+                if Instant::now().duration_since(observed.beat)>=arguments.policy.watchdog {break End::Fault("child heartbeat timed out");}
+                if current.state.has_changed().is_err() && !observed.orderly {break End::Fault("child monitor closed");}
+                // An orderly marker is followed by bounded process exit, not an
+                // unbounded exception to the watchdog.
+                tokio::select! {
+                    biased;
+                    _=terminate.recv()=>{owner.stop(None);break End::Stop;},
+                    _=interrupt.recv()=>{owner.stop(None);break End::Stop;},
+                    request=owner.stops.recv()=>{owner.stop(request);break End::Stop;},
+                    Some(request)=owner.requests.recv()=>{
+                        if request.action==Action::Reboot {
+                            owner.phase("rebooting",None);owner.reply(request,true,false);break End::Reboot;
+                        }
+                        owner.phase("restarting",None);target.send_replace(None);
+                        transition_deadline=Some(Instant::now()+arguments.policy.startup);
+                        let response=tokio::time::timeout(Duration::from_secs(1),control::exchange(&current.control(),Action::Restart)).await;
+                        match response {
+                            Ok(Ok(value)) if value["ok"]==false=>{
+                                owner.phase("ready",None);owner.handle.state.lock().unwrap().busy=false;transition_deadline=None;
+                                target.send_replace(arguments.runtime.admin_socket.as_ref().map(|_|current.admin()));owner.reply(request,false,false);
+                            },
+                            Ok(Ok(_))=>owner.reply(request,true,false),
+                            _=>owner.reply(request,true,true),
+                        }
+                    },
+                    _=tokio::time::sleep(Duration::from_millis(10))=>(),
+                }
+            };
+            target.send_replace(None);
+            owner.phase(match &end {End::Stop=>"stopping",End::Fault(_)=>"recovering",End::Reboot=>"rebooting"},None);
+            // Unaccepted commands addressed to the departed generation must
+            // not be delivered to a replacement after recovery.
+            owner.discard();
+            {
+                let cleanup=current.stop(arguments.policy.grace);
+                tokio::pin!(cleanup);
+                loop {
+                    tokio::select! {
+                        biased;
+                        _=terminate.recv()=>{owner.stop(None);end=End::Stop;},
+                        _=interrupt.recv()=>{owner.stop(None);end=End::Stop;},
+                        request=owner.stops.recv()=>{owner.stop(request);end=End::Stop;},
+                        result=cleanup.as_mut()=>{result?;break;},
+                    }
+                }
+            }
+            drop(child.take());
+            match end {
+                End::Stop=>{owner.stop(None);return Ok(());},
+                End::Reboot=>{event("supervised_reboot",pid,"")?;},
+                End::Fault(reason)=>{
+                    event("supervised_failure",pid,reason)?;
+                    if !launched || !budget.admit(Instant::now()){return Err(io::Error::other(format!("{reason}; supervision recovery limit reached")));}
+                    owner.phase("backoff",None);
+                    tokio::select! {
+                        biased;
+                        _=terminate.recv()=>{owner.stop(None);return Ok(());},
+                        _=interrupt.recv()=>{owner.stop(None);return Ok(());},
+                        request=owner.stops.recv()=>{owner.stop(request);return Ok(());},
+                        _=tokio::time::sleep(arguments.policy.backoff)=>(),
+                    }
+                }
+            }
+        }
+    }.await;
+    owner.close();
+    target.send_replace(None);
+    if let Some(mut child) = child.take() {
+        let _ = child.stop(arguments.policy.grace).await;
+    }
+    let control_result = control.join().await;
+    let proxy_result = match proxy {
+        Some(proxy) => proxy.join().await,
+        None => Ok(()),
+    };
+    result?;
+    control_result?;
+    proxy_result
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[tokio::test]
+    async fn stop_overtakes_queued_restart_and_survives_requester_disconnect() {
+        for disconnect in [false, true] {
+            let mut owner = Owner::new();
+            owner.ready().unwrap();
+            let handle = owner.handle.clone();
+            let restart = tokio::spawn(async move { handle.request(Action::Restart).await });
+            while owner.requests.is_empty() {
+                tokio::task::yield_now().await;
+            }
+            let handle = owner.handle.clone();
+            let stop = tokio::spawn(async move { handle.request(Action::Stop).await });
+            while owner.stops.is_empty() {
+                tokio::task::yield_now().await;
+            }
+            if disconnect {
+                stop.abort();
+            }
+            let request = owner.stops.try_recv().unwrap();
+            owner.stop(Some(request));
+            assert_eq!(restart.await.unwrap()["ok"], false);
+            if !disconnect {
+                assert_eq!(stop.await.unwrap()["ok"], true);
+            } else {
+                let _ = stop.await;
+            }
+            assert!(owner.handle.state.lock().unwrap().stopping);
+            assert_eq!(owner.handle.request(Action::Reboot).await["ok"], false);
+            assert_eq!(owner.handle.request(Action::Stop).await["ok"], false);
+        }
+        let mut owner = Owner::new();
+        owner.ready().unwrap();
+        let handle = owner.handle.clone();
+        let restart = tokio::spawn(async move { handle.request(Action::Restart).await });
+        while owner.requests.is_empty() {
+            tokio::task::yield_now().await;
+        }
+        owner.phase("recovering", None);
+        owner.discard();
+        assert_eq!(restart.await.unwrap()["ok"], false);
+        owner.ready().unwrap();
+        assert!(owner.requests.is_empty());
+    }
+}

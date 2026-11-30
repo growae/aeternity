@@ -33,6 +33,9 @@ pub struct Server {
 }
 impl Server {
     pub fn bind(path: &Path, control: Handle) -> io::Result<Self> {
+        Self::bind_endpoint(path, control)
+    }
+    pub(crate) fn bind_endpoint(path: &Path, control: impl Endpoint) -> io::Result<Self> {
         let bound = Bound::bind(path)?;
         let (stop, mut stopped) = watch::channel(false);
         let task = tokio::spawn(async move {
@@ -75,7 +78,7 @@ impl Drop for Server {
         self.stop.send_replace(true);
     }
 }
-async fn serve(mut socket: UnixStream, control: Handle, mut stopped: watch::Receiver<bool>) {
+async fn serve(mut socket: UnixStream, control: impl Endpoint, mut stopped: watch::Receiver<bool>) {
     if *stopped.borrow() {
         return;
     }
@@ -98,6 +101,26 @@ async fn serve(mut socket: UnixStream, control: Handle, mut stopped: watch::Rece
         _=stopped.changed()=>return,
     };
     let _ = tokio::time::timeout(IO_TIMEOUT, write(&mut socket, &response)).await;
+}
+// A submission is never retried: an I/O failure can hide an accepted mutation.
+pub(crate) async fn exchange(path: &Path, action: Action) -> io::Result<serde_json::Value> {
+    tokio::time::timeout(IO_TIMEOUT, async {
+        let mut socket = UnixStream::connect(path).await?;
+        if peer_uid(&socket)? != rustix::process::geteuid().as_raw() {
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                "control peer uid mismatch",
+            ));
+        }
+        write(&mut socket, &serde_json::json!([1, action.name()])).await?;
+        let response = read(&mut socket).await?;
+        if response["version"] != 1 || !response["ok"].is_boolean() {
+            return Err(invalid("invalid control response"));
+        }
+        Ok(response)
+    })
+    .await
+    .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "control exchange timed out"))?
 }
 async fn request(arguments: &Arguments) -> io::Result<()> {
     let mut attempted = false;
@@ -135,10 +158,20 @@ async fn request(arguments: &Arguments) -> io::Result<()> {
                 "node control unavailable or transition already in progress",
             ));
         }
+        if response["uncertain"] == true {
+            return Err(io::Error::other("child acknowledgement was not received"));
+        }
         match arguments.action {
             Action::Ping => writeln!(io::stdout().lock(), "pong")?,
             Action::Pid => writeln!(io::stdout().lock(), "{pid}")?,
             Action::Stop => {
+                let pid = match response.get("supervisor_pid") {
+                    Some(value) => value
+                        .as_u64()
+                        .filter(|n| *n > 0 && *n <= i32::MAX as u64)
+                        .ok_or_else(|| invalid("invalid supervisor PID"))?,
+                    None => pid,
+                };
                 let pid = rustix::process::Pid::from_raw(pid as i32).unwrap();
                 loop {
                     match rustix::process::test_kill_process(pid) {

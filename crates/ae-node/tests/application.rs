@@ -575,3 +575,6 @@ mod on_demand;
 mod release;
 #[path = "application/startup.rs"]
 mod startup;
+
+#[path = "application/supervision.rs"]
+mod supervision;

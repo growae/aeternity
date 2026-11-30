@@ -9,6 +9,8 @@ pub const SOURCE: &str = env!("AE_RUNTIME_SOURCE");
 pub const TARGET: &str = env!("AE_RUNTIME_TARGET");
 pub mod control;
 pub mod daemon;
+#[cfg(unix)]
+pub mod supervision;
 
 #[derive(Clone, Copy)]
 pub enum Binary {

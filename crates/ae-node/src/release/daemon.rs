@@ -11,13 +11,15 @@ mod unsupported;
 #[cfg(not(unix))]
 pub use unsupported::{Notification, detach, launch};
 
-pub const USAGE: &str = "ae-node start|daemon --daemon-log FILE --control-socket PATH [--startup-timeout MILLISECONDS] <foreground runtime options>\nStarts a detached node with no terminal input and appends stdout/stderr to a private regular log file. The control socket's parent directory must already be private and owned by the current user. Startup succeeds after runtime readiness and a private child handoff. Default startup timeout: 60000 ms; failed or cancelled startup joins the child. This mode does not install a watchdog or relaunch after reboot/crash.";
+pub const USAGE: &str = "ae-node start|daemon --daemon-log FILE --control-socket PATH [--startup-timeout MILLISECONDS] <foreground runtime options>\nStarts a detached node with no terminal input and appends stdout/stderr to a private regular log file. The control socket's parent directory must already be private and owned by the current user. Startup succeeds after runtime readiness and a private child handoff. Default startup timeout: 60000 ms; failed or cancelled startup joins the child. By default this mode has no watchdog and does not relaunch after reboot/crash. On Unix, --supervise true enables optional process supervision; see supervise options.";
 
 #[derive(Debug)]
 pub struct Arguments {
     pub runtime: Box<Runtime>,
     pub log: PathBuf,
     pub timeout: Duration,
+    pub supervised: bool,
+    pub shutdown_grace: Duration,
     raw: Vec<OsString>,
 }
 fn invalid(message: &'static str) -> io::Error {
@@ -35,12 +37,22 @@ impl Arguments {
         let mut raw = Vec::new();
         let mut log = None;
         let mut timeout = None;
+        let mut supervised = None;
         while let Some(option) = args.next() {
             let value = args
                 .next()
                 .filter(|v| !v.is_empty())
                 .ok_or_else(|| invalid("missing daemon option value"))?;
-            if option == "--daemon-log" {
+            if option == "--supervise" {
+                let value = match value.to_str() {
+                    Some("true") => true,
+                    Some("false") => false,
+                    _ => return Err(invalid("invalid supervise value")),
+                };
+                if supervised.replace(value).is_some() {
+                    return Err(invalid("duplicate supervise option"));
+                }
+            } else if option == "--daemon-log" {
                 if log.replace(PathBuf::from(value)).is_some() {
                     return Err(invalid("duplicate daemon log"));
                 }
@@ -61,7 +73,23 @@ impl Arguments {
                 raw.extend([option, value]);
             }
         }
-        let runtime = runtime(raw.clone())?;
+        let supervised = supervised.unwrap_or(false);
+        let (runtime, shutdown_grace) = if supervised {
+            #[cfg(unix)]
+            {
+                let args = crate::release::supervision::Arguments::parse(raw.clone())?;
+                (args.runtime, args.policy.grace + Duration::from_secs(2))
+            }
+            #[cfg(not(unix))]
+            {
+                return Err(io::Error::new(
+                    io::ErrorKind::Unsupported,
+                    "supervision requires Unix",
+                ));
+            }
+        } else {
+            (runtime(raw.clone())?, Duration::from_secs(5))
+        };
         if runtime.control_socket.is_none() {
             return Err(invalid("daemon requires --control-socket PATH"));
         }
@@ -69,6 +97,8 @@ impl Arguments {
             runtime,
             log: log.ok_or_else(|| invalid("daemon requires --daemon-log FILE"))?,
             timeout: timeout.unwrap_or(Duration::from_secs(60)),
+            supervised,
+            shutdown_grace,
             raw,
         })
     }

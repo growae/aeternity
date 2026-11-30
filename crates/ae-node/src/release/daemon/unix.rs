@@ -12,7 +12,6 @@ use tokio::{
 };
 
 const HEADER: &[u8; 4] = b"AED1";
-const GRACE: Duration = Duration::from_secs(5);
 
 pub fn detach() -> io::Result<()> {
     rustix::process::setsid().map(|_| ()).map_err(Into::into)
@@ -52,9 +51,6 @@ struct Owned(Option<Child>);
 impl Owned {
     fn child(&mut self) -> &mut Child {
         self.0.as_mut().unwrap()
-    }
-    async fn cancel(&mut self) {
-        self.cancel_with(GRACE).await;
     }
     async fn cancel_with(&mut self, grace: Duration) {
         if self.child().try_wait().ok().flatten().is_some() {
@@ -131,13 +127,22 @@ pub async fn launch(arguments: Arguments) -> io::Result<Child> {
     let log = log(&arguments.log)?;
     let mut command = std::process::Command::new(std::env::current_exe()?);
     command
-        .arg("__daemon-child")
+        .arg(if arguments.supervised {
+            "__supervisor-daemon"
+        } else {
+            "__daemon-child"
+        })
         .arg("--notify")
         .arg(&bound.path.path)
         .args(&arguments.raw)
         .stdin(Stdio::null())
         .stdout(log.try_clone()?)
         .stderr(log);
+    if arguments.supervised {
+        command
+            .arg("--startup-timeout")
+            .arg(arguments.timeout.as_millis().to_string());
+    }
     let mut owned = Owned(Some(command.spawn()?));
     let pid = owned.child().id();
     let result = tokio::time::timeout(arguments.timeout, async {
@@ -167,7 +172,7 @@ pub async fn launch(arguments: Arguments) -> io::Result<Child> {
     match result {
         Ok(()) => Ok(owned.0.take().unwrap()),
         Err(error) => {
-            owned.cancel().await;
+            owned.cancel_with(arguments.shutdown_grace).await;
             Err(io::Error::new(
                 error.kind(),
                 format!("{error}; inspect daemon log {}", arguments.log.display()),

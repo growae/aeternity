@@ -13,6 +13,12 @@ pub enum Command {
     Control(crate::release::control::Arguments),
     Daemon(Box<crate::release::daemon::Arguments>),
     DaemonChild(crate::release::daemon::ChildArguments),
+    #[cfg(unix)]
+    Supervise(Box<crate::release::supervision::Arguments>),
+    #[cfg(unix)]
+    SupervisedChild(crate::release::daemon::ChildArguments),
+    #[cfg(unix)]
+    SupervisorDaemon(Box<crate::release::supervision::Arguments>, PathBuf),
     Cli(crate::cli::session::Arguments),
     Admin(Box<crate::admin::Arguments>),
     Run(Box<Arguments>),
@@ -45,6 +51,36 @@ struct Loaded {
 impl Command {
     pub fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Self, Error> {
         let mut args: Vec<_> = args.into_iter().collect();
+        #[cfg(unix)]
+        if args.first().is_some_and(|s| s == "supervise") {
+            if args.len() == 2 && matches!(args[1].to_str(), Some("--help" | "-h")) {
+                return Ok(Self::Help);
+            }
+            return crate::release::supervision::Arguments::parse(args.into_iter().skip(1))
+                .map(|a| Self::Supervise(Box::new(a)))
+                .map_err(|e| Error::at("supervision arguments", e));
+        }
+        #[cfg(unix)]
+        if args.first().is_some_and(|s| s == "__supervised-child") {
+            return crate::release::daemon::ChildArguments::parse(args.into_iter().skip(1))
+                .map(Self::SupervisedChild)
+                .map_err(|e| Error::at("supervised child arguments", e));
+        }
+        #[cfg(unix)]
+        if args.first().is_some_and(|s| s == "__supervisor-daemon") {
+            if args.get(1).is_none_or(|s| s != "--notify")
+                || args.get(2).is_none_or(|s| s.is_empty())
+            {
+                return Err(Error::at(
+                    "supervisor daemon arguments",
+                    "missing notification",
+                ));
+            }
+            let notification = PathBuf::from(&args[2]);
+            return crate::release::supervision::Arguments::parse(args.into_iter().skip(3))
+                .map(|a| Self::SupervisorDaemon(Box::new(a), notification))
+                .map_err(|e| Error::at("supervisor daemon arguments", e));
+        }
         if args.first().is_some_and(|s| s == "start" || s == "daemon") {
             if args.len() == 2 && matches!(args[1].to_str(), Some("-h" | "--help")) {
                 return Ok(Self::Help);

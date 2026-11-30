@@ -1,0 +1,89 @@
+{
+  "cases": [
+    {
+      "action": "stop",
+      "relaunched": false,
+      "applications": 1,
+      "same_pid_across_application_restart": false,
+      "same_heart_across_application_restart": false,
+      "first_stop_entered": true,
+      "first_stop_completed": true,
+      "original_exit": 0,
+      "relay_count": 0,
+      "relaunch_overflow": false
+    },
+    {
+      "action": "restart",
+      "relaunched": false,
+      "applications": 2,
+      "same_pid_across_application_restart": true,
+      "same_heart_across_application_restart": true,
+      "first_stop_entered": true,
+      "first_stop_completed": true,
+      "original_exit": 0,
+      "relay_count": 0,
+      "relaunch_overflow": false
+    },
+    {
+      "action": "reboot",
+      "relaunched": true,
+      "applications": 2,
+      "same_pid_across_application_restart": false,
+      "same_heart_across_application_restart": false,
+      "first_stop_entered": true,
+      "first_stop_completed": true,
+      "original_exit": 0,
+      "relay_count": 1,
+      "relaunch_overflow": false
+    },
+    {
+      "action": "kill",
+      "relaunched": true,
+      "applications": 2,
+      "same_pid_across_application_restart": false,
+      "same_heart_across_application_restart": false,
+      "first_stop_entered": false,
+      "first_stop_completed": false,
+      "original_exit": -9,
+      "relay_count": 1,
+      "relaunch_overflow": false
+    },
+    {
+      "action": "term",
+      "relaunched": false,
+      "applications": 1,
+      "same_pid_across_application_restart": false,
+      "same_heart_across_application_restart": false,
+      "first_stop_entered": true,
+      "first_stop_completed": true,
+      "original_exit": 0,
+      "relay_count": 0,
+      "relaunch_overflow": false
+    },
+    {
+      "action": "stall",
+      "relaunched": true,
+      "applications": 2,
+      "same_pid_across_application_restart": false,
+      "same_heart_across_application_restart": false,
+      "first_stop_entered": false,
+      "first_stop_completed": false,
+      "original_exit": -9,
+      "relay_count": 1,
+      "relaunch_overflow": false
+    },
+    {
+      "action": "stop_then_kill",
+      "relaunched": true,
+      "applications": 2,
+      "same_pid_across_application_restart": false,
+      "same_heart_across_application_restart": false,
+      "first_stop_entered": true,
+      "first_stop_completed": false,
+      "original_exit": -9,
+      "relay_count": 1,
+      "relaunch_overflow": false
+    }
+  ],
+  "heartbeat_timeout_seconds": 11
+}

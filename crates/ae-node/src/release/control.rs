@@ -17,7 +17,20 @@ mod unsupported;
 #[cfg(not(unix))]
 pub use unsupported::{Server, execute};
 
-pub const USAGE: &str = "ae-node ping|pid|stop|restart|reboot --socket PATH [-t MILLISECONDS]\nEnable the private control socket with --control-socket PATH. Restart joins the current runtime and opens a fresh generation in the same process. Stop waits for process exit; reboot requests shutdown without waiting (relaunch requires an external supervisor). The default timeout is 60000 ms. A timed-out or disconnected mutation may still take effect; do not retry automatically.";
+#[cfg(unix)]
+pub(crate) trait Endpoint: Clone + Send + Sync + 'static {
+    fn request(&self, action: Action) -> impl Future<Output = serde_json::Value> + Send;
+}
+#[cfg(unix)]
+impl Endpoint for Handle {
+    async fn request(&self, action: Action) -> serde_json::Value {
+        self.request(action).await
+    }
+}
+#[cfg(unix)]
+pub(crate) use unix::exchange;
+
+pub const USAGE: &str = "ae-node ping|pid|stop|restart|reboot --socket PATH [-t MILLISECONDS]\nEnable the private control socket with --control-socket PATH. Restart joins the current runtime and opens a fresh generation in the same process. Stop waits for process exit, including the supervisor when present. Reboot requests shutdown without waiting; relaunch requires a supervisor (supervise or start --supervise true). The default timeout is 60000 ms. A timed-out or disconnected mutation may still take effect; do not retry automatically.";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Action {

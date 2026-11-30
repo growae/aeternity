@@ -14,17 +14,66 @@ struct Launch {
 
 pub(super) async fn run(
     arguments: application::command::Arguments,
+    notification: Option<ae_node::release::daemon::Notification>,
+) -> Result<()> {
+    inner(arguments, notification, Progress::default()).await
+}
+#[derive(Default)]
+struct Progress {
+    #[cfg(unix)]
+    monitor: Option<ae_node::release::supervision::Node>,
+}
+impl Progress {
+    async fn ready(&self) -> std::io::Result<()> {
+        #[cfg(unix)]
+        if let Some(monitor) = &self.monitor {
+            monitor.ready().await?;
+        }
+        Ok(())
+    }
+}
+#[cfg(unix)]
+pub(super) async fn monitored(
+    arguments: application::command::Arguments,
+    monitor: ae_node::release::supervision::Node,
+) -> Result<()> {
+    inner(
+        arguments,
+        None,
+        Progress {
+            monitor: Some(monitor),
+        },
+    )
+    .await
+}
+async fn inner(
+    arguments: application::command::Arguments,
     mut notification: Option<ae_node::release::daemon::Notification>,
+    progress: Progress,
 ) -> Result<()> {
     #[cfg(unix)]
     let mut terminate = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
     #[cfg(unix)]
     let mut interrupt = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::interrupt())?;
+    #[cfg(unix)]
+    let mut lost = progress.monitor.as_ref().map(|m| m.loss());
+    let supervisor_lost = async {
+        #[cfg(unix)]
+        if let Some(lost) = &mut lost {
+            while !*lost.borrow_and_update() {
+                if lost.changed().await.is_err() {
+                    break;
+                }
+            }
+            return;
+        }
+        std::future::pending::<()>().await;
+    };
     let shutdown = async {
         #[cfg(unix)]
-        tokio::select! { _ = terminate.recv() => (), _ = interrupt.recv() => () }
+        tokio::select! { _ = terminate.recv() => (), _ = interrupt.recv() => (), _ = supervisor_lost => () }
         #[cfg(not(unix))]
-        let _ = tokio::signal::ctrl_c().await;
+        tokio::select! {_ = tokio::signal::ctrl_c()=>(), _ = supervisor_lost=>()}
     };
     tokio::pin!(shutdown);
     let launch = Launch {
@@ -47,6 +96,7 @@ pub(super) async fn run(
                 &mut owner,
                 control.as_ref(),
                 &mut notification,
+                &progress,
                 shutdown.as_mut(),
             )
             .await?
@@ -67,6 +117,13 @@ pub(super) async fn run(
         Some(server) => server.join().await,
         None => Ok(()),
     };
+    #[cfg(unix)]
+    if let Some(monitor) = progress.monitor {
+        let notified = monitor.finish(result.is_ok() && joined.is_ok()).await;
+        if result.is_ok() && joined.is_ok() {
+            notified?;
+        }
+    }
     result?;
     joined?;
     Ok(())
@@ -76,6 +133,7 @@ async fn generation<F: Future<Output = ()>>(
     owner: &mut control::Owner,
     control: Option<&control::Server>,
     notification: &mut Option<ae_node::release::daemon::Notification>,
+    progress: &Progress,
     mut shutdown: Pin<&mut F>,
 ) -> Result<bool> {
     let mut listener = launch
@@ -124,6 +182,13 @@ async fn generation<F: Future<Output = ()>>(
                     biased;
                     _ = shutdown.as_mut() => Err(std::io::Error::new(std::io::ErrorKind::Interrupted,"daemon startup interrupted")),
                     result = notification.ready() => result,
+                };
+            }
+            if ready.is_ok() {
+                ready = tokio::select! {
+                    biased;
+                    _=shutdown.as_mut()=>Err(std::io::Error::new(std::io::ErrorKind::Interrupted,"supervised startup interrupted")),
+                    result=progress.ready()=>result,
                 };
             }
             if let Err(error) = ready {

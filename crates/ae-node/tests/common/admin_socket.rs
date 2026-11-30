@@ -9,8 +9,9 @@ impl Directory {
         static NEXT: AtomicU64 = AtomicU64::new(0);
         // macOS's per-user temporary path can exceed sockaddr_un.sun_path.
         let path = PathBuf::from("/tmp").join(format!(
-            "ae-admin-{}-{}",
+            "ae-admin-{}-{:016x}-{}",
             std::process::id(),
+            rand::random::<u64>(),
             NEXT.fetch_add(1, Ordering::Relaxed)
         ));
         std::fs::DirBuilder::new()
