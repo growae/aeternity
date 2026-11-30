@@ -58,7 +58,7 @@ impl Family {
         }
     }
 }
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct PowPreparation {
     // None uses the resolved governance setting. Some is an explicit embedding
     // override; the active rule, not the unused configuration, is reported.
@@ -70,7 +70,7 @@ pub struct PowPreparation {
     pub importer: chain::Config,
     pub snapshots: ae_storage::snapshots::Config,
 }
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct Preparation {
     pub pow: PowPreparation,
     pub hyperchain: hc::Limits,

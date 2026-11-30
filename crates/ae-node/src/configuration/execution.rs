@@ -221,6 +221,7 @@ impl Default for Resources {
         }
     }
 }
+#[derive(Clone)]
 pub struct Bound {
     execution: Owned,
     fingerprint: Hash256,

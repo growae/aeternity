@@ -573,6 +573,8 @@ mod miners;
 mod on_demand;
 #[path = "application/release.rs"]
 mod release;
+#[path = "application/staging.rs"]
+mod staging;
 #[path = "application/startup.rs"]
 mod startup;
 

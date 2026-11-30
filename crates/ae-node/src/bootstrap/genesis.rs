@@ -28,6 +28,7 @@ pub struct Input {
     pub hash: Hash256,
     pub bytes: usize,
 }
+#[derive(Clone)]
 pub struct Prepared {
     settings: Settings,
     trees: Trees,

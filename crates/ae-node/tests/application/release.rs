@@ -38,6 +38,9 @@ fn relocated_release_uses_matching_sibling_workers_without_path_lookup() {
             assert!(Instant::now() < deadline);
             match listener.accept() {
                 Ok((mut socket, _)) => {
+                    // Accepted sockets can inherit the listener's nonblocking
+                    // mode on Darwin. This bounded fixture reads synchronously.
+                    socket.set_nonblocking(false).unwrap();
                     socket
                         .set_read_timeout(Some(Duration::from_secs(3)))
                         .unwrap();

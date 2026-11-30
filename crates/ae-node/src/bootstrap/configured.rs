@@ -26,6 +26,7 @@ pub enum Error {
     Execution(execution::Error),
     Genesis(genesis::Error),
 }
+#[derive(Clone)]
 pub struct Prepared {
     persistence: Persistence,
     dry_run: std::sync::Arc<crate::dry_run_worker::pipeline::configuration::Settings>,

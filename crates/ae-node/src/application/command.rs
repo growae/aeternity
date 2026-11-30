@@ -226,19 +226,27 @@ impl Command {
     }
 }
 impl Arguments {
+    pub fn stage(
+        self,
+        cwd: &Path,
+        environment: &BTreeMap<OsString, OsString>,
+        executable: &Path,
+    ) -> Result<super::Plan, Error> {
+        let loaded = self.load(cwd, environment, executable)?;
+        super::Plan::load(
+            &loaded.configuration,
+            loaded.context,
+            &loaded.specification,
+            loaded.options,
+        )
+    }
     pub fn prepare(
         self,
         cwd: &Path,
         environment: &BTreeMap<OsString, OsString>,
         executable: &Path,
     ) -> Result<Prepared, Error> {
-        let loaded = self.load(cwd, environment, executable)?;
-        Prepared::load(
-            &loaded.configuration,
-            loaded.context,
-            &loaded.specification,
-            loaded.options,
-        )
+        self.stage(cwd, environment, executable)?.open()
     }
     fn load(
         self,
