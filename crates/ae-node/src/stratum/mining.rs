@@ -565,6 +565,7 @@ fn outcome(
                 chain::Error::Stale => Rejection::Stale,
                 chain::Error::Policy { .. }
                 | chain::Error::BlockedByWhitelist
+                | chain::Error::SpecialConsensusActive
                 | chain::Error::Refused(_) => Rejection::Policy,
                 chain::Error::Hash
                 | chain::Error::Block(_)

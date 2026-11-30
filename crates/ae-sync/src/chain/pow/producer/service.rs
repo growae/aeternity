@@ -398,6 +398,7 @@ impl<O: MapOrder + Clone + Send + Sync + 'static> Service<O> {
                 break;
             }
             revision = change.revision;
+            self.consensus_event(&event)?;
             if change.old_tip == Some(change.new_tip) {
                 continue;
             }
@@ -457,6 +458,37 @@ impl<O: MapOrder + Clone + Send + Sync + 'static> Service<O> {
         }
         self.cursor = source.at_revision(revision).map_err(Error::Events)?;
         Ok(through.map_or(caught_up, |end| revision >= end))
+    }
+    fn consensus_event(&mut self, event: &publication::Payload) -> Result<(), Error> {
+        let context = event.context();
+        let view = self.importer.database().view().map_err(Error::Repository)?;
+        let rollback = context.origin == publication::Origin::Rollback;
+        let height = if rollback {
+            view.require_header(event.change().new_tip)
+                .map_err(Error::Repository)?
+                .common()
+                .height
+        } else if let Some(block) = context.block {
+            block.height.checked_add(1).ok_or(Error::Sequence)?
+        } else {
+            return Err(Error::Binding);
+        };
+        let next = view.identity().algorithm_at(height);
+        // Native maybe_consensus_change runs for every successful insertion,
+        // including a non-selected fork. Duplicate receipts have no event.
+        // note_rollback instead reacquires the module at the new current top.
+        if !rollback
+            && self.status.active_consensus == ae_protocol::ConsensusAlgorithm::OnDemand
+            && next != self.status.active_consensus
+        {
+            return Err(Error::Binding);
+        }
+        self.status.active_consensus = next;
+        // A queued write can start immediately after this event prefix. Make
+        // its admission gate visible before dispatch, not at the next sync.
+        *lock(&self.shared.consensus) = next;
+        lock(&self.shared.state).status.active_consensus = next;
+        Ok(())
     }
     fn current(&self, parent: Hash256, epoch: u64, signer: AccountPublicKey) -> bool {
         self.status.leader

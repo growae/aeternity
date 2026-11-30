@@ -5,10 +5,27 @@ type Resume = Box<dyn FnOnce() + Send>;
 type Action = Box<dyn FnOnce(std::result::Result<Writing, chain::Error>) + Send>;
 
 #[derive(Clone)]
-pub(in crate::chain) struct Route(std::sync::Weak<Shared>);
+pub(in crate::chain) struct Route(
+    std::sync::Weak<Shared>,
+    Arc<Mutex<ae_protocol::ConsensusAlgorithm>>,
+);
 impl Route {
     pub(super) fn new(shared: &Arc<Shared>) -> Self {
-        Self(Arc::downgrade(shared))
+        Self(Arc::downgrade(shared), shared.consensus.clone())
+    }
+    pub(in crate::chain) fn check_consensus(
+        &self,
+        incoming: ae_protocol::ConsensusAlgorithm,
+    ) -> std::result::Result<(), chain::Error> {
+        let active = *lock(&self.1);
+        // Native handle_add_block checks the active module before its known
+        // block shortcut and strict-parent policy. Already dispatched writes
+        // keep their receipt even if this producer is retiring.
+        if active == ae_protocol::ConsensusAlgorithm::OnDemand && incoming != active {
+            Err(chain::Error::SpecialConsensusActive)
+        } else {
+            Ok(())
+        }
     }
     pub(in crate::chain) fn enqueue(&self, request: Request) {
         let Some(shared) = self.0.upgrade() else {
@@ -182,6 +199,39 @@ impl Drop for Writing {
                     chain::Error::Closed
                 },
             }));
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ae_protocol::ConsensusAlgorithm;
+
+    #[test]
+    fn native_active_module_gate_survives_owner_exit() {
+        let native: serde_json::Value = serde_json::from_str(include_str!(
+            "../../../../tests/fixtures/erlang_active_consensus.json"
+        ))
+        .unwrap();
+        let algorithm = |v: &serde_json::Value| match v.as_str().unwrap() {
+            "cuckoo" => ConsensusAlgorithm::Cuckoo,
+            "on_demand" => ConsensusAlgorithm::OnDemand,
+            _ => panic!(),
+        };
+        assert_eq!(native["rows"].as_array().unwrap().len(), 432);
+        for row in native["rows"].as_array().unwrap() {
+            let owner = Arc::new(Mutex::new(algorithm(&row["active"])));
+            let route = Route(std::sync::Weak::new(), owner.clone());
+            drop(owner);
+            assert!(route.0.upgrade().is_none());
+            let result = route.check_consensus(algorithm(&row["incoming"]));
+            if row["reply"] == "special_consensus_active" {
+                assert_eq!(result, Err(chain::Error::SpecialConsensusActive), "{row}");
+                assert_eq!(row["insert_calls"], 0);
+            } else {
+                assert_eq!(result, Ok(()), "{row}");
+            }
         }
     }
 }

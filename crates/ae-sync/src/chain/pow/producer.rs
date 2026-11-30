@@ -120,6 +120,7 @@ pub enum Error {
 }
 #[derive(Debug, Clone)]
 pub struct Status {
+    pub active_consensus: ae_protocol::ConsensusAlgorithm,
     pub running: bool,
     pub accepting: bool,
     pub activated: bool,
@@ -180,6 +181,7 @@ struct State {
     stratum_candidates: Vec<Hash256>,
 }
 struct Shared {
+    consensus: Arc<Mutex<ae_protocol::ConsensusAlgorithm>>,
     database: Arc<ae_storage::Database>,
     keys: keys::Client,
     state: Mutex<State>,
@@ -520,6 +522,12 @@ impl Worker {
         }
         importer.check_open().map_err(Error::Admission)?;
         let selected = selected(&view, view.status().tip.ok_or(Error::Binding)?)?;
+        let active_consensus = view.identity().algorithm_at(
+            view.require_header(selected.top)
+                .map_err(Error::Repository)?
+                .common()
+                .height,
+        );
         let lease = ProducerLease::acquire(&db).map_err(Error::Ownership)?;
         drop(view);
         let mining = mining
@@ -528,6 +536,7 @@ impl Worker {
             .map_err(Error::Mining)?;
         let options = initial.options;
         let status = Status {
+            active_consensus,
             running: true,
             accepting: true,
             activated,
@@ -564,6 +573,7 @@ impl Worker {
             mining: mining.as_ref().map(mining::Mining::status),
         };
         let shared = Arc::new(Shared {
+            consensus: Arc::new(Mutex::new(active_consensus)),
             database: db.clone(),
             keys: keys.clone(),
             state: Mutex::new(State {

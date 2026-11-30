@@ -26,6 +26,7 @@ use std::{
     },
     time::{Duration, Instant},
 };
+mod consensus_switch;
 mod local;
 mod stratum;
 mod sustained;
@@ -64,6 +65,14 @@ impl Node {
         cuckoo: bool,
         importer_config: chain::Config,
         mine_rate: ae_consensus::target::MineRate,
+    ) -> Self {
+        Self::with_schedule(cuckoo, importer_config, mine_rate, None)
+    }
+    fn with_schedule(
+        cuckoo: bool,
+        importer_config: chain::Config,
+        mine_rate: ae_consensus::target::MineRate,
+        switch: Option<u64>,
     ) -> Self {
         let protocol = 1;
         let directory = Temporary(std::env::temp_dir().join(format!(
@@ -116,7 +125,7 @@ impl Node {
         )
         .unwrap();
         let hash = Header::Key(genesis.clone()).hash().unwrap();
-        let identity = repo::Identity::for_algorithm(
+        let mut identity = repo::Identity::for_algorithm(
             &network,
             hash,
             blake2b_256(b"isolated micro scheduling profile"),
@@ -126,6 +135,14 @@ impl Node {
                 ae_protocol::ConsensusAlgorithm::OnDemand
             },
         );
+        if let Some(height) = switch {
+            identity = identity
+                .with_consensus_schedule(vec![
+                    (0.into(), ae_protocol::ConsensusAlgorithm::Cuckoo),
+                    (height.into(), ae_protocol::ConsensusAlgorithm::OnDemand),
+                ])
+                .unwrap();
+        }
         let db = Database::open(directory.0.join("chain"), identity.clone()).unwrap();
         let update = ledger::bootstrap(
             &db.view().unwrap(),

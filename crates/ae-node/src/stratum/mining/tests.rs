@@ -556,6 +556,7 @@ fn admission_classification_preserves_unknown_operational_and_partial_results() 
     for error in [
         chain::Error::Stale,
         chain::Error::BlockedByWhitelist,
+        chain::Error::SpecialConsensusActive,
         chain::Error::Validation {
             operational: false,
             reason: "invalid seal".into(),

@@ -83,6 +83,7 @@ pub enum Error {
     WorkerPanicked,
     Hash,
     WrongConsensus,
+    SpecialConsensusActive,
     BlockedByWhitelist,
     Policy {
         height: u64,

@@ -316,10 +316,13 @@ impl<O: MapOrder> Context<O> {
             for attempt in 0..=self.config.conflicts {
                 self.check(cancel, client)?;
                 let view = self.db.view()?;
+                let height = block.header().common().height;
+                if matches!(origin, ledger::Origin::Created) {
+                    self.consensus_gate(view.identity().algorithm_at(height))?;
+                }
                 if expected.parent.is_some() && view.status().tip != expected.parent {
                     return Err(Error::Stale);
                 }
-                let height = block.header().common().height;
                 let network = view.protocol_profile(
                     self.strategy.network(),
                     height,
@@ -334,6 +337,9 @@ impl<O: MapOrder> Context<O> {
                 self.whitelist(block)?;
                 self.strategy
                     .validate(block, previous.as_ref(), &network, now_ms)?;
+                if !matches!(origin, ledger::Origin::Created) {
+                    self.consensus_gate(view.identity().algorithm_at(height))?;
+                }
                 if view.block(hash)?.is_some() {
                     view.require_record(hash)?;
                     return Ok(Accepted {
@@ -466,6 +472,17 @@ impl<O: MapOrder> Context<O> {
             && block.hash().map_err(|_| Error::Hash)? != *expected
         {
             return Err(Error::BlockedByWhitelist);
+        }
+        Ok(())
+    }
+    fn consensus_gate(&self, incoming: ae_protocol::ConsensusAlgorithm) -> Result<(), Error> {
+        let route = self
+            .intake
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        if let Some(route) = route {
+            route.check_consensus(incoming)?;
         }
         Ok(())
     }
