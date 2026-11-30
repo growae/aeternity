@@ -30,9 +30,13 @@ use std::{
     time::Duration,
 };
 
+// Stratum does not inspect the ordinary mining beneficiary during startup.
+// Preserve a malformed configured value until a command actually needs it.
+pub type Beneficiary = Result<Option<AccountPublicKey>, ae_codec::api::SafeDecodeError>;
+
 #[derive(Debug, Clone)]
 pub struct Config {
-    pub beneficiary: Option<AccountPublicKey>,
+    pub beneficiary: Beneficiary,
     pub release_info: u32,
     pub commands: control::Limits,
     pub key: pow::key::Limits,
@@ -46,7 +50,7 @@ pub struct Config {
 impl Config {
     pub fn new(beneficiary: impl Into<Option<AccountPublicKey>>) -> Self {
         Self {
-            beneficiary: beneficiary.into(),
+            beneficiary: Ok(beneficiary.into()),
             release_info: 0,
             commands: Default::default(),
             key: Default::default(),
@@ -62,6 +66,7 @@ pub enum Error {
     Binding,
     Configuration,
     BeneficiaryNotConfigured,
+    BeneficiaryEncoding(ae_codec::api::SafeDecodeError),
     UnsupportedConsensus,
     Stopped,
     RecoveryRequired,
@@ -678,6 +683,7 @@ impl<O: MapOrder + Clone + Send + Sync + 'static> Host for Runtime<'_, O> {
             .owner
             .config
             .beneficiary
+            .map_err(Error::BeneficiaryEncoding)?
             .ok_or(Error::BeneficiaryNotConfigured)?;
         let info = self.owner.keys.info();
         if !info.accepting {

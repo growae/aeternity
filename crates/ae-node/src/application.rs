@@ -160,19 +160,6 @@ impl Prepared {
             if node.family() != runtime::Family::Cuckoo {
                 return Err(Error::at("Stratum consensus", "Cuckoo required"));
             }
-            if node
-                .configured()
-                .chain()
-                .identity()
-                .consensus_schedule()
-                .iter()
-                .any(|(_, algorithm)| *algorithm == ae_protocol::ConsensusAlgorithm::OnDemand)
-            {
-                return Err(Error::at(
-                    "Stratum consensus",
-                    "scheduled on-demand Stratum work is not yet supported",
-                ));
-            }
             let prepared = configuration::stratum::Plan::resolve(
                 &resolved,
                 node.configured().chain().settings().profile().network_id(),

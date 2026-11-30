@@ -317,3 +317,6 @@ async fn mixed_runtime_keeps_family_and_peers_while_commands_mining_and_owners_c
         );
     }
 }
+
+#[path = "schedule/stratum.rs"]
+mod stratum;

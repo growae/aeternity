@@ -484,8 +484,9 @@ impl Worker {
     ) -> Result<Self, Error> {
         if let Some(commands) = &commands {
             if !importer.has_algorithm(ae_protocol::ConsensusAlgorithm::OnDemand)
-                || commands.config.controller.beneficiary
-                    != mining.as_ref().map(|m| m.config.beneficiary)
+                || (!config.external_key_work
+                    && commands.config.controller.beneficiary
+                        != Ok(mining.as_ref().map(|m| m.config.beneficiary)))
                 || mining.as_ref().is_some_and(|m| {
                     commands.config.controller.release_info != m.config.release_info
                 })

@@ -14,6 +14,33 @@ pub(super) struct Plan {
     strict: bool,
 }
 impl Plan {
+    fn command_beneficiary(
+        resolved: &Resolved<'_>,
+    ) -> Result<ae_sync::chain::on_demand::runtime::Beneficiary, Error> {
+        use ae_codec::api::{ApiType, SafeDecodeError, decode_as};
+        let value = resolved
+            .find(
+                &["mining", "beneficiary"],
+                &[
+                    Strategy::User,
+                    Strategy::Application {
+                        app: "aecore",
+                        key: "beneficiary",
+                    },
+                ],
+            )
+            .map_err(|e| Error::at("beneficiary", e))?;
+        Ok(value
+            .map(|value| {
+                let text = value.as_str().ok_or(SafeDecodeError::InvalidEncoding)?;
+                let key = decode_as(ApiType::AccountPubkey, text)?;
+                Ok(AccountPublicKey(
+                    key.try_into()
+                        .map_err(|_| SafeDecodeError::InvalidEncoding)?,
+                ))
+            })
+            .transpose())
+    }
     pub fn resolve(
         resolved: &Resolved<'_>,
         family: runtime::Family,
@@ -134,6 +161,20 @@ impl Plan {
                     ..Default::default()
                 };
                 config.production.producer.external_key_work = config.stratum.is_some();
+                if config.stratum.is_some()
+                    && node
+                        .configured()
+                        .chain()
+                        .identity()
+                        .consensus_schedule()
+                        .iter()
+                        .any(|(_, algorithm)| {
+                            *algorithm == ae_protocol::ConsensusAlgorithm::OnDemand
+                        })
+                {
+                    config.production.command_beneficiary =
+                        Some(Self::command_beneficiary(resolved)?);
+                }
                 let cycle = node.configured().chain().settings().micro_cycle_ms();
                 config.production.producer.micro_cycle_ms = cycle;
                 config.production.generator.packing.window_ms =

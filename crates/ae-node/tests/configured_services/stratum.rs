@@ -25,6 +25,9 @@ fn native_worker_replacement(name: &str) -> Value {
         .clone()
 }
 fn configuration(lab: &Lab) -> stratum::Config {
+    configuration_for(lab, b"ae_configured_services")
+}
+pub(super) fn configuration_for(lab: &Lab, network: &[u8]) -> stratum::Config {
     let cfg = Configuration::from_value(json!({"stratum":{
         "enabled":true,"connection":{"port":9999,"max_connections":4,"num_acceptors":2},
         "reward":{"keys":{"dir":lab.0.join("stratum-keys")},"beneficiaries":[format!("{}:1",api::encode(ApiType::AccountPubkey,&payer().public_key().0))]}
@@ -35,15 +38,11 @@ fn configuration(lab: &Lab) -> stratum::Config {
         log: "log".into(),
     })
     .unwrap();
-    let prepared = Plan::resolve(
-        &cfg.resolve(&context).unwrap(),
-        b"ae_configured_services",
-        &lab.0,
-    )
-    .unwrap()
-    .unwrap()
-    .load_or_create()
-    .unwrap();
+    let prepared = Plan::resolve(&cfg.resolve(&context).unwrap(), network, &lab.0)
+        .unwrap()
+        .unwrap()
+        .load_or_create()
+        .unwrap();
     let mut config = stratum::Config::new(prepared).unwrap();
     config.transport.bind = "127.0.0.1:0".parse().unwrap();
     config
@@ -70,7 +69,7 @@ fn start(lab: &Lab, config: root::Config) -> root::Running {
     )
     .unwrap()
 }
-async fn subscribe(s: &stratum::Handle) -> BufReader<tokio::net::TcpStream> {
+pub(super) async fn subscribe(s: &stratum::Handle) -> BufReader<tokio::net::TcpStream> {
     let mut stream = tokio::net::TcpStream::connect(s.transport.address())
         .await
         .unwrap();
@@ -305,12 +304,12 @@ async fn stratum_root_keeps_authorized_miners_and_signer_across_key_and_pool_reb
     joined(&exit.stratum.unwrap().report);
 }
 
-async fn packet(stream: &mut BufReader<tokio::net::TcpStream>) -> Value {
+pub(super) async fn packet(stream: &mut BufReader<tokio::net::TcpStream>) -> Value {
     let mut line = String::new();
     assert!(within(stream.read_line(&mut line)).await.unwrap() > 0);
     serde_json::from_str(&line).unwrap()
 }
-async fn authorize(stream: &mut BufReader<tokio::net::TcpStream>) {
+pub(super) async fn authorize(stream: &mut BufReader<tokio::net::TcpStream>) {
     let account = api::encode(ApiType::AccountPubkey, &payer().public_key().0);
     let raw = json!({"jsonrpc":"2.0","id":2,"method":"mining.authorize","params":[format!("{account}.one"),null]}).to_string()+"\n";
     stream.get_mut().write_all(raw.as_bytes()).await.unwrap();

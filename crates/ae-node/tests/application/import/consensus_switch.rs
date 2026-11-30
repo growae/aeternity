@@ -3,42 +3,229 @@ use ae_chain::{block::Block, interchange, repository};
 use ae_protocol::ConsensusAlgorithm;
 
 #[test]
-fn mixed_stratum_remains_gated_before_reward_keys_or_runtime_start() {
-    let lab = Lab::new("pow_cuckoo", true);
-    let mut config = lab.config();
-    config["chain"]["consensus"]["2"] = json!({"type":"on_demand"});
-    config["stratum"] = json!({"enabled":true,"connection":{"port":3037},
-        "reward":{"keys":{"dir":"pool-keys"},"beneficiaries":[]}});
-    lab.write("node.json", &config);
-    let mut process = Process::spawn(&lab, lab.command(), "mixed-stratum-gate");
-    process.wait(false);
-    let log = std::fs::read_to_string(&process.log).unwrap();
-    assert!(
-        log.contains("node startup failed during Stratum consensus"),
-        "{log}"
-    );
-    let command::Command::Run(args) =
-        command::Command::parse(lab.command().get_args().map(OsString::from)).unwrap()
-    else {
-        panic!()
-    };
-    let error = args
-        .prepare(
-            &lab.0,
-            &BTreeMap::from([("HOME".into(), lab.0.clone().into())]),
-            std::path::Path::new(env!("CARGO_BIN_EXE_ae-node")),
+fn mixed_stratum_application_defers_manual_beneficiary_errors_and_restarts_foreground_paused() {
+    use ae_sync::chain::on_demand::{control, runtime};
+    let native: Value = serde_json::from_str(include_str!(
+        "../../../../ae-chain/tests/fixtures/erlang_consensus_switch.json"
+    ))
+    .unwrap();
+    let case = &native["cases"][0];
+    let callbacks: Value = serde_json::from_str(include_str!(
+        "../../fixtures/erlang_stratum_beneficiary.json"
+    ))
+    .unwrap();
+    for row in callbacks["rows"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|r| r["switch"] == 2 && r["height"] == 1 && r["active"] == "on_demand")
+    {
+        let lab = Lab::new("pow_cuckoo", true);
+        let mut config = lab.config();
+        config["fork_management"]["network_id"] = case["network"].clone();
+        config["chain"]["hard_forks"] = json!({"1":0});
+        config["chain"]["consensus"]["2"] = json!({"type":"on_demand"});
+        if row["configured"].is_null() {
+            config["mining"]
+                .as_object_mut()
+                .unwrap()
+                .remove("beneficiary");
+        } else {
+            config["mining"]["beneficiary"] = row["configured"].clone();
+        }
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        drop(listener);
+        config["stratum"] = json!({"enabled":true,"connection":{"port":port},"reward":{"keys":{"dir":"pool-keys"},"beneficiaries":[]}});
+        lab.write("node.json", &config);
+        std::fs::write(
+            lab.0.join("alloc.json"),
+            include_str!("../../../../ae-state/data/uat_accounts.json"),
         )
-        .err()
         .unwrap();
-    assert_eq!(error.phase, "Stratum consensus");
-    assert!(
-        error
-            .detail()
-            .contains("scheduled on-demand Stratum work is not yet supported")
-    );
-    assert!(!lab.0.join("pool-keys").exists());
-    assert!(!lab.0.join("keys").exists());
-    assert!(!process.lines.try_iter().any(|v| v["event"] == "ready"));
+        // File schema validation and native application-environment values
+        // are distinct boundaries. Keep file rejection, then test the raw
+        // configured callback value through the actual application assembly.
+        if ae_node::configuration::Configuration::from_value(config.clone()).is_err() {
+            assert!(matches!(
+                row["kind"].as_str().unwrap(),
+                "invalid" | "prefix"
+            ));
+            config["mining"]
+                .as_object_mut()
+                .unwrap()
+                .remove("beneficiary");
+            lab.write("node.json", &config);
+        }
+        let configuration =
+            ae_node::configuration::Configuration::from_value(config.clone()).unwrap();
+        let mut context = ae_node::configuration::resolution::Context::new(
+            ae_node::configuration::resolution::Directories {
+                home: lab.0.to_str().unwrap().into(),
+                data: lab.0.join("resources").to_str().unwrap().into(),
+                log: lab.0.join("log").to_str().unwrap().into(),
+            },
+        )
+        .unwrap();
+        if !row["configured"].is_null() {
+            context
+                .set(
+                    "aecore".into(),
+                    "beneficiary".into(),
+                    row["configured"].clone(),
+                )
+                .unwrap();
+        }
+        let prepared =
+            ae_node::application::Prepared::load(
+                &configuration,
+                std::sync::Arc::new(context),
+                &ae_node::configuration::execution::Specification::from_value(
+                    &profile::default_value(),
+                )
+                .unwrap(),
+                ae_node::application::Options::new(
+                    lab.0.clone(),
+                    lab.0.join("chain"),
+                    ae_node::http::DryRunConfig::new(
+                        PathBuf::from(env!("CARGO_BIN_EXE_ae-dry-run-worker")),
+                        lab.0.join("dry-run"),
+                    ),
+                ),
+            )
+            .unwrap();
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+            .block_on(async {
+                let mut running = prepared.launch().unwrap();
+                running.start_http().await.unwrap();
+                let h = running.handle();
+                let stratum = h.pow().unwrap().stratum().unwrap();
+                assert!(stratum.signer.info().accepting);
+                let pending = h.pending_key().unwrap().get().unwrap().await.unwrap();
+                let reward =
+                    ae_types::AccountPublicKey(pending.result.as_ref().unwrap().beneficiary);
+                let first = h
+                    .commands()
+                    .unwrap()
+                    .client
+                    .submit(control::Command::Key)
+                    .unwrap()
+                    .wait()
+                    .await
+                    .unwrap();
+                assert!(matches!(
+                    first.result.as_ref().unwrap().command.result,
+                    Err(control::Error::Host(runtime::Error::UnsupportedConsensus))
+                ));
+                let importer = h.importer().unwrap();
+                importer
+                    .import_synced_block(
+                        hex::decode(case["blocks"][1]["wire"].as_str().unwrap()).unwrap(),
+                        u64::MAX - 600_000,
+                    )
+                    .unwrap()
+                    .wait()
+                    .await
+                    .unwrap();
+                let command = h
+                    .commands()
+                    .unwrap()
+                    .client
+                    .submit(control::Command::Key)
+                    .unwrap()
+                    .wait()
+                    .await
+                    .unwrap();
+                let report = command.result.as_ref().unwrap();
+                assert!(!report.recovery_required);
+                match &report.command.result {
+                    Ok(control::Reply::Block(block)) => {
+                        let Block::Key(header) = block.as_ref() else {
+                            panic!()
+                        };
+                        assert_eq!(
+                            hex::encode(header.beneficiary),
+                            row["command"]["beneficiary"]
+                        );
+                        assert_ne!(header.beneficiary, reward.0);
+                    }
+                    Err(control::Error::Host(error)) => {
+                        let native = match error {
+                            runtime::Error::BeneficiaryNotConfigured => {
+                                "{badmatch,{error,beneficiary_not_configured}}"
+                            }
+                            runtime::Error::BeneficiaryEncoding(
+                                ae_codec::api::SafeDecodeError::InvalidEncoding,
+                            ) => "{badmatch,{error,{beneficiary_error,invalid_encoding}}}",
+                            runtime::Error::BeneficiaryEncoding(
+                                ae_codec::api::SafeDecodeError::InvalidPrefix,
+                            ) => "{badmatch,{error,{beneficiary_error,invalid_prefix}}}",
+                            _ => panic!("{error:?}"),
+                        };
+                        assert_eq!(row["command"]["reason"], native);
+                        importer
+                            .import_synced_block(
+                                hex::decode(case["blocks"][2]["wire"].as_str().unwrap()).unwrap(),
+                                u64::MAX - 600_000,
+                            )
+                            .unwrap()
+                            .wait()
+                            .await
+                            .unwrap();
+                    }
+                    _ => panic!(),
+                }
+                let pending = h.pending_key().unwrap().get().unwrap().await.unwrap();
+                assert_eq!(pending.result.as_ref().unwrap().beneficiary, reward.0);
+                let exit = running.shutdown().await.unwrap();
+                assert!(
+                    exit.status().joined && exit.status().failure.is_none(),
+                    "{:?}",
+                    exit.status()
+                );
+            });
+        config["mining"]["autostart"] = json!(true);
+        config["mining"]["cuckoo"]["miners"] =
+            json!([{"executable":"never-launch-this-cuckoo-miner"}]);
+        lab.write("node.json", &config);
+        let mut process = Process::spawn(&lab, lab.command(), "mixed-stratum-paused");
+        let ready = process.event("ready");
+        assert_eq!(ready["family"], "Cuckoo");
+        assert_eq!(ready["active_consensus"], "OnDemand");
+        let address = addresses(&ready)[0];
+        let transport: SocketAddr = ready["stratum"].as_str().unwrap().parse().unwrap();
+        let stream = TcpStream::connect((std::net::Ipv4Addr::LOCALHOST, transport.port())).unwrap();
+        stream
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .unwrap();
+        let mut stream = BufReader::new(stream);
+        writeln!(stream.get_mut(),"{}",json!({"jsonrpc":"2.0","id":1,"method":"mining.subscribe","params":["test/1",null,null,port]})).unwrap();
+        let mut text = String::new();
+        stream.read_line(&mut text).unwrap();
+        let response: Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(response["id"], 1);
+        assert!(response["error"].is_null());
+        for _ in 0..3 {
+            let (code, height) = request(
+                address,
+                "GET /v3/key-blocks/current/height HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n",
+            );
+            assert_eq!(code, 200);
+            assert_eq!(height["height"], 2);
+            thread::sleep(Duration::from_millis(20));
+        }
+        process.signal(rustix::process::Signal::TERM);
+        assert_eq!(
+            process.event("stopped"),
+            json!({"event":"stopped","joined":true,"failed":false})
+        );
+        process.wait(true);
+        text.clear();
+        assert_eq!(stream.read_line(&mut text).unwrap(), 0);
+    }
 }
 
 #[test]

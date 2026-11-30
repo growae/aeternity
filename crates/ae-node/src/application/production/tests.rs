@@ -157,3 +157,41 @@ fn native_constructor_options_precede_mode_and_instance_consumption() {
     }
     assert_eq!(compared, 10);
 }
+
+#[test]
+fn stratum_keeps_native_manual_beneficiary_resolution_separate_from_pool_work() {
+    let data: Value = serde_json::from_str(include_str!(
+        "../../../tests/fixtures/erlang_stratum_beneficiary.json"
+    ))
+    .unwrap();
+    let mut compared = 0;
+    for row in data["rows"].as_array().unwrap() {
+        let cfg = Configuration::from_value(json!({})).unwrap();
+        let mut ctx = context();
+        if !row["configured"].is_null() {
+            ctx.set(
+                "aecore".into(),
+                "beneficiary".into(),
+                row["configured"].clone(),
+            )
+            .unwrap();
+        }
+        let resolved = cfg.resolve(&ctx).unwrap();
+        let plan = Plan::resolve(&resolved, runtime::Family::Cuckoo, true).unwrap();
+        assert!(plan.beneficiary.is_none());
+        let actual = match Plan::command_beneficiary(&resolved).unwrap() {
+            Ok(Some(key)) => json!({"result":"ok","beneficiary":hex::encode(key.0)}),
+            Ok(None) => json!({"result":"{error,beneficiary_not_configured}"}),
+            Err(ae_codec::api::SafeDecodeError::InvalidEncoding) => {
+                json!({"result":"{error,{beneficiary_error,invalid_encoding}}"})
+            }
+            Err(ae_codec::api::SafeDecodeError::InvalidPrefix) => {
+                json!({"result":"{error,{beneficiary_error,invalid_prefix}}"})
+            }
+        };
+        assert_eq!(actual, row["next"], "{row}");
+        assert_eq!(row["pending_beneficiary"], format!("{:064x}", 42));
+        compared += 1;
+    }
+    assert_eq!(compared, 32);
+}

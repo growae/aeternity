@@ -104,7 +104,7 @@ pub enum Error {
     ReceiptTaken,
     NotReady,
     UnsupportedControl,
-    UnsupportedStratumSchedule,
+    CommandBeneficiary(ae_codec::api::SafeDecodeError),
     Control(control::Error),
     StartupTimeout(Phase),
     Start(String),
@@ -365,12 +365,6 @@ where
         .consensus_schedule()
         .iter()
         .any(|(_, algorithm)| *algorithm == ae_protocol::ConsensusAlgorithm::OnDemand);
-    if on_demand && config.stratum.is_some() {
-        return Err(Box::new(StartError {
-            error: Error::UnsupportedStratumSchedule,
-            prepared,
-        }));
-    }
     if config.stratum.is_some() {
         production.producer.external_key_work = true;
     }
@@ -697,7 +691,7 @@ impl Owner {
             .ok_or(Error::NotReady)?;
         let (config, clock) = self
             .input
-            .pending(self.config.pending_key, self.config.stratum.as_deref());
+            .pending(self.config.pending_key, self.config.stratum.as_deref())?;
         let pending = self
             .services
             .as_ref()

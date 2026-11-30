@@ -15,6 +15,9 @@ use std::{collections::VecDeque, sync::Arc};
 pub use ae_sync::chain::on_demand::Config as Commands;
 pub(super) fn commands(production: &configured::Production) -> Commands {
     let mut commands = Commands::new(production.mining.as_ref().map(|m| m.beneficiary));
+    if let Some(beneficiary) = production.command_beneficiary {
+        commands.controller.beneficiary = beneficiary;
+    }
     commands.controller.micro = production.generator.candidate;
     commands.controller.key = production.generator.key;
     commands.controller.resume_current = production.producer.resume_current;
@@ -47,8 +50,8 @@ impl Input {
         &self,
         limits: pending::Limits,
         stratum: Option<&crate::stratum::configured::Config>,
-    ) -> (pending::Config, Arc<dyn generator::Clock>) {
-        match self {
+    ) -> Result<(pending::Config, Arc<dyn generator::Clock>), Error> {
+        Ok(match self {
             Self::Automatic { config, clocks, .. } => (
                 pending::Config {
                     beneficiary: stratum
@@ -70,14 +73,17 @@ impl Input {
             ),
             Self::Commands { config, clock } => (
                 pending::Config {
-                    beneficiary: config.controller.beneficiary,
+                    beneficiary: config
+                        .controller
+                        .beneficiary
+                        .map_err(Error::CommandBeneficiary)?,
                     release_info: config.controller.release_info,
                     key: config.controller.key,
                     limits,
                 },
                 clock.clone(),
             ),
-        }
+        })
     }
     pub fn stratum_compatible(&self) -> bool {
         matches!(self, Self::Automatic { algorithm: ConsensusAlgorithm::Cuckoo, config, .. } if config.mining.is_none() && config.producer.external_key_work)
@@ -125,7 +131,9 @@ impl Input {
             Self::Automatic { config, .. } => {
                 config.mining.is_some() || config.producer.external_key_work
             }
-            Self::Commands { config, .. } => config.controller.beneficiary.is_some(),
+            Self::Commands { config, .. } => {
+                config.controller.beneficiary.is_ok_and(|b| b.is_some())
+            }
         }
     }
     pub fn validate(&self, cycle: u64) -> Result<(), Error> {

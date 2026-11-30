@@ -67,6 +67,7 @@ pub struct Production {
     pub generator: Generator,
     pub producer: producer::Config,
     pub mining: Option<producer::mining::Config>,
+    pub command_beneficiary: Option<on_demand::runtime::Beneficiary>,
     pub poll: Duration,
     pub outputs: usize,
 }
@@ -76,6 +77,7 @@ impl Default for Production {
             generator: Default::default(),
             producer: Default::default(),
             mining: None,
+            command_beneficiary: None,
             poll: Duration::from_millis(10),
             outputs: 16,
         }

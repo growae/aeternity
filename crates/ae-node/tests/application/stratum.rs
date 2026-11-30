@@ -6,6 +6,8 @@ use ae_codec::{
 use ae_consensus::cuckoo::{self, solver};
 use ae_stratum::nonce::{Kind, Part};
 use ae_types::{Hash256, PeerPublicKey};
+#[path = "stratum/mixed.rs"]
+mod mixed;
 #[path = "stratum/payout.rs"]
 mod payout;
 
@@ -139,6 +141,9 @@ impl Peer {
     // A real encrypted peer supplies the first top change, as the native
     // Stratum integration suite does. It never writes the node's database.
     fn gossip(ready: &Value, remote: PeerPublicKey, key: KeyHeader) -> Self {
+        Self::gossip_as(ready, remote, key, [81; 32])
+    }
+    fn gossip_as(ready: &Value, remote: PeerPublicKey, key: KeyHeader, secret: [u8; 32]) -> Self {
         use ae_p2p::{
             message::{Kind, Message, Value as Field},
             noise, ping, runtime as net,
@@ -155,7 +160,7 @@ impl Peer {
                 .unwrap()
                 .block_on(async move {
                     let socket = tokio::net::TcpStream::connect(address).await.unwrap();
-                    let identity = noise::Identity::from_secret([81; 32]);
+                    let identity = noise::Identity::from_secret(secret);
                     let network = noise::Network::new(1, genesis, &network).unwrap();
                     let (client, _events, driver) = net::establish(
                         socket,
