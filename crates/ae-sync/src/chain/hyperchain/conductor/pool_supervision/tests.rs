@@ -35,6 +35,10 @@ fn until(mut condition: impl FnMut() -> bool) {
 fn bounded_retirement_outbox_preserves_the_report_and_constructor_holds_the_shared_permit() {
     let (_node, mut pool) = fixture(1);
     let old = pool.client();
+    old.set_minimum_miner_gas_price(12_345_678.into())
+        .unwrap()
+        .wait()
+        .unwrap();
     let group = pool.group.clone();
     let binding = pool.binding();
     let (started, entered) = mpsc::channel();
@@ -66,6 +70,15 @@ fn bounded_retirement_outbox_preserves_the_report_and_constructor_holds_the_shar
     assert!(group.try_acquire().is_some());
     assert!(binding.current().unwrap().client.info().accepting);
     assert!(!old.same_worker(&pool.client()));
+    assert_eq!(
+        pool.client()
+            .bounded_miner_gas_price(1024)
+            .unwrap()
+            .wait()
+            .unwrap()
+            .value,
+        12_345_678.into()
+    );
     assert!(matches!(
         pool.take_notice(),
         Some(Notice::Restarted { generation: 2 })

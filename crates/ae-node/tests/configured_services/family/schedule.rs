@@ -143,6 +143,19 @@ async fn mixed_runtime_keeps_family_and_peers_while_commands_mining_and_owners_c
         let mut h = running.handle();
         ready(&mut h).await;
         active(&h, Cuckoo).await;
+        h.pow()
+            .unwrap()
+            .workers()
+            .map(|w| w.bindings())
+            .unwrap()
+            .admission
+            .current()
+            .unwrap()
+            .client
+            .set_minimum_miner_gas_price(2_000_000.into())
+            .unwrap()
+            .await
+            .unwrap();
         let connections = h.connections().unwrap();
         let network = connections.current().unwrap().number;
         let listener = connections.current().unwrap().network.status().listening;
@@ -165,6 +178,23 @@ async fn mixed_runtime_keeps_family_and_peers_while_commands_mining_and_owners_c
             .await
             .unwrap();
         active(&h, OnDemand).await;
+        assert_eq!(
+            h.pow()
+                .unwrap()
+                .workers()
+                .map(|w| w.bindings())
+                .unwrap()
+                .admission
+                .current()
+                .unwrap()
+                .client
+                .bounded_miner_gas_price(1024)
+                .unwrap()
+                .await
+                .unwrap()
+                .value,
+            2_000_000.into()
+        );
         assert_eq!(old.production, h.commands().unwrap().production);
         let created = result(
             &h,
@@ -279,6 +309,23 @@ async fn mixed_runtime_keeps_family_and_peers_while_commands_mining_and_owners_c
         .await;
         assert!(old.client.status().joined && old.client.submit(Command::Key).is_err());
         assert_eq!(h.commands().unwrap().client.status().accepted, 0);
+        assert_eq!(
+            h.pow()
+                .unwrap()
+                .workers()
+                .map(|w| w.bindings())
+                .unwrap()
+                .admission
+                .current()
+                .unwrap()
+                .client
+                .bounded_miner_gas_price(1024)
+                .unwrap()
+                .await
+                .unwrap()
+                .value,
+            2_000_000.into()
+        );
         assert_eq!(db.view().unwrap().status().revision, before);
         assert!(Arc::ptr_eq(&importer, &h.importer().unwrap()));
         active(&h, OnDemand).await;

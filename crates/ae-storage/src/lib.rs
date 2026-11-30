@@ -48,6 +48,8 @@ pub struct Database {
     gc_worker: Mutex<std::sync::Weak<gc::worker::Shared>>,
     pool_owner: Mutex<std::sync::Weak<()>>,
     pool_worker: Mutex<std::sync::Weak<pool::worker::Shared>>,
+    // Process-local operational settings outlive individual admission owners.
+    pool_operational: Mutex<pool::Operational>,
     peer_owner: Mutex<std::sync::Weak<()>>,
     parent_posts_owner: Mutex<std::sync::Weak<()>>,
     stratum_owner: Mutex<std::sync::Weak<()>>,
@@ -312,6 +314,7 @@ impl Database {
             gc_worker: Mutex::new(Default::default()),
             pool_owner: Mutex::new(Default::default()),
             pool_worker: Mutex::new(Default::default()),
+            pool_operational: Mutex::new(Default::default()),
             peer_owner: Mutex::new(Default::default()),
             parent_posts_owner: Mutex::new(Default::default()),
             stratum_owner: Mutex::new(Default::default()),

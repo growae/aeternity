@@ -6,6 +6,9 @@ use std::sync::atomic::Ordering;
 
 #[path = "family/core.rs"]
 mod core;
+#[cfg(unix)]
+#[path = "family/gas_price.rs"]
+mod gas_price;
 #[path = "../../common/http_checks.rs"]
 mod http_checks;
 #[path = "../../common/network_settings.rs"]

@@ -7,6 +7,8 @@ use ae_trie::Value;
 use ae_types::Unsigned;
 use std::collections::BTreeSet;
 mod service;
+pub use service::MAX_MINER_GAS_PRICE_BYTES;
+pub(crate) use service::Operational;
 pub mod sync;
 pub mod worker;
 pub use service::{

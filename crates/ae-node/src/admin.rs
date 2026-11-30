@@ -4,7 +4,7 @@
 use ae_storage::pool::{Failure, worker};
 #[cfg(unix)]
 mod admission;
-use ae_types::Hash256;
+use ae_types::{Hash256, Unsigned};
 use std::{ffi::OsString, io, path::PathBuf, time::Duration};
 
 #[cfg(unix)]
@@ -16,7 +16,7 @@ mod unsupported;
 #[cfg(not(unix))]
 pub use unsupported::{Listener, Server, execute};
 
-pub const USAGE: &str = "ae-node admin --socket PATH tx_pool size [--show all|visited|not_visited] [-t MILLISECONDS]\n       ae-node admin --socket PATH tx_pool inspect HASH [-t MILLISECONDS]\n       ae-node admin --socket PATH tx_pool miner_gas_price get [-t MILLISECONDS]\n       ae-node admin --socket PATH tx_pool push TRANSACTION [-f|--force] [-t MILLISECONDS]\n       ae-node admin --socket PATH tx_pool delete HASH [-t MILLISECONDS]\nEnable the local Unix socket with --admin-socket PATH in an existing private directory (mode 0700). The timeout defaults to 10000 ms and is limited to 60000 ms. --force bypasses normal pool admission checks, including signature and fee checks, and permits deleted transactions to reenter. Block validation still applies. A lost response or a timeout after submission does not cancel the command; do not automatically repeat it.";
+pub const USAGE: &str = "ae-node admin --socket PATH tx_pool size [--show all|visited|not_visited] [-t MILLISECONDS]\n       ae-node admin --socket PATH tx_pool inspect HASH [-t MILLISECONDS]\n       ae-node admin --socket PATH tx_pool miner_gas_price get [-t MILLISECONDS]\n       ae-node admin --socket PATH tx_pool miner_gas_price set NUMBER [-t MILLISECONDS]\n       ae-node admin --socket PATH tx_pool push TRANSACTION [-f|--force] [-t MILLISECONDS]\n       ae-node admin --socket PATH tx_pool delete HASH [-t MILLISECONDS]\nEnable the local Unix socket with --admin-socket PATH in an existing private directory (mode 0700). The timeout defaults to 10000 ms and is limited to 60000 ms. --force bypasses normal pool admission checks, including signature and fee checks, and permits deleted transactions to reenter. Block validation still applies. Gas-price updates require at least 1000000, accept up to 1024 binary bytes, survive worker replacement and reset when the database is closed. They do not rewrite pending transactions. A lost response or a timeout after submission does not cancel the command; do not automatically repeat it.";
 const FRAME_BYTES: usize = 16 << 20;
 #[cfg(unix)]
 const RESPONSE_BYTES: usize = 4096;
@@ -36,13 +36,17 @@ enum Operation {
     Size(Selection),
     Inspect(Hash256),
     MinerGasPrice,
+    SetMinerGasPrice(Unsigned),
     Delete(Hash256),
     Push { encoded: String, force: bool },
 }
 impl Operation {
     #[cfg(unix)]
     fn mutates(&self) -> bool {
-        matches!(self, Self::Delete(_) | Self::Push { .. })
+        matches!(
+            self,
+            Self::Delete(_) | Self::Push { .. } | Self::SetMinerGasPrice(_)
+        )
     }
 }
 #[derive(Debug)]
@@ -174,6 +178,26 @@ impl Request {
             ["miner_gas_price", "get"] if show.is_none() && force.is_none() => {
                 Operation::MinerGasPrice
             }
+            ["miner_gas_price", "set", value] if show.is_none() && force.is_none() => {
+                let digits = value.strip_prefix('+').unwrap_or(value);
+                if digits.is_empty()
+                    || digits.len() > 2467
+                    || !digits.bytes().all(|b| b.is_ascii_digit())
+                {
+                    return Err(invalid("invalid miner gas price"));
+                }
+                let number = num_bigint::BigUint::parse_bytes(digits.as_bytes(), 10).unwrap();
+                if number < num_bigint::BigUint::from(1_000_000u64)
+                    || number.to_bytes_be().len() > ae_storage::pool::MAX_MINER_GAS_PRICE_BYTES
+                {
+                    return Err(invalid(
+                        "miner gas price must be at least 1000000 and at most 1024 bytes",
+                    ));
+                }
+                Operation::SetMinerGasPrice(
+                    Unsigned::from_field_bytes(&number.to_bytes_be()).unwrap(),
+                )
+            }
             ["push", encoded] if show.is_none() => Operation::Push {
                 encoded: (*encoded).to_owned(),
                 force: force.unwrap_or(false),
@@ -235,12 +259,16 @@ impl Response {
     fn gas(price: &ae_types::Unsigned) -> Self {
         Self::ok(num_bigint::BigUint::from_bytes_be(price.as_bytes()).to_str_radix(10))
     }
+    fn updated_gas(price: &Unsigned) -> Self {
+        Self::ok(format!("Updated to {}\n", Self::gas(price).text))
+    }
 }
 #[cfg(unix)]
 enum Pending {
     Size(worker::Ticket<ae_storage::pool::Inspection>, Selection),
     Inspect(worker::Ticket<ae_mempool::pool::Inspection>),
-    Gas(worker::Ticket<worker::accounts::Retained<ae_storage::pool::PolicySettings>>),
+    Gas(worker::Ticket<worker::accounts::Retained<Unsigned>>),
+    SetGas(worker::Ticket<u64>, Unsigned),
     Push(worker::Ticket<ae_storage::pool::Submission>),
     Delete(worker::Ticket<()>),
 }
@@ -253,9 +281,15 @@ impl Pending {
         Ok(match operation {
             Decoded::Size(show) => Self::Size(pool.inspection().map_err(Response::failure)?, show),
             Decoded::Inspect(hash) => Self::Inspect(pool.inspect(hash).map_err(Response::failure)?),
-            Decoded::MinerGasPrice => {
-                Self::Gas(pool.policy_settings(1024).map_err(Response::failure)?)
-            }
+            Decoded::MinerGasPrice => Self::Gas(
+                pool.bounded_miner_gas_price(ae_storage::pool::MAX_MINER_GAS_PRICE_BYTES)
+                    .map_err(Response::failure)?,
+            ),
+            Decoded::SetMinerGasPrice(price) => Self::SetGas(
+                pool.set_minimum_miner_gas_price(price.clone())
+                    .map_err(Response::failure)?,
+                price,
+            ),
             Decoded::Delete(hash) => Self::Delete(pool.delete(hash).map_err(Response::failure)?),
             Decoded::Push { transaction, force } => Self::Push(
                 if force {
@@ -275,9 +309,13 @@ impl Pending {
             Self::Inspect(ticket) => ticket.await.map(Response::inspection),
             Self::Gas(ticket) => {
                 // Bound conversion; keep reply credit until materialization.
-                ticket
-                    .await
-                    .map(|policy| Response::gas(&policy.value.minimum_miner_gas_price))
+                ticket.await.map(|price| Response::gas(&price.value))
+            }
+            Self::SetGas(ticket, price) => {
+                return match ticket.await {
+                    Ok(_) => Response::updated_gas(&price),
+                    Err(error) => admission::mutation_failure(error, false),
+                };
             }
             Self::Push(ticket) => {
                 return match ticket.await {

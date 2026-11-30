@@ -2,6 +2,8 @@ use super::*;
 use ae_codec::api::{self, ApiType};
 use serde_json::Value;
 
+#[path = "tests/gas_price.rs"]
+mod gas_price;
 #[path = "tests/mutations.rs"]
 mod mutations;
 
@@ -82,7 +84,7 @@ fn admin_parser_rejects_ambiguous_unbounded_and_unsupported_requests_before_io()
         vec!["tx_pool", "size", "--force"],
         vec!["tx_pool", "inspect", "th_invalid"],
         vec!["tx_pool", "miner_gas_price", "get", "--show", "all"],
-        vec!["tx_pool", "miner_gas_price", "set", "1000000"],
+        vec!["tx_pool", "miner_gas_price", "set", "999999"],
         vec!["tx_pool", "push", "tx_invalid", "-f", "--force"],
         vec!["tx_pool", "push", "tx_invalid", "--force=other"],
         vec!["tx_pool", "push", "tx_invalid", "--show", "all"],

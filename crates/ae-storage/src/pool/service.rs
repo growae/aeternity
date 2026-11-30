@@ -3,6 +3,9 @@ use ae_codec::headers::Header;
 use ae_mempool::pool as policy;
 use ae_protocol::{ConsensusType, NetworkProfile, Protocol};
 use ae_types::AccountPublicKey;
+mod gas_price;
+pub use gas_price::MAX_MINER_GAS_PRICE_BYTES;
+pub(crate) use gas_price::Operational;
 #[derive(Debug, Clone)]
 pub struct Config {
     pub policy: policy::Config,
@@ -255,6 +258,14 @@ impl Service {
         Ok(())
     }
     fn plan(&self, stored: &Stored<Snapshot<'_>>) -> Result<Plan, Failure> {
+        let mut plan = self.plan_inner(stored)?;
+        // One operational snapshot per admission/candidate operation. The
+        // worker serializes setters with these operations; replacement owners
+        // share the database lifetime, including borrowed Hyperchain admission.
+        self.apply_miner_gas_price(&mut plan.live.pool);
+        Ok(plan)
+    }
+    fn plan_inner(&self, stored: &Stored<Snapshot<'_>>) -> Result<Plan, Failure> {
         if self.uncertain {
             return Err(Failure::RestartRequired);
         }
@@ -480,20 +491,21 @@ impl Service {
             return Err(Failure::RestartRequired);
         }
         let p = &self.config.policy;
-        let bytes = [
-            &p.minimum_miner_gas_price,
-            &p.maximum_auth_gas,
-            &p.nonce_offset,
-        ]
-        .into_iter()
-        .try_fold(std::mem::size_of::<PolicySettings>(), |size, n| {
-            size.checked_add(n.as_bytes().len())
-        })
-        .filter(|n| *n <= maximum_bytes)
-        .ok_or(policy::Error::ResourceLimit)?;
+        let operational = self.operational();
+        let price = operational
+            .price
+            .as_ref()
+            .unwrap_or(&p.minimum_miner_gas_price);
+        let bytes = [price, &p.maximum_auth_gas, &p.nonce_offset]
+            .into_iter()
+            .try_fold(std::mem::size_of::<PolicySettings>(), |size, n| {
+                size.checked_add(n.as_bytes().len())
+            })
+            .filter(|n| *n <= maximum_bytes)
+            .ok_or(policy::Error::ResourceLimit)?;
         debug_assert!(bytes <= maximum_bytes);
         Ok(PolicySettings {
-            minimum_miner_gas_price: p.minimum_miner_gas_price.clone(),
+            minimum_miner_gas_price: price.clone(),
             maximum_auth_gas: p.maximum_auth_gas.clone(),
             nonce_offset: p.nonce_offset.clone(),
             tx_ttl: p.tx_ttl,
@@ -672,7 +684,11 @@ impl Service {
             .map_err(Into::into)
     }
     pub fn minimum_miner_gas_price(&self) -> Unsigned {
-        self.live.pool.config().minimum_miner_gas_price.clone()
+        self.operational()
+            .price
+            .as_ref()
+            .unwrap_or(&self.config.policy.minimum_miner_gas_price)
+            .clone()
     }
     // Native max strategy: generalized accounts use zero; otherwise choose
     // max(selected account nonce, pooled nonce)+1. Missing accounts stay None.

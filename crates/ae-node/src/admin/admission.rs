@@ -8,6 +8,7 @@ pub(super) enum Decoded {
     Size(Selection),
     Inspect(Hash256),
     MinerGasPrice,
+    SetMinerGasPrice(Unsigned),
     Delete(Hash256),
     Push {
         transaction: Arc<Signed>,
@@ -19,6 +20,7 @@ pub(super) fn decode(operation: Operation) -> Result<Decoded, Response> {
         Operation::Size(show) => Decoded::Size(show),
         Operation::Inspect(hash) => Decoded::Inspect(hash),
         Operation::MinerGasPrice => Decoded::MinerGasPrice,
+        Operation::SetMinerGasPrice(price) => Decoded::SetMinerGasPrice(price),
         Operation::Delete(hash) => Decoded::Delete(hash),
         Operation::Push { encoded, force } => Decoded::Push {
             transaction: transaction(&encoded)?,
