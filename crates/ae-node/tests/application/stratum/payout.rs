@@ -117,16 +117,34 @@ fn peer_key(lab: &Lab) -> PeerPublicKey {
 fn advance(app: &App, remote: PeerPublicKey) -> Peer {
     let mut key = header(&read(app.address(), "/v3/key-blocks/pending"));
     let next = key.common.height;
-    let (miner, proof) = solve(
-        ae_crypto::blake2b_256(&cuckoo::sealing_bytes(&key).unwrap()),
-        key.target,
-        Part::new(Kind::Extra, 0, 4).unwrap(),
-    );
-    key.nonce = miner.value();
-    key.seal = proof.map(|e| u32::try_from(e).unwrap());
+    seal(app, &mut key);
     let peer = Peer::gossip(&app.ready, remote, key);
     at_height(app.address(), next);
     peer
+}
+fn seal(app: &App, key: &mut KeyHeader) {
+    match app
+        .database
+        .view()
+        .unwrap()
+        .identity()
+        .algorithm_at(key.common.height)
+    {
+        ae_protocol::ConsensusAlgorithm::Cuckoo => {
+            let (nonce, proof) = solve(
+                ae_crypto::blake2b_256(&cuckoo::sealing_bytes(key).unwrap()),
+                key.target,
+                Part::new(Kind::Extra, 0, 4).unwrap(),
+            );
+            key.nonce = nonce.value();
+            key.seal = proof.map(|e| u32::try_from(e).unwrap());
+        }
+        ae_protocol::ConsensusAlgorithm::OnDemand => {
+            assert_eq!(key.target, 1338);
+            ae_consensus::on_demand::seal(key);
+        }
+        other => panic!("unexpected payout test algorithm: {other:?}"),
+    }
 }
 fn branch(app: &App, remote: PeerPublicKey, parent: Hash256) -> Hash256 {
     let builder = app
@@ -155,13 +173,7 @@ fn branch(app: &App, remote: PeerPublicKey, parent: Hash256) -> Hash256 {
         .unwrap();
     let mut key = prepared.header;
     drop(prepared.state);
-    let (nonce, proof) = solve(
-        ae_crypto::blake2b_256(&cuckoo::sealing_bytes(&key).unwrap()),
-        key.target,
-        Part::new(Kind::Extra, 0, 4).unwrap(),
-    );
-    key.nonce = nonce.value();
-    key.seal = proof.map(|e| u32::try_from(e).unwrap());
+    seal(app, &mut key);
     let hash = Header::Key(key.clone()).hash().unwrap();
     let peer = Peer::gossip(&app.ready, remote, key);
     until(|| {
@@ -252,6 +264,138 @@ fn included(app: &App, hash: Hash256) -> Value {
 
 #[test]
 fn application_mined_share_payout_survives_pending_restart_peer_reorg_and_confirmation() {
+    payout(false, 0);
+}
+
+#[test]
+fn mixed_stratum_funded_payout_survives_activation_restart_on_demand_reorg_and_confirmation() {
+    // Prepare the same payment both at the activation predecessor and after
+    // the first on-demand key. Confirmation must follow canonical inclusion,
+    // independently of the paused Cuckoo work producer.
+    for reward_delay in [0, 1] {
+        payout(true, reward_delay);
+    }
+}
+
+fn dispatched(app: &App) -> ae_storage::stratum::payouts::Record {
+    until(|| {
+        let info = app.mining().payout().unwrap().unwrap();
+        let r = info.pending?;
+        matches!(
+            r.signed.as_ref().map(|s| &s.dispatch),
+            Some(ae_storage::stratum::payouts::Dispatch::Done {
+                outcome: ae_storage::stratum::payouts::Outcome::Accepted { .. },
+                ..
+            })
+        )
+        .then_some(r)
+    })
+}
+
+fn paused(app: &App) {
+    paused_at(app, ae_protocol::ConsensusAlgorithm::OnDemand);
+}
+
+fn paused_at(app: &App, active: ae_protocol::ConsensusAlgorithm) {
+    until(|| {
+        let status = app.mining().production_status().unwrap();
+        (status.waiting_for_consensus
+            && status.preparing.is_none()
+            && app.handle.status().active_consensus == Some(active))
+        .then_some(())
+    });
+    assert!(app.mining().info().unwrap().active.is_empty());
+}
+
+fn replace_while_awaiting_inclusion(app: &App, record: &ae_storage::stratum::payouts::Record) {
+    use ae_sync::runtime::workers::Child;
+    // Keep inclusion under explicit control while startup reacquires Cuckoo
+    // at the activation predecessor. Payout accounting remains running.
+    producing(app, false);
+    let original = app.handle.pow().unwrap().stratum().unwrap();
+    let epoch = app.mining().payout().unwrap().unwrap().epoch;
+    for child in [Child::Admission, Child::Keys] {
+        let commands = app.handle.commands().unwrap();
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+            .block_on(async {
+                tokio::time::timeout(
+                    Duration::from_secs(10),
+                    app.handle
+                        .pow()
+                        .unwrap()
+                        .workers()
+                        .unwrap()
+                        .restart(child, 1)
+                        .unwrap()
+                        .wait(),
+                )
+                .await
+                .unwrap()
+                .unwrap();
+            });
+        until(|| {
+            (app.handle.status().ready
+                && app
+                    .handle
+                    .commands()
+                    .is_some_and(|c| c.number > commands.number))
+            .then_some(())
+        });
+        assert!(commands.client.status().joined);
+        assert!(
+            original
+                .signer
+                .same_worker(&app.handle.pow().unwrap().stratum().unwrap().signer)
+        );
+        let stored = app.mining().payout().unwrap().unwrap();
+        assert_eq!(stored.epoch, epoch);
+        assert_eq!(stored.pending.as_ref(), Some(record));
+        assert!(stored.last.is_none());
+        assert!(
+            !app.handle
+                .pow()
+                .unwrap()
+                .production()
+                .unwrap()
+                .current()
+                .unwrap()
+                .producer
+                .status()
+                .enabled
+        );
+        // Native startup reacquires the module at the current tip (height 3),
+        // while the next height still forbids publishing Cuckoo work.
+        paused_at(app, ae_protocol::ConsensusAlgorithm::Cuckoo);
+    }
+}
+
+fn producing(app: &App, enabled: bool) {
+    app.handle.set_producing(enabled).unwrap();
+    until(|| {
+        (app.handle
+            .pow()
+            .unwrap()
+            .production()
+            .unwrap()
+            .current()
+            .unwrap()
+            .producer
+            .status()
+            .enabled
+            == enabled)
+            .then_some(())
+    });
+}
+
+fn payout(on_demand: bool, reward_delay: u64) {
+    let inclusion_height = match (on_demand, reward_delay) {
+        (true, 0) => 5,
+        (true, _) => 4,
+        (false, _) => 3,
+    };
     let lab = Lab::new("pow_cuckoo", true);
     let secret = ae_crypto::Ed25519SecretKey::from_seed(&[7; 32]);
     let caller = api::encode(api::ApiType::AccountPubkey, &secret.public_key().0);
@@ -265,6 +409,9 @@ fn application_mined_share_payout_survives_pending_restart_peer_reorg_and_confir
     .unwrap();
     let mut cfg = lab.config();
     cfg["chain"]["hard_forks"] = json!({"1":0,"3":1});
+    if on_demand {
+        cfg["chain"]["consensus"]["4"] = json!({"type":"on_demand"});
+    }
     cfg["mining"]["cuckoo"]["edge_bits"] = json!(15);
     cfg["mining"]["autostart"] = json!(true);
     cfg["mining"]["micro_block_cycle"] = json!(100);
@@ -293,7 +440,7 @@ fn application_mined_share_payout_survives_pending_restart_peer_reorg_and_confir
     lab.write("node.json", &cfg);
     let rewards = Rewards {
         contract,
-        reward_delay: 0,
+        reward_delay,
         confirmation_delay: 2,
     };
     let app = App::start(&lab, Some(rewards));
@@ -364,22 +511,54 @@ fn application_mined_share_payout_survives_pending_restart_peer_reorg_and_confir
     at_height(app.address(), 3);
     drop(stream);
     drop(peer);
-    let record = until(|| {
-        let info = app.mining().payout().unwrap().unwrap();
-        let r = info.pending?;
-        matches!(
-            r.signed.as_ref().map(|s| &s.dispatch),
-            Some(ae_storage::stratum::payouts::Dispatch::Done {
-                outcome: ae_storage::stratum::payouts::Outcome::Accepted { .. },
-                ..
-            })
-        )
-        .then_some(r)
-    });
+    let before = if on_demand {
+        paused(&app);
+        let before = (reward_delay == 0).then(|| dispatched(&app));
+        if let Some(record) = &before {
+            replace_while_awaiting_inclusion(&app, record);
+        }
+        let peer = advance(&app, remote);
+        at_height(app.address(), 4);
+        paused(&app);
+        drop(peer);
+        if before.is_some() {
+            producing(&app, true);
+            // Start preserves the native rule that leadership is cleared.
+            // A new received key starts micro production; an old generation
+            // must not be resumed merely because its miner key is ours.
+            assert!(
+                !app.handle
+                    .pow()
+                    .unwrap()
+                    .production()
+                    .unwrap()
+                    .current()
+                    .unwrap()
+                    .producer
+                    .status()
+                    .leader
+            );
+            assert_eq!(app.mining().payout().unwrap().unwrap().pending, before);
+            let peer = advance(&app, remote);
+            at_height(app.address(), 5);
+            paused(&app);
+            drop(peer);
+        }
+        before
+    } else {
+        None
+    };
+    let record = dispatched(&app);
+    if let Some(before) = before {
+        assert_eq!(
+            record, before,
+            "the first on-demand key must not replace the signed payment"
+        );
+    }
     assert_eq!(record.payment.id.0, 3);
     let hash = record.hash().unwrap().unwrap();
     let tx = included(&app, hash);
-    assert_eq!(tx["block_height"], 3);
+    assert_eq!(tx["block_height"], inclusion_height);
     let absolute = record.request.as_ref().unwrap().prepared.absolute();
     assert_eq!(absolute.len(), 1);
     let expected = absolute.get(miner_account.as_bytes()).unwrap().to_string();
@@ -397,6 +576,9 @@ fn application_mined_share_payout_survives_pending_restart_peer_reorg_and_confir
     let original_epoch = app.mining().payout().unwrap().unwrap().epoch;
     drop(app);
     let app = App::start(&lab, Some(rewards));
+    if on_demand {
+        paused(&app);
+    }
     let resumed = app.mining().payout().unwrap().unwrap();
     assert!(resumed.epoch > original_epoch);
     assert_eq!(resumed.pending.as_ref().unwrap().signed, record.signed);
@@ -405,19 +587,23 @@ fn application_mined_share_payout_survives_pending_restart_peer_reorg_and_confir
         Some(hash)
     );
     assert!(resumed.last.is_none());
-    let key3 = app
+    let inclusion_key = app
         .database
         .view()
         .unwrap()
-        .canonical_key(3)
+        .canonical_key(inclusion_height)
         .unwrap()
         .unwrap();
-    let fork4 = branch(&app, remote, key3);
-    let fork5 = branch(&app, remote, fork4);
-    at_height(app.address(), 5);
+    let fork_next = branch(&app, remote, inclusion_key);
+    let fork_tip = branch(&app, remote, fork_next);
+    at_height(app.address(), inclusion_height + 2);
     assert_eq!(
-        app.database.view().unwrap().canonical_key(5).unwrap(),
-        Some(fork5)
+        app.database
+            .view()
+            .unwrap()
+            .canonical_key(inclusion_height + 2)
+            .unwrap(),
+        Some(fork_tip)
     );
     let before = app.mining().payout_status().unwrap().confirmation_checks;
     until(|| (app.mining().payout_status().unwrap().confirmation_checks > before).then_some(()));
@@ -434,25 +620,35 @@ fn application_mined_share_payout_survives_pending_restart_peer_reorg_and_confir
     // Restore the branch containing the original payment via ordinary gossip.
     // All candidate state comes from real captured historical views.
     let included_micro = Hash256(bytes(&tx["block_hash"]).try_into().unwrap());
-    let restored4 = branch(&app, remote, included_micro);
-    let restored5 = branch(&app, remote, restored4);
-    let restored6 = branch(&app, remote, restored5);
-    at_height(app.address(), 6);
+    let restored_next = branch(&app, remote, included_micro);
+    let restored_second = branch(&app, remote, restored_next);
+    let restored_tip = branch(&app, remote, restored_second);
+    at_height(app.address(), inclusion_height + 3);
     assert_eq!(
-        app.database.view().unwrap().canonical_key(6).unwrap(),
-        Some(restored6)
+        app.database
+            .view()
+            .unwrap()
+            .canonical_key(inclusion_height + 3)
+            .unwrap(),
+        Some(restored_tip)
     );
     let completed = until(|| {
         let i = app.mining().payout().unwrap().unwrap();
         i.last.filter(|c| c.hash == hash)
     });
-    assert_eq!(completed.height, 3);
-    assert_eq!(height(app.address()), 6);
-    assert_eq!(app.mining().payout().unwrap().unwrap().context.height, 6);
+    assert_eq!(completed.height, inclusion_height);
+    assert_eq!(height(app.address()), inclusion_height + 3);
+    assert_eq!(
+        app.mining().payout().unwrap().unwrap().context.height,
+        inclusion_height + 3
+    );
     assert!(completed.pruned);
     assert!(app.mining().payout().unwrap().unwrap().pending.is_none());
     drop(app);
     let app = App::start(&lab, Some(rewards));
+    if on_demand {
+        paused(&app);
+    }
     assert_eq!(
         app.mining().payout().unwrap().unwrap().last,
         Some(completed)
@@ -463,5 +659,6 @@ fn application_mined_share_payout_survives_pending_restart_peer_reorg_and_confir
         expected
     );
     assert_eq!(included(&app, hash), tx);
+    app.database.view().unwrap().verify_tip().unwrap();
     drop(app);
 }
