@@ -33,6 +33,7 @@ pub enum Error {
     Closed,
     Binding,
     Revision,
+    Conflict,
 }
 impl From<Fault> for Error {
     fn from(e: Fault) -> Self {
@@ -66,6 +67,13 @@ pub enum Delivery {
 pub struct Change {
     pub configuration: Configuration,
     pub delivery: Delivery,
+}
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Publication {
+    pub configuration: Configuration,
+    // None means no depth notification was published. It differs from an
+    // attempted notification while the replaceable worker is unavailable.
+    pub delivery: Option<Delivery>,
 }
 struct Shared {
     storage: storage::Store,
@@ -107,16 +115,42 @@ impl Source {
     // This changes external configuration, not cached activation. The callback
     // rereads this source; before first synchronization its cache stays put.
     pub fn configure(&self, value: policy::Config) -> Result<Change, Error> {
+        let published = self.publish_inner(None, value, true)?;
+        Ok(Change {
+            configuration: published.configuration,
+            delivery: published.delivery.unwrap(),
+        })
+    }
+    // Configuration storage and native depth notifications are distinct.
+    // Compare the captured source revision so a prepared update cannot silently
+    // overwrite a newer writer. Acceptance does not promise callback success.
+    pub fn publish(
+        &self,
+        expected: Configuration,
+        value: policy::Config,
+        notify_depth: bool,
+    ) -> Result<Publication, Error> {
+        self.publish_inner(Some(expected), value, notify_depth)
+    }
+    fn publish_inner(
+        &self,
+        expected: Option<Configuration>,
+        value: policy::Config,
+        notify_depth: bool,
+    ) -> Result<Publication, Error> {
         self.open()?;
         let configuration = {
             let mut config = self.0.config.lock().unwrap_or_else(|e| e.into_inner());
+            if expected.is_some_and(|expected| expected != *config) {
+                return Err(Error::Conflict);
+            }
             let revision = config.revision.checked_add(1).ok_or(Error::Revision)?;
             *config = Configuration { value, revision };
             *config
         };
-        let delivery = self.deliver(Control::Configuration);
+        let delivery = notify_depth.then(|| self.deliver(Control::Configuration));
         self.0.changed.send_replace(());
-        Ok(Change {
+        Ok(Publication {
             configuration,
             delivery,
         })

@@ -22,6 +22,7 @@ pub mod resolution;
 pub mod runtime;
 mod schema;
 pub mod stratum;
+pub mod updates;
 mod yaml;
 pub use files::{Discovery, Source};
 

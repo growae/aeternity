@@ -1,0 +1,1850 @@
+{
+  "full_node": false,
+  "scenarios": [
+    {
+      "actions": [
+        {
+          "name": "silent-before-sync",
+          "notify": false,
+          "op": "patch",
+          "value": {
+            "sync": {
+              "sync_allowed_height_from_top": 7
+            }
+          }
+        },
+        {
+          "name": "from-start-only",
+          "notify": true,
+          "op": "patch",
+          "value": {
+            "sync": {
+              "resist_forks_from_start": true
+            }
+          }
+        },
+        {
+          "name": "first-sync",
+          "op": "sync"
+        },
+        {
+          "name": "silent-disable",
+          "notify": false,
+          "op": "patch",
+          "value": {
+            "sync": {
+              "sync_allowed_height_from_top": 0
+            }
+          }
+        },
+        {
+          "name": "unrelated-after-sync",
+          "notify": true,
+          "op": "patch",
+          "value": {
+            "mempool": {
+              "tx_ttl": 42
+            }
+          }
+        },
+        {
+          "name": "from-start-off-only",
+          "notify": true,
+          "op": "patch",
+          "value": {
+            "sync": {
+              "resist_forks_from_start": false
+            }
+          }
+        },
+        {
+          "name": "empty-object",
+          "notify": true,
+          "op": "patch",
+          "value": {}
+        },
+        {
+          "name": "notify-disabled",
+          "notify": true,
+          "op": "patch",
+          "value": {
+            "sync": {
+              "sync_allowed_height_from_top": 0
+            }
+          }
+        },
+        {
+          "name": "silent-enabled",
+          "notify": false,
+          "op": "patch",
+          "value": {
+            "sync": {
+              "sync_allowed_height_from_top": 11
+            }
+          }
+        },
+        {
+          "name": "replace-without-depth",
+          "notify": true,
+          "op": "replace",
+          "value": {
+            "mempool": {
+              "tx_ttl": 43
+            }
+          }
+        },
+        {
+          "name": "restart-after-missing-depth",
+          "op": "restart"
+        },
+        {
+          "name": "replace-with-depth",
+          "notify": true,
+          "op": "replace",
+          "value": {
+            "sync": {
+              "resist_forks_from_start": false,
+              "sync_allowed_height_from_top": 9
+            }
+          }
+        },
+        {
+          "name": "invalid-depth",
+          "notify": true,
+          "op": "patch",
+          "value": {
+            "sync": {
+              "sync_allowed_height_from_top": "bad"
+            }
+          }
+        },
+        {
+          "name": "invalid-from-start",
+          "notify": true,
+          "op": "patch",
+          "value": {
+            "sync": {
+              "resist_forks_from_start": "true"
+            }
+          }
+        },
+        {
+          "name": "unknown-key",
+          "notify": true,
+          "op": "patch",
+          "value": {
+            "invalid_setting": true
+          }
+        },
+        {
+          "name": "negative-disables",
+          "notify": true,
+          "op": "patch",
+          "value": {
+            "sync": {
+              "sync_allowed_height_from_top": -2
+            }
+          }
+        },
+        {
+          "name": "restart-retains-disabled",
+          "op": "restart"
+        },
+        {
+          "name": "notify-enabled",
+          "notify": true,
+          "op": "patch",
+          "value": {
+            "sync": {
+              "sync_allowed_height_from_top": 6
+            }
+          }
+        },
+        {
+          "name": "nested-merge",
+          "notify": true,
+          "op": "patch",
+          "value": {
+            "mempool": {
+              "tx_failures": {
+                "common": {
+                  "fallback": 5
+                }
+              }
+            }
+          }
+        }
+      ],
+      "base": {
+        "mempool": {
+          "tx_failures": {
+            "common": {
+              "fallback": 2
+            }
+          },
+          "tx_ttl": 10
+        },
+        "sync": {
+          "resist_forks_from_start": false,
+          "sync_allowed_height_from_top": 3
+        }
+      },
+      "initial": {
+        "active": null,
+        "cache": {
+          "mempool": {
+            "tx_failures": {
+              "common": {
+                "fallback": 2
+              }
+            },
+            "tx_ttl": 10
+          },
+          "sync": {
+            "resist_forks_from_start": false,
+            "sync_allowed_height_from_top": 3
+          }
+        },
+        "depth": 3,
+        "synced": false,
+        "cached": 3,
+        "from_start": false,
+        "subscribed": true
+      },
+      "name": "from-start-false",
+      "rows": [
+        {
+          "cache_at_notice": null,
+          "name": "silent-before-sync",
+          "notice": null,
+          "notify": false,
+          "ok": true,
+          "op": "patch",
+          "state": {
+            "active": null,
+            "cache": {
+              "mempool": {
+                "tx_failures": {
+                  "common": {
+                    "fallback": 2
+                  }
+                },
+                "tx_ttl": 10
+              },
+              "sync": {
+                "resist_forks_from_start": false,
+                "sync_allowed_height_from_top": 7
+              }
+            },
+            "depth": 7,
+            "synced": false,
+            "cached": 3,
+            "from_start": false,
+            "subscribed": true
+          },
+          "value": {
+            "sync": {
+              "sync_allowed_height_from_top": 7
+            }
+          }
+        },
+        {
+          "cache_at_notice": {
+            "mempool": {
+              "tx_failures": {
+                "common": {
+                  "fallback": 2
+                }
+              },
+              "tx_ttl": 10
+            },
+            "sync": {
+              "resist_forks_from_start": true,
+              "sync_allowed_height_from_top": 7
+            }
+          },
+          "name": "from-start-only",
+          "notice": {
+            "sync": {
+              "resist_forks_from_start": true
+            }
+          },
+          "notify": true,
+          "ok": true,
+          "op": "patch",
+          "state": {
+            "active": null,
+            "cache": {
+              "mempool": {
+                "tx_failures": {
+                  "common": {
+                    "fallback": 2
+                  }
+                },
+                "tx_ttl": 10
+              },
+              "sync": {
+                "resist_forks_from_start": true,
+                "sync_allowed_height_from_top": 7
+              }
+            },
+            "depth": 7,
+            "synced": false,
+            "cached": 3,
+            "from_start": true,
+            "subscribed": true
+          },
+          "value": {
+            "sync": {
+              "resist_forks_from_start": true
+            }
+          }
+        },
+        {
+          "cache_at_notice": null,
+          "name": "first-sync",
+          "notice": null,
+          "ok": true,
+          "op": "sync",
+          "state": {
+            "active": 7,
+            "cache": {
+              "mempool": {
+                "tx_failures": {
+                  "common": {
+                    "fallback": 2
+                  }
+                },
+                "tx_ttl": 10
+              },
+              "sync": {
+                "resist_forks_from_start": true,
+                "sync_allowed_height_from_top": 7
+              }
+            },
+            "depth": 7,
+            "synced": true,
+            "cached": 7,
+            "from_start": true,
+            "subscribed": false
+          }
+        },
+        {
+          "cache_at_notice": null,
+          "name": "silent-disable",
+          "notice": null,
+          "notify": false,
+          "ok": true,
+          "op": "patch",
+          "state": {
+            "active": 7,
+            "cache": {
+              "mempool": {
+                "tx_failures": {
+                  "common": {
+                    "fallback": 2
+                  }
+                },
+                "tx_ttl": 10
+              },
+              "sync": {
+                "resist_forks_from_start": true,
+                "sync_allowed_height_from_top": 0
+              }
+            },
+            "depth": 0,
+            "synced": true,
+            "cached": 7,
+            "from_start": true,
+            "subscribed": false
+          },
+          "value": {
+            "sync": {
+              "sync_allowed_height_from_top": 0
+            }
+          }
+        },
+        {
+          "cache_at_notice": {
+            "mempool": {
+              "tx_failures": {
+                "common": {
+                  "fallback": 2
+                }
+              },
+              "tx_ttl": 42
+            },
+            "sync": {
+              "resist_forks_from_start": true,
+              "sync_allowed_height_from_top": 0
+            }
+          },
+          "name": "unrelated-after-sync",
+          "notice": {
+            "mempool": {
+              "tx_ttl": 42
+            }
+          },
+          "notify": true,
+          "ok": true,
+          "op": "patch",
+          "state": {
+            "active": 7,
+            "cache": {
+              "mempool": {
+                "tx_failures": {
+                  "common": {
+                    "fallback": 2
+                  }
+                },
+                "tx_ttl": 42
+              },
+              "sync": {
+                "resist_forks_from_start": true,
+                "sync_allowed_height_from_top": 0
+              }
+            },
+            "depth": 0,
+            "synced": true,
+            "cached": 7,
+            "from_start": true,
+            "subscribed": false
+          },
+          "value": {
+            "mempool": {
+              "tx_ttl": 42
+            }
+          }
+        },
+        {
+          "cache_at_notice": {
+            "mempool": {
+              "tx_failures": {
+                "common": {
+                  "fallback": 2
+                }
+              },
+              "tx_ttl": 42
+            },
+            "sync": {
+              "resist_forks_from_start": false,
+              "sync_allowed_height_from_top": 0
+            }
+          },
+          "name": "from-start-off-only",
+          "notice": {
+            "sync": {
+              "resist_forks_from_start": false
+            }
+          },
+          "notify": true,
+          "ok": true,
+          "op": "patch",
+          "state": {
+            "active": 7,
+            "cache": {
+              "mempool": {
+                "tx_failures": {
+                  "common": {
+                    "fallback": 2
+                  }
+                },
+                "tx_ttl": 42
+              },
+              "sync": {
+                "resist_forks_from_start": false,
+                "sync_allowed_height_from_top": 0
+              }
+            },
+            "depth": 0,
+            "synced": true,
+            "cached": 7,
+            "from_start": false,
+            "subscribed": false
+          },
+          "value": {
+            "sync": {
+              "resist_forks_from_start": false
+            }
+          }
+        },
+        {
+          "cache_at_notice": {
+            "mempool": {
+              "tx_failures": {
+                "common": {
+                  "fallback": 2
+                }
+              },
+              "tx_ttl": 42
+            },
+            "sync": {
+              "resist_forks_from_start": false,
+              "sync_allowed_height_from_top": 0
+            }
+          },
+          "name": "empty-object",
+          "notice": {},
+          "notify": true,
+          "ok": true,
+          "op": "patch",
+          "state": {
+            "active": 7,
+            "cache": {
+              "mempool": {
+                "tx_failures": {
+                  "common": {
+                    "fallback": 2
+                  }
+                },
+                "tx_ttl": 42
+              },
+              "sync": {
+                "resist_forks_from_start": false,
+                "sync_allowed_height_from_top": 0
+              }
+            },
+            "depth": 0,
+            "synced": true,
+            "cached": 7,
+            "from_start": false,
+            "subscribed": false
+          },
+          "value": {}
+        },
+        {
+          "cache_at_notice": {
+            "mempool": {
+              "tx_failures": {
+                "common": {
+                  "fallback": 2
+                }
+              },
+              "tx_ttl": 42
+            },
+            "sync": {
+              "resist_forks_from_start": false,
+              "sync_allowed_height_from_top": 0
+            }
+          },
+          "name": "notify-disabled",
+          "notice": {
+            "sync": {
+              "sync_allowed_height_from_top": 0
+            }
+          },
+          "notify": true,
+          "ok": true,
+          "op": "patch",
+          "state": {
+            "active": 0,
+            "cache": {
+              "mempool": {
+                "tx_failures": {
+                  "common": {
+                    "fallback": 2
+                  }
+                },
+                "tx_ttl": 42
+              },
+              "sync": {
+                "resist_forks_from_start": false,
+                "sync_allowed_height_from_top": 0
+              }
+            },
+            "depth": 0,
+            "synced": true,
+            "cached": 0,
+            "from_start": false,
+            "subscribed": false
+          },
+          "value": {
+            "sync": {
+              "sync_allowed_height_from_top": 0
+            }
+          }
+        },
+        {
+          "cache_at_notice": null,
+          "name": "silent-enabled",
+          "notice": null,
+          "notify": false,
+          "ok": true,
+          "op": "patch",
+          "state": {
+            "active": 0,
+            "cache": {
+              "mempool": {
+                "tx_failures": {
+                  "common": {
+                    "fallback": 2
+                  }
+                },
+                "tx_ttl": 42
+              },
+              "sync": {
+                "resist_forks_from_start": false,
+                "sync_allowed_height_from_top": 11
+              }
+            },
+            "depth": 11,
+            "synced": true,
+            "cached": 0,
+            "from_start": false,
+            "subscribed": false
+          },
+          "value": {
+            "sync": {
+              "sync_allowed_height_from_top": 11
+            }
+          }
+        },
+        {
+          "cache_at_notice": {
+            "mempool": {
+              "tx_ttl": 43
+            }
+          },
+          "name": "replace-without-depth",
+          "notice": {
+            "mempool": {
+              "tx_ttl": 43
+            }
+          },
+          "notify": true,
+          "ok": true,
+          "op": "replace",
+          "state": {
+            "active": 0,
+            "cache": {
+              "mempool": {
+                "tx_ttl": 43
+              }
+            },
+            "depth": 20,
+            "synced": true,
+            "cached": 0,
+            "from_start": false,
+            "subscribed": false
+          },
+          "value": {
+            "mempool": {
+              "tx_ttl": 43
+            }
+          }
+        },
+        {
+          "cache_at_notice": null,
+          "name": "restart-after-missing-depth",
+          "notice": null,
+          "ok": true,
+          "op": "restart",
+          "state": {
+            "active": 0,
+            "cache": {
+              "mempool": {
+                "tx_ttl": 43
+              }
+            },
+            "depth": 20,
+            "synced": true,
+            "cached": 20,
+            "from_start": false,
+            "subscribed": true
+          }
+        },
+        {
+          "cache_at_notice": {
+            "sync": {
+              "resist_forks_from_start": false,
+              "sync_allowed_height_from_top": 9
+            }
+          },
+          "name": "replace-with-depth",
+          "notice": {
+            "sync": {
+              "resist_forks_from_start": false,
+              "sync_allowed_height_from_top": 9
+            }
+          },
+          "notify": true,
+          "ok": true,
+          "op": "replace",
+          "state": {
+            "active": 9,
+            "cache": {
+              "sync": {
+                "resist_forks_from_start": false,
+                "sync_allowed_height_from_top": 9
+              }
+            },
+            "depth": 9,
+            "synced": true,
+            "cached": 9,
+            "from_start": false,
+            "subscribed": true
+          },
+          "value": {
+            "sync": {
+              "resist_forks_from_start": false,
+              "sync_allowed_height_from_top": 9
+            }
+          }
+        },
+        {
+          "cache_at_notice": null,
+          "name": "invalid-depth",
+          "notice": null,
+          "notify": true,
+          "ok": false,
+          "op": "patch",
+          "state": {
+            "active": 9,
+            "cache": {
+              "sync": {
+                "resist_forks_from_start": false,
+                "sync_allowed_height_from_top": 9
+              }
+            },
+            "depth": 9,
+            "synced": true,
+            "cached": 9,
+            "from_start": false,
+            "subscribed": true
+          },
+          "value": {
+            "sync": {
+              "sync_allowed_height_from_top": "bad"
+            }
+          }
+        },
+        {
+          "cache_at_notice": null,
+          "name": "invalid-from-start",
+          "notice": null,
+          "notify": true,
+          "ok": false,
+          "op": "patch",
+          "state": {
+            "active": 9,
+            "cache": {
+              "sync": {
+                "resist_forks_from_start": false,
+                "sync_allowed_height_from_top": 9
+              }
+            },
+            "depth": 9,
+            "synced": true,
+            "cached": 9,
+            "from_start": false,
+            "subscribed": true
+          },
+          "value": {
+            "sync": {
+              "resist_forks_from_start": "true"
+            }
+          }
+        },
+        {
+          "cache_at_notice": null,
+          "name": "unknown-key",
+          "notice": null,
+          "notify": true,
+          "ok": false,
+          "op": "patch",
+          "state": {
+            "active": 9,
+            "cache": {
+              "sync": {
+                "resist_forks_from_start": false,
+                "sync_allowed_height_from_top": 9
+              }
+            },
+            "depth": 9,
+            "synced": true,
+            "cached": 9,
+            "from_start": false,
+            "subscribed": true
+          },
+          "value": {
+            "invalid_setting": true
+          }
+        },
+        {
+          "cache_at_notice": {
+            "sync": {
+              "resist_forks_from_start": false,
+              "sync_allowed_height_from_top": -2
+            }
+          },
+          "name": "negative-disables",
+          "notice": {
+            "sync": {
+              "sync_allowed_height_from_top": -2
+            }
+          },
+          "notify": true,
+          "ok": true,
+          "op": "patch",
+          "state": {
+            "active": 0,
+            "cache": {
+              "sync": {
+                "resist_forks_from_start": false,
+                "sync_allowed_height_from_top": -2
+              }
+            },
+            "depth": -2,
+            "synced": true,
+            "cached": 0,
+            "from_start": false,
+            "subscribed": true
+          },
+          "value": {
+            "sync": {
+              "sync_allowed_height_from_top": -2
+            }
+          }
+        },
+        {
+          "cache_at_notice": null,
+          "name": "restart-retains-disabled",
+          "notice": null,
+          "ok": true,
+          "op": "restart",
+          "state": {
+            "active": 0,
+            "cache": {
+              "sync": {
+                "resist_forks_from_start": false,
+                "sync_allowed_height_from_top": -2
+              }
+            },
+            "depth": -2,
+            "synced": true,
+            "cached": 0,
+            "from_start": false,
+            "subscribed": true
+          }
+        },
+        {
+          "cache_at_notice": {
+            "sync": {
+              "resist_forks_from_start": false,
+              "sync_allowed_height_from_top": 6
+            }
+          },
+          "name": "notify-enabled",
+          "notice": {
+            "sync": {
+              "sync_allowed_height_from_top": 6
+            }
+          },
+          "notify": true,
+          "ok": true,
+          "op": "patch",
+          "state": {
+            "active": 6,
+            "cache": {
+              "sync": {
+                "resist_forks_from_start": false,
+                "sync_allowed_height_from_top": 6
+              }
+            },
+            "depth": 6,
+            "synced": true,
+            "cached": 6,
+            "from_start": false,
+            "subscribed": true
+          },
+          "value": {
+            "sync": {
+              "sync_allowed_height_from_top": 6
+            }
+          }
+        },
+        {
+          "cache_at_notice": {
+            "mempool": {
+              "tx_failures": {
+                "common": {
+                  "fallback": 5
+                }
+              }
+            },
+            "sync": {
+              "resist_forks_from_start": false,
+              "sync_allowed_height_from_top": 6
+            }
+          },
+          "name": "nested-merge",
+          "notice": {
+            "mempool": {
+              "tx_failures": {
+                "common": {
+                  "fallback": 5
+                }
+              }
+            }
+          },
+          "notify": true,
+          "ok": true,
+          "op": "patch",
+          "state": {
+            "active": 6,
+            "cache": {
+              "mempool": {
+                "tx_failures": {
+                  "common": {
+                    "fallback": 5
+                  }
+                }
+              },
+              "sync": {
+                "resist_forks_from_start": false,
+                "sync_allowed_height_from_top": 6
+              }
+            },
+            "depth": 6,
+            "synced": true,
+            "cached": 6,
+            "from_start": false,
+            "subscribed": true
+          },
+          "value": {
+            "mempool": {
+              "tx_failures": {
+                "common": {
+                  "fallback": 5
+                }
+              }
+            }
+          }
+        }
+      ]
+    },
+    {
+      "actions": [
+        {
+          "name": "silent-before-sync",
+          "notify": false,
+          "op": "patch",
+          "value": {
+            "sync": {
+              "sync_allowed_height_from_top": 7
+            }
+          }
+        },
+        {
+          "name": "from-start-only",
+          "notify": true,
+          "op": "patch",
+          "value": {
+            "sync": {
+              "resist_forks_from_start": true
+            }
+          }
+        },
+        {
+          "name": "first-sync",
+          "op": "sync"
+        },
+        {
+          "name": "silent-disable",
+          "notify": false,
+          "op": "patch",
+          "value": {
+            "sync": {
+              "sync_allowed_height_from_top": 0
+            }
+          }
+        },
+        {
+          "name": "unrelated-after-sync",
+          "notify": true,
+          "op": "patch",
+          "value": {
+            "mempool": {
+              "tx_ttl": 42
+            }
+          }
+        },
+        {
+          "name": "from-start-off-only",
+          "notify": true,
+          "op": "patch",
+          "value": {
+            "sync": {
+              "resist_forks_from_start": false
+            }
+          }
+        },
+        {
+          "name": "empty-object",
+          "notify": true,
+          "op": "patch",
+          "value": {}
+        },
+        {
+          "name": "notify-disabled",
+          "notify": true,
+          "op": "patch",
+          "value": {
+            "sync": {
+              "sync_allowed_height_from_top": 0
+            }
+          }
+        },
+        {
+          "name": "silent-enabled",
+          "notify": false,
+          "op": "patch",
+          "value": {
+            "sync": {
+              "sync_allowed_height_from_top": 11
+            }
+          }
+        },
+        {
+          "name": "replace-without-depth",
+          "notify": true,
+          "op": "replace",
+          "value": {
+            "mempool": {
+              "tx_ttl": 43
+            }
+          }
+        },
+        {
+          "name": "restart-after-missing-depth",
+          "op": "restart"
+        },
+        {
+          "name": "replace-with-depth",
+          "notify": true,
+          "op": "replace",
+          "value": {
+            "sync": {
+              "resist_forks_from_start": false,
+              "sync_allowed_height_from_top": 9
+            }
+          }
+        },
+        {
+          "name": "invalid-depth",
+          "notify": true,
+          "op": "patch",
+          "value": {
+            "sync": {
+              "sync_allowed_height_from_top": "bad"
+            }
+          }
+        },
+        {
+          "name": "invalid-from-start",
+          "notify": true,
+          "op": "patch",
+          "value": {
+            "sync": {
+              "resist_forks_from_start": "true"
+            }
+          }
+        },
+        {
+          "name": "unknown-key",
+          "notify": true,
+          "op": "patch",
+          "value": {
+            "invalid_setting": true
+          }
+        },
+        {
+          "name": "negative-disables",
+          "notify": true,
+          "op": "patch",
+          "value": {
+            "sync": {
+              "sync_allowed_height_from_top": -2
+            }
+          }
+        },
+        {
+          "name": "restart-retains-disabled",
+          "op": "restart"
+        },
+        {
+          "name": "notify-enabled",
+          "notify": true,
+          "op": "patch",
+          "value": {
+            "sync": {
+              "sync_allowed_height_from_top": 6
+            }
+          }
+        },
+        {
+          "name": "nested-merge",
+          "notify": true,
+          "op": "patch",
+          "value": {
+            "mempool": {
+              "tx_failures": {
+                "common": {
+                  "fallback": 5
+                }
+              }
+            }
+          }
+        }
+      ],
+      "base": {
+        "mempool": {
+          "tx_failures": {
+            "common": {
+              "fallback": 2
+            }
+          },
+          "tx_ttl": 10
+        },
+        "sync": {
+          "resist_forks_from_start": true,
+          "sync_allowed_height_from_top": 3
+        }
+      },
+      "initial": {
+        "active": 3,
+        "cache": {
+          "mempool": {
+            "tx_failures": {
+              "common": {
+                "fallback": 2
+              }
+            },
+            "tx_ttl": 10
+          },
+          "sync": {
+            "resist_forks_from_start": true,
+            "sync_allowed_height_from_top": 3
+          }
+        },
+        "depth": 3,
+        "synced": false,
+        "cached": 3,
+        "from_start": true,
+        "subscribed": true
+      },
+      "name": "from-start-true",
+      "rows": [
+        {
+          "cache_at_notice": null,
+          "name": "silent-before-sync",
+          "notice": null,
+          "notify": false,
+          "ok": true,
+          "op": "patch",
+          "state": {
+            "active": 3,
+            "cache": {
+              "mempool": {
+                "tx_failures": {
+                  "common": {
+                    "fallback": 2
+                  }
+                },
+                "tx_ttl": 10
+              },
+              "sync": {
+                "resist_forks_from_start": true,
+                "sync_allowed_height_from_top": 7
+              }
+            },
+            "depth": 7,
+            "synced": false,
+            "cached": 3,
+            "from_start": true,
+            "subscribed": true
+          },
+          "value": {
+            "sync": {
+              "sync_allowed_height_from_top": 7
+            }
+          }
+        },
+        {
+          "cache_at_notice": {
+            "mempool": {
+              "tx_failures": {
+                "common": {
+                  "fallback": 2
+                }
+              },
+              "tx_ttl": 10
+            },
+            "sync": {
+              "resist_forks_from_start": true,
+              "sync_allowed_height_from_top": 7
+            }
+          },
+          "name": "from-start-only",
+          "notice": {
+            "sync": {
+              "resist_forks_from_start": true
+            }
+          },
+          "notify": true,
+          "ok": true,
+          "op": "patch",
+          "state": {
+            "active": 3,
+            "cache": {
+              "mempool": {
+                "tx_failures": {
+                  "common": {
+                    "fallback": 2
+                  }
+                },
+                "tx_ttl": 10
+              },
+              "sync": {
+                "resist_forks_from_start": true,
+                "sync_allowed_height_from_top": 7
+              }
+            },
+            "depth": 7,
+            "synced": false,
+            "cached": 3,
+            "from_start": true,
+            "subscribed": true
+          },
+          "value": {
+            "sync": {
+              "resist_forks_from_start": true
+            }
+          }
+        },
+        {
+          "cache_at_notice": null,
+          "name": "first-sync",
+          "notice": null,
+          "ok": true,
+          "op": "sync",
+          "state": {
+            "active": 7,
+            "cache": {
+              "mempool": {
+                "tx_failures": {
+                  "common": {
+                    "fallback": 2
+                  }
+                },
+                "tx_ttl": 10
+              },
+              "sync": {
+                "resist_forks_from_start": true,
+                "sync_allowed_height_from_top": 7
+              }
+            },
+            "depth": 7,
+            "synced": true,
+            "cached": 7,
+            "from_start": true,
+            "subscribed": false
+          }
+        },
+        {
+          "cache_at_notice": null,
+          "name": "silent-disable",
+          "notice": null,
+          "notify": false,
+          "ok": true,
+          "op": "patch",
+          "state": {
+            "active": 7,
+            "cache": {
+              "mempool": {
+                "tx_failures": {
+                  "common": {
+                    "fallback": 2
+                  }
+                },
+                "tx_ttl": 10
+              },
+              "sync": {
+                "resist_forks_from_start": true,
+                "sync_allowed_height_from_top": 0
+              }
+            },
+            "depth": 0,
+            "synced": true,
+            "cached": 7,
+            "from_start": true,
+            "subscribed": false
+          },
+          "value": {
+            "sync": {
+              "sync_allowed_height_from_top": 0
+            }
+          }
+        },
+        {
+          "cache_at_notice": {
+            "mempool": {
+              "tx_failures": {
+                "common": {
+                  "fallback": 2
+                }
+              },
+              "tx_ttl": 42
+            },
+            "sync": {
+              "resist_forks_from_start": true,
+              "sync_allowed_height_from_top": 0
+            }
+          },
+          "name": "unrelated-after-sync",
+          "notice": {
+            "mempool": {
+              "tx_ttl": 42
+            }
+          },
+          "notify": true,
+          "ok": true,
+          "op": "patch",
+          "state": {
+            "active": 7,
+            "cache": {
+              "mempool": {
+                "tx_failures": {
+                  "common": {
+                    "fallback": 2
+                  }
+                },
+                "tx_ttl": 42
+              },
+              "sync": {
+                "resist_forks_from_start": true,
+                "sync_allowed_height_from_top": 0
+              }
+            },
+            "depth": 0,
+            "synced": true,
+            "cached": 7,
+            "from_start": true,
+            "subscribed": false
+          },
+          "value": {
+            "mempool": {
+              "tx_ttl": 42
+            }
+          }
+        },
+        {
+          "cache_at_notice": {
+            "mempool": {
+              "tx_failures": {
+                "common": {
+                  "fallback": 2
+                }
+              },
+              "tx_ttl": 42
+            },
+            "sync": {
+              "resist_forks_from_start": false,
+              "sync_allowed_height_from_top": 0
+            }
+          },
+          "name": "from-start-off-only",
+          "notice": {
+            "sync": {
+              "resist_forks_from_start": false
+            }
+          },
+          "notify": true,
+          "ok": true,
+          "op": "patch",
+          "state": {
+            "active": 7,
+            "cache": {
+              "mempool": {
+                "tx_failures": {
+                  "common": {
+                    "fallback": 2
+                  }
+                },
+                "tx_ttl": 42
+              },
+              "sync": {
+                "resist_forks_from_start": false,
+                "sync_allowed_height_from_top": 0
+              }
+            },
+            "depth": 0,
+            "synced": true,
+            "cached": 7,
+            "from_start": false,
+            "subscribed": false
+          },
+          "value": {
+            "sync": {
+              "resist_forks_from_start": false
+            }
+          }
+        },
+        {
+          "cache_at_notice": {
+            "mempool": {
+              "tx_failures": {
+                "common": {
+                  "fallback": 2
+                }
+              },
+              "tx_ttl": 42
+            },
+            "sync": {
+              "resist_forks_from_start": false,
+              "sync_allowed_height_from_top": 0
+            }
+          },
+          "name": "empty-object",
+          "notice": {},
+          "notify": true,
+          "ok": true,
+          "op": "patch",
+          "state": {
+            "active": 7,
+            "cache": {
+              "mempool": {
+                "tx_failures": {
+                  "common": {
+                    "fallback": 2
+                  }
+                },
+                "tx_ttl": 42
+              },
+              "sync": {
+                "resist_forks_from_start": false,
+                "sync_allowed_height_from_top": 0
+              }
+            },
+            "depth": 0,
+            "synced": true,
+            "cached": 7,
+            "from_start": false,
+            "subscribed": false
+          },
+          "value": {}
+        },
+        {
+          "cache_at_notice": {
+            "mempool": {
+              "tx_failures": {
+                "common": {
+                  "fallback": 2
+                }
+              },
+              "tx_ttl": 42
+            },
+            "sync": {
+              "resist_forks_from_start": false,
+              "sync_allowed_height_from_top": 0
+            }
+          },
+          "name": "notify-disabled",
+          "notice": {
+            "sync": {
+              "sync_allowed_height_from_top": 0
+            }
+          },
+          "notify": true,
+          "ok": true,
+          "op": "patch",
+          "state": {
+            "active": 0,
+            "cache": {
+              "mempool": {
+                "tx_failures": {
+                  "common": {
+                    "fallback": 2
+                  }
+                },
+                "tx_ttl": 42
+              },
+              "sync": {
+                "resist_forks_from_start": false,
+                "sync_allowed_height_from_top": 0
+              }
+            },
+            "depth": 0,
+            "synced": true,
+            "cached": 0,
+            "from_start": false,
+            "subscribed": false
+          },
+          "value": {
+            "sync": {
+              "sync_allowed_height_from_top": 0
+            }
+          }
+        },
+        {
+          "cache_at_notice": null,
+          "name": "silent-enabled",
+          "notice": null,
+          "notify": false,
+          "ok": true,
+          "op": "patch",
+          "state": {
+            "active": 0,
+            "cache": {
+              "mempool": {
+                "tx_failures": {
+                  "common": {
+                    "fallback": 2
+                  }
+                },
+                "tx_ttl": 42
+              },
+              "sync": {
+                "resist_forks_from_start": false,
+                "sync_allowed_height_from_top": 11
+              }
+            },
+            "depth": 11,
+            "synced": true,
+            "cached": 0,
+            "from_start": false,
+            "subscribed": false
+          },
+          "value": {
+            "sync": {
+              "sync_allowed_height_from_top": 11
+            }
+          }
+        },
+        {
+          "cache_at_notice": {
+            "mempool": {
+              "tx_ttl": 43
+            }
+          },
+          "name": "replace-without-depth",
+          "notice": {
+            "mempool": {
+              "tx_ttl": 43
+            }
+          },
+          "notify": true,
+          "ok": true,
+          "op": "replace",
+          "state": {
+            "active": 0,
+            "cache": {
+              "mempool": {
+                "tx_ttl": 43
+              }
+            },
+            "depth": 20,
+            "synced": true,
+            "cached": 0,
+            "from_start": false,
+            "subscribed": false
+          },
+          "value": {
+            "mempool": {
+              "tx_ttl": 43
+            }
+          }
+        },
+        {
+          "cache_at_notice": null,
+          "name": "restart-after-missing-depth",
+          "notice": null,
+          "ok": true,
+          "op": "restart",
+          "state": {
+            "active": 0,
+            "cache": {
+              "mempool": {
+                "tx_ttl": 43
+              }
+            },
+            "depth": 20,
+            "synced": true,
+            "cached": 20,
+            "from_start": false,
+            "subscribed": true
+          }
+        },
+        {
+          "cache_at_notice": {
+            "sync": {
+              "resist_forks_from_start": false,
+              "sync_allowed_height_from_top": 9
+            }
+          },
+          "name": "replace-with-depth",
+          "notice": {
+            "sync": {
+              "resist_forks_from_start": false,
+              "sync_allowed_height_from_top": 9
+            }
+          },
+          "notify": true,
+          "ok": true,
+          "op": "replace",
+          "state": {
+            "active": 9,
+            "cache": {
+              "sync": {
+                "resist_forks_from_start": false,
+                "sync_allowed_height_from_top": 9
+              }
+            },
+            "depth": 9,
+            "synced": true,
+            "cached": 9,
+            "from_start": false,
+            "subscribed": true
+          },
+          "value": {
+            "sync": {
+              "resist_forks_from_start": false,
+              "sync_allowed_height_from_top": 9
+            }
+          }
+        },
+        {
+          "cache_at_notice": null,
+          "name": "invalid-depth",
+          "notice": null,
+          "notify": true,
+          "ok": false,
+          "op": "patch",
+          "state": {
+            "active": 9,
+            "cache": {
+              "sync": {
+                "resist_forks_from_start": false,
+                "sync_allowed_height_from_top": 9
+              }
+            },
+            "depth": 9,
+            "synced": true,
+            "cached": 9,
+            "from_start": false,
+            "subscribed": true
+          },
+          "value": {
+            "sync": {
+              "sync_allowed_height_from_top": "bad"
+            }
+          }
+        },
+        {
+          "cache_at_notice": null,
+          "name": "invalid-from-start",
+          "notice": null,
+          "notify": true,
+          "ok": false,
+          "op": "patch",
+          "state": {
+            "active": 9,
+            "cache": {
+              "sync": {
+                "resist_forks_from_start": false,
+                "sync_allowed_height_from_top": 9
+              }
+            },
+            "depth": 9,
+            "synced": true,
+            "cached": 9,
+            "from_start": false,
+            "subscribed": true
+          },
+          "value": {
+            "sync": {
+              "resist_forks_from_start": "true"
+            }
+          }
+        },
+        {
+          "cache_at_notice": null,
+          "name": "unknown-key",
+          "notice": null,
+          "notify": true,
+          "ok": false,
+          "op": "patch",
+          "state": {
+            "active": 9,
+            "cache": {
+              "sync": {
+                "resist_forks_from_start": false,
+                "sync_allowed_height_from_top": 9
+              }
+            },
+            "depth": 9,
+            "synced": true,
+            "cached": 9,
+            "from_start": false,
+            "subscribed": true
+          },
+          "value": {
+            "invalid_setting": true
+          }
+        },
+        {
+          "cache_at_notice": {
+            "sync": {
+              "resist_forks_from_start": false,
+              "sync_allowed_height_from_top": -2
+            }
+          },
+          "name": "negative-disables",
+          "notice": {
+            "sync": {
+              "sync_allowed_height_from_top": -2
+            }
+          },
+          "notify": true,
+          "ok": true,
+          "op": "patch",
+          "state": {
+            "active": 0,
+            "cache": {
+              "sync": {
+                "resist_forks_from_start": false,
+                "sync_allowed_height_from_top": -2
+              }
+            },
+            "depth": -2,
+            "synced": true,
+            "cached": 0,
+            "from_start": false,
+            "subscribed": true
+          },
+          "value": {
+            "sync": {
+              "sync_allowed_height_from_top": -2
+            }
+          }
+        },
+        {
+          "cache_at_notice": null,
+          "name": "restart-retains-disabled",
+          "notice": null,
+          "ok": true,
+          "op": "restart",
+          "state": {
+            "active": 0,
+            "cache": {
+              "sync": {
+                "resist_forks_from_start": false,
+                "sync_allowed_height_from_top": -2
+              }
+            },
+            "depth": -2,
+            "synced": true,
+            "cached": 0,
+            "from_start": false,
+            "subscribed": true
+          }
+        },
+        {
+          "cache_at_notice": {
+            "sync": {
+              "resist_forks_from_start": false,
+              "sync_allowed_height_from_top": 6
+            }
+          },
+          "name": "notify-enabled",
+          "notice": {
+            "sync": {
+              "sync_allowed_height_from_top": 6
+            }
+          },
+          "notify": true,
+          "ok": true,
+          "op": "patch",
+          "state": {
+            "active": 6,
+            "cache": {
+              "sync": {
+                "resist_forks_from_start": false,
+                "sync_allowed_height_from_top": 6
+              }
+            },
+            "depth": 6,
+            "synced": true,
+            "cached": 6,
+            "from_start": false,
+            "subscribed": true
+          },
+          "value": {
+            "sync": {
+              "sync_allowed_height_from_top": 6
+            }
+          }
+        },
+        {
+          "cache_at_notice": {
+            "mempool": {
+              "tx_failures": {
+                "common": {
+                  "fallback": 5
+                }
+              }
+            },
+            "sync": {
+              "resist_forks_from_start": false,
+              "sync_allowed_height_from_top": 6
+            }
+          },
+          "name": "nested-merge",
+          "notice": {
+            "mempool": {
+              "tx_failures": {
+                "common": {
+                  "fallback": 5
+                }
+              }
+            }
+          },
+          "notify": true,
+          "ok": true,
+          "op": "patch",
+          "state": {
+            "active": 6,
+            "cache": {
+              "mempool": {
+                "tx_failures": {
+                  "common": {
+                    "fallback": 5
+                  }
+                }
+              },
+              "sync": {
+                "resist_forks_from_start": false,
+                "sync_allowed_height_from_top": 6
+              }
+            },
+            "depth": 6,
+            "synced": true,
+            "cached": 6,
+            "from_start": false,
+            "subscribed": true
+          },
+          "value": {
+            "mempool": {
+              "tx_failures": {
+                "common": {
+                  "fallback": 5
+                }
+              }
+            }
+          }
+        }
+      ]
+    }
+  ],
+  "source_commit": "fa2a6d714e7f94c5edb508f9e04dc27b491968c6"
+}

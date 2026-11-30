@@ -582,5 +582,7 @@ mod staging;
 #[path = "application/startup.rs"]
 mod startup;
 
+#[path = "application/configuration_updates.rs"]
+mod configuration_updates;
 #[path = "application/supervision.rs"]
 mod supervision;

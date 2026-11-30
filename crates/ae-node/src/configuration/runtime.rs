@@ -65,6 +65,25 @@ fn merge_thresholds(target: &mut BTreeMap<String, u64>, v: &Value) -> Result<(),
     }
     Ok(())
 }
+pub fn resilience(r: &Resolved<'_>) -> Result<resilience::Config, Error> {
+    let depth = schema(r, &["sync", "sync_allowed_height_from_top"])?;
+    // Native read_and_cache_config treats nonpositive integers as disabled.
+    let depth = if depth
+        .as_number()
+        .is_some_and(|v| v.as_str().starts_with('-'))
+    {
+        0
+    } else {
+        number(&depth, "sync_allowed_height_from_top")?
+    };
+    Ok(resilience::Config {
+        depth,
+        from_start: flag(
+            &schema(r, &["sync", "resist_forks_from_start"])?,
+            "resist_forks_from_start",
+        )?,
+    })
+}
 impl Core {
     // cwd is the original explicit startup directory, never the ambient cwd.
     // No file, database, socket or worker is opened by resolution.
@@ -182,23 +201,7 @@ impl Core {
         };
         gc.validate()
             .map_err(|_| Error::Range("garbage_collection.history"))?;
-        let depth = schema(r, &["sync", "sync_allowed_height_from_top"])?;
-        // Native read_and_cache_config treats nonpositive integers as disabled.
-        let depth = if depth
-            .as_number()
-            .is_some_and(|v| v.as_str().starts_with('-'))
-        {
-            0
-        } else {
-            number(&depth, "sync_allowed_height_from_top")?
-        };
-        let resilience = resilience::Config {
-            depth,
-            from_start: flag(
-                &schema(r, &["sync", "resist_forks_from_start"])?,
-                "resist_forks_from_start",
-            )?,
-        };
+        let resilience = resilience(r)?;
         let cache_size = usize::try_from(number(
             &read("mempool", "cache_size", "cache_size", json!(200))?,
             "cache_size",

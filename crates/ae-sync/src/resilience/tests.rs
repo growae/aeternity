@@ -7,6 +7,117 @@ fn snapshot(client: &Client) -> Snapshot {
 }
 
 #[test]
+fn silent_publication_and_revision_conflicts_preserve_callback_boundaries() {
+    let node = Node::new();
+    let owner = Owner::new(node.db.clone(), Config::default()).unwrap();
+    let source = owner.source();
+    let worker = owner.start().unwrap();
+    let client = worker.client();
+    source.notify_sync_done();
+    let before = snapshot(&client);
+    let nine = policy::Config {
+        depth: 9,
+        from_start: false,
+    };
+    let published = source.publish(before.configuration, nine, false).unwrap();
+    assert_eq!(published.delivery, None);
+    let silent = snapshot(&client);
+    assert_eq!(silent.policy, before.policy);
+    assert_eq!(silent.configuration.value, nine);
+    assert_eq!(
+        silent.configuration_callbacks,
+        before.configuration_callbacks
+    );
+    assert_eq!(
+        source.publish(before.configuration, policy::Config::default(), true),
+        Err(Error::Conflict)
+    );
+    assert_eq!(snapshot(&client), silent);
+    let (blocked, release) = gate(&client, false);
+    let notice = source.publish(silent.configuration, nine, true).unwrap();
+    assert_eq!(notice.delivery, Some(Delivery::Accepted));
+    let eleven = policy::Config {
+        depth: 11,
+        from_start: true,
+    };
+    source.publish(notice.configuration, eleven, false).unwrap();
+    release.send(()).unwrap();
+    blocked.blocking_wait().unwrap();
+    let after = snapshot(&client);
+    // A pending native depth notification rereads the newest external cache,
+    // even when that newer cache was installed without another notification.
+    assert_eq!(after.policy.state.active_depth(), Some(11));
+    assert_eq!(
+        after.configuration_callbacks,
+        before.configuration_callbacks + 1
+    );
+    worker.shutdown().unwrap();
+    let gap = source
+        .publish(after.configuration, policy::Config::default(), false)
+        .unwrap();
+    assert_eq!(gap.delivery, None);
+    assert_eq!(
+        source
+            .publish(gap.configuration, nine, true)
+            .unwrap()
+            .delivery,
+        Some(Delivery::Unavailable)
+    );
+    assert_eq!(source.snapshot().unwrap(), after.policy);
+    drop(owner);
+    assert_eq!(
+        source.publish(gap.configuration, nine, true),
+        Err(Error::Closed)
+    );
+}
+
+#[test]
+fn concurrent_publications_accept_only_one_captured_revision_and_bound_overflow() {
+    let node = Node::new();
+    let owner = Owner::new(node.db.clone(), Config::default()).unwrap();
+    let source = owner.source();
+    let expected = source.configuration().unwrap();
+    let barrier = Arc::new(std::sync::Barrier::new(8));
+    let jobs = (1..=8)
+        .map(|depth| {
+            let source = source.clone();
+            let barrier = barrier.clone();
+            std::thread::spawn(move || {
+                barrier.wait();
+                source.publish(
+                    expected,
+                    policy::Config {
+                        depth,
+                        from_start: false,
+                    },
+                    false,
+                )
+            })
+        })
+        .collect::<Vec<_>>();
+    let results = jobs
+        .into_iter()
+        .map(|j| j.join().unwrap())
+        .collect::<Vec<_>>();
+    assert_eq!(results.iter().filter(|r| r.is_ok()).count(), 1);
+    assert_eq!(
+        results
+            .iter()
+            .filter(|r| **r == Err(Error::Conflict))
+            .count(),
+        7
+    );
+    assert_eq!(source.configuration().unwrap().revision, 1);
+    source.0.config.lock().unwrap().revision = u64::MAX;
+    let last = source.configuration().unwrap();
+    assert_eq!(
+        source.publish(last, policy::Config::default(), true),
+        Err(Error::Revision)
+    );
+    assert_eq!(source.configuration().unwrap(), last);
+}
+
+#[test]
 fn shared_parent_checks_binding_and_closes_only_after_its_last_owner() {
     let node = Node::new();
     let other = Node::new();
