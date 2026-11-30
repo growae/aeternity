@@ -220,6 +220,8 @@ impl Server {
     }
 }
 
+#[path = "schema_http/address.rs"]
+mod address;
 #[path = "schema_http/session.rs"]
 mod session;
 impl Drop for Server {

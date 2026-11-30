@@ -1,0 +1,495 @@
+[
+  {
+    "name": "ipv4-v4",
+    "uri": "http://127.0.0.1:@PORT@/ipv4-v4/start",
+    "endpoint": "V4",
+    "value": {
+      "source": "v4"
+    },
+    "family": "default",
+    "redirect": null,
+    "ok": true,
+    "requests": [
+      "v4 /ipv4-v4/start"
+    ]
+  },
+  {
+    "name": "ipv4-v6",
+    "uri": "http://127.0.0.1:@PORT@/ipv4-v6/start",
+    "endpoint": "V4",
+    "value": {
+      "source": "v6"
+    },
+    "family": "default",
+    "redirect": null,
+    "ok": false,
+    "requests": [
+      "v4 /ipv4-v6/start"
+    ]
+  },
+  {
+    "name": "short-v4-v4",
+    "uri": "http://127.1:@PORT@/short-v4-v4/start",
+    "endpoint": "V4",
+    "value": {
+      "source": "v4"
+    },
+    "family": "default",
+    "redirect": null,
+    "ok": true,
+    "requests": [
+      "v4 /short-v4-v4/start"
+    ]
+  },
+  {
+    "name": "short-v4-v6",
+    "uri": "http://127.1:@PORT@/short-v4-v6/start",
+    "endpoint": "V4",
+    "value": {
+      "source": "v6"
+    },
+    "family": "default",
+    "redirect": null,
+    "ok": false,
+    "requests": [
+      "v4 /short-v4-v6/start"
+    ]
+  },
+  {
+    "name": "integer-v4-v4",
+    "uri": "http://2130706433:@PORT@/integer-v4-v4/start",
+    "endpoint": "V4",
+    "value": {
+      "source": "v4"
+    },
+    "family": "default",
+    "redirect": null,
+    "ok": true,
+    "requests": [
+      "v4 /integer-v4-v4/start"
+    ]
+  },
+  {
+    "name": "integer-v4-v6",
+    "uri": "http://2130706433:@PORT@/integer-v4-v6/start",
+    "endpoint": "V4",
+    "value": {
+      "source": "v6"
+    },
+    "family": "default",
+    "redirect": null,
+    "ok": false,
+    "requests": [
+      "v4 /integer-v4-v6/start"
+    ]
+  },
+  {
+    "name": "hex-v4-v4",
+    "uri": "http://0x7f000001:@PORT@/hex-v4-v4/start",
+    "endpoint": "V4",
+    "value": {
+      "source": "v4"
+    },
+    "family": "default",
+    "redirect": null,
+    "ok": true,
+    "requests": [
+      "v4 /hex-v4-v4/start"
+    ]
+  },
+  {
+    "name": "hex-v4-v6",
+    "uri": "http://0x7f000001:@PORT@/hex-v4-v6/start",
+    "endpoint": "V4",
+    "value": {
+      "source": "v6"
+    },
+    "family": "default",
+    "redirect": null,
+    "ok": false,
+    "requests": [
+      "v4 /hex-v4-v6/start"
+    ]
+  },
+  {
+    "name": "zero-padded-v4-v4",
+    "uri": "http://127.000.000.001:@PORT@/zero-padded-v4-v4/start",
+    "endpoint": "V4",
+    "value": {
+      "source": "v4"
+    },
+    "family": "default",
+    "redirect": null,
+    "ok": true,
+    "requests": [
+      "v4 /zero-padded-v4-v4/start"
+    ]
+  },
+  {
+    "name": "zero-padded-v4-v6",
+    "uri": "http://127.000.000.001:@PORT@/zero-padded-v4-v6/start",
+    "endpoint": "V4",
+    "value": {
+      "source": "v6"
+    },
+    "family": "default",
+    "redirect": null,
+    "ok": false,
+    "requests": [
+      "v4 /zero-padded-v4-v6/start"
+    ]
+  },
+  {
+    "name": "localhost-v4",
+    "uri": "http://localhost:@PORT@/localhost-v4/start",
+    "endpoint": "V4",
+    "value": {
+      "source": "v4"
+    },
+    "family": "default",
+    "redirect": null,
+    "ok": true,
+    "requests": [
+      "v4 /localhost-v4/start"
+    ]
+  },
+  {
+    "name": "localhost-v6",
+    "uri": "http://localhost:@PORT@/localhost-v6/start",
+    "endpoint": "V4",
+    "value": {
+      "source": "v6"
+    },
+    "family": "default",
+    "redirect": null,
+    "ok": false,
+    "requests": [
+      "v4 /localhost-v6/start"
+    ]
+  },
+  {
+    "name": "localhost-upper-v4",
+    "uri": "http://LOCALHOST:@PORT@/localhost-upper-v4/start",
+    "endpoint": "V4",
+    "value": {
+      "source": "v4"
+    },
+    "family": "default",
+    "redirect": null,
+    "ok": true,
+    "requests": [
+      "v4 /localhost-upper-v4/start"
+    ]
+  },
+  {
+    "name": "localhost-upper-v6",
+    "uri": "http://LOCALHOST:@PORT@/localhost-upper-v6/start",
+    "endpoint": "V4",
+    "value": {
+      "source": "v6"
+    },
+    "family": "default",
+    "redirect": null,
+    "ok": false,
+    "requests": [
+      "v4 /localhost-upper-v6/start"
+    ]
+  },
+  {
+    "name": "localhost-dot-v4",
+    "uri": "http://localhost.:@PORT@/localhost-dot-v4/start",
+    "endpoint": "V4",
+    "value": {
+      "source": "v4"
+    },
+    "family": "default",
+    "redirect": null,
+    "ok": true,
+    "requests": [
+      "v4 /localhost-dot-v4/start"
+    ]
+  },
+  {
+    "name": "localhost-dot-v6",
+    "uri": "http://localhost.:@PORT@/localhost-dot-v6/start",
+    "endpoint": "V4",
+    "value": {
+      "source": "v6"
+    },
+    "family": "default",
+    "redirect": null,
+    "ok": false,
+    "requests": [
+      "v4 /localhost-dot-v6/start"
+    ]
+  },
+  {
+    "name": "ipv6-v4",
+    "uri": "http://[::1]:@PORT@/ipv6-v4/start",
+    "endpoint": "V6",
+    "value": {
+      "source": "v4"
+    },
+    "family": "default",
+    "redirect": null,
+    "ok": false,
+    "requests": []
+  },
+  {
+    "name": "ipv6-v6",
+    "uri": "http://[::1]:@PORT@/ipv6-v6/start",
+    "endpoint": "V6",
+    "value": {
+      "source": "v6"
+    },
+    "family": "default",
+    "redirect": null,
+    "ok": false,
+    "requests": []
+  },
+  {
+    "name": "ipv6-long-v4",
+    "uri": "http://[0:0:0:0:0:0:0:1]:@PORT@/ipv6-long-v4/start",
+    "endpoint": "V6",
+    "value": {
+      "source": "v4"
+    },
+    "family": "default",
+    "redirect": null,
+    "ok": false,
+    "requests": []
+  },
+  {
+    "name": "ipv6-long-v6",
+    "uri": "http://[0:0:0:0:0:0:0:1]:@PORT@/ipv6-long-v6/start",
+    "endpoint": "V6",
+    "value": {
+      "source": "v6"
+    },
+    "family": "default",
+    "redirect": null,
+    "ok": false,
+    "requests": []
+  },
+  {
+    "name": "mapped-v4-v4",
+    "uri": "http://[::ffff:127.0.0.1]:@PORT@/mapped-v4-v4/start",
+    "endpoint": "V4",
+    "value": {
+      "source": "v4"
+    },
+    "family": "default",
+    "redirect": null,
+    "ok": false,
+    "requests": []
+  },
+  {
+    "name": "mapped-v4-v6",
+    "uri": "http://[::ffff:127.0.0.1]:@PORT@/mapped-v4-v6/start",
+    "endpoint": "V4",
+    "value": {
+      "source": "v6"
+    },
+    "family": "default",
+    "redirect": null,
+    "ok": false,
+    "requests": []
+  },
+  {
+    "name": "bracket-v4-v4",
+    "uri": "http://[127.0.0.1]:@PORT@/bracket-v4-v4/start",
+    "endpoint": "V4",
+    "value": {
+      "source": "v4"
+    },
+    "family": "default",
+    "redirect": null,
+    "ok": false,
+    "requests": []
+  },
+  {
+    "name": "bracket-v4-v6",
+    "uri": "http://[127.0.0.1]:@PORT@/bracket-v4-v6/start",
+    "endpoint": "V4",
+    "value": {
+      "source": "v6"
+    },
+    "family": "default",
+    "redirect": null,
+    "ok": false,
+    "requests": []
+  },
+  {
+    "name": "dual-24",
+    "uri": "http://localhost:@PORT@/dual-24/start",
+    "endpoint": "DUAL",
+    "value": {
+      "source": "v4"
+    },
+    "family": "default",
+    "redirect": null,
+    "ok": true,
+    "requests": [
+      "v4 /dual-24/start"
+    ]
+  },
+  {
+    "name": "dual-25",
+    "uri": "http://localhost:@PORT@/dual-25/start",
+    "endpoint": "DUAL",
+    "value": {
+      "source": "v6"
+    },
+    "family": "default",
+    "redirect": null,
+    "ok": false,
+    "requests": [
+      "v4 /dual-25/start"
+    ]
+  },
+  {
+    "name": "dual-26",
+    "uri": "http://127.0.0.1:@PORT@/dual-26/start",
+    "endpoint": "DUAL",
+    "value": {
+      "source": "v4"
+    },
+    "family": "default",
+    "redirect": null,
+    "ok": true,
+    "requests": [
+      "v4 /dual-26/start"
+    ]
+  },
+  {
+    "name": "dual-27",
+    "uri": "http://127.0.0.1:@PORT@/dual-27/start",
+    "endpoint": "DUAL",
+    "value": {
+      "source": "v6"
+    },
+    "family": "default",
+    "redirect": null,
+    "ok": false,
+    "requests": [
+      "v4 /dual-27/start"
+    ]
+  },
+  {
+    "name": "dual-28",
+    "uri": "http://[::1]:@PORT@/dual-28/start",
+    "endpoint": "DUAL",
+    "value": {
+      "source": "v4"
+    },
+    "family": "default",
+    "redirect": null,
+    "ok": false,
+    "requests": []
+  },
+  {
+    "name": "dual-29",
+    "uri": "http://[::1]:@PORT@/dual-29/start",
+    "endpoint": "DUAL",
+    "value": {
+      "source": "v6"
+    },
+    "family": "default",
+    "redirect": null,
+    "ok": false,
+    "requests": []
+  },
+  {
+    "name": "port-plus",
+    "uri": "http://127.0.0.1:+@PORT@/port-plus/start",
+    "endpoint": "V4",
+    "value": {
+      "source": "v4"
+    },
+    "family": "default",
+    "redirect": null,
+    "ok": false,
+    "requests": []
+  },
+  {
+    "name": "port-zeros",
+    "uri": "http://127.0.0.1:000@PORT@/port-zeros/start",
+    "endpoint": "V4",
+    "value": {
+      "source": "v4"
+    },
+    "family": "default",
+    "redirect": null,
+    "ok": true,
+    "requests": [
+      "v4 /port-zeros/start"
+    ]
+  },
+  {
+    "name": "scheme-upper",
+    "uri": "HTTP://127.0.0.1:@PORT@/scheme-upper/start",
+    "endpoint": "V4",
+    "value": {
+      "source": "v4"
+    },
+    "family": "default",
+    "redirect": null,
+    "ok": false,
+    "requests": []
+  },
+  {
+    "name": "scheme-mixed",
+    "uri": "hTtP://127.0.0.1:@PORT@/scheme-mixed/start",
+    "endpoint": "V4",
+    "value": {
+      "source": "v4"
+    },
+    "family": "default",
+    "redirect": null,
+    "ok": false,
+    "requests": []
+  },
+  {
+    "name": "redirect-ipv6",
+    "uri": "http://127.0.0.1:@PORT@/redirect-ipv6/start",
+    "endpoint": "V4",
+    "value": {
+      "source": "v6"
+    },
+    "family": "default",
+    "redirect": "http://[::1]:@V6@/redirect-ipv6/final",
+    "ok": false,
+    "requests": [
+      "v4 /redirect-ipv6/start"
+    ]
+  },
+  {
+    "name": "redirect-mapped",
+    "uri": "http://127.0.0.1:@PORT@/redirect-mapped/start",
+    "endpoint": "V4",
+    "value": {
+      "source": "v4"
+    },
+    "family": "default",
+    "redirect": "http://[::ffff:127.0.0.1]:@V4@/redirect-mapped/final",
+    "ok": false,
+    "requests": [
+      "v4 /redirect-mapped/start"
+    ]
+  },
+  {
+    "name": "redirect-dual",
+    "uri": "http://127.0.0.1:@PORT@/redirect-dual/start",
+    "endpoint": "V4",
+    "value": {
+      "source": "v4"
+    },
+    "family": "default",
+    "redirect": "http://localhost:@DUAL@/redirect-dual/final",
+    "ok": true,
+    "requests": [
+      "v4 /redirect-dual/final",
+      "v4 /redirect-dual/start"
+    ]
+  }
+]

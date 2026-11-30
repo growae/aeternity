@@ -180,6 +180,9 @@ impl Client {
             let addresses: Vec<_> = (target.host.as_str(), target.port)
                 .to_socket_addrs()
                 .map_err(io_error)?
+                // Jesse uses httpc's default `inet` profile. An IPv6 address
+                // must not select a different schema, even after a redirect.
+                .filter(std::net::SocketAddr::is_ipv4)
                 .take(16)
                 .collect();
             let mut socket = None;
