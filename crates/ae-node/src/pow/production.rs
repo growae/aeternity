@@ -13,6 +13,17 @@ use ae_vm_fate::maps::order::Otp26;
 use std::{collections::VecDeque, sync::Arc};
 
 pub use ae_sync::chain::on_demand::Config as Commands;
+pub(super) fn commands(production: &configured::Production) -> Commands {
+    let mut commands = Commands::new(production.mining.as_ref().map(|m| m.beneficiary));
+    commands.controller.micro = production.generator.candidate;
+    commands.controller.key = production.generator.key;
+    commands.controller.resume_current = production.producer.resume_current;
+    if let Some(mining) = &production.mining {
+        commands.controller.release_info = mining.release_info;
+        commands.controller.key = mining.preparation;
+    }
+    commands
+}
 #[derive(Clone)]
 pub struct CommandGeneration {
     pub number: u64,
@@ -211,12 +222,21 @@ impl Live {
             Self::Automatic(w) => {
                 let client = w.client();
                 status.production = Some(client.status());
-                status.commands = client
-                    .current()
+                let current = client.current();
+                status.active_consensus = current.as_ref().and_then(|g| {
+                    let s = g.producer.status();
+                    (s.running && s.accepting).then_some(s.active_consensus)
+                });
+                status.commands = current
                     .and_then(|g| g.producer.commands())
                     .map(|c| c.status());
             }
-            Self::Commands(w) => status.commands = Some(w.client().status()),
+            Self::Commands(w) => {
+                let s = w.client().status();
+                status.active_consensus =
+                    (s.running && s.accepting).then_some(ConsensusAlgorithm::OnDemand);
+                status.commands = Some(s);
+            }
         }
     }
     pub fn check(&self) -> Result<(), Error> {
@@ -295,6 +315,7 @@ pub(super) enum Retired {
 }
 impl Retired {
     pub fn update(&self, status: &mut Status) {
+        status.active_consensus = None;
         match self {
             Self::Automatic(r) => {
                 status.production = Some(r.status.clone());

@@ -14,6 +14,8 @@ mod http_checks;
 mod network_settings;
 #[path = "family/pending.rs"]
 mod pending;
+#[path = "family/schedule.rs"]
+mod schedule;
 
 fn prepare(p: Prepared) -> node::Prepared {
     node::Prepared::new(p.into_open(), Default::default()).unwrap()
@@ -652,45 +654,66 @@ async fn dispatch_partial_startup_and_dropped_running_owner_keep_the_single_exit
 }
 
 #[test]
-fn dispatch_never_silently_reduces_a_future_consensus_schedule_to_genesis() {
-    let lab = Lab::new();
-    let config = Configuration::from_value(json!({
-        "fork_management":{"network_id":"ae_dispatch_schedule"},
-        "system":{"custom_prefunded_accs_file":"alloc.json"},
-        "chain":{"hard_forks":{"1":0,"6":1},"consensus":{
-            "0":{"type":"pow_cuckoo"},"100":{"type":"on_demand"}
-        }}
-    }))
-    .unwrap();
-    let context = Context::new(Directories {
-        home: "release".into(),
-        data: "data".into(),
-        log: "log".into(),
-    })
-    .unwrap();
-    let prepared = configured::Prepared::load(
-        &config.resolve(&context).unwrap(),
-        None,
-        &lab.0,
-        &empty(),
-        &Specification::from_value(&profile::default_value()).unwrap(),
-        Default::default(),
-        &6_000_000.into(),
-        Default::default(),
-        Default::default(),
-    )
-    .unwrap();
-    let error = prepared
-        .open("unsupported", Default::default())
-        .err()
+fn dispatch_preserves_supported_schedules_and_rejects_future_hyperchain() {
+    for kind in ["on_demand", "hyperchain"] {
+        let lab = Lab::new();
+        let config = Configuration::from_value(json!({
+            "fork_management":{"network_id":"ae_dispatch_schedule"},
+            "system":{"custom_prefunded_accs_file":"alloc.json"},
+            "chain":{"hard_forks":{"1":0,"6":1},"consensus":{
+                "0":{"type":"pow_cuckoo"},"100":{"type":kind}
+            }}
+        }))
         .unwrap();
-    assert!(matches!(
-        error,
-        configured::Error::Genesis(ae_node::bootstrap::genesis::Error::Database(
-            ae_node::bootstrap::Error::UnsupportedSchedule
-        ))
-    ));
-    assert!(!lab.0.join("unsupported").exists());
+        let context = Context::new(Directories {
+            home: "release".into(),
+            data: "data".into(),
+            log: "log".into(),
+        })
+        .unwrap();
+        let prepared = configured::Prepared::load(
+            &config.resolve(&context).unwrap(),
+            None,
+            &lab.0,
+            &empty(),
+            &Specification::from_value(&profile::default_value()).unwrap(),
+            Default::default(),
+            &6_000_000.into(),
+            Default::default(),
+            Default::default(),
+        )
+        .unwrap();
+        if kind == "hyperchain" {
+            let error = prepared
+                .open("unsupported", Default::default())
+                .err()
+                .unwrap();
+            assert!(matches!(
+                error,
+                configured::Error::Genesis(ae_node::bootstrap::genesis::Error::Database(
+                    ae_node::bootstrap::Error::UnsupportedSchedule
+                ))
+            ));
+            assert!(!lab.0.join("unsupported").exists());
+        } else {
+            let open = prepared.open("supported", Default::default()).unwrap();
+            let runtime = node::Prepared::new(open, Default::default()).unwrap();
+            assert_eq!(runtime.family(), node::Family::Cuckoo);
+            let identity = runtime.configured().chain().identity();
+            assert_eq!(identity.consensus_schedule().len(), 2);
+            assert_eq!(
+                identity.algorithm_at(99),
+                ae_protocol::ConsensusAlgorithm::Cuckoo
+            );
+            assert_eq!(
+                identity.algorithm_at(100),
+                ae_protocol::ConsensusAlgorithm::OnDemand
+            );
+            let view = runtime.configured().chain().database().view().unwrap();
+            assert_eq!(view.identity(), identity);
+            assert_eq!(view.status().tip, Some(identity.genesis));
+        }
+    }
 }
 
 #[path = "../common/metrics_settings.rs"]

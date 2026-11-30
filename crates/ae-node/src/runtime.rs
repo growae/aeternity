@@ -100,9 +100,7 @@ enum PreparedInner {
 pub struct Prepared(PreparedInner, Option<observe::statsd::Settings>);
 impl Prepared {
     pub fn new(open: configured::Open, config: Preparation) -> Result<Self, Box<PrepareFailure>> {
-        // Opened already enforces this at the durable boundary. Preserve the
-        // check here: selecting only genesis is not transition support.
-        if open.chain().settings().consensus().entries().len() != 1 {
+        if !crate::bootstrap::supports_runtime_schedule(open.chain().settings()) {
             return Err(Box::new(PrepareFailure {
                 error: PrepareError::UnsupportedSchedule,
                 open,
@@ -202,6 +200,8 @@ pub enum Details {
 #[derive(Debug, Clone)]
 pub struct Status {
     pub family: Family,
+    // The family stays bound to genesis. None means no live consensus owner.
+    pub active_consensus: Option<ConsensusAlgorithm>,
     pub metrics: Option<observe::SinkInfo>,
     pub metrics_error: Option<observe::Error>,
     pub http: Option<http::Status>,
@@ -215,6 +215,7 @@ impl Status {
     fn pow(status: pow::Status, family: Family) -> Self {
         Self {
             family,
+            active_consensus: status.active_consensus,
             metrics: None,
             metrics_error: None,
             http: None,
@@ -235,6 +236,7 @@ impl Status {
     fn hyperchain(status: hyperchain::Status) -> Self {
         Self {
             family: Family::Hyperchain,
+            active_consensus: status.ready.then_some(ConsensusAlgorithm::Hyperchain),
             metrics: None,
             metrics_error: None,
             http: None,
@@ -427,7 +429,7 @@ impl Handle {
     }
     pub fn commands(&self) -> Option<pow::CommandGeneration> {
         match &self.inner {
-            HandleInner::OnDemand(h) => h.commands(),
+            HandleInner::Cuckoo(h) | HandleInner::OnDemand(h) => h.commands(),
             _ => None,
         }
     }

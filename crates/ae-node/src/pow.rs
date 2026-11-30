@@ -104,6 +104,7 @@ pub enum Error {
     ReceiptTaken,
     NotReady,
     UnsupportedControl,
+    UnsupportedStratumSchedule,
     Control(control::Error),
     StartupTimeout(Phase),
     Start(String),
@@ -121,6 +122,7 @@ pub enum Error {
 #[derive(Debug, Clone)]
 pub struct Status {
     pub phase: Phase,
+    pub active_consensus: Option<ae_protocol::ConsensusAlgorithm>,
     pub running: bool,
     pub ready: bool,
     pub joined: bool,
@@ -356,9 +358,23 @@ where
     F: FnMut() -> Result<observe::Outputs, observe::Error> + Send + 'static,
 {
     let (mut production, config) = config.into_parts();
+    let on_demand = prepared
+        .configured()
+        .chain()
+        .identity()
+        .consensus_schedule()
+        .iter()
+        .any(|(_, algorithm)| *algorithm == ae_protocol::ConsensusAlgorithm::OnDemand);
+    if on_demand && config.stratum.is_some() {
+        return Err(Box::new(StartError {
+            error: Error::UnsupportedStratumSchedule,
+            prepared,
+        }));
+    }
     if config.stratum.is_some() {
         production.producer.external_key_work = true;
     }
+    let commands = on_demand.then(|| Box::new(production::commands(&production)));
     launch_inner(
         prepared,
         config,
@@ -366,7 +382,7 @@ where
             algorithm: ae_protocol::ConsensusAlgorithm::Cuckoo,
             config: Box::new(production),
             clocks,
-            commands: None,
+            commands,
         },
         outputs,
     )
@@ -381,14 +397,7 @@ where
     F: FnMut() -> Result<observe::Outputs, observe::Error> + Send + 'static,
 {
     let (production, config) = config.into_parts();
-    let mut commands = Commands::new(production.mining.as_ref().map(|m| m.beneficiary));
-    commands.controller.micro = production.generator.candidate;
-    commands.controller.key = production.generator.key;
-    commands.controller.resume_current = production.producer.resume_current;
-    if let Some(mining) = &production.mining {
-        commands.controller.release_info = mining.release_info;
-        commands.controller.key = mining.preparation;
-    }
+    let commands = production::commands(&production);
     launch_inner(
         prepared,
         config,
@@ -453,6 +462,7 @@ where
     }
     let status = Status {
         phase: Phase::Prepared,
+        active_consensus: None,
         running: true,
         ready: false,
         joined: false,
@@ -545,6 +555,8 @@ impl Owner {
         }
         if let Some(p) = &self.production {
             p.update(&mut self.status);
+        } else {
+            self.status.active_consensus = None;
         }
         self.status.ready = self.status.phase == Phase::Running
             && self.status.workers.as_ref().is_some_and(|w| w.ready)

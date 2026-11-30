@@ -10,6 +10,16 @@ use std::{fmt, path::Path, sync::Arc};
 pub mod configured;
 pub mod genesis;
 
+pub(crate) fn supports_runtime_schedule(settings: &Settings) -> bool {
+    use crate::configuration::consensus::Kind;
+    let entries = settings.consensus().entries();
+    // Hyperchain transitions additionally need parent-chain and epoch owners.
+    entries.len() == 1
+        || entries
+            .iter()
+            .all(|(_, entry)| matches!(entry.kind(), Kind::PowCuckoo | Kind::OnDemand))
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Error {
     Configuration(chain::Error),
@@ -57,9 +67,7 @@ impl Opened {
         execution_profile: Hash256,
         mut config: Config,
     ) -> Result<Self, Error> {
-        // Durable execution supports PoW schedules, but live startup also needs
-        // coordinated producer/service transitions. Keep that gate until ready.
-        if settings.consensus().entries().len() != 1 {
+        if !supports_runtime_schedule(&settings) {
             return Err(Error::UnsupportedSchedule);
         }
         let state_hash = trees.roots().hash();

@@ -3,6 +3,45 @@ use ae_chain::{block::Block, interchange, repository};
 use ae_protocol::ConsensusAlgorithm;
 
 #[test]
+fn mixed_stratum_remains_gated_before_reward_keys_or_runtime_start() {
+    let lab = Lab::new("pow_cuckoo", true);
+    let mut config = lab.config();
+    config["chain"]["consensus"]["2"] = json!({"type":"on_demand"});
+    config["stratum"] = json!({"enabled":true,"connection":{"port":3037},
+        "reward":{"keys":{"dir":"pool-keys"},"beneficiaries":[]}});
+    lab.write("node.json", &config);
+    let mut process = Process::spawn(&lab, lab.command(), "mixed-stratum-gate");
+    process.wait(false);
+    let log = std::fs::read_to_string(&process.log).unwrap();
+    assert!(
+        log.contains("node startup failed during Stratum consensus"),
+        "{log}"
+    );
+    let command::Command::Run(args) =
+        command::Command::parse(lab.command().get_args().map(OsString::from)).unwrap()
+    else {
+        panic!()
+    };
+    let error = args
+        .prepare(
+            &lab.0,
+            &BTreeMap::from([("HOME".into(), lab.0.clone().into())]),
+            std::path::Path::new(env!("CARGO_BIN_EXE_ae-node")),
+        )
+        .err()
+        .unwrap();
+    assert_eq!(error.phase, "Stratum consensus");
+    assert!(
+        error
+            .detail()
+            .contains("scheduled on-demand Stratum work is not yet supported")
+    );
+    assert!(!lab.0.join("pool-keys").exists());
+    assert!(!lab.0.join("keys").exists());
+    assert!(!process.lines.try_iter().any(|v| v["event"] == "ready"));
+}
+
+#[test]
 fn native_mixed_archive_cli_resumes_and_rejects_changed_activation() {
     let native: Value = serde_json::from_str(include_str!(
         "../../../../ae-chain/tests/fixtures/erlang_consensus_switch.json"
@@ -65,7 +104,7 @@ fn native_mixed_archive_cli_resumes_and_rejects_changed_activation() {
         assert_eq!(completed["event"], "import_complete");
         assert_eq!(completed["blocks"], manifest.blocks);
         process.wait(true);
-        let db = ae_storage::Database::open(lab.0.join("chain"), identity).unwrap();
+        let db = ae_storage::Database::open(lab.0.join("chain"), identity.clone()).unwrap();
         let view = db.view().unwrap();
         assert_eq!(view.status().tip, Some(manifest.anchor));
         assert_eq!(
@@ -96,11 +135,83 @@ fn native_mixed_archive_cli_resumes_and_rejects_changed_activation() {
         view.verify_tip().unwrap();
         assert_eq!(source(&lab), original);
         assert!(!lab.0.join("keys").exists());
-        // Runtime startup is a separate integration gate; import does not
-        // silently start a producer that still uses only the genesis algorithm.
         assert_eq!(view.identity().consensus, ae_protocol::ConsensusType::Pow);
         assert!(
             matches!(repository::Identity::decode(&view.identity().encode()), Ok(id) if &id == view.identity())
         );
+        drop(view);
+        drop(db);
+        // The foreground runtime reuses the complete imported identity and
+        // selects the active module at the stored tip, not just at genesis.
+        let mut process = Process::spawn(&lab, lab.command(), "mixed-stopped");
+        let ready = process.event("ready");
+        assert_eq!(ready["family"], "Cuckoo");
+        assert_eq!(ready["active_consensus"], "OnDemand");
+        assert!(ready["sync"].is_string());
+        let address = addresses(&ready)[0];
+        let (code, current) = request(
+            address,
+            "GET /v3/key-blocks/current HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n",
+        );
+        assert_eq!(code, 200);
+        assert_eq!(current["height"], manifest.height);
+        assert_eq!(
+            current["hash"],
+            ae_codec::api::encode(
+                ae_codec::api::ApiType::KeyBlockHash,
+                manifest.anchor.as_ref()
+            )
+        );
+        process.signal(rustix::process::Signal::TERM);
+        assert_eq!(
+            process.event("stopped"),
+            json!({"event":"stopped","joined":true,"failed":false})
+        );
+        process.wait(true);
+
+        config["mining"]["autostart"] = json!(true);
+        config["mining"]["cuckoo"]["miners"] =
+            json!([{"executable":"never-launch-this-cuckoo-miner"}]);
+        lab.write("node.json", &config);
+        let mut process = Process::spawn(&lab, lab.command(), "mixed-automatic");
+        let ready = process.event("ready");
+        assert_eq!(ready["family"], "Cuckoo");
+        assert_eq!(ready["active_consensus"], "OnDemand");
+        let address = addresses(&ready)[0];
+        let deadline = Instant::now() + Duration::from_secs(15);
+        let produced = loop {
+            let (code, current) = request(
+                address,
+                "GET /v3/key-blocks/current HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n",
+            );
+            assert_eq!(code, 200);
+            let height = current["height"].as_u64().unwrap();
+            assert!(
+                height < manifest.height + 64,
+                "isolated production exceeded test bound"
+            );
+            if height >= manifest.height + 2 {
+                assert_eq!(current["nonce"], 1338);
+                break height;
+            }
+            assert!(Instant::now() < deadline, "on-demand production: {current}");
+            thread::sleep(Duration::from_millis(10));
+        };
+        process.signal(rustix::process::Signal::INT);
+        assert_eq!(
+            process.event("stopped"),
+            json!({"event":"stopped","joined":true,"failed":false})
+        );
+        process.wait(true);
+        let db = ae_storage::Database::open(lab.0.join("chain"), identity).unwrap();
+        let view = db.view().unwrap();
+        let tip = view.require_header(view.status().tip.unwrap()).unwrap();
+        assert!(tip.common().height >= produced);
+        assert_eq!(
+            view.require_record(manifest.anchor).unwrap().roots,
+            manifest.roots
+        );
+        view.verify_tip().unwrap();
+        assert_eq!(source(&lab), original);
     }
 }
