@@ -18,11 +18,15 @@ fn emit(value: serde_json::Value) -> io::Result<()> {
 fn main() -> ExitCode {
     let command = match Command::parse(std::env::args_os().skip(1)) {
         Ok(Command::Help) => {
-            println!("{USAGE}");
+            println!("{USAGE}\n\n{}", ae_node::admin::USAGE);
             return ExitCode::SUCCESS;
         }
         Err(error) => {
-            eprintln!("{error}\n{USAGE}");
+            eprintln!(
+                "{error}: {}\n{USAGE}\n\n{}",
+                error.detail(),
+                ae_node::admin::USAGE
+            );
             return ExitCode::from(2);
         }
         Ok(command) => command,
@@ -40,6 +44,7 @@ fn main() -> ExitCode {
     let result = match command {
         Command::Run(args) => runtime.block_on(run(*args)).map(|()| ExitCode::SUCCESS),
         Command::Import(args) => runtime.block_on(import(*args)),
+        Command::Admin(args) => runtime.block_on(admin(*args)),
         Command::Help => unreachable!("handled before runtime startup"),
     };
     match result {
@@ -48,6 +53,18 @@ fn main() -> ExitCode {
             eprintln!("{error}");
             ExitCode::FAILURE
         }
+    }
+}
+async fn admin(
+    arguments: ae_node::admin::Arguments,
+) -> Result<ExitCode, Box<dyn std::error::Error>> {
+    let response = ae_node::admin::execute(arguments).await?;
+    if response.success {
+        io::stdout().lock().write_all(response.text.as_bytes())?;
+        Ok(ExitCode::SUCCESS)
+    } else {
+        io::stderr().lock().write_all(response.text.as_bytes())?;
+        Ok(ExitCode::FAILURE)
     }
 }
 async fn import(
@@ -132,6 +149,14 @@ async fn run(arguments: application::command::Arguments) -> Result<(), Box<dyn s
         let _ = tokio::signal::ctrl_c().await;
     };
     tokio::pin!(shutdown);
+    let mut listener = arguments
+        .admin_socket
+        .as_deref()
+        .map(ae_node::admin::Listener::bind)
+        .transpose()?;
+    let admin_path = listener
+        .as_ref()
+        .map(|l| l.path().to_string_lossy().into_owned());
     let prepared = arguments.prepare(
         &std::env::current_dir()?,
         &std::env::vars_os().collect(),
@@ -146,17 +171,19 @@ async fn run(arguments: application::command::Arguments) -> Result<(), Box<dyn s
         result = running.start_http() => Some(result),
     };
     let mut failure: Option<Box<dyn std::error::Error>> = None;
+    let mut admin = None;
     match started {
         None => (),
         Some(Err(error)) => failure = Some(Box::new(error)),
         Some(Ok(listeners)) => {
+            admin = listener.take().map(|l| l.start(handle.clone()));
             let sync = handle
                 .connections()
                 .and_then(|c| c.current())
                 .and_then(|g| g.network.status().listening)
                 .map(|a| a.to_string());
             let ready = emit(
-                serde_json::json!({"event":"ready","network_id":String::from_utf8_lossy(&identity.network),"genesis":ae_codec::api::encode(ae_codec::api::ApiType::KeyBlockHash,identity.genesis.as_ref()),"family":format!("{:?}",handle.status().family),"active_consensus":handle.status().active_consensus.map(|algorithm|format!("{algorithm:?}")),"sync":sync,"stratum":handle.pow().and_then(|h|h.stratum()).map(|s|s.transport.address().to_string()),"http":listeners.iter().map(|h|h.status().address.to_string()).collect::<Vec<_>>()}),
+                serde_json::json!({"event":"ready","network_id":String::from_utf8_lossy(&identity.network),"genesis":ae_codec::api::encode(ae_codec::api::ApiType::KeyBlockHash,identity.genesis.as_ref()),"family":format!("{:?}",handle.status().family),"active_consensus":handle.status().active_consensus.map(|algorithm|format!("{algorithm:?}")),"sync":sync,"stratum":handle.pow().and_then(|h|h.stratum()).map(|s|s.transport.address().to_string()),"http":listeners.iter().map(|h|h.status().address.to_string()).collect::<Vec<_>>(),"admin":admin_path}),
             );
             if let Err(error) = ready {
                 failure = Some(Box::new(error));
@@ -168,6 +195,10 @@ async fn run(arguments: application::command::Arguments) -> Result<(), Box<dyn s
                     if !status.running || status.failure.is_some() {
                         break;
                     }
+                    if admin.as_ref().is_some_and(|a| a.is_finished()) {
+                        failure = Some("admin service stopped unexpectedly".into());
+                        break;
+                    }
                     tokio::select! {
                         _ = &mut shutdown => break,
                         result = handle.changed() => { if result.is_err() { break; } },
@@ -177,7 +208,17 @@ async fn run(arguments: application::command::Arguments) -> Result<(), Box<dyn s
             }
         }
     }
-    let exit = running.shutdown().await?;
+    if let Some(admin) = &admin {
+        admin.stop_accepting();
+    }
+    drop(listener);
+    let exit = running.shutdown().await;
+    if let Some(admin) = admin
+        && let Err(error) = admin.join().await
+    {
+        failure = Some(Box::new(error));
+    }
+    let exit = exit?;
     let status = exit.status();
     emit(
         serde_json::json!({"event":"stopped","joined":status.joined,"failed":status.failure.is_some() || failure.is_some()}),

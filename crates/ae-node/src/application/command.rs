@@ -2,12 +2,13 @@ use super::*;
 use configuration::{Discovery, resolution::Directories};
 use std::{collections::BTreeMap, ffi::OsString, path::Path};
 
-pub const USAGE: &str = "Usage: ae-node --execution-profile PROFILE.json [--config FILE] [--database DIR] [--resource-dir DIR] [--release-home DIR] [--network-id ID] [--dry-run-worker FILE] [--stratum-contract ADDRESS]\n       ae-node import --archive DIR --execution-profile PROFILE.json [--config FILE] [--database DIR] [--resource-dir DIR] [--release-home DIR] [--network-id ID]\nRun the Rust node in the foreground, or replay a verified archive into a separate persistent database without starting network services. Repeating import resumes durable progress. SIGINT or SIGTERM requests joined shutdown or interrupts import between committed blocks.\n--stratum-contract selects an already-deployed ABI-1 payout contract when Stratum is enabled; reward and confirmation delays remain 180 key blocks. Otherwise the network's default payout contract is used.\nThe execution profile and release resources are explicit inputs; mainnet compatibility validation remains incomplete.";
+pub const USAGE: &str = "Usage: ae-node --execution-profile PROFILE.json [--config FILE] [--database DIR] [--resource-dir DIR] [--release-home DIR] [--network-id ID] [--dry-run-worker FILE] [--stratum-contract ADDRESS] [--admin-socket PATH]\n       ae-node import --archive DIR --execution-profile PROFILE.json [--config FILE] [--database DIR] [--resource-dir DIR] [--release-home DIR] [--network-id ID]\nRun the Rust node in the foreground, or replay a verified archive into a separate persistent database without starting network services. Repeating import resumes durable progress. SIGINT or SIGTERM requests joined shutdown or interrupts import between committed blocks.\n--stratum-contract selects an already-deployed ABI-1 payout contract when Stratum is enabled; reward and confirmation delays remain 180 key blocks. Otherwise the network's default payout contract is used.\nThe execution profile and release resources are explicit inputs; mainnet compatibility validation remains incomplete.";
 
 // Parsing is pure; --help and invalid arguments cannot open a database.
 #[derive(Debug)]
 pub enum Command {
     Help,
+    Admin(Box<crate::admin::Arguments>),
     Run(Box<Arguments>),
     Import(Box<ImportArguments>),
 }
@@ -21,6 +22,7 @@ pub struct Arguments {
     pub network: Option<Vec<u8>>,
     pub worker: Option<PathBuf>,
     pub stratum_contract: Option<ae_types::ContractPublicKey>,
+    pub admin_socket: Option<PathBuf>,
 }
 #[derive(Debug)]
 pub struct ImportArguments {
@@ -36,6 +38,15 @@ struct Loaded {
 impl Command {
     pub fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Self, Error> {
         let mut args: Vec<_> = args.into_iter().collect();
+        if args.first().is_some_and(|s| s == "admin") {
+            args.remove(0);
+            if args.len() == 1 && matches!(args[0].to_str(), Some("--help" | "-h")) {
+                return Ok(Self::Help);
+            }
+            return crate::admin::Arguments::parse(args)
+                .map(|a| Self::Admin(Box::new(a)))
+                .map_err(|e| Error::at("admin arguments", e));
+        }
         let import = args.first().is_some_and(|s| s == "import");
         if import {
             args.remove(0);
@@ -50,7 +61,7 @@ impl Command {
                 .to_str()
                 .filter(|k| {
                     (import && *k == "--archive")
-                        || (!import && *k == "--stratum-contract")
+                        || (!import && matches!(*k, "--stratum-contract" | "--admin-socket"))
                         || matches!(
                             *k,
                             "--execution-profile"
@@ -92,6 +103,7 @@ impl Command {
             resources: values.remove("--resource-dir").map(Into::into),
             release_home: values.remove("--release-home").map(Into::into),
             worker: values.remove("--dry-run-worker").map(Into::into),
+            admin_socket: values.remove("--admin-socket").map(Into::into),
             stratum_contract: values
                 .remove("--stratum-contract")
                 .map(|v| -> Result<_, Error> {

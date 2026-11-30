@@ -1,4 +1,5 @@
 #![forbid(unsafe_code)]
+pub mod admin;
 pub mod application;
 pub mod bootstrap;
 pub mod configuration;

@@ -541,6 +541,8 @@ fn stratum_startup(persist: bool) {
 #[path = "application/stratum.rs"]
 mod stratum;
 
+#[path = "application/admin.rs"]
+mod admin;
 #[path = "application/import.rs"]
 mod import;
 #[path = "application/memory.rs"]

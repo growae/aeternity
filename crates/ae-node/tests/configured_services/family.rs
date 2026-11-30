@@ -2,6 +2,10 @@ use super::*;
 use ae_node::runtime as node;
 use ae_sync::chain::on_demand::control::{Command, Kind};
 
+#[cfg(unix)]
+#[path = "family/admin.rs"]
+mod admin;
+
 #[path = "family/core.rs"]
 mod core;
 #[path = "family/discovery.rs"]

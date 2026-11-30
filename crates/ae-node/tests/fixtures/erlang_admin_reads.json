@@ -1,0 +1,178 @@
+{
+  "reference_commit": "fa2a6d714e7f94c5edb508f9e04dc27b491968c6",
+  "method": "Original exported admin handlers, controlled RPC replies validated against expected function/arguments/timeout. Original success formatting and process exit. Error reporting wrapper reproduces the original main catch. No node or Erlang distribution started.",
+  "cases": [
+    {
+      "name": "size_empty",
+      "arguments": [
+        "tx_pool",
+        "size",
+        "--show",
+        "all"
+      ],
+      "input": {
+        "active": 0,
+        "visited": 0,
+        "show": "all"
+      },
+      "stdout": "0",
+      "stderr": "",
+      "exit_code": 0
+    },
+    {
+      "name": "size_all",
+      "arguments": [
+        "tx_pool",
+        "size",
+        "--show",
+        "all"
+      ],
+      "input": {
+        "active": 4,
+        "visited": 3,
+        "show": "all"
+      },
+      "stdout": "7",
+      "stderr": "",
+      "exit_code": 0
+    },
+    {
+      "name": "size_visited",
+      "arguments": [
+        "tx_pool",
+        "size",
+        "--show",
+        "visited"
+      ],
+      "input": {
+        "active": 4,
+        "visited": 3,
+        "show": "visited"
+      },
+      "stdout": "3",
+      "stderr": "",
+      "exit_code": 0
+    },
+    {
+      "name": "size_not_visited",
+      "arguments": [
+        "tx_pool",
+        "size",
+        "--show",
+        "not_visited"
+      ],
+      "input": {
+        "active": 4,
+        "visited": 3,
+        "show": "not_visited"
+      },
+      "stdout": "4",
+      "stderr": "",
+      "exit_code": 0
+    },
+    {
+      "name": "gas_default",
+      "arguments": [
+        "tx_pool",
+        "miner_gas_price",
+        "get"
+      ],
+      "input": {
+        "gas": "1000000000"
+      },
+      "stdout": "1000000000",
+      "stderr": "",
+      "exit_code": 0
+    },
+    {
+      "name": "gas_large",
+      "arguments": [
+        "tx_pool",
+        "miner_gas_price",
+        "get"
+      ],
+      "input": {
+        "gas": "1208925819614629174706177"
+      },
+      "stdout": "1208925819614629174706177",
+      "stderr": "",
+      "exit_code": 0
+    },
+    {
+      "name": "inspect_new",
+      "arguments": [
+        "tx_pool",
+        "inspect",
+        "HASH"
+      ],
+      "input": {
+        "failures": 0,
+        "visited": false,
+        "ttl": "5"
+      },
+      "stdout": "Failures: 0\nVisited : false\nTTL     : 5\n",
+      "stderr": "",
+      "exit_code": 0
+    },
+    {
+      "name": "inspect_visited",
+      "arguments": [
+        "tx_pool",
+        "inspect",
+        "HASH"
+      ],
+      "input": {
+        "failures": 2,
+        "visited": true,
+        "ttl": "-1"
+      },
+      "stdout": "Failures: 2\nVisited : true\nTTL     : -1\n",
+      "stderr": "",
+      "exit_code": 0
+    },
+    {
+      "name": "inspect_large",
+      "arguments": [
+        "tx_pool",
+        "inspect",
+        "HASH"
+      ],
+      "input": {
+        "failures": 18446744073709551615,
+        "visited": true,
+        "ttl": "170141183460469231731687303715884105727"
+      },
+      "stdout": "Failures: 18446744073709551615\nVisited : true\nTTL     : 170141183460469231731687303715884105727\n",
+      "stderr": "",
+      "exit_code": 0
+    },
+    {
+      "name": "inspect_missing",
+      "arguments": [
+        "tx_pool",
+        "inspect",
+        "HASH"
+      ],
+      "input": {
+        "error": "not_found"
+      },
+      "stdout": "",
+      "stderr": "Transaction not present in the tx-pool\n",
+      "exit_code": 1
+    },
+    {
+      "name": "inspect_confirmed",
+      "arguments": [
+        "tx_pool",
+        "inspect",
+        "HASH"
+      ],
+      "input": {
+        "error": "already_accepted"
+      },
+      "stdout": "",
+      "stderr": "Transaction already accepted\n",
+      "exit_code": 1
+    }
+  ]
+}
