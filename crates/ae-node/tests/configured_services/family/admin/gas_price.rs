@@ -75,6 +75,7 @@ async fn admin_gas_price_changes_admission_without_rewriting_pending_and_survive
             read(&path, &["miner_gas_price", "get"]).await,
             ok("1000000000000")
         );
+        let production = h.pow().unwrap().status().production_starts;
         workers
             .restart(
                 ae_sync::runtime::workers::Child::Admission,
@@ -84,7 +85,7 @@ async fn admin_gas_price_changes_admission_without_rewriting_pending_and_survive
             .wait()
             .await
             .unwrap();
-        ready(&mut h).await;
+        after_admission_restart(&mut h, production).await;
         assert!(pool.bounded_miner_gas_price(1024).is_err());
         assert_eq!(
             read(&path, &["miner_gas_price", "get"]).await,

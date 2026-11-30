@@ -28,3 +28,20 @@ impl Drop for Directory {
         let _ = std::fs::remove_dir_all(&self.0);
     }
 }
+
+#[allow(dead_code)] // Also included by transport-only unit tests.
+pub fn status_fields(text: &str) -> std::collections::BTreeMap<&str, &str> {
+    assert!(text.ends_with("\r\n\n"));
+    let rows: Vec<_> = text
+        .strip_suffix('\n')
+        .unwrap()
+        .split_terminator("\r\n")
+        .collect();
+    assert_eq!(rows.len(), 15);
+    rows.into_iter()
+        .map(|line| {
+            let (key, value) = line.split_at("Peer connections (outbound)".len() + 1);
+            (key.trim_end(), value)
+        })
+        .collect()
+}

@@ -8,7 +8,11 @@ mod socket;
 
 #[tokio::test]
 async fn timed_out_and_disconnected_mutations_retain_work_and_capacity_until_completion() {
-    for outcome in ["transaction", "peer command"] {
+    for (outcome, mutates) in [
+        ("transaction", true),
+        ("peer command", true),
+        ("status", false),
+    ] {
         for disconnected in [false, true] {
             let (server, mut client) = UnixStream::pair().unwrap();
             let (send, wait) = tokio::sync::oneshot::channel();
@@ -26,7 +30,7 @@ async fn timed_out_and_disconnected_mutations_retain_work_and_capacity_until_com
                         admission::pushed()
                     },
                     Duration::from_millis(5),
-                    true,
+                    mutates,
                     outcome,
                 )
                 .await;
@@ -44,7 +48,12 @@ async fn timed_out_and_disconnected_mutations_retain_work_and_capacity_until_com
                 );
                 assert_eq!(
                     read_frame(&mut client, RESPONSE_BYTES).await.unwrap(),
-                    format!("Admin request timed out; {outcome} outcome is unknown\n").as_bytes()
+                    if mutates {
+                        format!("Admin request timed out; {outcome} outcome is unknown\n")
+                    } else {
+                        "Admin request timed out\n".into()
+                    }
+                    .as_bytes()
                 );
                 drop(client);
             }

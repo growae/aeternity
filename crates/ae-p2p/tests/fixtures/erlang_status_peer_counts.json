@@ -1,0 +1,128 @@
+{
+  "reference_commit": "fa2a6d714e7f94c5edb508f9e04dc27b491968c6",
+  "scenarios": [
+    {
+      "name": "empty",
+      "queries": [
+        {
+          "count": 0,
+          "selection": "peers"
+        },
+        {
+          "count": 0,
+          "selection": "verified"
+        },
+        {
+          "count": 0,
+          "selection": "unverified"
+        },
+        {
+          "count": 0,
+          "selection": "available"
+        },
+        {
+          "count": 0,
+          "selection": "standby"
+        },
+        {
+          "count": 0,
+          "selection": "inbound"
+        },
+        {
+          "count": 0,
+          "selection": "outbound"
+        },
+        {
+          "count": 0,
+          "selection": "connections"
+        },
+        {
+          "count": 0,
+          "selection": "blocked"
+        }
+      ]
+    },
+    {
+      "name": "mixed",
+      "queries": [
+        {
+          "count": 10,
+          "selection": "peers"
+        },
+        {
+          "count": 5,
+          "selection": "verified"
+        },
+        {
+          "count": 5,
+          "selection": "unverified"
+        },
+        {
+          "count": 3,
+          "selection": "available"
+        },
+        {
+          "count": 1,
+          "selection": "standby"
+        },
+        {
+          "count": 3,
+          "selection": "inbound"
+        },
+        {
+          "count": 2,
+          "selection": "outbound"
+        },
+        {
+          "count": 5,
+          "selection": "connections"
+        },
+        {
+          "count": 2,
+          "selection": "blocked"
+        }
+      ]
+    },
+    {
+      "name": "elapsed-without-standby-or-block-expiry",
+      "queries": [
+        {
+          "count": 10,
+          "selection": "peers"
+        },
+        {
+          "count": 5,
+          "selection": "verified"
+        },
+        {
+          "count": 5,
+          "selection": "unverified"
+        },
+        {
+          "count": 2,
+          "selection": "available"
+        },
+        {
+          "count": 1,
+          "selection": "standby"
+        },
+        {
+          "count": 3,
+          "selection": "inbound"
+        },
+        {
+          "count": 2,
+          "selection": "outbound"
+        },
+        {
+          "count": 5,
+          "selection": "connections"
+        },
+        {
+          "count": 2,
+          "selection": "blocked"
+        }
+      ]
+    }
+  ]
+}

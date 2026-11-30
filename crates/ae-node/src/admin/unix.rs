@@ -208,6 +208,8 @@ async fn serve(
                     .map_err(|_| Response::error("Invalid admin request"))?;
                 let unavailable = if matches!(request.operation, Operation::Peer(_)) {
                     "Peer network unavailable"
+                } else if matches!(request.operation, Operation::Status) {
+                    "Status not available {error,unavailable}"
                 } else {
                     "Transaction pool unavailable"
                 };
@@ -215,6 +217,19 @@ async fn serve(
                 let mutates = request.operation.mutates();
                 if *stopped.borrow() || !parent.status().ready || cancel.cancelled() {
                     return Err(Response::error(unavailable));
+                }
+                if matches!(request.operation, Operation::Status) {
+                    if request.timeout.is_zero() {
+                        return Err(Response::error("Admin request timed out"));
+                    }
+                    return status::Pending::submit(parent).map(|pending| {
+                        (
+                            Pending::Status(Box::new(pending)),
+                            request.timeout,
+                            false,
+                            outcome,
+                        )
+                    });
                 }
                 if let Operation::Peer(operation) = request.operation {
                     let generation = parent
@@ -302,6 +317,7 @@ async fn respond<T: Into<Completed>>(
             let completed = response.into();
             write_response(&mut socket, completed.response).await;
             drop(completed._peers);
+            drop(completed._chain);
         }
         Err(_) => {
             write_response(
@@ -323,6 +339,7 @@ pub async fn execute(arguments: Arguments) -> io::Result<Response> {
     let mut attempted = false;
     let mutates = arguments.request.operation.mutates();
     let outcome = arguments.request.operation.outcome();
+    let status = matches!(arguments.request.operation, Operation::Status);
     let result = tokio::time::timeout(timeout, async {
         let mut socket = UnixStream::connect(&arguments.socket).await?;
         if socket.peer_cred()?.uid() != rustix::process::geteuid().as_raw() {
@@ -350,6 +367,17 @@ pub async fn execute(arguments: Arguments) -> io::Result<Response> {
     .await
     .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "admin socket timed out"))
     .and_then(|result| result);
+    if status
+        && !attempted
+        && result.as_ref().is_err_and(|error| {
+            matches!(
+                error.kind(),
+                io::ErrorKind::NotFound | io::ErrorKind::ConnectionRefused
+            )
+        })
+    {
+        return Ok(Response::error("Node is not running!"));
+    }
     result.map_err(|error| {
         if mutates && attempted {
             io::Error::new(

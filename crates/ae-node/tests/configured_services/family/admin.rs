@@ -12,7 +12,24 @@ mod mutations;
 #[path = "admin/peers.rs"]
 mod peers;
 #[path = "../../common/admin_socket.rs"]
-mod socket;
+pub(super) mod socket;
+#[path = "admin/status.rs"]
+mod status;
+
+async fn after_admission_restart(h: &mut node::Handle, production: u64) {
+    // The worker restart receipt precedes the dependent producer restart.
+    // An old ready watch value cannot establish completion of that transition.
+    within(async {
+        loop {
+            assert!(h.status().running && h.status().failure.is_none());
+            if h.status().ready && h.pow().unwrap().status().production_starts > production {
+                break;
+            }
+            h.changed().await.unwrap();
+        }
+    })
+    .await;
+}
 
 async fn read(path: &Path, args: &[&str]) -> Response {
     let args = [

@@ -19,6 +19,9 @@ mod network_settings;
 #[cfg(unix)]
 #[path = "family/peers.rs"]
 mod peers;
+#[cfg(unix)]
+#[path = "family/status.rs"]
+mod status;
 
 #[tokio::test]
 async fn application_assembly_starts_hyperchain_from_files_and_joins_all_owners() {

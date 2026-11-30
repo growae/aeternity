@@ -58,12 +58,17 @@ fn main() -> ExitCode {
 async fn admin(
     arguments: ae_node::admin::Arguments,
 ) -> Result<ExitCode, Box<dyn std::error::Error>> {
+    let status = arguments.is_status();
     let response = ae_node::admin::execute(arguments).await?;
     if response.success {
         io::stdout().lock().write_all(response.text.as_bytes())?;
         Ok(ExitCode::SUCCESS)
     } else {
-        io::stderr().lock().write_all(response.text.as_bytes())?;
+        if status {
+            io::stdout().lock().write_all(response.text.as_bytes())?;
+        } else {
+            io::stderr().lock().write_all(response.text.as_bytes())?;
+        }
         Ok(ExitCode::FAILURE)
     }
 }

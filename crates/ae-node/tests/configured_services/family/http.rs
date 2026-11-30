@@ -621,6 +621,40 @@ async fn http_sync_status_uses_live_peer_progress_statistics_and_replacement_own
     let metrics = generation.network.metrics().unwrap().wait().await.unwrap();
     assert!(metrics.verified + metrics.unverified > 0);
     assert!(metrics.registry.counts.inbound + metrics.registry.counts.outbound > 0);
+    #[cfg(unix)]
+    {
+        use super::admin::socket;
+        use ae_node::admin::{Arguments, Listener, execute};
+        let directory = socket::Directory::new();
+        let path = directory.path();
+        let admin = Listener::bind(&path).unwrap().start(handle.clone());
+        let args = [
+            std::ffi::OsString::from("--socket"),
+            path.as_os_str().to_owned(),
+            std::ffi::OsString::from("status"),
+        ];
+        let response = execute(Arguments::parse(args).unwrap()).await.unwrap();
+        assert!(response.success, "{response:?}");
+        let fields = socket::status_fields(&response.text);
+        assert_eq!(fields["Syncing"], "true");
+        assert_eq!(
+            fields["Sync progress"],
+            ae_vm_fate::diagnostic::float(progress.percent.to_bits()).unwrap()
+        );
+        assert_eq!(
+            fields["Peer count"],
+            (metrics.verified + metrics.unverified).to_string()
+        );
+        assert_eq!(
+            fields["Peer connections (inbound)"],
+            metrics.registry.counts.inbound.to_string()
+        );
+        assert_eq!(
+            fields["Peer connections (outbound)"],
+            metrics.registry.counts.outbound.to_string()
+        );
+        admin.join().await.unwrap();
+    }
     let mut status_uptime = 0;
     for version in ["v2", "v3"] {
         let (code, _, status) = get(address, &format!("/{version}/status")).await;

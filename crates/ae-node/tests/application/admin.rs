@@ -8,6 +8,8 @@ mod mutations;
 mod peers;
 #[path = "../common/admin_socket.rs"]
 mod socket;
+#[path = "admin/status.rs"]
+mod status;
 
 fn command(path: &std::path::Path, arguments: &[&str]) -> std::process::Output {
     Command::new(env!("CARGO_BIN_EXE_ae-node"))

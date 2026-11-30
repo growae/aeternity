@@ -99,6 +99,7 @@ impl Pending {
                         Completed {
                             response,
                             _peers: Some(held),
+                            _chain: None,
                         }
                     })
                 });

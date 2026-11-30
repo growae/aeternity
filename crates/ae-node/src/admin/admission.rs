@@ -17,7 +17,9 @@ pub(super) enum Decoded {
 }
 pub(super) fn decode(operation: Operation) -> Result<Decoded, Response> {
     Ok(match operation {
-        Operation::Peer(_) => return Err(Response::error("Invalid transaction pool command")),
+        Operation::Peer(_) | Operation::Status => {
+            return Err(Response::error("Invalid transaction pool command"));
+        }
         Operation::Size(show) => Decoded::Size(show),
         Operation::Inspect(hash) => Decoded::Inspect(hash),
         Operation::MinerGasPrice => Decoded::MinerGasPrice,

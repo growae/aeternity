@@ -270,3 +270,45 @@ fn blocking_raw_addresses_preserves_native_trust_and_known_address_precedence() 
         Snapshot::Count(2)
     );
 }
+
+#[test]
+fn status_counts_include_selected_standby_and_connecting_but_exclude_probes() {
+    let fixture: Value = serde_json::from_str(include_str!(
+        "../../../tests/fixtures/erlang_status_peer_counts.json"
+    ))
+    .unwrap();
+    for scenario in fixture["scenarios"].as_array().unwrap() {
+        let mut r = if scenario["name"] == "empty" {
+            registry(config())
+        } else {
+            mixed()
+        };
+        if scenario["name"] == "elapsed-without-standby-or-block-expiry" {
+            r.state.pool.select(1_000_005, key(9)).unwrap();
+        }
+        let counts = r.counts();
+        for q in scenario["queries"].as_array().unwrap() {
+            let actual = match q["selection"].as_str().unwrap() {
+                "peers" => r.pool().count(crate::discovery::Count::All, Target::Both),
+                "verified" => r
+                    .pool()
+                    .count(crate::discovery::Count::All, Target::Verified),
+                "unverified" => r
+                    .pool()
+                    .count(crate::discovery::Count::All, Target::Unverified),
+                "available" => r
+                    .pool()
+                    .count(crate::discovery::Count::Available, Target::Both),
+                "standby" => r
+                    .pool()
+                    .count(crate::discovery::Count::Standby, Target::Both),
+                "inbound" => counts.inbound,
+                "outbound" => counts.outbound,
+                "connections" => counts.inbound + counts.outbound,
+                "blocked" => r.blocked().count(),
+                _ => panic!(),
+            };
+            assert_eq!(actual as u64, q["count"].as_u64().unwrap(), "{scenario}");
+        }
+    }
+}
