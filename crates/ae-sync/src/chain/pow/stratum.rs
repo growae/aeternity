@@ -261,8 +261,26 @@ type Start = dyn Fn(
 #[derive(Clone)]
 pub struct Preparer {
     start: Arc<Start>,
+    database: Arc<ae_storage::Database>,
 }
 impl Preparer {
+    // This is a cheap height preflight, not candidate authorization. A live
+    // producer also checks its active module and orders registration. The
+    // final preparation still validates its captured immutable schedule.
+    pub fn stratum_eligible(&self, parent: Option<Hash256>) -> Result<bool, chain::Error> {
+        let view = self.database.view()?;
+        let Some(parent) = parent.or(view.status().tip) else {
+            return Ok(false);
+        };
+        Ok(view
+            .require_header(parent)?
+            .common()
+            .height
+            .checked_add(1)
+            .is_some_and(|height| {
+                view.identity().algorithm_at(height) == ae_protocol::ConsensusAlgorithm::Cuckoo
+            }))
+    }
     pub fn start(
         &self,
         request: preparation::Request,
@@ -319,6 +337,7 @@ impl<O: MapOrder + Clone + Send + Sync + 'static> Importer<O> {
             build: Arc::new(move |snapshots, limits| {
                 let builder = preparation.stratum_builder(snapshots, limits)?;
                 Ok(Preparer {
+                    database: preparation.database().clone(),
                     start: Arc::new(move |request, clock| builder.start(request, clock)),
                 })
             }),

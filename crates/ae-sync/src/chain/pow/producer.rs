@@ -122,6 +122,7 @@ pub enum Error {
 #[derive(Debug, Clone)]
 pub struct Status {
     pub active_consensus: ae_protocol::ConsensusAlgorithm,
+    pub stratum_eligible: bool,
     pub running: bool,
     pub accepting: bool,
     pub activated: bool,
@@ -161,6 +162,7 @@ pub struct Status {
 pub struct CandidateIdentity {
     pub key: Option<AccountPublicKey>,
     pub revision: u64,
+    pub stratum_eligible: bool,
 }
 pub struct Output {
     pub sequence: u64,
@@ -236,7 +238,8 @@ impl Client {
         if state.shutdown || !state.status.running || !state.status.accepting {
             return Err(Error::Closed);
         }
-        if !state.status.activated
+        if !state.status.stratum_eligible
+            || !state.status.activated
             || state.status.micro_active
             || state.status.stratum_active
             || state.status.local_key_active
@@ -248,6 +251,7 @@ impl Client {
             return Ok(CandidateIdentity {
                 key: None,
                 revision: state.status.candidate_revision,
+                stratum_eligible: state.status.stratum_eligible,
             });
         }
         let keys = self.0.keys.info();
@@ -257,6 +261,7 @@ impl Client {
         Ok(CandidateIdentity {
             key: Some(keys.keys.candidate),
             revision: state.status.candidate_revision,
+            stratum_eligible: state.status.stratum_eligible,
         })
     }
     // Idempotent desired-state control, not an unbounded queue of commands.
@@ -529,6 +534,16 @@ impl Worker {
                 .common()
                 .height,
         );
+        let stratum_eligible = active_consensus == ae_protocol::ConsensusAlgorithm::Cuckoo
+            && view
+                .require_header(selected.top)
+                .map_err(Error::Repository)?
+                .common()
+                .height
+                .checked_add(1)
+                .is_some_and(|height| {
+                    view.identity().algorithm_at(height) == ae_protocol::ConsensusAlgorithm::Cuckoo
+                });
         let lease = ProducerLease::acquire(&db).map_err(Error::Ownership)?;
         drop(view);
         let mining = mining
@@ -538,6 +553,7 @@ impl Worker {
         let options = initial.options;
         let status = Status {
             active_consensus,
+            stratum_eligible,
             running: true,
             accepting: true,
             activated,

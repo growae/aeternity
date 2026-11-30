@@ -485,10 +485,34 @@ impl<O: MapOrder + Clone + Send + Sync + 'static> Service<O> {
             return Err(Error::Binding);
         }
         self.status.active_consensus = next;
+        let eligible = next == ae_protocol::ConsensusAlgorithm::Cuckoo
+            && view
+                .require_header(event.change().new_tip)
+                .map_err(Error::Repository)?
+                .common()
+                .height
+                .checked_add(1)
+                .is_some_and(|height| {
+                    view.identity().algorithm_at(height) == ae_protocol::ConsensusAlgorithm::Cuckoo
+                });
+        if self.status.stratum_eligible != eligible {
+            self.status.candidate_revision = self
+                .status
+                .candidate_revision
+                .checked_add(1)
+                .ok_or(Error::Sequence)?;
+            self.status.stratum_eligible = eligible;
+        }
         // A queued write can start immediately after this event prefix. Make
         // its admission gate visible before dispatch, not at the next sync.
         *lock(&self.shared.consensus) = next;
-        lock(&self.shared.state).status.active_consensus = next;
+        let mut state = lock(&self.shared.state);
+        if state.status.candidate_revision != self.status.candidate_revision {
+            state.stratum_candidates.clear();
+        }
+        state.status.active_consensus = next;
+        state.status.stratum_eligible = eligible;
+        state.status.candidate_revision = self.status.candidate_revision;
         Ok(())
     }
     fn current(&self, parent: Hash256, epoch: u64, signer: AccountPublicKey) -> bool {

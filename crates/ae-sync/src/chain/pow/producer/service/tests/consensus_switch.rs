@@ -6,6 +6,7 @@ use ae_types::Hash256;
 const WALL: u64 = u64::MAX - 600_000;
 
 mod commands;
+mod stratum;
 
 fn native_module(kind: &str, switch: u64, height: u64) -> ae_protocol::ConsensusAlgorithm {
     let native: serde_json::Value = serde_json::from_str(include_str!(
@@ -328,6 +329,12 @@ fn newly_inserted_non_selected_fork_switches_module_before_next_queued_intake() 
             ));
             assert_eq!(node.db.view().unwrap().status().tip, tip);
             assert_eq!(client.status().active_consensus, OnDemand);
+            let identity = client.candidate_identity(tip.unwrap()).unwrap();
+            assert!(!identity.stratum_eligible);
+            assert!(identity.key.is_none());
+            // Startup at S-1 had already disabled Stratum work. Changing
+            // the active module does not create another candidate lifetime.
+            assert_eq!(identity.revision, 0);
             assert_eq!(
                 late.wait().await.unwrap_err().error,
                 chain::Error::SpecialConsensusActive

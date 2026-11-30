@@ -33,6 +33,7 @@ impl Register {
         }
         let candidate = &self.candidate;
         let valid = state.status.activated
+            && state.status.stratum_eligible
             && state.status.candidate_revision == self.revision
             && candidate.parent() == top
             && Hash256(candidate.header().common.previous_key_hash) == key;

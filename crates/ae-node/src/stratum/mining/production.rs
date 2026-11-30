@@ -23,6 +23,7 @@ struct Identity {
     producer: Option<group::GenerationId>,
     owner: u64,
     candidate_revision: Option<u64>,
+    eligible: bool,
 }
 enum RegistrationAttempt {
     Unmanaged,
@@ -80,6 +81,7 @@ impl Miner {
                     producer: None,
                     owner: 0,
                     candidate_revision: None,
+                    eligible: false,
                 });
             };
             let current = group.current();
@@ -93,6 +95,7 @@ impl Miner {
                     producer: None,
                     owner,
                     candidate_revision: None,
+                    eligible: false,
                 });
             };
             let parent = parent.unwrap_or_else(|| current.producer.status().top);
@@ -102,6 +105,7 @@ impl Miner {
                     producer: Some(current.id),
                     owner,
                     candidate_revision: Some(candidate.revision),
+                    eligible: candidate.stratum_eligible,
                 }),
                 Err(
                     producer::Error::Closed | producer::Error::Keys(ae_sync::keys::Error::Stopped),
@@ -110,6 +114,7 @@ impl Miner {
                     producer: None,
                     owner,
                     candidate_revision: None,
+                    eligible: false,
                 }),
                 Err(error) => Err(Error::ProductionController(error)),
             };
@@ -123,6 +128,7 @@ impl Miner {
                 producer: None,
                 owner: 0,
                 candidate_revision: Some(candidate.revision),
+                eligible: candidate.stratum_eligible,
             });
         }
         let key = match self {
@@ -141,6 +147,7 @@ impl Miner {
             producer: None,
             owner: 0,
             candidate_revision: None,
+            eligible: true,
         })
     }
 }
@@ -207,6 +214,7 @@ pub struct Status {
     pub preparing: Option<preparation::Id>,
     pub miner: Option<AccountPublicKey>,
     pub waiting_for_identity: bool,
+    pub waiting_for_consensus: bool,
     pub producer: Option<group::GenerationId>,
     pub producer_changes: u64,
     pub producer_root: Option<u64>,
@@ -267,6 +275,7 @@ pub(super) struct Worker {
     source_producer: Option<(u64, group::GenerationId)>,
     task_producer: Option<(u64, group::GenerationId)>,
     source_candidates: Option<u64>,
+    source_eligible: bool,
     task_candidates: Option<u64>,
     last: Option<Result<Prepared, ae_sync::chain::pow::stratum::Error>>,
     registering: Option<Registration>,
@@ -330,10 +339,11 @@ impl Worker {
                 ae_sync::chain::pow::producer::Error::Binding,
             ));
         }
-        let identity = config.miner.current(None)?;
+        let mut identity = config.miner.current(None)?;
         let builder = admitter
             .preparer(config.snapshots.clone(), config.preparation)
             .map_err(Error::PreparationSetup)?;
+        identity.eligible &= builder.stratum_eligible(None).map_err(Error::Chain)?;
         let cleanup_at = Instant::now() + config.cleanup_interval;
         Ok(Self {
             shared: Arc::new(Shared {
@@ -341,6 +351,7 @@ impl Worker {
                 services: Mutex::new(None),
                 status: Mutex::new(Status {
                     running: true,
+                    waiting_for_consensus: !identity.eligible,
                     waiting_for_services: true,
                     producer: identity.producer,
                     producer_root: identity.token().map(|(root, _)| root),
@@ -355,6 +366,7 @@ impl Worker {
             source_producer: identity.token(),
             task_producer: None,
             source_candidates: identity.candidate_revision,
+            source_eligible: identity.eligible,
             task_candidates: None,
             last: None,
             registering: None,
@@ -412,8 +424,16 @@ impl Worker {
         epoch: &journal::Epoch,
         limits: journal::Limits,
     ) -> Result<(), Error> {
-        let identity = self.config.miner.current(None)?;
+        let identity = self.identity(None)?;
         self.bind_source(writer, epoch, limits, &identity)
+    }
+    fn identity(&self, parent: Option<ae_types::Hash256>) -> Result<Identity, Error> {
+        let mut identity = self.config.miner.current(parent)?;
+        identity.eligible &= self
+            .builder
+            .stratum_eligible(parent)
+            .map_err(Error::Chain)?;
+        Ok(identity)
     }
     fn bind_source(
         &mut self,
@@ -424,6 +444,7 @@ impl Worker {
     ) -> Result<(), Error> {
         if self.source_producer != identity.token()
             || self.source_candidates != identity.candidate_revision
+            || self.source_eligible != identity.eligible
         {
             self.cancel_registration();
             if let Some(task) = &self.task {
@@ -434,6 +455,7 @@ impl Worker {
             let changed_producer = self.source_producer != identity.token();
             self.source_producer = identity.token();
             self.source_candidates = identity.candidate_revision;
+            self.source_eligible = identity.eligible;
             self.refresh_requested = true;
             self.retry_at = Instant::now();
             self.update(|s| {
@@ -458,17 +480,19 @@ impl Worker {
         }
         let running = !self.shared.stopped.load(Ordering::Acquire);
         let identity = if running {
-            self.config.miner.current(frame.top)?
+            self.identity(frame.top)?
         } else {
             Identity {
                 key: None,
                 producer: self.source_producer.map(|(_, p)| p),
                 owner: self.source_producer.map_or(0, |(root, _)| root),
                 candidate_revision: self.source_candidates,
+                eligible: self.source_eligible,
             }
         };
         if self.source_producer != identity.token()
             || self.source_candidates != identity.candidate_revision
+            || self.source_eligible != identity.eligible
         {
             self.bind_source(writer, epoch, limits, &identity)?;
             frame = retry(writer, |w| w.refresh_work(epoch, limits))?;
@@ -477,10 +501,12 @@ impl Worker {
         self.update(|s| {
             s.running = running;
             s.waiting_for_identity = running && miner.is_none();
+            s.waiting_for_consensus = running && !identity.eligible;
             s.feed_gaps += u64::from(frame.gap);
         });
         if let Some(task) = &self.task
             && (!running
+                || !identity.eligible
                 || frame.reset_revision != self.task_reset
                 || self.task_producer != self.source_producer
                 || self.task_candidates != self.source_candidates)
@@ -488,6 +514,7 @@ impl Worker {
             task.request_cancel();
         }
         let usable = running
+            && identity.eligible
             && self.task_reset == frame.reset_revision
             && self.task_producer == self.source_producer
             && self.task_candidates == self.source_candidates;
@@ -534,7 +561,7 @@ impl Worker {
         let Some(services) = services else {
             return Ok(());
         };
-        if Instant::now() < self.retry_at {
+        if !identity.eligible || Instant::now() < self.retry_at {
             return Ok(());
         }
         if let Some(publication) = &self.pending {

@@ -41,6 +41,9 @@ use ae_sync::chain::pow::{preparation, stratum::Prepared};
 use ae_types::{AccountPublicKey, Hash256};
 #[path = "../../../../ae-sync/tests/common/ledger_fixtures.rs"]
 pub(super) mod fixture;
+use fixture as ledger_fixtures;
+#[path = "../../../../ae-sync/tests/common/consensus_switch.rs"]
+mod consensus_fixture;
 #[path = "../../../../ae-sync/tests/common/mining_metrics.rs"]
 mod mining_metrics;
 use mining_metrics::MiningMetrics;

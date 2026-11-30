@@ -504,4 +504,5 @@ fn same_generation_microblocks_keep_work_until_a_conductor_reply_requests_fresh_
     stop(importer);
 }
 
+mod consensus;
 mod managed;
