@@ -37,6 +37,9 @@ impl Default for Limits {
 #[derive(Debug)]
 pub enum Error {
     BadStopCondition,
+    SnapshotChanged,
+    InvalidPageLimits,
+    Completed,
     ResourceLimit,
     Repository(repo::Error),
     Channel(Box<channels::Error>),
@@ -44,7 +47,10 @@ pub enum Error {
 impl From<repo::Error> for Error {
     fn from(error: repo::Error) -> Self {
         match error {
-            repo::Error::ResourceLimit => Self::ResourceLimit,
+            repo::Error::ResourceLimit
+            | repo::Error::TransactionStorage(ae_tx::storage::Error::ResourceLimit) => {
+                Self::ResourceLimit
+            }
             error => Self::Repository(error),
         }
     }
@@ -62,6 +68,224 @@ pub struct History {
     pub entries: Vec<Entry>,
 }
 
+// Pages traverse newest blocks first. Each page is chronological internally;
+// prepend successive pages (or reverse page order) to obtain native history.
+// An empty page can still advance across key blocks or unrelated transactions.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Page {
+    pub revision: u64,
+    pub tip: Hash256,
+    pub entries: Vec<Entry>,
+    pub complete: bool,
+}
+#[derive(Debug, Clone)]
+pub struct Cursor {
+    identity: repo::Identity,
+    source: u64,
+    revision: u64,
+    tip: Hash256,
+    channel: [u8; 32],
+    stop: Stop,
+    next: Option<Hash256>,
+    remaining: Option<usize>,
+}
+impl Cursor {
+    pub fn new<S: Read>(
+        view: &View<S>,
+        channel: [u8; 32],
+        stop: Stop,
+        reads: point::Limits,
+    ) -> Result<Self, Error> {
+        let view = point::view(view, reads)?;
+        let cursor = Self::begin(&view, channel, stop)?;
+        if !view.is_canonical(cursor.tip)? {
+            return Err(Error::SnapshotChanged);
+        }
+        Ok(cursor)
+    }
+    fn begin<S: Read>(view: &View<S>, channel: [u8; 32], stop: Stop) -> Result<Self, Error> {
+        let status = view.status();
+        let tip = status.tip.ok_or(repo::Error::Uninitialized)?;
+        if let Stop::Transaction(hash) = stop {
+            let location = view.location(hash)?.ok_or(Error::BadStopCondition)?;
+            if !view.is_canonical(location)? {
+                return Err(repo::Error::Corrupt("noncanonical transaction location").into());
+            }
+        }
+        Ok(Self {
+            identity: view.identity().clone(),
+            source: view.source().source_id(),
+            revision: status.revision,
+            tip,
+            channel,
+            stop,
+            next: Some(tip),
+            remaining: None,
+        })
+    }
+    pub fn is_complete(&self) -> bool {
+        self.next.is_none()
+    }
+    pub fn tip(&self) -> Hash256 {
+        self.tip
+    }
+    pub fn revision(&self) -> u64 {
+        self.revision
+    }
+    pub fn next_page<S: Read>(&mut self, view: &View<S>, limits: Limits) -> Result<Page, Error> {
+        if self.is_complete() {
+            return Err(Error::Completed);
+        }
+        let view = point::view(view, limits.reads)?;
+        self.page_in(&view, limits)
+    }
+    fn page_in<S: Read>(&mut self, view: &View<S>, limits: Limits) -> Result<Page, Error> {
+        if self.is_complete() {
+            return Err(Error::Completed);
+        }
+        if limits.blocks == 0 || limits.transactions == 0 || limits.results == 0 {
+            return Err(Error::InvalidPageLimits);
+        }
+        // A growing chain may have a newer revision. Immutable block identities
+        // still describe precisely the original history, provided its anchor
+        // remains canonical in this page's snapshot. No live-location rebinding.
+        if view.identity() != &self.identity
+            || view.source().source_id() != self.source
+            || !view.is_canonical(self.tip)?
+        {
+            return Err(Error::SnapshotChanged);
+        }
+        let mut next = self.clone();
+        let mut entries = Vec::new();
+        let mut blocks = 0usize;
+        let mut transactions = 0usize;
+        while let Some(current) = next.next {
+            if matches!(next.stop, Stop::Block(Some(hash)) if hash == current) {
+                next.next = None;
+                break;
+            }
+            if blocks == limits.blocks || entries.len() == limits.results {
+                break;
+            }
+            let chunk = match chunk(
+                view,
+                current,
+                next.channel,
+                next.stop,
+                limits.transactions - transactions,
+            ) {
+                Ok(chunk) => chunk,
+                Err(Error::ResourceLimit) if blocks > 0 => break,
+                Err(error) => return Err(error),
+            };
+            let count = transactions
+                .checked_add(chunk.examined)
+                .ok_or(Error::ResourceLimit)?;
+            if count > limits.transactions {
+                if blocks > 0 {
+                    break;
+                }
+                return Err(Error::ResourceLimit);
+            }
+            transactions = count;
+            blocks += 1;
+            let remaining = next.remaining.unwrap_or(chunk.entries.len());
+            if remaining > chunk.entries.len() {
+                return Err(repo::Error::Corrupt("history cursor offset").into());
+            }
+            let take = remaining.min(limits.results - entries.len());
+            entries.extend(
+                chunk.entries[remaining - take..remaining]
+                    .iter()
+                    .rev()
+                    .copied(),
+            );
+            if take < remaining {
+                next.remaining = Some(remaining - take);
+                break;
+            }
+            next.remaining = None;
+            next.next = (!chunk.done).then_some(chunk.previous);
+        }
+        entries.reverse();
+        let page = Page {
+            revision: next.revision,
+            tip: next.tip,
+            entries,
+            complete: next.is_complete(),
+        };
+        // Reads and budget failures leave the caller's cursor untouched.
+        *self = next;
+        Ok(page)
+    }
+}
+struct Chunk {
+    previous: Hash256,
+    done: bool,
+    examined: usize,
+    entries: Vec<Entry>,
+}
+fn chunk<S: Read>(
+    view: &View<S>,
+    current: Hash256,
+    channel: [u8; 32],
+    stop: Stop,
+    transaction_budget: usize,
+) -> Result<Chunk, Error> {
+    let block = view.block(current)?.ok_or(repo::Error::Missing(current))?;
+    let header = block.header();
+    let previous = Hash256(header.common().previous_hash);
+    let genesis = header.common().height == 0 && matches!(block, Block::Key(_));
+    let mut entries = vec![];
+    let mut first_is_create = false;
+    let mut examined = 0;
+    if let Block::Micro(block) = block {
+        examined = block.transactions.len();
+        if examined > transaction_budget {
+            return Err(Error::ResourceLimit);
+        }
+        for tx in block.transactions {
+            match channels::channel_key(&tx) {
+                Ok(key) if key == channel => {}
+                Ok(_)
+                | Err(channels::Error::Native(NativeFailure::ChannelKey("not_channel_tx"))) => {
+                    continue;
+                }
+                Err(error) => return Err(Error::Channel(Box::new(error))),
+            }
+            if entries.is_empty() {
+                let mut inner = tx.transaction().view();
+                while matches!(inner.layer().map(|l| l.wrapper()), Some(Wrapper::GaMeta(_))) {
+                    inner = inner.inner().expect("GA inner transaction");
+                }
+                first_is_create = inner.layer().is_none()
+                    && matches!(inner.leaf(), TransactionLeaf::Channel(tx) if matches!(tx.operation(), Operation::Create { .. }));
+            }
+            entries.push(Entry {
+                block: current,
+                transaction: tx.hash(),
+            });
+        }
+    }
+    let done = match stop {
+        Stop::Transaction(hash) => match entries.iter().position(|entry| entry.transaction == hash)
+        {
+            Some(index) => {
+                entries.drain(..=index);
+                true
+            }
+            None => false,
+        },
+        Stop::Block(boundary) => boundary == Some(previous) || first_is_create,
+    };
+    Ok(Chunk {
+        previous,
+        done: done || genesis,
+        examined,
+        entries,
+    })
+}
+
 pub fn read<S: Read>(
     view: &View<S>,
     channel: [u8; 32],
@@ -69,90 +293,46 @@ pub fn read<S: Read>(
     limits: Limits,
 ) -> Result<History, Error> {
     let view = point::view(view, limits.reads)?;
-    let status = view.status();
-    let tip = status.tip.ok_or(repo::Error::Uninitialized)?;
-    if let Stop::Transaction(hash) = stop {
-        let location = view.location(hash)?.ok_or(Error::BadStopCondition)?;
-        if !view.is_canonical(location)? {
-            return Err(repo::Error::Corrupt("noncanonical transaction location").into());
-        }
-    }
-    let mut current = tip;
+    let cursor = Cursor::begin(&view, channel, stop)?;
+    let mut current = cursor.tip;
+    let mut groups = vec![];
     let mut blocks = 0usize;
     let mut transactions = 0usize;
     let mut results = 0usize;
-    let mut groups = vec![];
     loop {
         if matches!(stop, Stop::Block(Some(hash)) if hash == current) {
             break;
         }
-        blocks = blocks.checked_add(1).ok_or(Error::ResourceLimit)?;
-        if blocks > limits.blocks {
-            return Err(Error::ResourceLimit);
-        }
-        let block = view.block(current)?.ok_or(repo::Error::Missing(current))?;
-        let header = block.header();
-        let previous = Hash256(header.common().previous_hash);
-        let genesis = header.common().height == 0 && matches!(block, Block::Key(_));
-        let mut group = vec![];
-        let mut first_is_create = false;
-        if let Block::Micro(block) = block {
-            transactions = transactions
-                .checked_add(block.transactions.len())
-                .ok_or(Error::ResourceLimit)?;
-            if transactions > limits.transactions {
-                return Err(Error::ResourceLimit);
-            }
-            for tx in block.transactions {
-                match channels::channel_key(&tx) {
-                    Ok(key) if key == channel => {}
-                    Ok(_)
-                    | Err(channels::Error::Native(NativeFailure::ChannelKey("not_channel_tx"))) => {
-                        continue;
-                    }
-                    Err(error) => return Err(Error::Channel(Box::new(error))),
-                }
-                if group.is_empty() {
-                    let mut inner = tx.transaction().view();
-                    while matches!(inner.layer().map(|l| l.wrapper()), Some(Wrapper::GaMeta(_))) {
-                        inner = inner.inner().expect("GA inner transaction");
-                    }
-                    first_is_create = inner.layer().is_none()
-                        && matches!(inner.leaf(), TransactionLeaf::Channel(tx) if matches!(tx.operation(), Operation::Create { .. }));
-                }
-                group.push(Entry {
-                    block: current,
-                    transaction: tx.hash(),
-                });
-            }
-        }
-        let done = match stop {
-            Stop::Transaction(hash) => {
-                match group.iter().position(|entry| entry.transaction == hash) {
-                    Some(index) => {
-                        group.drain(..=index);
-                        true
-                    }
-                    None => false,
-                }
-            }
-            Stop::Block(boundary) => boundary == Some(previous) || first_is_create,
-        };
+        blocks = blocks
+            .checked_add(1)
+            .filter(|n| *n <= limits.blocks)
+            .ok_or(Error::ResourceLimit)?;
+        let chunk = chunk(
+            &view,
+            current,
+            channel,
+            stop,
+            limits.transactions - transactions,
+        )?;
+        transactions = transactions
+            .checked_add(chunk.examined)
+            .filter(|n| *n <= limits.transactions)
+            .ok_or(Error::ResourceLimit)?;
         results = results
-            .checked_add(group.len())
+            .checked_add(chunk.entries.len())
             .filter(|n| *n <= limits.results)
             .ok_or(Error::ResourceLimit)?;
-        if !group.is_empty() {
-            groups.push(group);
+        if !chunk.entries.is_empty() {
+            groups.push(chunk.entries);
         }
-        if done || genesis {
+        if chunk.done {
             break;
         }
-        current = previous;
+        current = chunk.previous;
     }
     Ok(History {
-        revision: status.revision,
-        tip,
+        revision: cursor.revision,
+        tip: cursor.tip,
         entries: groups.into_iter().rev().flatten().collect(),
     })
 }

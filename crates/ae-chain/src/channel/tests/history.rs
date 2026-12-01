@@ -3,6 +3,8 @@ use crate::{block::MicroBlock, channel::history as query};
 use ae_codec::headers::MicroHeader;
 use ae_tx::{SignedTransaction, Transaction};
 
+mod pagination;
+
 fn fixture() -> Json {
     serde_json::from_str(include_str!(
         "../../../tests/fixtures/erlang_channel_history.json"

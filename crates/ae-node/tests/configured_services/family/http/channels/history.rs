@@ -16,6 +16,40 @@ fn hashes(history: History) -> Vec<Hash256> {
         .collect()
 }
 
+async fn cancel_queued_page(h: &node::Handle, cursor: &mut ae_node::channels::history::Cursor) {
+    use std::{future::Future, task::Poll};
+    let importer = h.importer().unwrap();
+    let capacity = importer.available();
+    let (entered, ready) = tokio::sync::oneshot::channel();
+    let (release, blocked) = std::sync::mpsc::sync_channel(1);
+    // The importer's read executor has one worker. Keep it occupied while the
+    // page is enqueued, so cancellation occurs before its result can arrive.
+    let held = importer
+        .service_work(1)
+        .unwrap()
+        .submit(move || {
+            let _ = entered.send(());
+            let _ = blocked.recv();
+        })
+        .unwrap();
+    within(ready).await.unwrap();
+    let mut page = Box::pin(cursor.next_page(Limits::default(), deadline()));
+    std::future::poll_fn(|cx| {
+        assert!(page.as_mut().poll(cx).is_pending());
+        Poll::Ready(())
+    })
+    .await;
+    drop(page);
+    release.send(()).unwrap();
+    held.wait().await.unwrap();
+    within(async {
+        while importer.available() != capacity {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await;
+}
+
 #[tokio::test]
 async fn channel_history_reads_real_commits_preserves_order_and_follows_rollback_and_retirement() {
     let lab = Lab::new();
@@ -116,6 +150,39 @@ async fn channel_history_reads_real_commits_preserves_order_and_follows_rollback
         db.view().unwrap().location(deposit.hash()).unwrap(),
         Some(update_block)
     );
+    let snapshots = ae_storage::snapshots::Owner::current(&db).unwrap();
+    let live_snapshots = snapshots.live_snapshots();
+    let mut paging = h
+        .channel_history_cursor(channel, Stop::Block(None), Default::default(), deadline())
+        .await
+        .unwrap();
+    assert_eq!(paging.tip(), update_block);
+    let anchor_revision = paging.revision();
+    cancel_queued_page(&h, &mut paging).await;
+    assert!(matches!(
+        paging.next_page(Limits::default(), Instant::now()).await,
+        Err(Error::Runtime(watch::Error::Timeout))
+    ));
+    let newest = paging
+        .next_page(
+            Limits {
+                results: 1,
+                ..Default::default()
+            },
+            deadline(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        newest
+            .entries
+            .iter()
+            .map(|e| e.transaction)
+            .collect::<Vec<_>>(),
+        vec![withdraw.hash()]
+    );
+    assert!(!newest.complete);
+    assert_eq!(snapshots.live_snapshots(), live_snapshots);
     assert_eq!(
         hashes(
             h.channel_history(channel, Stop::Block(None), Limits::default(), deadline())
@@ -193,6 +260,49 @@ async fn channel_history_reads_real_commits_preserves_order_and_follows_rollback
         hashes(complete),
         vec![create.hash(), deposit.hash(), withdraw.hash(), close.hash()]
     );
+    let middle = paging
+        .next_page(
+            Limits {
+                results: 1,
+                ..Default::default()
+            },
+            deadline(),
+        )
+        .await
+        .unwrap();
+    let oldest = paging
+        .next_page(
+            Limits {
+                results: 1,
+                ..Default::default()
+            },
+            deadline(),
+        )
+        .await
+        .unwrap();
+    assert!(oldest.complete);
+    assert!(paging.is_complete());
+    for page in [&middle, &oldest] {
+        assert_eq!(page.tip, update_block);
+        assert_eq!(page.revision, anchor_revision);
+    }
+    assert_eq!(
+        [oldest.entries, middle.entries, newest.entries]
+            .concat()
+            .iter()
+            .map(|e| e.transaction)
+            .collect::<Vec<_>>(),
+        vec![create.hash(), deposit.hash(), withdraw.hash()]
+    );
+    assert_eq!(snapshots.live_snapshots(), live_snapshots);
+    assert!(matches!(
+        paging.next_page(Limits::default(), deadline()).await,
+        Err(Error::History(ae_chain::channel::history::Error::Completed))
+    ));
+    let mut invalidated = h
+        .channel_history_cursor(channel, Stop::Block(None), Default::default(), deadline())
+        .await
+        .unwrap();
     assert!(
         h.channel_history([99; 32], Stop::Block(None), Limits::default(), deadline())
             .await
@@ -205,6 +315,12 @@ async fn channel_history_reads_real_commits_preserves_order_and_follows_rollback
         Default::default(),
     )
     .unwrap();
+    assert!(matches!(
+        invalidated.next_page(Limits::default(), deadline()).await,
+        Err(Error::History(
+            ae_chain::channel::history::Error::SnapshotChanged
+        ))
+    ));
     let restored = h
         .channel_history(channel, Stop::Block(None), Limits::default(), deadline())
         .await
@@ -236,7 +352,16 @@ async fn channel_history_reads_real_commits_preserves_order_and_follows_rollback
         .await,
         Err(Error::Runtime(watch::Error::Timeout))
     ));
+    let mut retired = h
+        .channel_history_cursor(channel, Stop::Block(None), Default::default(), deadline())
+        .await
+        .unwrap();
     assert!(running.shutdown().await.unwrap().status().joined);
+    assert!(matches!(
+        retired.next_page(Limits::default(), deadline()).await,
+        Err(Error::Runtime(watch::Error::Unavailable))
+    ));
+    assert_eq!(snapshots.live_snapshots(), live_snapshots);
     assert!(matches!(
         h.channel_history(channel, Stop::Block(None), Limits::default(), deadline())
             .await,
