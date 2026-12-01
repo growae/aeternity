@@ -17,15 +17,17 @@ pub(super) enum Operation {
     PeerCount,
     Peers,
     Beneficiary,
+    PendingTransactions,
 }
 impl Operation {
-    pub const ALL: [Self; 6] = [
+    pub const ALL: [Self; 7] = [
         Self::NodePublicKey,
         Self::Crash,
         Self::Commitment,
         Self::PeerCount,
         Self::Peers,
         Self::Beneficiary,
+        Self::PendingTransactions,
     ];
     pub fn available(self, v3: bool) -> bool {
         self != Self::PeerCount || v3
@@ -41,6 +43,7 @@ impl Operation {
             Self::PeerCount => "GetPeerCount",
             Self::Peers => "GetPeers",
             Self::Beneficiary => "GetNodeBeneficiary",
+            Self::PendingTransactions => "GetPendingTransactions",
         }
     }
     pub fn path(self) -> &'static str {
@@ -51,6 +54,7 @@ impl Operation {
             Self::PeerCount => "/node/operator/peers/count",
             Self::Peers => "/debug/peers",
             Self::Beneficiary => "/debug/accounts/beneficiary",
+            Self::PendingTransactions => "/debug/transactions/pending",
         }
     }
     pub fn tags(self) -> &'static [&'static str] {
@@ -61,6 +65,7 @@ impl Operation {
             Self::Crash => &["internal", "debug"],
             Self::Commitment => &["internal", "name_service", "debug"],
             Self::PeerCount => &["internal", "node-operator"],
+            Self::PendingTransactions => &["internal", "transaction", "debug"],
         }
     }
 }
@@ -147,6 +152,9 @@ pub(super) async fn query(
     if operation == Operation::Beneficiary {
         return super::beneficiary::query(parent, config, posts, v3).await;
     }
+    if operation == Operation::PendingTransactions {
+        return super::pending_transactions::query(parent, config, posts, v3, strings).await;
+    }
     let permit = admit(parent.status().ready, posts.updates())?;
     let response = match operation {
         Operation::NodePublicKey => super::key::signing(parent, config)
@@ -159,7 +167,8 @@ pub(super) async fn query(
         Operation::Commitment
         | Operation::PeerCount
         | Operation::Peers
-        | Operation::Beneficiary => {
+        | Operation::Beneficiary
+        | Operation::PendingTransactions => {
             unreachable!("bounded query dispatch")
         }
     };

@@ -723,6 +723,9 @@ impl Service {
     // Native peek/max_nonce read the active/visited account index without a
     // reconciliation write. The owning worker serializes these after earlier
     // accepted commands and holds response credit independently of its mailbox.
+    pub fn pending(&self, limits: policy::accounts::Limits) -> Result<Vec<Arc<Signed>>, Failure> {
+        self.live.pool.pending(limits).map_err(Into::into)
+    }
     pub fn pending_account(
         &self,
         owner: AccountPublicKey,

@@ -36,6 +36,25 @@ fn continuity<'a>(state: &Unsigned, nonces: impl IntoIterator<Item = &'a Unsigne
     next
 }
 impl Pool {
+    // Native peek(infinity) merges both ordered tables, retaining duplicates
+    // after forced re-entry. Preflight the complete reply before cloning it;
+    // a service limit must never silently turn this into a partial listing.
+    pub fn pending(&self, limits: Limits) -> Result<Vec<Arc<Signed>>, Error> {
+        if self.len() > limits.items {
+            return Err(Error::ResourceLimit);
+        }
+        let mut bytes = 0usize;
+        for entry in self.active.values().chain(self.visited.values()) {
+            bytes = bytes
+                .checked_add(entry.bytes)
+                .and_then(|n| n.checked_add(std::mem::size_of::<Arc<Signed>>()))
+                .ok_or(Error::ResourceLimit)?;
+            if bytes > limits.bytes {
+                return Err(Error::ResourceLimit);
+            }
+        }
+        Ok(self.peek(self.len(), None, None))
+    }
     pub fn pending_account(
         &self,
         owner: AccountPublicKey,

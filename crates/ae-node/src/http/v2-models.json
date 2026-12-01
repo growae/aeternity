@@ -859,6 +859,9 @@
       "required": [
         "reason"
       ]
+    },
+    "GetPendingTransactions:200": {
+      "$ref": "#/definitions/GenericTxs"
     }
   }
 }

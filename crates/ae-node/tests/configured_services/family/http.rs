@@ -33,6 +33,8 @@ mod parameters;
 mod peer_count;
 #[path = "http/peers.rs"]
 mod peers;
+#[path = "http/pending_transactions.rs"]
+mod pending_transactions;
 #[path = "http/post.rs"]
 mod post;
 #[path = "http/settings.rs"]

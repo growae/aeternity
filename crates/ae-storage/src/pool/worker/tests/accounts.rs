@@ -15,6 +15,79 @@ fn transaction(
         vec![],
     ))
 }
+
+#[test]
+fn complete_pending_is_fee_ordered_includes_visited_duplicates_and_never_reconciles() {
+    let temp = Temp::new();
+    let db = database(&temp);
+    let worker = spawn(db.clone());
+    let client = worker.client();
+    let signed = tx();
+    let owner = signed.transaction().view().origin().unwrap();
+    client
+        .push(signed.clone(), Event::Created, false)
+        .unwrap()
+        .wait()
+        .unwrap();
+    client
+        .candidate(1_000_000, BTreeSet::new(), Default::default())
+        .unwrap()
+        .wait()
+        .unwrap();
+    client.force_push(signed.clone()).unwrap().wait().unwrap();
+    let mut high = Spend::new(owner, Id::new(IdTag::Account, [9; 32])).unwrap();
+    high.set_nonce(9.into());
+    high.set_fee(1_000_000_000_000_000u64.into());
+    let high = Arc::new(SignedTransaction::new(
+        Transaction::new(TransactionLeaf::Spend(high)),
+        vec![],
+    ));
+    client.force_push(high.clone()).unwrap().wait().unwrap();
+    let before = db.pool_view().unwrap().revision;
+    let inspection = client.inspection().unwrap().wait().unwrap();
+    assert_eq!((inspection.active, inspection.visited), (2, 1));
+    let list = client.pending(Limits::default()).unwrap().wait().unwrap();
+    assert_eq!(
+        list.value.iter().map(|t| t.hash()).collect::<Vec<_>>(),
+        vec![high.hash(), signed.hash(), signed.hash()]
+    );
+    for limits in [
+        Limits {
+            items: 2,
+            ..Default::default()
+        },
+        Limits {
+            bytes: 1,
+            ..Default::default()
+        },
+    ] {
+        assert!(matches!(
+            client.pending(limits).unwrap().wait(),
+            Err(Error::Service(crate::pool::Failure::Policy(
+                policy::Error::ResourceLimit
+            )))
+        ));
+    }
+    assert!(matches!(
+        client.pending(Limits {
+            items: usize::MAX,
+            ..Default::default()
+        }),
+        Err(Error::RequestTooLarge)
+    ));
+    assert!(matches!(
+        client.pending(Limits {
+            bytes: usize::MAX,
+            ..Default::default()
+        }),
+        Err(Error::RequestTooLarge)
+    ));
+    assert_eq!(db.pool_view().unwrap().revision, before);
+    assert_eq!(client.inspection().unwrap().wait().unwrap(), inspection);
+    drop(list);
+    assert_eq!(client.account_query_usage(), (0, 0));
+    worker.shutdown().unwrap();
+}
 #[test]
 fn account_pool_queries_are_complete_ordered_and_read_only_across_both_tables() {
     let temp = Temp::new();
@@ -181,6 +254,70 @@ fn account_response_credits_survive_receipt_retirement_and_bound_queued_or_aband
         .unwrap()
         .wait()
         .unwrap();
+    assert_eq!(current.account_query_usage().0, 1);
+    drop(one);
+    assert_eq!(client.account_query_usage(), (0, 0));
+    assert_eq!(current.account_query_usage().0, 1);
+    drop(next);
+    replacement.shutdown().unwrap();
+}
+
+#[test]
+fn complete_pool_response_credits_survive_retirement_and_abandoned_work() {
+    let temp = Temp::new();
+    let db = database(&temp);
+    let worker = Worker::spawn(
+        db.clone(),
+        NetworkProfile::mainnet(),
+        config(),
+        Settings {
+            requests: 2,
+            ..settings()
+        },
+    )
+    .unwrap();
+    let client = worker.client();
+    until(&client, |i| i.background_runs > 0 && !i.in_flight);
+    let one = client.pending(Limits::default()).unwrap().wait().unwrap();
+    let two = client.pending(Limits::default()).unwrap().wait().unwrap();
+    assert_eq!(client.account_query_usage().0, 2);
+    assert!(matches!(
+        client.pending(Limits::default()),
+        Err(Error::Saturated)
+    ));
+    drop(two);
+    assert_eq!(client.account_query_usage().0, 1);
+    let (release, gated) = gate(&client);
+    let pending = client.pending(Limits::default()).unwrap();
+    assert!(matches!(
+        pending.wait_timeout(Duration::from_millis(1)),
+        Err(Error::Timeout)
+    ));
+    drop(pending);
+    assert_eq!(client.account_query_usage().0, 2);
+    let done = client.info().completed;
+    release.send(()).unwrap();
+    gated.wait().unwrap();
+    until(&client, |i| i.completed >= done + 2);
+    // The abandoned ticket eventually releases its reply and reservation.
+    for _ in 0..100 {
+        if client.account_query_usage().0 == 1 {
+            break;
+        }
+        std::thread::yield_now();
+    }
+    assert_eq!(client.account_query_usage().0, 1);
+    worker.shutdown().unwrap();
+    assert_eq!(client.account_query_usage().0, 1);
+    assert!(matches!(
+        client.pending(Limits::default()),
+        Err(Error::Stopped)
+    ));
+    let replacement = spawn(db);
+    let current = replacement.client();
+    assert!(!client.same_worker(&current));
+    assert_eq!(current.account_query_usage(), (0, 0));
+    let next = current.pending(Limits::default()).unwrap().wait().unwrap();
     assert_eq!(current.account_query_usage().0, 1);
     drop(one);
     assert_eq!(client.account_query_usage(), (0, 0));

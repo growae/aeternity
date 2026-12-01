@@ -25,6 +25,8 @@ mod network_settings;
 #[cfg(unix)]
 #[path = "family/peers.rs"]
 mod peers;
+#[path = "family/pending_transactions.rs"]
+mod pending_transactions;
 #[cfg(unix)]
 #[path = "family/status.rs"]
 mod status;

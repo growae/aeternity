@@ -53,7 +53,8 @@ pub struct Retained<T> {
     pub credits: Credits,
 }
 impl Client {
-    // Includes policy-settings reads sharing the same retained reply budget.
+    // Includes complete pool listings and policy-settings reads sharing the
+    // same retained reply budget.
     pub fn account_query_usage(&self) -> (usize, usize) {
         *self
             .shared
@@ -76,6 +77,22 @@ impl Client {
         let credits = self.shared.accounts.reserve(bytes)?;
         self.submit(BASE_WEIGHT, move |service| {
             let value = service.pending_account(owner, limits)?;
+            Ok(Retained { value, credits })
+        })
+    }
+    pub fn pending(
+        &self,
+        limits: Limits,
+    ) -> Result<Ticket<Retained<Vec<Arc<crate::pool::Signed>>>>, Error> {
+        if limits.items > self.shared.settings.max_peek {
+            return Err(Error::RequestTooLarge);
+        }
+        let bytes = BASE_WEIGHT
+            .checked_add(limits.bytes)
+            .ok_or(Error::RequestTooLarge)?;
+        let credits = self.shared.accounts.reserve(bytes)?;
+        self.submit(BASE_WEIGHT, move |service| {
+            let value = service.pending(limits)?;
             Ok(Retained { value, credits })
         })
     }

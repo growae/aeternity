@@ -332,7 +332,7 @@ impl Pool {
         }
         let mut a = self.active.iter().peekable();
         let mut b = self.visited.iter().peekable();
-        let mut out = vec![];
+        let mut out = Vec::with_capacity(max.min(self.len()));
         while out.len() < max {
             let entry = match (a.peek(), b.peek()) {
                 (Some((ka, _)), Some((kb, _))) if ka <= kb => a.next(),
