@@ -13,6 +13,8 @@ use serde_json::Value;
 
 #[cfg(test)]
 mod tests;
+mod validation;
+pub use validation::{Prevalidation, PrevalidationError};
 
 pub struct Request {
     parsed: schema::Parsed,
