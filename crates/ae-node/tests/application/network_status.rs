@@ -118,6 +118,7 @@ async fn network_status_uses_live_configuration_and_actual_replaced_analytics_wi
                 .await
                 .unwrap();
                 let replacement = binding.current().unwrap();
+                assert!(replacement.enabled());
                 assert!(!old.same_owner(&replacement));
                 assert_eq!(query(address, "/v3/debug/network").await, (200, json!({})));
                 let held = replacement

@@ -593,6 +593,8 @@ mod pool_configuration;
 #[path = "application/supervision.rs"]
 mod supervision;
 
+#[path = "application/analytics_activation.rs"]
+mod analytics_activation;
 #[path = "application/connection_configuration.rs"]
 mod connection_configuration;
 #[path = "application/network_status.rs"]

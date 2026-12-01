@@ -1,8 +1,40 @@
 use super::*;
 use crate::registry::configuration::Operational;
 
+#[test]
+fn native_analytics_reconnect_timing_reads_current_policy_without_worker_restart() {
+    let data: Value = serde_json::from_str(include_str!(
+        "../../../tests/fixtures/erlang_analytics_lifecycle.json"
+    ))
+    .unwrap();
+    let mut checked = 0;
+    for scenario in data["rows"].as_array().unwrap() {
+        let mut r = registry(config());
+        for n in 1..=4 {
+            add_connected(&mut r, 0, peer(n, false));
+        }
+        for phase in scenario["phases"].as_array().unwrap() {
+            let mut p = Operational::from(r.configuration());
+            p.analytics = phase["enabled"].as_bool().unwrap();
+            p.maximum_inbound = (phase["inbound"].as_u64().unwrap() as usize).into();
+            p.maximum_outbound = (phase["outbound"].as_u64().unwrap() as usize).into();
+            live(&mut r, &p, Command::Add(peer(10, false)));
+            assert_eq!(r.counts().outbound, 4);
+            let delay = r.state.timers[&r.state.connect_timer.unwrap()].at;
+            match phase["delay"].as_str().unwrap() {
+                "fast" => assert!((101..=150).contains(&delay), "{phase}: {delay}"),
+                "backoff" => assert_eq!(delay, 8000, "{phase}"),
+                _ => panic!("unknown delay class"),
+            }
+            checked += 1;
+        }
+    }
+    assert_eq!(checked, 96);
+}
+
 fn policy(v: &Value) -> Operational {
     Operational {
+        analytics: false,
         maximum_inbound: (v["inbound"].as_u64().unwrap() as usize).into(),
         maximum_outbound: (v["outbound"].as_u64().unwrap() as usize).into(),
         maximum_probes: (v["probes"].as_u64().unwrap() as usize).into(),

@@ -14,6 +14,7 @@ impl Policy {
         let peers = peers(r)?;
         let user_limits = user_limits(r)?;
         let normal = Operational {
+            analytics: optional::peer_analytics(r)?,
             maximum_inbound: peers.maximum_inbound,
             maximum_outbound: peers.maximum_outbound,
             maximum_probes: peers.maximum_probes,

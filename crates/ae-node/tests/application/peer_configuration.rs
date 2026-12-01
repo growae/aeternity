@@ -9,7 +9,7 @@ async fn launch(plan: &application::Plan) -> application::Running {
     running.start_http().await.unwrap();
     running
 }
-fn patch(running: &application::Running, value: Value) {
+pub(super) fn patch(running: &application::Running, value: Value) {
     running
         .storage()
         .configuration()
@@ -21,7 +21,7 @@ fn patch(running: &application::Running, value: Value) {
         )
         .unwrap();
 }
-async fn limits(running: &application::Running) -> (usize, usize) {
+pub(super) async fn limits(running: &application::Running) -> (usize, usize) {
     let network = running
         .handle()
         .pow()

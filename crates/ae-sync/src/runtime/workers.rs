@@ -20,6 +20,7 @@ pub struct Config {
     pub votes: votes::Config,
     pub routing: Option<routing::Setup>,
     pub analytics: Option<analytics::Config>,
+    pub analytics_owner: Option<analytics::Owner>,
     pub pool_gc: Option<pool_gc::Config>,
     pub resilience: Option<resilience::Config>,
     pub resilience_parent: Option<resilience::Parent>,
@@ -37,6 +38,7 @@ impl Default for Config {
             votes: Default::default(),
             routing: None,
             analytics: None,
+            analytics_owner: None,
             pool_gc: Some(Default::default()),
             resilience: Some(Default::default()),
             resilience_parent: None,
@@ -343,6 +345,7 @@ fn create_inner(
         .as_ref()
         .map(|e| e.group.clone())
         .unwrap_or_default();
+    let analytics_owner = config.analytics_owner.clone().unwrap_or_default();
     Ok((
         Handle {
             stopped: stop,
@@ -379,7 +382,7 @@ fn create_inner(
             routing: None,
             routing_owner: None,
             analytics: None,
-            analytics_owner: Default::default(),
+            analytics_owner,
             pool_gc: None,
             resilience: None,
             resilience_owner: None,

@@ -304,7 +304,13 @@ impl Assembly {
         node.configure_optional_network(&resolved, &mut settings)
             .map_err(|e| Error::at("optional network configuration", e))?;
         node.retain_http_configuration(storage.configuration());
-        settings.retain_peer_configuration(Arc::new(storage.configuration()));
+        let analytics = ae_sync::analytics::Owner::configured(Arc::new(storage.configuration()));
+        settings.retain_peer_configuration(Arc::new(
+            storage
+                .configuration()
+                .analytics_peers(analytics.environment()),
+        ));
+        settings.retain_analytics_owner(analytics);
         node.configure_discovery(&resolved, &mut settings)
             .map_err(|e| Error::at("discovery configuration", e))?;
         node.configure_metrics(&resolved, &mut settings)

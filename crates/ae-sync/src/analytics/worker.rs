@@ -130,7 +130,7 @@ impl Client {
         config: &mut ae_p2p::registry::Config,
         user: NetworkLimits,
     ) -> bool {
-        let initialized = self.shared.environment.0.load(Ordering::Acquire);
+        let initialized = self.shared.environment.environment.initialized();
         user.apply(config, self.enabled(), initialized);
         initialized
     }
@@ -241,9 +241,41 @@ pub struct Worker {
 // The worker parent retains this owner across replacements; fresh owners reset
 // the application scope without sharing mutable global process state.
 #[derive(Debug, Clone, Default)]
-pub struct Owner(Arc<AtomicBool>);
+pub struct Environment(Arc<AtomicBool>);
+impl Environment {
+    pub fn initialized(&self) -> bool {
+        self.0.load(Ordering::Acquire)
+    }
+}
+#[derive(Clone, Default)]
+pub struct Owner {
+    environment: Environment,
+    activation: Option<Arc<dyn activation::Source>>,
+}
+impl std::fmt::Debug for Owner {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("AnalyticsOwner")
+            .field("environment", &self.environment)
+            .field("configured", &self.activation.is_some())
+            .finish()
+    }
+}
 impl Owner {
-    pub fn spawn(&self, config: Config) -> Result<Worker, Error> {
+    pub fn configured(source: Arc<dyn activation::Source>) -> Self {
+        Self {
+            activation: Some(source),
+            ..Default::default()
+        }
+    }
+    pub fn environment(&self) -> Environment {
+        self.environment.clone()
+    }
+    pub fn spawn(&self, mut config: Config) -> Result<Worker, Error> {
+        if let Some(source) = &self.activation {
+            config.enabled = source
+                .enabled()
+                .map_err(|_| Error::ConfigurationUnavailable)?;
+        }
         Worker::with_environment(config, system_clock(), self.clone())
     }
 }
@@ -309,7 +341,11 @@ impl Worker {
                         }
                     };
                     if shared.enabled {
-                        shared.environment.0.store(true, Ordering::Release);
+                        shared
+                            .environment
+                            .environment
+                            .0
+                            .store(true, Ordering::Release);
                     }
                     let _ = ready.send(Ok(()));
                     runtime.block_on(run(engine, shared.clone(), receiver, stopped, clock));

@@ -1,10 +1,11 @@
 use ae_types::{PeerPublicKey, Unsigned};
 use std::{collections::BTreeMap, time::Duration};
 
+pub mod activation;
 mod state;
 mod worker;
 pub use state::{Engine, Snapshot, Value};
-pub use worker::{Client, Info, Owner, RetainedSnapshot, Ticket, Worker};
+pub use worker::{Client, Environment, Info, Owner, RetainedSnapshot, Ticket, Worker};
 
 pub const VERSION_AGE_SECONDS: i64 = 3600;
 pub const SWEEP_AGE_SECONDS: i64 = 86400;
@@ -187,6 +188,7 @@ pub struct Config {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Error {
     Configuration,
+    ConfigurationUnavailable,
     Limit,
     Busy,
     Closed,

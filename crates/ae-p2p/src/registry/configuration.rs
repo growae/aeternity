@@ -3,6 +3,7 @@ use std::sync::Arc;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Operational {
+    pub analytics: bool,
     pub maximum_inbound: crate::registry::limit::Limit,
     pub maximum_outbound: crate::registry::limit::Limit,
     pub maximum_probes: crate::registry::limit::Limit,
@@ -15,6 +16,7 @@ pub struct Operational {
 impl From<&Config> for Operational {
     fn from(c: &Config) -> Self {
         Self {
+            analytics: c.analytics,
             maximum_inbound: c.maximum_inbound.clone(),
             maximum_outbound: c.maximum_outbound.clone(),
             maximum_probes: c.maximum_probes.clone(),
@@ -28,6 +30,7 @@ impl From<&Config> for Operational {
 }
 impl Operational {
     pub(super) fn apply(&self, c: &mut Config) {
+        c.analytics = self.analytics;
         c.maximum_inbound = self.maximum_inbound.clone();
         c.maximum_outbound = self.maximum_outbound.clone();
         c.maximum_probes = self.maximum_probes.clone();

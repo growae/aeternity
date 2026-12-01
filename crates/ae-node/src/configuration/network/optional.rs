@@ -5,6 +5,20 @@ use ae_sync::{
 };
 use serde_json::json;
 
+pub(super) fn peer_analytics(r: &Resolved<'_>) -> Result<bool, Error> {
+    let value = r
+        .find(
+            &["sync", "peer_analytics"],
+            &[
+                Strategy::User,
+                Strategy::SchemaDefault,
+                Strategy::Value(&json!(false)),
+            ],
+        )?
+        .ok_or(Error::Field("peer_analytics"))?;
+    flag(&value, "peer_analytics")
+}
+
 // aec_peer_analytics:enabled/0 and aec_upnp:is_enabled/0 use user/schema
 // values, not similarly named application settings. Activation is separate.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -29,7 +43,7 @@ impl Optional {
             flag(&value, name)
         };
         Ok(Self {
-            analytics: read("peer_analytics")?,
+            analytics: peer_analytics(r)?,
             upnp: read("upnp_enabled")?,
             user_limits: user_limits(r)?,
         })

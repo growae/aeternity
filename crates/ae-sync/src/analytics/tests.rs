@@ -455,6 +455,59 @@ fn retained_environment_is_written_by_successful_init_and_fresh_application_owne
 }
 
 #[test]
+fn configured_activation_failure_never_falls_back_or_initializes_defaults() {
+    use std::sync::{
+        Arc,
+        atomic::{AtomicU8, Ordering},
+    };
+    struct Source(AtomicU8);
+    impl activation::Source for Source {
+        fn enabled(&self) -> Result<bool, activation::Unavailable> {
+            match self.0.load(Ordering::Acquire) {
+                0 => Ok(false),
+                1 => Ok(true),
+                _ => Err(activation::Unavailable),
+            }
+        }
+    }
+    let source = Arc::new(Source(AtomicU8::new(2)));
+    let owner = Owner::configured(source.clone());
+    assert!(matches!(
+        owner.spawn(Config {
+            enabled: true,
+            ..Default::default()
+        }),
+        Err(Error::ConfigurationUnavailable)
+    ));
+    assert!(!owner.environment().initialized());
+    source.0.store(0, Ordering::Release);
+    let worker = owner
+        .spawn(Config {
+            enabled: true,
+            ..Default::default()
+        })
+        .unwrap();
+    assert!(!worker.client().enabled());
+    source.0.store(1, Ordering::Release);
+    assert!(!worker.client().enabled());
+    worker.shutdown().unwrap();
+    let mut invalid = Config::default();
+    invalid.limits.requests = 0;
+    assert!(matches!(owner.spawn(invalid), Err(Error::Configuration)));
+    assert!(!owner.environment().initialized());
+    let worker = owner.spawn(Default::default()).unwrap();
+    assert!(worker.client().enabled());
+    assert!(owner.environment().initialized());
+    worker.shutdown().unwrap();
+    source.0.store(2, Ordering::Release);
+    assert!(matches!(
+        owner.spawn(Default::default()),
+        Err(Error::ConfigurationUnavailable)
+    ));
+    assert!(owner.environment().initialized());
+}
+
+#[test]
 fn native_enabled_direction_limits_preserve_separate_operational_connection_capacity() {
     let mut config = ae_p2p::registry::Config::default();
     let capacity = config.maximum_connections;

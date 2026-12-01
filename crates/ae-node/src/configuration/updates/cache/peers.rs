@@ -22,6 +22,7 @@ pub(super) fn file_changes(before: &Policy, after: &Policy, current: &Policy) ->
         })+};
     }
     changed!(
+        analytics,
         maximum_probes,
         ping_interval,
         unblock_interval,
@@ -84,6 +85,7 @@ pub(super) fn reflect(
         };
     }
     changed!("ping_interval", ping_interval);
+    changed!("peer_analytics", analytics);
     changed!("single_outbound_per_group", single_outbound_per_group);
     changed!("resolver_max_retries", resolver_retries);
     changed!("resolver_backoff_times", resolver_backoff);
@@ -108,9 +110,179 @@ impl Source for Client {
     }
 }
 
+impl ae_sync::analytics::activation::Source for Client {
+    fn enabled(&self) -> Result<bool, ae_sync::analytics::activation::Unavailable> {
+        self.peer_analytics_enabled()
+            .map_err(|_| ae_sync::analytics::activation::Unavailable)
+    }
+}
+struct AnalyticsPeers {
+    client: Client,
+    environment: ae_sync::analytics::Environment,
+}
+impl Source for AnalyticsPeers {
+    fn read(&self, analytics_defaults: bool) -> Result<Arc<Operational>, Unavailable> {
+        self.client
+            .read(analytics_defaults || self.environment.initialized())
+    }
+}
+impl Client {
+    pub(crate) fn analytics_peers(
+        &self,
+        environment: ae_sync::analytics::Environment,
+    ) -> impl Source + 'static {
+        AnalyticsPeers {
+            client: self.clone(),
+            environment,
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn native_analytics_lifecycle_keeps_worker_activation_and_peer_defaults_distinct() {
+        use ae_sync::analytics;
+        let data: serde_json::Value = serde_json::from_str(include_str!(
+            "../../../../tests/fixtures/erlang_analytics_lifecycle.json"
+        ))
+        .unwrap();
+        let mut checked = 0;
+        for row in data["rows"].as_array().unwrap() {
+            let initial = row["initial"].as_bool().unwrap();
+            let mut sync = row["user_limits"].clone();
+            sync["peer_analytics"] = json!(initial);
+            let configuration = Configuration::from_value(json!({"sync":sync})).unwrap();
+            let mut context = resolution::Context::new(resolution::Directories {
+                home: "release".into(),
+                data: "data".into(),
+                log: "log".into(),
+            })
+            .unwrap();
+            for (key, value) in row["application"].as_object().unwrap() {
+                context
+                    .set("aecore".into(), key.clone(), value.clone())
+                    .unwrap();
+            }
+            let initial_policy = policy(&configuration, &context).unwrap();
+            let db = Arc::new(
+                ae_storage::Database::open_in_memory(
+                    ae_chain::repository::Identity::new(
+                        &ae_protocol::NetworkProfile::mainnet(),
+                        ae_types::Hash256::ZERO,
+                        ae_types::Hash256::ZERO,
+                    ),
+                    Default::default(),
+                    Default::default(),
+                )
+                .unwrap(),
+            );
+            let parent = resilience::Parent::new(
+                db,
+                resilience::Config {
+                    initial: initial_policy,
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+            let cache = Owner::new(configuration, Arc::new(context), parent.source()).unwrap();
+            let client = cache.client();
+            let analytics = analytics::Owner::configured(Arc::new(client.clone()));
+            let peers = client.analytics_peers(analytics.environment());
+            let mut worker: Option<analytics::Worker> = None;
+            for (index, phase) in row["phases"].as_array().unwrap().iter().enumerate() {
+                let enabled = phase["enabled"].as_bool().unwrap();
+                match phase["name"].as_str().unwrap() {
+                    "initialized" | "restarted" | "restarted_again" => {
+                        if let Some(old) = worker.take() {
+                            old.shutdown().unwrap();
+                        }
+                        // A captured static setting must never override the accepted cache.
+                        worker = Some(
+                            analytics
+                                .spawn(analytics::Config {
+                                    enabled: !enabled,
+                                    ..Default::default()
+                                })
+                                .unwrap(),
+                        );
+                    }
+                    "updated" | "updated_again" => {
+                        client
+                            .update(
+                                Configuration::from_value(
+                                    json!({"sync":{"peer_analytics":enabled}}),
+                                )
+                                .unwrap(),
+                                false,
+                                None,
+                                || true,
+                            )
+                            .unwrap();
+                    }
+                    "before_init" => {}
+                    _ => panic!("unknown phase"),
+                }
+                let (active, count) = if let Some(worker) = &worker {
+                    let client = worker.client();
+                    client
+                        .log(
+                            analytics::Announcement {
+                                peer: ae_types::PeerPublicKey([index as u8; 32]),
+                                host: analytics::Host::Binary(b"lifecycle.peer".to_vec()),
+                                port: 3015.into(),
+                                genesis: vec![1; 32],
+                                top: vec![2; 32],
+                                difficulty: 1.into(),
+                                temporary: true,
+                            },
+                            None,
+                        )
+                        .unwrap()
+                        .blocking_wait()
+                        .unwrap();
+                    (
+                        json!(client.enabled()),
+                        client
+                            .snapshot()
+                            .unwrap()
+                            .blocking_wait()
+                            .unwrap()
+                            .stats
+                            .len(),
+                    )
+                } else {
+                    (serde_json::Value::Null, 0)
+                };
+                assert_eq!(active, phase["worker"], "{row} {phase}");
+                assert_eq!(json!(count), phase["count"], "{row} {phase}");
+                assert_eq!(client.peer_analytics_enabled().unwrap(), enabled);
+                let current = peers.read(false).unwrap();
+                assert_eq!(current.analytics, enabled);
+                assert_eq!(
+                    ae_sync::registry::limit::json(&current.maximum_inbound),
+                    phase["inbound"],
+                    "{row} {phase}"
+                );
+                assert_eq!(
+                    ae_sync::registry::limit::json(&current.maximum_outbound),
+                    phase["outbound"],
+                    "{row} {phase}"
+                );
+                checked += 1;
+            }
+            worker.take().unwrap().shutdown().unwrap();
+            drop(cache);
+            assert!(matches!(
+                analytics.spawn(Default::default()),
+                Err(analytics::Error::ConfigurationUnavailable)
+            ));
+            assert_eq!(peers.read(false), Err(Unavailable));
+        }
+        assert_eq!(checked, 96);
+    }
+
     #[test]
     fn raw_unblock_context_changes_require_coherent_rebind_and_preserve_live_state() {
         let config = Configuration::from_value(json!({})).unwrap();
