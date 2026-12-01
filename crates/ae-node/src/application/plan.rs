@@ -13,6 +13,7 @@ struct Assembly {
     configuration: Configuration,
     snapshot: Snapshot,
     core: configuration::runtime::Core,
+    peers: configuration::network::registry::Policy,
     stratum_directory: PathBuf,
     stratum_enabled: bool,
     options: Options,
@@ -89,6 +90,8 @@ impl Plan {
         };
         let core = configuration::runtime::Core::resolve(&resolved, &options.cwd)
             .map_err(|e| Error::at("core configuration", e))?;
+        let peers = configuration::network::registry::Policy::resolve(&resolved)
+            .map_err(|e| Error::at("peer configuration", e))?;
         let bootstrap = bootstrap::configured::Prepared::load(
             &resolved,
             options.network.as_deref(),
@@ -107,6 +110,7 @@ impl Plan {
                 configuration,
                 snapshot,
                 core,
+                peers,
                 stratum_directory,
                 stratum_enabled,
                 options,
@@ -191,6 +195,8 @@ impl Plan {
                 self.assembly.snapshot.context(),
                 &previous.assembly.core,
                 &self.assembly.core,
+                &previous.assembly.peers,
+                &self.assembly.peers,
             )
             .map_err(|e| Error::at("configuration publication", e))
     }
@@ -228,6 +234,7 @@ impl Assembly {
             configuration,
             snapshot,
             core,
+            peers: _,
             stratum_directory,
             stratum_enabled,
             options,
@@ -281,6 +288,7 @@ impl Assembly {
             .map_err(|e| Error::at("network configuration", e))?;
         node.configure_optional_network(&resolved, &mut settings)
             .map_err(|e| Error::at("optional network configuration", e))?;
+        settings.retain_peer_configuration(Arc::new(storage.configuration()));
         node.configure_discovery(&resolved, &mut settings)
             .map_err(|e| Error::at("discovery configuration", e))?;
         node.configure_metrics(&resolved, &mut settings)

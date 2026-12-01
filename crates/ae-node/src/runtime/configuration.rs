@@ -35,6 +35,17 @@ fn pow<P>(core: &Core, target: &mut crate::pow::Config<P>) -> Result<(), Error> 
     Ok(())
 }
 impl Settings {
+    pub(crate) fn retain_peer_configuration(
+        &mut self,
+        source: std::sync::Arc<dyn ae_p2p::registry::configuration::Source>,
+    ) {
+        let connections = match self {
+            Self::Cuckoo(s) | Self::OnDemandAutomatic(s) => &mut s.config.connections,
+            Self::OnDemand(s) => &mut s.config.connections,
+            Self::Hyperchain(s) => &mut s.config.connections,
+        };
+        connections.network.registry.policy_source = Some(source);
+    }
     pub(crate) fn retain_gossip_configuration(
         &mut self,
         source: std::sync::Arc<dyn ae_mempool::gossip::CapacitySource>,

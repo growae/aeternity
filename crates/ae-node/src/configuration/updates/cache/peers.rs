@@ -1,0 +1,108 @@
+use super::*;
+use crate::configuration::network::registry::Policy;
+use ae_p2p::registry::configuration::{Operational, Source, Unavailable};
+use serde_json::json;
+
+pub(super) fn project(
+    configuration: &Configuration,
+    context: &resolution::Context,
+) -> Result<Policy, Error> {
+    let resolved = configuration
+        .resolve(context)
+        .map_err(|e| Error::Publication(PublishError::Resolution(e)))?;
+    Policy::resolve(&resolved).map_err(|e| Error::Publication(PublishError::Network(e)))
+}
+
+pub(super) fn file_changes(before: &Policy, after: &Policy, current: &Policy) -> Policy {
+    let mut value = (*current.normal).clone();
+    let mut limits = current.user_limits;
+    macro_rules! changed {
+        ($($field:ident),+) => {$(if before.normal.$field != after.normal.$field {
+            value.$field = after.normal.$field.clone();
+        })+};
+    }
+    changed!(
+        maximum_probes,
+        ping_interval,
+        single_outbound_per_group,
+        resolver_retries,
+        resolver_backoff
+    );
+    if before.normal.maximum_inbound != after.normal.maximum_inbound
+        || before.user_limits.inbound != after.user_limits.inbound
+    {
+        value.maximum_inbound = after.normal.maximum_inbound;
+        limits.inbound = after.user_limits.inbound;
+    }
+    if before.normal.maximum_outbound != after.normal.maximum_outbound
+        || before.user_limits.outbound != after.user_limits.outbound
+    {
+        value.maximum_outbound = after.normal.maximum_outbound;
+        limits.outbound = after.user_limits.outbound;
+    }
+    Policy::new(value, limits)
+}
+
+pub(super) fn reflect(
+    configuration: Configuration,
+    context: &resolution::Context,
+    value: &Policy,
+) -> Result<Configuration, Error> {
+    let before = project(&configuration, context)?;
+    if before == *value {
+        return Ok(configuration);
+    }
+    let mut raw = configuration.user_map().clone();
+    let sync = raw
+        .as_object_mut()
+        .expect("configuration object")
+        .entry("sync")
+        .or_insert_with(|| json!({}))
+        .as_object_mut()
+        .expect("sync object");
+    // Preserve absence as well as the numeric value: analytics initialization
+    // replaces application defaults, while explicit user values still win.
+    for (key, limit) in [
+        ("max_inbound", value.user_limits.inbound),
+        ("max_outbound", value.user_limits.outbound),
+    ] {
+        match limit {
+            Some(n) => {
+                sync.insert(key.into(), json!(n));
+            }
+            None => {
+                sync.remove(key);
+            }
+        }
+    }
+    macro_rules! changed {
+        ($key:literal, $field:ident) => {
+            if before.normal.$field != value.normal.$field {
+                sync.insert($key.into(), json!(value.normal.$field));
+            }
+        };
+    }
+    changed!("ping_interval", ping_interval);
+    changed!("single_outbound_per_group", single_outbound_per_group);
+    changed!("resolver_max_retries", resolver_retries);
+    changed!("resolver_backoff_times", resolver_backoff);
+    let configuration = Configuration::from_value(raw).map_err(Error::Configuration)?;
+    // Raw application probe/default changes cannot be represented by invented
+    // user keys. Refuse an incoherent rebind instead of losing an override.
+    if project(&configuration, context)? != *value {
+        return Err(Error::Conflict);
+    }
+    Ok(configuration)
+}
+
+impl Source for Client {
+    fn read(&self, analytics_defaults: bool) -> Result<Arc<Operational>, Unavailable> {
+        let shared = self.0.upgrade().ok_or(Unavailable)?;
+        let state = shared.lock().map_err(|_| Unavailable)?;
+        Ok(if analytics_defaults {
+            state.peers.analytics.clone()
+        } else {
+            state.peers.normal.clone()
+        })
+    }
+}

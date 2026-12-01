@@ -1,0 +1,697 @@
+{
+  "sockets": false,
+  "full_node": false,
+  "scenarios": [
+    {
+      "name": "live",
+      "rows": [
+        {
+          "value": {
+            "sync": {
+              "max_inbound": 3,
+              "max_outbound": 3,
+              "ping_interval": 10000,
+              "resolver_backoff_times": [
+                10000,
+                20000
+              ]
+            }
+          },
+          "state": {
+            "resolver": null,
+            "checks": {
+              "other": true,
+              "inbound": true,
+              "outbound": true,
+              "probes": true,
+              "grouped": false,
+              "probe_delay": 15000
+            },
+            "ping_delay": null,
+            "ping_unchanged": true
+          },
+          "op": "config",
+          "policy": {
+            "group": true,
+            "ping": 10000,
+            "backoff": [
+              10000,
+              20000
+            ],
+            "inbound": 3,
+            "outbound": 3,
+            "probes": 100,
+            "retries": 7
+          }
+        },
+        {
+          "state": {
+            "resolver": null,
+            "checks": {
+              "other": true,
+              "inbound": true,
+              "outbound": true,
+              "probes": true,
+              "grouped": false,
+              "probe_delay": 15000
+            },
+            "ping_delay": 10000,
+            "ping_unchanged": false
+          },
+          "op": "ping",
+          "policy": {
+            "group": true,
+            "ping": 10000,
+            "backoff": [
+              10000,
+              20000
+            ],
+            "inbound": 3,
+            "outbound": 3,
+            "probes": 100,
+            "retries": 7
+          }
+        },
+        {
+          "state": {
+            "resolver": {
+              "unchanged": false,
+              "retry": 1,
+              "delay": 10000,
+              "peers": [
+                1,
+                3
+              ]
+            },
+            "checks": {
+              "other": true,
+              "inbound": true,
+              "outbound": true,
+              "probes": true,
+              "grouped": false,
+              "probe_delay": 15000
+            },
+            "ping_delay": 10000,
+            "ping_unchanged": true
+          },
+          "op": "resolve",
+          "retry": 1,
+          "policy": {
+            "group": true,
+            "ping": 10000,
+            "backoff": [
+              10000,
+              20000
+            ],
+            "inbound": 3,
+            "outbound": 3,
+            "probes": 100,
+            "retries": 7
+          }
+        },
+        {
+          "value": {
+            "sync": {
+              "max_inbound": 2,
+              "max_outbound": 0,
+              "ping_interval": 20000,
+              "resolver_backoff_times": [
+                30000
+              ],
+              "resolver_max_retries": 0,
+              "single_outbound_per_group": false
+            }
+          },
+          "state": {
+            "resolver": {
+              "unchanged": true,
+              "retry": 1,
+              "delay": 10000,
+              "peers": [
+                1,
+                3
+              ]
+            },
+            "checks": {
+              "other": true,
+              "inbound": false,
+              "outbound": false,
+              "probes": true,
+              "grouped": true,
+              "probe_delay": 30000
+            },
+            "ping_delay": 10000,
+            "ping_unchanged": true
+          },
+          "op": "patch",
+          "policy": {
+            "group": false,
+            "ping": 20000,
+            "backoff": [
+              30000
+            ],
+            "inbound": 2,
+            "outbound": 0,
+            "probes": 100,
+            "retries": 0
+          }
+        },
+        {
+          "state": {
+            "resolver": {
+              "unchanged": true,
+              "retry": 1,
+              "delay": 10000,
+              "peers": [
+                1,
+                3
+              ]
+            },
+            "checks": {
+              "other": true,
+              "inbound": false,
+              "outbound": false,
+              "probes": true,
+              "grouped": true,
+              "probe_delay": 30000
+            },
+            "ping_delay": 20000,
+            "ping_unchanged": false
+          },
+          "op": "ping",
+          "policy": {
+            "group": false,
+            "ping": 20000,
+            "backoff": [
+              30000
+            ],
+            "inbound": 2,
+            "outbound": 0,
+            "probes": 100,
+            "retries": 0
+          }
+        },
+        {
+          "state": {
+            "resolver": {
+              "unchanged": false,
+              "retry": 2,
+              "delay": 30000,
+              "peers": [
+                3
+              ]
+            },
+            "checks": {
+              "other": true,
+              "inbound": false,
+              "outbound": false,
+              "probes": true,
+              "grouped": true,
+              "probe_delay": 30000
+            },
+            "ping_delay": 20000,
+            "ping_unchanged": true
+          },
+          "op": "resolve",
+          "retry": 2,
+          "policy": {
+            "group": false,
+            "ping": 20000,
+            "backoff": [
+              30000
+            ],
+            "inbound": 2,
+            "outbound": 0,
+            "probes": 100,
+            "retries": 0
+          }
+        },
+        {
+          "value": {
+            "sync": {
+              "max_inbound": 0,
+              "max_outbound": 4,
+              "resolver_max_retries": 8,
+              "single_outbound_per_group": true
+            }
+          },
+          "state": {
+            "resolver": {
+              "unchanged": true,
+              "retry": 2,
+              "delay": 30000,
+              "peers": [
+                3
+              ]
+            },
+            "checks": {
+              "other": true,
+              "inbound": false,
+              "outbound": true,
+              "probes": true,
+              "grouped": false,
+              "probe_delay": 30000
+            },
+            "ping_delay": 20000,
+            "ping_unchanged": true
+          },
+          "op": "patch",
+          "policy": {
+            "group": true,
+            "ping": 20000,
+            "backoff": [
+              30000
+            ],
+            "inbound": 0,
+            "outbound": 4,
+            "probes": 100,
+            "retries": 8
+          }
+        },
+        {
+          "state": {
+            "resolver": {
+              "unchanged": false,
+              "retry": 3,
+              "delay": 30000,
+              "peers": [
+                3
+              ]
+            },
+            "checks": {
+              "other": true,
+              "inbound": false,
+              "outbound": true,
+              "probes": true,
+              "grouped": false,
+              "probe_delay": 30000
+            },
+            "ping_delay": 20000,
+            "ping_unchanged": true
+          },
+          "op": "resolve",
+          "retry": 3,
+          "policy": {
+            "group": true,
+            "ping": 20000,
+            "backoff": [
+              30000
+            ],
+            "inbound": 0,
+            "outbound": 4,
+            "probes": 100,
+            "retries": 8
+          }
+        }
+      ]
+    },
+    {
+      "name": "precedence",
+      "rows": [
+        {
+          "value": 6000,
+          "state": {
+            "resolver": null,
+            "checks": {
+              "other": true,
+              "inbound": true,
+              "outbound": true,
+              "probes": true,
+              "grouped": false,
+              "probe_delay": 9000
+            },
+            "ping_delay": null,
+            "ping_unchanged": true
+          },
+          "op": "env",
+          "key": "ping_interval",
+          "policy": {
+            "group": true,
+            "ping": 6000,
+            "backoff": [
+              5000,
+              15000,
+              30000,
+              60000,
+              120000,
+              300000,
+              600000
+            ],
+            "inbound": 100,
+            "outbound": 10,
+            "probes": 100,
+            "retries": 7
+          }
+        },
+        {
+          "value": 1,
+          "state": {
+            "resolver": null,
+            "checks": {
+              "other": true,
+              "inbound": false,
+              "outbound": true,
+              "probes": true,
+              "grouped": false,
+              "probe_delay": 9000
+            },
+            "ping_delay": null,
+            "ping_unchanged": true
+          },
+          "op": "env",
+          "key": "sync_max_inbound",
+          "policy": {
+            "group": true,
+            "ping": 6000,
+            "backoff": [
+              5000,
+              15000,
+              30000,
+              60000,
+              120000,
+              300000,
+              600000
+            ],
+            "inbound": 1,
+            "outbound": 10,
+            "probes": 100,
+            "retries": 7
+          }
+        },
+        {
+          "value": 1,
+          "state": {
+            "resolver": null,
+            "checks": {
+              "other": true,
+              "inbound": false,
+              "outbound": false,
+              "probes": true,
+              "grouped": false,
+              "probe_delay": 9000
+            },
+            "ping_delay": null,
+            "ping_unchanged": true
+          },
+          "op": "env",
+          "key": "sync_max_outbound",
+          "policy": {
+            "group": true,
+            "ping": 6000,
+            "backoff": [
+              5000,
+              15000,
+              30000,
+              60000,
+              120000,
+              300000,
+              600000
+            ],
+            "inbound": 1,
+            "outbound": 1,
+            "probes": 100,
+            "retries": 7
+          }
+        },
+        {
+          "value": 1,
+          "state": {
+            "resolver": null,
+            "checks": {
+              "other": true,
+              "inbound": false,
+              "outbound": false,
+              "probes": false,
+              "grouped": false,
+              "probe_delay": 9000
+            },
+            "ping_delay": null,
+            "ping_unchanged": true
+          },
+          "op": "env",
+          "key": "sync_max_tcp_probes",
+          "policy": {
+            "group": true,
+            "ping": 6000,
+            "backoff": [
+              5000,
+              15000,
+              30000,
+              60000,
+              120000,
+              300000,
+              600000
+            ],
+            "inbound": 1,
+            "outbound": 1,
+            "probes": 1,
+            "retries": 7
+          }
+        },
+        {
+          "state": {
+            "resolver": null,
+            "checks": {
+              "other": true,
+              "inbound": false,
+              "outbound": false,
+              "probes": false,
+              "grouped": false,
+              "probe_delay": 9000
+            },
+            "ping_delay": 6000,
+            "ping_unchanged": false
+          },
+          "op": "ping",
+          "policy": {
+            "group": true,
+            "ping": 6000,
+            "backoff": [
+              5000,
+              15000,
+              30000,
+              60000,
+              120000,
+              300000,
+              600000
+            ],
+            "inbound": 1,
+            "outbound": 1,
+            "probes": 1,
+            "retries": 7
+          }
+        },
+        {
+          "value": {
+            "sync": {
+              "max_inbound": 4,
+              "max_outbound": 4,
+              "ping_interval": 12000
+            }
+          },
+          "state": {
+            "resolver": null,
+            "checks": {
+              "other": true,
+              "inbound": true,
+              "outbound": true,
+              "probes": false,
+              "grouped": false,
+              "probe_delay": 18000
+            },
+            "ping_delay": 6000,
+            "ping_unchanged": true
+          },
+          "op": "config",
+          "policy": {
+            "group": true,
+            "ping": 12000,
+            "backoff": [
+              5000,
+              15000,
+              30000,
+              60000,
+              120000,
+              300000,
+              600000
+            ],
+            "inbound": 4,
+            "outbound": 4,
+            "probes": 1,
+            "retries": 7
+          }
+        },
+        {
+          "value": 18000,
+          "state": {
+            "resolver": null,
+            "checks": {
+              "other": true,
+              "inbound": true,
+              "outbound": true,
+              "probes": false,
+              "grouped": false,
+              "probe_delay": 18000
+            },
+            "ping_delay": 6000,
+            "ping_unchanged": true
+          },
+          "op": "env",
+          "key": "ping_interval",
+          "policy": {
+            "group": true,
+            "ping": 12000,
+            "backoff": [
+              5000,
+              15000,
+              30000,
+              60000,
+              120000,
+              300000,
+              600000
+            ],
+            "inbound": 4,
+            "outbound": 4,
+            "probes": 1,
+            "retries": 7
+          }
+        },
+        {
+          "value": 4,
+          "state": {
+            "resolver": null,
+            "checks": {
+              "other": true,
+              "inbound": true,
+              "outbound": true,
+              "probes": true,
+              "grouped": false,
+              "probe_delay": 18000
+            },
+            "ping_delay": 6000,
+            "ping_unchanged": true
+          },
+          "op": "env",
+          "key": "sync_max_tcp_probes",
+          "policy": {
+            "group": true,
+            "ping": 12000,
+            "backoff": [
+              5000,
+              15000,
+              30000,
+              60000,
+              120000,
+              300000,
+              600000
+            ],
+            "inbound": 4,
+            "outbound": 4,
+            "probes": 4,
+            "retries": 7
+          }
+        },
+        {
+          "state": {
+            "resolver": null,
+            "checks": {
+              "other": true,
+              "inbound": true,
+              "outbound": true,
+              "probes": true,
+              "grouped": false,
+              "probe_delay": 18000
+            },
+            "ping_delay": 12000,
+            "ping_unchanged": false
+          },
+          "op": "ping",
+          "policy": {
+            "group": true,
+            "ping": 12000,
+            "backoff": [
+              5000,
+              15000,
+              30000,
+              60000,
+              120000,
+              300000,
+              600000
+            ],
+            "inbound": 4,
+            "outbound": 4,
+            "probes": 4,
+            "retries": 7
+          }
+        },
+        {
+          "value": {},
+          "state": {
+            "resolver": null,
+            "checks": {
+              "other": true,
+              "inbound": false,
+              "outbound": false,
+              "probes": true,
+              "grouped": false,
+              "probe_delay": 27000
+            },
+            "ping_delay": 12000,
+            "ping_unchanged": true
+          },
+          "op": "config",
+          "policy": {
+            "group": true,
+            "ping": 18000,
+            "backoff": [
+              5000,
+              15000,
+              30000,
+              60000,
+              120000,
+              300000,
+              600000
+            ],
+            "inbound": 1,
+            "outbound": 1,
+            "probes": 4,
+            "retries": 7
+          }
+        },
+        {
+          "state": {
+            "resolver": null,
+            "checks": {
+              "other": true,
+              "inbound": false,
+              "outbound": false,
+              "probes": true,
+              "grouped": false,
+              "probe_delay": 27000
+            },
+            "ping_delay": 18000,
+            "ping_unchanged": false
+          },
+          "op": "ping",
+          "policy": {
+            "group": true,
+            "ping": 18000,
+            "backoff": [
+              5000,
+              15000,
+              30000,
+              60000,
+              120000,
+              300000,
+              600000
+            ],
+            "inbound": 1,
+            "outbound": 1,
+            "probes": 4,
+            "retries": 7
+          }
+        }
+      ]
+    }
+  ]
+}

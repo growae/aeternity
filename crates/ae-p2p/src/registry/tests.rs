@@ -1,6 +1,7 @@
 use super::*;
 use serde_json::{Value, json};
 mod admin;
+mod configuration;
 mod metrics;
 
 fn key(n: u64) -> PeerPublicKey {

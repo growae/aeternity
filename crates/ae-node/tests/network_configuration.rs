@@ -13,6 +13,51 @@ fn context() -> Context {
     })
     .unwrap()
 }
+#[test]
+fn native_live_registry_getters_preserve_user_application_precedence() {
+    let data: Value = serde_json::from_str(include_str!(
+        "../../ae-p2p/tests/fixtures/erlang_peer_policy.json"
+    ))
+    .unwrap();
+    let mut steps = 0;
+    for scenario in data["scenarios"].as_array().unwrap() {
+        let mut ctx = context();
+        let mut config = Configuration::from_value(json!({})).unwrap();
+        for row in scenario["rows"].as_array().unwrap() {
+            match row["op"].as_str().unwrap() {
+                "env" => ctx
+                    .set(
+                        "aecore".into(),
+                        row["key"].as_str().unwrap().into(),
+                        row["value"].clone(),
+                    )
+                    .unwrap(),
+                "config" => config = Configuration::from_value(row["value"].clone()).unwrap(),
+                "patch" => {
+                    config = config
+                        .update(
+                            Configuration::from_value(row["value"].clone()).unwrap(),
+                            false,
+                        )
+                        .unwrap()
+                        .into_configuration()
+                }
+                "ping" | "resolve" => (),
+                op => panic!("{op}"),
+            }
+            let network = Network::resolve(&config.resolve(&ctx).unwrap()).unwrap();
+            let p = network.peers();
+            assert_eq!(
+                json!({"inbound":p.maximum_inbound,"outbound":p.maximum_outbound,"probes":p.maximum_probes,"ping":p.ping_interval,"group":p.single_outbound_per_group,"retries":p.resolver_retries,"backoff":p.resolver_backoff}),
+                row["policy"],
+                "{} {steps}",
+                scenario["name"]
+            );
+            steps += 1;
+        }
+    }
+    assert_eq!(steps, 19);
+}
 fn network(value: Value) -> Result<Network, Error> {
     let config = Configuration::from_value(value).unwrap();
     let ctx = context();

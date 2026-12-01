@@ -9,6 +9,7 @@ use std::{
     time::Duration,
 };
 mod optional;
+pub(crate) mod registry;
 pub use optional::Optional;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -88,6 +89,73 @@ fn user_limits(r: &Resolved<'_>) -> Result<ae_sync::analytics::NetworkLimits, Er
         outbound: read("max_outbound")?,
     })
 }
+fn peers(r: &Resolved<'_>) -> Result<Peers, Error> {
+    let read = |name, application, fallback| {
+        r.user_or_application(&["sync", name], "aecore", application, &fallback)
+    };
+    let backoff = read(
+        "resolver_backoff_times",
+        "sync_resolver_backoff_times",
+        json!([5000, 15000, 30000, 60000, 120000, 300000, 600000]),
+    )?;
+    let resolver_backoff = backoff
+        .as_array()
+        .ok_or(Error::Field("resolver_backoff_times"))?
+        .iter()
+        .map(|v| number(v, "resolver_backoff_times"))
+        .collect::<Result<Vec<_>, _>>()?;
+    if resolver_backoff.is_empty() || resolver_backoff.len() > 1024 || resolver_backoff.contains(&0)
+    {
+        return Err(Error::Range("resolver_backoff_times"));
+    }
+    let unblock = r
+        .raw_application("aecore", "peer_unblock_interval")
+        .cloned()
+        .unwrap_or_else(|| json!(900000));
+    let peers = Peers {
+        ping_interval: number(
+            &read("ping_interval", "ping_interval", json!(120000))?,
+            "ping_interval",
+        )?,
+        unblock_interval: number(&unblock, "peer_unblock_interval")?,
+        maximum_inbound: size(
+            &read("max_inbound", "sync_max_inbound", json!(100))?,
+            "max_inbound",
+        )?,
+        maximum_outbound: size(
+            &read("max_outbound", "sync_max_outbound", json!(10))?,
+            "max_outbound",
+        )?,
+        maximum_probes: size(
+            &read("max_tcp_probes", "sync_max_tcp_probes", json!(100))?,
+            "max_tcp_probes",
+        )?,
+        single_outbound_per_group: flag(
+            &read(
+                "single_outbound_per_group",
+                "sync_single_outbound_per_group",
+                json!(true),
+            )?,
+            "single_outbound_per_group",
+        )?,
+        resolver_retries: number(
+            &read(
+                "resolver_max_retries",
+                "sync_resolver_max_retries",
+                json!(7),
+            )?,
+            "resolver_max_retries",
+        )?,
+        resolver_backoff,
+    };
+    if peers.ping_interval == 0 || peers.ping_interval.checked_mul(3).is_none() {
+        return Err(Error::Range("ping_interval"));
+    }
+    if peers.unblock_interval == 0 {
+        return Err(Error::Range("peer_unblock_interval"));
+    }
+    Ok(peers)
+}
 impl Network {
     pub fn resolve(r: &Resolved<'_>) -> Result<Self, Error> {
         let read = |name, application, fallback| {
@@ -134,72 +202,7 @@ impl Network {
             noise_handshake_timeout: duration("noise_hs_timeout", "sync_noise_hs_timeout", 5000)?,
             close_timeout: duration("close_timeout", "sync_close_timeout", 3000)?,
         };
-        let backoff = read(
-            "resolver_backoff_times",
-            "sync_resolver_backoff_times",
-            json!([5000, 15000, 30000, 60000, 120000, 300000, 600000]),
-        )?;
-        let resolver_backoff = backoff
-            .as_array()
-            .ok_or(Error::Field("resolver_backoff_times"))?
-            .iter()
-            .map(|v| number(v, "resolver_backoff_times"))
-            .collect::<Result<Vec<_>, _>>()?;
-        if resolver_backoff.is_empty()
-            || resolver_backoff.len() > 1024
-            || resolver_backoff.contains(&0)
-        {
-            return Err(Error::Range("resolver_backoff_times"));
-        }
-        let unblock = r
-            .raw_application("aecore", "peer_unblock_interval")
-            .cloned()
-            .unwrap_or_else(|| json!(900000));
-        let peers = Peers {
-            ping_interval: number(
-                &read("ping_interval", "ping_interval", json!(120000))?,
-                "ping_interval",
-            )?,
-            unblock_interval: number(&unblock, "peer_unblock_interval")?,
-            maximum_inbound: size(
-                &read("max_inbound", "sync_max_inbound", json!(100))?,
-                "max_inbound",
-            )?,
-            maximum_outbound: size(
-                &read("max_outbound", "sync_max_outbound", json!(10))?,
-                "max_outbound",
-            )?,
-            maximum_probes: size(
-                &read("max_tcp_probes", "sync_max_tcp_probes", json!(100))?,
-                "max_tcp_probes",
-            )?,
-            single_outbound_per_group: flag(
-                &read(
-                    "single_outbound_per_group",
-                    "sync_single_outbound_per_group",
-                    json!(true),
-                )?,
-                "single_outbound_per_group",
-            )?,
-            resolver_retries: number(
-                &read(
-                    "resolver_max_retries",
-                    "sync_resolver_max_retries",
-                    json!(7),
-                )?,
-                "resolver_max_retries",
-            )?,
-            resolver_backoff,
-        };
-        if peers.ping_interval == 0 || peers.ping_interval.checked_mul(3).is_none() {
-            return Err(Error::Range("ping_interval"));
-        }
-        if peers.unblock_interval == 0 {
-            return Err(Error::Range("peer_unblock_interval"));
-        }
-        if peers.maximum_probes > 65_536 {
-            return Err(Error::Range("max_tcp_probes"));
-        }
+        let peers = peers(r)?;
         let share = number(
             &read("gossiped_peers_count", "gossiped_peers_count", json!(32))?,
             "gossiped_peers_count",

@@ -97,12 +97,14 @@ impl Client {
     pub fn enabled(&self) -> bool {
         self.shared.enabled
     }
-    pub fn configure_network(&self, config: &mut ae_p2p::registry::Config, user: NetworkLimits) {
-        user.apply(
-            config,
-            self.enabled(),
-            self.shared.environment.0.load(Ordering::Acquire),
-        );
+    pub fn configure_network(
+        &self,
+        config: &mut ae_p2p::registry::Config,
+        user: NetworkLimits,
+    ) -> bool {
+        let initialized = self.shared.environment.0.load(Ordering::Acquire);
+        user.apply(config, self.enabled(), initialized);
+        initialized
     }
     fn submit<T>(
         &self,

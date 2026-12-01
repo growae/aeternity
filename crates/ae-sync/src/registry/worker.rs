@@ -431,13 +431,22 @@ impl Client {
             use ae_p2p::discovery::{Count, Target};
             s.core.ready()?;
             let pool = s.policy().pool();
+            let operational = s.core.operational()?;
             Ok(Metrics {
                 registry: inspection(s),
                 verified: pool.count(Count::All, Target::Verified),
                 unverified: pool.count(Count::All, Target::Unverified),
                 standby: pool.count(Count::Standby, Target::Both),
-                maximum_inbound: s.policy().configuration().maximum_inbound,
-                maximum_outbound: s.policy().configuration().maximum_outbound,
+                maximum_inbound: operational
+                    .as_ref()
+                    .map_or(s.policy().configuration().maximum_inbound, |p| {
+                        p.maximum_inbound
+                    }),
+                maximum_outbound: operational
+                    .as_ref()
+                    .map_or(s.policy().configuration().maximum_outbound, |p| {
+                        p.maximum_outbound
+                    }),
             })
         })
     }

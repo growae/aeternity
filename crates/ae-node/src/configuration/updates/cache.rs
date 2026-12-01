@@ -27,6 +27,7 @@ struct State {
     transitioning: bool,
     pool: Arc<ae_mempool::pool::Config>,
     gossip: Arc<num_bigint::BigInt>,
+    peers: crate::configuration::network::registry::Policy,
 }
 struct Shared {
     source: resilience::Source,
@@ -38,6 +39,7 @@ pub struct Owner(Arc<Shared>);
 #[derive(Clone)]
 pub struct Client(Weak<Shared>);
 mod gossip;
+mod peers;
 mod pool;
 mod transition;
 
@@ -129,6 +131,7 @@ impl Owner {
         }
         let pool = pool::project(&configuration, &context)?;
         let gossip = gossip::project(&configuration, &context)?;
+        let peers = peers::project(&configuration, &context)?;
         // Native aeutils_app claims the failure-settings table during startup.
         // Configuration publication and service replacement retain this owner.
         let resolved = configuration
@@ -150,6 +153,7 @@ impl Owner {
                 transitioning: false,
                 pool,
                 gossip,
+                peers,
             }),
         })))
     }
@@ -170,6 +174,7 @@ impl Owner {
         let configuration = reflect(configuration, &context, source.value)?;
         let configuration = pool::reflect(configuration, &context, &state.pool)?;
         let configuration = gossip::reflect(configuration, &context, &state.gossip)?;
+        let configuration = peers::reflect(configuration, &context, &state.peers)?;
         state.configuration = configuration;
         state.context = context;
         state.source = source;
@@ -248,6 +253,7 @@ impl Client {
         // publication. The shared lock makes the cache and projection one read.
         let pool = pool::project(update.configuration(), &state.context)?;
         let gossip = gossip::project(update.configuration(), &state.context)?;
+        let peers = peers::project(update.configuration(), &state.context)?;
         if !accepting() {
             return Err(Error::Closed);
         }
@@ -258,6 +264,7 @@ impl Client {
         state.configuration = update.into_configuration();
         state.pool = pool;
         state.gossip = gossip;
+        state.peers = peers;
         state.source = publication.configuration;
         state.revision = revision;
         Ok(Accepted {

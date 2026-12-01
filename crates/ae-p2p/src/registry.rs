@@ -9,6 +9,7 @@ use std::{
 use zeroize::Zeroizing;
 
 pub mod admin;
+pub mod configuration;
 mod connections;
 mod metrics;
 pub use metrics::{PeerMetrics, TimerCallback};
@@ -96,12 +97,9 @@ impl Default for Config {
 }
 impl Config {
     fn validate(&self) -> Result<(), Error> {
-        let direction_limit = if self.analytics { 1_000_000 } else { 65_536 };
-        if self.maximum_inbound > direction_limit || self.maximum_outbound > direction_limit {
-            return Err(Error::Configuration);
-        }
+        // Direction/probe policy thresholds do not reserve resources. The
+        // separate connection, queue and pending-operation quotas bound work.
         for n in [
-            self.maximum_probes,
             self.maximum_temporary,
             self.maximum_pending_inbound,
             self.maximum_connections,
@@ -560,6 +558,38 @@ impl Registry {
         })
     }
     pub fn prepare(&self, now: u64, command: Command) -> Result<Prepared, Error> {
+        self.prepare_policy(now, command, None)
+    }
+    pub fn prepare_with_policy(
+        &self,
+        now: u64,
+        command: Command,
+        policy: &configuration::Operational,
+    ) -> Result<Prepared, Error> {
+        self.prepare_policy(now, command, Some(policy))
+    }
+    fn configured(
+        &self,
+        policy: Option<&configuration::Operational>,
+    ) -> Result<Option<Config>, Error> {
+        policy
+            .map(|policy| {
+                if policy.resolver_backoff.len() > 1024 {
+                    return Err(Error::Configuration);
+                }
+                let mut config = self.state.config.clone();
+                policy.apply(&mut config);
+                config.validate()?;
+                Ok(config)
+            })
+            .transpose()
+    }
+    fn prepare_policy(
+        &self,
+        now: u64,
+        command: Command,
+        policy: Option<&configuration::Operational>,
+    ) -> Result<Prepared, Error> {
         if self.state.closed {
             return Err(Error::Closed);
         }
@@ -567,10 +597,19 @@ impl Registry {
         if now < self.state.now {
             return Err(Error::TimeReversed);
         }
-        now.checked_add(self.state.config.maximum_delay())
-            .ok_or(Error::TimeOverflow)?;
+        let config = self.configured(policy)?;
+        now.checked_add(
+            config
+                .as_ref()
+                .unwrap_or(&self.state.config)
+                .maximum_delay(),
+        )
+        .ok_or(Error::TimeOverflow)?;
         self.state.validate_command(&command)?;
         let mut next = self.state.clone();
+        if let Some(config) = config {
+            next.config = config;
+        }
         next.now = now;
         let mut effects = vec![];
         let observe = next.observes_peers(&command);
@@ -592,6 +631,22 @@ impl Registry {
         now: u64,
         peers: &[crate::address::Address],
     ) -> Result<Prepared, Error> {
+        self.prepare_blocks_policy(now, peers, None)
+    }
+    pub fn prepare_initial_blocks_with_policy(
+        &self,
+        now: u64,
+        peers: &[crate::address::Address],
+        policy: &configuration::Operational,
+    ) -> Result<Prepared, Error> {
+        self.prepare_blocks_policy(now, peers, Some(policy))
+    }
+    fn prepare_blocks_policy(
+        &self,
+        now: u64,
+        peers: &[crate::address::Address],
+        policy: Option<&configuration::Operational>,
+    ) -> Result<Prepared, Error> {
         if self.revision != 0 || self.state.closed {
             return Err(Error::Configuration);
         }
@@ -602,9 +657,18 @@ impl Registry {
         {
             return Err(Error::ResourceLimit);
         }
-        now.checked_add(self.state.config.maximum_delay())
-            .ok_or(Error::TimeOverflow)?;
+        let config = self.configured(policy)?;
+        now.checked_add(
+            config
+                .as_ref()
+                .unwrap_or(&self.state.config)
+                .maximum_delay(),
+        )
+        .ok_or(Error::TimeOverflow)?;
         let mut next = self.state.clone();
+        if let Some(config) = config {
+            next.config = config;
+        }
         next.now = now;
         let mut effects = vec![];
         let mut metrics = Vec::with_capacity(peers.len());

@@ -17,6 +17,7 @@ pub struct Update {
 pub enum PublishError {
     Resolution(resolution::Error),
     Policy(runtime::Error),
+    Network(super::network::Error),
     Source(resilience::Error),
 }
 impl std::fmt::Display for PublishError {

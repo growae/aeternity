@@ -32,6 +32,8 @@ impl Transition {
         context: Arc<resolution::Context>,
         before_core: &runtime::Core,
         after_core: &runtime::Core,
+        before_peers: &crate::configuration::network::registry::Policy,
+        after_peers: &crate::configuration::network::registry::Policy,
     ) -> Result<(), Error> {
         let before = before_core.resilience;
         let after = after_core.resilience;
@@ -62,6 +64,8 @@ impl Transition {
             state.gossip.clone()
         };
         let configuration = gossip::reflect(configuration, &context, &gossip)?;
+        let peers = peers::file_changes(before_peers, after_peers, &state.peers);
+        let configuration = peers::reflect(configuration, &context, &peers)?;
         let publication = if changed {
             Some(
                 self.shared
@@ -83,6 +87,7 @@ impl Transition {
         state.configuration = configuration;
         state.pool = Arc::new(pool);
         state.gossip = gossip;
+        state.peers = peers;
         state.context = context;
         state.source = source;
         state.revision = revision;
@@ -119,9 +124,11 @@ impl Transition {
             let configuration = reflect(configuration.clone(), context, source.value)?;
             let pool = pool::project(&configuration, context)?;
             let gossip = gossip::project(&configuration, context)?;
+            let peers = peers::project(&configuration, context)?;
             state.configuration = configuration;
             state.pool = pool;
             state.gossip = gossip;
+            state.peers = peers;
             state.context = context.clone();
             state.source = source;
             state.revision = revision;

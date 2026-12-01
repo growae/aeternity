@@ -592,3 +592,6 @@ mod policy_reload;
 mod pool_configuration;
 #[path = "application/supervision.rs"]
 mod supervision;
+
+#[path = "application/peer_configuration.rs"]
+mod peer_configuration;

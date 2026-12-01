@@ -415,13 +415,13 @@ fn retained_environment_is_written_by_successful_init_and_fresh_application_owne
     enabled.shutdown().unwrap();
     let next = owner.spawn(Default::default()).unwrap();
     let mut config = baseline();
-    next.client().configure_network(
+    assert!(next.client().configure_network(
         &mut config,
         NetworkLimits {
             inbound: Some(7),
             outbound: None,
         },
-    );
+    ));
     assert_eq!(
         (config.maximum_inbound, config.maximum_outbound),
         (7, NATIVE_CONNECTION_LIMIT)
@@ -439,9 +439,11 @@ fn retained_environment_is_written_by_successful_init_and_fresh_application_owne
     next.shutdown().unwrap();
     let fresh = Owner::default().spawn(Default::default()).unwrap();
     let mut config = baseline();
-    fresh
-        .client()
-        .configure_network(&mut config, Default::default());
+    assert!(
+        !fresh
+            .client()
+            .configure_network(&mut config, Default::default())
+    );
     assert_eq!((config.maximum_inbound, config.maximum_outbound), (17, 19));
     fresh.shutdown().unwrap();
 }
@@ -457,6 +459,8 @@ fn native_enabled_direction_limits_preserve_separate_operational_connection_capa
     assert!(config.analytics);
     assert!(ae_p2p::registry::Registry::new(peer(1), config.clone()).is_ok());
     config.maximum_inbound = NATIVE_CONNECTION_LIMIT + 1;
+    assert!(ae_p2p::registry::Registry::new(peer(1), config.clone()).is_ok());
+    config.maximum_connections = 65_537;
     assert!(ae_p2p::registry::Registry::new(peer(1), config).is_err());
     let mut disabled = ae_p2p::registry::Config::default();
     let limits = (disabled.maximum_inbound, disabled.maximum_outbound);

@@ -19,17 +19,32 @@ static NEXT_OWNER: AtomicU64 = AtomicU64::new(1);
 pub mod startup;
 pub mod worker;
 
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct Config {
     pub policy: policy::Config,
+    pub policy_source: Option<Arc<dyn policy::configuration::Source>>,
+    pub analytics_defaults: bool,
     pub storage: peers::Limits,
     pub effects: usize,
     pub effect_bytes: usize,
+}
+impl std::fmt::Debug for Config {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("RegistryConfig")
+            .field("policy", &self.policy)
+            .field("storage", &self.storage)
+            .field("effects", &self.effects)
+            .field("effect_bytes", &self.effect_bytes)
+            .field("policy_source", &self.policy_source.is_some())
+            .finish()
+    }
 }
 impl Default for Config {
     fn default() -> Self {
         Self {
             policy: Default::default(),
+            policy_source: None,
+            analytics_defaults: false,
             storage: Default::default(),
             effects: 8192,
             effect_bytes: 8 << 20,
@@ -39,6 +54,7 @@ impl Default for Config {
 #[derive(Debug)]
 pub enum Error {
     Policy(policy::Error),
+    PolicySource,
     Storage(peers::Failure),
     Configuration,
     EffectsFull,
@@ -118,6 +134,8 @@ struct Pending {
 struct Core<S> {
     instrumentation: ae_chain::instrumentation::Publisher,
     registry: Registry,
+    policy_source: Option<Arc<dyn policy::configuration::Source>>,
+    analytics_defaults: bool,
     store: S,
     version: Version,
     records: BTreeMap<PeerPublicKey, Record>,
@@ -260,6 +278,8 @@ impl<S: Store> Core<S> {
         Ok(Self {
             instrumentation: Default::default(),
             registry,
+            policy_source: config.policy_source.clone(),
+            analytics_defaults: config.analytics_defaults,
             store,
             version,
             records: records(rows)?,
@@ -296,7 +316,16 @@ impl<S: Store> Core<S> {
             Command::Block(info) => Some(info.id),
             _ => None,
         };
-        let prepared = self.registry.prepare(now, command)?;
+        // Teardown must remain possible after the retained source closes.
+        let operational = if matches!(command, Command::Shutdown) {
+            None
+        } else {
+            self.operational()?
+        };
+        let prepared = match operational {
+            Some(policy) => self.registry.prepare_with_policy(now, command, &policy)?,
+            None => self.registry.prepare(now, command)?,
+        };
         let mut writes: Vec<_> = prepared
             .persistence()
             .map(|e| match e {
@@ -320,6 +349,16 @@ impl<S: Store> Core<S> {
             .into_iter()
             .collect();
         self.budget(prepared, writes, retire, false)
+    }
+    fn operational(&self) -> Result<Option<Arc<policy::configuration::Operational>>, Error> {
+        self.policy_source
+            .as_ref()
+            .map(|source| {
+                source
+                    .read(self.analytics_defaults)
+                    .map_err(|_| Error::PolicySource)
+            })
+            .transpose()
     }
     fn budget(
         &self,
@@ -517,7 +556,13 @@ impl<S: Store> Core<S> {
     fn install_startup(&mut self, now: u64) -> Result<(), Error> {
         self.storage_ready()?;
         let startup = self.startup.as_ref().ok_or(startup::Error::NotConfigured)?;
-        let prepared = self.registry.prepare_initial_blocks(now, &startup.blocks)?;
+        let prepared = match self.operational()? {
+            Some(policy) => {
+                self.registry
+                    .prepare_initial_blocks_with_policy(now, &startup.blocks, &policy)?
+            }
+            None => self.registry.prepare_initial_blocks(now, &startup.blocks)?,
+        };
         let writes = startup
             .blocks
             .iter()

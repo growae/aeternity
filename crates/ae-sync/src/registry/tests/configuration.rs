@@ -1,0 +1,102 @@
+use super::*;
+use policy::configuration::{Operational, Source, Unavailable};
+use std::sync::Mutex;
+
+struct Live(Mutex<Option<Arc<Operational>>>);
+impl Source for Live {
+    fn read(&self, _: bool) -> Result<Arc<Operational>, Unavailable> {
+        self.0.lock().unwrap().clone().ok_or(Unavailable)
+    }
+}
+impl Live {
+    fn set(&self, n: usize) {
+        let mut p = Operational::from(&policy::Config::default());
+        p.maximum_outbound = n;
+        *self.0.lock().unwrap() = Some(Arc::new(p));
+    }
+}
+
+#[test]
+fn live_policy_is_captured_for_durable_recovery_and_unavailable_sources_do_not_commit() {
+    for fault in [Fault::Before, Fault::Absent, Fault::After] {
+        let temp = Temp::new();
+        let database = db(&temp);
+        let mut core = faulty(database);
+        let live = Arc::new(Live(Mutex::new(None)));
+        live.set(17);
+        core.policy_source = Some(live.clone());
+        let old = core.registry.configuration().maximum_outbound;
+        core.store.fault = fault;
+        assert!(core.apply(0, Command::Add(peer(1, false))).is_err());
+        assert_eq!(core.registry.configuration().maximum_outbound, old);
+        live.set(23);
+        let recovered = core.recover().unwrap();
+        if matches!(fault, Fault::After) {
+            assert!(matches!(recovered, Recovery::Committed(_)));
+            assert_eq!(core.registry.configuration().maximum_outbound, 17);
+        } else {
+            assert_eq!(core.registry.configuration().maximum_outbound, old);
+        }
+        core.apply(0, Command::IsBlocked(key(2))).unwrap();
+        assert_eq!(core.registry.configuration().maximum_outbound, 23);
+        let revision = core.registry.revision();
+        let delivery = core.sequence;
+        *live.0.lock().unwrap() = None;
+        assert!(matches!(
+            core.apply(0, Command::Add(peer(3, false))),
+            Err(Error::PolicySource)
+        ));
+        assert_eq!(core.registry.revision(), revision);
+        assert_eq!(core.sequence, delivery);
+        assert!(core.registry.pool().find(key(3)).is_none());
+        core.apply(0, Command::Shutdown).unwrap();
+        assert!(core.registry.is_closed());
+    }
+}
+
+#[tokio::test]
+async fn live_metrics_do_not_commit_state_and_startup_consumes_latest_policy() {
+    let temp = Temp::new();
+    let database = db(&temp);
+    let live = Arc::new(Live(Mutex::new(None)));
+    live.set(0);
+    let mut cfg = config();
+    cfg.policy_source = Some(live.clone());
+    let mut owner = service(database, cfg);
+    owner
+        .configure_startup(
+            0,
+            crate::registry::startup::Configuration {
+                include_default_peers: false,
+                ..Default::default()
+            },
+            Default::default(),
+        )
+        .unwrap();
+    assert_eq!(owner.policy().configuration().maximum_outbound, 0);
+    assert!(
+        owner
+            .policy()
+            .timers()
+            .all(|t| !matches!(t.callback, policy::TimerCallback::Connect))
+    );
+    let mut worker = worker::Worker::start(owner, Default::default()).unwrap();
+    let client = worker.client();
+    let before = client.inspect().unwrap().await.unwrap();
+    live.set(41);
+    assert_eq!(
+        client.metrics().unwrap().await.unwrap().maximum_outbound,
+        41
+    );
+    let after = client.inspect().unwrap().await.unwrap();
+    assert_eq!(before, after);
+    *live.0.lock().unwrap() = None;
+    assert!(matches!(
+        client.metrics().unwrap().await,
+        Err(worker::Error::Service(Error::PolicySource))
+    ));
+    // Pure pool inspection does not need operational configuration.
+    client.pool_counts().unwrap().await.unwrap();
+    worker.stop();
+    worker.join().await.unwrap();
+}

@@ -170,6 +170,56 @@ fn fixed(n: u8) -> root::Identity {
     root::Identity::Fixed(Arc::new(noise::Identity::from_secret([n; 32])))
 }
 #[tokio::test]
+async fn live_peer_policy_survives_hyperchain_connection_replacement() {
+    use ae_p2p::registry::configuration::{Operational, Source, Unavailable};
+    struct Policy(Mutex<Arc<Operational>>);
+    impl Source for Policy {
+        fn read(&self, _: bool) -> Result<Arc<Operational>, Unavailable> {
+            Ok(self.0.lock().unwrap().clone())
+        }
+    }
+    let node = Node::new(1);
+    let input = inputs(&node, fixed(118), |_| {});
+    let pool = input.conductor.pool();
+    let mut cfg = config();
+    let source = Arc::new(Policy(Mutex::new(Arc::new(Operational::from(
+        &cfg.connections.network.registry.policy,
+    )))));
+    cfg.connections.network.registry.policy_source = Some(source.clone());
+    let running = launch(input, cfg, Clock::new());
+    let mut handle = running.handle();
+    ready(&mut handle).await;
+    let connections = handle.connections().unwrap();
+    let old = connections.current().unwrap();
+    let before = node.db.view().unwrap().status();
+    {
+        let mut value = source.0.lock().unwrap();
+        let policy = Arc::make_mut(&mut value);
+        policy.maximum_inbound = 23;
+        policy.maximum_outbound = 0;
+    }
+    let metrics = within(old.network.metrics().unwrap().wait()).await.unwrap();
+    assert_eq!((metrics.maximum_inbound, metrics.maximum_outbound), (23, 0));
+    old.peer.shutdown();
+    within(async {
+        while !connections.status().ready
+            || !connections.current().is_some_and(|g| g.number > old.number)
+        {
+            assert!(handle.status().failure.is_none());
+            tokio::time::sleep(Duration::from_millis(2)).await;
+        }
+    })
+    .await;
+    let next = connections.current().unwrap();
+    let metrics = within(next.network.metrics().unwrap().wait())
+        .await
+        .unwrap();
+    assert_eq!((metrics.maximum_inbound, metrics.maximum_outbound), (23, 0));
+    assert!(pool.info().running);
+    assert_eq!(node.db.view().unwrap().status(), before);
+    clean(&within(running.shutdown()).await.unwrap());
+}
+#[tokio::test]
 async fn dynamic_gossip_failure_restarts_hyperchain_connections_and_keeps_admission() {
     let node = Node::new(1);
     let mut input = inputs(&node, fixed(119), |_| {});
