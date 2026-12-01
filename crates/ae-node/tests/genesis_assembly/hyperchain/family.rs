@@ -14,6 +14,8 @@ mod core;
 mod gas_price;
 #[path = "../../common/http_checks.rs"]
 mod http_checks;
+#[path = "family/live_policy.rs"]
+mod live_policy;
 #[path = "../../common/network_settings.rs"]
 mod network_settings;
 #[cfg(unix)]
@@ -42,56 +44,10 @@ async fn application_policy_reload_updates_hyperchain_in_both_modes() {
     application_assembly(false, true, true).await;
 }
 async fn application_assembly(persist: bool, rebind: bool, policy_reload: bool) {
-    use ae_node::application::{Options, Prepared};
+    use ae_node::application::Prepared;
     let parent = Parent::start();
     let lab = Hc::new(8, json!({"dev_mode":true}), &parent);
-    let data = unpack(include_str!(
-        "../../../../ae-hyperchain/tests/fixtures/erlang_hc_genesis.json"
-    ));
-    let row = data["rows"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|r| r["protocol"] == 8)
-        .unwrap();
-    let mut accounts = serde_json::Map::new();
-    for account in row["initial"]["accounts"].as_array().unwrap() {
-        let key = AccountPublicKey(native_bytes(&account["key"]).try_into().unwrap());
-        let account = Account::deserialize(key, &native_bytes(&account["encoded"])).unwrap();
-        accounts.insert(
-            api::encode(ApiType::AccountPubkey, &key.0),
-            serde_json::from_str(
-                &num_bigint::BigInt::from_bytes_be(
-                    num_bigint::Sign::Plus,
-                    account.balance().as_bytes(),
-                )
-                .to_string(),
-            )
-            .unwrap(),
-        );
-    }
-    let allocation = lab.temp.write(
-        "application-accounts.json",
-        serde_json::to_vec(&accounts).unwrap(),
-    );
-    let mut value = lab.config.user_map().clone();
-    value["chain"]["persist"] = json!(persist);
-    value["chain"]["hard_forks"]["8"]["accounts_file"] = json!(allocation);
-    value["keys"] = json!({"dir":"application-keys","peer_password":"local-test"});
-    value["include_default_peers"] = json!(false);
-    value["sync"] =
-        json!({"listen_address":"127.0.0.1","port":0,"upnp_enabled":false,"peer_analytics":false});
-    value["metrics"] = json!({"host":"127.0.0.1","rules":[{"name":"ae.**","actions":"none"}]});
-    value["http"] = json!({"external":{"listen_address":"127.0.0.1","port":0},"internal":{"port":0},"rosetta":{"port":0},"rosetta_offline":{"port":0}});
-    let config = Configuration::from_value(value).unwrap();
-    let options = Options::new(
-        lab.temp.0.clone(),
-        "application-chain".into(),
-        ae_node::http::DryRunConfig::new(
-            env!("CARGO_BIN_EXE_ae-dry-run-worker").into(),
-            std::env::temp_dir(),
-        ),
-    );
+    let (config, options) = application_inputs(&lab, persist);
     let prepared = Prepared::load(
         &config,
         Arc::new(lab.temp.context()),
@@ -314,6 +270,58 @@ async fn application_assembly(persist: bool, rebind: bool, policy_reload: bool) 
     }
     drop(storage);
     assert!(source.is_closed());
+}
+
+fn application_inputs(lab: &Hc, persist: bool) -> (Configuration, ae_node::application::Options) {
+    use ae_node::application::Options;
+    let data = unpack(include_str!(
+        "../../../../ae-hyperchain/tests/fixtures/erlang_hc_genesis.json"
+    ));
+    let row = data["rows"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["protocol"] == 8)
+        .unwrap();
+    let mut accounts = serde_json::Map::new();
+    for account in row["initial"]["accounts"].as_array().unwrap() {
+        let key = AccountPublicKey(native_bytes(&account["key"]).try_into().unwrap());
+        let account = Account::deserialize(key, &native_bytes(&account["encoded"])).unwrap();
+        accounts.insert(
+            api::encode(ApiType::AccountPubkey, &key.0),
+            serde_json::from_str(
+                &num_bigint::BigInt::from_bytes_be(
+                    num_bigint::Sign::Plus,
+                    account.balance().as_bytes(),
+                )
+                .to_string(),
+            )
+            .unwrap(),
+        );
+    }
+    let allocation = lab.temp.write(
+        "application-accounts.json",
+        serde_json::to_vec(&accounts).unwrap(),
+    );
+    let mut value = lab.config.user_map().clone();
+    value["chain"]["persist"] = json!(persist);
+    value["chain"]["hard_forks"]["8"]["accounts_file"] = json!(allocation);
+    value["keys"] = json!({"dir":"application-keys","peer_password":"local-test"});
+    value["include_default_peers"] = json!(false);
+    value["sync"] =
+        json!({"listen_address":"127.0.0.1","port":0,"upnp_enabled":false,"peer_analytics":false});
+    value["metrics"] = json!({"host":"127.0.0.1","rules":[{"name":"ae.**","actions":"none"}]});
+    value["http"] = json!({"external":{"listen_address":"127.0.0.1","port":0},"internal":{"port":0},"rosetta":{"port":0},"rosetta_offline":{"port":0}});
+    let config = Configuration::from_value(value).unwrap();
+    let options = Options::new(
+        lab.temp.0.clone(),
+        "application-chain".into(),
+        ae_node::http::DryRunConfig::new(
+            env!("CARGO_BIN_EXE_ae-dry-run-worker").into(),
+            std::env::temp_dir(),
+        ),
+    );
+    (config, options)
 }
 
 fn prepare(lab: &Hc, resources: Resources) -> node::Prepared {
