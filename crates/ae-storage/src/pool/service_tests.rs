@@ -1,5 +1,6 @@
 use super::*;
 use crate::pool::tests::{Temp, config, database, database_mode, tx};
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 #[test]
 fn admission_rebases_after_a_chain_commit_without_losing_the_transaction_or_double_counting() {
@@ -61,52 +62,127 @@ fn admission_rebases_after_a_chain_commit_without_losing_the_transaction_or_doub
     }
 }
 
+fn churn_chain_before_admission_commit(
+    service: &mut Service,
+    db: &Arc<Database>,
+) -> (Arc<AtomicUsize>, Arc<AtomicUsize>) {
+    let writer = db.clone();
+    let attempts = Arc::new(AtomicUsize::new(0));
+    let serialized = Arc::new(AtomicUsize::new(0));
+    let (count, held) = (attempts.clone(), serialized.clone());
+    service.before_submit_commit = Some(Box::new(move || {
+        let attempt = count.fetch_add(1, Ordering::SeqCst);
+        match writer.writer.try_lock() {
+            Ok(guard) => drop(guard),
+            Err(std::sync::TryLockError::WouldBlock) => {
+                assert_eq!(attempt, 4);
+                held.fetch_add(1, Ordering::SeqCst);
+                return;
+            }
+            Err(error) => panic!("writer lock poisoned: {error}"),
+        }
+        if attempt.is_multiple_of(2) {
+            writer
+                .commit(crate::pool::tests::prepare(
+                    &writer,
+                    &crate::pool::tests::blocks()[0],
+                ))
+                .unwrap();
+        } else {
+            writer
+                .rollback(repo::rollback::Target::Height(0), Default::default())
+                .unwrap();
+        }
+    }));
+    (attempts, serialized)
+}
+
 #[test]
-fn admission_rebase_budget_is_bounded_and_caller_guard_conflicts_are_not_replayed() {
-    use std::sync::atomic::{AtomicUsize, Ordering};
-    for memory in [false, true] {
+fn admission_finishes_under_continuous_chain_changes_without_repeating_the_cache_check() {
+    struct Source {
+        db: std::sync::Weak<Database>,
+        policy: Arc<policy::Config>,
+    }
+    impl ConfigurationSource for Source {
+        fn read(&self) -> Result<Arc<policy::Config>, ConfigurationError> {
+            let db = self.db.upgrade().unwrap();
+            let _guard = db
+                .writer
+                .try_lock()
+                .expect("configuration must run outside the writer lease");
+            Ok(self.policy.clone())
+        }
+        fn set_miner_gas_price(&self, _: ae_types::Unsigned) -> Result<u64, ConfigurationError> {
+            Err(ConfigurationError::Invalid)
+        }
+    }
+    for (memory, event) in [false, true].into_iter().flat_map(|memory| {
+        [
+            Some(policy::Event::Created),
+            Some(policy::Event::Received),
+            None,
+        ]
+        .map(|event| (memory, event))
+    }) {
+        let temp = Temp::new();
+        let db = database_mode(&temp, memory);
+        db.bind_pool_configuration(Arc::new(Source {
+            db: Arc::downgrade(&db),
+            policy: Arc::new(config().policy),
+        }))
+        .unwrap();
+        let events = crate::pool::tests::metrics::Events::default();
+        let _binding = events.bind(&db);
+        let mut service = Service::start(db.clone(), NetworkProfile::mainnet(), config()).unwrap();
+        let transaction = tx();
+        let (attempts, serialized) = churn_chain_before_admission_commit(&mut service, &db);
+        let result = match event {
+            Some(event) => service.push(transaction.clone(), event, false),
+            None => service.force_push(transaction.clone()),
+        };
+        let admitted = result.expect("valid admission must finish despite repeated chain changes");
+        assert!(matches!(
+            admitted.outcome,
+            policy::PushOutcome::Accepted { inserted: true, .. }
+        ));
+        assert_eq!(attempts.load(Ordering::SeqCst), 5);
+        assert_eq!(serialized.load(Ordering::SeqCst), 1);
+        assert_eq!(admitted.chain, db.view().unwrap().status());
+        assert_eq!(
+            db.pool_view()
+                .unwrap()
+                .location(transaction.hash())
+                .unwrap(),
+            Location::Pool
+        );
+        assert_eq!(
+            events.take(),
+            vec![(ae_chain::instrumentation::Counter::PoolPush, 1)]
+        );
+        assert_eq!(
+            service.peek(1, None, None).unwrap(),
+            vec![transaction.clone()]
+        );
+        drop(service);
+        let mut reopened = Service::start(db.clone(), NetworkProfile::mainnet(), config()).unwrap();
+        assert_eq!(reopened.peek(1, None, None).unwrap(), vec![transaction]);
+        db.view().unwrap().verify_tip().unwrap();
+    }
+}
+
+#[test]
+fn admission_guard_conflicts_are_not_replayed_after_optimistic_or_serialized_planning() {
+    for (memory, churn) in [false, true]
+        .into_iter()
+        .flat_map(|memory| [false, true].map(|churn| (memory, churn)))
+    {
         let temp = Temp::new();
         let db = database_mode(&temp, memory);
         let events = crate::pool::tests::metrics::Events::default();
         let _binding = events.bind(&db);
         let mut service = Service::start(db.clone(), NetworkProfile::mainnet(), config()).unwrap();
         let transaction = tx();
-        let writer = db.clone();
-        let attempts = Arc::new(AtomicUsize::new(0));
-        let count = attempts.clone();
-        service.before_submit_commit = Some(Box::new(move || {
-            let attempt = count.fetch_add(1, Ordering::SeqCst);
-            if attempt.is_multiple_of(2) {
-                writer
-                    .commit(crate::pool::tests::prepare(
-                        &writer,
-                        &crate::pool::tests::blocks()[0],
-                    ))
-                    .unwrap();
-            } else {
-                writer
-                    .rollback(repo::rollback::Target::Height(0), Default::default())
-                    .unwrap();
-            }
-        }));
-        assert_eq!(
-            service.push(transaction.clone(), policy::Event::Received, false),
-            Err(Failure::Repository(Error::Conflict))
-        );
-        assert_eq!(attempts.load(Ordering::SeqCst), 5);
-        assert_eq!(
-            db.pool_view()
-                .unwrap()
-                .location(transaction.hash())
-                .unwrap(),
-            Location::Unknown
-        );
-        assert_eq!(service.inspection().active, 0);
-        assert_eq!(
-            events.take(),
-            vec![(ae_chain::instrumentation::Counter::PoolPush, 1)]
-        );
-        service.before_submit_commit = None;
+        let counts = churn.then(|| churn_chain_before_admission_commit(&mut service, &db));
         let mut calls = 0;
         assert_eq!(
             service.submit(
@@ -120,6 +196,11 @@ fn admission_rebase_budget_is_bounded_and_caller_guard_conflicts_are_not_replaye
             Err(Failure::Repository(Error::Conflict))
         );
         assert_eq!(calls, 1);
+        if let Some((attempts, serialized)) = counts {
+            assert_eq!(attempts.load(Ordering::SeqCst), 5);
+            assert_eq!(serialized.load(Ordering::SeqCst), 1);
+        }
+        service.before_submit_commit = None;
         assert_eq!(
             db.pool_view()
                 .unwrap()

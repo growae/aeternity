@@ -101,7 +101,8 @@ enum Cleanup {
     Expiry(u64),
     Origin(usize),
 }
-// One owner serializes transient state; chain commits remain independent.
+// One owner serializes transient state. Admission normally plans independently
+// of chain commits, taking their writer lease only after repeated conflicts.
 // The optional request worker owns this service without exposing its Pool.
 pub struct Service {
     db: Arc<Database>,
@@ -265,9 +266,12 @@ impl Service {
     fn plan(&self, stored: &Stored<Snapshot<'_>>) -> Result<Plan, Failure> {
         // Capture before reconciliation too: requeued transactions settle TTL
         // from the current policy, while existing entries retain their expiry.
+        self.plan_inner(stored, &self.planning_config()?)
+    }
+    fn planning_config(&self) -> Result<Config, Failure> {
         let mut config = self.config.clone();
         config.policy = self.db.pool_policy(&config.policy)?;
-        self.plan_inner(stored, &config)
+        Ok(config)
     }
     fn plan_inner(&self, stored: &Stored<Snapshot<'_>>, config: &Config) -> Result<Plan, Failure> {
         if self.uncertain {
@@ -427,13 +431,27 @@ impl Service {
     fn finish(
         &mut self,
         stored: &Stored<Snapshot<'_>>,
-        mut plan: Plan,
+        plan: Plan,
         check: impl FnMut() -> Result<(), Error>,
     ) -> Result<(), Failure> {
-        match self
-            .db
-            .commit_pool(stored, plan.writes, self.config.commit_bytes, check)
-        {
+        self.finish_with_writer(stored, plan, None, check)
+    }
+    fn finish_with_writer(
+        &mut self,
+        stored: &Stored<Snapshot<'_>>,
+        mut plan: Plan,
+        writer: Option<PoolWriter<'_>>,
+        check: impl FnMut() -> Result<(), Error>,
+    ) -> Result<(), Failure> {
+        // Release the writer before delivering cleanup observations. Sinks may
+        // read the database, just as they can after an ordinary pool commit.
+        let result = match writer {
+            Some(writer) => writer.commit(stored, plan.writes, self.config.commit_bytes, check),
+            None => self
+                .db
+                .commit_pool(stored, plan.writes, self.config.commit_bytes, check),
+        };
+        match result {
             Ok(revision) => {
                 plan.live.revision = revision;
                 self.live = plan.live;
@@ -560,12 +578,22 @@ impl Service {
         // Rebase only a definitely uncommitted optimistic conflict. Keep this
         // inside the accepted request: repeating Client::receive would consult
         // the first-level gossip cache again and suppress the transaction.
-        // Bound extra planning work, as the chain importer does. Neither an
-        // ambiguous backend write nor a rejected caller guard may be replayed.
+        // Bound extra planning work. The final attempt excludes concurrent
+        // chain publication from snapshot capture through commit, so repeated
+        // movement cannot discard a valid transaction after its cache check.
+        // Neither an ambiguous write nor a rejected guard may be replayed.
         let mut observed = false;
         for attempt in 0..=4 {
+            let db = self.db.clone();
+            let serialized = if attempt == 4 {
+                // Resolve external policy before acquiring the database lock.
+                let config = self.planning_config()?;
+                Some((db.pool_writer()?, config))
+            } else {
+                None
+            };
             let mut rejected = false;
-            let result = self.submit_once(tx.clone(), options, &mut observed, || {
+            let result = self.submit_once(tx.clone(), options, &mut observed, serialized, || {
                 let result = check();
                 rejected |= result.is_err();
                 result
@@ -582,12 +610,19 @@ impl Service {
         tx: Arc<Signed>,
         options: Option<(policy::Event, bool)>,
         observed: &mut bool,
+        serialized: Option<(PoolWriter<'_>, Config)>,
         check: impl FnMut() -> Result<(), Error>,
     ) -> Result<Submission, Failure> {
         use ae_chain::instrumentation::Counter;
         let db = self.db.clone();
-        let stored = db.pool_view()?;
-        let mut plan = self.plan(&stored)?;
+        let stored = match &serialized {
+            Some((writer, _)) => writer.view()?,
+            None => db.pool_view()?,
+        };
+        let mut plan = match &serialized {
+            Some((_, config)) => self.plan_inner(&stored, config)?,
+            None => self.plan(&stored)?,
+        };
         let mut location = stored.location(tx.hash())?;
         if location == Location::Pool
             && plan.writes.get(&repo::key(MEMBERS, tx.hash().0)) == Some(&None)
@@ -644,7 +679,7 @@ impl Service {
         if let Some(before) = &mut self.before_submit_commit {
             before();
         }
-        self.finish(&stored, plan, check)?;
+        self.finish_with_writer(&stored, plan, serialized.map(|(writer, _)| writer), check)?;
         Ok(Submission {
             outcome,
             chain: self.live.chain,

@@ -64,6 +64,18 @@ fn hash_key(key: &[u8]) -> Result<Hash256, Error> {
         .map(Hash256)
         .ok_or(Error::Corrupt("pool hash key"))
 }
+
+// Keep the snapshot and its pool commit within the same writer lease when
+// optimistic admission repeatedly loses to chain publication.
+struct PoolWriter<'a> {
+    db: &'a Database,
+    guard: std::sync::MutexGuard<'a, resilience::Snapshot>,
+}
+impl<'a> PoolWriter<'a> {
+    fn view(&self) -> Result<Stored<Snapshot<'a>>, Error> {
+        Stored::load(self.db.view_locked(&self.guard)?)
+    }
+}
 fn decode_record(
     hash: Hash256,
     bytes: &[u8],
@@ -278,25 +290,39 @@ impl Database {
     fn commit_pool(
         &self,
         stored: &Stored<Snapshot<'_>>,
+        writes: repo::Writes,
+        limit: usize,
+        check: impl FnMut() -> Result<(), Error>,
+    ) -> Result<u64, Error> {
+        self.pool_writer()?.commit(stored, writes, limit, check)
+    }
+    fn pool_writer(&self) -> Result<PoolWriter<'_>, Error> {
+        let guard = self.writer.lock().map_err(|_| backend_lock())?;
+        Ok(PoolWriter { db: self, guard })
+    }
+}
+impl PoolWriter<'_> {
+    fn commit(
+        &self,
+        stored: &Stored<Snapshot<'_>>,
         mut writes: repo::Writes,
         limit: usize,
         mut check: impl FnMut() -> Result<(), Error>,
     ) -> Result<u64, Error> {
-        let _guard = self.writer.lock().map_err(|_| backend_lock())?;
-        self.ensure_policy_recovered()?;
-        if stored.chain.source().source_id() != self.source_id
-            || stored.chain.identity() != &self.identity
+        let db = self.db;
+        db.ensure_policy_recovered()?;
+        if stored.chain.source().source_id() != db.source_id
+            || stored.chain.identity() != &db.identity
         {
             return Err(Error::Identity);
         }
         let status = Status::decode(
-            &self
-                .db
+            &db.db
                 .get(repo::STATUS)
                 .map_err(backend)?
                 .ok_or(Error::Corrupt("missing status"))?,
         )?;
-        let revision = decode_revision(self.db.get(REVISION).map_err(backend)?)?;
+        let revision = decode_revision(db.db.get(REVISION).map_err(backend)?)?;
         if stored.chain.status() != status || stored.revision != revision {
             return Err(Error::Conflict);
         }
@@ -318,9 +344,7 @@ impl Database {
             }
         }
         check()?;
-        self.db
-            .write_opt(batch, &write_options())
-            .map_err(backend)?;
+        db.db.write_opt(batch, &write_options()).map_err(backend)?;
         Ok(next)
     }
 }
