@@ -245,6 +245,34 @@ async fn opening_keeps_local_ledgers_while_negotiating_real_sessions_and_ownersh
     );
     assert_eq!(initiator.role(), noise::Role::Initiator);
     assert_eq!(peer.role(), noise::Role::Responder);
+    let context = crate::funding::Context {
+        current_height: 41.into(),
+        current_protocol: ae_protocol::Protocol::Ceres,
+        pinned_height: 34.into(),
+        pinned_protocol: ae_protocol::Protocol::Ceres,
+        block_hash: key(34),
+        minimum_miner_gas_price: 1_000_000.into(),
+    };
+    let options = crate::funding::Options::default();
+    let request = initiator
+        .create_request(
+            &options,
+            &context,
+            |_| Ok(crate::funding::NextNonce::Basic(8.into())),
+            crate::funding::Limits::default(),
+        )
+        .unwrap();
+    assert!(request.transaction().signatures().is_empty());
+    assert_eq!(request.block_hash(), &key(34));
+    assert!(matches!(
+        peer.create_request(
+            &options,
+            &context,
+            |_| panic!("responder cannot create"),
+            crate::funding::Limits::default()
+        ),
+        Err(crate::funding::Error::WrongRole)
+    ));
     m.shutdown().await;
     initiator
         .sender()

@@ -7,6 +7,8 @@ publish.workspace = true
 
 [dependencies]
 ae-execution.workspace = true
+ae-protocol.workspace = true
+ae-tx.workspace = true
 ae-types.workspace = true
 num-bigint.workspace = true
 snow.workspace = true

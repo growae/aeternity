@@ -1,0 +1,235 @@
+// aesc_fsm create_tx_for_signing/new_onchain_tx_, aeternity fa2a6d7.
+// Copyright (c) 2018, Aeternity Anstalt. ISC notice: LICENSE.
+use crate::{noise::Role, opening};
+use ae_protocol::Protocol;
+use ae_tx::{
+    ChannelTransaction, SignedTransaction, Transaction, TransactionLeaf,
+    channels::{CreateDelegates, Operation},
+};
+use ae_types::{AccountPublicKey, Unsigned};
+use num_bigint::{BigInt, Sign};
+
+#[derive(Debug)]
+pub enum Error {
+    AccountUnavailable,
+    NonceUnavailable,
+    TooLowFee,
+    CouldNotComputeFee,
+    Capacity,
+    WrongRole,
+    Transaction(ae_tx::Error),
+}
+
+// The basic value is the selected next nonce, not the on-chain account nonce.
+// The caller resolves it through the existing mempool account-index policy.
+#[derive(Debug, Clone)]
+pub enum NextNonce {
+    Basic(Unsigned),
+    Generalized,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct Options {
+    pub nonce: Option<Unsigned>,
+    pub fee: Option<Unsigned>,
+    pub gas_price: Option<Unsigned>,
+}
+
+// One explicitly supplied chain snapshot keeps this preparation deterministic.
+// Selecting/loading the pinned block and acquiring account/pool inputs belong
+// to the node owner; this module does not perform chain I/O.
+#[derive(Debug, Clone)]
+pub struct Context {
+    pub current_height: Unsigned,
+    pub current_protocol: Protocol,
+    pub pinned_height: Unsigned,
+    pub pinned_protocol: Protocol,
+    pub block_hash: [u8; 32],
+    pub minimum_miner_gas_price: Unsigned,
+}
+
+// Local resource limits can be raised without changing canonical output.
+#[derive(Debug, Clone, Copy)]
+pub struct Limits {
+    pub integer_bytes: usize,
+    pub transaction_bytes: usize,
+}
+impl Default for Limits {
+    fn default() -> Self {
+        Self {
+            integer_bytes: 4096,
+            transaction_bytes: 1 << 20,
+        }
+    }
+}
+impl Limits {
+    fn check(self, n: &Unsigned) -> Result<(), Error> {
+        if n.as_bytes().len() > self.integer_bytes {
+            Err(Error::Capacity)
+        } else {
+            Ok(())
+        }
+    }
+}
+
+// Initial create requests always have zero signatures and no off-chain updates.
+// Preparation does not authenticate a response, deliver a client event, publish
+// a transaction or advance the session to a funded/open channel.
+pub struct CreateRequest {
+    transaction: SignedTransaction<Transaction>,
+    block_hash: [u8; 32],
+}
+impl CreateRequest {
+    pub fn transaction(&self) -> &SignedTransaction<Transaction> {
+        &self.transaction
+    }
+    pub fn block_hash(&self) -> &[u8; 32] {
+        &self.block_hash
+    }
+}
+
+fn number(n: &Unsigned) -> BigInt {
+    BigInt::from_bytes_be(Sign::Plus, n.as_bytes())
+}
+
+pub fn create(
+    negotiation: &opening::Negotiation,
+    options: &Options,
+    context: &Context,
+    next_nonce: impl FnOnce(AccountPublicKey) -> Result<NextNonce, Error>,
+    limits: Limits,
+) -> Result<CreateRequest, Error> {
+    let terms = negotiation.terms();
+    let nonce = match &options.nonce {
+        Some(n) => {
+            limits.check(n)?;
+            n.clone()
+        }
+        None => match next_nonce(AccountPublicKey(terms.initiator))? {
+            NextNonce::Basic(n) => n,
+            NextNonce::Generalized => 0.into(),
+        },
+    };
+    for value in [
+        &nonce,
+        &terms.initiator_amount,
+        &terms.responder_amount,
+        &terms.channel_reserve,
+        &terms.lock_period,
+        &context.current_height,
+        &context.pinned_height,
+    ] {
+        limits.check(value)?;
+    }
+    let state_hash = negotiation.ledger().hash().0;
+    let build = |fee: Unsigned| -> Result<Transaction, Error> {
+        limits.check(&fee)?;
+        let tx = ChannelTransaction::new(
+            Operation::Create {
+                initiator: AccountPublicKey(terms.initiator),
+                initiator_amount: terms.initiator_amount.clone(),
+                responder: AccountPublicKey(terms.responder),
+                responder_amount: terms.responder_amount.clone(),
+                reserve: terms.channel_reserve.clone(),
+                lock_period: terms.lock_period.clone(),
+                delegates: if context.current_protocol < Protocol::Iris {
+                    CreateDelegates::Shared(vec![])
+                } else {
+                    CreateDelegates::Separate {
+                        initiator: vec![],
+                        responder: vec![],
+                    }
+                },
+                state_hash,
+            },
+            nonce.clone(),
+            fee,
+            0.into(),
+            Default::default(),
+        )
+        .map_err(Error::Transaction)?;
+        if tx.wire_size() > limits.transaction_bytes {
+            return Err(Error::Capacity);
+        }
+        Ok(Transaction::new(TransactionLeaf::Channel(Box::new(tx))))
+    };
+    let preset = options
+        .fee
+        .as_ref()
+        .map(|fee| {
+            limits.check(fee)?;
+            build(fee.clone())
+        })
+        .transpose()?;
+    let transaction = match (preset, options.gas_price.as_ref()) {
+        (Some(tx), None) => tx,
+        (preset, _) => {
+            let governance_price = context.current_protocol.minimum_gas_price().into();
+            let price = if let Some(price) = &options.gas_price {
+                price
+            } else {
+                (&context.minimum_miner_gas_price).max(&governance_price)
+            };
+            limits.check(price)?;
+            let price = number(price);
+            let mut fee = 0.into();
+            let mut minimum = None;
+            for _ in 0..5 {
+                let tx = build(fee)?;
+                let min_fee = tx
+                    .view()
+                    .pricing(&context.current_height, context.current_protocol)
+                    .fee_gas
+                    * &price;
+                if min_fee <= number(tx.view().fee()) {
+                    minimum = Some(tx);
+                    break;
+                }
+                // Channel-create fee gas is nonnegative; preserve wide integers.
+                let (sign, bytes) = min_fee.to_bytes_be();
+                if sign == Sign::Minus {
+                    return Err(Error::CouldNotComputeFee);
+                }
+                fee = Unsigned::from_field_bytes(&bytes).map_err(|_| Error::CouldNotComputeFee)?;
+            }
+            let minimum = minimum.ok_or(Error::CouldNotComputeFee)?;
+            match preset {
+                Some(tx) if tx.view().fee() > minimum.view().fee() => tx,
+                _ => minimum,
+            }
+        }
+    };
+    let minimum = transaction
+        .view()
+        .pricing(&context.pinned_height, context.pinned_protocol)
+        .minimum_fee;
+    if minimum > number(transaction.view().fee()) {
+        return Err(Error::TooLowFee);
+    }
+    let transaction = SignedTransaction::new(transaction, vec![]);
+    if transaction.encode().len() > limits.transaction_bytes {
+        return Err(Error::Capacity);
+    }
+    Ok(CreateRequest {
+        transaction,
+        block_hash: context.block_hash,
+    })
+}
+
+impl opening::Accepted {
+    pub fn create_request(
+        &self,
+        options: &Options,
+        context: &Context,
+        next_nonce: impl FnOnce(AccountPublicKey) -> Result<NextNonce, Error>,
+        limits: Limits,
+    ) -> Result<CreateRequest, Error> {
+        if self.role() != Role::Initiator {
+            return Err(Error::WrongRole);
+        }
+        create(self.negotiation(), options, context, next_nonce, limits)
+    }
+}
+
+#[cfg(test)]
+mod tests;
