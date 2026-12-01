@@ -386,6 +386,30 @@ async fn live_fate_sequences_preserve_native_calls_and_public_floor_on_captured_
             (200, expected)
         );
     }
+    let negative: Vec<_> = rows
+        .iter()
+        .filter(|r| {
+            r["input"]["name"] == "negative_before_bad_call" && r["module"] == "oas_endpoints"
+        })
+        .collect();
+    assert_eq!(negative.len(), 4);
+    for row in negative {
+        let (server, path) = if row["operation"] == "ProtectedDryRunTxs" {
+            (&servers[0], "/v3/dry-run")
+        } else {
+            (&servers[1], "/v3/debug/transactions/dry-run")
+        };
+        let query = row["query"]["query"].as_str().unwrap();
+        let path = if query.is_empty() {
+            path.to_owned()
+        } else {
+            format!("{path}?{query}")
+        };
+        assert_eq!(
+            post_at(server.status().address, &path, &row["input"]["body"]).await,
+            (400, row["result"]["response"]["body"].clone())
+        );
+    }
     assert_eq!(
         db.view().unwrap().source().prefix(&[], 100_000).unwrap(),
         before

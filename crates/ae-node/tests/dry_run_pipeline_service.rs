@@ -142,7 +142,7 @@ async fn one_admitted_pipeline_preserves_native_responses_traces_and_retained_re
     let c = config();
     let (client, owner) = pool(&c);
     let rows = FIXTURE["rows"].as_array().unwrap();
-    assert_eq!(rows.iter().filter(|r| covered(r)).count(), 508);
+    assert_eq!(rows.iter().filter(|r| covered(r)).count(), 512);
     let mut selections = 0;
     for row in rows.iter().filter(|r| covered(r)) {
         for profile in [&FIXTURE["profile"], &FIXTURE["repeat_profile"]] {
@@ -191,7 +191,7 @@ async fn one_admitted_pipeline_preserves_native_responses_traces_and_retained_re
             assert_eq!(client.available().0, 1);
         }
     }
-    assert_eq!(selections, 904);
+    assert_eq!(selections, 912);
     owner.shutdown().await;
 }
 

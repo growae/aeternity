@@ -367,12 +367,16 @@ async fn failed_funding_skips_metering_and_internal_execution_skips_public_polic
         .unwrap()
         .submit(request(row), move |_| {
             Ok(capture(Backend::new(row), row, &FIXTURE["profile"])
-                .with_store_read_metering(|| panic!("funding failure must precede metering")))
+                .with_store_read_metering(|| panic!("funding failure must precede metering"))
+                .with_reporting_floor(|| panic!("funding failure must skip reporting")))
         })
         .unwrap();
     let held = ticket.wait_retained().await.unwrap();
-    assert!(
-        matches!(&held.value.response, Err(pipeline::Error::Worker(f)) if f.kind == worker::Kind::NegativeBalance)
+    let response = held.value.response.as_ref().unwrap();
+    assert_eq!(response.status, 400);
+    assert_eq!(
+        serde_json::from_slice::<J>(&response.body).unwrap(),
+        row["result"]["response"]["body"]
     );
     drop(held);
     let row = FIXTURE["rows"]

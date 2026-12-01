@@ -438,6 +438,38 @@ pub(super) fn execute<R: std::io::Read, W: std::io::Write>(
         execute_core(&job, session.clone())
     })();
     drop(heap);
+    // Native funding exceptions escape the inner heap-limited worker. The
+    // outer worker renders crash_reason before sending worker_result, so the
+    // native timer must remain active until this rendering has finished.
+    let output = output.map_err(|mut failure| {
+        if failure.kind == Kind::NegativeBalance {
+            let reason = failure
+                .balance
+                .as_ref()
+                .ok_or(crate::http::dry_run::failure::Error::Number)
+                .and_then(|balance| {
+                    crate::http::dry_run::failure::negative_balance(
+                        balance,
+                        job.rendering.diagnostic,
+                    )
+                });
+            match reason {
+                Ok(reason) => failure.native_reason = Some(reason),
+                Err(e) => {
+                    return Box::new(Failure::new(
+                        Stage::Rendering,
+                        if e.is_capacity() {
+                            Kind::Capacity
+                        } else {
+                            Kind::Operational
+                        },
+                        &e,
+                    ));
+                }
+            }
+        }
+        failure
+    });
     if job.core_notification {
         let reply = session
             .lock()

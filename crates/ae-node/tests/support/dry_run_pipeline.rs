@@ -212,8 +212,8 @@ pub(crate) fn configured<R>(profile: &J, f: impl FnOnce(&transactions::Config<'_
 }
 
 // These cases compose the real schema, helper preparation, state selector,
-// disposable execution and renderer. Heap/deadline/worker exceptions remain
-// native reference rows, not claims of Rust worker or live-socket parity.
+// disposable execution and renderer. These suites run the production worker;
+// selected-state exceptions and native heap correspondence remain separate.
 pub(crate) fn covered(row: &J) -> bool {
     matches!(
         row["input"]["name"].as_str().unwrap(),
@@ -236,5 +236,6 @@ pub(crate) fn covered(row: &J) -> bool {
             | "pruned_state"
             | "bad_call"
             | "pruned_before_bad_call"
-    ) || (row["input"]["name"] == "negative_before_bad_call" && row["module"] == "endpoints")
+            | "negative_before_bad_call"
+    )
 }

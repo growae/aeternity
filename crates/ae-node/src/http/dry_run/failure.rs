@@ -7,6 +7,8 @@ use ae_vm_fate::{
 };
 use serde_json::{Value, json};
 use std::borrow::Cow;
+mod funding;
+pub use funding::negative_balance;
 
 #[derive(Debug)]
 pub enum Error {
@@ -117,8 +119,9 @@ impl Budget {
     }
 }
 
-// A malformed call is rendered from its actual original JSON value. Never
-// infer native errors from Rust Debug strings or synthesize Erlang stack frames.
+// A malformed call is rendered from its actual original JSON value. Native
+// reasons never come from Rust Debug strings. Funding uses a captured native
+// compatibility profile, not an inferred or actual Rust stack.
 pub fn bad_call(request: &Value, limits: Limits) -> Result<String, Error> {
     let mut budget = Budget { remaining: limits };
     let value = budget.term(request, 0)?;
@@ -177,9 +180,12 @@ pub fn worker(failure: &crate::dry_run_worker::Failure) -> Option<&str> {
         }
         _ => {}
     }
-    (failure.kind == crate::dry_run_worker::Kind::BadCallRequest)
-        .then_some(failure.native_reason.as_deref())
-        .flatten()
+    matches!(
+        failure.kind,
+        crate::dry_run_worker::Kind::BadCallRequest | crate::dry_run_worker::Kind::NegativeBalance
+    )
+    .then_some(failure.native_reason.as_deref())
+    .flatten()
 }
 pub fn body(reason: &str, maximum: usize) -> Result<(u16, Value), Error> {
     let prefix = "Bad request: ";
@@ -198,7 +204,7 @@ pub fn body(reason: &str, maximum: usize) -> Result<(u16, Value), Error> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    fn unpack(value: &Value, pool: &[Value]) -> Value {
+    pub(super) fn unpack(value: &Value, pool: &[Value]) -> Value {
         match value {
             Value::Object(m) if m.len() == 1 && m.contains_key("$ref") => {
                 unpack(&pool[m["$ref"].as_u64().unwrap() as usize], pool)

@@ -113,8 +113,8 @@ async fn malformed_call_transport_matches_native_rendering_and_preserves_failure
     assert_eq!(failure.kind, worker::Kind::BadCallRequest);
     assert_eq!(failure.index, Some(1));
     // The v3 native pipeline reaches negative funding before malformed calls.
-    // Its implementation-specific Erlang stack is retained in the fixture;
-    // this check covers phase/data, not a fabricated byte-identical stack.
+    // Its captured exception profile supplies the compatibility HTTP body;
+    // the worker also retains typed account/index/balance diagnostics.
     let mut key = [0; 32];
     key[31] = 9;
     let failure = run(
@@ -132,7 +132,32 @@ async fn malformed_call_transport_matches_native_rendering_and_preserves_failure
     assert_eq!(failure.index, Some(0));
     assert_eq!(failure.account, Some(ae_types::AccountPublicKey(key)));
     assert_eq!(failure.balance, Some((-1).into()));
-    assert!(dry_run::failure::worker(&failure).is_none());
+    let native = FIXTURE["rows"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| {
+            r["input"]["name"] == "negative_before_bad_call" && r["module"] == "oas_endpoints"
+        })
+        .unwrap();
+    assert_eq!(
+        dry_run::failure::body(dry_run::failure::worker(&failure).unwrap(), 1 << 20).unwrap(),
+        (400, native["result"]["response"]["body"].clone())
+    );
+    let failure = run(
+        &client,
+        view.clone(),
+        std::slice::from_ref(&bad),
+        vec![core::Funding {
+            account: ae_types::AccountPublicKey(key),
+            amount: (-1).into(),
+        }],
+        0,
+    )
+    .await;
+    assert_eq!(failure.kind, worker::Kind::Capacity);
+    assert_eq!(failure.stage, worker::Stage::Rendering);
+    assert!(failure.native_reason.is_none());
     let failure = run(&client, view, &[bad], vec![], 0).await;
     assert_eq!(failure.kind, worker::Kind::Capacity);
     assert_eq!(failure.stage, worker::Stage::Rendering);

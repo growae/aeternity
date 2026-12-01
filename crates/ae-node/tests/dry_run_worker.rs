@@ -187,7 +187,7 @@ async fn production_worker_preserves_native_pipeline_results_profiles_and_retain
     })
     .unwrap();
     let rows = FIXTURE["rows"].as_array().unwrap();
-    assert_eq!(rows.iter().filter(|r| covered(r)).count(), 508);
+    assert_eq!(rows.iter().filter(|r| covered(r)).count(), 512);
     let mut children = 0;
     for (index, row) in rows.iter().enumerate().filter(|(_, r)| covered(r)) {
         for profile in [&FIXTURE["profile"], &FIXTURE["repeat_profile"]] {
@@ -198,8 +198,8 @@ async fn production_worker_preserves_native_pipeline_results_profiles_and_retain
             children += compare(row, profile, &client).await;
         }
     }
-    assert_eq!(children, 904);
-    println!("native comparisons=1016; production children={children}");
+    assert_eq!(children, 912);
+    println!("native comparisons=1024; production children={children}");
     owner.shutdown().await;
 }
 
@@ -211,5 +211,7 @@ mod build;
 mod control;
 #[path = "dry_run_worker/failure.rs"]
 mod failure;
+#[path = "dry_run_worker/funding.rs"]
+mod funding;
 #[path = "dry_run_worker/repository.rs"]
 mod repository;
