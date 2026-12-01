@@ -7,6 +7,8 @@ use std::sync::atomic::Ordering;
 #[cfg(unix)]
 #[path = "../../common/admin_socket.rs"]
 mod admin_socket;
+#[path = "family/beneficiary.rs"]
+mod beneficiary;
 #[path = "family/core.rs"]
 mod core;
 #[cfg(unix)]

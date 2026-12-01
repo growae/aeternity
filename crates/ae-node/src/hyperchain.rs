@@ -113,6 +113,7 @@ pub struct Exit<O> {
     pub production_notices: Vec<production::Notice>,
 }
 struct Controls<O> {
+    beneficiary: Option<ae_sync::chain::hyperchain::beneficiary::Client<O>>,
     importer: Option<Arc<ae_sync::chain::Importer<O>>>,
     parent: Option<ae_sync::chain::hyperchain::parent::Client<O>>,
     pending_key: Option<pending::Client>,
@@ -135,6 +136,18 @@ impl<O> Clone for Handle<O> {
     }
 }
 impl<O> Handle<O> {
+    pub fn beneficiary(
+        &self,
+    ) -> Option<(
+        ae_sync::chain::hyperchain::beneficiary::Client<O>,
+        producer::clock::Client,
+    )> {
+        let controls = self.0.controls.lock().unwrap_or_else(|e| e.into_inner());
+        Some((
+            controls.beneficiary.clone()?,
+            controls.producer.as_ref()?.clock()?,
+        ))
+    }
     pub fn parent_utilities(&self) -> Option<ae_sync::chain::hyperchain::parent::Client<O>> {
         self.0
             .controls
@@ -470,6 +483,7 @@ where
         stop,
         published,
         controls: Mutex::new(Controls {
+            beneficiary: None,
             importer: None,
             parent: None,
             pending_key: None,
@@ -601,6 +615,11 @@ impl<O: MapOrder + Clone + Send + Sync + 'static> Owner<O> {
         self.startup_check(end)?;
         self.phase(Phase::Workers);
         let conductor = self.conductor.as_ref().expect("startup conductor");
+        self.shared
+            .controls
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .beneficiary = Some(conductor.beneficiary());
         self.shared
             .controls
             .lock()
@@ -1031,6 +1050,7 @@ impl<O: MapOrder + Clone + Send + Sync + 'static> Owner<O> {
                 .unwrap_or_else(|e| e.into_inner());
             controls.importer.take();
             controls.parent.take();
+            controls.beneficiary.take();
             controls.pending_key.take();
             controls.producer.take();
             controls.connections.take();

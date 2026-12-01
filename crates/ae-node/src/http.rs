@@ -7,6 +7,7 @@ use tokio::{
 };
 
 mod accounts;
+mod beneficiary;
 mod blocks;
 mod channels;
 mod commitment;

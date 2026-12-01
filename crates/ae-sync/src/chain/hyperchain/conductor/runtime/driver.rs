@@ -60,6 +60,8 @@ impl Driver {
         c.driver_generation = generation;
         c.driver_exited = false;
         let stop = Arc::new(AtomicBool::new(false));
+        let clock = clock::Client::new(&shared, clock, stop.clone(), generation);
+        let previous_clock = c.clock.replace(clock.clone());
         let moved_stop = stop.clone();
         let moved = shared.clone();
         let thread = match thread::Builder::new()
@@ -89,7 +91,11 @@ impl Driver {
                     pause();
                 }
                 while running() {
-                    let (wall, now) = match clock.now() {
+                    let sampled = match clock.clock.lock() {
+                        Ok(clock) => clock.now(),
+                        Err(_) => Err(Error::DriverPanicked),
+                    };
+                    let (wall, now) = match sampled {
                         Ok(time) => time,
                         Err(error) => {
                             lock(&moved.control).driver_failure = Some(error);
@@ -140,6 +146,7 @@ impl Driver {
             Ok(thread) => thread,
             Err(error) => {
                 c.driver_lease = false;
+                c.clock = previous_clock;
                 (c.driver_generation, c.driver_exited, c.driver_failure) = previous;
                 return Err(error.to_string());
             }

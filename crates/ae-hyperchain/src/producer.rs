@@ -113,16 +113,23 @@ pub fn slot_info<
     let first = info.epoch == Value::Integer(1.into());
     let height = if first { 1.into() } else { &info.first - 1 };
     let t0 = host.key_time(&height).map_err(Error::Host)?;
+    epoch_slot(info, now, t0, block_time).ok_or(Error::Badarith)
+}
+
+// Shared arithmetic for production and the read-only beneficiary query. Epoch
+// state, clock and canonical start time are captured by the caller in order.
+pub fn epoch_slot(info: EpochInfo, now: &BigInt, t0: BigInt, block_time: &BigInt) -> Option<Slot> {
     if block_time.is_zero() {
-        return Err(Error::Badarith);
+        return None;
     }
+    let first = info.epoch == Value::Integer(1.into());
     let delta = (now - &t0) / block_time
         + if first {
             BigInt::from(1)
         } else {
             BigInt::from(0)
         };
-    Ok(Slot {
+    Some(Slot {
         epoch: info.epoch.clone(),
         slot: &info.first + &delta,
         t0,

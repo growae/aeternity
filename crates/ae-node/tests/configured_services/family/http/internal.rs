@@ -2,12 +2,16 @@ use super::*;
 use ae_node::http::Target;
 
 pub(super) fn prepared(lab: &Lab, persist: bool, debug: bool) -> node::Prepared {
+    prepared_family(lab, persist, debug, "on_demand")
+}
+pub(super) fn prepared_family(lab: &Lab, persist: bool, debug: bool, kind: &str) -> node::Prepared {
     let config = Configuration::from_value(json!({
         "fork_management":{"network_id":"ae_configured_services"},
         "system":{"dev_mode":true,"custom_prefunded_accs_file":"alloc.json"},
-        "chain":{"persist":persist,"hard_forks":{"1":0,"6":1},"consensus":{"0":{"type":"on_demand"}}},
+        "chain":{"persist":persist,"hard_forks":{"1":0,"6":1},"consensus":{"0":{"type":kind}}},
         "http":{"internal":{"debug_endpoints":debug}}
-    })).unwrap();
+    }))
+    .unwrap();
     let context = Context::new(Directories {
         home: "release".into(),
         data: "data".into(),

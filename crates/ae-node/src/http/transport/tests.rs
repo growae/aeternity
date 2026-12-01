@@ -1,6 +1,52 @@
 use super::*;
 use ae_types::Hash256;
 
+#[test]
+fn beneficiary_route_ignores_queries_after_method_and_debug_authorization() {
+    for v3 in [false, true] {
+        for query in [
+            "",
+            "int-as-string=invalid",
+            "int-as-string=true",
+            "ignored=%zz",
+            "ignored=%FF",
+            "int-as-string&int-as-string=false",
+        ] {
+            let request = Request {
+                method: "GET".into(),
+                path: format!(
+                    "/{}/debug/accounts/beneficiary",
+                    if v3 { "v3" } else { "v2" }
+                ),
+                query: query.into(),
+                headers: Default::default(),
+            };
+            let config = Config {
+                target: super::super::Target::Internal,
+                groups: ["internal".into()].into(),
+                ..Default::default()
+            };
+            assert!(matches!(
+                plan_checked(&request, &config, || Ok(())),
+                Ok((
+                    Operation::Internal {
+                        operation: super::super::internal::Operation::Beneficiary,
+                        ..
+                    },
+                    false
+                ))
+            ));
+            assert_eq!(
+                plan_checked(&request, &config, || Err(Response::empty(403)))
+                    .err()
+                    .unwrap()
+                    .status,
+                403
+            );
+        }
+    }
+}
+
 #[tokio::test]
 async fn original_debug_gate_wire_responses_preserve_configuration_and_preflight_order() {
     use crate::configuration::{
@@ -641,6 +687,7 @@ fn original_full_router_groups_match_every_implemented_route_without_exposing_ot
         "GetCommitmentId",
         "GetPeerCount",
         "GetPeers",
+        "GetNodeBeneficiary",
         "GetStatus",
         "GetSyncStatus",
         "PostTransaction",
@@ -655,13 +702,13 @@ fn original_full_router_groups_match_every_implemented_route_without_exposing_ot
         .into_iter()
         .flat_map(|v| fixture["tables"][v].as_array().unwrap())
         .collect();
-    assert_eq!(implemented.len(), 72);
+    assert_eq!(implemented.len(), 73);
     assert_eq!(
         catalog
             .iter()
             .filter(|op| implemented.contains(&op["id"].as_str().unwrap()))
             .count(),
-        135
+        137
     );
     assert_eq!(fixture["rows"].as_array().unwrap().len(), 280);
     let mut checked = 0;

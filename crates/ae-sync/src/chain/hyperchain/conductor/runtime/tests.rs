@@ -67,6 +67,8 @@ fn blocked_clock_does_not_block_key_recovery_controls_or_quiescence() {
     let release = Release(released);
     let h = runtime.handle();
     until(|| entered.load(Ordering::Acquire));
+    let clock_read = h.clock().unwrap();
+    assert_eq!(clock_read.now(), Err(Error::Backpressured));
     let unknown = old.panic_for_test();
     until(|| h.service_status().consensus.key_generation == 2);
     assert!(unknown.try_result().unwrap().is_err());
@@ -82,6 +84,7 @@ fn blocked_clock_does_not_block_key_recovery_controls_or_quiescence() {
     assert_eq!(h.usage().controls, 64);
     assert!(matches!(client.stop_production(), Err(RequestError::Busy)));
     h.quiesce();
+    assert_eq!(clock_read.now(), Err(Error::Closed));
     until(|| h.quiesced());
     assert!(!h.status().producing && h.status().failure.is_none());
     assert!(matches!(
@@ -99,6 +102,39 @@ fn blocked_clock_does_not_block_key_recovery_controls_or_quiescence() {
     assert!(exit.pool.is_ok() && exit.owner.errors.is_empty());
     drop(tickets);
     assert_eq!(h.usage(), Usage::default());
+}
+
+#[test]
+fn beneficiary_clock_reads_current_time_and_rejects_retired_generations() {
+    let node = Node::new(0);
+    let c = start(&node, false);
+    let clock = Manual(Arc::new(Mutex::new((1000, Instant::now()))));
+    let runtime =
+        Runtime::spawn(c, clock.clone(), settings()).unwrap_or_else(|e| panic!("{}", e.error));
+    let (authority, driver) = runtime.into_parts();
+    let h = authority.handle();
+    let old = h.clock().unwrap();
+    until(|| old.now() == Ok(1000));
+    lock(&clock.0).0 = 2000;
+    until(|| old.now() == Ok(2000));
+    let report = driver.shutdown();
+    assert!(report.exit.is_ok());
+    assert_eq!(old.now(), Err(Error::Closed));
+    let restart = h.session().restart().unwrap();
+    assert_eq!(
+        restart.wait_timeout(Duration::from_secs(5)),
+        Some(Ok(Reply::Applied))
+    );
+    until(|| h.service_status().session_generation == 2);
+    let fresh_clock = Manual(Arc::new(Mutex::new((9000, Instant::now()))));
+    let driver = Driver::spawn(h.clone(), fresh_clock, settings().poll).unwrap();
+    let fresh = h.clock().unwrap();
+    until(|| fresh.now() == Ok(9000));
+    assert_eq!(old.now(), Err(Error::Closed));
+    assert!(!h.status().producing);
+    assert!(driver.shutdown().exit.is_ok());
+    assert!(authority.shutdown().is_ok());
+    assert_eq!(fresh.now(), Err(Error::Closed));
 }
 
 #[test]

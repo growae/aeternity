@@ -177,6 +177,7 @@ struct Controls {
     recovery_policy: bool,
 }
 struct Shared {
+    beneficiary: ae_sync::chain::on_demand::runtime::Beneficiary,
     stop: watch::Sender<bool>,
     published: watch::Sender<Status>,
     controls: Mutex<Controls>,
@@ -189,6 +190,9 @@ pub struct Handle {
     observed: watch::Receiver<Status>,
 }
 impl Handle {
+    pub fn beneficiary(&self) -> ae_sync::chain::on_demand::runtime::Beneficiary {
+        self.shared.beneficiary
+    }
     pub fn request_shutdown(&self) {
         self.shared.stop.send_replace(true);
     }
@@ -476,6 +480,7 @@ where
     let (published, observed) = watch::channel(status.clone());
     let (stop, stopped) = watch::channel(false);
     let shared = Arc::new(Shared {
+        beneficiary: input.beneficiary(),
         stop,
         published,
         controls: Mutex::new(Controls {

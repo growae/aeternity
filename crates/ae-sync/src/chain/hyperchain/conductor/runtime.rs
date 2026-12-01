@@ -4,6 +4,7 @@ use std::{
     thread::{self, JoinHandle},
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
+pub mod clock;
 mod driver;
 mod receipt;
 pub mod supervision;
@@ -89,6 +90,7 @@ struct Control {
     driver_exited: bool,
     driver_failure: Option<Error>,
     driver_work: Option<Ticket>,
+    clock: Option<clock::Client>,
 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Controls {
@@ -122,6 +124,7 @@ impl Shared {
                 driver_exited: false,
                 driver_failure: None,
                 driver_work: None,
+                clock: None,
             }),
             wake: Condvar::new(),
             capacity: Arc::new(Mutex::new(Usage::default())),
@@ -131,6 +134,9 @@ impl Shared {
 #[derive(Clone)]
 pub struct Handle(Arc<Shared>);
 impl Handle {
+    pub fn clock(&self) -> Option<clock::Client> {
+        lock(&self.0.control).clock.clone()
+    }
     pub fn status(&self) -> Status {
         let c = lock(&self.0.control);
         let mut status = c.status.clone();

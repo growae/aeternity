@@ -1,6 +1,6 @@
 // Continuous PoS production and owned child shutdown. Scheduling follows
 // aec_conductor (aeternity fa2a6d7); ISC copyright: repository LICENSE.
-use super::{delivery, eoe, parent, pinning, scoped};
+use super::{beneficiary, delivery, eoe, parent, pinning, scoped};
 use crate::{chain, resilience, votes};
 use ae_chain::{publication, repository as repo};
 use ae_crypto::Ed25519SecretKey;
@@ -250,6 +250,7 @@ struct Services<O: MapOrder + Clone + Send + Sync + 'static> {
     pinning: Option<pinning::Service>,
     consensus: supervision::Supervisor<O>,
     parent_utilities: Option<parent::Client<O>>,
+    beneficiary: beneficiary::Client<O>,
     resilience: Option<resilience::Parent>,
     resilience_worker: Option<resilience::Worker>,
     resilience_config: Option<resilience::Config>,
@@ -485,6 +486,7 @@ impl<O: MapOrder + Clone + Send + Sync + 'static> Conductor<O> {
             parent_length: config.eoe.eoe.host.parent_epoch_length.clone(),
             limits: config.production.inputs,
         };
+        let beneficiary_execution = execution.clone();
         let (importer, accepted) = chain::Importer::new_hyperchain_scoped(
             database.clone(),
             execution,
@@ -493,6 +495,15 @@ impl<O: MapOrder + Clone + Send + Sync + 'static> Conductor<O> {
         )
         .map_err(Error::Importer)?;
         let producer = accepted.producer();
+        let beneficiary = beneficiary::Client::new(
+            &selected,
+            beneficiary_execution,
+            producer.clone(),
+            num_bigint::BigInt::from_bytes_be(
+                num_bigint::Sign::Plus,
+                config.eoe.eoe.block_time.as_bytes(),
+            ),
+        );
         let parent_utilities = metadata
             .map(|(network, accounts, maximum_payload_bytes)| {
                 parent::Client::new(parent::Inputs {
@@ -577,6 +588,7 @@ impl<O: MapOrder + Clone + Send + Sync + 'static> Conductor<O> {
                 pinning,
                 consensus,
                 parent_utilities,
+                beneficiary,
                 resilience,
                 resilience_worker,
                 resilience_config: config.resilience,
@@ -720,6 +732,9 @@ impl<O: MapOrder + Clone + Send + Sync + 'static> Conductor<O> {
     }
     pub fn parent_utilities(&self) -> Option<parent::Client<O>> {
         self.services.parent_utilities.clone()
+    }
+    pub fn beneficiary(&self) -> beneficiary::Client<O> {
+        self.services.beneficiary.clone()
     }
     pub fn pinning(&self) -> Option<pinning::Handle> {
         self.services.pinning.as_ref().map(pinning::Service::handle)

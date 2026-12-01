@@ -90,6 +90,14 @@ impl Mixed {
         result.start();
         result
     }
+    async fn read_consensus(&self) -> ae_protocol::ConsensusAlgorithm {
+        self.importer
+            .current_header(1024, |header| header.algorithm)
+            .unwrap()
+            .wait()
+            .await
+            .unwrap()
+    }
     fn start(&mut self) {
         assert!(self.worker.is_none());
         self.worker = Some(
@@ -212,6 +220,7 @@ async fn startup_and_rollback_use_current_height_and_known_blocks_do_not_switch_
         let switch = if index == 0 { 2 } else { 4 };
         let mut node = Mixed::new(index, switch - 1).await;
         assert_eq!(node.client().status().active_consensus, Cuckoo);
+        assert_eq!(node.read_consensus().await, Cuckoo);
         assert_eq!(
             node.import(switch - 1).await.unwrap().accepted[0].outcome,
             chain::Outcome::Present
@@ -219,6 +228,7 @@ async fn startup_and_rollback_use_current_height_and_known_blocks_do_not_switch_
         assert_eq!(node.client().status().active_consensus, Cuckoo);
         node.import(switch).await.unwrap();
         assert_eq!(node.client().status().active_consensus, OnDemand);
+        assert_eq!(node.read_consensus().await, OnDemand);
         node.stop();
         node.start();
         assert_eq!(node.client().status().active_consensus, OnDemand);
@@ -230,6 +240,7 @@ async fn startup_and_rollback_use_current_height_and_known_blocks_do_not_switch_
             )
             .unwrap();
         node.caught_up();
+        assert_eq!(node.read_consensus().await, Cuckoo);
         assert_eq!(
             node.client().status().active_consensus,
             native_module("rollback", node.fixture.switch, (switch - 1) as u64)

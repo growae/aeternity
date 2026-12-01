@@ -5,6 +5,7 @@ pub struct CurrentHeader {
     pub selected: Current,
     pub version: u32,
     pub network: ae_protocol::NetworkProfile,
+    pub algorithm: ae_protocol::ConsensusAlgorithm,
 }
 
 impl<O: MapOrder + Send + Sync + 'static> Importer<O> {
@@ -33,6 +34,7 @@ impl<O: MapOrder + Send + Sync + 'static> Importer<O> {
             let block = view.require_header(top)?;
             let height = block.common().height;
             let version = block.common().version;
+            let algorithm = view.identity().algorithm_at(height);
             let key = match block {
                 Header::Key(_) => top,
                 Header::Micro(micro) => Hash256(micro.common.previous_key_hash),
@@ -48,6 +50,7 @@ impl<O: MapOrder + Send + Sync + 'static> Importer<O> {
                     height,
                 },
                 version,
+                algorithm,
                 network: context.strategy.network().clone(),
             });
             context.check(&cancel, None)?;

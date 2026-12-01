@@ -395,7 +395,8 @@ fn plan_routed_checked(
                 | Operation::DryRun { .. }
                 | Operation::Construction { .. }
                 | Operation::Internal {
-                    operation: super::internal::Operation::Commitment,
+                    operation: super::internal::Operation::Commitment
+                        | super::internal::Operation::Beneficiary,
                     ..
                 }
         ) {

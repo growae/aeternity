@@ -1,6 +1,8 @@
 use super::*;
 #[path = "http/accounts.rs"]
 mod accounts;
+#[path = "http/beneficiary.rs"]
+mod beneficiary;
 #[path = "http/channels.rs"]
 mod channels;
 #[path = "http/commitment.rs"]

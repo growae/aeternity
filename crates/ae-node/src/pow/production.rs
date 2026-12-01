@@ -46,6 +46,14 @@ pub(super) enum Input {
     },
 }
 impl Input {
+    pub fn beneficiary(&self) -> ae_sync::chain::on_demand::runtime::Beneficiary {
+        match self {
+            Self::Automatic { config, .. } => config
+                .command_beneficiary
+                .unwrap_or_else(|| Ok(config.mining.as_ref().map(|m| m.beneficiary))),
+            Self::Commands { config, .. } => config.controller.beneficiary,
+        }
+    }
     pub fn pending(
         &self,
         limits: pending::Limits,

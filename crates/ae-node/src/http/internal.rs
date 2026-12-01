@@ -16,14 +16,16 @@ pub(super) enum Operation {
     Commitment,
     PeerCount,
     Peers,
+    Beneficiary,
 }
 impl Operation {
-    pub const ALL: [Self; 5] = [
+    pub const ALL: [Self; 6] = [
         Self::NodePublicKey,
         Self::Crash,
         Self::Commitment,
         Self::PeerCount,
         Self::Peers,
+        Self::Beneficiary,
     ];
     pub fn available(self, v3: bool) -> bool {
         self != Self::PeerCount || v3
@@ -38,6 +40,7 @@ impl Operation {
             Self::Commitment => "GetCommitmentId",
             Self::PeerCount => "GetPeerCount",
             Self::Peers => "GetPeers",
+            Self::Beneficiary => "GetNodeBeneficiary",
         }
     }
     pub fn path(self) -> &'static str {
@@ -47,11 +50,14 @@ impl Operation {
             Self::Commitment => "/debug/names/commitment-id",
             Self::PeerCount => "/node/operator/peers/count",
             Self::Peers => "/debug/peers",
+            Self::Beneficiary => "/debug/accounts/beneficiary",
         }
     }
     pub fn tags(self) -> &'static [&'static str] {
         match self {
-            Self::NodePublicKey | Self::Peers => &["internal", "node_info", "debug"],
+            Self::NodePublicKey | Self::Peers | Self::Beneficiary => {
+                &["internal", "node_info", "debug"]
+            }
             Self::Crash => &["internal", "debug"],
             Self::Commitment => &["internal", "name_service", "debug"],
             Self::PeerCount => &["internal", "node-operator"],
@@ -138,6 +144,9 @@ pub(super) async fn query(
     if operation == Operation::Peers {
         return super::peers::query(parent, config, posts, v3, strings).await;
     }
+    if operation == Operation::Beneficiary {
+        return super::beneficiary::query(parent, config, posts, v3).await;
+    }
     let permit = admit(parent.status().ready, posts.updates())?;
     let response = match operation {
         Operation::NodePublicKey => super::key::signing(parent, config)
@@ -147,7 +156,10 @@ pub(super) async fn query(
         // The original request's deliberate badmatch is caught by its own
         // dispatcher. The node and the HTTP listener remain alive.
         Operation::Crash => Response::internal(),
-        Operation::Commitment | Operation::PeerCount | Operation::Peers => {
+        Operation::Commitment
+        | Operation::PeerCount
+        | Operation::Peers
+        | Operation::Beneficiary => {
             unreachable!("bounded query dispatch")
         }
     };

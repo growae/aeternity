@@ -833,6 +833,32 @@
       "required": [
         "reason"
       ]
+    },
+    "GetNodeBeneficiary:200": {
+      "type": "object",
+      "properties": {
+        "pub_key": {
+          "description": "Base58Check encoded tagged pubkey",
+          "type": "string"
+        }
+      },
+      "required": [
+        "pub_key"
+      ]
+    },
+    "GetNodeBeneficiary:404": {
+      "type": "object",
+      "properties": {
+        "reason": {
+          "type": "string"
+        },
+        "error_code": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "reason"
+      ]
     }
   }
 }
