@@ -1,6 +1,8 @@
 // aehttp_dispatch_int and aehttp_helpers, aeternity fa2a6d7. ISC: LICENSE.
 mod budget;
 mod operations;
+mod paying;
+pub use paying::{Authentication, build_paying_for};
 pub mod schema;
 pub(crate) mod service;
 mod stages;
@@ -135,7 +137,24 @@ fn prepare<S: Source, O: MapOrder>(
     source: &mut S,
     config: &Config<'_, O>,
 ) -> Result<Value, Error<S::Error>> {
-    let mut budget = Budget::new(config.limits);
+    prepare_budget(
+        operation,
+        input,
+        undefined,
+        source,
+        config,
+        Budget::new(config.limits),
+    )
+    .map(|(value, _)| value)
+}
+fn prepare_budget<S: Source, O: MapOrder>(
+    operation: Operation,
+    input: &Value,
+    undefined: &BTreeSet<String>,
+    source: &mut S,
+    config: &Config<'_, O>,
+    mut budget: Budget,
+) -> Result<(Value, Budget), Error<S::Error>> {
     budget.input(input, 0)?;
     let input = input.as_object().ok_or_else(internal)?;
     budget.keys(input, config)?;

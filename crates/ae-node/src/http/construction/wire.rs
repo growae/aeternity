@@ -1,5 +1,5 @@
 use super::*;
-fn unsigned<E>(n: BigInt) -> Result<Unsigned, Error<E>> {
+pub(super) fn unsigned<E>(n: BigInt) -> Result<Unsigned, Error<E>> {
     let (sign, bytes) = n.to_bytes_be();
     if sign == Sign::Minus {
         return Err(internal());
@@ -7,7 +7,7 @@ fn unsigned<E>(n: BigInt) -> Result<Unsigned, Error<E>> {
     Unsigned::from_field_bytes(&bytes).map_err(|_| internal())
 }
 impl Builder<'_> {
-    pub(super) fn finish<E>(mut self, op: Operation) -> Result<Value, Error<E>> {
+    pub(super) fn finish<E>(mut self, op: Operation) -> Result<(Value, Budget), Error<E>> {
         let mut version = 1;
         if op == Operation::NameClaim && self.data.contains_key("name_fee") {
             version = 2;
@@ -138,6 +138,6 @@ impl Builder<'_> {
         if let Some(id) = contract {
             result["contract_id"] = id.into();
         }
-        Ok(result)
+        Ok((result, self.budget))
     }
 }

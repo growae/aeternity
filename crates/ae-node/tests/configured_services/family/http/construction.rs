@@ -1,3 +1,5 @@
+#[path = "construction/paying.rs"]
+mod paying;
 use super::*;
 use ae_chain::repository::Read;
 use ae_node::http::{
@@ -113,7 +115,8 @@ fn prepared(lab: &Lab, persist: bool, debug: bool, trees: &Trees) -> node::Prepa
         "system":{"dev_mode":true,"custom_prefunded_accs_file":"alloc.json"},
         "chain":{"persist":persist,"hard_forks":{"1":0,"6":1},"consensus":{"0":{"type":"on_demand"}}},
         "http":{"internal":{"debug_endpoints":debug}}
-    })).unwrap();
+    }))
+    .unwrap();
     let context = Context::new(Directories {
         home: "release".into(),
         data: "data".into(),
@@ -503,12 +506,12 @@ async fn construction_http_debug_gates_precede_body_and_query_validation() {
                 200
             );
         }
-        // PayingFor stays unavailable until authenticated inner construction is implemented.
+        // The authenticated builder uses the same debug gate before validation.
         assert_eq!(
             post(address, "/v3/debug/transactions/paying-for", &json!({}))
                 .await
                 .0,
-            404
+            if debug { 400 } else { 403 }
         );
         assert!(within(running.shutdown()).await.unwrap().status().joined);
     }

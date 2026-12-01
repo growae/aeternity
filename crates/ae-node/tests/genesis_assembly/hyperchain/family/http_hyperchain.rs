@@ -40,6 +40,7 @@ async fn hyperchain_construction_http_reads_bound_nonce_and_contracts_in_both_st
         lab.config = Configuration::from_value(value).unwrap();
         let p = prepare(&lab, Default::default());
         let contracts = p.hyperchain().unwrap().execution().profile.contracts;
+        let network = p.configured().chain().settings().profile().clone();
         let db = p.configured().chain().database().clone();
         assert_eq!(db.is_persistent(), persist);
         let s = settings(&lab, &p, Arc::new(move |_| Ok(Clock::new())));
@@ -87,6 +88,37 @@ async fn hyperchain_construction_http_reads_bound_nonce_and_contracts_in_both_st
                     200,
                     json!({"tx":api::encode(ApiType::Transaction,&expected.encode())})
                 )
+            );
+            let mut inner = body.clone();
+            inner["type"] = json!("SpendTx");
+            inner["version"] = json!(1);
+            inner["nonce"] = json!(1);
+            let mut payload = network.signing_prefix(true);
+            payload.extend(expected.encode());
+            let signature = signer(41).sign(&payload);
+            let mut sponsored = json!({"payer_id":api::encode(ApiType::AccountPubkey,signer(41).public_key().as_ref()),"nonce":1,"fee":0,"tx":{"tx":inner,"signatures":[api::encode(ApiType::Signature,signature.as_ref())]}});
+            let result = construction_post(
+                &server,
+                &format!("/{prefix}/debug/transactions/paying-for"),
+                &sponsored,
+            )
+            .await;
+            assert_eq!(result.0, 200, "{result:?}");
+            let tx = ae_tx::Transaction::decode(
+                &api::decode_as(ApiType::Transaction, result.1["tx"].as_str().unwrap()).unwrap(),
+            )
+            .unwrap();
+            assert_eq!(tx.view().kind(), ae_tx::TransactionKind::PayingFor);
+            assert_eq!(tx.view().inner().unwrap().encode(), expected.encode());
+            sponsored["tx"]["signatures"] = json!([]);
+            assert_eq!(
+                construction_post(
+                    &server,
+                    &format!("/{prefix}/debug/transactions/paying-for"),
+                    &sponsored
+                )
+                .await,
+                (400, json!({"reason":"Inner tx: invalid authentication"}))
             );
             let body = json!({"caller_id":api::encode(ApiType::AccountPubkey,signer(41).public_key().as_ref()),"contract_id":api::encode(ApiType::ContractPubkey,&contracts.staking),"abi_version":3,"amount":0,"fee":0,"gas":1,"gas_price":1,"call_data":api::encode(ApiType::ContractBytearray,&[]),"nonce":1});
             assert_eq!(

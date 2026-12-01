@@ -1,6 +1,6 @@
 // Live aehttp_dispatch_int construction, aeternity fa2a6d7. ISC: LICENSE.
 mod source;
-use super::{Operation, schema};
+use super::schema;
 use crate::{
     http::{Config, post, response::Response},
     runtime,
@@ -20,6 +20,7 @@ use std::{
 pub(crate) struct Bound {
     database: Weak<Database>,
     identity: repo::Identity,
+    network: ae_protocol::NetworkProfile,
 }
 impl Bound {
     pub fn capture(prepared: &runtime::Prepared) -> Self {
@@ -27,6 +28,7 @@ impl Bound {
         Self {
             database: Arc::downgrade(chain.database()),
             identity: chain.identity().clone(),
+            network: chain.settings().profile().clone(),
         }
     }
 }
@@ -52,7 +54,7 @@ pub(in crate::http) struct Completed {
     pool: Option<worker::Client>,
 }
 pub(in crate::http) struct Request {
-    pub operation: Operation,
+    pub endpoint: schema::Endpoint,
     pub v3: bool,
     pub query: String,
     pub body: post::Body,
@@ -77,13 +79,12 @@ pub(in crate::http) async fn submit(
     let pending = reservation
         .submit(move |cancel| {
             let Request {
-                operation,
+                endpoint,
                 v3,
                 query,
                 body,
                 importer,
             } = request;
-            let endpoint = schema::Endpoint::Transaction(operation);
             let raw = match &body {
                 post::Body::Complete(raw) => schema::Body::Complete(raw),
                 post::Body::More(raw) => schema::Body::More(raw),
@@ -100,16 +101,19 @@ pub(in crate::http) async fn submit(
                 .try_acquire_owned()
                 .map_err(|_| Response::unavailable(!updates.is_closed()))?;
             let order = source.order();
-            let result = super::build(
-                operation,
-                &parsed.input,
-                &mut source,
-                &super::Config {
-                    existing_keys: existing_keys(),
-                    order: &order,
-                    limits: super::Limits::default(),
-                },
-            );
+            let construction_config = super::Config {
+                existing_keys: existing_keys(),
+                order: &order,
+                limits: super::Limits::default(),
+            };
+            let result = match endpoint {
+                schema::Endpoint::Transaction(operation) => {
+                    super::build(operation, &parsed.input, &mut source, &construction_config)
+                }
+                schema::Endpoint::PayingFor => {
+                    super::build_paying_for(&parsed.input, &mut source, &construction_config)
+                }
+            };
             drop(update);
             source.check()?;
             let response = match result {

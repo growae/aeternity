@@ -4,6 +4,10 @@ use ae_chain::{account, contract, name, oracle};
 use ae_mempool::pool::accounts::{Limits as PoolLimits, Strategy};
 use ae_state::names::PointerValue;
 use ae_storage::snapshots;
+use ae_tx::{
+    CanonicalTransaction, SignedTransaction, Transaction, TransactionLeaf,
+    channels::SignerRequirement,
+};
 use ae_types::{AccountPublicKey, Id, Unsigned};
 use ae_vm_fate::maps::order::Otp26;
 
@@ -203,5 +207,60 @@ impl Source for Live {
         query: [u8; 32],
     ) -> Result<bool, Failure> {
         self.oracle(state, key, oracle::Kind::Query(query))
+    }
+}
+
+impl crate::http::construction::Authentication for Live {
+    fn authenticate(
+        &mut self,
+        _payer: [u8; 32],
+        signed: &SignedTransaction<Transaction>,
+    ) -> Result<bool, Failure> {
+        // The constructor has decoded an account payer. A fresh native
+        // transaction environment has no inherited generalized-account IDs;
+        // setting its payer selects the sponsored signature domain below.
+        let state = self.view()?;
+        let protocol =
+            repo::point::current_protocol(&state, Default::default()).map_err(|e| match e {
+                repo::Error::ResourceLimit
+                | repo::Error::Trie(ae_trie::Error::ResourceLimit)
+                | repo::Error::Trie(ae_trie::Error::Decode(
+                    ae_codec::rlp::DecodeError::ResourceLimit,
+                )) => SourceError::Capacity,
+                _ => SourceError::Native,
+            })?;
+        self.active()?;
+        let signers = match signed.transaction().view().leaf() {
+            TransactionLeaf::Channel(tx) => {
+                match tx.signer_requirement().map_err(|_| SourceError::Native)? {
+                    SignerRequirement::Accounts(accounts) => accounts,
+                    SignerRequirement::Channel(key) => {
+                        let result = ae_chain::channel::Reader::new(&state, Default::default())
+                            .and_then(|reader| reader.query(key));
+                        self.active()?;
+                        match result {
+                            Ok(channel) => channel.peers().to_vec(),
+                            Err(ae_chain::channel::Error::NotPresent) => return Ok(false),
+                            Err(ae_chain::channel::Error::ResourceLimit) => {
+                                return Err(SourceError::Capacity);
+                            }
+                            Err(_) => return Err(SourceError::Native),
+                        }
+                    }
+                }
+            }
+            leaf => vec![leaf.origin().map_err(|_| SourceError::Native)?],
+        };
+        let valid = ae_tx::verify_signatures(
+            &signed.transaction().encode(),
+            signed.signatures(),
+            &signers,
+            &self.parent.information.construction.network,
+            protocol,
+            true,
+        )
+        .is_ok();
+        self.active()?;
+        Ok(valid)
     }
 }

@@ -20,7 +20,7 @@ fn corpus() -> Value {
     .unwrap();
     unpack(&v["root"], v["values"].as_array().unwrap())
 }
-fn order() -> Otp26 {
+pub(super) fn order() -> Otp26 {
     // These maps have only binary keys, so atom indices cannot affect order.
     Otp26::new(
         WordSize::Bits64,
@@ -33,22 +33,24 @@ fn order() -> Otp26 {
     )
     .unwrap()
 }
-struct Mock {
-    mode: String,
-    trace: Vec<Value>,
-    operational: bool,
-    capacity: bool,
+pub(super) struct Mock {
+    pub(super) mode: String,
+    pub(super) protocol: u32,
+    pub(super) trace: Vec<Value>,
+    pub(super) operational: bool,
+    pub(super) capacity: bool,
 }
 impl Mock {
-    fn new(mode: &str) -> Self {
+    pub(super) fn new(mode: &str) -> Self {
         Self {
             mode: mode.into(),
+            protocol: 6,
             trace: Vec::new(),
             operational: false,
             capacity: false,
         }
     }
-    fn failure(&self) -> Result<(), SourceError<&'static str>> {
+    pub(super) fn failure(&self) -> Result<(), SourceError<&'static str>> {
         if self.operational {
             Err(SourceError::Operational("storage unavailable"))
         } else if self.capacity {
@@ -58,7 +60,7 @@ impl Mock {
         }
     }
 }
-fn hex(v: &[u8]) -> String {
+pub(super) fn hex(v: &[u8]) -> String {
     v.iter().map(|v| format!("{v:02X}")).collect()
 }
 impl Source for Mock {

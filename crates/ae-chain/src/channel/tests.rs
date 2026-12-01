@@ -349,3 +349,89 @@ fn channel_queries_authenticate_roots_keep_snapshots_and_never_traverse_unrelate
         Err(Error::Backend(_))
     ));
 }
+
+#[test]
+fn authentication_top_protocol_requires_bounded_header_and_bound_state_before_signers() {
+    let fixture = fixture();
+    let (db, hash) = database(&fixture["dispatcher"][0]);
+    let view = View::load(db.clone()).unwrap();
+    assert_eq!(
+        point::current_protocol(&view, Default::default()).unwrap(),
+        ae_protocol::Protocol::Roma
+    );
+    for limits in [
+        point::Limits {
+            read_bytes: 1,
+            ..Default::default()
+        },
+        point::Limits {
+            reads: 1,
+            ..Default::default()
+        },
+        point::Limits {
+            value_bytes: 1,
+            ..Default::default()
+        },
+    ] {
+        assert!(matches!(
+            point::current_protocol(&view, limits),
+            Err(repo::Error::ResourceLimit)
+        ));
+    }
+    let mut broken = db.clone();
+    broken.remove(&repo::key(repo::RECORDS, hash.0));
+    assert!(
+        matches!(point::current_protocol(&View::load(broken).unwrap(),Default::default()),Err(repo::Error::Missing(h)) if h==hash)
+    );
+    let mut broken = db.clone();
+    let mut record = view.require_record(hash).unwrap();
+    record.roots.state.accounts = Some(Hash256([7; 32]));
+    broken.put(repo::key(repo::RECORDS, hash.0), record.encode());
+    assert!(matches!(
+        point::current_protocol(&View::load(broken).unwrap(), Default::default()),
+        Err(repo::Error::Corrupt("authentication state binding"))
+    ));
+    // Micro headers must resolve the generation key header, rather than trust
+    // a separately supplied schedule or the micro header's own version.
+    let mut micro_db = db.clone();
+    let mut common = view.require_header(hash).unwrap().common().clone();
+    common.previous_key_hash = hash.0;
+    common.previous_hash = hash.0;
+    let micro = Block::Micro(crate::block::MicroBlock {
+        header: ae_codec::headers::MicroHeader {
+            common,
+            transactions_hash: [0; 32],
+            time: 1,
+            proof_of_fraud: None,
+            signature: [0; 64],
+        },
+        transactions: vec![],
+        proof: None,
+    });
+    let micro_hash = micro.hash().unwrap();
+    micro_db.put(
+        repo::key(repo::BLOCKS, micro_hash.0),
+        micro.encode().unwrap(),
+    );
+    micro_db.put(
+        repo::key(repo::RECORDS, micro_hash.0),
+        view.require_record(hash).unwrap().encode(),
+    );
+    micro_db.put(
+        repo::STATUS.to_vec(),
+        Status {
+            revision: 2,
+            tip: Some(micro_hash),
+        }
+        .encode(),
+    );
+    assert_eq!(
+        point::current_protocol(&View::load(micro_db.clone()).unwrap(), Default::default())
+            .unwrap(),
+        ae_protocol::Protocol::Roma
+    );
+    micro_db.remove(&repo::key(repo::BLOCKS, hash.0));
+    assert!(
+        matches!(point::current_protocol(&View::load(micro_db).unwrap(),Default::default()),Err(repo::Error::Missing(h)) if h==hash)
+    );
+}

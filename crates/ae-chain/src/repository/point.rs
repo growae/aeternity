@@ -115,3 +115,39 @@ pub(crate) fn view_with_config<S: Read>(
     };
     View::load_with_config(source, config)
 }
+
+// aetx_env:tx_env_and_trees_from_top selects the header, then state, then the
+// generation's key header. Authentication uses that key header's protocol.
+pub fn current_protocol<S: Read>(
+    source: &View<S>,
+    limits: Limits,
+) -> Result<ae_protocol::Protocol, repo::Error> {
+    let view = view(source, limits)?;
+    let top = view
+        .status()
+        .tip
+        .ok_or(repo::Error::Corrupt("no top state"))?;
+    let header = view.require_header(top)?;
+    let raw = view
+        .source()
+        .get(&repo::key(repo::RECORDS, top.0))?
+        .ok_or(repo::Error::Missing(top))?;
+    ae_codec::rlp::decode_with_limits(&raw, limits.rlp).map_err(|e| repo::Error::Trie(e.into()))?;
+    let record = repo::Record::decode(&raw)?;
+    if record.roots.state.hash().0 != header.common().state_hash {
+        return Err(repo::Error::Corrupt("authentication state binding"));
+    }
+    let key = match header {
+        ae_codec::headers::Header::Key(key) => key,
+        ae_codec::headers::Header::Micro(micro) => {
+            match view.require_header(Hash256(micro.common.previous_key_hash))? {
+                ae_codec::headers::Header::Key(key) => key,
+                _ => return Err(repo::Error::Corrupt("authentication key header")),
+            }
+        }
+    };
+    key.common
+        .version
+        .try_into()
+        .map_err(|_| repo::Error::Corrupt("authentication protocol"))
+}

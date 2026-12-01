@@ -628,9 +628,9 @@ async fn respond(
     let mut account_pool_credits = None;
     let mut construction_pool_credits = None;
     let result = match &plan {
-        Ok((Operation::Construction { operation, v3 }, _)) => {
+        Ok((Operation::Construction { endpoint, v3 }, _)) => {
             let request = super::construction::service::Request {
-                operation: *operation,
+                endpoint: *endpoint,
                 v3: *v3,
                 query,
                 body: super::post::Body::Complete(Vec::new()),
