@@ -7,10 +7,14 @@ publish.workspace = true
 
 [dependencies]
 num-bigint.workspace = true
+snow.workspace = true
+tokio = { workspace = true, features = ["io-util"] }
+zeroize.workspace = true
 
 [dev-dependencies]
 hex.workspace = true
 serde_json.workspace = true
+tokio = { workspace = true, features = ["test-util"] }
 
 [lints]
 workspace = true

@@ -31,6 +31,9 @@ dependencies = [
  "hex",
  "num-bigint",
  "serde_json",
+ "snow",
+ "tokio",
+ "zeroize",
 ]
 
 [[package]]
