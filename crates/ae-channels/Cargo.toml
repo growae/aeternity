@@ -6,6 +6,8 @@ rust-version.workspace = true
 publish.workspace = true
 
 [dependencies]
+ae-execution.workspace = true
+ae-types.workspace = true
 num-bigint.workspace = true
 snow.workspace = true
 tokio = { workspace = true, features = ["io-util"] }

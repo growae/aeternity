@@ -1,0 +1,566 @@
+// aesc_fsm initial attachment/open/accept stages, aeternity fa2a6d7.
+// Copyright (c) 2018, Aeternity Anstalt. ISC notice: LICENSE.
+use crate::{
+    admission,
+    codec::{self, Message},
+    listener::manager,
+    noise::{
+        self,
+        connection::Connection,
+        session::{self, Budget, Received, Session},
+    },
+    routing,
+};
+use ae_execution::channels::state::{Initial, State};
+use ae_types::{AccountPublicKey, Unsigned};
+use num_bigint::{BigInt, Sign};
+use std::{collections::VecDeque, future::Future, net::SocketAddr, time::Duration};
+use tokio::{
+    net::TcpStream,
+    time::{Instant, timeout_at},
+};
+
+#[derive(Debug)]
+pub enum Error {
+    Admission(admission::Error),
+    Listener(manager::Error),
+    Routing(routing::Error),
+    State(ae_execution::channels::state::Error),
+    Connection(noise::connection::Error),
+    Session(session::Error),
+    Codec(codec::Error),
+    Io(std::io::Error),
+    Configuration,
+    Timeout,
+    Closed,
+    Capacity,
+    Lookup,
+    WrongTemporaryId,
+    ChainHashMismatch,
+    Protocol,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Strategy {
+    Plain,
+    TxFee,
+}
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AttachmentError {
+    ResponderKeyMismatch,
+    InitiatorKeyMismatch,
+    Unrecognized,
+}
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Attachment {
+    Accepted,
+    CheckAccount([u8; 32]),
+}
+pub fn check_attachment(
+    initiator: routing::Initiator,
+    responder: [u8; 32],
+    query: routing::Query,
+) -> Result<Attachment, AttachmentError> {
+    let routing::Query::Open {
+        initiator: peer,
+        responder: other,
+        ..
+    } = query
+    else {
+        return Err(AttachmentError::Unrecognized);
+    };
+    if other != responder {
+        return Err(AttachmentError::ResponderKeyMismatch);
+    }
+    match initiator {
+        routing::Initiator::Any => Ok(Attachment::CheckAccount(peer)),
+        routing::Initiator::Exact(expected) if expected == peer => Ok(Attachment::Accepted),
+        _ => Err(AttachmentError::InitiatorKeyMismatch),
+    }
+}
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Depth {
+    pub strategy: Strategy,
+    pub value: Unsigned,
+}
+impl Depth {
+    fn default_for(strategy: Strategy) -> Self {
+        Self {
+            strategy,
+            value: match strategy {
+                Strategy::Plain => 3.into(),
+                Strategy::TxFee => 10.into(),
+            },
+        }
+    }
+}
+#[derive(Debug, Clone, Default)]
+pub struct Preference {
+    pub strategy: Option<Strategy>,
+    pub value: Option<Unsigned>,
+}
+impl Preference {
+    pub fn normalize(&self, role: noise::Role) -> Option<Depth> {
+        if self.strategy.is_none() && self.value.is_none() && role == noise::Role::Initiator {
+            return None;
+        }
+        let mut depth = Depth::default_for(self.strategy.unwrap_or(Strategy::TxFee));
+        if let Some(value) = &self.value {
+            depth.value = value.clone();
+        }
+        Some(depth)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Terms {
+    pub initiator: [u8; 32],
+    pub responder: [u8; 32],
+    pub initiator_amount: Unsigned,
+    pub responder_amount: Unsigned,
+    pub push_amount: Unsigned,
+    pub channel_reserve: Unsigned,
+    pub lock_period: Unsigned,
+}
+impl Terms {
+    fn initial(&self) -> Initial {
+        Initial {
+            initiator: AccountPublicKey(self.initiator),
+            responder: AccountPublicKey(self.responder),
+            initiator_amount: self.initiator_amount.clone(),
+            responder_amount: self.responder_amount.clone(),
+            push_amount: self.push_amount.clone(),
+        }
+    }
+}
+#[derive(Debug, Clone)]
+pub struct Setup {
+    pub chain_hash: [u8; 32],
+    pub terms: Terms,
+    pub minimum_depth: Preference,
+}
+
+// These are the native opening checks, not account admission, signature
+// authentication, funding validation or a declaration that the channel is open.
+pub struct Negotiation {
+    chain: [u8; 32],
+    temporary: Option<[u8; 32]>,
+    terms: Terms,
+    depth: Option<Depth>,
+    ledger: State,
+}
+impl Negotiation {
+    pub fn new(setup: Setup, role: noise::Role) -> Result<Self, Error> {
+        let ledger = State::new(&setup.terms.initial()).map_err(Error::State)?;
+        Ok(Self {
+            chain: setup.chain_hash,
+            temporary: None,
+            terms: setup.terms,
+            depth: setup.minimum_depth.normalize(role),
+            ledger,
+        })
+    }
+    pub fn ledger(&self) -> &State {
+        &self.ledger
+    }
+    pub fn ledger_mut(&mut self) -> &mut State {
+        &mut self.ledger
+    }
+    pub fn terms(&self) -> &Terms {
+        &self.terms
+    }
+    pub fn depth(&self) -> Option<&Depth> {
+        self.depth.as_ref()
+    }
+    pub fn temporary_id(&self) -> Option<[u8; 32]> {
+        self.temporary
+    }
+    pub fn open(&mut self, temporary: [u8; 32]) -> Message<'_> {
+        self.temporary = Some(temporary);
+        Message::ChannelOpen(codec::Open {
+            chain_hash: &self.chain,
+            temporary_channel_id: self.temporary.as_ref().expect("set above"),
+            lock_period: number(&self.terms.lock_period),
+            push_amount: number(&self.terms.push_amount),
+            initiator_amount: number(&self.terms.initiator_amount),
+            responder_amount: number(&self.terms.responder_amount),
+            channel_reserve: number(&self.terms.channel_reserve),
+            initiator: &self.terms.initiator,
+            responder: &self.terms.responder,
+        })
+    }
+    pub fn receive_open(&mut self, message: &codec::Open<'_>) -> Result<(), Error> {
+        if message.chain_hash != self.chain {
+            return Err(Error::ChainHashMismatch);
+        }
+        let terms = Terms {
+            initiator: id(message.initiator)?,
+            responder: id(message.responder)?,
+            initiator_amount: unsigned(&message.initiator_amount)?,
+            responder_amount: unsigned(&message.responder_amount)?,
+            push_amount: unsigned(&message.push_amount)?,
+            channel_reserve: unsigned(&message.channel_reserve)?,
+            lock_period: unsigned(&message.lock_period)?,
+        };
+        let temporary = id(message.temporary_channel_id)?;
+        // Native check_open_msg replaces the options, but keeps the ledger
+        // initialized before receipt (including wildcard initialization).
+        self.terms = terms;
+        self.temporary = Some(temporary);
+        Ok(())
+    }
+    pub fn accept(&self) -> Result<Message<'_>, Error> {
+        let depth = self.depth.as_ref().ok_or(Error::Protocol)?;
+        Ok(Message::ChannelAccept(codec::Accept {
+            chain_hash: &self.chain,
+            temporary_channel_id: self.temporary.as_ref().ok_or(Error::Protocol)?,
+            minimum_depth: number(&depth.value),
+            minimum_depth_strategy: Some(match depth.strategy {
+                Strategy::Plain => codec::MinimumDepthStrategy::Undefined,
+                Strategy::TxFee => codec::MinimumDepthStrategy::TxFee,
+            }),
+            initiator_amount: number(&self.terms.initiator_amount),
+            responder_amount: number(&self.terms.responder_amount),
+            channel_reserve: number(&self.terms.channel_reserve),
+            initiator: &self.terms.initiator,
+            responder: &self.terms.responder,
+        }))
+    }
+    pub fn receive_accept(&mut self, message: &codec::Accept<'_>) -> Result<(), Error> {
+        if self.temporary.as_ref().map(|v| v.as_slice()) != Some(message.temporary_channel_id) {
+            return Err(Error::WrongTemporaryId);
+        }
+        if message.chain_hash != self.chain {
+            return Err(Error::ChainHashMismatch);
+        }
+        if self.depth.is_none() {
+            self.depth = Some(
+                if message.minimum_depth_strategy == Some(codec::MinimumDepthStrategy::TxFee)
+                    && message.minimum_depth.sign() != Sign::Minus
+                {
+                    Depth {
+                        strategy: Strategy::TxFee,
+                        value: unsigned(&message.minimum_depth)?,
+                    }
+                } else {
+                    Depth::default_for(Strategy::TxFee)
+                },
+            );
+        }
+        // Accept amounts and participant fields are not adopted by the native
+        // initiator. Later signed-transaction checks have their own boundary.
+        Ok(())
+    }
+}
+fn number(n: &Unsigned) -> BigInt {
+    BigInt::from_bytes_be(Sign::Plus, n.as_bytes())
+}
+fn unsigned(n: &BigInt) -> Result<Unsigned, Error> {
+    if n.sign() == Sign::Minus {
+        return Err(Error::Protocol);
+    }
+    Unsigned::from_field_bytes(&n.to_bytes_be().1).map_err(|_| Error::Protocol)
+}
+fn id(bytes: &[u8]) -> Result<[u8; 32], Error> {
+    bytes.try_into().map_err(|_| Error::Protocol)
+}
+
+#[derive(Debug, Clone)]
+pub struct Config {
+    pub connect_timeout: Duration,
+    pub accept_timeout: Duration,
+    pub idle_timeout: Duration,
+    pub keep_running: bool,
+    pub postponed_messages: usize,
+    pub prologue: Vec<u8>,
+    pub codec: codec::Limits,
+    pub session: session::Config,
+}
+impl Default for Config {
+    fn default() -> Self {
+        Self {
+            connect_timeout: Duration::from_secs(10),
+            accept_timeout: Duration::from_secs(120),
+            idle_timeout: Duration::from_secs(600),
+            keep_running: false,
+            postponed_messages: 64,
+            prologue: vec![],
+            codec: Default::default(),
+            session: Default::default(),
+        }
+    }
+}
+impl Config {
+    fn validate(&self) -> Result<(), Error> {
+        if self.postponed_messages == 0
+            || self.postponed_messages > 65536
+            || self.prologue.len() > noise::MAX_PROLOGUE
+        {
+            return Err(Error::Configuration);
+        }
+        for duration in [self.connect_timeout, self.accept_timeout, self.idle_timeout] {
+            if duration.is_zero() || Instant::now().checked_add(duration).is_none() {
+                return Err(Error::Configuration);
+            }
+        }
+        self.session.validate().map_err(Error::Session)
+    }
+}
+fn until(duration: Duration, overall: Instant) -> Instant {
+    Instant::now()
+        .checked_add(duration)
+        .unwrap_or(overall)
+        .min(overall)
+}
+fn admit(admission: &admission::Admission) -> Result<admission::Owner, Error> {
+    let owner = admission.owner().map_err(Error::Admission)?;
+    owner.allow_new().map_err(Error::Admission)?;
+    Ok(owner)
+}
+
+// An Accepted value keeps all phase resources owned. Dropping the future or
+// this value closes its session and releases admission/listener ownership.
+pub struct Accepted {
+    session: Session,
+    data: Negotiation,
+    postponed: VecDeque<Received>,
+    role: noise::Role,
+    _listener: Option<manager::Lease>,
+    _admission: admission::Owner,
+}
+impl Accepted {
+    pub fn negotiation(&self) -> &Negotiation {
+        &self.data
+    }
+    pub fn negotiation_mut(&mut self) -> &mut Negotiation {
+        &mut self.data
+    }
+    pub fn role(&self) -> noise::Role {
+        self.role
+    }
+    pub fn handshake_hash(&self) -> [u8; 64] {
+        *self.session.handshake_hash()
+    }
+    pub fn sender(&self) -> session::Sender {
+        self.session.sender()
+    }
+    pub async fn receive(&mut self) -> Option<Received> {
+        if let Some(frame) = self.postponed.pop_front() {
+            Some(frame)
+        } else {
+            self.session.receive().await
+        }
+    }
+    pub async fn shutdown(self) {
+        self.session.shutdown().await;
+    }
+}
+
+pub async fn connect(
+    address: SocketAddr,
+    temporary: [u8; 32],
+    setup: Setup,
+    admission: &admission::Admission,
+    budget: Budget,
+    config: Config,
+    deadline: Instant,
+) -> Result<Accepted, Error> {
+    let owner = admit(admission)?;
+    config.validate()?;
+    let mut data = Negotiation::new(setup, noise::Role::Initiator)?;
+    let connect_deadline = until(config.connect_timeout, deadline);
+    let socket = timeout_at(connect_deadline, TcpStream::connect(address))
+        .await
+        .map_err(|_| Error::Timeout)?
+        .map_err(Error::Io)?;
+    let connection = Connection::handshake(
+        socket,
+        noise::Role::Initiator,
+        &config.prologue,
+        config.codec,
+        connect_deadline,
+    )
+    .await
+    .map_err(Error::Connection)?;
+    let mut session = Session::spawn(connection, budget, config.session).map_err(Error::Session)?;
+    let mut event_deadline = until(config.accept_timeout, deadline);
+    session
+        .sender()
+        .try_send(&data.open(temporary), event_deadline)
+        .map_err(Error::Session)?
+        .wait()
+        .await
+        .map_err(Error::Session)?;
+    let mut postponed = VecDeque::new();
+    loop {
+        let frame = timeout_at(event_deadline, session.receive())
+            .await
+            .map_err(|_| Error::Timeout)?
+            .ok_or(Error::Closed)?;
+        match frame.message().map_err(Error::Codec)? {
+            Message::ChannelAccept(message) => {
+                if let Err(error) = data.receive_accept(&message) {
+                    if matches!(error, Error::ChainHashMismatch) {
+                        let message = Message::Error(codec::Data {
+                            channel_id: &temporary,
+                            data: b"chain_hash_mismatch",
+                        });
+                        if let Ok(ticket) = session.sender().try_send(&message, event_deadline) {
+                            let _ = ticket.wait().await;
+                        }
+                    }
+                    return Err(error);
+                }
+                drop(frame);
+                return Ok(Accepted {
+                    session,
+                    data,
+                    postponed,
+                    role: noise::Role::Initiator,
+                    _listener: None,
+                    _admission: owner,
+                });
+            }
+            // on_chain_id is undefined during opening, so every wire in-band
+            // message fails the native channel-ID check and is ignored.
+            Message::Inband { .. } => {}
+            _ => {
+                if postponed.len() >= config.postponed_messages {
+                    return Err(Error::Capacity);
+                }
+                postponed.push_back(frame);
+            }
+        }
+        event_deadline = until(config.accept_timeout, deadline);
+    }
+}
+
+pub struct Responder {
+    registration: routing::Registration,
+    lease: manager::Lease,
+    owner: admission::Owner,
+    setup: Setup,
+    data: Option<Negotiation>,
+    config: Config,
+    initiator: routing::Initiator,
+}
+impl Responder {
+    pub fn listen(
+        address: SocketAddr,
+        initiator: routing::Initiator,
+        mut setup: Setup,
+        admission: &admission::Admission,
+        listeners: &manager::Handle,
+        router: &routing::Router,
+        config: Config,
+    ) -> Result<Self, Error> {
+        let owner = admit(admission)?;
+        config.validate()?;
+        let lease = listeners.acquire(address).map_err(Error::Listener)?;
+        let registration = router
+            .register(routing::Key::Open {
+                responder: setup.terms.responder,
+                initiator,
+                port: lease.local_addr().port(),
+            })
+            .map_err(Error::Routing)?;
+        let data = match initiator {
+            routing::Initiator::Exact(key) => {
+                setup.terms.initiator = key;
+                Some(Negotiation::new(setup.clone(), noise::Role::Responder)?)
+            }
+            routing::Initiator::Any => None,
+        };
+        Ok(Self {
+            registration,
+            lease,
+            owner,
+            setup,
+            data,
+            config,
+            initiator,
+        })
+    }
+    pub fn local_addr(&self) -> SocketAddr {
+        self.lease.local_addr()
+    }
+    pub async fn wait<F, Fut>(
+        mut self,
+        mut account_exists: F,
+        deadline: Instant,
+    ) -> Result<Accepted, Error>
+    where
+        F: FnMut([u8; 32]) -> Fut,
+        Fut: Future<Output = Result<bool, Error>>,
+    {
+        loop {
+            let event_deadline = until(self.config.idle_timeout, deadline);
+            let request = tokio::select! {
+                _=self.lease.closed()=>return Err(Error::Closed),
+                request=timeout_at(event_deadline,self.registration.receive())=>match request {
+                    Ok(Some(request))=>request,
+                    Ok(None)=>return Err(Error::Closed),
+                    Err(_) if self.config.keep_running && Instant::now()<deadline=>continue,
+                    Err(_)=>return Err(Error::Timeout),
+                }
+            };
+            let attachment =
+                match check_attachment(self.initiator, self.setup.terms.responder, request.query())
+                {
+                    Ok(attachment) => attachment,
+                    Err(_) => {
+                        request.reject(routing::Rejection::InvalidAttach);
+                        continue;
+                    }
+                };
+            if let Attachment::CheckAccount(initiator) = attachment {
+                if !timeout_at(event_deadline, account_exists(initiator))
+                    .await
+                    .map_err(|_| Error::Timeout)??
+                {
+                    request.reject(routing::Rejection::InvalidAttach);
+                    continue;
+                }
+                self.setup.terms.initiator = initiator;
+            }
+            let attached = timeout_at(
+                event_deadline,
+                self.registration
+                    .accept(request)
+                    .map_err(Error::Routing)?
+                    .wait(),
+            )
+            .await
+            .map_err(|_| Error::Timeout)?
+            .map_err(Error::Routing)?;
+            let mut data = match self.data.take() {
+                Some(data) => data,
+                None => Negotiation::new(self.setup, noise::Role::Responder)?,
+            };
+            let Message::ChannelOpen(open) = attached.first.message().map_err(Error::Codec)? else {
+                return Err(Error::Protocol);
+            };
+            data.receive_open(&open)?;
+            drop(attached.first);
+            attached
+                .session
+                .sender()
+                .try_send(&data.accept()?, event_deadline)
+                .map_err(Error::Session)?
+                .wait()
+                .await
+                .map_err(Error::Session)?;
+            return Ok(Accepted {
+                session: attached.session,
+                data,
+                postponed: VecDeque::new(),
+                role: noise::Role::Responder,
+                _listener: Some(self.lease),
+                _admission: self.owner,
+            });
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests;
