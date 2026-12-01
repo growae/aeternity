@@ -480,3 +480,61 @@ fn native_enabled_direction_limits_preserve_separate_operational_connection_capa
         limits
     );
 }
+
+#[test]
+fn bounded_analytics_snapshots_preflight_and_retain_credits_across_cancel_and_shutdown() {
+    let worker = Worker::spawn(Config {
+        enabled: true,
+        limits: Limits {
+            retained_bytes: 4096,
+            ..Default::default()
+        },
+    })
+    .unwrap();
+    let client = worker.client();
+    client
+        .log(announcement(7, true), None)
+        .unwrap()
+        .blocking_wait()
+        .unwrap();
+    assert!(matches!(
+        client.snapshot_bounded(0, 4096).unwrap().blocking_wait(),
+        Err(Error::Limit)
+    ));
+    assert!(matches!(
+        client.snapshot_bounded(1, 128).unwrap().blocking_wait(),
+        Err(Error::Limit)
+    ));
+    assert_eq!(client.info().snapshot_bytes, 0);
+    let held = client
+        .snapshot_bounded(1, 4096)
+        .unwrap()
+        .blocking_wait()
+        .unwrap();
+    assert_eq!(held.value.stats.len(), 1);
+    assert!(matches!(client.snapshot_bounded(1, 4096), Err(Error::Busy)));
+    assert_eq!(client.info().snapshot_bytes, 4096);
+    assert_eq!(client.info().pending, 0);
+    drop(held);
+    let (entered, release) = worker::pause(&client);
+    entered.recv().unwrap();
+    let ticket = client.snapshot_bounded(1, 4096).unwrap();
+    drop(ticket);
+    assert_eq!(client.info().snapshot_bytes, 4096);
+    release.send(()).unwrap();
+    client.snapshot().unwrap().blocking_wait().unwrap();
+    assert_eq!(client.info().snapshots, 0);
+    let held = client
+        .snapshot_bounded(1, 4096)
+        .unwrap()
+        .blocking_wait()
+        .unwrap();
+    worker.shutdown().unwrap();
+    assert_eq!(client.info().snapshot_bytes, 4096);
+    assert!(matches!(
+        client.snapshot_bounded(1, 4096),
+        Err(Error::Closed)
+    ));
+    drop(held);
+    assert_eq!(client.info().snapshot_bytes, 0);
+}

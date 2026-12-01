@@ -197,6 +197,18 @@ impl Drop for Owner {
     }
 }
 impl Client {
+    pub(crate) fn peer_analytics_enabled(&self) -> Result<bool, Error> {
+        let shared = self.0.upgrade().ok_or(Error::Closed)?;
+        let state = shared.lock()?;
+        // This schema-validated boolean cannot contain setup variables. Read
+        // only its user/schema value, without cloning or expanding the entire
+        // configuration, or falling back to application environment settings.
+        Ok(state
+            .configuration
+            .get_or_schema_default(&["sync", "peer_analytics"])
+            .and_then(serde_json::Value::as_bool)
+            .unwrap_or(false))
+    }
     // Reserve the cache through validation, joined replacement and recovery.
     // Already accepted patches precede this fence; later patches are rejected.
     pub fn begin_transition(&self) -> Result<Transition, Error> {

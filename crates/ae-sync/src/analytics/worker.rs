@@ -39,6 +39,8 @@ pub struct Info {
     pub joined: bool,
     pub pending: usize,
     pub pending_bytes: usize,
+    pub snapshots: usize,
+    pub snapshot_bytes: usize,
     pub peers: usize,
     pub probes: usize,
     pub submitted: u64,
@@ -72,6 +74,12 @@ struct Log {
 enum Command {
     Log(Box<Log>),
     Snapshot(oneshot::Sender<Result<Snapshot, Error>>),
+    BoundedSnapshot {
+        entries: usize,
+        bytes: usize,
+        credits: SnapshotCredits,
+        reply: oneshot::Sender<Result<RetainedSnapshot, Error>>,
+    },
     Sweep(oneshot::Sender<Result<usize, Error>>),
     #[cfg(test)]
     Pause(
@@ -90,7 +98,27 @@ pub struct Client {
     shared: Arc<Shared>,
     commands: mpsc::UnboundedSender<Queued>,
 }
+// Separate retained-output accounting: queued, executing and delivered reads
+// keep their reservation until their last owner drops it, including cancellation.
+pub struct RetainedSnapshot {
+    pub value: Snapshot,
+    _credits: SnapshotCredits,
+}
+struct SnapshotCredits {
+    shared: Arc<Shared>,
+    bytes: usize,
+}
+impl Drop for SnapshotCredits {
+    fn drop(&mut self) {
+        let mut info = self.shared.lock();
+        info.snapshots -= 1;
+        info.snapshot_bytes -= self.bytes;
+    }
+}
 impl Client {
+    pub fn same_owner(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.shared, &other.shared)
+    }
     pub fn info(&self) -> Info {
         self.shared.lock().clone()
     }
@@ -126,12 +154,15 @@ impl Client {
             return Err(Error::Busy);
         }
         let (tx, rx) = oneshot::channel();
-        self.commands
-            .send(Queued {
-                bytes,
-                command: make(tx),
-            })
-            .map_err(|_| Error::Closed)?;
+        if let Err(error) = self.commands.send(Queued {
+            bytes,
+            command: make(tx),
+        }) {
+            // A retained snapshot owns credits protected by the same lock.
+            drop(s);
+            drop(error);
+            return Err(Error::Closed);
+        }
         s.pending += 1;
         s.pending_bytes += bytes;
         s.submitted = s.submitted.saturating_add(1);
@@ -160,6 +191,43 @@ impl Client {
     }
     pub fn snapshot(&self) -> Result<Ticket<Snapshot>, Error> {
         self.submit(64, Command::Snapshot)
+    }
+    pub fn snapshot_bounded(
+        &self,
+        entries: usize,
+        bytes: usize,
+    ) -> Result<Ticket<RetainedSnapshot>, Error> {
+        {
+            let mut info = self.shared.lock();
+            if !info.accepting {
+                return Err(Error::Closed);
+            }
+            if bytes == 0 || bytes > self.shared.limits.retained_bytes {
+                return Err(Error::Limit);
+            }
+            if info.snapshots >= self.shared.limits.requests
+                || bytes
+                    > self
+                        .shared
+                        .limits
+                        .retained_bytes
+                        .saturating_sub(info.snapshot_bytes)
+            {
+                return Err(Error::Busy);
+            }
+            info.snapshots += 1;
+            info.snapshot_bytes += bytes;
+        }
+        let credits = SnapshotCredits {
+            shared: self.shared.clone(),
+            bytes,
+        };
+        self.submit(64, |reply| Command::BoundedSnapshot {
+            entries,
+            bytes,
+            credits,
+            reply,
+        })
     }
     pub fn sweep(&self) -> Result<Ticket<usize>, Error> {
         self.submit(64, Command::Sweep)
@@ -340,6 +408,10 @@ async fn run(
                             (result.as_ref().err().cloned(),Box::new(move||{let _=reply.send(result);}))
                         },
                         Command::Snapshot(reply)=>{let snapshot=engine.snapshot();(None,Box::new(move||{let _=reply.send(Ok(snapshot));}))},
+                        Command::BoundedSnapshot{entries,bytes,credits,reply}=>{
+                            let result=if reply.is_closed(){Err(Error::Closed)}else{engine.snapshot_bounded(entries,bytes).map(|value|RetainedSnapshot{value,_credits:credits})};
+                            (result.as_ref().err().cloned(),Box::new(move||{let _=reply.send(result);}))
+                        },
                         Command::Sweep(reply)=>{let removed=engine.sweep();(None,Box::new(move||{let _=reply.send(Ok(removed));}))},
                         #[cfg(test)]
                         Command::Pause(entered,release)=>{let _=entered.send(());let _=release.recv();(None,Box::new(||{}))},

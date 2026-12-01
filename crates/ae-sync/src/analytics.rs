@@ -4,7 +4,7 @@ use std::{collections::BTreeMap, time::Duration};
 mod state;
 mod worker;
 pub use state::{Engine, Snapshot, Value};
-pub use worker::{Client, Info, Owner, Ticket, Worker};
+pub use worker::{Client, Info, Owner, RetainedSnapshot, Ticket, Worker};
 
 pub const VERSION_AGE_SECONDS: i64 = 3600;
 pub const SWEEP_AGE_SECONDS: i64 = 86400;

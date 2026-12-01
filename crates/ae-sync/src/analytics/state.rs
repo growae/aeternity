@@ -84,6 +84,26 @@ impl Engine {
             pending: self.pending.len(),
         }
     }
+    pub fn snapshot_bounded(&self, entries: usize, bytes: usize) -> Result<Snapshot, Error> {
+        if self.stats.len() > entries {
+            return Err(Error::Limit);
+        }
+        // Preflight before the map, vectors or arbitrary-width numbers clone.
+        let mut total = 128usize;
+        for stat in self.stats.values() {
+            total = total
+                .checked_add(stat.bytes())
+                .and_then(|n| n.checked_add(3 * std::mem::size_of::<(PeerPublicKey, Stat)>() + 128))
+                .ok_or(Error::Limit)?;
+            if total > bytes {
+                return Err(Error::Limit);
+            }
+        }
+        if total > bytes {
+            return Err(Error::Limit);
+        }
+        Ok(self.snapshot())
+    }
     pub fn retained_bytes(&self) -> usize {
         self.stats.values().map(Stat::bytes).sum::<usize>() + self.pending.len() * 64
     }

@@ -947,3 +947,5 @@ async fn application_metrics_outlive_hyperchain_connections_in_all_modes() {
 
 #[path = "family/check_transaction.rs"]
 mod check_transaction;
+#[path = "family/network_status.rs"]
+mod network_status;

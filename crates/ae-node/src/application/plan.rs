@@ -303,6 +303,7 @@ impl Assembly {
         .map_err(|e| Error::at("network configuration", e))?;
         node.configure_optional_network(&resolved, &mut settings)
             .map_err(|e| Error::at("optional network configuration", e))?;
+        node.retain_http_configuration(storage.configuration());
         settings.retain_peer_configuration(Arc::new(storage.configuration()));
         node.configure_discovery(&resolved, &mut settings)
             .map_err(|e| Error::at("discovery configuration", e))?;

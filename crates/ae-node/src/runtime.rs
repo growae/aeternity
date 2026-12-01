@@ -25,6 +25,8 @@ mod configuration;
 mod launch;
 mod metrics;
 pub(crate) struct Information {
+    pub configuration: Option<crate::configuration::updates::Client>,
+    pub peer_analytics_enabled: Result<bool, crate::configuration::resolution::Error>,
     pub construction: http::construction::service::Bound,
     pub dry_run: Arc<http::dry_run::service::Bound>,
     pub gas_reporting: Result<
@@ -99,8 +101,18 @@ enum PreparedInner {
     Pow(Box<configured_pow::Prepared>),
     Hyperchain(Box<hc::Prepared>),
 }
-pub struct Prepared(PreparedInner, Option<observe::statsd::Settings>);
+pub struct Prepared(
+    PreparedInner,
+    Option<observe::statsd::Settings>,
+    Option<crate::configuration::updates::Client>,
+);
 impl Prepared {
+    pub(crate) fn retain_http_configuration(
+        &mut self,
+        client: crate::configuration::updates::Client,
+    ) {
+        self.2 = Some(client);
+    }
     pub fn new(open: configured::Open, config: Preparation) -> Result<Self, Box<PrepareFailure>> {
         if !crate::bootstrap::supports_runtime_schedule(open.chain().settings()) {
             return Err(Box::new(PrepareFailure {
@@ -134,7 +146,7 @@ impl Prepared {
                     )
                 });
                 configured_pow::Prepared::try_new(open, rules, p.importer, p.snapshots)
-                    .map(|p| Self(PreparedInner::Pow(Box::new(p)), None))
+                    .map(|p| Self(PreparedInner::Pow(Box::new(p)), None, None))
                     .map_err(|f| {
                         Box::new(PrepareFailure {
                             error: PrepareError::Pow(f.error),
@@ -143,7 +155,7 @@ impl Prepared {
                     })
             }
             Family::Hyperchain => hc::Prepared::new(open, config.hyperchain)
-                .map(|p| Self(PreparedInner::Hyperchain(Box::new(p)), None))
+                .map(|p| Self(PreparedInner::Hyperchain(Box::new(p)), None, None))
                 .map_err(|f| {
                     Box::new(PrepareFailure {
                         error: PrepareError::Hyperchain(f.error),

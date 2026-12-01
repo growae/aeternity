@@ -100,6 +100,26 @@ async fn cache_serializes_writers_retains_worker_state_and_closes_with_storage()
             snapshot.configuration.user_map()["sync"]["sync_allowed_height_from_top"],
             12
         );
+        // The child restart acknowledgement precedes publication of the
+        // enclosing application's readiness. Wait for that exact generation.
+        let generation = workers.status().resilience_generation;
+        let mut root = running.handle();
+        tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                let status = root.pow().unwrap().status();
+                if status.ready
+                    && status
+                        .workers
+                        .as_ref()
+                        .is_some_and(|w| w.resilience_generation == generation)
+                {
+                    break;
+                }
+                root.changed().await.unwrap();
+            }
+        })
+        .await
+        .unwrap();
         assert_eq!(query(address, "/v3/status").await.0, 200);
         stop(running).await;
         assert!(client.snapshot().is_ok());

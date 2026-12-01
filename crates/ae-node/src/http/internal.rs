@@ -18,9 +18,10 @@ pub(super) enum Operation {
     Peers,
     Beneficiary,
     PendingTransactions,
+    NetworkStatus,
 }
 impl Operation {
-    pub const ALL: [Self; 7] = [
+    pub const ALL: [Self; 8] = [
         Self::NodePublicKey,
         Self::Crash,
         Self::Commitment,
@@ -28,6 +29,7 @@ impl Operation {
         Self::Peers,
         Self::Beneficiary,
         Self::PendingTransactions,
+        Self::NetworkStatus,
     ];
     pub fn available(self, v3: bool) -> bool {
         self != Self::PeerCount || v3
@@ -44,6 +46,7 @@ impl Operation {
             Self::Peers => "GetPeers",
             Self::Beneficiary => "GetNodeBeneficiary",
             Self::PendingTransactions => "GetPendingTransactions",
+            Self::NetworkStatus => "GetNetworkStatus",
         }
     }
     pub fn path(self) -> &'static str {
@@ -55,11 +58,12 @@ impl Operation {
             Self::Peers => "/debug/peers",
             Self::Beneficiary => "/debug/accounts/beneficiary",
             Self::PendingTransactions => "/debug/transactions/pending",
+            Self::NetworkStatus => "/debug/network",
         }
     }
     pub fn tags(self) -> &'static [&'static str] {
         match self {
-            Self::NodePublicKey | Self::Peers | Self::Beneficiary => {
+            Self::NodePublicKey | Self::Peers | Self::Beneficiary | Self::NetworkStatus => {
                 &["internal", "node_info", "debug"]
             }
             Self::Crash => &["internal", "debug"],
@@ -155,6 +159,9 @@ pub(super) async fn query(
     if operation == Operation::PendingTransactions {
         return super::pending_transactions::query(parent, config, posts, v3, strings).await;
     }
+    if operation == Operation::NetworkStatus {
+        return super::network_status::query(parent, config, posts, v3, strings).await;
+    }
     let permit = admit(parent.status().ready, posts.updates())?;
     let response = match operation {
         Operation::NodePublicKey => super::key::signing(parent, config)
@@ -168,6 +175,7 @@ pub(super) async fn query(
         | Operation::PeerCount
         | Operation::Peers
         | Operation::Beneficiary
+        | Operation::NetworkStatus
         | Operation::PendingTransactions => {
             unreachable!("bounded query dispatch")
         }

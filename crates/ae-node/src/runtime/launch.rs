@@ -68,6 +68,8 @@ impl Prepared {
         }
         let metrics_config = self.1.clone();
         let information = Arc::new(Information {
+            configuration: self.2.clone(),
+            peer_analytics_enabled: self.configured().dry_run().peer_analytics_enabled(),
             construction: http::construction::service::Bound::capture(&self),
             dry_run: Arc::new(http::dry_run::service::Bound::capture(&self)),
             gas_reporting: self.configured().gas_reporting().clone(),
@@ -148,6 +150,7 @@ impl Prepared {
                             prepared: Prepared(
                                 PreparedInner::Pow(Box::new(e.prepared)),
                                 metrics_config,
+                                self.2,
                             ),
                             settings: Settings::Cuckoo(s),
                         }));
@@ -163,6 +166,7 @@ impl Prepared {
                             prepared: Prepared(
                                 PreparedInner::Pow(Box::new(e.prepared)),
                                 metrics_config,
+                                self.2,
                             ),
                             settings: Settings::OnDemandAutomatic(s),
                         }));
@@ -178,6 +182,7 @@ impl Prepared {
                             prepared: Prepared(
                                 PreparedInner::Pow(Box::new(e.prepared)),
                                 metrics_config,
+                                self.2,
                             ),
                             settings: Settings::OnDemand(s),
                         }));
@@ -220,6 +225,7 @@ impl Prepared {
                             prepared: Prepared(
                                 PreparedInner::Hyperchain(Box::new(prepared)),
                                 metrics_config,
+                                self.2,
                             ),
                             settings: Settings::Hyperchain(Box::new(Hyperchain {
                                 config,

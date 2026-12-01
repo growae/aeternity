@@ -27,6 +27,7 @@ mod key;
 mod listeners;
 mod model;
 mod names;
+mod network_status;
 mod oracles;
 pub(crate) mod parameters;
 mod peer_count;

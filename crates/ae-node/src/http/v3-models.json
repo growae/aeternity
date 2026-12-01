@@ -2483,7 +2483,9 @@
       "required": [
         "status"
       ]
-    }
+    },
+    "NetworkStatus": {"type":"object","additionalProperties":{"$ref":"#/definitions/PeerDetails"}},
+    "PeerDetails": {"type":"object","properties":{"host":{"description":"Hostname of peer","type":"string"},"port":{"$ref":"#/definitions/UInt32"},"first_seen":{"$ref":"#/definitions/UInt32"},"last_seen":{"$ref":"#/definitions/UInt32"},"genesis_hash":{"$ref":"#/definitions/EncodedHash"},"top_hash":{"$ref":"#/definitions/EncodedHash"},"top_difficulty":{"$ref":"#/definitions/UInt64"},"network_id":{"type":"string"},"node_version":{"type":"string"},"node_revision":{"type":"string"},"node_vendor":{"type":"string"},"node_os":{"type":"string"}},"required":["host","port","first_seen","last_seen","genesis_hash","top_hash","top_difficulty"]}
   },
   "operations": {
     "GetMicroBlockTransactionsByHash": {
@@ -2893,6 +2895,8 @@
     },
     "GetCheckTxInPool:404": {
       "$ref": "#/definitions/Error"
-    }
+    },
+    "GetNetworkStatus:200": {"$ref":"#/definitions/NetworkStatus"},
+    "GetNetworkStatus:404": {"$ref":"#/definitions/Error"}
   }
 }

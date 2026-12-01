@@ -35,6 +35,21 @@ impl Settings {
     pub fn internal_debug_endpoints(&self) -> Result<bool, Error> {
         http::internal_debug_endpoints(&self.snapshot.resolved())
     }
+    pub(crate) fn peer_analytics_enabled(&self) -> Result<bool, Error> {
+        use crate::configuration::resolution::Strategy;
+        self.snapshot
+            .resolved()
+            .find(
+                &["sync", "peer_analytics"],
+                &[
+                    Strategy::User,
+                    Strategy::SchemaDefault,
+                    Strategy::Value(&serde_json::Value::Bool(false)),
+                ],
+            )?
+            .and_then(|value| value.as_bool())
+            .ok_or(Error::Field("peer_analytics"))
+    }
     pub fn http_startup(&self) -> Result<http::startup::Startup, Error> {
         http::startup::Startup::resolve(&self.snapshot.resolved())
     }
