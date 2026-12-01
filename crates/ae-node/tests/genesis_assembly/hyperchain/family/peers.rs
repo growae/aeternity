@@ -5,7 +5,10 @@ use ae_node::admin::{Arguments, Listener, execute};
 #[tokio::test]
 async fn peer_admin_uses_hyperchain_network_with_borrowed_admission() {
     let parent = Parent::start();
-    let lab = Hc::new(8, json!({}), &parent);
+    let mut lab = Hc::new(8, json!({}), &parent);
+    let mut value = lab.config.user_map().clone();
+    value["http"] = json!({"internal":{"debug_endpoints":true}});
+    lab.config = Configuration::from_value(value).unwrap();
     let p = prepare(&lab, Default::default());
     let clock = Clock::new();
     let s = settings(&lab, &p, Arc::new(move |_| Ok(clock.clone())));
@@ -38,7 +41,7 @@ async fn peer_admin_uses_hyperchain_network_with_borrowed_admission() {
         .listen_http(ae_node::http::Config {
             listen: ([127, 0, 0, 1], 0).into(),
             target: ae_node::http::Target::Internal,
-            groups: ["node-operator".into()].into(),
+            groups: ["internal".into()].into(),
             ..Default::default()
         })
         .await
@@ -88,6 +91,18 @@ async fn peer_admin_uses_hyperchain_network_with_borrowed_admission() {
             panic!("count reply")
         };
         assert_eq!(body["blocked"], n);
+        drop(blocked);
+        for version in ["v2", "v3"] {
+            let (code, body) =
+                super::http_hyperchain::get(&http, &format!("/{version}/debug/peers")).await;
+            assert_eq!(code, 200);
+            let body: Value = serde_json::from_slice(&body).unwrap();
+            assert_eq!(
+                body,
+                json!({"peers":[],"inbound":[],"outbound":[],"blocked":
+                if n==0 {vec![]}else{vec![format!("aenode://{key}@::1:65536")]}})
+            );
+        }
     }
     admin.stop_accepting();
     let exit = running.shutdown().await.unwrap();

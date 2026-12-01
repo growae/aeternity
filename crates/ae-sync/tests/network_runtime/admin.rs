@@ -151,6 +151,19 @@ async fn exact_peer_queries_and_raw_blocking_follow_owned_loopback_lifecycle() {
     ] {
         assert_eq!(read(&h, select).await, Snapshot::Peers(vec![]));
     }
+    for direction in [None, Some(Direction::Inbound), Some(Direction::Outbound)] {
+        assert_eq!(
+            read(&h, Selection::ConnectedWithKeys(direction)).await,
+            Snapshot::Connected {
+                keys: vec![remote.public_key()],
+                peers: if direction == Some(Direction::Outbound) {
+                    vec![]
+                } else {
+                    vec![expected.clone()]
+                }
+            }
+        );
+    }
     assert_eq!(h.status().policy.unwrap().policy_revision, revision);
     // An unknown raw address is representable without DNS or a transport port.
     command(&h, Command::BlockAddress(raw())).await;

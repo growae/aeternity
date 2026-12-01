@@ -640,6 +640,7 @@ fn original_full_router_groups_match_every_implemented_route_without_exposing_ot
         "GetCrashRequest",
         "GetCommitmentId",
         "GetPeerCount",
+        "GetPeers",
         "GetStatus",
         "GetSyncStatus",
         "PostTransaction",
@@ -654,13 +655,13 @@ fn original_full_router_groups_match_every_implemented_route_without_exposing_ot
         .into_iter()
         .flat_map(|v| fixture["tables"][v].as_array().unwrap())
         .collect();
-    assert_eq!(implemented.len(), 71);
+    assert_eq!(implemented.len(), 72);
     assert_eq!(
         catalog
             .iter()
             .filter(|op| implemented.contains(&op["id"].as_str().unwrap()))
             .count(),
-        133
+        135
     );
     assert_eq!(fixture["rows"].as_array().unwrap().len(), 280);
     let mut checked = 0;

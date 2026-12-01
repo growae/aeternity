@@ -794,6 +794,45 @@
       "required": [
         "reason"
       ]
+    },
+    "GetPeers:200": {
+      "type": "object",
+      "properties": {
+        "peers": {
+          "type": "array",
+          "description": "All discovered peers",
+          "items": {
+            "type": "string",
+            "description": "Aeternity node"
+          }
+        },
+        "blocked": {
+          "type": "array",
+          "description": "All blocked peers",
+          "items": {
+            "type": "string",
+            "description": "Aeternity node"
+          }
+        }
+      },
+      "required": [
+        "peers",
+        "blocked"
+      ]
+    },
+    "GetPeers:403": {
+      "type": "object",
+      "properties": {
+        "reason": {
+          "type": "string"
+        },
+        "error_code": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "reason"
+      ]
     }
   }
 }

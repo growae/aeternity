@@ -118,11 +118,9 @@ pub(in crate::admin) fn format(
     selection: Selection,
     snapshot: &Snapshot,
 ) -> Result<Response, Response> {
-    let Snapshot::Peers(peers) = snapshot else {
-        let Snapshot::Count(count) = snapshot else {
-            unreachable!()
-        };
-        return Ok(Response::ok(format!("{count}\n")));
+    let peers = match snapshot {
+        Snapshot::Peers(peers) | Snapshot::Connected { peers, .. } => peers,
+        Snapshot::Count(count) => return Ok(Response::ok(format!("{count}\n"))),
     };
     let concat = selection == Selection::Available(Target::Unverified);
     let mut size = if concat || peers.is_empty() {

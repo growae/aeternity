@@ -76,7 +76,7 @@ fn native_peer_parser_dispatch_addresses_and_list_output_match() {
                     registry::{Direction, admin::Selection},
                 };
                 let (function, args) = match selection {
-                    Selection::Connected(direction) => (
+                    Selection::Connected(direction) | Selection::ConnectedWithKeys(direction) => (
                         "connected_peers",
                         serde_json::json!([match direction {
                             None => "all",

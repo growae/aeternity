@@ -13,11 +13,14 @@ fn internal() -> Config {
     }
 }
 fn prepared(lab: &Lab, persist: bool) -> node::Prepared {
+    prepared_with_debug(lab, persist, false)
+}
+pub(super) fn prepared_with_debug(lab: &Lab, persist: bool, debug: bool) -> node::Prepared {
     let configuration = Configuration::from_value(json!({
         "fork_management":{"network_id":"ae_configured_services"},
         "system":{"custom_prefunded_accs_file":"alloc.json"},
         "chain":{"persist":persist,"hard_forks":{"1":0,"6":1},"consensus":{"0":{"type":"on_demand"}}},
-        "http":{"internal":{"debug_endpoints":false}}
+        "http":{"internal":{"debug_endpoints":debug}}
     })).unwrap();
     let context = Context::new(Directories {
         home: "release".into(),
@@ -62,7 +65,7 @@ async fn expect(address: SocketAddr, expected: Value) {
     })
     .await;
 }
-async fn generation(h: &node::Handle, minimum: u64) -> connection::Generation {
+pub(super) async fn generation(h: &node::Handle, minimum: u64) -> connection::Generation {
     let mut owner = h.connections().unwrap();
     let mut g = connection_ready(&mut owner, minimum).await;
     while !g.network.status().ready {

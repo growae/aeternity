@@ -358,3 +358,199 @@ fn block_by_key_is_atomic_preserves_metadata_trust_and_rejects_unknown_without_f
     );
     assert_eq!(r.blocked().count(), 0);
 }
+
+#[test]
+fn keyed_connection_reads_match_original_full_map_universe_and_selected_addresses() {
+    let fixture: Value = serde_json::from_str(include_str!(
+        "../../../tests/fixtures/erlang_peer_http_selection.json"
+    ))
+    .unwrap();
+    let mut comparisons = 0;
+    for row in fixture["rows"].as_array().unwrap() {
+        let input = &fixture["inputs"][row["id"].as_u64().unwrap() as usize];
+        for (i, expected) in row["snapshots"].as_array().unwrap().iter().enumerate() {
+            let input = input.get("states").map_or(input, |s| &s[i]);
+            // Undefined connected ports are native fault injection, outside
+            // the typed live Peer domain. Raw blocked ports remain supported.
+            if input["connections"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|p| p["port"].is_null())
+            {
+                continue;
+            }
+            let mut r = registry(config());
+            for (n, p) in input["connections"].as_array().unwrap().iter().enumerate() {
+                let id = PeerPublicKey(
+                    hex::decode(p["id"].as_str().unwrap())
+                        .unwrap()
+                        .try_into()
+                        .unwrap(),
+                );
+                r.state.connections.insert(
+                    id,
+                    OwnedConnection {
+                        connection: Connection {
+                            peer: Peer {
+                                id,
+                                address: std::net::Ipv4Addr::LOCALHOST,
+                                source: std::net::Ipv4Addr::LOCALHOST,
+                                host: hex::decode(p["host"].as_str().unwrap()).unwrap(),
+                                port: p["port"].as_str().unwrap().parse().unwrap(),
+                                trusted: false,
+                            },
+                            token: Token {
+                                registry: r.state.registry,
+                                sequence: n as u64,
+                            },
+                            direction: if p["direction"] == "inbound" {
+                                Direction::Inbound
+                            } else {
+                                Direction::Outbound
+                            },
+                            status: if p["state"] == "connected" {
+                                Status::Connected
+                            } else {
+                                Status::Connecting
+                            },
+                            kind: if p["kind"] == "temporary" {
+                                Kind::Temporary
+                            } else {
+                                Kind::Permanent
+                            },
+                            probe: p["probe"].as_bool().unwrap().then_some(Class::Verified),
+                        },
+                        timer: None,
+                    },
+                );
+            }
+            for p in input["blocked"].as_array().unwrap() {
+                let id = PeerPublicKey(
+                    hex::decode(p["id"].as_str().unwrap())
+                        .unwrap()
+                        .try_into()
+                        .unwrap(),
+                );
+                r.state.blocked.insert(
+                    id,
+                    Address {
+                        id,
+                        host: hex::decode(p["host"].as_str().unwrap()).unwrap(),
+                        // The capture input describes an Erlang integer;
+                        // its leading plus is absent from the canonical Port.
+                        port: p["port"]
+                            .as_str()
+                            .map(|p| Port::from_decimal(p.strip_prefix('+').unwrap_or(p)).unwrap()),
+                    },
+                );
+            }
+            let selection = [
+                Select::ConnectedWithKeys(None),
+                Select::ConnectedWithKeys(Some(Direction::Inbound)),
+                Select::ConnectedWithKeys(Some(Direction::Outbound)),
+                Select::Blocked,
+            ][i];
+            let before = (
+                r.revision(),
+                r.state.now,
+                r.state.sequence,
+                r.state.random.clone().next_u64(),
+            );
+            let snap = r
+                .admin_peers(Query {
+                    selection,
+                    count: false,
+                    entries: 1024,
+                    bytes: 1 << 20,
+                })
+                .unwrap();
+            let (keys, peers) = match snap {
+                Snapshot::Connected { keys, peers } => (
+                    json!(
+                        keys.iter()
+                            .map(|k| hex::encode(k.as_ref()))
+                            .collect::<Vec<_>>()
+                    ),
+                    peers,
+                ),
+                Snapshot::Peers(peers) => (Value::Null, peers),
+                _ => panic!("list snapshot"),
+            };
+            assert_eq!(keys, expected["keys"], "{} read {i}", input["scenario"]);
+            let peers:Vec<_>=peers.iter().map(|p|json!({"id":hex::encode(p.id.as_ref()),"host":hex::encode(&p.host),"port":p.port.as_ref().map(Port::as_decimal)})).collect();
+            assert_eq!(json!(peers), expected["peers"], "read {i}");
+            assert_eq!(
+                before,
+                (
+                    r.revision(),
+                    r.state.now,
+                    r.state.sequence,
+                    r.state.random.clone().next_u64()
+                )
+            );
+            comparisons += 1;
+        }
+    }
+    assert!(comparisons >= 80, "{comparisons}");
+}
+
+#[test]
+fn keyed_projection_charges_unselected_connections_before_allocating_and_keeps_count_queries_scalar()
+ {
+    let mut r = mixed();
+    let selection = Select::ConnectedWithKeys(Some(Direction::Outbound));
+    let q = Query {
+        selection,
+        count: false,
+        entries: 6,
+        bytes: 65536,
+    };
+    let Snapshot::Connected { keys, peers } = r.admin_peers(q).unwrap() else {
+        panic!()
+    };
+    assert_eq!(keys.len(), 6);
+    assert_eq!(peers.len(), 1);
+    assert!(matches!(
+        r.admin_peers(Query { entries: 5, ..q }),
+        Err(Error::ResourceLimit)
+    ));
+    let bytes = std::mem::size_of::<Snapshot>()
+        + keys.len() * std::mem::size_of::<PeerPublicKey>()
+        + std::mem::size_of::<Address>()
+        + peers[0].host.len()
+        + 5;
+    assert!(r.admin_peers(Query { bytes, ..q }).is_ok());
+    assert!(matches!(
+        r.admin_peers(Query {
+            bytes: bytes - 1,
+            ..q
+        }),
+        Err(Error::ResourceLimit)
+    ));
+    assert_eq!(
+        r.admin_peers(Query {
+            count: true,
+            entries: 0,
+            bytes: 0,
+            ..q
+        })
+        .unwrap(),
+        Snapshot::Count(1)
+    );
+    for c in r.state.connections.values_mut() {
+        c.connection.status = Status::Connecting;
+    }
+    assert!(matches!(
+        r.admin_peers(Query {
+            bytes: std::mem::size_of::<Snapshot>(),
+            ..q
+        }),
+        Err(Error::ResourceLimit)
+    ));
+    assert!(
+        matches!(r.admin_peers(q).unwrap(),Snapshot::Connected{keys,peers} if keys.len()==6 && peers.is_empty())
+    );
+    apply(&mut r, 5, Command::Shutdown);
+    assert!(matches!(r.admin_peers(q), Err(Error::Closed)));
+}

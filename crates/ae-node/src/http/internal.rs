@@ -15,13 +15,15 @@ pub(super) enum Operation {
     Crash,
     Commitment,
     PeerCount,
+    Peers,
 }
 impl Operation {
-    pub const ALL: [Self; 4] = [
+    pub const ALL: [Self; 5] = [
         Self::NodePublicKey,
         Self::Crash,
         Self::Commitment,
         Self::PeerCount,
+        Self::Peers,
     ];
     pub fn available(self, v3: bool) -> bool {
         self != Self::PeerCount || v3
@@ -35,6 +37,7 @@ impl Operation {
             Self::Crash => "GetCrashRequest",
             Self::Commitment => "GetCommitmentId",
             Self::PeerCount => "GetPeerCount",
+            Self::Peers => "GetPeers",
         }
     }
     pub fn path(self) -> &'static str {
@@ -43,11 +46,12 @@ impl Operation {
             Self::Crash => "/debug/crash",
             Self::Commitment => "/debug/names/commitment-id",
             Self::PeerCount => "/node/operator/peers/count",
+            Self::Peers => "/debug/peers",
         }
     }
     pub fn tags(self) -> &'static [&'static str] {
         match self {
-            Self::NodePublicKey => &["internal", "node_info", "debug"],
+            Self::NodePublicKey | Self::Peers => &["internal", "node_info", "debug"],
             Self::Crash => &["internal", "debug"],
             Self::Commitment => &["internal", "name_service", "debug"],
             Self::PeerCount => &["internal", "node-operator"],
@@ -100,6 +104,22 @@ pub(super) struct Completed {
     pub update: Option<OwnedSemaphorePermit>,
     pub credits: Option<ae_sync::blocking::Credits>,
 }
+pub(super) fn network_failure(error: ae_sync::network::Error) -> Response {
+    match error {
+        ae_sync::network::Error::Busy => Response::unavailable(true),
+        _ => Response::internal(),
+    }
+}
+pub(super) fn network_current(
+    parent: &runtime::Handle,
+    captured: &ae_sync::runtime::connection::Generation,
+) -> bool {
+    captured.network.status().ready
+        && parent
+            .connections()
+            .and_then(|c| c.current())
+            .is_some_and(|now| now.number == captured.number && now.sync.same_owner(&captured.sync))
+}
 pub(super) async fn query(
     parent: &runtime::Handle,
     config: &Config,
@@ -115,6 +135,9 @@ pub(super) async fn query(
     if operation == Operation::PeerCount {
         return super::peer_count::query(parent, config, posts, strings).await;
     }
+    if operation == Operation::Peers {
+        return super::peers::query(parent, config, posts, v3, strings).await;
+    }
     let permit = admit(parent.status().ready, posts.updates())?;
     let response = match operation {
         Operation::NodePublicKey => super::key::signing(parent, config)
@@ -124,7 +147,9 @@ pub(super) async fn query(
         // The original request's deliberate badmatch is caught by its own
         // dispatcher. The node and the HTTP listener remain alive.
         Operation::Crash => Response::internal(),
-        Operation::Commitment | Operation::PeerCount => unreachable!("bounded query dispatch"),
+        Operation::Commitment | Operation::PeerCount | Operation::Peers => {
+            unreachable!("bounded query dispatch")
+        }
     };
     Ok(Completed {
         response: finish(operation, v3, strings, response),

@@ -6,8 +6,8 @@ use ae_p2p::{discovery::Target, registry::Direction};
 use ae_sync::{
     network,
     network::admin::{Query, Selection, Snapshot},
-    runtime::connection,
 };
+use internal::{network_current as current, network_failure as failure};
 use serde_json::{Value, json};
 use std::future::Future;
 
@@ -26,12 +26,6 @@ fn body(counts: [usize; 5]) -> Value {
     let [inbound, outbound, verified, unverified, blocked] = counts;
     json!({"connected":{"inbound":inbound,"outbound":outbound},
         "available":{"verified":verified,"unverified":unverified},"blocked":blocked})
-}
-fn failure(error: network::Error) -> Response {
-    match error {
-        network::Error::Busy => Response::unavailable(true),
-        _ => Response::internal(),
-    }
 }
 async fn collect<F: Future<Output = Result<usize, Response>>>(
     mut read: impl FnMut(Selection) -> F,
@@ -62,15 +56,8 @@ async fn count(network: &network::Handle, selection: Selection) -> Result<usize,
         // Release each registry/network reply before the next read, so even
         // a one-slot network can serve all five selections.
         Snapshot::Count(count) => Ok(count),
-        Snapshot::Peers(_) => Err(Response::internal()),
+        Snapshot::Peers(_) | Snapshot::Connected { .. } => Err(Response::internal()),
     }
-}
-fn current(parent: &runtime::Handle, captured: &connection::Generation) -> bool {
-    captured.network.status().ready
-        && parent
-            .connections()
-            .and_then(|c| c.current())
-            .is_some_and(|now| now.number == captured.number && now.sync.same_owner(&captured.sync))
 }
 pub(super) async fn query(
     parent: &runtime::Handle,

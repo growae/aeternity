@@ -4,6 +4,9 @@ use crate::address::Address;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Selection {
     Connected(Option<Direction>),
+    // Retain the entire connection-map key universe for native map traversal
+    // before filtering. Ordinary CLI queries keep their existing projection.
+    ConnectedWithKeys(Option<Direction>),
     Available(Target),
     Blocked,
 }
@@ -18,6 +21,10 @@ pub struct Query {
 pub enum Snapshot {
     Count(usize),
     Peers(Vec<Address>),
+    Connected {
+        keys: Vec<PeerPublicKey>,
+        peers: Vec<Address>,
+    },
 }
 enum View<'a> {
     Peer(&'a Peer),
@@ -52,7 +59,7 @@ impl Registry {
         match selection {
             Selection::Available(target) => Box::new(self.pool().available(target).map(View::Peer)),
             Selection::Blocked => Box::new(self.blocked().map(View::Address)),
-            Selection::Connected(direction) => Box::new(
+            Selection::Connected(direction) | Selection::ConnectedWithKeys(direction) => Box::new(
                 self.connections()
                     .filter(move |c| {
                         c.status == Status::Connected && direction.is_none_or(|d| d == c.direction)
@@ -72,6 +79,22 @@ impl Registry {
         }
         let mut count = 0usize;
         let mut bytes = std::mem::size_of::<Snapshot>();
+        let keyed = matches!(query.selection, Selection::ConnectedWithKeys(_));
+        if keyed {
+            if self.state.connections.len() > query.entries {
+                return Err(Error::ResourceLimit);
+            }
+            bytes = self
+                .state
+                .connections
+                .len()
+                .checked_mul(std::mem::size_of::<PeerPublicKey>())
+                .and_then(|n| bytes.checked_add(n))
+                .ok_or(Error::ResourceLimit)?;
+            if bytes > query.bytes {
+                return Err(Error::ResourceLimit);
+            }
+        }
         for peer in self.admin_views(query.selection) {
             count = count.checked_add(1).ok_or(Error::ResourceLimit)?;
             bytes = bytes
@@ -86,6 +109,13 @@ impl Registry {
         }
         let mut peers = Vec::with_capacity(count);
         peers.extend(self.admin_views(query.selection).map(View::owned));
-        Ok(Snapshot::Peers(peers))
+        Ok(if keyed {
+            Snapshot::Connected {
+                keys: self.state.connections.keys().copied().collect(),
+                peers,
+            }
+        } else {
+            Snapshot::Peers(peers)
+        })
     }
 }
