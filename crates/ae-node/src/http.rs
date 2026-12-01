@@ -10,6 +10,7 @@ mod accounts;
 mod blocks;
 mod channels;
 mod configured;
+pub mod construction;
 mod contracts;
 mod currency;
 pub mod dry_run;
