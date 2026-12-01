@@ -215,17 +215,23 @@ pub fn configure_network(config: &mut ae_p2p::registry::Config, enabled: bool) {
 }
 
 // User values still precede the application limits written by analytics init.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct NetworkLimits {
-    pub inbound: Option<usize>,
-    pub outbound: Option<usize>,
+    pub inbound: Option<ae_p2p::registry::limit::Limit>,
+    pub outbound: Option<ae_p2p::registry::limit::Limit>,
 }
 impl NetworkLimits {
     fn apply(&self, config: &mut ae_p2p::registry::Config, enabled: bool, initialized: bool) {
         config.analytics = enabled;
         if initialized {
-            config.maximum_inbound = self.inbound.unwrap_or(NATIVE_CONNECTION_LIMIT);
-            config.maximum_outbound = self.outbound.unwrap_or(NATIVE_CONNECTION_LIMIT);
+            config.maximum_inbound = self
+                .inbound
+                .clone()
+                .unwrap_or_else(|| NATIVE_CONNECTION_LIMIT.into());
+            config.maximum_outbound = self
+                .outbound
+                .clone()
+                .unwrap_or_else(|| NATIVE_CONNECTION_LIMIT.into());
         }
     }
 }

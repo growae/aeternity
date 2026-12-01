@@ -88,8 +88,8 @@ fn settings() -> connections::Config {
     let mut c = connections::Config::default();
     c.network.listen = Some(address);
     c.network.startup.include_default_peers = false;
-    c.network.registry.policy.maximum_outbound = 1;
-    c.network.registry.policy.maximum_probes = 0;
+    c.network.registry.policy.maximum_outbound = 1.into();
+    c.network.registry.policy.maximum_probes = 0.into();
     c.peer.port = address.port();
     c.health_interval = Duration::from_millis(5);
     c.propagation.poll = Duration::from_millis(5);

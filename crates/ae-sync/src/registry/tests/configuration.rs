@@ -71,7 +71,7 @@ impl Source for Live {
 impl Live {
     fn set(&self, n: usize) {
         let mut p = Operational::from(&policy::Config::default());
-        p.maximum_outbound = n;
+        p.maximum_outbound = n.into();
         *self.0.lock().unwrap() = Some(Arc::new(p));
     }
 }
@@ -85,7 +85,7 @@ fn live_policy_is_captured_for_durable_recovery_and_unavailable_sources_do_not_c
         let live = Arc::new(Live(Mutex::new(None)));
         live.set(17);
         core.policy_source = Some(live.clone());
-        let old = core.registry.configuration().maximum_outbound;
+        let old = core.registry.configuration().maximum_outbound.clone();
         core.store.fault = fault;
         assert!(core.apply(0, Command::Add(peer(1, false))).is_err());
         assert_eq!(core.registry.configuration().maximum_outbound, old);

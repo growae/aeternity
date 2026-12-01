@@ -7,7 +7,7 @@ use serde_json::json;
 
 // aec_peer_analytics:enabled/0 and aec_upnp:is_enabled/0 use user/schema
 // values, not similarly named application settings. Activation is separate.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Optional {
     pub analytics: bool,
     pub upnp: bool,
@@ -59,6 +59,6 @@ impl Optional {
         }
         // The retained analytics owner applies its environment effects when
         // the worker actually starts. Preserve the provenance of user limits.
-        connections.analytics_limits = self.user_limits;
+        connections.analytics_limits = self.user_limits.clone();
     }
 }

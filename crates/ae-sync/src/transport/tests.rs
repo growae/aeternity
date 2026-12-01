@@ -245,7 +245,7 @@ fn original_admission_callbacks_match_dialable_ports_and_expose_oversized_port_b
         };
         let mut config = ae_p2p::registry::Config::default();
         if row["kind"] == "temporary" {
-            config.maximum_inbound = 0;
+            config.maximum_inbound = 0.into();
         }
         let mut registry = Registry::new(identity(100).public_key(), config).unwrap();
         let mut apply = |command| {

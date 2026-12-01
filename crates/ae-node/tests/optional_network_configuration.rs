@@ -37,8 +37,8 @@ fn apply(
 }
 fn caps(config: &connection::Config) -> Value {
     json!([
-        config.network.registry.policy.maximum_inbound,
-        config.network.registry.policy.maximum_outbound
+        ae_sync::registry::limit::json(&config.network.registry.policy.maximum_inbound),
+        ae_sync::registry::limit::json(&config.network.registry.policy.maximum_outbound)
     ])
 }
 fn expected(value: &Value) -> Value {
@@ -86,7 +86,7 @@ fn original_flags_initialization_and_disabled_child_restart_match_actual_retaine
         let client = worker.client();
         client.configure_network(
             &mut connection.network.registry.policy,
-            connection.analytics_limits,
+            connection.analytics_limits.clone(),
         );
         assert_eq!(
             caps(&connection),
@@ -105,7 +105,7 @@ fn original_flags_initialization_and_disabled_child_restart_match_actual_retaine
             let worker = owner.spawn(workers.analytics.clone().unwrap()).unwrap();
             worker.client().configure_network(
                 &mut connection.network.registry.policy,
-                connection.analytics_limits,
+                connection.analytics_limits.clone(),
             );
             assert_eq!(caps(&connection), expected(&result["after_restart"]));
             assert_eq!(
@@ -148,10 +148,10 @@ fn optional_flags_preserve_resources_and_user_limit_provenance_in_both_applicati
             optional.apply(&mut workers, &mut connection);
         }
         assert_eq!(
-            connection.analytics_limits,
+            connection.analytics_limits.clone(),
             analytics::NetworkLimits {
-                inbound: Some(7),
-                outbound: Some(0)
+                inbound: Some(7.into()),
+                outbound: Some(0.into())
             }
         );
         assert_eq!(workers.analytics.unwrap().limits.requests, 13);

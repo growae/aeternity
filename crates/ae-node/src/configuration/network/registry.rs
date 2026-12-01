@@ -27,8 +27,14 @@ impl Policy {
     }
     pub fn new(normal: Operational, user_limits: NetworkLimits) -> Self {
         let mut analytics = normal.clone();
-        analytics.maximum_inbound = user_limits.inbound.unwrap_or(NATIVE_CONNECTION_LIMIT);
-        analytics.maximum_outbound = user_limits.outbound.unwrap_or(NATIVE_CONNECTION_LIMIT);
+        analytics.maximum_inbound = user_limits
+            .inbound
+            .clone()
+            .unwrap_or_else(|| NATIVE_CONNECTION_LIMIT.into());
+        analytics.maximum_outbound = user_limits
+            .outbound
+            .clone()
+            .unwrap_or_else(|| NATIVE_CONNECTION_LIMIT.into());
         Self {
             normal: Arc::new(normal),
             analytics: Arc::new(analytics),

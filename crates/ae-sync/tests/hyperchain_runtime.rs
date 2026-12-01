@@ -55,8 +55,8 @@ async fn start(node: &fixture::Node) -> App {
         ..Default::default()
     };
     config.startup.include_default_peers = false;
-    config.registry.policy.maximum_outbound = 0;
-    config.registry.policy.maximum_probes = 0;
+    config.registry.policy.maximum_outbound = 0.into();
+    config.registry.policy.maximum_probes = 0.into();
     let (mut network, scheduled, incoming, service) = network::create(
         node.db.clone(),
         pool.client(),

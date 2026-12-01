@@ -70,8 +70,8 @@ pub struct Metrics {
     pub verified: usize,
     pub unverified: usize,
     pub standby: usize,
-    pub maximum_inbound: usize,
-    pub maximum_outbound: usize,
+    pub maximum_inbound: ae_p2p::registry::limit::Limit,
+    pub maximum_outbound: ae_p2p::registry::limit::Limit,
 }
 pub(crate) struct Frame {
     pub inspection: Inspection,
@@ -426,8 +426,10 @@ impl Client {
             })
         })
     }
+    // Reserve both bounded policy snapshots, including float comparison storage,
+    // until the caller consumes the reply. Live updates may replace the values.
     pub fn metrics(&self) -> Result<Ticket<Metrics>, Error> {
-        self.submit(512, |s| {
+        self.submit(1024 + 2 * ae_p2p::registry::limit::MAX_BYTES, |s| {
             use ae_p2p::discovery::{Count, Target};
             s.core.ready()?;
             let pool = s.policy().pool();
@@ -439,13 +441,13 @@ impl Client {
                 standby: pool.count(Count::Standby, Target::Both),
                 maximum_inbound: operational
                     .as_ref()
-                    .map_or(s.policy().configuration().maximum_inbound, |p| {
-                        p.maximum_inbound
+                    .map_or(s.policy().configuration().maximum_inbound.clone(), |p| {
+                        p.maximum_inbound.clone()
                     }),
                 maximum_outbound: operational
                     .as_ref()
-                    .map_or(s.policy().configuration().maximum_outbound, |p| {
-                        p.maximum_outbound
+                    .map_or(s.policy().configuration().maximum_outbound.clone(), |p| {
+                        p.maximum_outbound.clone()
                     }),
             })
         })

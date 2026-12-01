@@ -45,9 +45,9 @@ pub struct Transport {
 pub struct Peers {
     pub ping_interval: u64,
     pub unblock_interval: ae_p2p::registry::unblock::Interval,
-    pub maximum_inbound: usize,
-    pub maximum_outbound: usize,
-    pub maximum_probes: usize,
+    pub maximum_inbound: ae_p2p::registry::limit::Limit,
+    pub maximum_outbound: ae_p2p::registry::limit::Limit,
+    pub maximum_probes: ae_p2p::registry::limit::Limit,
     pub single_outbound_per_group: bool,
     pub resolver_retries: u64,
     pub resolver_backoff: Vec<u64>,
@@ -70,6 +70,9 @@ pub struct Network {
 fn number(value: &Value, name: &'static str) -> Result<u64, Error> {
     value.as_u64().ok_or(Error::Range(name))
 }
+fn limit(value: &Value, name: &'static str) -> Result<ae_p2p::registry::limit::Limit, Error> {
+    ae_sync::registry::limit::from_json(value).map_err(|_| Error::Range(name))
+}
 fn size(value: &Value, name: &'static str) -> Result<usize, Error> {
     usize::try_from(number(value, name)?).map_err(|_| Error::Range(name))
 }
@@ -84,7 +87,7 @@ fn schema(r: &Resolved<'_>, path: &[&str]) -> Result<Value, Error> {
         .ok_or(Error::Field("schema default"))
 }
 fn user_limits(r: &Resolved<'_>) -> Result<ae_sync::analytics::NetworkLimits, Error> {
-    let read = |name| r.get(&["sync", name])?.map(|v| size(v, name)).transpose();
+    let read = |name| r.get(&["sync", name])?.map(|v| limit(v, name)).transpose();
     Ok(ae_sync::analytics::NetworkLimits {
         inbound: read("max_inbound")?,
         outbound: read("max_outbound")?,
@@ -119,15 +122,15 @@ fn peers(r: &Resolved<'_>) -> Result<Peers, Error> {
             "ping_interval",
         )?,
         unblock_interval: registry::unblock(&unblock),
-        maximum_inbound: size(
+        maximum_inbound: limit(
             &read("max_inbound", "sync_max_inbound", json!(100))?,
             "max_inbound",
         )?,
-        maximum_outbound: size(
+        maximum_outbound: limit(
             &read("max_outbound", "sync_max_outbound", json!(10))?,
             "max_outbound",
         )?,
-        maximum_probes: size(
+        maximum_probes: limit(
             &read("max_tcp_probes", "sync_max_tcp_probes", json!(100))?,
             "max_tcp_probes",
         )?,
@@ -303,7 +306,7 @@ impl Network {
     }
 
     pub fn apply(&self, config: &mut sync_connection::Config) {
-        config.analytics_limits = self.user_limits;
+        config.analytics_limits = self.user_limits.clone();
         let network = &mut config.network;
         network.listen = Some(self.listen);
         network.listener = self.listener;
@@ -316,9 +319,9 @@ impl Network {
         let policy = &mut network.registry.policy;
         policy.ping_interval = self.peers.ping_interval;
         policy.unblock_interval = self.peers.unblock_interval.clone();
-        policy.maximum_inbound = self.peers.maximum_inbound;
-        policy.maximum_outbound = self.peers.maximum_outbound;
-        policy.maximum_probes = self.peers.maximum_probes;
+        policy.maximum_inbound = self.peers.maximum_inbound.clone();
+        policy.maximum_outbound = self.peers.maximum_outbound.clone();
+        policy.maximum_probes = self.peers.maximum_probes.clone();
         policy.single_outbound_per_group = self.peers.single_outbound_per_group;
         policy.resolver_retries = self.peers.resolver_retries;
         policy

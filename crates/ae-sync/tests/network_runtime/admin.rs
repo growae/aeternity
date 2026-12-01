@@ -110,7 +110,7 @@ async fn exact_peer_queries_and_raw_blocking_follow_owned_loopback_lifecycle() {
     let node = Node::new();
     let (local, remote) = identities();
     let mut c = config();
-    c.registry.policy.maximum_inbound = 0;
+    c.registry.policy.maximum_inbound = 0.into();
     let (mut h, _events, mut incoming_events, task) = start(&node, local.clone(), c).await;
     let (client, _remote_events, remote_task) =
         incoming(&node, &h, local.public_key(), &remote).await;

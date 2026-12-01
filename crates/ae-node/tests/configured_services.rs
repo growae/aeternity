@@ -197,8 +197,8 @@ fn network_config() -> connection::Config {
         0,
     ));
     c.network.startup.include_default_peers = false;
-    c.network.registry.policy.maximum_outbound = 0;
-    c.network.registry.policy.maximum_probes = 0;
+    c.network.registry.policy.maximum_outbound = 0.into();
+    c.network.registry.policy.maximum_probes = 0.into();
     c.health_interval = Duration::from_millis(5);
     c
 }

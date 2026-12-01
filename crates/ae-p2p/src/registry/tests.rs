@@ -105,8 +105,8 @@ fn invariant(r: &Registry) {
     let c = r.counts();
     assert!(s.connections.len() + s.pending.len() <= s.config.maximum_connections);
     assert!(
-        c.outbound <= s.config.maximum_outbound
-            && c.probes <= s.config.maximum_probes
+        (c.outbound == 0 || s.config.maximum_outbound.allows(c.outbound - 1))
+            && (c.probes == 0 || s.config.maximum_probes.allows(c.probes - 1))
             && c.temporary <= s.config.maximum_temporary
     );
     assert!(
@@ -176,8 +176,8 @@ fn native_lifecycles(data: &Value, expected_steps: usize) {
     let mut total = 0;
     for scenario in data["scenarios"].as_array().unwrap() {
         let mut c = config();
-        c.maximum_inbound = scenario["max_inbound"].as_u64().unwrap() as usize;
-        c.maximum_outbound = scenario["max_outbound"].as_u64().unwrap() as usize;
+        c.maximum_inbound = (scenario["max_inbound"].as_u64().unwrap() as usize).into();
+        c.maximum_outbound = (scenario["max_outbound"].as_u64().unwrap() as usize).into();
         c.single_outbound_per_group = scenario["single_group"].as_bool().unwrap();
         if scenario["label"] == "grouped-resolver-and-trusted-retries" {
             c.resolver_retries = 2;
@@ -510,7 +510,7 @@ fn replaced_connections_ignore_every_stale_callback_and_repair_failed_start_rese
 #[test]
 fn temporary_inbound_and_pending_admission_have_owned_caps_and_deadlines() {
     let mut c = config();
-    c.maximum_inbound = 0;
+    c.maximum_inbound = 0.into();
     c.maximum_temporary = 1;
     c.maximum_pending_inbound = 1;
     c.maximum_connections = 2;
@@ -587,7 +587,7 @@ fn temporary_inbound_and_pending_admission_have_owned_caps_and_deadlines() {
 fn lazy_batch_unblock_is_strict_and_sampling_is_bounded_unique_and_filtered() {
     let mut c = config();
     c.unblock_interval = 10.into();
-    c.maximum_outbound = 0;
+    c.maximum_outbound = 0.into();
     let mut r = registry(c);
     let p = peer(1, false);
     apply(&mut r, 1, Command::Block(Info::from(&p)));
@@ -686,7 +686,7 @@ fn resolution_jobs_coalesce_bound_retry_and_exclude_late_results_after_timeout_o
     c.maximum_hosts = 1;
     c.maximum_peers_per_host = 2;
     c.maximum_resolving_peers = 2;
-    c.maximum_outbound = 0;
+    c.maximum_outbound = 0.into();
     c.resolver_retries = 1;
     c.resolver_backoff = vec![5, 15];
     c.resolution_timeout = 4;
@@ -853,7 +853,7 @@ fn resolution_jobs_coalesce_bound_retry_and_exclude_late_results_after_timeout_o
 #[test]
 fn timers_preserve_backoff_jitter_and_owner_generation_with_checked_time_and_capacity() {
     let mut c = config();
-    c.maximum_outbound = 6;
+    c.maximum_outbound = 6.into();
     c.maximum_connections = 16;
     c.attempt_timeout = 10;
     let mut r = registry(c);
@@ -939,8 +939,8 @@ fn randomized_registry_churn_keeps_owned_resources_indices_and_persistence_coher
     c.pool.unverified_size = 4;
     c.pool.standby_times = vec![1, 3];
     c.pool.maximum_update_lapse = 10;
-    c.maximum_outbound = 3;
-    c.maximum_inbound = 2;
+    c.maximum_outbound = 3.into();
+    c.maximum_inbound = 2.into();
     c.maximum_temporary = 2;
     c.maximum_pending_inbound = 3;
     c.maximum_connections = 8;

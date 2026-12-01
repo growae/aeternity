@@ -36,7 +36,7 @@ fn peer_metrics_match_stale_callbacks_and_known_or_unknown_resolver_completions(
     for row in rows {
         let name = row["name"].as_str().unwrap();
         let mut c = config();
-        c.maximum_outbound = 0;
+        c.maximum_outbound = 0.into();
         let mut r = registry(c);
         let stale = Token {
             registry: 0,

@@ -158,8 +158,8 @@ impl Hc {
             0,
         ));
         c.connections.network.startup.include_default_peers = false;
-        c.connections.network.registry.policy.maximum_outbound = 0;
-        c.connections.network.registry.policy.maximum_probes = 0;
+        c.connections.network.registry.policy.maximum_outbound = 0.into();
+        c.connections.network.registry.policy.maximum_probes = 0.into();
         c.connections.health_interval = Duration::from_millis(2);
         c.poll = Duration::from_millis(2);
         c.producer.poll = Duration::from_millis(1);

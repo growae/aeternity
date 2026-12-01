@@ -48,13 +48,28 @@ impl Service {
             Ok(metrics) => {
                 self.current.peer_count_samples = self.current.peer_count_samples.saturating_add(1);
                 let counts = metrics.registry.counts;
+                let message = match crate::registry::limit::message(
+                    counts.outbound,
+                    &metrics.maximum_outbound,
+                    counts.inbound,
+                    &metrics.maximum_inbound,
+                    metrics.verified,
+                    metrics.unverified,
+                    metrics.standby,
+                ) {
+                    Ok(message) => message,
+                    Err(_) => {
+                        self.current.peer_count_errors =
+                            self.current.peer_count_errors.saturating_add(1);
+                        self.current.last_error = Some(Error::Sample);
+                        return;
+                    }
+                };
                 self.record("peers", json!({
-                    "outbound": counts.outbound, "maximum_outbound": metrics.maximum_outbound,
-                    "inbound": counts.inbound, "maximum_inbound": metrics.maximum_inbound,
+                    "outbound": counts.outbound, "maximum_outbound": crate::registry::limit::json(&metrics.maximum_outbound),
+                    "inbound": counts.inbound, "maximum_inbound": crate::registry::limit::json(&metrics.maximum_inbound),
                     "verified": metrics.verified, "unverified": metrics.unverified, "standby": metrics.standby,
-                    "message": format!("Peer connections outbound: {}/{}, inbound: {}/{}, verified {}, unverified {}, standby {}",
-                        counts.outbound, metrics.maximum_outbound, counts.inbound, metrics.maximum_inbound,
-                        metrics.verified, metrics.unverified, metrics.standby)
+                    "message": message
                 }));
             }
             Err(error) => {

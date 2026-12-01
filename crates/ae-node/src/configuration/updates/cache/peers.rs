@@ -15,7 +15,7 @@ pub(super) fn project(
 
 pub(super) fn file_changes(before: &Policy, after: &Policy, current: &Policy) -> Policy {
     let mut value = (*current.normal).clone();
-    let mut limits = current.user_limits;
+    let mut limits = current.user_limits.clone();
     macro_rules! changed {
         ($($field:ident),+) => {$(if before.normal.$field != after.normal.$field {
             value.$field = after.normal.$field.clone();
@@ -32,14 +32,14 @@ pub(super) fn file_changes(before: &Policy, after: &Policy, current: &Policy) ->
     if before.normal.maximum_inbound != after.normal.maximum_inbound
         || before.user_limits.inbound != after.user_limits.inbound
     {
-        value.maximum_inbound = after.normal.maximum_inbound;
-        limits.inbound = after.user_limits.inbound;
+        value.maximum_inbound = after.normal.maximum_inbound.clone();
+        limits.inbound = after.user_limits.inbound.clone();
     }
     if before.normal.maximum_outbound != after.normal.maximum_outbound
         || before.user_limits.outbound != after.user_limits.outbound
     {
-        value.maximum_outbound = after.normal.maximum_outbound;
-        limits.outbound = after.user_limits.outbound;
+        value.maximum_outbound = after.normal.maximum_outbound.clone();
+        limits.outbound = after.user_limits.outbound.clone();
     }
     Policy::new(value, limits)
 }
@@ -64,12 +64,12 @@ pub(super) fn reflect(
     // Preserve absence as well as the numeric value: analytics initialization
     // replaces application defaults, while explicit user values still win.
     for (key, limit) in [
-        ("max_inbound", value.user_limits.inbound),
-        ("max_outbound", value.user_limits.outbound),
+        ("max_inbound", value.user_limits.inbound.clone()),
+        ("max_outbound", value.user_limits.outbound.clone()),
     ] {
         match limit {
             Some(n) => {
-                sync.insert(key.into(), json!(n));
+                sync.insert(key.into(), ae_sync::registry::limit::json(&n));
             }
             None => {
                 sync.remove(key);

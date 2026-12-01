@@ -46,8 +46,8 @@ fn original_registry_traces_publish_only_after_real_peer_storage_commits() {
         let temp = Temp::new();
         let database = db(&temp);
         let mut cfg = config();
-        cfg.policy.maximum_inbound = scenario["max_inbound"].as_u64().unwrap() as usize;
-        cfg.policy.maximum_outbound = scenario["max_outbound"].as_u64().unwrap() as usize;
+        cfg.policy.maximum_inbound = (scenario["max_inbound"].as_u64().unwrap() as usize).into();
+        cfg.policy.maximum_outbound = (scenario["max_outbound"].as_u64().unwrap() as usize).into();
         cfg.policy.single_outbound_per_group = scenario["single_group"].as_bool().unwrap();
         if scenario["label"] == "grouped-resolver-and-trusted-retries" {
             cfg.policy.resolver_retries = 2;

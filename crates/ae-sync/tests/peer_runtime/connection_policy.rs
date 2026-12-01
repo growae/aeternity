@@ -96,7 +96,7 @@ async fn scheduled_ping_and_followup_probe_each_read_current_share_and_percentag
     let node = Node::new();
     let policy = Policy::new(1);
     let mut c = config();
-    c.registry.policy.maximum_outbound = 1;
+    c.registry.policy.maximum_outbound = 1.into();
     let app = start(&node, c, policy.config()).await;
     let (_, remote) = identities();
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();

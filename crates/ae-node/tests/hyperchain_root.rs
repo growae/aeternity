@@ -195,11 +195,14 @@ async fn live_peer_policy_survives_hyperchain_connection_replacement() {
     {
         let mut value = source.0.lock().unwrap();
         let policy = Arc::make_mut(&mut value);
-        policy.maximum_inbound = 23;
-        policy.maximum_outbound = 0;
+        policy.maximum_inbound = 23.into();
+        policy.maximum_outbound = 0.into();
     }
     let metrics = within(old.network.metrics().unwrap().wait()).await.unwrap();
-    assert_eq!((metrics.maximum_inbound, metrics.maximum_outbound), (23, 0));
+    assert_eq!(
+        (metrics.maximum_inbound, metrics.maximum_outbound),
+        (23.into(), 0.into())
+    );
     old.peer.shutdown();
     within(async {
         while !connections.status().ready
@@ -214,7 +217,10 @@ async fn live_peer_policy_survives_hyperchain_connection_replacement() {
     let metrics = within(next.network.metrics().unwrap().wait())
         .await
         .unwrap();
-    assert_eq!((metrics.maximum_inbound, metrics.maximum_outbound), (23, 0));
+    assert_eq!(
+        (metrics.maximum_inbound, metrics.maximum_outbound),
+        (23.into(), 0.into())
+    );
     assert!(pool.info().running);
     assert_eq!(node.db.view().unwrap().status(), before);
     clean(&within(running.shutdown()).await.unwrap());
@@ -269,8 +275,8 @@ fn config() -> root::Config {
     c.connections.network.listen = Some(addr);
     c.connections.peer.port = addr.port();
     c.connections.network.startup.include_default_peers = false;
-    c.connections.network.registry.policy.maximum_outbound = 1;
-    c.connections.network.registry.policy.maximum_probes = 0;
+    c.connections.network.registry.policy.maximum_outbound = 1.into();
+    c.connections.network.registry.policy.maximum_probes = 0.into();
     c.connections.health_interval = Duration::from_millis(5);
     c.connections.propagation.poll = Duration::from_millis(5);
     c.connections.sync.refresh_interval = Duration::from_millis(5);

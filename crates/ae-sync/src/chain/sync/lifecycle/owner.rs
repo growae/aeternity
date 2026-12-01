@@ -234,8 +234,8 @@ mod tests {
             ..Default::default()
         };
         settings.startup.include_default_peers = false;
-        settings.registry.policy.maximum_outbound = 0;
-        settings.registry.policy.maximum_probes = 0;
+        settings.registry.policy.maximum_outbound = 0.into();
+        settings.registry.policy.maximum_probes = 0.into();
         let (network, _events, _pool, network_service) = network::create(
             node.db.clone(),
             node.client(),

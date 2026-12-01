@@ -23,8 +23,8 @@ async fn setup() -> (
         ..Default::default()
     };
     network_config.startup.include_default_peers = false;
-    network_config.registry.policy.maximum_outbound = 0;
-    network_config.registry.policy.maximum_probes = 0;
+    network_config.registry.policy.maximum_outbound = 0.into();
+    network_config.registry.policy.maximum_probes = 0.into();
     let (network, _events, _pool, service) = network::create(
         node.db.clone(),
         node.client(),

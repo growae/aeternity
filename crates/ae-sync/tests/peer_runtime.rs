@@ -46,8 +46,8 @@ fn config() -> network::Config {
         ..Default::default()
     };
     c.startup.include_default_peers = false;
-    c.registry.policy.maximum_outbound = 0;
-    c.registry.policy.maximum_probes = 0;
+    c.registry.policy.maximum_outbound = 0.into();
+    c.registry.policy.maximum_probes = 0.into();
     c
 }
 fn identities() -> (Arc<noise::Identity>, Arc<noise::Identity>) {
@@ -449,7 +449,7 @@ async fn malformed_capabilities_close_after_status_and_sync_intent_without_succe
 async fn temporary_connection_replies_with_sync_disabled_then_closes_and_service_joins() {
     let node = Node::new();
     let mut c = config();
-    c.registry.policy.maximum_inbound = 0;
+    c.registry.policy.maximum_inbound = 0.into();
     let app = start(&node, c, Default::default()).await;
     let (client, _events, task) = connect(&node, &app).await;
     let received = response(&client, &ping(&node, 1, true)).await;
@@ -465,7 +465,7 @@ async fn temporary_connection_replies_with_sync_disabled_then_closes_and_service
 async fn scheduled_ping_completes_before_v2_probe_and_simultaneous_ping_is_refused() {
     let node = Node::new();
     let mut c = config();
-    c.registry.policy.maximum_outbound = 1;
+    c.registry.policy.maximum_outbound = 1.into();
     c.registry.policy.ping_interval = 60_000;
     let mut app = start(&node, c, Default::default()).await;
     let (_, remote) = identities();
@@ -1389,7 +1389,7 @@ async fn scheduled_ping_caller_completes_before_incompatible_initial_v2_retires_
     let node = Node::new();
     let mut c = config();
     c.transport.runtime.minimum_ping = 2;
-    c.registry.policy.maximum_outbound = 1;
+    c.registry.policy.maximum_outbound = 1.into();
     c.registry.policy.ping_interval = 60_000;
     let mut app = start(&node, c, Default::default()).await;
     let (_, remote) = identities();

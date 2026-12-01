@@ -85,9 +85,9 @@ pub async fn verify_policy_only(
                 assert_eq!(
                     (metrics.maximum_inbound, metrics.maximum_outbound),
                     if enabled {
-                        (1_000_000, 1_000_000)
+                        (1_000_000.into(), 1_000_000.into())
                     } else {
-                        (17, 19)
+                        (17.into(), 19.into())
                     }
                 );
                 assert_eq!(metrics.registry.counts.inbound, 0);
@@ -330,7 +330,7 @@ pub async fn verify(
                 assert!(!client.is_closed());
             }
             let metrics = generation.network.metrics().unwrap().wait().await.unwrap();
-            assert_eq!((metrics.maximum_inbound, metrics.maximum_outbound), (7, 0));
+            assert_eq!((metrics.maximum_inbound, metrics.maximum_outbound), (7.into(), 0.into()));
             assert_eq!(metrics.registry.counts.inbound, 1);
             let mut records = generation.observer.subscribe(None).unwrap();
             loop {

@@ -168,7 +168,7 @@ async fn acknowledge(raw: &mut Raw, client: &net::Client) {
 async fn temporary_ping_retires_registry_before_close_and_serves_coalesced_grace_callbacks() {
     let node = Node::new();
     let mut c = config();
-    c.registry.policy.maximum_inbound = 0;
+    c.registry.policy.maximum_inbound = 0.into();
     let mut app = start(&node, c, Default::default()).await;
     let mut raw = Raw::connect(&node, &app).await;
     let tx = common::transaction();
@@ -225,7 +225,7 @@ async fn temporary_rejection_closes_after_response_but_negotiation_fault_remains
     for incompatible in [false, true] {
         let node = Node::new();
         let mut c = config();
-        c.registry.policy.maximum_inbound = 0;
+        c.registry.policy.maximum_inbound = 0.into();
         let mut app = start(&node, c, Default::default()).await;
         let mut raw = Raw::connect(&node, &app).await;
         let request = if incompatible {
@@ -328,7 +328,7 @@ fn capabilities(node: &Node, n: u64, port: u16) -> Message {
 async fn crossing_scheduled_ping_response_finishes_after_policy_cancels_its_timer_owner() {
     let node = Node::new();
     let mut c = config();
-    c.registry.policy.maximum_outbound = 1;
+    c.registry.policy.maximum_outbound = 1.into();
     let mut app = start(&node, c, Default::default()).await;
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let peer = ae_p2p::discovery::Peer {

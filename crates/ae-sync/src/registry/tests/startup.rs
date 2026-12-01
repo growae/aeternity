@@ -251,7 +251,7 @@ fn startup_restoration_streams_past_host_backpressure_and_preserves_sources_and_
     let mut cfg = config();
     cfg.policy.maximum_hosts = 1;
     cfg.policy.maximum_peers_per_host = 2;
-    cfg.policy.maximum_outbound = 0;
+    cfg.policy.maximum_outbound = 0.into();
     let mut owner = service(database.clone(), cfg);
     let s = owner
         .configure_startup(
@@ -329,7 +329,7 @@ fn startup_delete_and_block_retire_queued_and_shared_resolver_intents_without_re
     two.host = one.host.clone();
     seed(&database, vec![one.clone(), two.clone(), peer(3, false)]);
     let mut cfg = config();
-    cfg.policy.maximum_outbound = 0;
+    cfg.policy.maximum_outbound = 0.into();
     let mut owner = service(database.clone(), cfg);
     owner
         .configure_startup(1, configuration(), Default::default())
@@ -532,7 +532,7 @@ fn startup_worker_retains_cancelled_observations_and_progress_through_joined_shu
     );
     let mut cfg = config();
     cfg.policy.maximum_hosts = 1;
-    cfg.policy.maximum_outbound = 0;
+    cfg.policy.maximum_outbound = 0.into();
     let worker =
         crate::registry::worker::Worker::start(service(database.clone(), cfg), Default::default())
             .unwrap();
@@ -599,7 +599,7 @@ async fn owned_system_resolution_honors_delivery_backpressure_and_rejects_retire
     b.host = b"127.0.0.1".to_vec();
     seed(&database, vec![a.clone(), b]);
     let mut cfg = config();
-    cfg.policy.maximum_outbound = 0;
+    cfg.policy.maximum_outbound = 0.into();
     let owner = worker::Worker::start(service(database.clone(), cfg), Default::default()).unwrap();
     let client = owner.client();
     within(

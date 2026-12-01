@@ -11,6 +11,7 @@ use zeroize::Zeroizing;
 pub mod admin;
 pub mod configuration;
 mod connections;
+pub mod limit;
 mod metrics;
 pub use metrics::{PeerMetrics, TimerCallback};
 mod resolver;
@@ -49,9 +50,9 @@ impl From<discovery::Error> for Error {
 #[derive(Debug, Clone, PartialEq)]
 pub struct Config {
     pub pool: discovery::Config,
-    pub maximum_inbound: usize,
-    pub maximum_outbound: usize,
-    pub maximum_probes: usize,
+    pub maximum_inbound: crate::registry::limit::Limit,
+    pub maximum_outbound: crate::registry::limit::Limit,
+    pub maximum_probes: crate::registry::limit::Limit,
     pub maximum_temporary: usize,
     pub maximum_pending_inbound: usize,
     pub maximum_connections: usize,
@@ -74,9 +75,9 @@ impl Default for Config {
     fn default() -> Self {
         Self {
             pool: Default::default(),
-            maximum_inbound: 100,
-            maximum_outbound: 10,
-            maximum_probes: 100,
+            maximum_inbound: 100.into(),
+            maximum_outbound: 10.into(),
+            maximum_probes: 100.into(),
             maximum_temporary: 128,
             maximum_pending_inbound: 128,
             maximum_connections: 512,

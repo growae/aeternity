@@ -78,8 +78,8 @@ fn config() -> network::Config {
         ..Default::default()
     };
     c.startup.include_default_peers = false;
-    c.registry.policy.maximum_outbound = 0;
-    c.registry.policy.maximum_probes = 0;
+    c.registry.policy.maximum_outbound = 0.into();
+    c.registry.policy.maximum_probes = 0.into();
     c
 }
 fn ping(node: &Node, port: u16) -> Message {
@@ -549,7 +549,7 @@ async fn inbound_temporary_and_blocked_first_ping_retire_only_after_their_respon
     let node = Node::new();
     let (local, remote) = identities();
     let mut c = config();
-    c.registry.policy.maximum_inbound = 0;
+    c.registry.policy.maximum_inbound = 0.into();
     let (mut h, mut events, mut forwarded_events, task) = start(&node, local.clone(), c).await;
     let (client, _remote_events, remote_task) =
         incoming(&node, &h, local.public_key(), &remote).await;
@@ -641,7 +641,7 @@ async fn dial_resolves_stored_host_and_completed_ping_error_reschedules_without_
     let (_metrics, store, _binding) = metrics(&node);
     let (local, remote) = identities();
     let mut c = config();
-    c.registry.policy.maximum_outbound = 1;
+    c.registry.policy.maximum_outbound = 1.into();
     c.registry.policy.ping_interval = 30;
     let (mut h, mut events, _incoming, task) = start(&node, local, c).await;
     let (peer, remote_client, mut remote_events, remote_task) = outgoing(&node, &h, &remote).await;
@@ -760,7 +760,7 @@ async fn probes_use_fresh_host_send_zero_protocol_bytes_and_report_alive_then_de
     let node = Node::new();
     let (local, remote) = identities();
     let mut c = config();
-    c.registry.policy.maximum_probes = 1;
+    c.registry.policy.maximum_probes = 1.into();
     let (mut h, mut events, _incoming, task) = start(&node, local, c).await;
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let peer = peer(remote.public_key(), listener.local_addr().unwrap().port());
@@ -798,7 +798,7 @@ async fn full_application_queue_retains_ping_but_delete_prunes_it_and_closes_soc
     let node = Node::new();
     let (local, remote) = identities();
     let mut c = config();
-    c.registry.policy.maximum_outbound = 1;
+    c.registry.policy.maximum_outbound = 1.into();
     c.commands = 1;
     c.events = 1;
     let (mut h, _events, _incoming, task) = start(&node, local, c).await;
@@ -836,7 +836,7 @@ async fn abandoned_or_expired_ping_closes_exact_driver_and_late_reply_is_rejecte
         let (_metrics, store, _binding) = metrics(&node);
         let (local, remote) = identities();
         let mut c = config();
-        c.registry.policy.maximum_outbound = 1;
+        c.registry.policy.maximum_outbound = 1.into();
         c.ping_timeout = Duration::from_millis(80);
         let (mut h, mut events, _incoming, task) = start(&node, local, c).await;
         let (_peer, _client, _remote_events, remote_task) = outgoing(&node, &h, &remote).await;
@@ -963,7 +963,7 @@ async fn restart_feeds_saved_peer_through_owned_startup_resolution_and_automatic
     drop(stop(&h, task).await);
     let mut c = config();
     c.startup_limits.maximum_step = 1;
-    c.registry.policy.maximum_outbound = 1;
+    c.registry.policy.maximum_outbound = 1.into();
     let (mut h, mut events, _incoming, task) = start(&node, local, c).await;
     // No external Resolve/Connect command: the owner drives saved startup,
     // resolution completion and the registry's connect timer itself.
@@ -1001,7 +1001,7 @@ async fn saturated_socket_capacity_keeps_timers_live_and_never_dials_an_expired_
     let (local, remote) = identities();
     let mut c = config();
     c.transport.connections = 1;
-    c.registry.policy.maximum_outbound = 1;
+    c.registry.policy.maximum_outbound = 1.into();
     c.registry.policy.attempt_timeout = 1000;
     let (mut h, _events, mut incoming_events, task) = start(&node, local.clone(), c).await;
     let (client, _remote_events, remote_task) =

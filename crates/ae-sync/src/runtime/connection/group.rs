@@ -71,8 +71,10 @@ impl<O: MapOrder + Clone + Send + Sync + 'static> Group<O> {
         );
         let mut network_config = config.network.clone();
         if let Some(analytics) = dependencies.analytics.as_ref().and_then(|a| a.current()) {
-            network_config.registry.analytics_defaults = analytics
-                .configure_network(&mut network_config.registry.policy, config.analytics_limits);
+            network_config.registry.analytics_defaults = analytics.configure_network(
+                &mut network_config.registry.policy,
+                config.analytics_limits.clone(),
+            );
         }
         let (network, scheduled, incoming, service) = network::create_bound(
             db.clone(),

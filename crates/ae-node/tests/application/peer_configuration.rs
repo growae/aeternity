@@ -32,7 +32,10 @@ async fn limits(running: &application::Running) -> (usize, usize) {
         .unwrap()
         .network;
     let metrics = network.metrics().unwrap().wait().await.unwrap();
-    (metrics.maximum_inbound, metrics.maximum_outbound)
+    (
+        usize::try_from(metrics.maximum_inbound.as_integer().unwrap()).unwrap(),
+        usize::try_from(metrics.maximum_outbound.as_integer().unwrap()).unwrap(),
+    )
 }
 
 #[tokio::test]
@@ -182,5 +185,87 @@ async fn peer_policy_file_changes_and_rollback_preserve_explicit_user_limit_prov
             drop(storage);
             assert_eq!(source.read(false), Err(Unavailable));
         }
+    }
+}
+
+#[tokio::test]
+async fn signed_wide_limits_survive_live_metrics_analytics_and_rebinding() {
+    for persist in [false, true] {
+        let lab = Lab::new("on_demand", true);
+        let mut config = lab.config();
+        config["chain"]["persist"] = json!(persist);
+        config["sync"]["peer_analytics"] = json!(true);
+        lab.write("node.json", &config);
+        let plan = stage(&lab).unwrap();
+        let running = launch(&plan).await;
+        let storage = running.storage().clone();
+        let huge: Value = serde_json::from_str("18446744073709551616").unwrap();
+        patch(
+            &running,
+            json!({"sync":{"max_inbound":huge,"max_outbound":-1}}),
+        );
+        let check = |policy: &ae_p2p::registry::configuration::Operational| {
+            assert_eq!(
+                ae_sync::registry::limit::json(&policy.maximum_inbound),
+                huge
+            );
+            assert_eq!(policy.maximum_outbound, -1);
+            assert!(policy.maximum_inbound.allows(usize::MAX));
+            assert!(!policy.maximum_outbound.allows(0));
+        };
+        for analytics in [false, true] {
+            check(&storage.configuration().read(analytics).unwrap());
+        }
+        let metrics = running
+            .handle()
+            .pow()
+            .unwrap()
+            .connections()
+            .unwrap()
+            .current()
+            .unwrap()
+            .network
+            .metrics()
+            .unwrap()
+            .wait()
+            .await
+            .unwrap();
+        assert_eq!(
+            ae_sync::registry::limit::json(&metrics.maximum_inbound),
+            huge
+        );
+        assert_eq!(metrics.maximum_outbound, -1);
+        stop(running).await;
+        let mut rebound = plan
+            .bind(&storage)
+            .unwrap()
+            .activate()
+            .unwrap()
+            .launch()
+            .unwrap();
+        rebound.start_http().await.unwrap();
+        for analytics in [false, true] {
+            check(&storage.configuration().read(analytics).unwrap());
+        }
+        let metrics = rebound
+            .handle()
+            .pow()
+            .unwrap()
+            .connections()
+            .unwrap()
+            .current()
+            .unwrap()
+            .network
+            .metrics()
+            .unwrap()
+            .wait()
+            .await
+            .unwrap();
+        assert_eq!(
+            ae_sync::registry::limit::json(&metrics.maximum_inbound),
+            huge
+        );
+        assert_eq!(metrics.maximum_outbound, -1);
+        stop(rebound).await;
     }
 }

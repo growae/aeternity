@@ -27,7 +27,7 @@ impl State {
         if let Some(old) = self.connect_timer.take() {
             self.timers.remove(&old);
         }
-        if self.counts().outbound >= self.config.maximum_outbound {
+        if !self.config.maximum_outbound.allows(self.counts().outbound) {
             return Ok(());
         }
         let jitter = self.random.gen_range(101..=150);

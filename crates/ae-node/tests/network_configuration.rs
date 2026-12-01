@@ -48,7 +48,7 @@ fn native_live_registry_getters_preserve_user_application_precedence() {
             let network = Network::resolve(&config.resolve(&ctx).unwrap()).unwrap();
             let p = network.peers();
             assert_eq!(
-                json!({"inbound":p.maximum_inbound,"outbound":p.maximum_outbound,"probes":p.maximum_probes,"ping":p.ping_interval,"group":p.single_outbound_per_group,"retries":p.resolver_retries,"backoff":p.resolver_backoff}),
+                json!({"inbound":ae_sync::registry::limit::json(&p.maximum_inbound),"outbound":ae_sync::registry::limit::json(&p.maximum_outbound),"probes":ae_sync::registry::limit::json(&p.maximum_probes),"ping":p.ping_interval,"group":p.single_outbound_per_group,"retries":p.resolver_retries,"backoff":p.resolver_backoff}),
                 row["policy"],
                 "{} {steps}",
                 scenario["name"]
@@ -82,7 +82,7 @@ fn native_network_lookup_precedence_matches_all_schema_valid_cases() {
         let actual = json!({
             "listener":{"sync_port":got.listen().port(),"ext_sync_port":got.advertised_port(),"sync_listen_address":got.listen().ip().octets(),"acceptors":listener.acceptors,"max_inbound_hard":listener.maximum_connections},
             "transport":{"connect_timeout":transport.connect_timeout.as_millis(),"first_ping_timeout":transport.first_ping_timeout.as_millis(),"noise_hs_timeout":transport.noise_handshake_timeout.as_millis(),"close_timeout":transport.close_timeout.as_millis(),"gossiped_peers_count":got.ping().share,"max_gossiped_peers_count":32,"ping_connected_peer_percentage":got.ping().connected_percent,"is_node_info_sharing_enabled":got.share_node_info()},
-            "peers":{"ping_interval":peers.ping_interval,"unblock_interval":u64::try_from(peers.unblock_interval.as_integer().unwrap()).unwrap(),"max_inbound":peers.maximum_inbound,"max_outbound":peers.maximum_outbound,"max_tcp_probes":peers.maximum_probes,"single_outbound_per_group":peers.single_outbound_per_group,"resolve_max_retries":peers.resolver_retries,"resolve_backoff_times":peers.resolver_backoff,"log_peer_connection_count_interval":got.peer_count_interval().as_millis()},
+            "peers":{"ping_interval":peers.ping_interval,"unblock_interval":u64::try_from(peers.unblock_interval.as_integer().unwrap()).unwrap(),"max_inbound":ae_sync::registry::limit::json(&peers.maximum_inbound),"max_outbound":ae_sync::registry::limit::json(&peers.maximum_outbound),"max_tcp_probes":ae_sync::registry::limit::json(&peers.maximum_probes),"single_outbound_per_group":peers.single_outbound_per_group,"resolve_max_retries":peers.resolver_retries,"resolve_backoff_times":peers.resolver_backoff,"log_peer_connection_count_interval":got.peer_count_interval().as_millis()},
             "minimum_ping_version":got.minimum_ping(),"pool_sync_interval":got.pool_sync_ms()
         });
         assert_eq!(actual, case["result"], "{}", case["name"]);
@@ -160,4 +160,99 @@ fn network_domain_errors_are_explicit_and_zero_listener_threshold_is_retained() 
     assert_eq!(policy.listener().acceptors, 0);
     assert_eq!(policy.advertised_port(), 0);
     assert_eq!(policy.peer_count_interval(), Duration::ZERO);
+}
+
+mod limit_capture {
+    include!("../../ae-p2p/tests/common/limits.rs");
+}
+#[test]
+fn native_limit_values_and_getter_precedence_survive_projection() {
+    use ae_p2p::registry::limit::Value as Native;
+    let data: Value = serde_json::from_str(include_str!(
+        "../../ae-p2p/tests/fixtures/erlang_peer_limits.json"
+    ))
+    .unwrap();
+    let mut values = 0;
+    for row in data["logging"].as_array().unwrap() {
+        let limit = limit_capture::native(&row["input"]);
+        // Raw application snapshots currently expose the JSON term subset.
+        if matches!(limit.value(), Native::Tuple(_))
+            || matches!(limit.value(), Native::Atom(s) if s == "infinity")
+        {
+            continue;
+        }
+        let value = ae_sync::registry::limit::json(&limit);
+        let mut ctx = context();
+        for key in [
+            "sync_max_inbound",
+            "sync_max_outbound",
+            "sync_max_tcp_probes",
+        ] {
+            ctx.set("aecore".into(), key.into(), value.clone()).unwrap();
+        }
+        let configuration = Configuration::empty();
+        let resolved = configuration.resolve(&ctx).unwrap();
+        let network = Network::resolve(&resolved).unwrap();
+        let p = network.peers();
+        assert_eq!(
+            (&p.maximum_inbound, &p.maximum_outbound, &p.maximum_probes),
+            (&limit, &limit, &limit)
+        );
+        if matches!(limit.value(), Native::Integer(_)) {
+            let configuration = Configuration::from_value(
+                json!({"sync":{"max_inbound": value, "max_outbound": value}}),
+            )
+            .unwrap();
+            let empty_context = context();
+            let resolved = configuration.resolve(&empty_context).unwrap();
+            assert_eq!(
+                Network::resolve(&resolved).unwrap().peers().maximum_inbound,
+                limit
+            );
+        }
+        values += 1;
+    }
+    assert_eq!(values, 22);
+    let mut ctx = context();
+    for key in [
+        "sync_max_inbound",
+        "sync_max_outbound",
+        "sync_max_tcp_probes",
+    ] {
+        ctx.set("aecore".into(), key.into(), json!(-1)).unwrap();
+    }
+    for row in data["precedence"].as_array().unwrap() {
+        let field = match row["direction"].as_str().unwrap() {
+            "inbound" => "max_inbound",
+            "outbound" => "max_outbound",
+            _ => "max_tcp_probes",
+        };
+        let baseline = network(json!({})).unwrap();
+        let raw = Configuration::empty();
+        let application = Network::resolve(&raw.resolve(&ctx).unwrap()).unwrap();
+        let pick = |network: &Network| match field {
+            "max_inbound" => network.peers().maximum_inbound.clone(),
+            "max_outbound" => network.peers().maximum_outbound.clone(),
+            _ => network.peers().maximum_probes.clone(),
+        };
+        assert_eq!(pick(&baseline), limit_capture::native(&row["default"]));
+        assert_eq!(
+            pick(&application),
+            limit_capture::native(&row["application"])
+        );
+        let cfg = Configuration::from_value(json!({"sync":{field:1}}));
+        if row["user"]["result"] == "schema_rejected" {
+            assert!(cfg.is_err());
+            continue;
+        }
+        let cfg = cfg.unwrap();
+        let network = Network::resolve(&cfg.resolve(&ctx).unwrap()).unwrap();
+        let limit = if field == "max_inbound" {
+            &network.peers().maximum_inbound
+        } else {
+            &network.peers().maximum_outbound
+        };
+        assert_eq!(limit, &limit_capture::native(&row["user"]["effective"]));
+        assert_eq!(limit.allows(0), row["user"]["allowed"].as_bool().unwrap());
+    }
 }

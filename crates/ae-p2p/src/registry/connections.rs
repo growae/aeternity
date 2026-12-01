@@ -45,8 +45,8 @@ impl State {
         }
         let counts = self.counts();
         let allowed = match probe {
-            None => counts.outbound < self.config.maximum_outbound,
-            Some(_) => counts.probes < self.config.maximum_probes,
+            None => self.config.maximum_outbound.allows(counts.outbound),
+            Some(_) => self.config.maximum_probes.allows(counts.probes),
         };
         if !allowed || !self.connection_capacity() {
             if let Some(class) = probe {
@@ -183,7 +183,7 @@ impl State {
             }
             None => info.resolved(pending.address, None, false),
         };
-        let temporary = self.counts().inbound >= self.config.maximum_inbound;
+        let temporary = !self.config.maximum_inbound.allows(self.counts().inbound);
         if let Some(old) = self.connections.get(&id) {
             if self.local > id && (temporary || old.connection.status == Status::Connected) {
                 return reject(Rejection::AlreadyConnected, effects);
@@ -193,7 +193,7 @@ impl State {
             self.remove_connection(id, true, effects);
         }
         let counts = self.counts();
-        let kind = if counts.inbound < self.config.maximum_inbound {
+        let kind = if self.config.maximum_inbound.allows(counts.inbound) {
             Kind::Permanent
         } else {
             Kind::Temporary

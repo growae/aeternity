@@ -100,7 +100,7 @@ fn original_initializer_inputs_restore_through_durable_startup_with_explicit_rac
             .unwrap();
         drop(writer);
         let mut cfg = config();
-        cfg.policy.maximum_outbound = 0;
+        cfg.policy.maximum_outbound = 0.into();
         let mut owner = service(database.clone(), cfg);
         let configuration = Configuration {
             peers: addresses(&scenario["peers"]),
