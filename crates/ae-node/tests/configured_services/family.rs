@@ -6,6 +6,8 @@ use ae_sync::chain::on_demand::control::{Command, Kind};
 #[path = "family/admin.rs"]
 mod admin;
 
+#[path = "family/channel_watch.rs"]
+mod channel_watch;
 #[path = "family/core.rs"]
 mod core;
 #[path = "family/discovery.rs"]

@@ -2,6 +2,7 @@
 pub mod admin;
 pub mod application;
 pub mod bootstrap;
+pub mod channels;
 pub mod cli;
 pub mod configuration;
 pub mod dry_run_worker;

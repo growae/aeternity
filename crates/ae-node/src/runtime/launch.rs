@@ -68,6 +68,7 @@ impl Prepared {
         }
         let metrics_config = self.1.clone();
         let information = Arc::new(Information {
+            channel_watches: Arc::new(crate::channels::watch::Bound::capture(&self)),
             configuration: self.2.clone(),
             peer_analytics_enabled: self.configured().dry_run().peer_analytics_enabled(),
             construction: http::construction::service::Bound::capture(&self),

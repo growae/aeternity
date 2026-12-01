@@ -179,6 +179,68 @@ fn key() -> [u8; 32] {
     k[31] = 1;
     k
 }
+
+#[test]
+fn transaction_depth_reads_one_canonical_snapshot_and_rejects_corrupt_indices() {
+    let f = fixture();
+    let row = &f["dispatcher"][0];
+    let (mut db, tip) = database(row);
+    let transaction = Hash256([99; 32]);
+    let original = View::load(db.clone()).unwrap();
+    let initial = confirmation::observe(&original, transaction, Default::default()).unwrap();
+    assert!(initial.inclusion.is_none());
+    db.put(repo::key(repo::LOCATIONS, transaction.0), tip.0.to_vec());
+    assert!(matches!(
+        confirmation::observe(
+            &View::load(db.clone()).unwrap(),
+            transaction,
+            Default::default()
+        ),
+        Err(repo::Error::Corrupt("noncanonical transaction location"))
+    ));
+    db.put(repo::key(repo::CANONICAL, tip.0), vec![]);
+    let current = View::load(db.clone()).unwrap();
+    let observed = confirmation::observe(&current, transaction, Default::default()).unwrap();
+    assert_eq!(
+        observed.inclusion,
+        Some(confirmation::Inclusion {
+            block: tip,
+            height: 1000
+        })
+    );
+    assert_eq!(
+        observed.progress(&0.into()),
+        confirmation::Progress::Confirmed { depth: 0.into() }
+    );
+    assert!(
+        confirmation::observe(&original, transaction, Default::default())
+            .unwrap()
+            .inclusion
+            .is_none()
+    );
+    let bounds = point::Limits {
+        reads: 0,
+        ..Default::default()
+    };
+    assert!(matches!(
+        confirmation::observe(&current, transaction, bounds),
+        Err(repo::Error::ResourceLimit)
+    ));
+    db.fault = Some(repo::key(repo::LOCATIONS, transaction.0));
+    assert!(matches!(
+        confirmation::observe(
+            &View::load(db.clone()).unwrap(),
+            transaction,
+            Default::default()
+        ),
+        Err(repo::Error::Backend(_))
+    ));
+    db.fault = None;
+    db.remove(&repo::key(repo::LOCATIONS, transaction.0));
+    let removed =
+        confirmation::observe(&View::load(db).unwrap(), transaction, Default::default()).unwrap();
+    assert!(removed.inclusion.is_none());
+}
 #[test]
 fn native_channel_reads_match_all_versions_delegates_authorization_and_state_failures() {
     let f = fixture();

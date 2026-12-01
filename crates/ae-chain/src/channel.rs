@@ -6,6 +6,8 @@ pub use ae_state::channels::Channel;
 use ae_trie::{Nibbles, Trie, Value};
 use ae_types::Id;
 
+pub mod confirmation;
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Error {
     NotPresent,

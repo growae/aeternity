@@ -25,6 +25,7 @@ mod configuration;
 mod launch;
 mod metrics;
 pub(crate) struct Information {
+    pub channel_watches: Arc<crate::channels::watch::Bound>,
     pub configuration: Option<crate::configuration::updates::Client>,
     pub peer_analytics_enabled: Result<bool, crate::configuration::resolution::Error>,
     pub construction: http::construction::service::Bound,
