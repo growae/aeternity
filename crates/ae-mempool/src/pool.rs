@@ -451,12 +451,26 @@ impl Pool {
         }
     }
     pub fn delete(&mut self, hash: Hash256, location: Location) -> Result<(), Error> {
-        if matches!(location, Location::Block(_)) {
-            return Err(Error::AlreadyAccepted);
+        match location {
+            Location::Block(_) => return Err(Error::AlreadyAccepted),
+            Location::Unknown | Location::Deleted => return Err(Error::NotFound),
+            Location::Pool => (),
         }
         let key = self.gc.get(&hash).ok_or(Error::NotFound)?.1.clone();
         self.remove(&key);
         Ok(())
+    }
+    // The stored location is authoritative. A durable pool member can be
+    // absent from these transient tables while a chain notification is queued.
+    pub fn delete_transaction(&mut self, tx: &Signed, location: Location) -> Result<(), Error> {
+        match location {
+            Location::Block(_) => Err(Error::AlreadyAccepted),
+            Location::Unknown | Location::Deleted => Err(Error::NotFound),
+            Location::Pool => {
+                self.remove(&Key::of(tx)?);
+                Ok(())
+            }
+        }
     }
     pub fn revisit(&mut self) {
         for (key, e) in std::mem::take(&mut self.visited) {

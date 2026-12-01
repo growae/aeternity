@@ -13,6 +13,8 @@ mod construction;
 mod contracts;
 #[path = "http/currency.rs"]
 mod currency;
+#[path = "http/delete_transaction.rs"]
+mod delete_transaction;
 #[path = "http/dry_run.rs"]
 mod dry_run;
 #[path = "http/ends.rs"]

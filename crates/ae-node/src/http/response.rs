@@ -154,6 +154,7 @@ pub(super) fn integers_as_strings(value: &mut Value) {
 }
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum Operation {
+    DeleteTransaction(Vec<u8>),
     Internal {
         operation: super::internal::Operation,
         v3: bool,
@@ -244,6 +245,13 @@ pub(super) fn route(path: &str, config: &Config) -> Option<(bool, Operation)> {
         return Some((v3, Operation::DryRun { v3, profile }));
     }
     if config.target == Target::Internal {
+        if let (true, [b"node", b"operator", b"mempool", b"hash", hash]) = (v3, suffix.as_slice())
+            && ["internal", "node-operator"]
+                .iter()
+                .any(|tag| config.groups.contains(*tag))
+        {
+            return Some((true, Operation::DeleteTransaction(hash.to_vec())));
+        }
         for operation in super::internal::Operation::ALL {
             if operation.available(v3)
                 && operation

@@ -3,6 +3,7 @@ use ae_codec::headers::Header;
 use ae_mempool::pool as policy;
 use ae_protocol::{ConsensusType, NetworkProfile, Protocol};
 use ae_types::AccountPublicKey;
+use std::collections::BTreeMap;
 mod gas_price;
 pub use gas_price::MAX_MINER_GAS_PRICE_BYTES;
 pub(crate) use gas_price::Operational;
@@ -91,6 +92,9 @@ struct Live {
     revision: u64,
     height: u64,
     maintenance: Maintenance,
+    // Administrative deletion can precede delivery of already-committed
+    // chain events. Their requeue lists must not undo that later deletion.
+    deleted_through: BTreeMap<Hash256, u64>,
 }
 struct Plan {
     live: Live,
@@ -213,6 +217,7 @@ fn restore<S: Read>(stored: &Stored<S>, config: &Config) -> Result<Live, Failure
         revision: stored.revision,
         height,
         maintenance: Maintenance::default(),
+        deleted_through: BTreeMap::new(),
     })
 }
 impl Service {
@@ -333,7 +338,13 @@ impl Service {
             }
             let changed = event.old_tip != Some(event.new_tip);
             for hash in &event.requeue {
-                live.members.insert(*hash);
+                if !live
+                    .deleted_through
+                    .get(hash)
+                    .is_some_and(|through| event.revision <= *through)
+                {
+                    live.members.insert(*hash);
+                }
             }
             for (hash, _) in &event.confirm {
                 live.members.remove(hash);
@@ -416,6 +427,8 @@ impl Service {
             return Err(Error::Corrupt("pool event tip").into());
         }
         live.revision = stored.revision;
+        live.deleted_through
+            .retain(|_, through| *through > current.revision);
         let mut writes = repo::Writes::new();
         for hash in collected {
             if !live.members.contains(&hash) {
@@ -783,11 +796,42 @@ impl Service {
         Ok(value)
     }
     pub fn delete(&mut self, hash: Hash256) -> Result<(), Failure> {
+        if self.uncertain {
+            return Err(Failure::RestartRequired);
+        }
         let db = self.db.clone();
         let stored = db.pool_view()?;
-        let mut plan = self.plan(&stored)?;
-        plan.live.pool.delete(hash, stored.location(hash)?)?;
+        // Native deletion reads the shared record and location before touching
+        // the pool. It does not reconcile other entries or read account state.
+        let (location, tx) = stored
+            .find_transaction(hash)?
+            .ok_or(policy::Error::NotFound)?;
+        if matches!(location, Location::Block(_)) {
+            return Err(policy::Error::AlreadyAccepted.into());
+        }
+        let current = stored.chain.status();
+        if current.revision < self.live.chain.revision || stored.revision < self.live.revision {
+            return Err(Error::Corrupt("pool revision moved backwards").into());
+        }
+        if current == self.live.chain && stored.revision != self.live.revision {
+            return Err(Failure::RestartRequired);
+        }
+        if current != self.live.chain
+            && !self.live.deleted_through.contains_key(&hash)
+            && self.live.deleted_through.len() >= self.config.limits.entries
+        {
+            return Err(policy::Error::ResourceLimit.into());
+        }
+        let mut plan = Plan {
+            live: self.live.clone(),
+            writes: Default::default(),
+            cleanup: vec![],
+        };
+        plan.live.pool.delete_transaction(&tx, location)?;
         plan.live.members.remove(&hash);
+        if current != self.live.chain {
+            plan.live.deleted_through.insert(hash, current.revision);
+        }
         plan.writes.insert(repo::key(MEMBERS, hash.0), None);
         self.finish(&stored, plan, || Ok(()))
     }

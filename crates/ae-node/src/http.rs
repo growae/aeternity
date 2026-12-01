@@ -15,6 +15,7 @@ mod configured;
 pub mod construction;
 mod contracts;
 mod currency;
+mod delete_transaction;
 pub mod dry_run;
 mod ends;
 pub(crate) mod gas;

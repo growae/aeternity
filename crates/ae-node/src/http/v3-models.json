@@ -2862,6 +2862,20 @@
     },
     "GetPendingTransactions:200": {
       "$ref": "#/definitions/SignedTxs"
+    },
+    "DeleteTxFromMempool:200": {
+      "type": "object",
+      "properties": {
+        "status": {
+          "type": "string"
+        }
+      }
+    },
+    "DeleteTxFromMempool:400": {
+      "$ref": "#/definitions/Error"
+    },
+    "DeleteTxFromMempool:404": {
+      "$ref": "#/definitions/Error"
     }
   }
 }

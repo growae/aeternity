@@ -1,4 +1,5 @@
 use super::*;
+mod deletion;
 mod gc;
 mod pending;
 #[test]

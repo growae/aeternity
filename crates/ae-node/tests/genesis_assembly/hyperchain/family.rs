@@ -11,6 +11,8 @@ mod admin_socket;
 mod beneficiary;
 #[path = "family/core.rs"]
 mod core;
+#[path = "family/delete_transaction.rs"]
+mod delete_transaction;
 #[cfg(unix)]
 #[path = "family/gas_price.rs"]
 mod gas_price;

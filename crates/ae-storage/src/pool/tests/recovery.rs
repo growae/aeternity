@@ -1,6 +1,141 @@
 use super::*;
 
 #[test]
+fn deletion_precedes_chain_reconciliation_and_does_not_collect_unrelated_entries() {
+    for memory in [false, true] {
+        let temp = Temp::new();
+        let db = database_mode(&temp, memory);
+        let mut cfg = config();
+        cfg.events = 0;
+        cfg.policy.tx_ttl = 0.into();
+        let mut service = Service::start(db.clone(), NetworkProfile::mainnet(), cfg).unwrap();
+        let target = tx();
+        let other = Arc::new(ae_tx::SignedTransaction::new(
+            target.transaction().clone(),
+            vec![],
+        ));
+        service.force_push(target.clone()).unwrap();
+        service.force_push(other.clone()).unwrap();
+        let before = service.read_inspection().unwrap();
+        db.commit(prepare(&db, &blocks()[0])).unwrap();
+        service.delete(target.hash()).unwrap();
+        let after = service.read_inspection().unwrap();
+        assert_eq!(after.chain, before.chain);
+        assert_eq!(after.gc_height, before.gc_height);
+        assert_eq!(after.maintenance, before.maintenance);
+        assert_eq!(
+            service.pending(Default::default()).unwrap(),
+            vec![other.clone()]
+        );
+        assert_eq!(
+            db.pool_view().unwrap().location(other.hash()).unwrap(),
+            Location::Pool
+        );
+        assert_eq!(
+            db.pool_view().unwrap().location(target.hash()).unwrap(),
+            Location::Deleted
+        );
+        assert!(
+            db.pool_view()
+                .unwrap()
+                .transaction(target.hash())
+                .unwrap()
+                .is_some()
+        );
+        let revision = db.pool_view().unwrap().revision;
+        assert_eq!(
+            service.delete(target.hash()),
+            Err(Failure::Policy(PolicyError::NotFound))
+        );
+        assert_eq!(db.pool_view().unwrap().revision, revision);
+        assert!(service.refresh().is_err());
+    }
+}
+
+#[test]
+fn delayed_requeue_cannot_undo_deletion_but_a_later_requeue_can_restore_membership() {
+    for memory in [false, true] {
+        let temp = Temp::new();
+        let db = database_mode(&temp, memory);
+        let all = blocks();
+        for block in &all {
+            db.commit(prepare(&db, block)).unwrap();
+        }
+        let mut service = Service::start(db.clone(), NetworkProfile::mainnet(), config()).unwrap();
+        let source = tx();
+        let pending = Arc::new(ae_tx::SignedTransaction::new(
+            source.transaction().clone(),
+            vec![],
+        ));
+        let requeue = |index: usize| {
+            let old = db.view().unwrap().status();
+            let hash = all[index].hash().unwrap();
+            // Isolate delivery order using already executed headers/state.
+            // This synthetic fork is not a consensus-admission fixture.
+            let change = repo::Change {
+                revision: old.revision + 1,
+                inserted: Some(hash),
+                removed: vec![],
+                discarded: vec![],
+                old_tip: old.tip,
+                new_tip: hash,
+                ancestor: None,
+                detached: vec![],
+                attached: vec![],
+                requeue: vec![pending.hash()],
+                confirm: vec![],
+            };
+            let mut writes = repo::Writes::new();
+            writes.insert(
+                repo::key(repo::EVENTS, change.revision.to_be_bytes()),
+                Some(change.encode()),
+            );
+            writes.insert(
+                repo::STATUS.to_vec(),
+                Some(
+                    Status {
+                        revision: change.revision,
+                        tip: Some(hash),
+                    }
+                    .encode(),
+                ),
+            );
+            writes.insert(
+                repo::key(repo::TRANSACTIONS, pending.hash().0),
+                Some(ae_tx::storage::encode(&pending, Default::default()).unwrap()),
+            );
+            writes.insert(repo::key(repo::LOCATIONS, pending.hash().0), None);
+            let _guard = db.writer.lock().unwrap();
+            let pool = db.pool_chain_writes(&change, &writes).unwrap();
+            let mut batch = WriteBatch::default();
+            for (key, value) in writes.into_iter().chain(pool) {
+                match value {
+                    Some(v) => batch.put(key, v),
+                    None => batch.delete(key),
+                }
+            }
+            db.db.write_opt(batch, &write_options()).unwrap();
+        };
+        requeue(4);
+        assert!(service.pending(Default::default()).unwrap().is_empty());
+        assert_eq!(
+            db.pool_view().unwrap().location(pending.hash()).unwrap(),
+            Location::Pool
+        );
+        service.delete(pending.hash()).unwrap();
+        service.refresh().unwrap();
+        assert!(service.pending(Default::default()).unwrap().is_empty());
+        assert_eq!(
+            db.pool_view().unwrap().location(pending.hash()).unwrap(),
+            Location::Deleted
+        );
+        requeue(5);
+        service.refresh().unwrap();
+        assert_eq!(service.pending(Default::default()).unwrap(), vec![pending]);
+    }
+}
+
+#[test]
 fn coalesced_confirm_and_requeue_events_match_immediate_reconciliation() {
     for final_confirmation in [false, true] {
         let mut results = vec![];

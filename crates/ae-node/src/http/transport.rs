@@ -344,7 +344,9 @@ fn plan_routed_checked(
     mut operation: Operation,
     authorize_internal: impl FnOnce() -> Result<(), Response>,
 ) -> Result<(Operation, bool), Response> {
-    let method = if matches!(
+    let method = if matches!(operation, Operation::DeleteTransaction(_)) {
+        "DELETE"
+    } else if matches!(
         operation,
         Operation::PostTransaction { .. }
             | Operation::DryRun { .. }
@@ -389,7 +391,8 @@ fn plan_routed_checked(
     let strings = if v3
         && !matches!(
             operation,
-            Operation::SyncStatus { .. }
+            Operation::DeleteTransaction(_)
+                | Operation::SyncStatus { .. }
                 | Operation::Hyperchain(_)
                 | Operation::PostTransaction { .. }
                 | Operation::DryRun { .. }
@@ -423,6 +426,11 @@ pub(super) fn dispatch(
     result: Result<serde_json::Value, Response>,
 ) -> Response {
     match (plan, result) {
+        (Ok((Operation::DeleteTransaction(_), _)), result) => super::delete_transaction::finish(
+            result
+                .map(|body| Response::json(200, body))
+                .unwrap_or_else(|r| r),
+        ),
         (Ok((Operation::Internal { operation, v3 }, strings)), result) => {
             let response = result
                 .map(|body| Response::json(200, body))
@@ -641,6 +649,17 @@ async fn respond(
     let mut construction_pool_credits = None;
     let mut internal_update = None;
     let result = match &plan {
+        Ok((Operation::DeleteTransaction(hash), _)) => {
+            match super::delete_transaction::query(parent, config, posts, hash.clone()).await {
+                Ok(reply) => {
+                    internal_update = reply.update;
+                    post_credits = reply.credits;
+                    rendered = Some(reply.response);
+                    Err(Response::unavailable(false))
+                }
+                Err(response) => Err(response),
+            }
+        }
         Ok((Operation::Internal { operation, v3 }, strings)) => {
             match super::internal::query(parent, config, posts, *operation, *v3, *strings, query)
                 .await
