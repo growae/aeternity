@@ -8,7 +8,7 @@ use tokio::{
     net::TcpStream,
 };
 
-async fn get(server: &http::Handle, path: &str) -> (u16, Vec<u8>) {
+pub(super) async fn get(server: &http::Handle, path: &str) -> (u16, Vec<u8>) {
     tokio::time::timeout(Duration::from_secs(5), async {
         let mut stream = TcpStream::connect(server.status().address).await.unwrap();
         stream

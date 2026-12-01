@@ -2714,6 +2714,86 @@
       "required": [
         "reason"
       ]
+    },
+    "GetPeerCount:200": {
+      "type": "object",
+      "properties": {
+        "connected": {
+          "type": "object",
+          "properties": {
+            "inbound": {
+              "oneOf": [
+                {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 18446744073709552000
+                },
+                {
+                  "type": "string"
+                }
+              ]
+            },
+            "outbound": {
+              "oneOf": [
+                {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 18446744073709552000
+                },
+                {
+                  "type": "string"
+                }
+              ]
+            }
+          }
+        },
+        "available": {
+          "type": "object",
+          "properties": {
+            "verified": {
+              "oneOf": [
+                {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 18446744073709552000
+                },
+                {
+                  "type": "string"
+                }
+              ]
+            },
+            "unverified": {
+              "oneOf": [
+                {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 18446744073709552000
+                },
+                {
+                  "type": "string"
+                }
+              ]
+            }
+          }
+        },
+        "blocked": {
+          "oneOf": [
+            {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 18446744073709552000
+            },
+            {
+              "type": "string"
+            }
+          ]
+        }
+      },
+      "required": [
+        "connected",
+        "available",
+        "blocked"
+      ]
     }
   }
 }

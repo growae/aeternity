@@ -639,6 +639,7 @@ fn original_full_router_groups_match_every_implemented_route_without_exposing_ot
         "GetNodePubkey",
         "GetCrashRequest",
         "GetCommitmentId",
+        "GetPeerCount",
         "GetStatus",
         "GetSyncStatus",
         "PostTransaction",
@@ -653,13 +654,13 @@ fn original_full_router_groups_match_every_implemented_route_without_exposing_ot
         .into_iter()
         .flat_map(|v| fixture["tables"][v].as_array().unwrap())
         .collect();
-    assert_eq!(implemented.len(), 70);
+    assert_eq!(implemented.len(), 71);
     assert_eq!(
         catalog
             .iter()
             .filter(|op| implemented.contains(&op["id"].as_str().unwrap()))
             .count(),
-        132
+        133
     );
     assert_eq!(fixture["rows"].as_array().unwrap().len(), 280);
     let mut checked = 0;
@@ -1551,5 +1552,77 @@ fn original_recent_gas_wrapper_matches_both_versions_integer_modes_and_errors() 
                 expected["headers"][name].as_str()
             );
         }
+    }
+}
+
+#[test]
+fn operator_peer_count_is_v3_internal_without_debug_gate_and_keeps_preflight_order() {
+    use crate::http::{Target, internal};
+    for target in [
+        Target::Internal,
+        Target::External,
+        Target::Rosetta,
+        Target::RosettaOffline,
+    ] {
+        for group in ["internal", "node-operator", "debug", "node_info"] {
+            for version in ["v2", "v3"] {
+                let config = Config {
+                    target,
+                    groups: [group.into()].into(),
+                    ..Default::default()
+                };
+                let request = Request {
+                    method: "GET".into(),
+                    path: format!("/{version}/node/operator/peers/count"),
+                    query: "int-as-string=true".into(),
+                    headers: Default::default(),
+                };
+                let result = plan_checked(&request, &config, || {
+                    panic!("peer count must not call debug authorization")
+                });
+                if target == Target::Internal
+                    && ["internal", "node-operator"].contains(&group)
+                    && version == "v3"
+                {
+                    assert!(matches!(
+                        result,
+                        Ok((
+                            Operation::Internal {
+                                operation: internal::Operation::PeerCount,
+                                v3: true
+                            },
+                            true
+                        ))
+                    ));
+                } else {
+                    assert_eq!(result.err().unwrap().status, 404);
+                }
+            }
+        }
+    }
+    let config = Config {
+        target: Target::Internal,
+        groups: ["node-operator".into()].into(),
+        ..Default::default()
+    };
+    for (method, accept, query, status) in [
+        ("POST", "text/html", "int-as-string=bad", 405),
+        ("GET", "text/html", "int-as-string=bad", 406),
+        ("GET", "application/json", "int-as-string=bad", 500),
+        ("GET", "application/json", "bad=%xx", 400),
+    ] {
+        let request = Request {
+            method: method.into(),
+            path: "/v3/node/operator/peers/count".into(),
+            query: query.into(),
+            headers: [("accept".into(), accept.into())].into(),
+        };
+        assert_eq!(
+            plan_checked(&request, &config, || panic!("debug gate"))
+                .err()
+                .unwrap()
+                .status,
+            status
+        );
     }
 }

@@ -371,8 +371,8 @@ fn plan_routed_checked(
             profile: super::dry_run::Profile::Internal,
             ..
         } | Operation::Construction { .. }
-            | Operation::Internal { .. }
-    ) {
+    ) || matches!(operation, Operation::Internal { operation, .. } if operation.debug())
+    {
         authorize_internal()?;
     }
     if !accepts_json(&request.headers) {

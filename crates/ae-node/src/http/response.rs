@@ -245,12 +245,13 @@ pub(super) fn route(path: &str, config: &Config) -> Option<(bool, Operation)> {
     }
     if config.target == Target::Internal {
         for operation in super::internal::Operation::ALL {
-            if operation
-                .path()
-                .split('/')
-                .skip(1)
-                .map(str::as_bytes)
-                .eq(suffix.iter().copied())
+            if operation.available(v3)
+                && operation
+                    .path()
+                    .split('/')
+                    .skip(1)
+                    .map(str::as_bytes)
+                    .eq(suffix.iter().copied())
                 && operation
                     .tags()
                     .iter()

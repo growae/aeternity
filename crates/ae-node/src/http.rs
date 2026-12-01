@@ -26,6 +26,7 @@ mod model;
 mod names;
 mod oracles;
 pub(crate) mod parameters;
+mod peer_count;
 mod pending;
 mod post;
 mod response;

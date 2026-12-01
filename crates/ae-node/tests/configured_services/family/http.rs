@@ -27,6 +27,8 @@ mod names;
 mod oracles;
 #[path = "http/parameters.rs"]
 mod parameters;
+#[path = "http/peer_count.rs"]
+mod peer_count;
 #[path = "http/post.rs"]
 mod post;
 #[path = "http/settings.rs"]

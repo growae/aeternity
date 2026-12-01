@@ -9,7 +9,7 @@ async fn peer_admin_uses_hyperchain_network_with_borrowed_admission() {
     let p = prepare(&lab, Default::default());
     let clock = Clock::new();
     let s = settings(&lab, &p, Arc::new(move |_| Ok(clock.clone())));
-    let running = p.launch(s, || Ok(Default::default())).unwrap();
+    let mut running = p.launch(s, || Ok(Default::default())).unwrap();
     let mut h = running.handle();
     ready(&mut h).await;
     assert!(
@@ -34,6 +34,15 @@ async fn peer_admin_uses_hyperchain_network_with_borrowed_admission() {
     })
     .await
     .unwrap();
+    let http = running
+        .listen_http(ae_node::http::Config {
+            listen: ([127, 0, 0, 1], 0).into(),
+            target: ae_node::http::Target::Internal,
+            groups: ["node-operator".into()].into(),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
     let directory = socket::Directory::new();
     let path = directory.path();
     let admin = Listener::bind(&path).unwrap().start(h.clone());
@@ -56,9 +65,33 @@ async fn peer_admin_uses_hyperchain_network_with_borrowed_admission() {
         let response = execute(Arguments::parse(arguments).unwrap()).await.unwrap();
         assert!(response.success, "{response:?}");
         assert_eq!(response.text, expected);
+        let (code, body) =
+            super::http_hyperchain::get(&http, "/v3/node/operator/peers/count").await;
+        assert_eq!(code, 200);
+        let body: Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(body["connected"], json!({"inbound":0,"outbound":0}));
+        let blocked = connections
+            .current()
+            .unwrap()
+            .network
+            .admin_peers(ae_sync::network::admin::Query {
+                selection: ae_sync::network::admin::Selection::Blocked,
+                count: true,
+                entries: 0,
+                bytes: 0,
+            })
+            .unwrap()
+            .wait()
+            .await
+            .unwrap();
+        let ae_sync::network::admin::Snapshot::Count(n) = blocked.snapshot.value else {
+            panic!("count reply")
+        };
+        assert_eq!(body["blocked"], n);
     }
     admin.stop_accepting();
     let exit = running.shutdown().await.unwrap();
     admin.join().await.unwrap();
     assert!(exit.status().joined && exit.status().failure.is_none());
+    assert!(http.status().joined);
 }
