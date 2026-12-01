@@ -176,6 +176,13 @@ fn compare(row: &J, profile: &J) {
 }
 #[test]
 fn schema_preparation_execution_and_rendering_match_native_pipeline() {
+    // The worker wrapper renders native funding exceptions. This earlier
+    // in-process adapter retains its original 508-row comparison scope.
+    let covered = |row: &J| {
+        support::covered(row)
+            && !(row["input"]["name"] == "negative_before_bad_call"
+                && row["module"] == "oas_endpoints")
+    };
     let rows = FIXTURE["rows"].as_array().unwrap();
     assert_eq!(rows.len(), 560);
     assert_eq!(rows.iter().filter(|r| covered(r)).count(), 508);

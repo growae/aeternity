@@ -32,6 +32,7 @@ pub(crate) struct Information {
     >,
     pub gas_cache: Arc<chain::query::gas_prices::Cache>,
     pub protocol_parameters: http::parameters::Bound,
+    pub hyperchain_contracts: Option<ae_hyperchain::consensus_contract::Contracts>,
     pub block_gas_limit: ae_types::Unsigned,
     pub dry_run_gas_limit: Result<Arc<serde_json::Value>, crate::configuration::resolution::Error>,
     pub started: std::time::Instant,

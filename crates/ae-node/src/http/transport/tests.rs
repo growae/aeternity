@@ -603,6 +603,8 @@ fn original_full_router_groups_match_every_implemented_route_without_exposing_ot
         "GetProtocolParameters",
         "GetNodeSettings",
         "GetCurrency",
+        "GetPinningTx",
+        "GetHyperchainContractPubkeys",
         "GetAccountByPubkey",
         "GetAccountByPubkeyAndHash",
         "GetAccountByPubkeyAndHeight",
@@ -646,13 +648,13 @@ fn original_full_router_groups_match_every_implemented_route_without_exposing_ot
         .into_iter()
         .flat_map(|v| fixture["tables"][v].as_array().unwrap())
         .collect();
-    assert_eq!(implemented.len(), 43);
+    assert_eq!(implemented.len(), 45);
     assert_eq!(
         catalog
             .iter()
             .filter(|op| implemented.contains(&op["id"].as_str().unwrap()))
             .count(),
-        80
+        82
     );
     assert_eq!(fixture["rows"].as_array().unwrap().len(), 280);
     let mut checked = 0;
@@ -711,6 +713,20 @@ fn original_full_router_groups_match_every_implemented_route_without_exposing_ot
                 op["path"]
             );
             if enabled {
+                if matches!(result, Ok((Operation::Hyperchain(_), _))) {
+                    for query in [
+                        "int-as-string=true",
+                        "int-as-string",
+                        "int-as-string=invalid",
+                        "ignored=%GG",
+                        "int-as-string=true&int-as-string=false",
+                        "int%2Das%2Dstring=TRUE",
+                    ] {
+                        request.query = query.into();
+                        assert!(!plan(&request, &config).unwrap().1);
+                    }
+                    request.query.clear();
+                }
                 let method = request.method.clone();
                 request.method = "DELETE".into();
                 let rejected = plan(&request, &config).unwrap_err();

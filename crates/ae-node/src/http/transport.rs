@@ -385,6 +385,7 @@ fn plan_routed_checked(
         && !matches!(
             operation,
             Operation::SyncStatus { .. }
+                | Operation::Hyperchain(_)
                 | Operation::PostTransaction { .. }
                 | Operation::DryRun { .. }
         ) {
@@ -411,6 +412,9 @@ pub(super) fn dispatch(
     result: Result<serde_json::Value, Response>,
 ) -> Response {
     match (plan, result) {
+        (Ok((Operation::Hyperchain(operation), _)), Ok(body)) => {
+            super::hyperchain::finish(operation, body)
+        }
         (Ok((Operation::GasPrices { v3 }, strings)), Ok(body)) => {
             super::gas::finish(body, v3, strings)
         }
@@ -616,6 +620,16 @@ async fn respond(
     let mut pending_candidate = None;
     let mut account_pool_credits = None;
     let result = match &plan {
+        Ok((Operation::Hyperchain(operation), _)) => {
+            match super::hyperchain::query(parent, config, captured.as_ref(), *operation).await {
+                Ok(reply) => {
+                    retained = Some(reply.credits);
+                    rendered = Some(reply.value);
+                    Err(Response::unavailable(false))
+                }
+                Err(response) => Err(response),
+            }
+        }
         Ok((Operation::DryRun { v3, profile }, _)) => {
             match dry_service.as_ref().filter(|_| captured.is_some()) {
                 None => Err(Response::unavailable(false)),

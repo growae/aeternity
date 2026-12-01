@@ -34,6 +34,27 @@ use tokio::{
     net::{TcpListener, TcpStream},
 };
 
+#[tokio::test]
+async fn hyperchain_routes_on_pow_preserve_native_uninitialized_failures() {
+    let lab = Lab::new();
+    let p = prepare(lab.services("on_demand", json!({"dev_mode":true}), Default::default()));
+    let mut running = p.launch(commands(&lab), || Ok(Default::default())).unwrap();
+    let mut h = running.handle();
+    ready(&mut h).await;
+    let mut config = config();
+    config.groups = ["hyperchain".into()].into();
+    let server = running.listen_http(config).await.unwrap();
+    for path in ["/v3/hyperchain/pin-tx", "/v3/hyperchain/contracts"] {
+        let (code, _, body) = get(server.status().address, path).await;
+        assert_eq!(
+            (code, body),
+            (500, json!({"reason":"Internal server error"}))
+        );
+    }
+    let exit = within(running.shutdown()).await.unwrap();
+    assert!(exit.status().joined);
+}
+
 fn config() -> Config {
     Config {
         listen: ([127, 0, 0, 1], 0).into(),

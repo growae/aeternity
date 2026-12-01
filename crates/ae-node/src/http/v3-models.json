@@ -2414,6 +2414,64 @@
     },
     "TxEvent": {
       "type": "object"
+    },
+    "PinningTx": {
+      "type": "object",
+      "properties": {
+        "epoch": {
+          "type": "integer",
+          "description": "The epoch for which the pin is valid"
+        },
+        "height": {
+          "type": "integer",
+          "description": "the height of the pinned block (usually last block of )"
+        },
+        "block_hash": {
+          "$ref": "#/definitions/EncodedHash"
+        },
+        "parent_payload": {
+          "type": "string",
+          "description": "this is the payload to post to the parent chain (standardized). Combines Epoch, Height and Hash."
+        },
+        "last_leader": {
+          "description": "The last leader in the epoch that could use this pin to collect the reward",
+          "$ref": "#/definitions/EncodedPubkey"
+        },
+        "parent_type": {
+          "type": "string",
+          "description": "chain type of parent (aeternity, btc, doge eventually supported)"
+        },
+        "parent_network_id": {
+          "type": "string",
+          "description": "the parent node id"
+        }
+      },
+      "required": [
+        "epoch",
+        "height",
+        "block_hash",
+        "parent_payload",
+        "last_leader",
+        "parent_type",
+        "parent_network_id"
+      ]
+    },
+    "HCContractPubkeys": {
+      "type": "object",
+      "properties": {
+        "staking": {
+          "$ref": "#/definitions/EncodedPubkey"
+        },
+        "election": {
+          "$ref": "#/definitions/EncodedPubkey"
+        },
+        "rewards": {
+          "$ref": "#/definitions/EncodedPubkey"
+        }
+      },
+      "required": [
+        "staking"
+      ]
     }
   },
   "operations": {
@@ -2503,6 +2561,12 @@
     },
     "DryRunError": {
       "$ref": "#/definitions/Error"
+    },
+    "GetPinningTx": {
+      "$ref": "#/definitions/PinningTx"
+    },
+    "GetHyperchainContractPubkeys": {
+      "$ref": "#/definitions/HCContractPubkeys"
     }
   }
 }

@@ -167,6 +167,7 @@ pub(super) enum Operation {
     Parameters,
     Settings,
     Currency,
+    Hyperchain(super::hyperchain::Operation),
     Channels {
         operation: super::channels::Operation,
         v3: bool,
@@ -265,6 +266,14 @@ pub(super) fn route(path: &str, config: &Config) -> Option<(bool, Operation)> {
         [b"protocol-parameters"] if v3 => (Operation::Parameters, "node_info"),
         [b"node-settings"] if v3 => (Operation::Settings, "node_settings"),
         [b"currency"] if v3 => (Operation::Currency, "node_info"),
+        [b"hyperchain", b"pin-tx"] if v3 => (
+            Operation::Hyperchain(super::hyperchain::Operation::Pin),
+            "hyperchain",
+        ),
+        [b"hyperchain", b"contracts"] if v3 => (
+            Operation::Hyperchain(super::hyperchain::Operation::Contracts),
+            "hyperchain",
+        ),
         [b"key-blocks", b"pending"] => (Operation::PendingKey, "chain"),
         [b"key-blocks", b"current", b"height"] => (Operation::Current { height: true }, "chain"),
         [b"key-blocks", b"current", b"hash"] => (Operation::Current { height: false }, "chain"),

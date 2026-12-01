@@ -15,6 +15,7 @@ mod currency;
 pub mod dry_run;
 mod ends;
 pub(crate) mod gas;
+mod hyperchain;
 mod json;
 mod key;
 mod listeners;

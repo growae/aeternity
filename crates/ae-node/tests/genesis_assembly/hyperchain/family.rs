@@ -14,6 +14,8 @@ mod core;
 mod gas_price;
 #[path = "../../common/http_checks.rs"]
 mod http_checks;
+#[path = "family/http_hyperchain.rs"]
+mod http_hyperchain;
 #[path = "family/live_policy.rs"]
 mod live_policy;
 #[path = "../../common/network_settings.rs"]
