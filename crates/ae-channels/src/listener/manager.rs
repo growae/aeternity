@@ -1,0 +1,381 @@
+use super::{Budget, Completion, Config as ListenerConfig, Intake, Listener, Router};
+use std::{
+    collections::HashMap,
+    net::SocketAddr,
+    sync::{Arc, Mutex},
+};
+use tokio::sync::{OwnedSemaphorePermit, Semaphore};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Error {
+    Configuration,
+    Closed,
+    ListenerCapacity,
+    OwnerCapacity,
+    Retiring,
+    ResponderPortNotAllowed,
+    NotFound,
+    Listener(super::Error),
+}
+impl From<super::Error> for Error {
+    fn from(e: super::Error) -> Self {
+        Self::Listener(e)
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct Config {
+    pub listeners: usize,
+    pub owners: usize,
+    pub ad_hoc_listen_ports: bool,
+}
+impl Default for Config {
+    fn default() -> Self {
+        Self {
+            listeners: 64,
+            owners: 1024,
+            ad_hoc_listen_ports: true,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Status {
+    Listening,
+    Retiring,
+    Unavailable,
+}
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Binding {
+    pub address: SocketAddr,
+    pub owners: usize,
+    pub preconfigured: bool,
+    pub status: Status,
+}
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Snapshot {
+    pub bindings: Vec<Binding>,
+    // Includes leases for a retired generation until their actual owners drop.
+    pub owned_leases: usize,
+    pub ad_hoc_listen_ports: bool,
+    pub closed: bool,
+}
+
+struct Entry {
+    generation: Arc<()>,
+    listener: Option<Listener>,
+    owners: usize,
+    preconfigured: bool,
+}
+struct Registry {
+    entries: HashMap<SocketAddr, Entry>,
+    ad_hoc: bool,
+    closed: bool,
+}
+impl Registry {
+    fn reap(&mut self) {
+        let closed = self.closed;
+        self.entries.retain(|_, entry| {
+            if entry
+                .listener
+                .as_ref()
+                .is_some_and(|l| l.status().is_some())
+            {
+                entry.listener = None;
+            }
+            entry.listener.is_some() || (entry.preconfigured && !closed)
+        });
+    }
+}
+struct Shared {
+    registry: Mutex<Registry>,
+    router: Router,
+    budget: Budget,
+    intake: Intake,
+    listener_config: ListenerConfig,
+    limits: Config,
+    owners: Arc<Semaphore>,
+}
+impl Shared {
+    fn close(&self) {
+        let mut state = self.registry.lock().unwrap_or_else(|e| e.into_inner());
+        state.closed = true;
+        for entry in state.entries.values() {
+            if let Some(listener) = &entry.listener {
+                listener.close();
+            }
+        }
+        state.reap();
+    }
+    fn ensure(
+        &self,
+        state: &mut Registry,
+        requested: SocketAddr,
+        pin: bool,
+    ) -> Result<SocketAddr, Error> {
+        if let Some(entry) = state.entries.get_mut(&requested) {
+            if let Some(listener) = &entry.listener {
+                if !listener.is_running() {
+                    return Err(Error::Retiring);
+                }
+                entry.preconfigured |= pin;
+                return Ok(requested);
+            }
+        } else {
+            if state.entries.len() >= self.limits.listeners {
+                return Err(Error::ListenerCapacity);
+            }
+            state
+                .entries
+                .try_reserve(1)
+                .map_err(|_| Error::ListenerCapacity)?;
+        }
+        let prepared = Listener::prepare(
+            requested,
+            self.router.clone(),
+            self.budget.clone(),
+            self.intake.clone(),
+            self.listener_config.clone(),
+        )?;
+        let address = prepared.local_addr();
+        // Port zero asks for a new ephemeral binding. Never overwrite a reserved
+        // preconfigured address that happens to receive the same OS port.
+        if address != requested && state.entries.contains_key(&address) {
+            return Err(Error::Listener(super::Error::Io(
+                std::io::ErrorKind::AddrInUse,
+            )));
+        }
+        let preconfigured = pin || state.entries.get(&address).is_some_and(|e| e.preconfigured);
+        let listener = prepared.start();
+        state.entries.insert(
+            address,
+            Entry {
+                generation: Arc::new(()),
+                listener: Some(listener),
+                owners: 0,
+                preconfigured,
+            },
+        );
+        Ok(address)
+    }
+    fn snapshot(&self) -> Result<Snapshot, Error> {
+        let mut state = self.registry.lock().map_err(|_| Error::Closed)?;
+        state.reap();
+        let mut bindings: Vec<_> = state
+            .entries
+            .iter()
+            .map(|(&address, entry)| Binding {
+                address,
+                owners: entry.owners,
+                preconfigured: entry.preconfigured,
+                status: match &entry.listener {
+                    Some(l) if l.is_running() => Status::Listening,
+                    Some(_) => Status::Retiring,
+                    None => Status::Unavailable,
+                },
+            })
+            .collect();
+        bindings.sort_unstable_by_key(|b| b.address);
+        Ok(Snapshot {
+            bindings,
+            owned_leases: self.limits.owners - self.owners.available_permits(),
+            ad_hoc_listen_ports: state.ad_hoc,
+            closed: state.closed,
+        })
+    }
+}
+
+// One application owner controls pinning, policy changes and shutdown. Actor
+// handles cannot keep the manager open after that owner is dropped.
+pub struct Manager {
+    shared: Arc<Shared>,
+}
+#[derive(Clone)]
+pub struct Handle {
+    shared: Arc<Shared>,
+}
+pub struct Lease {
+    shared: Arc<Shared>,
+    address: SocketAddr,
+    generation: Arc<()>,
+    completion: Completion,
+    _owner: OwnedSemaphorePermit,
+}
+impl Manager {
+    pub fn new(
+        router: Router,
+        budget: Budget,
+        intake: Intake,
+        listener_config: ListenerConfig,
+        config: Config,
+    ) -> Result<Self, Error> {
+        if !(1..=4096).contains(&config.listeners) || !(1..=65_536).contains(&config.owners) {
+            return Err(Error::Configuration);
+        }
+        listener_config
+            .validate()
+            .map_err(|_| Error::Configuration)?;
+        Ok(Self {
+            shared: Arc::new(Shared {
+                registry: Mutex::new(Registry {
+                    entries: HashMap::new(),
+                    ad_hoc: config.ad_hoc_listen_ports,
+                    closed: false,
+                }),
+                router,
+                budget,
+                intake,
+                listener_config,
+                limits: config,
+                owners: Arc::new(Semaphore::new(config.owners)),
+            }),
+        })
+    }
+    pub fn handle(&self) -> Handle {
+        Handle {
+            shared: self.shared.clone(),
+        }
+    }
+    pub fn pin(&self, address: SocketAddr) -> Result<SocketAddr, Error> {
+        let mut state = self.shared.registry.lock().map_err(|_| Error::Closed)?;
+        state.reap();
+        if state.closed {
+            return Err(Error::Closed);
+        }
+        self.shared.ensure(&mut state, address, true)
+    }
+    pub fn unpin(&self, address: SocketAddr) -> Result<(), Error> {
+        let mut state = self.shared.registry.lock().map_err(|_| Error::Closed)?;
+        state.reap();
+        if state.closed {
+            return Err(Error::Closed);
+        }
+        let entry = state.entries.get_mut(&address).ok_or(Error::NotFound)?;
+        entry.preconfigured = false;
+        if entry.owners == 0
+            && let Some(listener) = &entry.listener
+        {
+            listener.close();
+        }
+        state.reap();
+        Ok(())
+    }
+    pub fn set_ad_hoc_listen_ports(&self, allowed: bool) -> Result<(), Error> {
+        let mut state = self.shared.registry.lock().map_err(|_| Error::Closed)?;
+        if state.closed {
+            return Err(Error::Closed);
+        }
+        state.ad_hoc = allowed;
+        Ok(())
+    }
+    pub fn snapshot(&self) -> Result<Snapshot, Error> {
+        self.shared.snapshot()
+    }
+    pub fn close(&self) {
+        self.shared.close();
+    }
+    pub async fn shutdown(self) {
+        self.close();
+        let completions: Vec<_> = {
+            let state = self
+                .shared
+                .registry
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            state
+                .entries
+                .values()
+                .filter_map(|entry| entry.listener.as_ref().map(Listener::completion))
+                .collect()
+        };
+        for completion in completions {
+            completion.wait().await;
+        }
+        self.shared
+            .registry
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .reap();
+    }
+}
+impl Drop for Manager {
+    fn drop(&mut self) {
+        self.close();
+    }
+}
+impl Handle {
+    pub fn acquire(&self, address: SocketAddr) -> Result<Lease, Error> {
+        let mut state = self.shared.registry.lock().map_err(|_| Error::Closed)?;
+        state.reap();
+        if state.closed {
+            return Err(Error::Closed);
+        }
+        if !state.ad_hoc && !state.entries.get(&address).is_some_and(|e| e.preconfigured) {
+            return Err(Error::ResponderPortNotAllowed);
+        }
+        let permit = self
+            .shared
+            .owners
+            .clone()
+            .try_acquire_owned()
+            .map_err(|_| Error::OwnerCapacity)?;
+        let address = self.shared.ensure(&mut state, address, false)?;
+        let entry = state.entries.get_mut(&address).expect("bound listener");
+        entry.owners += 1;
+        Ok(Lease {
+            shared: self.shared.clone(),
+            address,
+            generation: entry.generation.clone(),
+            completion: entry.listener.as_ref().expect("live listener").completion(),
+            _owner: permit,
+        })
+    }
+    pub fn snapshot(&self) -> Result<Snapshot, Error> {
+        self.shared.snapshot()
+    }
+}
+impl Lease {
+    pub fn local_addr(&self) -> SocketAddr {
+        self.address
+    }
+    pub fn is_live(&self) -> bool {
+        let Ok(state) = self.shared.registry.lock() else {
+            return false;
+        };
+        !state.closed
+            && state.entries.get(&self.address).is_some_and(|e| {
+                Arc::ptr_eq(&e.generation, &self.generation)
+                    && e.listener.as_ref().is_some_and(Listener::is_running)
+            })
+    }
+    pub async fn closed(&self) -> super::Error {
+        self.completion.clone().wait().await
+    }
+    pub fn completion(&self) -> Completion {
+        self.completion.clone()
+    }
+}
+impl Drop for Lease {
+    fn drop(&mut self) {
+        let mut state = self
+            .shared
+            .registry
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if let Some(entry) = state.entries.get_mut(&self.address)
+            && Arc::ptr_eq(&entry.generation, &self.generation)
+        {
+            entry.owners -= 1;
+            if entry.owners == 0
+                && !entry.preconfigured
+                && let Some(listener) = &entry.listener
+            {
+                listener.close();
+            }
+        }
+        state.reap();
+    }
+}
+
+#[cfg(test)]
+mod tests;

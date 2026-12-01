@@ -1,0 +1,160 @@
+{
+  "cases": [
+    {
+      "ad_hoc": true,
+      "configured": [],
+      "port": 1000,
+      "result": "ok",
+      "role": "responder"
+    },
+    {
+      "ad_hoc": true,
+      "configured": [],
+      "port": 1001,
+      "result": "ok",
+      "role": "responder"
+    },
+    {
+      "ad_hoc": true,
+      "configured": [],
+      "port": 1002,
+      "result": "ok",
+      "role": "responder"
+    },
+    {
+      "ad_hoc": true,
+      "configured": [
+        1000
+      ],
+      "port": 1000,
+      "result": "ok",
+      "role": "responder"
+    },
+    {
+      "ad_hoc": true,
+      "configured": [
+        1000
+      ],
+      "port": 1001,
+      "result": "ok",
+      "role": "responder"
+    },
+    {
+      "ad_hoc": true,
+      "configured": [
+        1000
+      ],
+      "port": 1002,
+      "result": "ok",
+      "role": "responder"
+    },
+    {
+      "ad_hoc": true,
+      "configured": [
+        1000,
+        1002
+      ],
+      "port": 1000,
+      "result": "ok",
+      "role": "responder"
+    },
+    {
+      "ad_hoc": true,
+      "configured": [
+        1000,
+        1002
+      ],
+      "port": 1001,
+      "result": "ok",
+      "role": "responder"
+    },
+    {
+      "ad_hoc": true,
+      "configured": [
+        1000,
+        1002
+      ],
+      "port": 1002,
+      "result": "ok",
+      "role": "responder"
+    },
+    {
+      "ad_hoc": false,
+      "configured": [],
+      "port": 1000,
+      "result": "responder_port_not_allowed",
+      "role": "responder"
+    },
+    {
+      "ad_hoc": false,
+      "configured": [],
+      "port": 1001,
+      "result": "responder_port_not_allowed",
+      "role": "responder"
+    },
+    {
+      "ad_hoc": false,
+      "configured": [],
+      "port": 1002,
+      "result": "responder_port_not_allowed",
+      "role": "responder"
+    },
+    {
+      "ad_hoc": false,
+      "configured": [
+        1000
+      ],
+      "port": 1000,
+      "result": "ok",
+      "role": "responder"
+    },
+    {
+      "ad_hoc": false,
+      "configured": [
+        1000
+      ],
+      "port": 1001,
+      "result": "responder_port_not_allowed",
+      "role": "responder"
+    },
+    {
+      "ad_hoc": false,
+      "configured": [
+        1000
+      ],
+      "port": 1002,
+      "result": "responder_port_not_allowed",
+      "role": "responder"
+    },
+    {
+      "ad_hoc": false,
+      "configured": [
+        1000,
+        1002
+      ],
+      "port": 1000,
+      "result": "ok",
+      "role": "responder"
+    },
+    {
+      "ad_hoc": false,
+      "configured": [
+        1000,
+        1002
+      ],
+      "port": 1001,
+      "result": "responder_port_not_allowed",
+      "role": "responder"
+    },
+    {
+      "ad_hoc": false,
+      "configured": [
+        1000,
+        1002
+      ],
+      "port": 1002,
+      "result": "ok",
+      "role": "responder"
+    }
+  ]
+}

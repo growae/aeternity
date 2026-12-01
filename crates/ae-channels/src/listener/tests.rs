@@ -122,6 +122,33 @@ async fn raw_client(addr: SocketAddr) -> (TcpStream, Transport) {
 }
 
 #[tokio::test]
+async fn rejected_prepared_binding_closes_its_socket_before_any_worker_can_be_polled() {
+    let (router, budget, intake) = resources(1);
+    let prepared = Listener::prepare(
+        address(),
+        router.clone(),
+        budget.clone(),
+        intake.clone(),
+        Config::default(),
+    )
+    .unwrap();
+    let addr = prepared.local_addr();
+    drop(prepared);
+    // No yield: an aborted spawned worker would still own the old socket here.
+    let listener = Listener::bind(
+        addr,
+        router,
+        budget.clone(),
+        intake.clone(),
+        Config::default(),
+    )
+    .unwrap();
+    assert_eq!(intake.available(), 1);
+    assert_eq!(budget.available(), (MEMORY, MEMORY));
+    assert_eq!(listener.shutdown().await, Error::Requested);
+}
+
+#[tokio::test]
 async fn handed_off_channel_survives_listener_shutdown_and_same_port_replacement() {
     let (router, budget, intake) = resources(2);
     let listener = Listener::bind(

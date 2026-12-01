@@ -25,6 +25,8 @@ use tokio::{
     time::{Instant, timeout_at},
 };
 
+pub mod manager;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Error {
     Configuration,
@@ -171,6 +173,31 @@ pub struct Listener {
     shared: Arc<Shared>,
     task: Option<JoinHandle<Error>>,
 }
+pub(crate) struct Prepared {
+    worker: Worker,
+    address: SocketAddr,
+    shared: Arc<Shared>,
+    runtime: tokio::runtime::Handle,
+}
+impl Prepared {
+    pub(crate) fn local_addr(&self) -> SocketAddr {
+        self.address
+    }
+    pub(crate) fn start(self) -> Listener {
+        let Self {
+            worker,
+            address,
+            shared,
+            runtime,
+        } = self;
+        let task = runtime.spawn(worker.run());
+        Listener {
+            address,
+            shared,
+            task: Some(task),
+        }
+    }
+}
 impl Listener {
     pub fn bind(
         address: SocketAddr,
@@ -179,6 +206,17 @@ impl Listener {
         intake: Intake,
         config: Config,
     ) -> Result<Self, Error> {
+        Self::prepare(address, router, budget, intake, config).map(Prepared::start)
+    }
+    // Preparing a socket does not spawn work. A rejected manager registration
+    // drops this value and closes its socket synchronously, before returning.
+    pub(crate) fn prepare(
+        address: SocketAddr,
+        router: Router,
+        budget: Budget,
+        intake: Intake,
+        config: Config,
+    ) -> Result<Prepared, Error> {
         config.validate()?;
         let runtime = tokio::runtime::Handle::try_current().map_err(|_| Error::Configuration)?;
         let mut pending = Vec::new();
@@ -219,11 +257,11 @@ impl Listener {
                 reason: Error::Aborted,
             },
         };
-        let task = runtime.spawn(worker.run());
-        Ok(Self {
+        Ok(Prepared {
+            worker,
             address,
             shared,
-            task: Some(task),
+            runtime,
         })
     }
     pub fn local_addr(&self) -> SocketAddr {

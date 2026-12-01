@@ -1,6 +1,6 @@
 use ae_channels::{
     codec::{self, Data, Limits, Message},
-    listener::{Intake, Listener},
+    listener::{Intake, manager::Manager},
     noise::{
         MAX_PLAINTEXT, Role,
         connection::Connection,
@@ -98,14 +98,18 @@ async fn native_channel_loopback_worker() {
     } else {
         assert_eq!(role, "responder");
         let router = Router::new(ae_channels::routing::Config::default()).unwrap();
-        let listener = Listener::bind(
-            "127.0.0.1:0".parse().unwrap(),
+        let manager = Manager::new(
             router.clone(),
             budget.clone(),
             Intake::new(2).unwrap(),
             ae_channels::listener::Config::default(),
+            ae_channels::listener::manager::Config::default(),
         )
         .unwrap();
+        let listener = manager
+            .handle()
+            .acquire("127.0.0.1:0".parse().unwrap())
+            .unwrap();
         let Message::ChannelOpen(open) = codec::decode(&messages[0], Limits::default()).unwrap()
         else {
             panic!("first catalog message must open a channel")
@@ -129,7 +133,7 @@ async fn native_channel_loopback_worker() {
         (
             attached.session,
             Role::Responder,
-            Some(listener),
+            Some((manager, listener)),
             Some(attached.first),
         )
     };
@@ -193,13 +197,13 @@ async fn native_channel_loopback_worker() {
         );
     }
     session.shutdown().await;
-    if let Some(listener) = listener {
-        assert_eq!(listener.stats().handed_off, 1);
-        assert_eq!(
-            listener.shutdown().await,
-            ae_channels::listener::Error::Requested
-        );
+    if let Some((manager, listener)) = listener {
+        assert_eq!(manager.snapshot().unwrap().bindings[0].owners, 1);
+        assert!(listener.is_live());
+        drop(listener);
+        manager.shutdown().await;
         println!("CHANNEL_LISTENER routed");
+        println!("CHANNEL_MANAGER routed");
     }
     assert!(!sender.is_running());
     assert_eq!(budget.available(), (4 * 1024 * 1024, 4 * 1024 * 1024));
