@@ -272,6 +272,11 @@ impl<S: NodeReader> Calls<S> {
             tree: Trie::from_root(root, store)?,
         })
     }
+    pub(crate) fn from_root_lazy(root: Option<Hash256>, store: S) -> Self {
+        Self {
+            tree: Trie::from_root_lazy(root, store),
+        }
+    }
     pub fn tree(&self) -> &Trie<S> {
         &self.tree
     }

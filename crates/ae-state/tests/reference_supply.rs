@@ -8,6 +8,37 @@ use serde_json::Value as Json;
 fn fixtures() -> Json {
     serde_json::from_str(include_str!("fixtures/erlang_token_supply_trees.json")).unwrap()
 }
+
+#[test]
+fn supply_object_decoding_respects_the_callers_rlp_work_limit() {
+    let mut fixture = fixtures()["rows"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["name"] == "account")
+        .unwrap()
+        .clone();
+    let raw = ae_codec::rlp::encode(&ae_codec::rlp::Rlp::List(vec![
+        ae_codec::rlp::Rlp::Bytes(&[
+            0
+        ]);
+        100
+    ]));
+    fixture["entries"]["accounts"][0]["value"] = Json::String(hex::encode(raw));
+    let trees = trees(&fixture);
+    assert_eq!(
+        trees.sum_total_coin_with_limits(
+            ae_codec::rlp::DecodeLimits {
+                max_items: 8,
+                ..Default::default()
+            },
+            || Ok::<_, ()>(())
+        ),
+        Err(ae_state::supply::Error::Tree(ae_trie::Error::Decode(
+            ae_codec::rlp::DecodeError::ResourceLimit
+        )))
+    );
+}
 fn raw(rows: &Json) -> Trie<MemoryStore> {
     let mut tree = Trie::new(MemoryStore::default());
     for row in rows.as_array().unwrap() {

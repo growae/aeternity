@@ -38,6 +38,11 @@ impl<S: NodeReader> Contracts<S> {
             tree: Trie::from_root(root, store)?,
         })
     }
+    pub(crate) fn from_root_lazy(root: Option<Hash256>, store: S) -> Self {
+        Self {
+            tree: Trie::from_root_lazy(root, store),
+        }
+    }
     pub fn root_hash(&self) -> Option<Hash256> {
         self.tree.root_hash()
     }

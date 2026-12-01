@@ -20,4 +20,5 @@ pub mod publication;
 pub mod repository;
 pub mod resilience;
 pub mod rewards;
+pub mod supply;
 pub mod transaction_info;

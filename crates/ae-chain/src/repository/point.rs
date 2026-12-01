@@ -107,13 +107,15 @@ pub(crate) fn view_with_config<S: Read>(
     limits: Limits,
     config: repo::ReadConfig,
 ) -> Result<View<Meter<S>>, repo::Error> {
-    let source = Meter {
-        source: view.source().clone(),
+    View::load_with_config(source(view.source().clone(), limits), config)
+}
+pub(crate) fn source<S: Read>(source: S, limits: Limits) -> Meter<S> {
+    Meter {
+        source,
         bytes: Rc::new(Cell::new(limits.read_bytes)),
         reads: Rc::new(Cell::new(limits.reads)),
         limits,
-    };
-    View::load_with_config(source, config)
+    }
 }
 
 // aetx_env:tx_env_and_trees_from_top selects the header, then state, then the

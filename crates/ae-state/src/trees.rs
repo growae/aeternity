@@ -28,3 +28,23 @@ impl<A: NodeReader, S: NodeReader> Trees<A, S> {
         }
     }
 }
+impl<S: NodeReader + Clone> Trees<S, S> {
+    // Preserve native read order and permit unrelated trees/caches to be
+    // unavailable. This constructs a view, not proof that its roots exist.
+    // Callers must authenticate the supplied state commitment separately.
+    pub fn from_roots_lazy(
+        roots: &StateRoots,
+        names_cache: Option<ae_types::Hash256>,
+        oracles_cache: Option<ae_types::Hash256>,
+        store: S,
+    ) -> Self {
+        Self {
+            accounts: Accounts::from_root_lazy(roots.accounts, store.clone()),
+            calls: Calls::from_root_lazy(roots.calls, store.clone()),
+            channels: ae_trie::Trie::from_root_lazy(roots.channels, store.clone()).into(),
+            contracts: Contracts::from_root_lazy(roots.contracts, store.clone()),
+            names: Names::from_roots_lazy(roots.names, names_cache, store.clone(), store.clone()),
+            oracles: Oracles::from_roots_lazy(roots.oracles, oracles_cache, store.clone(), store),
+        }
+    }
+}

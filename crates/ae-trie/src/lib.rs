@@ -520,6 +520,11 @@ impl<S: NodeReader> Trie<S> {
         }
         Ok(Self { root, store })
     }
+    // Construct a view without reading its root. Every subsequent traversal
+    // still verifies nodes through the reader; this does not validate a root.
+    pub fn from_root_lazy(root: Option<Hash256>, store: S) -> Self {
+        Self { root, store }
+    }
     pub fn root_hash(&self) -> Option<Hash256> {
         self.root
     }

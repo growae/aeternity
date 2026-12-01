@@ -51,6 +51,17 @@ impl<S: NodeReader, C: NodeReader> Oracles<S, C> {
     pub fn root_hash(&self) -> Option<Hash256> {
         self.tree.root_hash()
     }
+    pub(crate) fn from_roots_lazy(
+        root: Option<Hash256>,
+        cache: Option<Hash256>,
+        store: S,
+        cache_store: C,
+    ) -> Self {
+        Self {
+            tree: Trie::from_root_lazy(root, store),
+            cache: Trie::from_root_lazy(cache, cache_store),
+        }
+    }
     pub fn cache_root_hash(&self) -> Option<Hash256> {
         self.cache.root_hash()
     }
