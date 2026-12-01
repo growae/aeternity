@@ -154,6 +154,10 @@ pub(super) fn integers_as_strings(value: &mut Value) {
 }
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum Operation {
+    TokenSupply {
+        height: Vec<u8>,
+        v3: bool,
+    },
     PostKeyBlock {
         v3: bool,
     },
@@ -264,6 +268,19 @@ pub(super) fn route(path: &str, config: &Config) -> Option<(bool, Operation)> {
         return Some((v3, Operation::DryRun { v3, profile }));
     }
     if config.target == Target::Internal {
+        if let [b"debug", b"token-supply", b"height", height] = suffix.as_slice()
+            && ["internal", "debug"]
+                .iter()
+                .any(|tag| config.groups.contains(*tag))
+        {
+            return Some((
+                v3,
+                Operation::TokenSupply {
+                    height: height.to_vec(),
+                    v3,
+                },
+            ));
+        }
         if suffix.as_slice() == [b"key-blocks".as_slice()]
             && ["internal", "chain"]
                 .iter()

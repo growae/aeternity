@@ -34,6 +34,8 @@ mod pending_transactions;
 #[cfg(unix)]
 #[path = "family/status.rs"]
 mod status;
+#[path = "family/supply.rs"]
+mod supply;
 
 #[tokio::test]
 async fn application_assembly_starts_hyperchain_from_files_and_joins_all_owners() {

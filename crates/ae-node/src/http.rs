@@ -39,6 +39,7 @@ mod post;
 mod response;
 mod settings;
 mod status;
+mod supply;
 mod sync;
 mod text;
 pub mod transaction;

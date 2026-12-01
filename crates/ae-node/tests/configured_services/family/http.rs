@@ -45,6 +45,8 @@ mod post;
 mod settings;
 #[path = "http/startup.rs"]
 mod startup;
+#[path = "http/supply.rs"]
+mod supply;
 use ae_node::http::{Config, Error};
 use std::net::SocketAddr;
 use tokio::{

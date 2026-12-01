@@ -83,6 +83,9 @@ pub struct Client {
     shared: std::sync::Weak<Shared>,
 }
 impl Client {
+    pub fn same_worker(&self, other: &Self) -> bool {
+        self.shared.ptr_eq(&other.shared) && self.database.ptr_eq(&other.database)
+    }
     pub fn uses_database(&self, db: &Arc<Database>) -> bool {
         self.database.ptr_eq(&Arc::downgrade(db))
     }

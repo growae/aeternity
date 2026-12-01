@@ -375,6 +375,7 @@ fn plan_routed_checked(
             ..
         } | Operation::Construction { .. }
             | Operation::CheckTransaction { .. }
+            | Operation::TokenSupply { .. }
     ) || matches!(operation, Operation::Internal { operation, .. } if operation.debug())
     {
         authorize_internal()?;
@@ -423,6 +424,9 @@ fn plan_routed_checked(
     if let Operation::Oracles { operation, .. } = &mut operation {
         operation.validate(&request.query)?;
     }
+    if let Operation::TokenSupply { height, v3 } = &operation {
+        super::supply::parse_height(height, *v3)?;
+    }
     Ok((operation, strings))
 }
 pub(super) fn dispatch(
@@ -430,6 +434,11 @@ pub(super) fn dispatch(
     result: Result<serde_json::Value, Response>,
 ) -> Response {
     match (plan, result) {
+        (Ok((Operation::TokenSupply { v3, .. }, strings)), result) => super::supply::finish(
+            result.map(|b| Response::json(200, b)).unwrap_or_else(|r| r),
+            v3,
+            strings,
+        ),
         (Ok((Operation::CheckTransaction { v3, .. }, strings)), result) => {
             super::check_transaction::finish(
                 result
@@ -663,6 +672,21 @@ async fn respond(
     let mut construction_pool_credits = None;
     let mut internal_update = None;
     let result = match &plan {
+        Ok((Operation::TokenSupply { height, v3 }, strings)) => {
+            let result = tokio::select! {
+                result=super::supply::query(parent,config,posts,captured.as_ref(),height,(*v3,*strings))=>result,
+                _=input.monitor(stream,config.header_bytes)=>Err(Response::empty(400)),
+            };
+            match result {
+                Ok((reply, update)) => {
+                    retained = Some(reply.credits);
+                    internal_update = Some(update);
+                    rendered = Some(reply.value);
+                    Err(Response::unavailable(false))
+                }
+                Err(response) => Err(response),
+            }
+        }
         Ok((Operation::CheckTransaction { hash, v3 }, strings)) => {
             let result = tokio::select! {
                 result=super::check_transaction::query(parent,config,posts,dry_service,hash.clone(),*v3,*strings)=>result,

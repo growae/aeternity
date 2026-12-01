@@ -80,6 +80,9 @@ pub(super) fn finish(
     strings: bool,
     response: Response,
 ) -> Response {
+    finish_named(operation.id(), v3, strings, response)
+}
+pub(super) fn finish_named(id: &str, v3: bool, strings: bool, response: Response) -> Response {
     let Ok(mut body) = serde_json::from_slice::<Value>(&response.body) else {
         return Response::invalid_response();
     };
@@ -87,11 +90,7 @@ pub(super) fn finish(
         super::response::integers_as_strings(&mut body);
     }
     if !(500..600).contains(&response.status)
-        && !super::model::valid(
-            &format!("{}:{}", operation.id(), response.status),
-            &body,
-            v3,
-        )
+        && !super::model::valid(&format!("{id}:{}", response.status), &body, v3)
     {
         return Response::invalid_response();
     }

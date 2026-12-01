@@ -1,5 +1,6 @@
 use super::*;
 use ae_types::Hash256;
+mod supply;
 
 #[test]
 fn key_block_submission_uses_internal_chain_post_without_debug_or_query_parsing() {
@@ -726,6 +727,7 @@ fn original_full_router_groups_match_every_implemented_route_without_exposing_ot
         "DeleteTxFromMempool",
         "GetCheckTxInPool",
         "GetNetworkStatus",
+        "GetTokenSupplyByHeight",
         "GetStatus",
         "GetSyncStatus",
         "PostTransaction",
@@ -741,13 +743,13 @@ fn original_full_router_groups_match_every_implemented_route_without_exposing_ot
         .into_iter()
         .flat_map(|v| fixture["tables"][v].as_array().unwrap())
         .collect();
-    assert_eq!(implemented.len(), 78);
+    assert_eq!(implemented.len(), 79);
     assert_eq!(
         catalog
             .iter()
             .filter(|op| implemented.contains(&op["id"].as_str().unwrap()))
             .count(),
-        146
+        148
     );
     assert_eq!(fixture["rows"].as_array().unwrap().len(), 280);
     let mut checked = 0;
