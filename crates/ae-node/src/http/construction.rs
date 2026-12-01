@@ -2,6 +2,7 @@
 mod budget;
 mod operations;
 pub mod schema;
+pub(crate) mod service;
 mod stages;
 #[cfg(test)]
 mod tests;

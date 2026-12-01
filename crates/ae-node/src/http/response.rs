@@ -154,6 +154,10 @@ pub(super) fn integers_as_strings(value: &mut Value) {
 }
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum Operation {
+    Construction {
+        operation: super::construction::Operation,
+        v3: bool,
+    },
     DryRun {
         v3: bool,
         profile: super::dry_run::Profile,
@@ -234,6 +238,24 @@ pub(super) fn route(path: &str, config: &Config) -> Option<(bool, Operation)> {
     };
     if let Some(profile) = dry_run {
         return Some((v3, Operation::DryRun { v3, profile }));
+    }
+    if config.target == Target::Internal {
+        for operation in super::construction::Operation::ALL {
+            let endpoint = super::construction::schema::Endpoint::Transaction(operation);
+            if endpoint
+                .path(v3)
+                .split('/')
+                .skip(1)
+                .map(str::as_bytes)
+                .eq(suffix.iter().copied())
+                && endpoint
+                    .tags(v3)
+                    .iter()
+                    .any(|tag| config.groups.contains(tag))
+            {
+                return Some((v3, Operation::Construction { operation, v3 }));
+            }
+        }
     }
     if config.target != Target::External {
         return None;

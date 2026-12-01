@@ -597,7 +597,7 @@ fn original_full_router_groups_match_every_implemented_route_without_exposing_ot
     ))
     .unwrap();
     // This inventory grows as actual endpoint implementations are connected.
-    let implemented = [
+    let mut implemented = vec![
         "GetRecentGasPrices",
         "GetChainEnds",
         "GetProtocolParameters",
@@ -644,17 +644,18 @@ fn original_full_router_groups_match_every_implemented_route_without_exposing_ot
         "ProtectedDryRunTxs",
         "DryRunTxs",
     ];
+    implemented.extend(crate::http::construction::Operation::ALL.map(|op| op.id()));
     let catalog: Vec<_> = ["swagger2", "oas3"]
         .into_iter()
         .flat_map(|v| fixture["tables"][v].as_array().unwrap())
         .collect();
-    assert_eq!(implemented.len(), 45);
+    assert_eq!(implemented.len(), 66);
     assert_eq!(
         catalog
             .iter()
             .filter(|op| implemented.contains(&op["id"].as_str().unwrap()))
             .count(),
-        82
+        124
     );
     assert_eq!(fixture["rows"].as_array().unwrap().len(), 280);
     let mut checked = 0;

@@ -67,6 +67,16 @@ impl Service {
             .reserve(weight(config.body_bytes))
             .map_err(cpu_error)
     }
+    pub fn reserve_construction(&self, config: &Config) -> Result<blocking::Reservation, Response> {
+        // Schema work, constructor allocations, and bounded point readers.
+        // The same CPU owner retains all credit through response transmission.
+        self.cpu
+            .reserve(weight(config.body_bytes) + (96 << 20))
+            .map_err(cpu_error)
+    }
+    pub fn updates(&self) -> Arc<Semaphore> {
+        self.updates.clone()
+    }
     pub async fn finish(&self) {
         self.updates.close();
         self.cpu.stop();
@@ -213,7 +223,7 @@ fn pool_error(error: worker::Error) -> Response {
         _ => Response::internal(),
     }
 }
-fn cpu_error(error: blocking::Error) -> Response {
+pub(super) fn cpu_error(error: blocking::Error) -> Response {
     match error {
         blocking::Error::Busy => Response::unavailable(true),
         blocking::Error::Stopped | blocking::Error::Cancelled => Response::unavailable(false),

@@ -346,7 +346,9 @@ fn plan_routed_checked(
 ) -> Result<(Operation, bool), Response> {
     let method = if matches!(
         operation,
-        Operation::PostTransaction { .. } | Operation::DryRun { .. }
+        Operation::PostTransaction { .. }
+            | Operation::DryRun { .. }
+            | Operation::Construction { .. }
     ) {
         "POST"
     } else {
@@ -368,7 +370,7 @@ fn plan_routed_checked(
         Operation::DryRun {
             profile: super::dry_run::Profile::Internal,
             ..
-        }
+        } | Operation::Construction { .. }
     ) {
         authorize_internal()?;
     }
@@ -377,7 +379,9 @@ fn plan_routed_checked(
     }
     if matches!(
         operation,
-        Operation::PostTransaction { .. } | Operation::DryRun { .. }
+        Operation::PostTransaction { .. }
+            | Operation::DryRun { .. }
+            | Operation::Construction { .. }
     ) {
         body::validate_headers(&request.headers)?;
     }
@@ -388,6 +392,7 @@ fn plan_routed_checked(
                 | Operation::Hyperchain(_)
                 | Operation::PostTransaction { .. }
                 | Operation::DryRun { .. }
+                | Operation::Construction { .. }
         ) {
         strings(&request.query)?
     } else {
@@ -482,7 +487,9 @@ pub(super) fn dispatch(
             }
             Response::json(200, body)
         }
-        (Ok((Operation::DryRun { .. }, _)), Ok(_)) => Response::internal(),
+        (Ok((Operation::DryRun { .. } | Operation::Construction { .. }, _)), Ok(_)) => {
+            Response::internal()
+        }
     }
 }
 pub(super) async fn exchange(
@@ -619,7 +626,36 @@ async fn respond(
     let mut dry_receipt = None;
     let mut pending_candidate = None;
     let mut account_pool_credits = None;
+    let mut construction_pool_credits = None;
     let result = match &plan {
+        Ok((Operation::Construction { operation, v3 }, _)) => {
+            let request = super::construction::service::Request {
+                operation: *operation,
+                v3: *v3,
+                query,
+                body: super::post::Body::Complete(Vec::new()),
+                importer: captured.clone(),
+            };
+            match construct(
+                stream,
+                &headers,
+                input,
+                posts,
+                parent.clone(),
+                config,
+                (request, http11),
+            )
+            .await
+            {
+                Ok(reply) => {
+                    post_credits = Some(reply.credits);
+                    construction_pool_credits = reply.value.pool_credits;
+                    rendered = Some(reply.value.response);
+                    Err(Response::unavailable(false))
+                }
+                Err(response) => Err(response),
+            }
+        }
         Ok((Operation::Hyperchain(operation), _)) => {
             match super::hyperchain::query(parent, config, captured.as_ref(), *operation).await {
                 Ok(reply) => {
@@ -855,9 +891,40 @@ async fn respond(
     drop(dry_receipt);
     drop(pending_candidate);
     drop(account_pool_credits);
+    drop(construction_pool_credits);
     written && !close && input.finish(stream, config).await
 }
 
+async fn construct(
+    stream: &mut Socket,
+    headers: &Headers,
+    input: &mut body::Input,
+    posts: &super::post::Service,
+    parent: runtime::Handle,
+    config: &Config,
+    options: (super::construction::service::Request, bool),
+) -> Result<ae_sync::blocking::Retained<super::construction::service::Completed>, Response> {
+    let (mut request, http11) = options;
+    let reservation = posts.reserve_construction(config)?;
+    if http11
+        && headers
+            .get("expect")
+            .is_some_and(|e| e.eq_ignore_ascii_case("100-continue"))
+    {
+        tokio::time::timeout(
+            config.timeout,
+            stream.write_all(b"HTTP/1.1 100 Continue\r\n\r\n"),
+        )
+        .await
+        .map_err(|_| Response::empty(408))?
+        .map_err(|_| Response::empty(400))?;
+    }
+    request.body = body::read(stream, input, config).await?;
+    tokio::select! {
+        result = super::construction::service::submit(posts, reservation, parent, config, request) => result,
+        _ = input.monitor(stream, config.header_bytes) => Err(Response::empty(400)),
+    }
+}
 async fn post(
     stream: &mut Socket,
     headers: &Headers,

@@ -26,6 +26,107 @@ async fn get(server: &http::Handle, path: &str) -> (u16, Vec<u8>) {
     .await
     .unwrap()
 }
+
+#[tokio::test]
+async fn hyperchain_construction_http_reads_bound_nonce_and_contracts_in_both_storage_modes() {
+    use ae_tx::CanonicalTransaction;
+    use ae_types::{Id, IdTag};
+    let parent = Parent::start();
+    for persist in [false, true] {
+        let mut lab = Hc::new(8, json!({"dev_mode":true}), &parent);
+        let mut value = lab.config.user_map().clone();
+        value["chain"]["persist"] = json!(persist);
+        value["http"] = json!({"internal":{"debug_endpoints":true}});
+        lab.config = Configuration::from_value(value).unwrap();
+        let p = prepare(&lab, Default::default());
+        let contracts = p.hyperchain().unwrap().execution().profile.contracts;
+        let db = p.configured().chain().database().clone();
+        assert_eq!(db.is_persistent(), persist);
+        let s = settings(&lab, &p, Arc::new(move |_| Ok(Clock::new())));
+        let mut running = p.launch(s, || Ok(Default::default())).unwrap();
+        let mut h = running.handle();
+        ready(&mut h).await;
+        let server = running
+            .listen_http(http::Config {
+                listen: ([127, 0, 0, 1], 0).into(),
+                target: http::Target::Internal,
+                groups: ["debug".into()].into(),
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+        let pool = h
+            .hyperchain()
+            .unwrap()
+            .workers()
+            .unwrap()
+            .bindings()
+            .admission
+            .current()
+            .unwrap()
+            .client;
+        let submitted = pool.info().submitted;
+        let before = db.view().unwrap().source().prefix(&[], 100_000).unwrap();
+        let mut expected =
+            ae_tx::Spend::new(signer(41).public_key(), Id::new(IdTag::Account, key(80))).unwrap();
+        expected.set_nonce(1.into());
+        expected.set_amount(1.into());
+        expected.set_fee(0.into());
+        for v3 in [false, true] {
+            let prefix = if v3 { "v3" } else { "v2" };
+            let body = json!({"sender_id":api::encode(ApiType::AccountPubkey,signer(41).public_key().as_ref()),"recipient_id":api::encode(ApiType::AccountPubkey,&key(80)),"amount":1,"fee":0,"payload":api::encode(ApiType::Bytearray,&[])});
+            let actual = construction_post(
+                &server,
+                &format!("/{prefix}/debug/transactions/spend"),
+                &body,
+            )
+            .await;
+            assert_eq!(
+                actual,
+                (
+                    200,
+                    json!({"tx":api::encode(ApiType::Transaction,&expected.encode())})
+                )
+            );
+            let body = json!({"caller_id":api::encode(ApiType::AccountPubkey,signer(41).public_key().as_ref()),"contract_id":api::encode(ApiType::ContractPubkey,&contracts.staking),"abi_version":3,"amount":0,"fee":0,"gas":1,"gas_price":1,"call_data":api::encode(ApiType::ContractBytearray,&[]),"nonce":1});
+            assert_eq!(
+                construction_post(&server, &format!("/{prefix}/debug/contracts/call"), &body)
+                    .await
+                    .0,
+                200
+            );
+        }
+        assert_eq!(
+            db.view().unwrap().source().prefix(&[], 100_000).unwrap(),
+            before
+        );
+        assert_eq!(pool.info().submitted, submitted + 2);
+        assert_eq!(pool.account_query_usage(), (0, 0));
+        h.importer().unwrap().stop();
+        let body = json!({"owner_id":api::encode(ApiType::AccountPubkey,signer(41).public_key().as_ref()),"vm_version":7,"abi_version":3,"amount":0,"deposit":0,"fee":0,"gas":1,"gas_price":1,"code":api::encode(ApiType::ContractBytearray,&[]),"call_data":api::encode(ApiType::ContractBytearray,&[]),"nonce":1});
+        assert_eq!(
+            construction_post(&server, "/v3/debug/contracts/create", &body).await,
+            (503, json!({"reason":"Not yet started"}))
+        );
+        let exit = tokio::time::timeout(Duration::from_secs(20), running.shutdown())
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(exit.status().joined);
+        assert!(server.status().joined);
+    }
+}
+async fn construction_post(server: &http::Handle, path: &str, body: &Value) -> (u16, Value) {
+    tokio::time::timeout(Duration::from_secs(5),async {
+        let mut stream=TcpStream::connect(server.status().address).await.unwrap();
+        let body=body.to_string();
+        stream.write_all(format!("POST {path} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",body.len()).as_bytes()).await.unwrap();
+        let mut raw=vec![];stream.read_to_end(&mut raw).await.unwrap();
+        let mut headers=[httparse::EMPTY_HEADER;32];let mut response=httparse::Response::new(&mut headers);
+        let end=response.parse(&raw).unwrap().unwrap();
+        (response.code.unwrap(),serde_json::from_slice(&raw[end..]).unwrap())
+    }).await.unwrap()
+}
 #[tokio::test]
 async fn hyperchain_http_reads_bound_contracts_and_epoch_without_mutations_and_retires_sources() {
     let parent = Parent::start();

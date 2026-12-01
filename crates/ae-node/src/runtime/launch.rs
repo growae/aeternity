@@ -68,6 +68,7 @@ impl Prepared {
         }
         let metrics_config = self.1.clone();
         let information = Arc::new(Information {
+            construction: http::construction::service::Bound::capture(&self),
             dry_run: Arc::new(http::dry_run::service::Bound::capture(&self)),
             gas_reporting: self.configured().gas_reporting().clone(),
             gas_cache: Arc::new(
