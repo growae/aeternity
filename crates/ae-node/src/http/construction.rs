@@ -1,6 +1,7 @@
 // aehttp_dispatch_int and aehttp_helpers, aeternity fa2a6d7. ISC: LICENSE.
 mod budget;
 mod operations;
+pub mod schema;
 mod stages;
 #[cfg(test)]
 mod tests;

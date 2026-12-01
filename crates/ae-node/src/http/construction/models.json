@@ -1,0 +1,6218 @@
+{
+  "v2": {
+    "endpoints": {
+      "PostChannelCloseMutual": {
+        "path": "/debug/channels/close/mutual",
+        "tags": [
+          "internal",
+          "channel",
+          "debug"
+        ],
+        "request_name": "ChannelCloseMutualTx",
+        "request": [
+          {
+            "reference": "ChannelCloseMutualTx"
+          }
+        ],
+        "responses": {
+          "200": [
+            {
+              "reference": "UnsignedTx"
+            }
+          ],
+          "400": [
+            {
+              "reference": "Error"
+            }
+          ]
+        }
+      },
+      "PostChannelCloseSolo": {
+        "path": "/debug/channels/close/solo",
+        "tags": [
+          "internal",
+          "channel",
+          "debug"
+        ],
+        "request_name": "ChannelCloseSoloTx",
+        "request": [
+          {
+            "reference": "ChannelCloseSoloTx"
+          }
+        ],
+        "responses": {
+          "200": [
+            {
+              "reference": "UnsignedTx"
+            }
+          ],
+          "400": [
+            {
+              "reference": "Error"
+            }
+          ]
+        }
+      },
+      "PostChannelCreate": {
+        "path": "/debug/channels/create",
+        "tags": [
+          "internal",
+          "channel",
+          "debug"
+        ],
+        "request_name": "ChannelCreateTx",
+        "request": [
+          {
+            "reference": "ChannelCreateTx"
+          }
+        ],
+        "responses": {
+          "200": [
+            {
+              "reference": "UnsignedTx"
+            }
+          ],
+          "400": [
+            {
+              "reference": "Error"
+            }
+          ],
+          "404": [
+            {
+              "reference": "Error"
+            }
+          ]
+        }
+      },
+      "PostChannelDeposit": {
+        "path": "/debug/channels/deposit",
+        "tags": [
+          "internal",
+          "channel",
+          "debug"
+        ],
+        "request_name": "ChannelDepositTx",
+        "request": [
+          {
+            "reference": "ChannelDepositTx"
+          }
+        ],
+        "responses": {
+          "200": [
+            {
+              "reference": "UnsignedTx"
+            }
+          ],
+          "400": [
+            {
+              "reference": "Error"
+            }
+          ]
+        }
+      },
+      "PostChannelSetDelegates": {
+        "path": "/debug/channels/set-delegates",
+        "tags": [
+          "internal",
+          "channel",
+          "debug"
+        ],
+        "request_name": "ChannelSetDelegatesTx",
+        "request": [
+          {
+            "reference": "ChannelSetDelegatesTx"
+          }
+        ],
+        "responses": {
+          "200": [
+            {
+              "reference": "UnsignedTx"
+            }
+          ],
+          "400": [
+            {
+              "reference": "Error"
+            }
+          ]
+        }
+      },
+      "PostChannelSettle": {
+        "path": "/debug/channels/settle",
+        "tags": [
+          "internal",
+          "channel",
+          "debug"
+        ],
+        "request_name": "ChannelSettleTx",
+        "request": [
+          {
+            "reference": "ChannelSettleTx"
+          }
+        ],
+        "responses": {
+          "200": [
+            {
+              "reference": "UnsignedTx"
+            }
+          ],
+          "400": [
+            {
+              "reference": "Error"
+            }
+          ]
+        }
+      },
+      "PostChannelSlash": {
+        "path": "/debug/channels/slash",
+        "tags": [
+          "internal",
+          "channel",
+          "debug"
+        ],
+        "request_name": "ChannelSlashTx",
+        "request": [
+          {
+            "reference": "ChannelSlashTx"
+          }
+        ],
+        "responses": {
+          "200": [
+            {
+              "reference": "UnsignedTx"
+            }
+          ],
+          "400": [
+            {
+              "reference": "Error"
+            }
+          ]
+        }
+      },
+      "PostChannelSnapshotSolo": {
+        "path": "/debug/channels/snapshot/solo",
+        "tags": [
+          "internal",
+          "channel",
+          "debug"
+        ],
+        "request_name": "ChannelSnapshotSoloTx",
+        "request": [
+          {
+            "reference": "ChannelSnapshotSoloTx"
+          }
+        ],
+        "responses": {
+          "200": [
+            {
+              "reference": "UnsignedTx"
+            }
+          ],
+          "400": [
+            {
+              "reference": "Error"
+            }
+          ]
+        }
+      },
+      "PostChannelWithdraw": {
+        "path": "/debug/channels/withdraw",
+        "tags": [
+          "internal",
+          "channel",
+          "debug"
+        ],
+        "request_name": "ChannelWithdrawTx",
+        "request": [
+          {
+            "reference": "ChannelWithdrawTx"
+          }
+        ],
+        "responses": {
+          "200": [
+            {
+              "reference": "UnsignedTx"
+            }
+          ],
+          "400": [
+            {
+              "reference": "Error"
+            }
+          ]
+        }
+      },
+      "PostContractCall": {
+        "path": "/debug/contracts/call",
+        "tags": [
+          "internal",
+          "contract",
+          "debug"
+        ],
+        "request_name": "ContractCallTx",
+        "request": [
+          {
+            "reference": "ContractCallTx"
+          }
+        ],
+        "responses": {
+          "200": [
+            {
+              "reference": "UnsignedTx"
+            }
+          ],
+          "400": [
+            {
+              "reference": "Error"
+            }
+          ],
+          "404": [
+            {
+              "reference": "Error"
+            }
+          ]
+        }
+      },
+      "PostContractCreate": {
+        "path": "/debug/contracts/create",
+        "tags": [
+          "internal",
+          "contract",
+          "debug"
+        ],
+        "request_name": "ContractCreateTx",
+        "request": [
+          {
+            "reference": "ContractCreateTx"
+          }
+        ],
+        "responses": {
+          "200": [
+            {
+              "reference": "CreateContractUnsignedTx"
+            }
+          ],
+          "400": [
+            {
+              "reference": "Error"
+            }
+          ],
+          "404": [
+            {
+              "reference": "Error"
+            }
+          ]
+        }
+      },
+      "PostNameClaim": {
+        "path": "/debug/names/claim",
+        "tags": [
+          "internal",
+          "name_service",
+          "debug"
+        ],
+        "request_name": "NameClaimTx",
+        "request": [
+          {
+            "reference": "NameClaimTx"
+          }
+        ],
+        "responses": {
+          "200": [
+            {
+              "reference": "UnsignedTx"
+            }
+          ],
+          "400": [
+            {
+              "reference": "Error"
+            }
+          ],
+          "404": [
+            {
+              "reference": "Error"
+            }
+          ]
+        }
+      },
+      "PostNamePreclaim": {
+        "path": "/debug/names/preclaim",
+        "tags": [
+          "internal",
+          "name_service",
+          "debug"
+        ],
+        "request_name": "NamePreclaimTx",
+        "request": [
+          {
+            "reference": "NamePreclaimTx"
+          }
+        ],
+        "responses": {
+          "200": [
+            {
+              "reference": "UnsignedTx"
+            }
+          ],
+          "400": [
+            {
+              "reference": "Error"
+            }
+          ],
+          "404": [
+            {
+              "reference": "Error"
+            }
+          ]
+        }
+      },
+      "PostNameRevoke": {
+        "path": "/debug/names/revoke",
+        "tags": [
+          "internal",
+          "name_service",
+          "debug"
+        ],
+        "request_name": "NameRevokeTx",
+        "request": [
+          {
+            "reference": "NameRevokeTx"
+          }
+        ],
+        "responses": {
+          "200": [
+            {
+              "reference": "UnsignedTx"
+            }
+          ],
+          "400": [
+            {
+              "reference": "Error"
+            }
+          ],
+          "404": [
+            {
+              "reference": "Error"
+            }
+          ]
+        }
+      },
+      "PostNameTransfer": {
+        "path": "/debug/names/transfer",
+        "tags": [
+          "internal",
+          "name_service",
+          "debug"
+        ],
+        "request_name": "NameTransferTx",
+        "request": [
+          {
+            "reference": "NameTransferTx"
+          }
+        ],
+        "responses": {
+          "200": [
+            {
+              "reference": "UnsignedTx"
+            }
+          ],
+          "400": [
+            {
+              "reference": "Error"
+            }
+          ],
+          "404": [
+            {
+              "reference": "Error"
+            }
+          ]
+        }
+      },
+      "PostNameUpdate": {
+        "path": "/debug/names/update",
+        "tags": [
+          "internal",
+          "name_service",
+          "debug"
+        ],
+        "request_name": "NameUpdateTx",
+        "request": [
+          {
+            "reference": "NameUpdateTx"
+          }
+        ],
+        "responses": {
+          "200": [
+            {
+              "reference": "UnsignedTx"
+            }
+          ],
+          "400": [
+            {
+              "reference": "Error"
+            }
+          ],
+          "404": [
+            {
+              "reference": "Error"
+            }
+          ]
+        }
+      },
+      "PostOracleExtend": {
+        "path": "/debug/oracles/extend",
+        "tags": [
+          "internal",
+          "oracle",
+          "debug"
+        ],
+        "request_name": "OracleExtendTx",
+        "request": [
+          {
+            "reference": "OracleExtendTx"
+          }
+        ],
+        "responses": {
+          "200": [
+            {
+              "reference": "UnsignedTx"
+            }
+          ],
+          "400": [
+            {
+              "reference": "Error"
+            }
+          ],
+          "404": [
+            {
+              "reference": "Error"
+            }
+          ]
+        }
+      },
+      "PostOracleQuery": {
+        "path": "/debug/oracles/query",
+        "tags": [
+          "internal",
+          "oracle",
+          "debug"
+        ],
+        "request_name": "OracleQueryTx",
+        "request": [
+          {
+            "reference": "OracleQueryTx"
+          }
+        ],
+        "responses": {
+          "200": [
+            {
+              "reference": "UnsignedTx"
+            }
+          ],
+          "400": [
+            {
+              "reference": "Error"
+            }
+          ],
+          "404": [
+            {
+              "reference": "Error"
+            }
+          ]
+        }
+      },
+      "PostOracleRegister": {
+        "path": "/debug/oracles/register",
+        "tags": [
+          "internal",
+          "oracle",
+          "debug"
+        ],
+        "request_name": "OracleRegisterTx",
+        "request": [
+          {
+            "reference": "OracleRegisterTx"
+          }
+        ],
+        "responses": {
+          "200": [
+            {
+              "reference": "UnsignedTx"
+            }
+          ],
+          "400": [
+            {
+              "reference": "Error"
+            }
+          ],
+          "404": [
+            {
+              "reference": "Error"
+            }
+          ]
+        }
+      },
+      "PostOracleRespond": {
+        "path": "/debug/oracles/respond",
+        "tags": [
+          "internal",
+          "oracle",
+          "debug"
+        ],
+        "request_name": "OracleRespondTx",
+        "request": [
+          {
+            "reference": "OracleRespondTx"
+          }
+        ],
+        "responses": {
+          "200": [
+            {
+              "reference": "UnsignedTx"
+            }
+          ],
+          "400": [
+            {
+              "reference": "Error"
+            }
+          ],
+          "404": [
+            {
+              "reference": "Error"
+            }
+          ]
+        }
+      },
+      "PostPayingFor": {
+        "path": "/debug/transactions/paying-for",
+        "tags": [
+          "internal",
+          "transaction",
+          "debug"
+        ],
+        "request_name": "PayingForTx",
+        "request": [
+          {
+            "reference": "PayingForTx"
+          }
+        ],
+        "responses": {
+          "200": [
+            {
+              "reference": "UnsignedTx"
+            }
+          ],
+          "400": [
+            {
+              "reference": "Error"
+            }
+          ],
+          "404": [
+            {
+              "reference": "Error"
+            }
+          ]
+        }
+      },
+      "PostSpend": {
+        "path": "/debug/transactions/spend",
+        "tags": [
+          "internal",
+          "transaction",
+          "debug"
+        ],
+        "request_name": "SpendTxInput",
+        "request": [
+          {
+            "reference": "SpendTxInput"
+          }
+        ],
+        "responses": {
+          "200": [
+            {
+              "reference": "UnsignedTx"
+            }
+          ],
+          "400": [
+            {
+              "reference": "Error"
+            }
+          ],
+          "404": [
+            {
+              "reference": "Error"
+            }
+          ]
+        }
+      }
+    },
+    "definitions": {
+      "UnsignedTx": [
+        {
+          "type": "object"
+        },
+        {
+          "properties": [
+            [
+              "tx",
+              [
+                {
+                  "reference": "EncodedByteArray"
+                }
+              ]
+            ]
+          ]
+        },
+        {
+          "required": [
+            "tx"
+          ]
+        }
+      ],
+      "EncodedByteArray": [
+        {
+          "type": "string"
+        }
+      ],
+      "Error": [
+        {
+          "type": "object"
+        },
+        {
+          "properties": [
+            [
+              "reason",
+              [
+                {
+                  "type": "string"
+                }
+              ]
+            ],
+            [
+              "error_code",
+              [
+                {
+                  "type": "string"
+                }
+              ]
+            ]
+          ]
+        },
+        {
+          "required": [
+            "reason"
+          ]
+        }
+      ],
+      "ChannelCloseMutualTx": [
+        {
+          "type": "object"
+        },
+        {
+          "properties": [
+            [
+              "channel_id",
+              [
+                {
+                  "reference": "EncodedPubkey"
+                }
+              ]
+            ],
+            [
+              "from_id",
+              [
+                {
+                  "reference": "EncodedPubkey"
+                }
+              ]
+            ],
+            [
+              "initiator_amount_final",
+              [
+                {
+                  "reference": "UInt"
+                }
+              ]
+            ],
+            [
+              "responder_amount_final",
+              [
+                {
+                  "reference": "UInt"
+                }
+              ]
+            ],
+            [
+              "ttl",
+              [
+                {
+                  "reference": "UInt64"
+                }
+              ]
+            ],
+            [
+              "fee",
+              [
+                {
+                  "reference": "UInt64"
+                }
+              ]
+            ],
+            [
+              "nonce",
+              [
+                {
+                  "reference": "UInt64"
+                }
+              ]
+            ]
+          ]
+        },
+        {
+          "required": [
+            "channel_id",
+            "from_id",
+            "initiator_amount_final",
+            "responder_amount_final",
+            "fee",
+            "nonce"
+          ]
+        }
+      ],
+      "EncodedPubkey": [
+        {
+          "type": "string"
+        }
+      ],
+      "UInt": [
+        {
+          "type": "integer"
+        },
+        {
+          "minimum": "0"
+        }
+      ],
+      "UInt64": [
+        {
+          "type": "integer"
+        },
+        {
+          "minimum": "0"
+        },
+        {
+          "maximum": "18446744073709551615"
+        }
+      ],
+      "ChannelCloseSoloTx": [
+        {
+          "type": "object"
+        },
+        {
+          "properties": [
+            [
+              "channel_id",
+              [
+                {
+                  "reference": "EncodedPubkey"
+                }
+              ]
+            ],
+            [
+              "from_id",
+              [
+                {
+                  "reference": "EncodedPubkey"
+                }
+              ]
+            ],
+            [
+              "payload",
+              [
+                {
+                  "reference": "EncodedByteArray"
+                }
+              ]
+            ],
+            [
+              "ttl",
+              [
+                {
+                  "reference": "UInt64"
+                }
+              ]
+            ],
+            [
+              "fee",
+              [
+                {
+                  "reference": "UInt"
+                }
+              ]
+            ],
+            [
+              "nonce",
+              [
+                {
+                  "reference": "UInt64"
+                }
+              ]
+            ],
+            [
+              "poi",
+              [
+                {
+                  "reference": "EncodedByteArray"
+                }
+              ]
+            ]
+          ]
+        },
+        {
+          "required": [
+            "channel_id",
+            "from_id",
+            "payload",
+            "fee",
+            "poi"
+          ]
+        }
+      ],
+      "ChannelCreateTx": [
+        {
+          "type": "object"
+        },
+        {
+          "properties": [
+            [
+              "initiator_id",
+              [
+                {
+                  "reference": "EncodedPubkey"
+                }
+              ]
+            ],
+            [
+              "initiator_amount",
+              [
+                {
+                  "reference": "UInt"
+                }
+              ]
+            ],
+            [
+              "responder_id",
+              [
+                {
+                  "reference": "EncodedPubkey"
+                }
+              ]
+            ],
+            [
+              "responder_amount",
+              [
+                {
+                  "reference": "UInt"
+                }
+              ]
+            ],
+            [
+              "channel_reserve",
+              [
+                {
+                  "reference": "UInt"
+                }
+              ]
+            ],
+            [
+              "lock_period",
+              [
+                {
+                  "reference": "UInt64"
+                }
+              ]
+            ],
+            [
+              "ttl",
+              [
+                {
+                  "reference": "UInt64"
+                }
+              ]
+            ],
+            [
+              "fee",
+              [
+                {
+                  "reference": "UInt"
+                }
+              ]
+            ],
+            [
+              "nonce",
+              [
+                {
+                  "reference": "UInt64"
+                }
+              ]
+            ],
+            [
+              "state_hash",
+              [
+                {
+                  "reference": "EncodedHash"
+                }
+              ]
+            ],
+            [
+              "delegate_ids",
+              [
+                {
+                  "reference": "Delegates"
+                }
+              ]
+            ]
+          ]
+        },
+        {
+          "required": [
+            "initiator_id",
+            "initiator_amount",
+            "responder_id",
+            "responder_amount",
+            "push_amount",
+            "channel_reserve",
+            "lock_period",
+            "fee",
+            "state_hash"
+          ]
+        }
+      ],
+      "EncodedHash": [
+        {
+          "type": "string"
+        }
+      ],
+      "Delegates": [
+        {
+          "one_of": [
+            [
+              {
+                "reference": "DelegatesList"
+              }
+            ],
+            [
+              {
+                "reference": "DelegatesObject"
+              }
+            ]
+          ]
+        }
+      ],
+      "DelegatesList": [
+        {
+          "type": "array"
+        },
+        {
+          "items": [
+            {
+              "reference": "EncodedPubkey"
+            }
+          ]
+        }
+      ],
+      "DelegatesObject": [
+        {
+          "type": "object"
+        },
+        {
+          "properties": [
+            [
+              "initiator",
+              [
+                {
+                  "reference": "DelegatesList"
+                }
+              ]
+            ],
+            [
+              "responder",
+              [
+                {
+                  "reference": "DelegatesList"
+                }
+              ]
+            ]
+          ]
+        }
+      ],
+      "ChannelDepositTx": [
+        {
+          "type": "object"
+        },
+        {
+          "properties": [
+            [
+              "channel_id",
+              [
+                {
+                  "reference": "EncodedPubkey"
+                }
+              ]
+            ],
+            [
+              "from_id",
+              [
+                {
+                  "reference": "EncodedPubkey"
+                }
+              ]
+            ],
+            [
+              "amount",
+              [
+                {
+                  "reference": "UInt"
+                }
+              ]
+            ],
+            [
+              "ttl",
+              [
+                {
+                  "reference": "UInt64"
+                }
+              ]
+            ],
+            [
+              "fee",
+              [
+                {
+                  "reference": "UInt"
+                }
+              ]
+            ],
+            [
+              "nonce",
+              [
+                {
+                  "reference": "UInt64"
+                }
+              ]
+            ],
+            [
+              "state_hash",
+              [
+                {
+                  "reference": "EncodedHash"
+                }
+              ]
+            ],
+            [
+              "round",
+              [
+                {
+                  "reference": "UInt64"
+                }
+              ]
+            ]
+          ]
+        },
+        {
+          "required": [
+            "channel_id",
+            "from_id",
+            "amount",
+            "fee",
+            "nonce",
+            "state_hash",
+            "round"
+          ]
+        }
+      ],
+      "ChannelSetDelegatesTx": [
+        {
+          "type": "object"
+        },
+        {
+          "properties": [
+            [
+              "channel_id",
+              [
+                {
+                  "reference": "EncodedPubkey"
+                }
+              ]
+            ],
+            [
+              "from_id",
+              [
+                {
+                  "reference": "EncodedPubkey"
+                }
+              ]
+            ],
+            [
+              "initiator_delegate_ids",
+              [
+                {
+                  "reference": "Delegates"
+                }
+              ]
+            ],
+            [
+              "responder_delegate_ids",
+              [
+                {
+                  "reference": "Delegates"
+                }
+              ]
+            ],
+            [
+              "state_hash",
+              [
+                {
+                  "reference": "EncodedHash"
+                }
+              ]
+            ],
+            [
+              "round",
+              [
+                {
+                  "reference": "UInt64"
+                }
+              ]
+            ],
+            [
+              "payload",
+              [
+                {
+                  "reference": "EncodedByteArray"
+                }
+              ]
+            ],
+            [
+              "ttl",
+              [
+                {
+                  "reference": "UInt64"
+                }
+              ]
+            ],
+            [
+              "fee",
+              [
+                {
+                  "reference": "UInt"
+                }
+              ]
+            ],
+            [
+              "nonce",
+              [
+                {
+                  "reference": "UInt64"
+                }
+              ]
+            ]
+          ]
+        },
+        {
+          "required": [
+            "channel_id",
+            "from_id",
+            "initiator_delegate_ids",
+            "responder_delegate_ids",
+            "state_hash",
+            "round",
+            "payload",
+            "fee"
+          ]
+        }
+      ],
+      "ChannelSettleTx": [
+        {
+          "type": "object"
+        },
+        {
+          "properties": [
+            [
+              "channel_id",
+              [
+                {
+                  "reference": "EncodedPubkey"
+                }
+              ]
+            ],
+            [
+              "from_id",
+              [
+                {
+                  "reference": "EncodedPubkey"
+                }
+              ]
+            ],
+            [
+              "initiator_amount_final",
+              [
+                {
+                  "reference": "UInt"
+                }
+              ]
+            ],
+            [
+              "responder_amount_final",
+              [
+                {
+                  "reference": "UInt"
+                }
+              ]
+            ],
+            [
+              "ttl",
+              [
+                {
+                  "reference": "UInt64"
+                }
+              ]
+            ],
+            [
+              "fee",
+              [
+                {
+                  "reference": "UInt"
+                }
+              ]
+            ],
+            [
+              "nonce",
+              [
+                {
+                  "reference": "UInt64"
+                }
+              ]
+            ]
+          ]
+        },
+        {
+          "required": [
+            "channel_id",
+            "from_id",
+            "initiator_amount_final",
+            "responder_amount_final",
+            "fee",
+            "nonce"
+          ]
+        }
+      ],
+      "ChannelSlashTx": [
+        {
+          "type": "object"
+        },
+        {
+          "properties": [
+            [
+              "channel_id",
+              [
+                {
+                  "reference": "EncodedPubkey"
+                }
+              ]
+            ],
+            [
+              "from_id",
+              [
+                {
+                  "reference": "EncodedPubkey"
+                }
+              ]
+            ],
+            [
+              "payload",
+              [
+                {
+                  "reference": "EncodedByteArray"
+                }
+              ]
+            ],
+            [
+              "ttl",
+              [
+                {
+                  "reference": "UInt64"
+                }
+              ]
+            ],
+            [
+              "fee",
+              [
+                {
+                  "reference": "UInt"
+                }
+              ]
+            ],
+            [
+              "nonce",
+              [
+                {
+                  "reference": "UInt64"
+                }
+              ]
+            ],
+            [
+              "poi",
+              [
+                {
+                  "reference": "EncodedByteArray"
+                }
+              ]
+            ]
+          ]
+        },
+        {
+          "required": [
+            "channel_id",
+            "from_id",
+            "payload",
+            "fee",
+            "poi"
+          ]
+        }
+      ],
+      "ChannelSnapshotSoloTx": [
+        {
+          "type": "object"
+        },
+        {
+          "properties": [
+            [
+              "channel_id",
+              [
+                {
+                  "reference": "EncodedPubkey"
+                }
+              ]
+            ],
+            [
+              "from_id",
+              [
+                {
+                  "reference": "EncodedPubkey"
+                }
+              ]
+            ],
+            [
+              "payload",
+              [
+                {
+                  "reference": "EncodedByteArray"
+                }
+              ]
+            ],
+            [
+              "ttl",
+              [
+                {
+                  "reference": "UInt64"
+                }
+              ]
+            ],
+            [
+              "fee",
+              [
+                {
+                  "reference": "UInt"
+                }
+              ]
+            ],
+            [
+              "nonce",
+              [
+                {
+                  "reference": "UInt64"
+                }
+              ]
+            ]
+          ]
+        },
+        {
+          "required": [
+            "channel_id",
+            "from_id",
+            "payload",
+            "fee"
+          ]
+        }
+      ],
+      "ChannelWithdrawTx": [
+        {
+          "type": "object"
+        },
+        {
+          "properties": [
+            [
+              "channel_id",
+              [
+                {
+                  "reference": "EncodedPubkey"
+                }
+              ]
+            ],
+            [
+              "to_id",
+              [
+                {
+                  "reference": "EncodedPubkey"
+                }
+              ]
+            ],
+            [
+              "amount",
+              [
+                {
+                  "reference": "UInt"
+                }
+              ]
+            ],
+            [
+              "ttl",
+              [
+                {
+                  "reference": "UInt64"
+                }
+              ]
+            ],
+            [
+              "fee",
+              [
+                {
+                  "reference": "UInt"
+                }
+              ]
+            ],
+            [
+              "nonce",
+              [
+                {
+                  "reference": "UInt64"
+                }
+              ]
+            ],
+            [
+              "state_hash",
+              [
+                {
+                  "reference": "EncodedHash"
+                }
+              ]
+            ],
+            [
+              "round",
+              [
+                {
+                  "reference": "UInt64"
+                }
+              ]
+            ]
+          ]
+        },
+        {
+          "required": [
+            "channel_id",
+            "to_id",
+            "amount",
+            "fee",
+            "nonce",
+            "state_hash",
+            "round"
+          ]
+        }
+      ],
+      "ContractCallTx": [
+        {
+          "type": "object"
+        },
+        {
+          "properties": [
+            [
+              "caller_id",
+              [
+                {
+                  "reference": "EncodedPubkey"
+                }
+              ]
+            ],
+            [
+              "nonce",
+              [
+                {
+                  "reference": "UInt64"
+                }
+              ]
+            ],
+            [
+              "contract_id",
+              [
+                {
+                  "reference": "EncodedPubkey"
+                }
+              ]
+            ],
+            [
+              "abi_version",
+              [
+                {
+                  "reference": "UInt16"
+                }
+              ]
+            ],
+            [
+              "fee",
+              [
+                {
+                  "reference": "UInt"
+                }
+              ]
+            ],
+            [
+              "ttl",
+              [
+                {
+                  "reference": "UInt64"
+                }
+              ]
+            ],
+            [
+              "amount",
+              [
+                {
+                  "reference": "UInt"
+                }
+              ]
+            ],
+            [
+              "gas",
+              [
+                {
+                  "reference": "UInt64"
+                }
+              ]
+            ],
+            [
+              "gas_price",
+              [
+                {
+                  "reference": "UInt"
+                }
+              ]
+            ],
+            [
+              "call_data",
+              [
+                {
+                  "reference": "EncodedByteArray"
+                }
+              ]
+            ]
+          ]
+        },
+        {
+          "required": [
+            "caller_id",
+            "contract_id",
+            "abi_version",
+            "fee",
+            "amount",
+            "gas",
+            "gas_price",
+            "call_data"
+          ]
+        }
+      ],
+      "UInt16": [
+        {
+          "type": "integer"
+        },
+        {
+          "minimum": "0"
+        },
+        {
+          "maximum": "65535"
+        }
+      ],
+      "CreateContractUnsignedTx": [
+        {
+          "all_of": [
+            [
+              {
+                "reference": "UnsignedTx"
+              }
+            ],
+            [
+              {
+                "type": "object"
+              },
+              {
+                "properties": [
+                  [
+                    "contract_id",
+                    [
+                      {
+                        "reference": "EncodedPubkey"
+                      }
+                    ]
+                  ]
+                ]
+              },
+              {
+                "required": [
+                  "contract_id"
+                ]
+              }
+            ]
+          ]
+        }
+      ],
+      "ContractCreateTx": [
+        {
+          "type": "object"
+        },
+        {
+          "properties": [
+            [
+              "owner_id",
+              [
+                {
+                  "reference": "EncodedPubkey"
+                }
+              ]
+            ],
+            [
+              "nonce",
+              [
+                {
+                  "reference": "UInt64"
+                }
+              ]
+            ],
+            [
+              "code",
+              [
+                {
+                  "reference": "EncodedByteArray"
+                }
+              ]
+            ],
+            [
+              "vm_version",
+              [
+                {
+                  "reference": "UInt16"
+                }
+              ]
+            ],
+            [
+              "abi_version",
+              [
+                {
+                  "reference": "UInt16"
+                }
+              ]
+            ],
+            [
+              "deposit",
+              [
+                {
+                  "reference": "UInt"
+                }
+              ]
+            ],
+            [
+              "amount",
+              [
+                {
+                  "reference": "UInt"
+                }
+              ]
+            ],
+            [
+              "gas",
+              [
+                {
+                  "reference": "UInt64"
+                }
+              ]
+            ],
+            [
+              "gas_price",
+              [
+                {
+                  "reference": "UInt"
+                }
+              ]
+            ],
+            [
+              "fee",
+              [
+                {
+                  "reference": "UInt"
+                }
+              ]
+            ],
+            [
+              "ttl",
+              [
+                {
+                  "reference": "UInt64"
+                }
+              ]
+            ],
+            [
+              "call_data",
+              [
+                {
+                  "reference": "EncodedByteArray"
+                }
+              ]
+            ]
+          ]
+        },
+        {
+          "required": [
+            "owner_id",
+            "code",
+            "vm_version",
+            "abi_version",
+            "deposit",
+            "amount",
+            "gas",
+            "gas_price",
+            "fee",
+            "call_data"
+          ]
+        }
+      ],
+      "NameClaimTx": [
+        {
+          "type": "object"
+        },
+        {
+          "properties": [
+            [
+              "name",
+              [
+                {
+                  "type": "string"
+                }
+              ]
+            ],
+            [
+              "name_salt",
+              [
+                {
+                  "reference": "UInt"
+                }
+              ]
+            ],
+            [
+              "name_fee",
+              [
+                {
+                  "reference": "UInt"
+                }
+              ]
+            ],
+            [
+              "fee",
+              [
+                {
+                  "reference": "UInt"
+                }
+              ]
+            ],
+            [
+              "ttl",
+              [
+                {
+                  "reference": "UInt64"
+                }
+              ]
+            ],
+            [
+              "account_id",
+              [
+                {
+                  "reference": "EncodedPubkey"
+                }
+              ]
+            ],
+            [
+              "nonce",
+              [
+                {
+                  "reference": "UInt64"
+                }
+              ]
+            ]
+          ]
+        },
+        {
+          "required": [
+            "name",
+            "name_salt",
+            "fee",
+            "account_id"
+          ]
+        }
+      ],
+      "NamePreclaimTx": [
+        {
+          "type": "object"
+        },
+        {
+          "properties": [
+            [
+              "commitment_id",
+              [
+                {
+                  "reference": "EncodedValue"
+                }
+              ]
+            ],
+            [
+              "fee",
+              [
+                {
+                  "reference": "UInt"
+                }
+              ]
+            ],
+            [
+              "ttl",
+              [
+                {
+                  "reference": "UInt64"
+                }
+              ]
+            ],
+            [
+              "account_id",
+              [
+                {
+                  "reference": "EncodedPubkey"
+                }
+              ]
+            ],
+            [
+              "nonce",
+              [
+                {
+                  "reference": "UInt64"
+                }
+              ]
+            ]
+          ]
+        },
+        {
+          "required": [
+            "commitment_id",
+            "fee",
+            "account_id"
+          ]
+        }
+      ],
+      "EncodedValue": [
+        {
+          "type": "string"
+        }
+      ],
+      "NameRevokeTx": [
+        {
+          "type": "object"
+        },
+        {
+          "properties": [
+            [
+              "name_id",
+              [
+                {
+                  "reference": "EncodedValue"
+                }
+              ]
+            ],
+            [
+              "fee",
+              [
+                {
+                  "reference": "UInt"
+                }
+              ]
+            ],
+            [
+              "ttl",
+              [
+                {
+                  "reference": "UInt64"
+                }
+              ]
+            ],
+            [
+              "account_id",
+              [
+                {
+                  "reference": "EncodedPubkey"
+                }
+              ]
+            ],
+            [
+              "nonce",
+              [
+                {
+                  "reference": "UInt64"
+                }
+              ]
+            ]
+          ]
+        },
+        {
+          "required": [
+            "name_id",
+            "fee",
+            "account_id"
+          ]
+        }
+      ],
+      "NameTransferTx": [
+        {
+          "type": "object"
+        },
+        {
+          "properties": [
+            [
+              "name_id",
+              [
+                {
+                  "reference": "EncodedValue"
+                }
+              ]
+            ],
+            [
+              "recipient_id",
+              [
+                {
+                  "reference": "EncodedPubkey"
+                }
+              ]
+            ],
+            [
+              "fee",
+              [
+                {
+                  "reference": "UInt"
+                }
+              ]
+            ],
+            [
+              "ttl",
+              [
+                {
+                  "reference": "UInt64"
+                }
+              ]
+            ],
+            [
+              "account_id",
+              [
+                {
+                  "reference": "EncodedPubkey"
+                }
+              ]
+            ],
+            [
+              "nonce",
+              [
+                {
+                  "reference": "UInt64"
+                }
+              ]
+            ]
+          ]
+        },
+        {
+          "required": [
+            "name_id",
+            "recipient_id",
+            "fee",
+            "account_id"
+          ]
+        }
+      ],
+      "NameUpdateTx": [
+        {
+          "type": "object"
+        },
+        {
+          "properties": [
+            [
+              "name_id",
+              [
+                {
+                  "reference": "EncodedValue"
+                }
+              ]
+            ],
+            [
+              "name_ttl",
+              [
+                {
+                  "reference": "UInt64"
+                }
+              ]
+            ],
+            [
+              "pointers",
+              [
+                {
+                  "type": "array"
+                },
+                {
+                  "items": [
+                    {
+                      "reference": "NamePointer"
+                    }
+                  ]
+                }
+              ]
+            ],
+            [
+              "client_ttl",
+              [
+                {
+                  "reference": "UInt64"
+                }
+              ]
+            ],
+            [
+              "fee",
+              [
+                {
+                  "reference": "UInt"
+                }
+              ]
+            ],
+            [
+              "ttl",
+              [
+                {
+                  "reference": "UInt64"
+                }
+              ]
+            ],
+            [
+              "account_id",
+              [
+                {
+                  "reference": "EncodedPubkey"
+                }
+              ]
+            ],
+            [
+              "nonce",
+              [
+                {
+                  "reference": "UInt64"
+                }
+              ]
+            ]
+          ]
+        },
+        {
+          "required": [
+            "name_id",
+            "name_ttl",
+            "client_ttl",
+            "pointers",
+            "fee",
+            "account_id"
+          ]
+        }
+      ],
+      "NamePointer": [
+        {
+          "type": "object"
+        },
+        {
+          "properties": [
+            [
+              "key",
+              [
+                {
+                  "type": "string"
+                }
+              ]
+            ],
+            [
+              "id",
+              [
+                {
+                  "reference": "EncodedPubkey"
+                }
+              ]
+            ]
+          ]
+        },
+        {
+          "required": [
+            "key",
+            "id"
+          ]
+        }
+      ],
+      "OracleExtendTx": [
+        {
+          "type": "object"
+        },
+        {
+          "properties": [
+            [
+              "fee",
+              [
+                {
+                  "reference": "UInt"
+                }
+              ]
+            ],
+            [
+              "oracle_ttl",
+              [
+                {
+                  "reference": "RelativeTTL"
+                }
+              ]
+            ],
+            [
+              "oracle_id",
+              [
+                {
+                  "reference": "EncodedPubkey"
+                }
+              ]
+            ],
+            [
+              "nonce",
+              [
+                {
+                  "reference": "UInt64"
+                }
+              ]
+            ],
+            [
+              "ttl",
+              [
+                {
+                  "reference": "UInt64"
+                }
+              ]
+            ]
+          ]
+        },
+        {
+          "required": [
+            "fee",
+            "oracle_ttl",
+            "oracle_id"
+          ]
+        }
+      ],
+      "RelativeTTL": [
+        {
+          "type": "object"
+        },
+        {
+          "properties": [
+            [
+              "type",
+              [
+                {
+                  "type": "string"
+                },
+                {
+                  "enum": [
+                    "delta"
+                  ]
+                }
+              ]
+            ],
+            [
+              "value",
+              [
+                {
+                  "reference": "UInt64"
+                }
+              ]
+            ]
+          ]
+        },
+        {
+          "required": [
+            "type",
+            "value"
+          ]
+        }
+      ],
+      "OracleQueryTx": [
+        {
+          "type": "object"
+        },
+        {
+          "properties": [
+            [
+              "oracle_id",
+              [
+                {
+                  "reference": "EncodedPubkey"
+                }
+              ]
+            ],
+            [
+              "query",
+              [
+                {
+                  "type": "string"
+                }
+              ]
+            ],
+            [
+              "query_fee",
+              [
+                {
+                  "reference": "UInt"
+                }
+              ]
+            ],
+            [
+              "query_ttl",
+              [
+                {
+                  "reference": "TTL"
+                }
+              ]
+            ],
+            [
+              "response_ttl",
+              [
+                {
+                  "reference": "RelativeTTL"
+                }
+              ]
+            ],
+            [
+              "fee",
+              [
+                {
+                  "reference": "UInt"
+                }
+              ]
+            ],
+            [
+              "ttl",
+              [
+                {
+                  "reference": "UInt64"
+                }
+              ]
+            ],
+            [
+              "sender_id",
+              [
+                {
+                  "reference": "EncodedPubkey"
+                }
+              ]
+            ],
+            [
+              "nonce",
+              [
+                {
+                  "reference": "UInt64"
+                }
+              ]
+            ]
+          ]
+        },
+        {
+          "required": [
+            "oracle_id",
+            "query",
+            "query_fee",
+            "query_ttl",
+            "response_ttl",
+            "fee",
+            "sender_id"
+          ]
+        }
+      ],
+      "TTL": [
+        {
+          "type": "object"
+        },
+        {
+          "properties": [
+            [
+              "type",
+              [
+                {
+                  "type": "string"
+                },
+                {
+                  "enum": [
+                    "delta",
+                    "block"
+                  ]
+                }
+              ]
+            ],
+            [
+              "value",
+              [
+                {
+                  "reference": "UInt64"
+                }
+              ]
+            ]
+          ]
+        },
+        {
+          "required": [
+            "type",
+            "value"
+          ]
+        }
+      ],
+      "OracleRegisterTx": [
+        {
+          "type": "object"
+        },
+        {
+          "properties": [
+            [
+              "query_format",
+              [
+                {
+                  "type": "string"
+                }
+              ]
+            ],
+            [
+              "response_format",
+              [
+                {
+                  "type": "string"
+                }
+              ]
+            ],
+            [
+              "query_fee",
+              [
+                {
+                  "reference": "UInt"
+                }
+              ]
+            ],
+            [
+              "oracle_ttl",
+              [
+                {
+                  "reference": "TTL"
+                }
+              ]
+            ],
+            [
+              "account_id",
+              [
+                {
+                  "reference": "EncodedPubkey"
+                }
+              ]
+            ],
+            [
+              "nonce",
+              [
+                {
+                  "reference": "UInt64"
+                }
+              ]
+            ],
+            [
+              "fee",
+              [
+                {
+                  "reference": "UInt"
+                }
+              ]
+            ],
+            [
+              "ttl",
+              [
+                {
+                  "reference": "UInt64"
+                }
+              ]
+            ],
+            [
+              "abi_version",
+              [
+                {
+                  "reference": "UInt16"
+                }
+              ]
+            ]
+          ]
+        },
+        {
+          "required": [
+            "query_format",
+            "response_format",
+            "query_fee",
+            "fee",
+            "oracle_ttl",
+            "account_id"
+          ]
+        }
+      ],
+      "OracleRespondTx": [
+        {
+          "type": "object"
+        },
+        {
+          "properties": [
+            [
+              "query_id",
+              [
+                {
+                  "reference": "EncodedValue"
+                }
+              ]
+            ],
+            [
+              "response",
+              [
+                {
+                  "type": "string"
+                }
+              ]
+            ],
+            [
+              "response_ttl",
+              [
+                {
+                  "reference": "RelativeTTL"
+                }
+              ]
+            ],
+            [
+              "fee",
+              [
+                {
+                  "reference": "UInt"
+                }
+              ]
+            ],
+            [
+              "ttl",
+              [
+                {
+                  "reference": "UInt64"
+                }
+              ]
+            ],
+            [
+              "oracle_id",
+              [
+                {
+                  "reference": "EncodedPubkey"
+                }
+              ]
+            ],
+            [
+              "nonce",
+              [
+                {
+                  "reference": "UInt64"
+                }
+              ]
+            ]
+          ]
+        },
+        {
+          "required": [
+            "query_id",
+            "response",
+            "response_ttl",
+            "fee",
+            "oracle_id"
+          ]
+        }
+      ],
+      "PayingForTx": [
+        {
+          "type": "object"
+        },
+        {
+          "properties": [
+            [
+              "payer_id",
+              [
+                {
+                  "reference": "EncodedPubkey"
+                }
+              ]
+            ],
+            [
+              "fee",
+              [
+                {
+                  "reference": "UInt"
+                }
+              ]
+            ],
+            [
+              "nonce",
+              [
+                {
+                  "reference": "UInt64"
+                }
+              ]
+            ],
+            [
+              "tx",
+              [
+                {
+                  "reference": "SignedTx"
+                }
+              ]
+            ]
+          ]
+        },
+        {
+          "required": [
+            "payer_id",
+            "fee",
+            "tx"
+          ]
+        }
+      ],
+      "SignedTx": [
+        {
+          "type": "object"
+        },
+        {
+          "properties": [
+            [
+              "tx",
+              [
+                {
+                  "reference": "GenericTx"
+                }
+              ]
+            ],
+            [
+              "signatures",
+              [
+                {
+                  "type": "array"
+                },
+                {
+                  "min_items": 0
+                },
+                {
+                  "items": [
+                    {
+                      "reference": "EncodedValue"
+                    }
+                  ]
+                }
+              ]
+            ]
+          ]
+        },
+        {
+          "required": [
+            "tx",
+            "signatures"
+          ]
+        }
+      ],
+      "GenericTx": [
+        {
+          "type": "object"
+        },
+        {
+          "properties": [
+            [
+              "version",
+              [
+                {
+                  "reference": "UInt32"
+                }
+              ]
+            ],
+            [
+              "type",
+              [
+                {
+                  "type": "string"
+                }
+              ]
+            ]
+          ]
+        },
+        {
+          "required": [
+            "version",
+            "type"
+          ]
+        }
+      ],
+      "UInt32": [
+        {
+          "type": "integer"
+        },
+        {
+          "minimum": "0"
+        },
+        {
+          "maximum": "4294967295"
+        }
+      ],
+      "SpendTxInput": [
+        {
+          "type": "object"
+        },
+        {
+          "properties": [
+            [
+              "recipient_id",
+              [
+                {
+                  "reference": "EncodedPubkey"
+                }
+              ]
+            ],
+            [
+              "amount",
+              [
+                {
+                  "reference": "UInt"
+                }
+              ]
+            ],
+            [
+              "fee",
+              [
+                {
+                  "reference": "UInt"
+                }
+              ]
+            ],
+            [
+              "ttl",
+              [
+                {
+                  "reference": "UInt64"
+                }
+              ]
+            ],
+            [
+              "sender_id",
+              [
+                {
+                  "reference": "EncodedPubkey"
+                }
+              ]
+            ],
+            [
+              "nonce",
+              [
+                {
+                  "reference": "UInt64"
+                }
+              ]
+            ],
+            [
+              "payload",
+              [
+                {
+                  "reference": "EncodedByteArray"
+                }
+              ]
+            ]
+          ]
+        },
+        {
+          "required": [
+            "recipient_id",
+            "amount",
+            "fee",
+            "sender_id",
+            "payload"
+          ]
+        }
+      ]
+    }
+  },
+  "v3": {
+    "endpoints": {
+      "PostChannelCloseMutual": {
+        "path": "/debug/channels/close/mutual",
+        "tags": [
+          "internal",
+          "channel",
+          "debug"
+        ],
+        "request_name": "ChannelCloseMutualTx",
+        "request": [
+          {
+            "reference": "ChannelCloseMutualTx"
+          }
+        ],
+        "responses": {
+          "200": [
+            {
+              "reference": "UnsignedTx"
+            }
+          ],
+          "400": [
+            {
+              "reference": "Error"
+            }
+          ]
+        }
+      },
+      "PostChannelCloseSolo": {
+        "path": "/debug/channels/close/solo",
+        "tags": [
+          "internal",
+          "channel",
+          "debug"
+        ],
+        "request_name": "ChannelCloseSoloTx",
+        "request": [
+          {
+            "reference": "ChannelCloseSoloTx"
+          }
+        ],
+        "responses": {
+          "200": [
+            {
+              "reference": "UnsignedTx"
+            }
+          ],
+          "400": [
+            {
+              "reference": "Error"
+            }
+          ]
+        }
+      },
+      "PostChannelCreate": {
+        "path": "/debug/channels/create",
+        "tags": [
+          "internal",
+          "channel",
+          "debug"
+        ],
+        "request_name": "ChannelCreateTx",
+        "request": [
+          {
+            "reference": "ChannelCreateTx"
+          }
+        ],
+        "responses": {
+          "200": [
+            {
+              "reference": "UnsignedTx"
+            }
+          ],
+          "400": [
+            {
+              "reference": "Error"
+            }
+          ],
+          "404": [
+            {
+              "reference": "Error"
+            }
+          ]
+        }
+      },
+      "PostChannelDeposit": {
+        "path": "/debug/channels/deposit",
+        "tags": [
+          "internal",
+          "channel",
+          "debug"
+        ],
+        "request_name": "ChannelDepositTx",
+        "request": [
+          {
+            "reference": "ChannelDepositTx"
+          }
+        ],
+        "responses": {
+          "200": [
+            {
+              "reference": "UnsignedTx"
+            }
+          ],
+          "400": [
+            {
+              "reference": "Error"
+            }
+          ]
+        }
+      },
+      "PostChannelSetDelegates": {
+        "path": "/debug/channels/set-delegates",
+        "tags": [
+          "internal",
+          "channel",
+          "debug"
+        ],
+        "request_name": "ChannelSetDelegatesTx",
+        "request": [
+          {
+            "reference": "ChannelSetDelegatesTx"
+          }
+        ],
+        "responses": {
+          "200": [
+            {
+              "reference": "UnsignedTx"
+            }
+          ],
+          "400": [
+            {
+              "reference": "Error"
+            }
+          ]
+        }
+      },
+      "PostChannelSettle": {
+        "path": "/debug/channels/settle",
+        "tags": [
+          "internal",
+          "channel",
+          "debug"
+        ],
+        "request_name": "ChannelSettleTx",
+        "request": [
+          {
+            "reference": "ChannelSettleTx"
+          }
+        ],
+        "responses": {
+          "200": [
+            {
+              "reference": "UnsignedTx"
+            }
+          ],
+          "400": [
+            {
+              "reference": "Error"
+            }
+          ]
+        }
+      },
+      "PostChannelSlash": {
+        "path": "/debug/channels/slash",
+        "tags": [
+          "internal",
+          "channel",
+          "debug"
+        ],
+        "request_name": "ChannelSlashTx",
+        "request": [
+          {
+            "reference": "ChannelSlashTx"
+          }
+        ],
+        "responses": {
+          "200": [
+            {
+              "reference": "UnsignedTx"
+            }
+          ],
+          "400": [
+            {
+              "reference": "Error"
+            }
+          ]
+        }
+      },
+      "PostChannelSnapshotSolo": {
+        "path": "/debug/channels/snapshot/solo",
+        "tags": [
+          "internal",
+          "channel",
+          "debug"
+        ],
+        "request_name": "ChannelSnapshotSoloTx",
+        "request": [
+          {
+            "reference": "ChannelSnapshotSoloTx"
+          }
+        ],
+        "responses": {
+          "200": [
+            {
+              "reference": "UnsignedTx"
+            }
+          ],
+          "400": [
+            {
+              "reference": "Error"
+            }
+          ]
+        }
+      },
+      "PostChannelWithdraw": {
+        "path": "/debug/channels/withdraw",
+        "tags": [
+          "internal",
+          "channel",
+          "debug"
+        ],
+        "request_name": "ChannelWithdrawTx",
+        "request": [
+          {
+            "reference": "ChannelWithdrawTx"
+          }
+        ],
+        "responses": {
+          "200": [
+            {
+              "reference": "UnsignedTx"
+            }
+          ],
+          "400": [
+            {
+              "reference": "Error"
+            }
+          ]
+        }
+      },
+      "PostContractCall": {
+        "path": "/debug/contracts/call",
+        "tags": [
+          "internal",
+          "contract",
+          "debug"
+        ],
+        "request_name": "ContractCallTx",
+        "request": [
+          {
+            "reference": "ContractCallTx"
+          }
+        ],
+        "responses": {
+          "200": [
+            {
+              "reference": "UnsignedTx"
+            }
+          ],
+          "400": [
+            {
+              "reference": "Error"
+            }
+          ],
+          "404": [
+            {
+              "reference": "Error"
+            }
+          ]
+        }
+      },
+      "PostContractCreate": {
+        "path": "/debug/contracts/create",
+        "tags": [
+          "internal",
+          "contract",
+          "debug"
+        ],
+        "request_name": "ContractCreateTx",
+        "request": [
+          {
+            "reference": "ContractCreateTx"
+          }
+        ],
+        "responses": {
+          "200": [
+            {
+              "reference": "CreateContractUnsignedTx"
+            }
+          ],
+          "400": [
+            {
+              "reference": "Error"
+            }
+          ],
+          "404": [
+            {
+              "reference": "Error"
+            }
+          ]
+        }
+      },
+      "PostNameClaim": {
+        "path": "/debug/names/claim",
+        "tags": [
+          "internal",
+          "name_service",
+          "debug"
+        ],
+        "request_name": "NameClaimTx",
+        "request": [
+          {
+            "reference": "NameClaimTx"
+          }
+        ],
+        "responses": {
+          "200": [
+            {
+              "reference": "UnsignedTx"
+            }
+          ],
+          "400": [
+            {
+              "reference": "Error"
+            }
+          ],
+          "404": [
+            {
+              "reference": "Error"
+            }
+          ]
+        }
+      },
+      "PostNamePreclaim": {
+        "path": "/debug/names/preclaim",
+        "tags": [
+          "internal",
+          "name_service",
+          "debug"
+        ],
+        "request_name": "NamePreclaimTx",
+        "request": [
+          {
+            "reference": "NamePreclaimTx"
+          }
+        ],
+        "responses": {
+          "200": [
+            {
+              "reference": "UnsignedTx"
+            }
+          ],
+          "400": [
+            {
+              "reference": "Error"
+            }
+          ],
+          "404": [
+            {
+              "reference": "Error"
+            }
+          ]
+        }
+      },
+      "PostNameRevoke": {
+        "path": "/debug/names/revoke",
+        "tags": [
+          "internal",
+          "name_service",
+          "debug"
+        ],
+        "request_name": "NameRevokeTx",
+        "request": [
+          {
+            "reference": "NameRevokeTx"
+          }
+        ],
+        "responses": {
+          "200": [
+            {
+              "reference": "UnsignedTx"
+            }
+          ],
+          "400": [
+            {
+              "reference": "Error"
+            }
+          ],
+          "404": [
+            {
+              "reference": "Error"
+            }
+          ]
+        }
+      },
+      "PostNameTransfer": {
+        "path": "/debug/names/transfer",
+        "tags": [
+          "internal",
+          "name_service",
+          "debug"
+        ],
+        "request_name": "NameTransferTx",
+        "request": [
+          {
+            "reference": "NameTransferTx"
+          }
+        ],
+        "responses": {
+          "200": [
+            {
+              "reference": "UnsignedTx"
+            }
+          ],
+          "400": [
+            {
+              "reference": "Error"
+            }
+          ],
+          "404": [
+            {
+              "reference": "Error"
+            }
+          ]
+        }
+      },
+      "PostNameUpdate": {
+        "path": "/debug/names/update",
+        "tags": [
+          "internal",
+          "name_service",
+          "debug"
+        ],
+        "request_name": "NameUpdateTx",
+        "request": [
+          {
+            "reference": "NameUpdateTx"
+          }
+        ],
+        "responses": {
+          "200": [
+            {
+              "reference": "UnsignedTx"
+            }
+          ],
+          "400": [
+            {
+              "reference": "Error"
+            }
+          ],
+          "404": [
+            {
+              "reference": "Error"
+            }
+          ]
+        }
+      },
+      "PostOracleExtend": {
+        "path": "/debug/oracles/extend",
+        "tags": [
+          "internal",
+          "oracle",
+          "debug"
+        ],
+        "request_name": "OracleExtendTx",
+        "request": [
+          {
+            "reference": "OracleExtendTx"
+          }
+        ],
+        "responses": {
+          "200": [
+            {
+              "reference": "UnsignedTx"
+            }
+          ],
+          "400": [
+            {
+              "reference": "Error"
+            }
+          ],
+          "404": [
+            {
+              "reference": "Error"
+            }
+          ]
+        }
+      },
+      "PostOracleQuery": {
+        "path": "/debug/oracles/query",
+        "tags": [
+          "internal",
+          "oracle",
+          "debug"
+        ],
+        "request_name": "OracleQueryTx",
+        "request": [
+          {
+            "reference": "OracleQueryTx"
+          }
+        ],
+        "responses": {
+          "200": [
+            {
+              "reference": "UnsignedTx"
+            }
+          ],
+          "400": [
+            {
+              "reference": "Error"
+            }
+          ],
+          "404": [
+            {
+              "reference": "Error"
+            }
+          ]
+        }
+      },
+      "PostOracleRegister": {
+        "path": "/debug/oracles/register",
+        "tags": [
+          "internal",
+          "oracle",
+          "debug"
+        ],
+        "request_name": "OracleRegisterTx",
+        "request": [
+          {
+            "reference": "OracleRegisterTx"
+          }
+        ],
+        "responses": {
+          "200": [
+            {
+              "reference": "UnsignedTx"
+            }
+          ],
+          "400": [
+            {
+              "reference": "Error"
+            }
+          ],
+          "404": [
+            {
+              "reference": "Error"
+            }
+          ]
+        }
+      },
+      "PostOracleRespond": {
+        "path": "/debug/oracles/respond",
+        "tags": [
+          "internal",
+          "oracle",
+          "debug"
+        ],
+        "request_name": "OracleRespondTx",
+        "request": [
+          {
+            "reference": "OracleRespondTx"
+          }
+        ],
+        "responses": {
+          "200": [
+            {
+              "reference": "UnsignedTx"
+            }
+          ],
+          "400": [
+            {
+              "reference": "Error"
+            }
+          ],
+          "404": [
+            {
+              "reference": "Error"
+            }
+          ]
+        }
+      },
+      "PostPayingFor": {
+        "path": "/debug/transactions/paying-for",
+        "tags": [
+          "internal",
+          "transaction",
+          "debug"
+        ],
+        "request_name": "PayingForTx",
+        "request": [
+          {
+            "reference": "PayingForTx"
+          }
+        ],
+        "responses": {
+          "200": [
+            {
+              "reference": "UnsignedTx"
+            }
+          ],
+          "400": [
+            {
+              "reference": "Error"
+            }
+          ],
+          "404": [
+            {
+              "reference": "Error"
+            }
+          ]
+        }
+      },
+      "PostSpend": {
+        "path": "/debug/transactions/spend",
+        "tags": [
+          "internal",
+          "transaction",
+          "debug"
+        ],
+        "request_name": "SpendTxInput",
+        "request": [
+          {
+            "reference": "SpendTxInput"
+          }
+        ],
+        "responses": {
+          "200": [
+            {
+              "reference": "UnsignedTx"
+            }
+          ],
+          "400": [
+            {
+              "reference": "Error"
+            }
+          ],
+          "404": [
+            {
+              "reference": "Error"
+            }
+          ]
+        }
+      }
+    },
+    "definitions": {
+      "UnsignedTx": [
+        {
+          "reference": "EncodedTx"
+        }
+      ],
+      "EncodedTx": [
+        {
+          "type": "object"
+        },
+        {
+          "properties": [
+            [
+              "tx",
+              [
+                {
+                  "reference": "EncodedTxByteArray"
+                }
+              ]
+            ]
+          ]
+        },
+        {
+          "required": [
+            "tx"
+          ]
+        }
+      ],
+      "EncodedTxByteArray": [
+        {
+          "type": "string"
+        },
+        {
+          "pattern": "^tx_[0-9A-Za-z+/=]+$"
+        }
+      ],
+      "Error": [
+        {
+          "type": "object"
+        },
+        {
+          "properties": [
+            [
+              "reason",
+              [
+                {
+                  "type": "string"
+                }
+              ]
+            ],
+            [
+              "error_code",
+              [
+                {
+                  "type": "string"
+                }
+              ]
+            ]
+          ]
+        },
+        {
+          "required": [
+            "reason"
+          ]
+        }
+      ],
+      "ChannelCloseMutualTx": [
+        {
+          "type": "object"
+        },
+        {
+          "properties": [
+            [
+              "channel_id",
+              [
+                {
+                  "reference": "EncodedPubkey"
+                }
+              ]
+            ],
+            [
+              "from_id",
+              [
+                {
+                  "reference": "EncodedPubkey"
+                }
+              ]
+            ],
+            [
+              "initiator_amount_final",
+              [
+                {
+                  "reference": "UInt"
+                }
+              ]
+            ],
+            [
+              "responder_amount_final",
+              [
+                {
+                  "reference": "UInt"
+                }
+              ]
+            ],
+            [
+              "ttl",
+              [
+                {
+                  "reference": "UInt64"
+                }
+              ]
+            ],
+            [
+              "fee",
+              [
+                {
+                  "reference": "UInt64"
+                }
+              ]
+            ],
+            [
+              "nonce",
+              [
+                {
+                  "reference": "UInt64"
+                }
+              ]
+            ]
+          ]
+        },
+        {
+          "required": [
+            "channel_id",
+            "from_id",
+            "initiator_amount_final",
+            "responder_amount_final",
+            "fee",
+            "nonce"
+          ]
+        }
+      ],
+      "EncodedPubkey": [
+        {
+          "type": "string"
+        }
+      ],
+      "UInt": [
+        {
+          "one_of": [
+            [
+              {
+                "type": "integer"
+              },
+              {
+                "minimum": "0"
+              }
+            ],
+            [
+              {
+                "type": "string"
+              }
+            ]
+          ]
+        }
+      ],
+      "UInt64": [
+        {
+          "one_of": [
+            [
+              {
+                "type": "integer"
+              },
+              {
+                "minimum": "0"
+              },
+              {
+                "maximum": "18446744073709552000"
+              }
+            ],
+            [
+              {
+                "type": "string"
+              }
+            ]
+          ]
+        }
+      ],
+      "ChannelCloseSoloTx": [
+        {
+          "type": "object"
+        },
+        {
+          "properties": [
+            [
+              "channel_id",
+              [
+                {
+                  "reference": "EncodedPubkey"
+                }
+              ]
+            ],
+            [
+              "from_id",
+              [
+                {
+                  "reference": "EncodedPubkey"
+                }
+              ]
+            ],
+            [
+              "payload",
+              [
+                {
+                  "type": "string"
+                }
+              ]
+            ],
+            [
+              "ttl",
+              [
+                {
+                  "reference": "UInt64"
+                }
+              ]
+            ],
+            [
+              "fee",
+              [
+                {
+                  "reference": "UInt"
+                }
+              ]
+            ],
+            [
+              "nonce",
+              [
+                {
+                  "reference": "UInt64"
+                }
+              ]
+            ],
+            [
+              "poi",
+              [
+                {
+                  "reference": "EncodedProofOfInclusion"
+                }
+              ]
+            ]
+          ]
+        },
+        {
+          "required": [
+            "channel_id",
+            "from_id",
+            "payload",
+            "fee",
+            "poi"
+          ]
+        }
+      ],
+      "EncodedProofOfInclusion": [
+        {
+          "type": "string"
+        },
+        {
+          "pattern": "^pi_[0-9A-Za-z+/=]+$"
+        }
+      ],
+      "ChannelCreateTx": [
+        {
+          "type": "object"
+        },
+        {
+          "properties": [
+            [
+              "initiator_id",
+              [
+                {
+                  "reference": "EncodedPubkey"
+                }
+              ]
+            ],
+            [
+              "initiator_amount",
+              [
+                {
+                  "reference": "UInt"
+                }
+              ]
+            ],
+            [
+              "responder_id",
+              [
+                {
+                  "reference": "EncodedPubkey"
+                }
+              ]
+            ],
+            [
+              "responder_amount",
+              [
+                {
+                  "reference": "UInt"
+                }
+              ]
+            ],
+            [
+              "channel_reserve",
+              [
+                {
+                  "reference": "UInt"
+                }
+              ]
+            ],
+            [
+              "lock_period",
+              [
+                {
+                  "reference": "UInt64"
+                }
+              ]
+            ],
+            [
+              "ttl",
+              [
+                {
+                  "reference": "UInt64"
+                }
+              ]
+            ],
+            [
+              "fee",
+              [
+                {
+                  "reference": "UInt"
+                }
+              ]
+            ],
+            [
+              "nonce",
+              [
+                {
+                  "reference": "UInt64"
+                }
+              ]
+            ],
+            [
+              "state_hash",
+              [
+                {
+                  "reference": "EncodedHash"
+                }
+              ]
+            ],
+            [
+              "delegate_ids",
+              [
+                {
+                  "reference": "Delegates"
+                }
+              ]
+            ]
+          ]
+        },
+        {
+          "required": [
+            "initiator_id",
+            "initiator_amount",
+            "responder_id",
+            "responder_amount",
+            "channel_reserve",
+            "lock_period",
+            "fee",
+            "state_hash"
+          ]
+        }
+      ],
+      "EncodedHash": [
+        {
+          "type": "string"
+        }
+      ],
+      "Delegates": [
+        {
+          "one_of": [
+            [
+              {
+                "type": "array"
+              },
+              {
+                "items": [
+                  {
+                    "reference": "EncodedPubkey"
+                  }
+                ]
+              }
+            ],
+            [
+              {
+                "type": "object"
+              },
+              {
+                "properties": [
+                  [
+                    "initiator",
+                    [
+                      {
+                        "type": "array"
+                      },
+                      {
+                        "items": [
+                          {
+                            "reference": "EncodedPubkey"
+                          }
+                        ]
+                      }
+                    ]
+                  ],
+                  [
+                    "responder",
+                    [
+                      {
+                        "type": "array"
+                      },
+                      {
+                        "items": [
+                          {
+                            "reference": "EncodedPubkey"
+                          }
+                        ]
+                      }
+                    ]
+                  ]
+                ]
+              }
+            ]
+          ]
+        }
+      ],
+      "ChannelDepositTx": [
+        {
+          "type": "object"
+        },
+        {
+          "properties": [
+            [
+              "channel_id",
+              [
+                {
+                  "reference": "EncodedPubkey"
+                }
+              ]
+            ],
+            [
+              "from_id",
+              [
+                {
+                  "reference": "EncodedPubkey"
+                }
+              ]
+            ],
+            [
+              "amount",
+              [
+                {
+                  "reference": "UInt"
+                }
+              ]
+            ],
+            [
+              "ttl",
+              [
+                {
+                  "reference": "UInt64"
+                }
+              ]
+            ],
+            [
+              "fee",
+              [
+                {
+                  "reference": "UInt"
+                }
+              ]
+            ],
+            [
+              "nonce",
+              [
+                {
+                  "reference": "UInt64"
+                }
+              ]
+            ],
+            [
+              "state_hash",
+              [
+                {
+                  "reference": "EncodedHash"
+                }
+              ]
+            ],
+            [
+              "round",
+              [
+                {
+                  "reference": "UInt64"
+                }
+              ]
+            ]
+          ]
+        },
+        {
+          "required": [
+            "channel_id",
+            "from_id",
+            "amount",
+            "fee",
+            "nonce",
+            "state_hash",
+            "round"
+          ]
+        }
+      ],
+      "ChannelSetDelegatesTx": [
+        {
+          "type": "object"
+        },
+        {
+          "properties": [
+            [
+              "channel_id",
+              [
+                {
+                  "reference": "EncodedPubkey"
+                }
+              ]
+            ],
+            [
+              "from_id",
+              [
+                {
+                  "reference": "EncodedPubkey"
+                }
+              ]
+            ],
+            [
+              "initiator_delegate_ids",
+              [
+                {
+                  "type": "array"
+                },
+                {
+                  "items": [
+                    {
+                      "reference": "EncodedPubkey"
+                    }
+                  ]
+                }
+              ]
+            ],
+            [
+              "responder_delegate_ids",
+              [
+                {
+                  "type": "array"
+                },
+                {
+                  "items": [
+                    {
+                      "reference": "EncodedPubkey"
+                    }
+                  ]
+                }
+              ]
+            ],
+            [
+              "state_hash",
+              [
+                {
+                  "reference": "EncodedPubkey"
+                }
+              ]
+            ],
+            [
+              "round",
+              [
+                {
+                  "reference": "UInt64"
+                }
+              ]
+            ],
+            [
+              "payload",
+              [
+                {
+                  "type": "string"
+                }
+              ]
+            ],
+            [
+              "ttl",
+              [
+                {
+                  "reference": "UInt64"
+                }
+              ]
+            ],
+            [
+              "fee",
+              [
+                {
+                  "reference": "UInt"
+                }
+              ]
+            ],
+            [
+              "nonce",
+              [
+                {
+                  "reference": "UInt64"
+                }
+              ]
+            ]
+          ]
+        },
+        {
+          "required": [
+            "channel_id",
+            "from_id",
+            "initiator_delegate_ids",
+            "responder_delegate_ids",
+            "state_hash",
+            "round",
+            "payload",
+            "fee"
+          ]
+        }
+      ],
+      "ChannelSettleTx": [
+        {
+          "type": "object"
+        },
+        {
+          "properties": [
+            [
+              "channel_id",
+              [
+                {
+                  "reference": "EncodedPubkey"
+                }
+              ]
+            ],
+            [
+              "from_id",
+              [
+                {
+                  "reference": "EncodedPubkey"
+                }
+              ]
+            ],
+            [
+              "initiator_amount_final",
+              [
+                {
+                  "reference": "UInt"
+                }
+              ]
+            ],
+            [
+              "responder_amount_final",
+              [
+                {
+                  "reference": "UInt"
+                }
+              ]
+            ],
+            [
+              "ttl",
+              [
+                {
+                  "reference": "UInt64"
+                }
+              ]
+            ],
+            [
+              "fee",
+              [
+                {
+                  "reference": "UInt"
+                }
+              ]
+            ],
+            [
+              "nonce",
+              [
+                {
+                  "reference": "UInt64"
+                }
+              ]
+            ]
+          ]
+        },
+        {
+          "required": [
+            "channel_id",
+            "from_id",
+            "initiator_amount_final",
+            "responder_amount_final",
+            "fee",
+            "nonce"
+          ]
+        }
+      ],
+      "ChannelSlashTx": [
+        {
+          "type": "object"
+        },
+        {
+          "properties": [
+            [
+              "channel_id",
+              [
+                {
+                  "reference": "EncodedPubkey"
+                }
+              ]
+            ],
+            [
+              "from_id",
+              [
+                {
+                  "reference": "EncodedPubkey"
+                }
+              ]
+            ],
+            [
+              "payload",
+              [
+                {
+                  "type": "string"
+                }
+              ]
+            ],
+            [
+              "ttl",
+              [
+                {
+                  "reference": "UInt64"
+                }
+              ]
+            ],
+            [
+              "fee",
+              [
+                {
+                  "reference": "UInt"
+                }
+              ]
+            ],
+            [
+              "nonce",
+              [
+                {
+                  "reference": "UInt64"
+                }
+              ]
+            ],
+            [
+              "poi",
+              [
+                {
+                  "reference": "EncodedProofOfInclusion"
+                }
+              ]
+            ]
+          ]
+        },
+        {
+          "required": [
+            "channel_id",
+            "from_id",
+            "payload",
+            "fee",
+            "poi"
+          ]
+        }
+      ],
+      "ChannelSnapshotSoloTx": [
+        {
+          "type": "object"
+        },
+        {
+          "properties": [
+            [
+              "channel_id",
+              [
+                {
+                  "reference": "EncodedPubkey"
+                }
+              ]
+            ],
+            [
+              "from_id",
+              [
+                {
+                  "reference": "EncodedPubkey"
+                }
+              ]
+            ],
+            [
+              "payload",
+              [
+                {
+                  "type": "string"
+                }
+              ]
+            ],
+            [
+              "ttl",
+              [
+                {
+                  "reference": "UInt64"
+                }
+              ]
+            ],
+            [
+              "fee",
+              [
+                {
+                  "reference": "UInt"
+                }
+              ]
+            ],
+            [
+              "nonce",
+              [
+                {
+                  "reference": "UInt64"
+                }
+              ]
+            ]
+          ]
+        },
+        {
+          "required": [
+            "channel_id",
+            "from_id",
+            "payload",
+            "fee"
+          ]
+        }
+      ],
+      "ChannelWithdrawTx": [
+        {
+          "type": "object"
+        },
+        {
+          "properties": [
+            [
+              "channel_id",
+              [
+                {
+                  "reference": "EncodedPubkey"
+                }
+              ]
+            ],
+            [
+              "to_id",
+              [
+                {
+                  "reference": "EncodedPubkey"
+                }
+              ]
+            ],
+            [
+              "amount",
+              [
+                {
+                  "reference": "UInt"
+                }
+              ]
+            ],
+            [
+              "ttl",
+              [
+                {
+                  "reference": "UInt64"
+                }
+              ]
+            ],
+            [
+              "fee",
+              [
+                {
+                  "reference": "UInt"
+                }
+              ]
+            ],
+            [
+              "nonce",
+              [
+                {
+                  "reference": "UInt64"
+                }
+              ]
+            ],
+            [
+              "state_hash",
+              [
+                {
+                  "reference": "EncodedHash"
+                }
+              ]
+            ],
+            [
+              "round",
+              [
+                {
+                  "reference": "UInt64"
+                }
+              ]
+            ]
+          ]
+        },
+        {
+          "required": [
+            "channel_id",
+            "to_id",
+            "amount",
+            "fee",
+            "nonce",
+            "state_hash",
+            "round"
+          ]
+        }
+      ],
+      "ContractCallTx": [
+        {
+          "type": "object"
+        },
+        {
+          "properties": [
+            [
+              "caller_id",
+              [
+                {
+                  "reference": "EncodedPubkey"
+                }
+              ]
+            ],
+            [
+              "nonce",
+              [
+                {
+                  "reference": "UInt64"
+                }
+              ]
+            ],
+            [
+              "contract_id",
+              [
+                {
+                  "reference": "EncodedPubkey"
+                }
+              ]
+            ],
+            [
+              "abi_version",
+              [
+                {
+                  "reference": "UInt16"
+                }
+              ]
+            ],
+            [
+              "fee",
+              [
+                {
+                  "reference": "UInt"
+                }
+              ]
+            ],
+            [
+              "ttl",
+              [
+                {
+                  "reference": "UInt64"
+                }
+              ]
+            ],
+            [
+              "amount",
+              [
+                {
+                  "reference": "UInt"
+                }
+              ]
+            ],
+            [
+              "gas",
+              [
+                {
+                  "reference": "UInt64"
+                }
+              ]
+            ],
+            [
+              "gas_price",
+              [
+                {
+                  "reference": "UInt"
+                }
+              ]
+            ],
+            [
+              "call_data",
+              [
+                {
+                  "reference": "EncodedContractByteArray"
+                }
+              ]
+            ]
+          ]
+        },
+        {
+          "required": [
+            "caller_id",
+            "contract_id",
+            "abi_version",
+            "fee",
+            "amount",
+            "gas",
+            "gas_price",
+            "call_data"
+          ]
+        }
+      ],
+      "UInt16": [
+        {
+          "one_of": [
+            [
+              {
+                "type": "integer"
+              },
+              {
+                "minimum": "0"
+              },
+              {
+                "maximum": "65535"
+              }
+            ],
+            [
+              {
+                "type": "string"
+              }
+            ]
+          ]
+        }
+      ],
+      "EncodedContractByteArray": [
+        {
+          "type": "string"
+        },
+        {
+          "pattern": "^cb_[0-9A-Za-z+/=]+$"
+        }
+      ],
+      "CreateContractUnsignedTx": [
+        {
+          "all_of": [
+            [
+              {
+                "reference": "UnsignedTx"
+              }
+            ],
+            [
+              {
+                "type": "object"
+              },
+              {
+                "properties": [
+                  [
+                    "contract_id",
+                    [
+                      {
+                        "reference": "EncodedPubkey"
+                      }
+                    ]
+                  ]
+                ]
+              },
+              {
+                "required": [
+                  "contract_id"
+                ]
+              }
+            ]
+          ]
+        }
+      ],
+      "ContractCreateTx": [
+        {
+          "type": "object"
+        },
+        {
+          "properties": [
+            [
+              "owner_id",
+              [
+                {
+                  "reference": "EncodedPubkey"
+                }
+              ]
+            ],
+            [
+              "nonce",
+              [
+                {
+                  "reference": "UInt64"
+                }
+              ]
+            ],
+            [
+              "code",
+              [
+                {
+                  "reference": "EncodedContractByteArray"
+                }
+              ]
+            ],
+            [
+              "vm_version",
+              [
+                {
+                  "reference": "UInt16"
+                }
+              ]
+            ],
+            [
+              "abi_version",
+              [
+                {
+                  "reference": "UInt16"
+                }
+              ]
+            ],
+            [
+              "deposit",
+              [
+                {
+                  "reference": "UInt"
+                }
+              ]
+            ],
+            [
+              "amount",
+              [
+                {
+                  "reference": "UInt"
+                }
+              ]
+            ],
+            [
+              "gas",
+              [
+                {
+                  "reference": "UInt64"
+                }
+              ]
+            ],
+            [
+              "gas_price",
+              [
+                {
+                  "reference": "UInt"
+                }
+              ]
+            ],
+            [
+              "fee",
+              [
+                {
+                  "reference": "UInt"
+                }
+              ]
+            ],
+            [
+              "ttl",
+              [
+                {
+                  "reference": "UInt64"
+                }
+              ]
+            ],
+            [
+              "call_data",
+              [
+                {
+                  "reference": "EncodedContractByteArray"
+                }
+              ]
+            ]
+          ]
+        },
+        {
+          "required": [
+            "owner_id",
+            "code",
+            "vm_version",
+            "abi_version",
+            "deposit",
+            "amount",
+            "gas",
+            "gas_price",
+            "fee",
+            "call_data"
+          ]
+        }
+      ],
+      "NameClaimTx": [
+        {
+          "type": "object"
+        },
+        {
+          "properties": [
+            [
+              "name",
+              [
+                {
+                  "type": "string"
+                }
+              ]
+            ],
+            [
+              "name_salt",
+              [
+                {
+                  "reference": "UInt"
+                }
+              ]
+            ],
+            [
+              "name_fee",
+              [
+                {
+                  "reference": "UInt"
+                }
+              ]
+            ],
+            [
+              "fee",
+              [
+                {
+                  "reference": "UInt"
+                }
+              ]
+            ],
+            [
+              "ttl",
+              [
+                {
+                  "reference": "UInt64"
+                }
+              ]
+            ],
+            [
+              "account_id",
+              [
+                {
+                  "reference": "EncodedPubkey"
+                }
+              ]
+            ],
+            [
+              "nonce",
+              [
+                {
+                  "reference": "UInt64"
+                }
+              ]
+            ]
+          ]
+        },
+        {
+          "required": [
+            "name",
+            "name_salt",
+            "fee",
+            "account_id"
+          ]
+        }
+      ],
+      "NamePreclaimTx": [
+        {
+          "type": "object"
+        },
+        {
+          "properties": [
+            [
+              "commitment_id",
+              [
+                {
+                  "reference": "EncodedCommitmentId"
+                }
+              ]
+            ],
+            [
+              "fee",
+              [
+                {
+                  "reference": "UInt"
+                }
+              ]
+            ],
+            [
+              "ttl",
+              [
+                {
+                  "reference": "UInt64"
+                }
+              ]
+            ],
+            [
+              "account_id",
+              [
+                {
+                  "reference": "EncodedPubkey"
+                }
+              ]
+            ],
+            [
+              "nonce",
+              [
+                {
+                  "reference": "UInt64"
+                }
+              ]
+            ]
+          ]
+        },
+        {
+          "required": [
+            "commitment_id",
+            "fee",
+            "account_id"
+          ]
+        }
+      ],
+      "EncodedCommitmentId": [
+        {
+          "type": "string"
+        },
+        {
+          "pattern": "^cm_\\w+$"
+        }
+      ],
+      "NameRevokeTx": [
+        {
+          "type": "object"
+        },
+        {
+          "properties": [
+            [
+              "name_id",
+              [
+                {
+                  "reference": "EncodedNameId"
+                }
+              ]
+            ],
+            [
+              "fee",
+              [
+                {
+                  "reference": "UInt"
+                }
+              ]
+            ],
+            [
+              "ttl",
+              [
+                {
+                  "reference": "UInt64"
+                }
+              ]
+            ],
+            [
+              "account_id",
+              [
+                {
+                  "reference": "EncodedPubkey"
+                }
+              ]
+            ],
+            [
+              "nonce",
+              [
+                {
+                  "reference": "UInt64"
+                }
+              ]
+            ]
+          ]
+        },
+        {
+          "required": [
+            "name_id",
+            "fee",
+            "account_id"
+          ]
+        }
+      ],
+      "EncodedNameId": [
+        {
+          "type": "string"
+        },
+        {
+          "pattern": "^nm_\\w+$"
+        }
+      ],
+      "NameTransferTx": [
+        {
+          "type": "object"
+        },
+        {
+          "properties": [
+            [
+              "name_id",
+              [
+                {
+                  "reference": "EncodedNameId"
+                }
+              ]
+            ],
+            [
+              "recipient_id",
+              [
+                {
+                  "reference": "EncodedPubkey"
+                }
+              ]
+            ],
+            [
+              "fee",
+              [
+                {
+                  "reference": "UInt"
+                }
+              ]
+            ],
+            [
+              "ttl",
+              [
+                {
+                  "reference": "UInt64"
+                }
+              ]
+            ],
+            [
+              "account_id",
+              [
+                {
+                  "reference": "EncodedPubkey"
+                }
+              ]
+            ],
+            [
+              "nonce",
+              [
+                {
+                  "reference": "UInt64"
+                }
+              ]
+            ]
+          ]
+        },
+        {
+          "required": [
+            "name_id",
+            "recipient_id",
+            "fee",
+            "account_id"
+          ]
+        }
+      ],
+      "NameUpdateTx": [
+        {
+          "type": "object"
+        },
+        {
+          "properties": [
+            [
+              "name_id",
+              [
+                {
+                  "reference": "EncodedNameId"
+                }
+              ]
+            ],
+            [
+              "name_ttl",
+              [
+                {
+                  "reference": "UInt64"
+                }
+              ]
+            ],
+            [
+              "pointers",
+              [
+                {
+                  "type": "array"
+                },
+                {
+                  "items": [
+                    {
+                      "reference": "NamePointer"
+                    }
+                  ]
+                }
+              ]
+            ],
+            [
+              "client_ttl",
+              [
+                {
+                  "reference": "UInt64"
+                }
+              ]
+            ],
+            [
+              "fee",
+              [
+                {
+                  "reference": "UInt"
+                }
+              ]
+            ],
+            [
+              "ttl",
+              [
+                {
+                  "reference": "UInt64"
+                }
+              ]
+            ],
+            [
+              "account_id",
+              [
+                {
+                  "reference": "EncodedPubkey"
+                }
+              ]
+            ],
+            [
+              "nonce",
+              [
+                {
+                  "reference": "UInt64"
+                }
+              ]
+            ]
+          ]
+        },
+        {
+          "required": [
+            "name_id",
+            "name_ttl",
+            "client_ttl",
+            "pointers",
+            "fee",
+            "account_id"
+          ]
+        }
+      ],
+      "NamePointer": [
+        {
+          "type": "object"
+        },
+        {
+          "properties": [
+            [
+              "key",
+              [
+                {
+                  "type": "string"
+                }
+              ]
+            ],
+            [
+              "encoded_key",
+              [
+                {
+                  "reference": "EncodedByteArray"
+                }
+              ]
+            ],
+            [
+              "id",
+              [
+                {
+                  "reference": "EncodedPubkey"
+                }
+              ]
+            ]
+          ]
+        },
+        {
+          "required": [
+            "key",
+            "id"
+          ]
+        }
+      ],
+      "EncodedByteArray": [
+        {
+          "type": "string"
+        },
+        {
+          "pattern": "^ba_[0-9A-Za-z+/=]+$"
+        }
+      ],
+      "OracleExtendTx": [
+        {
+          "type": "object"
+        },
+        {
+          "properties": [
+            [
+              "fee",
+              [
+                {
+                  "reference": "UInt"
+                }
+              ]
+            ],
+            [
+              "oracle_ttl",
+              [
+                {
+                  "reference": "RelativeTTL"
+                }
+              ]
+            ],
+            [
+              "oracle_id",
+              [
+                {
+                  "reference": "EncodedPubkey"
+                }
+              ]
+            ],
+            [
+              "nonce",
+              [
+                {
+                  "reference": "UInt64"
+                }
+              ]
+            ],
+            [
+              "ttl",
+              [
+                {
+                  "reference": "UInt64"
+                }
+              ]
+            ]
+          ]
+        },
+        {
+          "required": [
+            "fee",
+            "oracle_ttl",
+            "oracle_id"
+          ]
+        }
+      ],
+      "RelativeTTL": [
+        {
+          "type": "object"
+        },
+        {
+          "properties": [
+            [
+              "type",
+              [
+                {
+                  "type": "string"
+                },
+                {
+                  "enum": [
+                    "delta"
+                  ]
+                }
+              ]
+            ],
+            [
+              "value",
+              [
+                {
+                  "reference": "UInt64"
+                }
+              ]
+            ]
+          ]
+        },
+        {
+          "required": [
+            "type",
+            "value"
+          ]
+        }
+      ],
+      "OracleQueryTx": [
+        {
+          "type": "object"
+        },
+        {
+          "properties": [
+            [
+              "oracle_id",
+              [
+                {
+                  "reference": "EncodedPubkey"
+                }
+              ]
+            ],
+            [
+              "query",
+              [
+                {
+                  "type": "string"
+                }
+              ]
+            ],
+            [
+              "query_fee",
+              [
+                {
+                  "reference": "UInt"
+                }
+              ]
+            ],
+            [
+              "query_ttl",
+              [
+                {
+                  "reference": "TTL"
+                }
+              ]
+            ],
+            [
+              "response_ttl",
+              [
+                {
+                  "reference": "RelativeTTL"
+                }
+              ]
+            ],
+            [
+              "fee",
+              [
+                {
+                  "reference": "UInt"
+                }
+              ]
+            ],
+            [
+              "ttl",
+              [
+                {
+                  "reference": "UInt64"
+                }
+              ]
+            ],
+            [
+              "sender_id",
+              [
+                {
+                  "reference": "EncodedPubkey"
+                }
+              ]
+            ],
+            [
+              "nonce",
+              [
+                {
+                  "reference": "UInt64"
+                }
+              ]
+            ]
+          ]
+        },
+        {
+          "required": [
+            "oracle_id",
+            "query",
+            "query_fee",
+            "query_ttl",
+            "response_ttl",
+            "fee",
+            "sender_id"
+          ]
+        }
+      ],
+      "TTL": [
+        {
+          "type": "object"
+        },
+        {
+          "properties": [
+            [
+              "type",
+              [
+                {
+                  "type": "string"
+                },
+                {
+                  "enum": [
+                    "delta",
+                    "block"
+                  ]
+                }
+              ]
+            ],
+            [
+              "value",
+              [
+                {
+                  "reference": "UInt64"
+                }
+              ]
+            ]
+          ]
+        },
+        {
+          "required": [
+            "type",
+            "value"
+          ]
+        }
+      ],
+      "OracleRegisterTx": [
+        {
+          "type": "object"
+        },
+        {
+          "properties": [
+            [
+              "query_format",
+              [
+                {
+                  "type": "string"
+                }
+              ]
+            ],
+            [
+              "response_format",
+              [
+                {
+                  "type": "string"
+                }
+              ]
+            ],
+            [
+              "query_fee",
+              [
+                {
+                  "reference": "UInt"
+                }
+              ]
+            ],
+            [
+              "oracle_ttl",
+              [
+                {
+                  "reference": "TTL"
+                }
+              ]
+            ],
+            [
+              "account_id",
+              [
+                {
+                  "reference": "EncodedPubkey"
+                }
+              ]
+            ],
+            [
+              "nonce",
+              [
+                {
+                  "reference": "UInt64"
+                }
+              ]
+            ],
+            [
+              "fee",
+              [
+                {
+                  "reference": "UInt"
+                }
+              ]
+            ],
+            [
+              "ttl",
+              [
+                {
+                  "reference": "UInt64"
+                }
+              ]
+            ],
+            [
+              "abi_version",
+              [
+                {
+                  "reference": "UInt16"
+                }
+              ]
+            ]
+          ]
+        },
+        {
+          "required": [
+            "query_format",
+            "response_format",
+            "query_fee",
+            "fee",
+            "oracle_ttl",
+            "account_id"
+          ]
+        }
+      ],
+      "OracleRespondTx": [
+        {
+          "type": "object"
+        },
+        {
+          "properties": [
+            [
+              "query_id",
+              [
+                {
+                  "reference": "EncodedOracleQueryId"
+                }
+              ]
+            ],
+            [
+              "response",
+              [
+                {
+                  "type": "string"
+                }
+              ]
+            ],
+            [
+              "response_ttl",
+              [
+                {
+                  "reference": "RelativeTTL"
+                }
+              ]
+            ],
+            [
+              "fee",
+              [
+                {
+                  "reference": "UInt"
+                }
+              ]
+            ],
+            [
+              "ttl",
+              [
+                {
+                  "reference": "UInt64"
+                }
+              ]
+            ],
+            [
+              "oracle_id",
+              [
+                {
+                  "reference": "EncodedPubkey"
+                }
+              ]
+            ],
+            [
+              "nonce",
+              [
+                {
+                  "reference": "UInt64"
+                }
+              ]
+            ]
+          ]
+        },
+        {
+          "required": [
+            "query_id",
+            "response",
+            "response_ttl",
+            "fee",
+            "oracle_id"
+          ]
+        }
+      ],
+      "EncodedOracleQueryId": [
+        {
+          "type": "string"
+        },
+        {
+          "pattern": "^oq_\\w+$"
+        }
+      ],
+      "PayingForTx": [
+        {
+          "type": "object"
+        },
+        {
+          "properties": [
+            [
+              "payer_id",
+              [
+                {
+                  "reference": "EncodedPubkey"
+                }
+              ]
+            ],
+            [
+              "fee",
+              [
+                {
+                  "reference": "UInt"
+                }
+              ]
+            ],
+            [
+              "nonce",
+              [
+                {
+                  "reference": "UInt64"
+                }
+              ]
+            ],
+            [
+              "tx",
+              [
+                {
+                  "reference": "SignedTx"
+                }
+              ]
+            ]
+          ]
+        },
+        {
+          "required": [
+            "payer_id",
+            "fee",
+            "tx"
+          ]
+        }
+      ],
+      "SignedTx": [
+        {
+          "type": "object"
+        },
+        {
+          "properties": [
+            [
+              "tx",
+              [
+                {
+                  "reference": "Tx"
+                }
+              ]
+            ],
+            [
+              "block_height",
+              [
+                {
+                  "reference": "TxBlockHeight"
+                }
+              ]
+            ],
+            [
+              "block_hash",
+              [
+                {
+                  "reference": "EncodedHash"
+                }
+              ]
+            ],
+            [
+              "hash",
+              [
+                {
+                  "reference": "EncodedTxHash"
+                }
+              ]
+            ],
+            [
+              "encoded_tx",
+              [
+                {
+                  "reference": "EncodedTxByteArray"
+                }
+              ]
+            ],
+            [
+              "signatures",
+              [
+                {
+                  "type": "array"
+                },
+                {
+                  "min_items": 0
+                },
+                {
+                  "items": [
+                    {
+                      "reference": "EncodedSignature"
+                    }
+                  ]
+                }
+              ]
+            ]
+          ]
+        },
+        {
+          "required": [
+            "tx"
+          ]
+        }
+      ],
+      "Tx": [
+        {
+          "all_of": [
+            [
+              {
+                "type": "object"
+              },
+              {
+                "properties": [
+                  [
+                    "version",
+                    [
+                      {
+                        "reference": "UInt32"
+                      }
+                    ]
+                  ],
+                  [
+                    "type",
+                    [
+                      {
+                        "type": "string"
+                      },
+                      {
+                        "enum": [
+                          "SpendTx",
+                          "ChannelCreateTx",
+                          "ChannelDepositTx",
+                          "ChannelWithdrawTx",
+                          "ChannelForceProgressTx",
+                          "ChannelCloseMutualTx",
+                          "ChannelCloseSoloTx",
+                          "ChannelSlashTx",
+                          "ChannelSettleTx",
+                          "ChannelSnapshotSoloTx",
+                          "ChannelSetDelegatesTx",
+                          "OracleRegisterTx",
+                          "OracleExtendTx",
+                          "OracleQueryTx",
+                          "OracleRespondTx",
+                          "NamePreclaimTx",
+                          "NameClaimTx",
+                          "NameUpdateTx",
+                          "NameTransferTx",
+                          "NameRevokeTx",
+                          "ContractCreateTx",
+                          "ContractCallTx",
+                          "GAAttachTx",
+                          "GAMetaTx",
+                          "PayingForTx"
+                        ]
+                      }
+                    ]
+                  ]
+                ]
+              },
+              {
+                "required": [
+                  "version",
+                  "type"
+                ]
+              }
+            ],
+            [
+              {
+                "any_of": [
+                  [
+                    {
+                      "reference": "SpendTx"
+                    }
+                  ],
+                  [
+                    {
+                      "reference": "ChannelCreateTx"
+                    }
+                  ],
+                  [
+                    {
+                      "reference": "ChannelDepositTx"
+                    }
+                  ],
+                  [
+                    {
+                      "reference": "ChannelWithdrawTx"
+                    }
+                  ],
+                  [
+                    {
+                      "reference": "ChannelForceProgressTx"
+                    }
+                  ],
+                  [
+                    {
+                      "reference": "ChannelCloseMutualTx"
+                    }
+                  ],
+                  [
+                    {
+                      "reference": "ChannelCloseSoloTx"
+                    }
+                  ],
+                  [
+                    {
+                      "reference": "ChannelSlashTx"
+                    }
+                  ],
+                  [
+                    {
+                      "reference": "ChannelSettleTx"
+                    }
+                  ],
+                  [
+                    {
+                      "reference": "ChannelSnapshotSoloTx"
+                    }
+                  ],
+                  [
+                    {
+                      "reference": "ChannelSetDelegatesTx"
+                    }
+                  ],
+                  [
+                    {
+                      "reference": "OracleRegisterTx"
+                    }
+                  ],
+                  [
+                    {
+                      "reference": "OracleExtendTx"
+                    }
+                  ],
+                  [
+                    {
+                      "reference": "OracleQueryTx"
+                    }
+                  ],
+                  [
+                    {
+                      "reference": "OracleRespondTx"
+                    }
+                  ],
+                  [
+                    {
+                      "reference": "NamePreclaimTx"
+                    }
+                  ],
+                  [
+                    {
+                      "reference": "NameClaimTx"
+                    }
+                  ],
+                  [
+                    {
+                      "reference": "NameUpdateTx"
+                    }
+                  ],
+                  [
+                    {
+                      "reference": "NameTransferTx"
+                    }
+                  ],
+                  [
+                    {
+                      "reference": "NameRevokeTx"
+                    }
+                  ],
+                  [
+                    {
+                      "reference": "ContractCreateTx"
+                    }
+                  ],
+                  [
+                    {
+                      "reference": "ContractCallTx"
+                    }
+                  ],
+                  [
+                    {
+                      "reference": "GAAttachTx"
+                    }
+                  ],
+                  [
+                    {
+                      "reference": "GAMetaTx"
+                    }
+                  ],
+                  [
+                    {
+                      "reference": "PayingForTx"
+                    }
+                  ]
+                ]
+              }
+            ]
+          ]
+        }
+      ],
+      "UInt32": [
+        {
+          "one_of": [
+            [
+              {
+                "type": "integer"
+              },
+              {
+                "minimum": "0"
+              },
+              {
+                "maximum": "4294967295"
+              }
+            ],
+            [
+              {
+                "type": "string"
+              }
+            ]
+          ]
+        }
+      ],
+      "SpendTx": [
+        {
+          "all_of": [
+            [
+              {
+                "reference": "SpendTxInput"
+              }
+            ],
+            [
+              {
+                "required": [
+                  "nonce"
+                ]
+              }
+            ]
+          ]
+        }
+      ],
+      "SpendTxInput": [
+        {
+          "type": "object"
+        },
+        {
+          "properties": [
+            [
+              "recipient_id",
+              [
+                {
+                  "reference": "EncodedPubkey"
+                }
+              ]
+            ],
+            [
+              "amount",
+              [
+                {
+                  "reference": "UInt"
+                }
+              ]
+            ],
+            [
+              "fee",
+              [
+                {
+                  "reference": "UInt"
+                }
+              ]
+            ],
+            [
+              "ttl",
+              [
+                {
+                  "reference": "UInt64"
+                }
+              ]
+            ],
+            [
+              "sender_id",
+              [
+                {
+                  "reference": "EncodedPubkey"
+                }
+              ]
+            ],
+            [
+              "nonce",
+              [
+                {
+                  "reference": "UInt64"
+                }
+              ]
+            ],
+            [
+              "payload",
+              []
+            ]
+          ]
+        },
+        {
+          "required": [
+            "recipient_id",
+            "amount",
+            "fee",
+            "sender_id",
+            "payload"
+          ]
+        }
+      ],
+      "ChannelForceProgressTx": [
+        {
+          "type": "object"
+        },
+        {
+          "properties": [
+            [
+              "channel_id",
+              [
+                {
+                  "reference": "EncodedPubkey"
+                }
+              ]
+            ],
+            [
+              "from_id",
+              [
+                {
+                  "reference": "EncodedPubkey"
+                }
+              ]
+            ],
+            [
+              "payload",
+              [
+                {
+                  "reference": "EncodedTxByteArray"
+                }
+              ]
+            ],
+            [
+              "round",
+              [
+                {
+                  "reference": "UInt64"
+                }
+              ]
+            ],
+            [
+              "update",
+              [
+                {
+                  "reference": "OffChainUpdate"
+                }
+              ]
+            ],
+            [
+              "state_hash",
+              [
+                {
+                  "reference": "EncodedHash"
+                }
+              ]
+            ],
+            [
+              "ttl",
+              [
+                {
+                  "reference": "UInt64"
+                }
+              ]
+            ],
+            [
+              "fee",
+              [
+                {
+                  "reference": "UInt"
+                }
+              ]
+            ],
+            [
+              "nonce",
+              [
+                {
+                  "reference": "UInt64"
+                }
+              ]
+            ],
+            [
+              "offchain_trees",
+              [
+                {
+                  "reference": "EncodedStateTrees"
+                }
+              ]
+            ]
+          ]
+        },
+        {
+          "required": [
+            "channel_id",
+            "from_id",
+            "payload",
+            "round",
+            "update",
+            "state_hash",
+            "fee"
+          ]
+        }
+      ],
+      "OffChainUpdate": [
+        {
+          "type": "object"
+        },
+        {
+          "properties": [
+            [
+              "op",
+              [
+                {
+                  "type": "string"
+                }
+              ]
+            ]
+          ]
+        },
+        {
+          "required": [
+            "op"
+          ]
+        }
+      ],
+      "EncodedStateTrees": [
+        {
+          "type": "string"
+        },
+        {
+          "pattern": "^ss_[0-9A-Za-z+/=]+$"
+        }
+      ],
+      "GAAttachTx": [
+        {
+          "type": "object"
+        },
+        {
+          "properties": [
+            [
+              "owner_id",
+              [
+                {
+                  "reference": "EncodedPubkey"
+                }
+              ]
+            ],
+            [
+              "nonce",
+              [
+                {
+                  "reference": "UInt64"
+                }
+              ]
+            ],
+            [
+              "code",
+              [
+                {
+                  "reference": "EncodedContractByteArray"
+                }
+              ]
+            ],
+            [
+              "vm_version",
+              [
+                {
+                  "reference": "UInt16"
+                }
+              ]
+            ],
+            [
+              "abi_version",
+              [
+                {
+                  "reference": "UInt16"
+                }
+              ]
+            ],
+            [
+              "gas",
+              [
+                {
+                  "reference": "UInt64"
+                }
+              ]
+            ],
+            [
+              "gas_price",
+              [
+                {
+                  "reference": "UInt"
+                }
+              ]
+            ],
+            [
+              "fee",
+              [
+                {
+                  "reference": "UInt"
+                }
+              ]
+            ],
+            [
+              "ttl",
+              [
+                {
+                  "reference": "UInt64"
+                }
+              ]
+            ],
+            [
+              "call_data",
+              [
+                {
+                  "reference": "EncodedContractByteArray"
+                }
+              ]
+            ],
+            [
+              "auth_fun",
+              [
+                {
+                  "type": "string"
+                },
+                {
+                  "pattern": "^(0x|0X)?[a-fA-F0-9]+$"
+                }
+              ]
+            ]
+          ]
+        },
+        {
+          "required": [
+            "owner_id",
+            "code",
+            "vm_version",
+            "abi_version",
+            "gas",
+            "gas_price",
+            "fee",
+            "call_data",
+            "auth_fun"
+          ]
+        }
+      ],
+      "GAMetaTx": [
+        {
+          "type": "object"
+        },
+        {
+          "properties": [
+            [
+              "ga_id",
+              [
+                {
+                  "reference": "EncodedPubkey"
+                }
+              ]
+            ],
+            [
+              "abi_version",
+              [
+                {
+                  "reference": "UInt16"
+                }
+              ]
+            ],
+            [
+              "gas",
+              [
+                {
+                  "reference": "UInt64"
+                }
+              ]
+            ],
+            [
+              "gas_price",
+              [
+                {
+                  "reference": "UInt"
+                }
+              ]
+            ],
+            [
+              "fee",
+              [
+                {
+                  "reference": "UInt"
+                }
+              ]
+            ],
+            [
+              "ttl",
+              [
+                {
+                  "reference": "UInt64"
+                }
+              ]
+            ],
+            [
+              "auth_data",
+              [
+                {
+                  "reference": "EncodedContractByteArray"
+                }
+              ]
+            ],
+            [
+              "tx",
+              [
+                {
+                  "reference": "SignedTx"
+                }
+              ]
+            ]
+          ]
+        },
+        {
+          "required": [
+            "ga_id",
+            "abi_version",
+            "gas",
+            "gas_price",
+            "fee",
+            "auth_data",
+            "tx"
+          ]
+        }
+      ],
+      "TxBlockHeight": [
+        {
+          "one_of": [
+            [
+              {
+                "type": "integer"
+              },
+              {
+                "minimum": "-1"
+              },
+              {
+                "maximum": "18446744073709552000"
+              }
+            ],
+            [
+              {
+                "type": "string"
+              }
+            ]
+          ]
+        }
+      ],
+      "EncodedTxHash": [
+        {
+          "type": "string"
+        },
+        {
+          "pattern": "^th_\\w+$"
+        }
+      ],
+      "EncodedSignature": [
+        {
+          "type": "string"
+        },
+        {
+          "pattern": "^sg_\\w+$"
+        }
+      ]
+    }
+  }
+}
