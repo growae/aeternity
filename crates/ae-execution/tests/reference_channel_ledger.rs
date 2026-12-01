@@ -523,3 +523,6 @@ mod force_progress;
 
 #[path = "channels/hc_votes.rs"]
 mod hc_votes;
+
+#[path = "channels/session_state.rs"]
+mod session_state;

@@ -9,6 +9,7 @@ use std::{cell::Cell, collections::BTreeSet};
 
 #[cfg(test)]
 mod budget_tests;
+mod calls;
 mod mtree;
 pub mod proof;
 mod trees;
