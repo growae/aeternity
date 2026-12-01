@@ -1,0 +1,389 @@
+use crate::{
+    codec::Limits,
+    noise::{
+        MAX_PROLOGUE, Role,
+        connection::Connection,
+        session::{Budget, Config as SessionConfig, Session},
+    },
+    routing::Router,
+};
+use std::{
+    future::{Future, poll_fn},
+    net::SocketAddr,
+    pin::Pin,
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+    },
+    task::{Context, Poll},
+    time::Duration,
+};
+use tokio::{
+    net::{TcpListener, TcpSocket, TcpStream},
+    sync::{OwnedSemaphorePermit, Semaphore, watch},
+    task::JoinHandle,
+    time::{Instant, timeout_at},
+};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Error {
+    Configuration,
+    Requested,
+    Aborted,
+    Io(std::io::ErrorKind),
+}
+impl From<std::io::Error> for Error {
+    fn from(e: std::io::Error) -> Self {
+        Self::Io(e.kind())
+    }
+}
+
+#[derive(Clone)]
+pub struct Intake(Arc<Semaphore>);
+impl Intake {
+    pub fn new(capacity: usize) -> Result<Self, Error> {
+        if !(1..=65_536).contains(&capacity) {
+            return Err(Error::Configuration);
+        }
+        Ok(Self(Arc::new(Semaphore::new(capacity))))
+    }
+    pub fn available(&self) -> usize {
+        self.0.available_permits()
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct Config {
+    pub pending_connections: usize,
+    pub backlog: u32,
+    pub handshake_timeout: Duration,
+    pub first_message_timeout: Duration,
+    pub route_timeout: Duration,
+    pub prologue: Vec<u8>,
+    pub limits: Limits,
+    pub session: SessionConfig,
+}
+impl Default for Config {
+    fn default() -> Self {
+        Self {
+            pending_connections: 64,
+            backlog: 128,
+            handshake_timeout: Duration::from_secs(10),
+            first_message_timeout: Duration::from_secs(120),
+            route_timeout: Duration::from_secs(30),
+            prologue: Vec::new(),
+            limits: Limits::default(),
+            session: SessionConfig::default(),
+        }
+    }
+}
+impl Config {
+    fn validate(&self) -> Result<(), Error> {
+        if !(1..=65_536).contains(&self.pending_connections)
+            || !(1..=4096).contains(&self.backlog)
+            || self.prologue.len() > MAX_PROLOGUE
+            || self.limits.message_bytes == 0
+        {
+            return Err(Error::Configuration);
+        }
+        for duration in [
+            self.handshake_timeout,
+            self.first_message_timeout,
+            self.route_timeout,
+        ] {
+            if duration.is_zero() || Instant::now().checked_add(duration).is_none() {
+                return Err(Error::Configuration);
+            }
+        }
+        self.session.validate().map_err(|_| Error::Configuration)
+    }
+}
+
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct Stats {
+    pub accepted: u64,
+    pub handed_off: u64,
+    pub rejected: u64,
+    pub pending: usize,
+}
+struct Lifecycle {
+    stats: Stats,
+    worker_finished: Option<Error>,
+}
+struct Shared {
+    live: AtomicBool,
+    stop: watch::Sender<bool>,
+    terminal: watch::Sender<Option<Error>>,
+    lifecycle: Mutex<Lifecycle>,
+}
+impl Shared {
+    fn finish(&self, state: &Lifecycle) {
+        if state.stats.pending == 0
+            && let Some(reason) = state.worker_finished
+        {
+            self.terminal.send_replace(Some(reason));
+        }
+    }
+}
+
+// This lease is shared with the session driver. Cancelling a routing future
+// cannot return an intake slot while its aborted driver still owns resources.
+struct Lease {
+    permit: Option<OwnedSemaphorePermit>,
+    shared: Arc<Shared>,
+    handed_off: bool,
+}
+impl Drop for Lease {
+    fn drop(&mut self) {
+        drop(self.permit.take());
+        let mut state = self
+            .shared
+            .lifecycle
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        state.stats.pending -= 1;
+        if self.handed_off {
+            state.stats.handed_off = state.stats.handed_off.saturating_add(1);
+        } else {
+            state.stats.rejected = state.stats.rejected.saturating_add(1);
+        }
+        self.shared.finish(&state);
+    }
+}
+type Gate = Arc<Mutex<Option<Lease>>>;
+
+#[derive(Clone)]
+pub struct Completion(watch::Receiver<Option<Error>>);
+impl Completion {
+    pub async fn wait(mut self) -> Error {
+        loop {
+            if let Some(reason) = *self.0.borrow() {
+                return reason;
+            }
+            if self.0.changed().await.is_err() {
+                return Error::Aborted;
+            }
+        }
+    }
+}
+pub struct Listener {
+    address: SocketAddr,
+    shared: Arc<Shared>,
+    task: Option<JoinHandle<Error>>,
+}
+impl Listener {
+    pub fn bind(
+        address: SocketAddr,
+        router: Router,
+        budget: Budget,
+        intake: Intake,
+        config: Config,
+    ) -> Result<Self, Error> {
+        config.validate()?;
+        let runtime = tokio::runtime::Handle::try_current().map_err(|_| Error::Configuration)?;
+        let mut pending = Vec::new();
+        pending
+            .try_reserve_exact(config.pending_connections)
+            .map_err(|_| Error::Configuration)?;
+        let socket = if address.is_ipv4() {
+            TcpSocket::new_v4()?
+        } else {
+            TcpSocket::new_v6()?
+        };
+        socket.set_reuseaddr(true)?;
+        socket.bind(address)?;
+        let listener = socket.listen(config.backlog)?;
+        let address = listener.local_addr()?;
+        let (stop, stopping) = watch::channel(false);
+        let shared = Arc::new(Shared {
+            live: AtomicBool::new(true),
+            stop,
+            terminal: watch::channel(None).0,
+            lifecycle: Mutex::new(Lifecycle {
+                stats: Stats::default(),
+                worker_finished: None,
+            }),
+        });
+        let worker = Worker {
+            listener,
+            pending,
+            router,
+            budget,
+            intake,
+            config: Arc::new(config),
+            port: address.port(),
+            stopping,
+            shared: shared.clone(),
+            terminal: Terminal {
+                shared: shared.clone(),
+                reason: Error::Aborted,
+            },
+        };
+        let task = runtime.spawn(worker.run());
+        Ok(Self {
+            address,
+            shared,
+            task: Some(task),
+        })
+    }
+    pub fn local_addr(&self) -> SocketAddr {
+        self.address
+    }
+    pub fn stats(&self) -> Stats {
+        self.shared
+            .lifecycle
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .stats
+    }
+    pub fn is_running(&self) -> bool {
+        self.shared.live.load(Ordering::Acquire)
+    }
+    pub fn status(&self) -> Option<Error> {
+        *self.shared.terminal.borrow()
+    }
+    pub fn completion(&self) -> Completion {
+        Completion(self.shared.terminal.subscribe())
+    }
+    pub fn close(&self) {
+        self.shared.live.store(false, Ordering::Release);
+        self.shared.stop.send_replace(true);
+    }
+    pub async fn shutdown(mut self) -> Error {
+        self.close();
+        let _ = self.task.as_mut().expect("owned listener task").await;
+        self.completion().wait().await
+    }
+}
+impl Drop for Listener {
+    fn drop(&mut self) {
+        self.close();
+        if let Some(task) = self.task.take() {
+            task.abort();
+        }
+    }
+}
+
+struct Terminal {
+    shared: Arc<Shared>,
+    reason: Error,
+}
+impl Drop for Terminal {
+    fn drop(&mut self) {
+        self.shared.live.store(false, Ordering::Release);
+        let mut state = self
+            .shared
+            .lifecycle
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        state.worker_finished = Some(self.reason);
+        self.shared.finish(&state);
+    }
+}
+type Pending = Pin<Box<dyn Future<Output = ()> + Send>>;
+struct Worker {
+    listener: TcpListener,
+    pending: Vec<Pending>,
+    router: Router,
+    budget: Budget,
+    intake: Intake,
+    config: Arc<Config>,
+    port: u16,
+    stopping: watch::Receiver<bool>,
+    shared: Arc<Shared>,
+    // Last: publish completion only after the listener/futures have been dropped.
+    terminal: Terminal,
+}
+impl Worker {
+    async fn run(mut self) -> Error {
+        let reason = self.run_inner().await;
+        self.terminal.reason = reason;
+        reason
+    }
+    async fn run_inner(&mut self) -> Error {
+        loop {
+            if !self.shared.live.load(Ordering::Acquire) {
+                return Error::Requested;
+            }
+            tokio::select! {
+                _ = self.stopping.changed() => return Error::Requested,
+                _ = poll_fn(|cx| poll_pending(&mut self.pending,cx)), if !self.pending.is_empty() => {},
+                accepted = self.listener.accept() => {
+                    let (socket,_) = match accepted { Ok(v)=>v,Err(e)=>return e.into() };
+                    if !self.shared.live.load(Ordering::Acquire) { return Error::Requested; }
+                    let mut state = self.shared.lifecycle.lock().unwrap_or_else(|e|e.into_inner());
+                    state.stats.accepted = state.stats.accepted.saturating_add(1);
+                    let permit = self.intake.0.clone().try_acquire_owned();
+                    if state.stats.pending >= self.config.pending_connections || permit.is_err() {
+                        state.stats.rejected = state.stats.rejected.saturating_add(1);
+                        continue;
+                    }
+                    state.stats.pending += 1;
+                    drop(state);
+                    let gate = Arc::new(Mutex::new(Some(Lease { permit:Some(permit.expect("reserved intake")),shared:self.shared.clone(),handed_off:false })));
+                    self.pending.push(Box::pin(incoming(socket,self.router.clone(),self.budget.clone(),self.config.clone(),self.port,gate)));
+                }
+            }
+        }
+    }
+}
+fn poll_pending(pending: &mut Vec<Pending>, cx: &mut Context<'_>) -> Poll<()> {
+    for i in 0..pending.len() {
+        if pending[i].as_mut().poll(cx).is_ready() {
+            drop(pending.swap_remove(i));
+            return Poll::Ready(());
+        }
+    }
+    Poll::Pending
+}
+async fn incoming(
+    socket: TcpStream,
+    router: Router,
+    budget: Budget,
+    config: Arc<Config>,
+    port: u16,
+    gate: Gate,
+) {
+    let Some(deadline) = Instant::now().checked_add(config.handshake_timeout) else {
+        return;
+    };
+    let Ok(connection) = Connection::handshake(
+        socket,
+        Role::Responder,
+        &config.prologue,
+        config.limits,
+        deadline,
+    )
+    .await
+    else {
+        return;
+    };
+    let Ok(mut session) = Session::spawn_retained(
+        connection,
+        budget,
+        config.session,
+        Some(Box::new(gate.clone())),
+    ) else {
+        return;
+    };
+    let Some(deadline) = Instant::now().checked_add(config.first_message_timeout) else {
+        return;
+    };
+    let Ok(Some(first)) = timeout_at(deadline, session.receive()).await else {
+        return;
+    };
+    if Instant::now() >= deadline {
+        return;
+    }
+    let Some(deadline) = Instant::now().checked_add(config.route_timeout) else {
+        return;
+    };
+    if router.route(session, first, port, deadline).await.is_ok()
+        && let Some(mut lease) = gate.lock().unwrap_or_else(|e| e.into_inner()).take()
+    {
+        lease.handed_off = true;
+    }
+}
+
+#[cfg(test)]
+mod tests;

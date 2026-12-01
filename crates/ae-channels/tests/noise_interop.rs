@@ -1,15 +1,17 @@
 use ae_channels::{
     codec::{self, Data, Limits, Message},
+    listener::{Intake, Listener},
     noise::{
         MAX_PLAINTEXT, Role,
         connection::Connection,
         session::{Budget, Config, Session},
     },
+    routing::{Initiator, Key, Router},
 };
 use serde_json::Value;
 use std::time::Duration;
 use tokio::{
-    net::{TcpListener, TcpStream},
+    net::TcpStream,
     time::{Instant, timeout_at},
 };
 
@@ -73,41 +75,66 @@ async fn native_channel_loopback_worker() {
     let role = std::env::var("AE_CHANNEL_NOISE_ROLE").unwrap();
     let ready = std::env::var("AE_CHANNEL_NOISE_READY").unwrap();
     let deadline = Instant::now() + Duration::from_secs(15);
-    let (socket, role) = if role == "initiator" {
+    let budget = Budget::new(4 * 1024 * 1024, 4 * 1024 * 1024).unwrap();
+    let messages = messages();
+    let (mut session, role, listener, mut first) = if role == "initiator" {
+        let socket = timeout_at(
+            deadline,
+            TcpStream::connect(std::env::var("AE_CHANNEL_NOISE_ADDRESS").unwrap()),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        let connection =
+            Connection::handshake(socket, Role::Initiator, b"", Limits::default(), deadline)
+                .await
+                .unwrap();
         (
-            timeout_at(
-                deadline,
-                TcpStream::connect(std::env::var("AE_CHANNEL_NOISE_ADDRESS").unwrap()),
-            )
-            .await
-            .unwrap()
-            .unwrap(),
+            Session::spawn(connection, budget.clone(), Config::default()).unwrap(),
             Role::Initiator,
+            None,
+            None,
         )
     } else {
         assert_eq!(role, "responder");
-        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        std::fs::write(ready, listener.local_addr().unwrap().port().to_string()).unwrap();
+        let router = Router::new(ae_channels::routing::Config::default()).unwrap();
+        let listener = Listener::bind(
+            "127.0.0.1:0".parse().unwrap(),
+            router.clone(),
+            budget.clone(),
+            Intake::new(2).unwrap(),
+            ae_channels::listener::Config::default(),
+        )
+        .unwrap();
+        let Message::ChannelOpen(open) = codec::decode(&messages[0], Limits::default()).unwrap()
+        else {
+            panic!("first catalog message must open a channel")
+        };
+        let mut registration = router
+            .register(Key::Open {
+                responder: open.responder.try_into().unwrap(),
+                initiator: Initiator::Exact(open.initiator.try_into().unwrap()),
+                port: listener.local_addr().port(),
+            })
+            .unwrap();
+        std::fs::write(ready, listener.local_addr().port().to_string()).unwrap();
+        let request = timeout_at(deadline, registration.receive())
+            .await
+            .unwrap()
+            .unwrap();
+        let attached = timeout_at(deadline, registration.accept(request).unwrap().wait())
+            .await
+            .unwrap()
+            .unwrap();
         (
-            timeout_at(deadline, listener.accept())
-                .await
-                .unwrap()
-                .unwrap()
-                .0,
+            attached.session,
             Role::Responder,
+            Some(listener),
+            Some(attached.first),
         )
     };
-    let connection = Connection::handshake(socket, role, b"", Limits::default(), deadline)
-        .await
-        .unwrap();
-    println!(
-        "CHANNEL_HASH {}",
-        hex::encode(connection.handshake_hash().unwrap())
-    );
-    let budget = Budget::new(4 * 1024 * 1024, 4 * 1024 * 1024).unwrap();
-    let mut session = Session::spawn(connection, budget.clone(), Config::default()).unwrap();
+    println!("CHANNEL_HASH {}", hex::encode(session.handshake_hash()));
     let sender = session.sender();
-    let messages = messages();
     for wire in &messages {
         let message = codec::decode(wire, Limits::default()).unwrap();
         if role == Role::Initiator {
@@ -126,14 +153,15 @@ async fn native_channel_loopback_worker() {
                 wire
             );
         } else {
-            assert_eq!(
+            let received = if let Some(first) = first.take() {
+                first
+            } else {
                 timeout_at(deadline, session.receive())
                     .await
                     .unwrap()
                     .unwrap()
-                    .bytes(),
-                wire
-            );
+            };
+            assert_eq!(received.bytes(), wire);
             sender
                 .try_send(&message, deadline)
                 .unwrap()
@@ -165,6 +193,14 @@ async fn native_channel_loopback_worker() {
         );
     }
     session.shutdown().await;
+    if let Some(listener) = listener {
+        assert_eq!(listener.stats().handed_off, 1);
+        assert_eq!(
+            listener.shutdown().await,
+            ae_channels::listener::Error::Requested
+        );
+        println!("CHANNEL_LISTENER routed");
+    }
     assert!(!sender.is_running());
     assert_eq!(budget.available(), (4 * 1024 * 1024, 4 * 1024 * 1024));
     println!("CHANNEL_MESSAGES 56");

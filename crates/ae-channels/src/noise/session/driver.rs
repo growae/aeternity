@@ -69,6 +69,8 @@ pub(super) struct Driver {
     budget: Budget,
     config: Config,
     limits: Limits,
+    // Listener intake leases retire after socket, crypto and worker allocations.
+    _retained: Option<Box<dyn Send>>,
     // Publish terminal status only after dropping socket, crypto and worker-owned
     // queues/credits, including abort before run() is ever polled.
     terminal: Terminal,
@@ -85,6 +87,7 @@ impl Driver {
         budget: Budget,
         config: Config,
         limits: Limits,
+        retained: Option<Box<dyn Send>>,
     ) -> Self {
         Self {
             socket,
@@ -98,6 +101,7 @@ impl Driver {
             budget,
             config,
             limits,
+            _retained: retained,
             terminal: Terminal {
                 shared,
                 reason: Error::Aborted,

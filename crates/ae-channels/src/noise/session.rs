@@ -97,6 +97,18 @@ impl Default for Config {
         }
     }
 }
+impl Config {
+    pub(crate) fn validate(self) -> Result<(), Error> {
+        if !(1..=65_536).contains(&self.queued_messages)
+            || !(1..=65_536).contains(&self.incoming_messages)
+            || self.frame_timeout.is_zero()
+            || Instant::now().checked_add(self.frame_timeout).is_none()
+        {
+            return Err(Error::Configuration);
+        }
+        Ok(())
+    }
+}
 
 pub struct Received {
     frame: Frame,
@@ -117,6 +129,7 @@ impl Received {
 
 struct Shared {
     live: AtomicBool,
+    handshake_hash: [u8; 64],
     generation: Generation,
     stop: watch::Sender<bool>,
     terminal: watch::Sender<Option<Error>>,
@@ -210,13 +223,15 @@ pub struct Session {
 }
 impl Session {
     pub fn spawn(connection: Connection, budget: Budget, config: Config) -> Result<Self, Error> {
-        if !(1..=65_536).contains(&config.queued_messages)
-            || !(1..=65_536).contains(&config.incoming_messages)
-            || config.frame_timeout.is_zero()
-            || Instant::now().checked_add(config.frame_timeout).is_none()
-        {
-            return Err(Error::Configuration);
-        }
+        Self::spawn_retained(connection, budget, config, None)
+    }
+    pub(crate) fn spawn_retained(
+        connection: Connection,
+        budget: Budget,
+        config: Config,
+        retained: Option<Box<dyn Send>>,
+    ) -> Result<Self, Error> {
+        config.validate()?;
         let runtime = tokio::runtime::Handle::try_current().map_err(|_| Error::Configuration)?;
         let (socket, crypto, limits) = connection.into_parts()?;
         let (queue, commands) = mpsc::channel(config.queued_messages);
@@ -225,6 +240,7 @@ impl Session {
         let (terminal, status) = watch::channel(None);
         let shared = Arc::new(Shared {
             live: AtomicBool::new(true),
+            handshake_hash: *crypto.handshake_hash(),
             generation: Generation(Arc::new(())),
             stop,
             terminal,
@@ -236,7 +252,7 @@ impl Session {
             limits,
         };
         let driver = driver::Driver::new(
-            socket, crypto, commands, publish, stopping, shared, budget, config, limits,
+            socket, crypto, commands, publish, stopping, shared, budget, config, limits, retained,
         );
         let task = runtime.spawn(driver.run());
         Ok(Self {
@@ -248,6 +264,9 @@ impl Session {
     }
     pub fn sender(&self) -> Sender {
         self.sender.clone()
+    }
+    pub fn handshake_hash(&self) -> &[u8; 64] {
+        &self.sender.shared.handshake_hash
     }
     pub fn generation(&self) -> &Generation {
         self.sender.generation()
