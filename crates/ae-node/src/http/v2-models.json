@@ -862,6 +862,20 @@
     },
     "GetPendingTransactions:200": {
       "$ref": "#/definitions/GenericTxs"
+    },
+    "GetCheckTxInPool:200": {
+      "type": "object",
+      "properties": {
+        "status": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "status"
+      ]
+    },
+    "GetCheckTxInPool:404": {
+      "$ref": "#/definitions/Error"
     }
   }
 }

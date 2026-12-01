@@ -91,3 +91,16 @@ impl<S: Read + Send + Sync + 'static> Source for Repository<S> {
             .dry_run_view(&ae_chain::dry_run::Selector::Hash(hash))
     }
 }
+
+impl<S: Read + Send + Sync + 'static> super::check::PoolSource for Repository<S> {
+    fn pool_transaction(
+        &mut self,
+        hash: Hash256,
+    ) -> Result<Option<(ae_mempool::pool::Location, Arc<ae_mempool::pool::Signed>)>, Self::Error>
+    {
+        let stored = Stored::load(self.snapshot.repository().clone())?;
+        Ok(stored
+            .find_transaction(hash)?
+            .map(|(location, tx)| (location, Arc::new(tx))))
+    }
+}

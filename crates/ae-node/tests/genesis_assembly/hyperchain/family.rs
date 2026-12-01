@@ -944,3 +944,6 @@ async fn application_metrics_outlive_hyperchain_connections_in_all_modes() {
         metrics_settings::Metrics::assert_registry_joined(&client);
     }
 }
+
+#[path = "family/check_transaction.rs"]
+mod check_transaction;

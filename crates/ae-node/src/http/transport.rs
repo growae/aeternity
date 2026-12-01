@@ -373,6 +373,7 @@ fn plan_routed_checked(
             profile: super::dry_run::Profile::Internal,
             ..
         } | Operation::Construction { .. }
+            | Operation::CheckTransaction { .. }
     ) || matches!(operation, Operation::Internal { operation, .. } if operation.debug())
     {
         authorize_internal()?;
@@ -426,6 +427,15 @@ pub(super) fn dispatch(
     result: Result<serde_json::Value, Response>,
 ) -> Response {
     match (plan, result) {
+        (Ok((Operation::CheckTransaction { v3, .. }, strings)), result) => {
+            super::check_transaction::finish(
+                result
+                    .map(|body| Response::json(200, body))
+                    .unwrap_or_else(|r| r),
+                v3,
+                strings,
+            )
+        }
         (Ok((Operation::DeleteTransaction(_), _)), result) => super::delete_transaction::finish(
             result
                 .map(|body| Response::json(200, body))
@@ -649,6 +659,22 @@ async fn respond(
     let mut construction_pool_credits = None;
     let mut internal_update = None;
     let result = match &plan {
+        Ok((Operation::CheckTransaction { hash, v3 }, strings)) => {
+            let result = tokio::select! {
+                result=super::check_transaction::query(parent,config,posts,dry_service,hash.clone(),*v3,*strings)=>result,
+                _=input.monitor(stream,config.header_bytes)=>Err(Response::empty(400)),
+            };
+            match result {
+                Ok((reply, receipt)) => {
+                    internal_update = reply.update;
+                    post_credits = reply.credits;
+                    dry_receipt = receipt;
+                    rendered = Some(reply.response);
+                    Err(Response::unavailable(false))
+                }
+                Err(response) => Err(response),
+            }
+        }
         Ok((Operation::DeleteTransaction(hash), _)) => {
             match super::delete_transaction::query(parent, config, posts, hash.clone()).await {
                 Ok(reply) => {

@@ -407,3 +407,6 @@ mod native;
 mod policy;
 #[path = "dry_run_pipeline_service/repository.rs"]
 mod repository;
+
+#[path = "dry_run_pipeline_service/check.rs"]
+mod check;

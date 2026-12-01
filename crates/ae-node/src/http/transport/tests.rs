@@ -690,6 +690,7 @@ fn original_full_router_groups_match_every_implemented_route_without_exposing_ot
         "GetNodeBeneficiary",
         "GetPendingTransactions",
         "DeleteTxFromMempool",
+        "GetCheckTxInPool",
         "GetStatus",
         "GetSyncStatus",
         "PostTransaction",
@@ -704,13 +705,13 @@ fn original_full_router_groups_match_every_implemented_route_without_exposing_ot
         .into_iter()
         .flat_map(|v| fixture["tables"][v].as_array().unwrap())
         .collect();
-    assert_eq!(implemented.len(), 75);
+    assert_eq!(implemented.len(), 76);
     assert_eq!(
         catalog
             .iter()
             .filter(|op| implemented.contains(&op["id"].as_str().unwrap()))
             .count(),
-        140
+        142
     );
     assert_eq!(fixture["rows"].as_array().unwrap().len(), 280);
     let mut checked = 0;
@@ -1676,3 +1677,6 @@ fn operator_peer_count_is_v3_internal_without_debug_gate_and_keeps_preflight_ord
         );
     }
 }
+
+#[path = "tests/pool_check.rs"]
+mod pool_check;

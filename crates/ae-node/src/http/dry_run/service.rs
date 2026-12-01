@@ -191,60 +191,71 @@ impl Service {
         let service = self.clone();
         let profile = request.profile;
         reservation
-            .submit(request, move |_| {
-                let bound = &service.bound;
-                let captured = service.snapshots.view().map_err(|e| match e {
-                    snapshots::Error::Repository(e) => e,
-                    _ => repo::Error::ResourceLimit,
-                })?;
-                bound.execution.with_config(|base| {
-                    let network = Arc::new(base.network.clone());
-                    let snapshot = execution::snapshot(
-                        captured.value,
-                        &bound.identity,
-                        &network,
-                        execution::Config {
-                            maximum_history_headers: service.config.maximum_history_headers,
-                            configured_block_gas_limit: bound.gas_limit.clone(),
-                            aevm: base.aevm.cloned(),
-                            ..Default::default()
-                        },
-                    )?;
-                    let source = pipeline::repository::Repository::new(
-                        snapshot,
-                        network,
-                        service.config.maximum_signaling_headers,
-                    )?;
-                    let order = base.fate.as_ref().expect("configured FATE").order;
-                    let state = ae_state::transport::Config {
-                        existing_name_status_atoms: base.channel_state_atoms,
-                        ..Default::default()
-                    };
-                    Ok(pipeline::Captured::new(
-                        source,
-                        worker::Parameters {
-                            execution: base,
-                            preparation: Default::default(),
-                            state,
-                            overlays: Default::default(),
-                            node_decode: Default::default(),
-                            rendering: Default::default(),
-                            reporting_floor: None,
-                        },
-                        super::Config {
-                            profile,
-                            gas_limit: &0.into(),
-                            existing_keys: &service.config.existing_keys,
-                            order,
-                            state,
-                            limits: Default::default(),
-                        },
-                        Default::default(),
-                    )
-                    .with_configuration(bound.settings.clone()))
-                })
-            })
+            .submit(request, move |_| service.capture(profile))
             .map_err(admission_error)
+    }
+    pub fn submit_check(
+        &self,
+        reservation: pipeline::Reservation,
+        hash: ae_types::Hash256,
+    ) -> Result<admission::Ticket<pipeline::Completed<Source>>, Response> {
+        let service = self.clone();
+        reservation
+            .submit_check(hash, move |_| service.capture(super::Profile::Internal))
+            .map_err(admission_error)
+    }
+    fn capture(&self, profile: super::Profile) -> Result<pipeline::Captured<Source>, repo::Error> {
+        let bound = &self.bound;
+        let captured = self.snapshots.view().map_err(|e| match e {
+            snapshots::Error::Repository(e) => e,
+            _ => repo::Error::ResourceLimit,
+        })?;
+        bound.execution.with_config(|base| {
+            let network = Arc::new(base.network.clone());
+            let snapshot = execution::snapshot(
+                captured.value,
+                &bound.identity,
+                &network,
+                execution::Config {
+                    maximum_history_headers: self.config.maximum_history_headers,
+                    configured_block_gas_limit: bound.gas_limit.clone(),
+                    aevm: base.aevm.cloned(),
+                    ..Default::default()
+                },
+            )?;
+            let source = pipeline::repository::Repository::new(
+                snapshot,
+                network,
+                self.config.maximum_signaling_headers,
+            )?;
+            let order = base.fate.as_ref().expect("configured FATE").order;
+            let state = ae_state::transport::Config {
+                existing_name_status_atoms: base.channel_state_atoms,
+                ..Default::default()
+            };
+            Ok(pipeline::Captured::new(
+                source,
+                worker::Parameters {
+                    execution: base,
+                    preparation: Default::default(),
+                    state,
+                    overlays: Default::default(),
+                    node_decode: Default::default(),
+                    rendering: Default::default(),
+                    reporting_floor: None,
+                },
+                super::Config {
+                    profile,
+                    gas_limit: &0.into(),
+                    existing_keys: &self.config.existing_keys,
+                    order,
+                    state,
+                    limits: Default::default(),
+                },
+                Default::default(),
+            )
+            .with_configuration(bound.settings.clone()))
+        })
     }
 }
 pub(in crate::http) fn admission_error(error: admission::Error) -> Response {

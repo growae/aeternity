@@ -62,6 +62,7 @@ struct Policies {
     reporting: Option<ReportingFloor>,
     metering: Option<Metering>,
     heap: Option<usize>,
+    pool_check: bool,
 }
 struct Completion {
     native: Option<dry_run::Control>,
@@ -235,6 +236,7 @@ fn prepare<A: NodeReader + Clone, C: NodeReader + Clone>(
         reporting,
         metering,
         heap: native_heap,
+        pool_check,
     } = policies;
     let deferred_reporting = reporting.is_some();
     let metering_expected = metering.is_some()
@@ -339,6 +341,7 @@ fn prepare<A: NodeReader + Clone, C: NodeReader + Clone>(
         core_notification: completion.is_some(),
         native_heap,
         metering_notification: metering_expected,
+        pool_check,
     };
     let (bytes, controls) = codec::capture(&job, process.input_bytes)?;
     let broker = Broker {

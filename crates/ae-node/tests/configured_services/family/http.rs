@@ -1134,3 +1134,6 @@ async fn http_owner_drop_closes_listener_and_parent_without_claiming_a_root_rece
     .await;
     assert!(TcpStream::connect(address).await.is_err());
 }
+
+#[path = "http/check_transaction.rs"]
+mod check_transaction;

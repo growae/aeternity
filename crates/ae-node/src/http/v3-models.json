@@ -2472,6 +2472,17 @@
       "required": [
         "staking"
       ]
+    },
+    "CheckTxInPoolResponse": {
+      "type": "object",
+      "properties": {
+        "status": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "status"
+      ]
     }
   },
   "operations": {
@@ -2875,6 +2886,12 @@
       "$ref": "#/definitions/Error"
     },
     "DeleteTxFromMempool:404": {
+      "$ref": "#/definitions/Error"
+    },
+    "GetCheckTxInPool:200": {
+      "$ref": "#/definitions/CheckTxInPoolResponse"
+    },
+    "GetCheckTxInPool:404": {
       "$ref": "#/definitions/Error"
     }
   }

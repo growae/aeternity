@@ -9,6 +9,7 @@ use ae_vm_fate::maps::order::Otp26;
 use serde_json::{Value, json};
 use std::{collections::BTreeSet, io::Write, sync::Arc};
 
+pub mod check;
 pub mod configuration;
 pub mod repository;
 
@@ -552,6 +553,7 @@ fn run<S: Source>(
                     reporting: captured.reporting.take(),
                     heap: native_heap,
                     metering: captured.metering.take(),
+                    pool_check: false,
                 },
             )
         })

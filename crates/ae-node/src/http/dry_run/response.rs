@@ -272,3 +272,30 @@ pub fn body<A, C>(
     }
     Ok(out)
 }
+
+// GetCheckTxInPool matches the original core result, before dry_run_results.
+// A call object or non-atom error misses its try/of branches and becomes 500.
+pub(crate) fn pool_check<A, C>(output: &dry_run::Output<A, C>) -> Result<Value, Error> {
+    let [item] = output.results.as_slice() else {
+        return Ok(json!({"reason":"Internal server error"}));
+    };
+    let status = match &item.result {
+        Ok(success) if success.call.is_none() => Some("includable"),
+        Ok(_) => None,
+        Err(failure) if failure.is_native() => Some("crash"),
+        Err(batch::Failure::GasLimitExceeded) => Some("gas_limit_exceeded"),
+        Err(batch::Failure::Transaction(error)) => {
+            if matches!(error.as_ref(), transactions::Error::NotAllowedToPayFor(_)) {
+                None
+            } else {
+                let reason = transactions::reasons::transaction(error).ok_or(Error::NativeShape)?;
+                (!reason.tuple).then_some(reason.tag)
+            }
+        }
+        Err(_) => return Err(Error::NativeShape),
+    };
+    Ok(match status {
+        Some(status) => json!({"status":status}),
+        None => json!({"reason":"Internal server error"}),
+    })
+}

@@ -155,6 +155,10 @@ pub(super) fn integers_as_strings(value: &mut Value) {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum Operation {
     DeleteTransaction(Vec<u8>),
+    CheckTransaction {
+        hash: Vec<u8>,
+        v3: bool,
+    },
     Internal {
         operation: super::internal::Operation,
         v3: bool,
@@ -230,6 +234,18 @@ pub(super) fn route(path: &str, config: &Config) -> Option<(bool, Operation)> {
         _ => return None,
     };
     let suffix: Vec<_> = suffix.iter().map(Vec::as_slice).collect();
+    if config.target == Target::Internal
+        && (config.groups.contains("internal") || config.groups.contains("debug"))
+        && let [b"debug", b"check-tx", b"pool", hash] = suffix.as_slice()
+    {
+        return Some((
+            v3,
+            Operation::CheckTransaction {
+                hash: hash.to_vec(),
+                v3,
+            },
+        ));
+    }
     let dry_run = match (config.target, suffix.as_slice()) {
         (Target::External, [b"dry-run"]) if enabled("dry-run") => {
             Some(super::dry_run::Profile::Public)

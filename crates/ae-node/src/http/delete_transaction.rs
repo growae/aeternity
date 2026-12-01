@@ -10,7 +10,7 @@ use serde_json::{Value, json};
 #[cfg(test)]
 mod tests;
 
-fn decode(raw: &[u8]) -> Result<Hash256, Response> {
+pub(super) fn decode(raw: &[u8]) -> Result<Hash256, Response> {
     // A checked 32-byte base58 value cannot need this many characters. Reject
     // excess length before quadratic base58 conversion, with the native error.
     let decoded = (raw.len() <= 128)

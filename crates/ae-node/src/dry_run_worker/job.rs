@@ -79,10 +79,11 @@ pub(super) struct Job {
     pub core_notification: bool,
     pub native_heap: Option<usize>,
     pub metering_notification: bool,
+    pub pool_check: bool,
 }
 impl Wire for Job {
     fn put(&self, e: &mut Encoder) -> Result<(), Error> {
-        e.raw(b"AED7")?;
+        e.raw(b"AED8")?;
         e.raw(crate::release::BUILD.as_bytes())?;
         self.state.put(e)?;
         self.funding.put(e)?;
@@ -99,10 +100,11 @@ impl Wire for Job {
         self.output_bytes.put(e)?;
         self.core_notification.put(e)?;
         self.native_heap.put(e)?;
-        self.metering_notification.put(e)
+        self.metering_notification.put(e)?;
+        self.pool_check.put(e)
     }
     fn get(d: &mut Decoder<'_>) -> Result<Self, Error> {
-        if d.raw(4)? != b"AED7" || d.raw(64)? != crate::release::BUILD.as_bytes() {
+        if d.raw(4)? != b"AED8" || d.raw(64)? != crate::release::BUILD.as_bytes() {
             return Err(Error::Invalid);
         }
         Ok(Self {
@@ -122,6 +124,7 @@ impl Wire for Job {
             core_notification: Wire::get(d)?,
             native_heap: Wire::get(d)?,
             metering_notification: Wire::get(d)?,
+            pool_check: Wire::get(d)?,
         })
     }
 }
@@ -490,6 +493,9 @@ pub(super) fn execute<R: std::io::Read, W: std::io::Write>(
         crate::http::dry_run::Profile::Internal
     };
     let render = |floor: Option<&ae_types::Unsigned>| {
+        if job.pool_check {
+            return crate::http::dry_run::response::pool_check(&output);
+        }
         crate::http::dry_run::response::body(
             &output,
             profile,
@@ -572,6 +578,7 @@ mod tests {
             core_notification: false,
             native_heap: None,
             metering_notification: false,
+            pool_check: false,
         };
         let (bytes, controls) = super::super::codec::capture(&job, 8192).unwrap();
         assert_eq!(controls.len(), 1);

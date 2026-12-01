@@ -124,6 +124,7 @@ async fn live_dry_runs_share_runtime_state_without_mutating_chain_or_pool() {
         before
     );
     let generation = workers.status().admission_generation;
+    let command_generation = h.commands().unwrap().number;
     workers
         .restart(ae_sync::runtime::workers::Child::Admission, generation)
         .unwrap()
@@ -131,7 +132,12 @@ async fn live_dry_runs_share_runtime_state_without_mutating_chain_or_pool() {
         .await
         .unwrap();
     within(async {
-        while !h.status().ready || workers.status().admission_generation <= generation {
+        // Child replacement completes before the parent restarts dependent
+        // services. Observe that new parent generation before issuing HTTP.
+        while !h.status().ready
+            || workers.status().admission_generation <= generation
+            || h.commands().is_none_or(|c| c.number <= command_generation)
+        {
             h.changed().await.unwrap();
         }
     })

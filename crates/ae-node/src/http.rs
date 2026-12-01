@@ -10,6 +10,7 @@ mod accounts;
 mod beneficiary;
 mod blocks;
 mod channels;
+mod check_transaction;
 mod commitment;
 mod configured;
 pub mod construction;
