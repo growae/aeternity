@@ -12,6 +12,7 @@ static NEXT: AtomicU64 = AtomicU64::new(0);
 mod consensus_switch;
 mod query;
 mod query_forks;
+mod query_supply;
 struct Temporary(std::path::PathBuf);
 impl Drop for Temporary {
     fn drop(&mut self) {

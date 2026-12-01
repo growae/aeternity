@@ -44,6 +44,35 @@ impl Default for Limits {
         }
     }
 }
+impl Limits {
+    // Peak query-owned memory, not cumulative I/O. The 128-nibble traversal
+    // bound in tree supply caps both live iterator stacks (account + queries).
+    // Include overlapping node/object/record buffers, borrowed and owned RLP
+    // metadata, partial large integers, headers and fixed traversal overhead.
+    // Rendering/transport credit is supplied separately by the service caller.
+    pub fn retained_weight(&self, config: &repo::ReadConfig) -> Result<usize, Error> {
+        let integer = self
+            .reads
+            .node_bytes
+            .max(self.reads.value_bytes)
+            .max(self.integer_bytes)
+            .checked_add(16)
+            .ok_or(Error::ResourceLimit)?;
+        [
+            (1usize, config.header_read_weight()?),
+            (16, self.reads.node_bytes),
+            (16, self.reads.value_bytes),
+            (512, self.reads.rlp.max_items),
+            (24, integer),
+            (1, 8 << 20),
+        ]
+        .into_iter()
+        .try_fold(0usize, |n, (count, bytes)| {
+            n.checked_add(count.checked_mul(bytes).ok_or(Error::ResourceLimit)?)
+                .ok_or(Error::ResourceLimit)
+        })
+    }
+}
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Reply {
     pub key: Hash256,
@@ -123,6 +152,7 @@ pub fn at_height<S: Read>(
         let guarded = Guard {
             source: source.source().clone(),
             tick: &tick,
+            rlp: limits.reads.rlp,
         };
         let view = View::load_with_config(
             point::source(guarded, limits.reads),
@@ -240,12 +270,14 @@ fn record<S: Read>(view: &View<S>, hash: Hash256, limits: Limits) -> Result<Opti
 struct Guard<'a, S> {
     source: S,
     tick: &'a dyn Fn() -> Result<(), Error>,
+    rlp: rlp::DecodeLimits,
 }
 impl<S: Clone> Clone for Guard<'_, S> {
     fn clone(&self) -> Self {
         Self {
             source: self.source.clone(),
             tick: self.tick,
+            rlp: self.rlp,
         }
     }
 }
@@ -267,7 +299,15 @@ impl<S: Read> Read for Guard<'_, S> {
     }
     fn get_bounded(&self, key: &[u8], bytes: usize) -> Result<Option<Vec<u8>>, repo::Error> {
         (self.tick)().map_err(|_| repo::Error::ResourceLimit)?;
-        self.source.get_bounded(key, bytes)
+        let value = self.source.get_bounded(key, bytes)?;
+        if matches!(key, repo::IDENTITY | repo::STATUS | repo::GC_STATE)
+            && let Some(raw) = &value
+        {
+            // Metadata decoders use their ordinary schema routines. Enforce
+            // this query's RLP work budget before those routines allocate.
+            rlp::decode_with_limits(raw, self.rlp).map_err(|e| repo::Error::Trie(e.into()))?;
+        }
+        Ok(value)
     }
     fn prefix(&self, _: &[u8], _: usize) -> Result<repo::Entries, repo::Error> {
         Err(repo::Error::ResourceLimit)

@@ -10,6 +10,22 @@ fn fixtures() -> Json {
 }
 
 #[test]
+fn supply_rejects_oversized_traversal_keys_without_a_partial_sum() {
+    let mut fixture = fixtures()["rows"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["name"] == "account")
+        .unwrap()
+        .clone();
+    fixture["entries"]["accounts"][0]["key"] = Json::String(hex::encode([1u8; 65]));
+    assert_eq!(
+        trees(&fixture).sum_total_coin(|| Ok::<_, ()>(())),
+        Err(ae_state::supply::Error::Tree(ae_trie::Error::ResourceLimit))
+    );
+}
+
+#[test]
 fn supply_object_decoding_respects_the_callers_rlp_work_limit() {
     let mut fixture = fixtures()["rows"]
         .as_array()

@@ -10,6 +10,7 @@ impl<S: NodeReader> Trie<S> {
             stack: vec![(Vec::new(), self.root_reference())],
             options,
             failed: false,
+            key_limit: None,
         }
     }
 
@@ -159,8 +160,20 @@ pub struct TrieIterator<'a, S> {
     stack: Vec<(Vec<u8>, Reference)>,
     options: IteratorOptions,
     failed: bool,
+    key_limit: Option<usize>,
 }
 impl<S: NodeReader> TrieIterator<'_, S> {
+    // An operational bound, unlike max_nibbles (which filters results).
+    // Failing a traversal must never look like the end of a complete scan.
+    pub fn with_key_limit(mut self, nibbles: usize) -> Self {
+        self.key_limit = Some(nibbles);
+        self
+    }
+    fn fail_limit(&mut self) -> Option<Result<(Nibbles, Value), Error>> {
+        self.failed = true;
+        self.stack.clear();
+        Some(Err(Error::ResourceLimit))
+    }
     fn accepted(&self, key: &[u8]) -> bool {
         self.options
             .after
@@ -181,6 +194,9 @@ impl<S: NodeReader> Iterator for TrieIterator<'_, S> {
             return None;
         }
         while let Some((mut path, reference)) = self.stack.pop() {
+            if self.key_limit.is_some_and(|n| path.len() > n) {
+                return self.fail_limit();
+            }
             // Seek past whole subtrees below an exclusive cursor. A prefix of
             // the cursor still needs traversal to find its later descendants.
             if self.options.after.as_ref().is_some_and(|after| {
@@ -209,16 +225,27 @@ impl<S: NodeReader> Iterator for TrieIterator<'_, S> {
             match node {
                 Node::Empty => {}
                 Node::Leaf { path: tail, value } => {
+                    if self.key_limit.is_some_and(|n| tail.len() > n - path.len()) {
+                        return self.fail_limit();
+                    }
                     path.extend(tail);
                     if self.accepted(&path) {
                         return Some(Ok((Nibbles(path), value)));
                     }
                 }
                 Node::Extension { path: tail, child } => {
+                    if self.key_limit.is_some_and(|n| tail.len() > n - path.len()) {
+                        return self.fail_limit();
+                    }
                     path.extend(tail);
                     self.stack.push((path, Reference::Hash(child)));
                 }
                 Node::Branch { children, value } => {
+                    if self.key_limit == Some(path.len())
+                        && children.iter().any(|child| !child.is_empty())
+                    {
+                        return self.fail_limit();
+                    }
                     for (n, child) in children.into_iter().enumerate().rev() {
                         if !child.is_empty() {
                             let mut next = path.clone();

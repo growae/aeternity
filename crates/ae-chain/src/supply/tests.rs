@@ -232,6 +232,28 @@ fn base(height: u64) -> Value {
 }
 
 #[test]
+fn supply_peak_memory_fits_default_worker_and_rejects_weight_overflow() {
+    let limits = Limits::default();
+    let config = repo::ReadConfig::default();
+    let weight = limits.retained_weight(&config).unwrap();
+    assert!(weight + (1 << 20) < 128 << 20, "weight={weight}");
+    assert!(weight < limits.reads.read_bytes);
+    let mut unbounded = limits;
+    unbounded.reads.node_bytes = usize::MAX;
+    assert_eq!(
+        unbounded.retained_weight(&config),
+        Err(Error::ResourceLimit)
+    );
+    assert_eq!(
+        limits.retained_weight(&repo::ReadConfig {
+            max_transactions: usize::MAX,
+            ..config
+        }),
+        Err(Error::ResourceLimit)
+    );
+}
+
+#[test]
 fn original_selected_supply_and_reward_outcomes_match_720_native_cases() {
     let data: Value = serde_json::from_str(include_str!(
         "../../tests/fixtures/erlang_token_supply_chain.json"

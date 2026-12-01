@@ -77,14 +77,14 @@ impl<A: NodeReader, S: NodeReader> Trees<A, S> {
         check()?;
         let mut sum = Supply::default();
         // Preserve original evaluation order: channels, auctions, accounts.
-        for row in self.channels.tree().iter() {
+        for row in self.channels.tree().iter().with_key_limit(128) {
             check()?;
             let (k, v) = row.map_err(Error::Tree)?;
             let channel = channels::Channel::deserialize(key(&k)?, &bytes(v, limits)?)
                 .map_err(Error::Channel)?;
             sum.channels = sum.channels.add(&channel.channel_amount);
         }
-        for row in self.names.tree().iter() {
+        for row in self.names.tree().iter().with_key_limit(128) {
             check()?;
             let (k, v) = row.map_err(Error::Tree)?;
             if k.as_slice().len() % 2 != 0 {
@@ -98,7 +98,7 @@ impl<A: NodeReader, S: NodeReader> Trees<A, S> {
                 sum.auctions = sum.auctions.add(&auction.bid);
             }
         }
-        for row in self.accounts.tree().iter() {
+        for row in self.accounts.tree().iter().with_key_limit(128) {
             check()?;
             let (k, v) = row.map_err(Error::Tree)?;
             let public_key = key(&k)?;
@@ -160,10 +160,15 @@ impl<A: NodeReader, S: NodeReader> Trees<A, S> {
             // Match the original batches of ten open queries and range ending
             // at the next oracle key. Orphan rows are not prefix-filtered. The
             // caller's checks also bound a nonadvancing native orphan range.
-            for row in self.oracles.tree().iter_with_options(IteratorOptions {
-                after: Some(after.clone()),
-                ..Default::default()
-            }) {
+            for row in self
+                .oracles
+                .tree()
+                .iter_with_options(IteratorOptions {
+                    after: Some(after.clone()),
+                    ..Default::default()
+                })
+                .with_key_limit(128)
+            {
                 check()?;
                 let (k, v) = row.map_err(Error::Tree)?;
                 if k.as_slice().len() % 2 != 0 {
