@@ -110,6 +110,9 @@ impl<S: Read> Snapshot<S> {
     pub fn repository(&self) -> &View<S> {
         &self.repository
     }
+    pub fn config(&self) -> &Config {
+        &self.config
+    }
     pub fn contract_view(&self, hash: Hash256) -> Result<Arc<ContractView<S>>, LookupError> {
         use crate::dry_run::Error as E;
         self.dry_run_view(&crate::dry_run::Selector::Hash(hash))

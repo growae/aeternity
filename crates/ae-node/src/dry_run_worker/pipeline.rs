@@ -19,6 +19,11 @@ pub trait Source: http::Source + Send + 'static {
     type Accounts: NodeReader + Clone + Send + Sync + 'static;
     type Cache: NodeReader + Clone + Send + Sync + 'static;
     type SelectionError: Send + 'static;
+    // Repository-backed sources select inside the disposable child. Borrowed
+    // callbacks remain available, but do not acquire the child's heap guard.
+    fn worker_selection(&self, _: Hash256) -> Option<super::repository::Selection> {
+        None
+    }
     fn select(
         &mut self,
         hash: Hash256,
@@ -251,6 +256,8 @@ pub struct Completed<S: Source> {
     // reader/configuration until the response owner releases its receipt.
     pub captured: Option<Captured<S>>,
     pub selected: Option<Selected<S>>,
+    // Owns the exact reader used by child selection through response release.
+    pub repository: Option<super::repository::Selection>,
     pub response: Result<Response, Error<S::Error, S::SelectionError>>,
 }
 
@@ -271,6 +278,7 @@ impl Reservation {
         self.reservation.submit_phased(move |control| {
             let mut captured = None;
             let mut selected = None;
+            let mut repository = None;
             let response = run(
                 &self.config,
                 request,
@@ -278,10 +286,12 @@ impl Reservation {
                 &control,
                 &mut captured,
                 &mut selected,
+                &mut repository,
             );
             Completed {
                 captured,
                 selected,
+                repository,
                 response,
             }
         })
@@ -397,6 +407,7 @@ fn run<S: Source>(
     control: &Control,
     retained: &mut Option<Captured<S>>,
     selected: &mut Option<Selected<S>>,
+    repository: &mut Option<super::repository::Selection>,
 ) -> Result<Response, Error<S::Error, S::SelectionError>> {
     let maximum = config.process.output_bytes;
     control.check().map_err(Error::Control)?;
@@ -493,22 +504,28 @@ fn run<S: Source>(
         None
     };
     control.check().map_err(Error::Control)?;
-    let view = match captured.source.select(prepared.top) {
-        Ok(v) => v,
-        Err(e) => {
-            if captured.native_timeout.is_some() {
-                control.finish_native().map_err(Error::Control)?;
+    let initial = if let Some(selection) = captured.source.worker_selection(prepared.top) {
+        *repository = Some(selection.clone());
+        super::Initial::Repository(selection)
+    } else {
+        let view = match captured.source.select(prepared.top) {
+            Ok(v) => v,
+            Err(e) => {
+                if captured.native_timeout.is_some() {
+                    control.finish_native().map_err(Error::Control)?;
+                }
+                if let Some(reason) = failure::selection(&e) {
+                    let (status, value) =
+                        failure::body(reason, maximum).map_err(|_| Error::Capacity)?;
+                    return finish(status, value, &request, parsed.strings, maximum);
+                }
+                return Err(Error::Selection(e));
             }
-            if let Some(reason) = failure::selection(&e) {
-                let (status, value) =
-                    failure::body(reason, maximum).map_err(|_| Error::Capacity)?;
-                return finish(status, value, &request, parsed.strings, maximum);
-            }
-            return Err(Error::Selection(e));
-        }
+        };
+        control.check().map_err(Error::Control)?;
+        *selected = Some(view.clone());
+        super::Initial::Selected(view)
     };
-    control.check().map_err(Error::Control)?;
-    *selected = Some(view.clone());
     let p = &captured.parameters;
     let input = super::http_request(prepared, captured.options.clone());
     let (bytes, broker) = p
@@ -516,7 +533,7 @@ fn run<S: Source>(
         .with_config(|execution| {
             super::prepare(
                 &config.process,
-                view,
+                initial,
                 input,
                 Parameters {
                     execution,

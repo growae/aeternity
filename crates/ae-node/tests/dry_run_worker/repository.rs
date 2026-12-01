@@ -140,7 +140,10 @@ async fn real_repository_reader_and_database_live_through_retained_worker_result
         panic!()
     };
     assert_eq!(result.roots, expected_roots);
-    assert_eq!(repo::Roots::of(&retained.value.broker.view.trees), roots);
+    assert_eq!(
+        repo::Roots::of(&retained.value.broker.view.as_ref().unwrap().trees),
+        roots
+    );
     assert_eq!(client.available().0, 0);
     drop(retained);
     assert!(weak.upgrade().is_none());

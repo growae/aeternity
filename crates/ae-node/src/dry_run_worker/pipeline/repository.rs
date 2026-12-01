@@ -75,6 +75,13 @@ impl<S: Read + Send + Sync + 'static> Source for Repository<S> {
     type Accounts = S;
     type Cache = S;
     type SelectionError = ae_hyperchain::chain::LookupError;
+    fn worker_selection(&self, hash: Hash256) -> Option<super::super::repository::Selection> {
+        Some(super::super::repository::Selection::capture(
+            &self.snapshot,
+            self.network.clone(),
+            hash,
+        ))
+    }
     fn select(
         &mut self,
         hash: Hash256,

@@ -170,6 +170,13 @@ pub fn process<E>(error: &ae_sync::dry_run::process::Error<E>) -> Option<&'stati
     }
 }
 pub fn worker(failure: &crate::dry_run_worker::Failure) -> Option<&str> {
+    match failure.kind {
+        crate::dry_run_worker::Kind::InvalidHash => return Some("Invalid hash provided"),
+        crate::dry_run_worker::Kind::StateGarbageCollected => {
+            return Some("Block state of given hash was garbage collected");
+        }
+        _ => {}
+    }
     (failure.kind == crate::dry_run_worker::Kind::BadCallRequest)
         .then_some(failure.native_reason.as_deref())
         .flatten()

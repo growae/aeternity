@@ -30,15 +30,46 @@ impl Wire for Input {
         }
     }
 }
+pub(super) enum State {
+    Selected {
+        roots: Box<ae_chain::repository::Roots>,
+        context: Context,
+    },
+    Repository(Arc<super::repository::Descriptor>),
+}
+impl Wire for State {
+    fn put(&self, e: &mut Encoder) -> Result<(), Error> {
+        match self {
+            Self::Selected { roots, context } => {
+                0_u8.put(e)?;
+                roots.put(e)?;
+                context.put(e)
+            }
+            Self::Repository(descriptor) => {
+                1_u8.put(e)?;
+                descriptor.as_ref().put(e)
+            }
+        }
+    }
+    fn get(d: &mut Decoder<'_>) -> Result<Self, Error> {
+        match u8::get(d)? {
+            0 => Ok(Self::Selected {
+                roots: Box::new(Wire::get(d)?),
+                context: Wire::get(d)?,
+            }),
+            1 => Ok(Self::Repository(Wire::get(d)?)),
+            _ => Err(Error::Invalid),
+        }
+    }
+}
 pub(super) struct Job {
-    pub roots: ae_chain::repository::Roots,
-    pub context: Context,
+    pub state: State,
     pub funding: Vec<core::Funding>,
     pub inputs: Vec<Input>,
     pub execution: Execution,
     pub options: core::Options,
     pub preparation: core::prepare::Limits,
-    pub state: ae_state::transport::Limits,
+    pub state_limits: ae_state::transport::Limits,
     pub atoms: Option<BTreeSet<Vec<u8>>>,
     pub overlays: ae_trie::OverlayLimits,
     pub node_decode: ae_codec::rlp::DecodeLimits,
@@ -51,16 +82,15 @@ pub(super) struct Job {
 }
 impl Wire for Job {
     fn put(&self, e: &mut Encoder) -> Result<(), Error> {
-        e.raw(b"AED6")?;
+        e.raw(b"AED7")?;
         e.raw(crate::release::BUILD.as_bytes())?;
-        self.roots.put(e)?;
-        self.context.put(e)?;
+        self.state.put(e)?;
         self.funding.put(e)?;
         self.inputs.put(e)?;
         self.execution.put(e)?;
         self.options.put(e)?;
         self.preparation.put(e)?;
-        self.state.put(e)?;
+        self.state_limits.put(e)?;
         self.atoms.put(e)?;
         self.overlays.put(e)?;
         self.node_decode.put(e)?;
@@ -72,18 +102,17 @@ impl Wire for Job {
         self.metering_notification.put(e)
     }
     fn get(d: &mut Decoder<'_>) -> Result<Self, Error> {
-        if d.raw(4)? != b"AED6" || d.raw(64)? != crate::release::BUILD.as_bytes() {
+        if d.raw(4)? != b"AED7" || d.raw(64)? != crate::release::BUILD.as_bytes() {
             return Err(Error::Invalid);
         }
         Ok(Self {
-            roots: Wire::get(d)?,
-            context: Wire::get(d)?,
+            state: Wire::get(d)?,
             funding: Wire::get(d)?,
             inputs: Wire::get(d)?,
             execution: Wire::get(d)?,
             options: Wire::get(d)?,
             preparation: Wire::get(d)?,
-            state: Wire::get(d)?,
+            state_limits: Wire::get(d)?,
             atoms: Wire::get(d)?,
             overlays: Wire::get(d)?,
             node_decode: Wire::get(d)?,
@@ -122,8 +151,10 @@ pub enum Kind {
     Preparation,
     Operational,
     BadCallRequest,
+    InvalidHash,
+    StateGarbageCollected,
 }
-super::codec::enumeration!(Kind{Interrupted=0,Capacity=1,NegativeBalance=2,Preparation=3,Operational=4,BadCallRequest=5});
+super::codec::enumeration!(Kind{Interrupted=0,Capacity=1,NegativeBalance=2,Preparation=3,Operational=4,BadCallRequest=5,InvalidHash=6,StateGarbageCollected=7});
 // Diagnostic is bounded Rust diagnostic text for operators, not an HTTP reason
 // or a replacement for a captured native exception rendering policy.
 #[derive(Debug)]
@@ -152,7 +183,7 @@ pub enum Reply {
 }
 impl Wire for Reply {
     fn put(&self, e: &mut Encoder) -> Result<(), Error> {
-        e.raw(b"AER3")?;
+        e.raw(b"AER4")?;
         e.raw(crate::release::BUILD.as_bytes())?;
         match self {
             Self::Done(v) => {
@@ -166,7 +197,7 @@ impl Wire for Reply {
         }
     }
     fn get(d: &mut Decoder<'_>) -> Result<Self, Error> {
-        if d.raw(4)? != b"AER3" || d.raw(64)? != crate::release::BUILD.as_bytes() {
+        if d.raw(4)? != b"AER4" || d.raw(64)? != crate::release::BUILD.as_bytes() {
             return Err(Error::Invalid);
         }
         match u8::get(d)? {
@@ -250,7 +281,13 @@ fn execute_core<R: std::io::Read, W: std::io::Write>(
             job.overlays,
         )
     };
-    let roots = &job.roots;
+    let State::Selected { roots, context } = &job.state else {
+        return Err(Box::new(Failure::new(
+            Stage::State,
+            Kind::Operational,
+            &"unresolved selection",
+        )));
+    };
     let trees = (|| -> Result<_, String> {
         Ok(Trees {
             accounts: Accounts::from_root(roots.state.accounts, source(0))
@@ -271,7 +308,7 @@ fn execute_core<R: std::io::Read, W: std::io::Write>(
         Err(e) => return Err(Box::new(Failure::new(Stage::State, Kind::Operational, &e))),
     };
     // Funding precedes request preparation, preserving native failure order.
-    let funded = match core::fund(trees, &job.context, &job.funding, &job.options) {
+    let funded = match core::fund(trees, context, &job.funding, &job.options) {
         Ok(v) => v,
         Err(e) => return Err(Box::new(Failure::execution(e))),
     };
@@ -301,7 +338,7 @@ fn execute_core<R: std::io::Read, W: std::io::Write>(
         .metered(enabled)
         .map_err(|e| Box::new(Failure::execution(e)))?;
     let state = ae_state::transport::Config {
-        limits: job.state,
+        limits: job.state_limits,
         existing_name_status_atoms: job.atoms.as_ref(),
     };
     let calls = job
@@ -377,14 +414,29 @@ fn execute_core<R: std::io::Read, W: std::io::Write>(
     Ok(output)
 }
 pub(super) fn execute<R: std::io::Read, W: std::io::Write>(
-    job: Job,
+    mut job: Job,
     session: Arc<std::sync::Mutex<ae_sync::dry_run::process::wire::Session<R, W>>>,
     guard: &ae_worker_heap::Guard,
 ) -> Result<Reply, super::ServeError> {
     let heap = guard
         .begin_native(job.native_heap)
         .map_err(super::ServeError::Heap)?;
-    let output = execute_core(&job, session.clone());
+    let output = (|| {
+        if let State::Repository(descriptor) = &job.state {
+            job.state = super::repository::select(descriptor, session.clone(), &mut job.execution)
+                .map_err(|e| {
+                    let kind = match e {
+                        ae_chain::dry_run::Error::InvalidHash => Kind::InvalidHash,
+                        ae_chain::dry_run::Error::StateGarbageCollected => {
+                            Kind::StateGarbageCollected
+                        }
+                        _ => Kind::Operational,
+                    };
+                    Box::new(Failure::new(Stage::State, kind, &e))
+                })?;
+        }
+        execute_core(&job, session.clone())
+    })();
     drop(heap);
     if job.core_notification {
         let reply = session
@@ -465,18 +517,20 @@ mod tests {
             Execution::capture(&ae_execution::transactions::Config::primitives(&network));
         execution.control = Some(ae_types::work::Control::new(|| false));
         let job = Job {
-            roots: ae_chain::repository::Roots {
-                state: Default::default(),
-                names: None,
-                oracles: None,
+            state: State::Selected {
+                roots: Box::new(ae_chain::repository::Roots {
+                    state: Default::default(),
+                    names: None,
+                    oracles: None,
+                }),
+                context: Context::transaction(0, ae_protocol::Protocol::Roma),
             },
-            context: Context::transaction(0, ae_protocol::Protocol::Roma),
             funding: vec![],
             inputs: vec![],
             execution,
             options: Default::default(),
             preparation: Default::default(),
-            state: Default::default(),
+            state_limits: Default::default(),
             atoms: None,
             overlays: Default::default(),
             node_decode: Default::default(),
@@ -502,7 +556,7 @@ mod tests {
             assert!(super::super::codec::decode_with::<Job>(&changed, Some(&resolver)).is_err());
             assert_eq!(calls.get(), 0);
         }
-        let old = [b"AED5".as_slice(), &bytes[68..]].concat();
+        let old = [b"AED6".as_slice(), &bytes[68..]].concat();
         assert!(super::super::codec::decode_with::<Job>(&old, Some(&resolver)).is_err());
         assert_eq!(calls.get(), 0);
     }
@@ -526,7 +580,7 @@ mod tests {
             changed[position] ^= 1;
             assert!(super::super::codec::decode::<Reply>(&changed).is_err());
         }
-        let old = [b"AER2".as_slice(), &bytes[68..]].concat();
+        let old = [b"AER3".as_slice(), &bytes[68..]].concat();
         assert!(super::super::codec::decode::<Reply>(&old).is_err());
     }
 }

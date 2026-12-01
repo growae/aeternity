@@ -142,7 +142,10 @@ async fn compare(row: &J, profile: &J, client: &admission::Client) -> usize {
                             .status
                             .success()
                     );
-                    assert_eq!(retained.value.broker.view.trees.roots(), original);
+                    assert_eq!(
+                        retained.value.broker.view.as_ref().unwrap().trees.roots(),
+                        original
+                    );
                     assert_eq!(client.available().0, 0);
                     assert!(weak.upgrade().is_some());
                     let reply =

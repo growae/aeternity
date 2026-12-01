@@ -17,8 +17,8 @@ async fn worker_rejects_older_and_mismatched_builds_before_state_reads() {
         bytes: p.reservation(p.input_bytes).unwrap(),
     })
     .unwrap();
-    let current = [b"AED6".as_slice(), ae_node::release::BUILD.as_bytes()].concat();
-    let mut cases = vec![b"AED5".to_vec(), b"AED6".to_vec(), current[..67].to_vec()];
+    let current = [b"AED7".as_slice(), ae_node::release::BUILD.as_bytes()].concat();
+    let mut cases = vec![b"AED6".to_vec(), b"AED7".to_vec(), current[..67].to_vec()];
     for position in 4..68 {
         let mut wrong = current.clone();
         wrong[position] ^= 1;

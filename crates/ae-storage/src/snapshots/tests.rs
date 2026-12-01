@@ -159,6 +159,61 @@ fn live_readers_retain_capacity_and_exclusive_owner_until_joined_drop() {
 }
 
 #[test]
+fn bounded_point_reads_apply_caller_and_node_limits_on_the_pinned_snapshot() {
+    use repo::Read;
+    let path = Temp::new();
+    let db = database(&path);
+    let record = repo::key(repo::RECORDS, [73; 32]);
+    let node = repo::key(repo::NODES, blake2b_256(b"four").0);
+    db.db.put(&record, b"four").unwrap();
+    db.db.put(&node, b"four").unwrap();
+    let owner = Owner::start(
+        db.clone(),
+        Config {
+            maximum_read_bytes: 256,
+            maximum_node_bytes: 3,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let captured = owner.view().unwrap();
+    let source = captured.value.source();
+    db.db.put(&record, b"replacement").unwrap();
+    assert_eq!(
+        source.get_bounded(&record, 3),
+        Err(repo::Error::ResourceLimit)
+    );
+    assert_eq!(
+        source.get_bounded(&record, 4).unwrap(),
+        Some(b"four".to_vec())
+    );
+    assert_eq!(
+        source.get_bounded(&record, usize::MAX).unwrap(),
+        Some(b"four".to_vec())
+    );
+    assert_eq!(
+        source.get_bounded(&node, usize::MAX),
+        Err(repo::Error::ResourceLimit)
+    );
+    assert_eq!(
+        source
+            .get_bounded(&repo::key(repo::RECORDS, [74; 32]), 0)
+            .unwrap(),
+        None
+    );
+    assert_eq!(
+        source.get_bounded(&vec![0; 257], 0),
+        Err(repo::Error::ResourceLimit)
+    );
+    drop(captured);
+    assert_eq!(owner.live_snapshots(), 0);
+    assert_eq!(
+        owner.view().unwrap().value.source().get_bounded(&record, 4),
+        Err(repo::Error::ResourceLimit)
+    );
+}
+
+#[test]
 fn initialization_failures_release_capacity_and_failed_feed_requires_reopen() {
     let path = Temp::new();
     let db = database(&path);

@@ -7,6 +7,7 @@ pub(super) enum Request {
     },
     Get {
         key: Vec<u8>,
+        maximum: usize,
         reply: SyncSender<Result<Option<Vec<u8>>, repo::Error>>,
     },
     Scan {
@@ -24,13 +25,17 @@ impl Request {
             Self::Node { hash, reply } => {
                 let _ = reply.send(node(snapshot, hash, config.maximum_node_bytes));
             }
-            Self::Get { key, reply } => {
+            Self::Get {
+                key,
+                maximum,
+                reply,
+            } => {
                 let result = snapshot
                     .snapshot
                     .get_pinned(key)
                     .map_err(|e| repo::Error::Backend(e.to_string()))
                     .and_then(|bytes| match bytes {
-                        Some(bytes) if bytes.len() > config.maximum_read_bytes => {
+                        Some(bytes) if bytes.len() > maximum.min(config.maximum_read_bytes) => {
                             Err(repo::Error::ResourceLimit)
                         }
                         bytes => Ok(bytes.map(|b| b.to_vec())),
@@ -137,11 +142,19 @@ impl repo::Read for Reader {
             .resilience
     }
     fn get(&self, key: &[u8]) -> Result<Option<Vec<u8>>, repo::Error> {
+        self.get_bounded(key, self.0.config.maximum_read_bytes)
+    }
+    fn get_bounded(&self, key: &[u8], maximum: usize) -> Result<Option<Vec<u8>>, repo::Error> {
         if key.len() > self.0.config.maximum_read_bytes {
             return Err(repo::Error::ResourceLimit);
         }
         self.request(|reply| Request::Get {
             key: key.to_vec(),
+            maximum: if key.first() == Some(&repo::NODES) {
+                maximum.min(self.0.config.maximum_node_bytes)
+            } else {
+                maximum
+            },
             reply,
         })
     }

@@ -4,6 +4,7 @@ mod codec;
 mod job;
 mod metadata;
 pub mod pipeline;
+pub mod repository;
 use ae_execution::{dry_run as core, transactions};
 use ae_hyperchain::chain::View;
 use ae_sync::dry_run::{self, Ticket, Timeout, process};
@@ -43,7 +44,8 @@ impl From<EncodingError> for Error {
 // Retain this broker with process output and the Ticket::wait_retained credits
 // through response rendering/sending. A captured view owns all eight stores.
 pub struct Broker<A, C> {
-    pub view: Arc<View<Overlay<A>, Overlay<C>>>,
+    pub view: Option<Arc<View<Overlay<A>, Overlay<C>>>>,
+    repository: Option<repository::Selection>,
     controls: Vec<ae_types::work::Control>,
     node_bytes: usize,
     completion: Option<Completion>,
@@ -81,6 +83,7 @@ pub enum ReadError {
     Reporting(crate::configuration::resolution::Error),
     Metering(crate::configuration::resolution::Error),
     Encoding(EncodingError),
+    Repository(ae_chain::repository::Error),
 }
 impl<A: NodeReader, C: NodeReader> process::Broker for Broker<A, C> {
     type Error = ReadError;
@@ -131,11 +134,36 @@ impl<A: NodeReader, C: NodeReader> process::Broker for Broker<A, C> {
             let control = self.controls.get(*id as usize).ok_or(ReadError::Query)?;
             return Ok(vec![u8::from(control.check().is_err())]);
         }
+        if let [132, rest @ ..] = q {
+            if rest.len() < 8 {
+                return Err(ReadError::Query);
+            }
+            let maximum = u64::from_be_bytes(rest[..8].try_into().map_err(|_| ReadError::Query)?);
+            let maximum = usize::try_from(maximum).map_err(|_| ReadError::Capacity)?;
+            return self
+                .repository
+                .as_ref()
+                .ok_or(ReadError::Query)?
+                .read(&rest[8..], maximum.min(self.node_bytes));
+        }
         if q.len() != 33 {
             return Err(ReadError::Query);
         }
         let hash = ae_types::Hash256(q[1..].try_into().map_err(|_| ReadError::Query)?);
-        let trees = &self.view.trees;
+        if let Some(repository) = &self.repository {
+            if q[0] > 7 {
+                return Err(ReadError::Query);
+            }
+            let value = repository.read(
+                &ae_chain::repository::key(ae_chain::repository::NODES, hash.0),
+                self.node_bytes,
+            )?;
+            if value.first() == Some(&1) && ae_crypto::blake2b_256(&value[1..]) != hash {
+                return Err(ReadError::Node(ae_trie::Error::HashMismatch(hash)));
+            }
+            return Ok(value);
+        }
+        let trees = &self.view.as_ref().ok_or(ReadError::Query)?.trees;
         let value = match q[0] {
             0 => trees.accounts.tree().store().node(&hash),
             1 => trees.calls.tree().store().node(&hash),
@@ -180,14 +208,24 @@ pub fn submit<
         .reservation(process.input_bytes)
         .map_err(Error::Admission)?;
     let reservation = client.reserve(weight, timeout).map_err(Error::Admission)?;
-    let (bytes, broker) = prepare(&process, view, request, parameters, Policies::default())?;
+    let (bytes, broker) = prepare(
+        &process,
+        Initial::Selected(view),
+        request,
+        parameters,
+        Policies::default(),
+    )?;
     reservation
         .submit(move |control| process::run(process, bytes, broker, control))
         .map_err(Error::Admission)
 }
+enum Initial<A, C> {
+    Selected(Arc<View<Overlay<A>, Overlay<C>>>),
+    Repository(repository::Selection),
+}
 fn prepare<A: NodeReader + Clone, C: NodeReader + Clone>(
     process: &process::Config,
-    view: Arc<View<Overlay<A>, Overlay<C>>>,
+    initial: Initial<A, C>,
     request: Request<'_>,
     parameters: Parameters<'_>,
     policies: Policies,
@@ -256,20 +294,38 @@ fn prepare<A: NodeReader + Clone, C: NodeReader + Clone>(
             fate.control.as_ref(),
             request.options.control.as_ref(),
         );
-        fate.environment = view.environment.clone();
-        fate.history = view.history.clone();
         fate.auth_tx = None;
     }
-    execution.aevm = view.aevm.clone();
+    let (state, view, repository) = match initial {
+        Initial::Selected(view) => {
+            if let Some(fate) = &mut execution.fate {
+                fate.environment = view.environment.clone();
+                fate.history = view.history.clone();
+            }
+            execution.aevm = view.aevm.clone();
+            (
+                job::State::Selected {
+                    roots: Box::new(ae_chain::repository::Roots::of(&view.trees)),
+                    context: view.context.clone(),
+                },
+                Some(view),
+                None,
+            )
+        }
+        Initial::Repository(selection) => (
+            job::State::Repository(selection.descriptor.clone()),
+            None,
+            Some(selection),
+        ),
+    };
     let job = job::Job {
-        roots: ae_chain::repository::Roots::of(&view.trees),
-        context: view.context.clone(),
+        state,
         funding: request.funding,
         inputs,
         execution,
         options: request.options,
         preparation: parameters.preparation,
-        state: parameters.state.limits,
+        state_limits: parameters.state.limits,
         atoms: parameters.state.existing_name_status_atoms.cloned(),
         overlays: parameters.overlays,
         node_decode: parameters.node_decode,
@@ -287,6 +343,7 @@ fn prepare<A: NodeReader + Clone, C: NodeReader + Clone>(
     let (bytes, controls) = codec::capture(&job, process.input_bytes)?;
     let broker = Broker {
         view,
+        repository,
         controls,
         node_bytes: process.frame_bytes.saturating_sub(1),
         completion,
