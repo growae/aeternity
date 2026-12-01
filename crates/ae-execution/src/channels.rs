@@ -221,6 +221,11 @@ fn event_view(source: &SignedTransaction<Transaction>) -> ae_tx::TransactionRef<
 }
 fn create_event_key(source: Option<&SignedTransaction<Transaction>>) -> Result<[u8; 32], Error> {
     let source = source.ok_or(Error::Native(NativeFailure::MissingSignedTransaction))?;
+    channel_key(source)
+}
+// aesc_utils:channel_pubkey: unwrap GA metadata only, preserving the innermost
+// initiator authorization ID when the create nonce is zero.
+pub fn channel_key(source: &SignedTransaction<Transaction>) -> Result<[u8; 32], Error> {
     let inner = event_view(source);
     if inner.layer().is_some() {
         return Err(Error::Native(NativeFailure::ChannelKey("not_channel_tx")));

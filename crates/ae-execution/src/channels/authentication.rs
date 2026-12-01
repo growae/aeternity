@@ -18,6 +18,55 @@ use ae_trie::{NodeReader, NodeWriter};
 use ae_tx::{SignedTransaction, Transaction, Wrapper};
 use ae_types::{AccountPublicKey, Id, IdTag, Unsigned};
 use ae_vm_fate::{maps::MapOrder, native::Term};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CreateSigners {
+    Initiator,
+    Both,
+}
+#[derive(Debug)]
+pub enum CreateError<A, C> {
+    NotCreateTransaction,
+    Authentication(Box<Error<A, C>>),
+}
+
+// The FSM authenticates against the current top, independently of the pinned
+// execution block. Resource/backend/VM failures remain structured errors.
+pub fn verify_create<A: NodeWriter + Clone, C: NodeWriter + Clone, O: MapOrder>(
+    signed: &SignedTransaction<Transaction>,
+    who: CreateSigners,
+    trees: &Trees<A, C>,
+    context: &Context,
+    config: &Config<'_, O>,
+) -> Result<(), CreateError<A, C>> {
+    if signed
+        .transaction()
+        .layers()
+        .iter()
+        .any(|layer| !matches!(layer.wrapper(), Wrapper::GaMeta(_)))
+    {
+        return Err(CreateError::NotCreateTransaction);
+    }
+    let ae_tx::TransactionLeaf::Channel(tx) = signed.transaction().leaf() else {
+        return Err(CreateError::NotCreateTransaction);
+    };
+    let ae_tx::channels::Operation::Create { responder, .. } = tx.operation() else {
+        return Err(CreateError::NotCreateTransaction);
+    };
+    let skipped = match who {
+        CreateSigners::Initiator => std::slice::from_ref(responder),
+        CreateSigners::Both => &[],
+    };
+    verify(
+        signed,
+        Authorization::Onchain,
+        trees,
+        context,
+        skipped,
+        config,
+    )
+    .map_err(|error| CreateError::Authentication(Box::new(error)))
+}
 #[derive(Clone, Copy)]
 pub enum Authorization<'a> {
     Onchain,

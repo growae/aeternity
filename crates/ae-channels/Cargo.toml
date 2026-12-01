@@ -8,14 +8,18 @@ publish.workspace = true
 [dependencies]
 ae-execution.workspace = true
 ae-protocol.workspace = true
+ae-state.workspace = true
+ae-trie.workspace = true
 ae-tx.workspace = true
 ae-types.workspace = true
+ae-vm-fate.workspace = true
 num-bigint.workspace = true
 snow.workspace = true
 tokio = { workspace = true, features = ["io-util"] }
 zeroize.workspace = true
 
 [dev-dependencies]
+ae-crypto.workspace = true
 hex.workspace = true
 serde_json.workspace = true
 tokio = { workspace = true, features = ["test-util"] }

@@ -9,6 +9,8 @@ use ae_tx::{
 use ae_types::{AccountPublicKey, Unsigned};
 use num_bigint::{BigInt, Sign};
 
+pub mod exchange;
+
 #[derive(Debug)]
 pub enum Error {
     AccountUnavailable,

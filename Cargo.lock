@@ -28,10 +28,14 @@ dependencies = [
 name = "ae-channels"
 version = "0.1.0"
 dependencies = [
+ "ae-crypto",
  "ae-execution",
  "ae-protocol",
+ "ae-state",
+ "ae-trie",
  "ae-tx",
  "ae-types",
+ "ae-vm-fate",
  "hex",
  "num-bigint",
  "serde_json",
