@@ -101,7 +101,7 @@ fn mixed() -> Registry {
     let mut absent = raw(21, None);
     absent.host = b"empty-port".to_vec();
     r.state.blocked.insert(key(21), absent);
-    r.state.next_unblock = Some(1);
+    r.state.next_unblock = unblock::Deadline::Integer(std::sync::Arc::new(1.into()));
     r.state.now = 4;
     r
 }
@@ -136,7 +136,7 @@ fn exact_queries_match_native_membership_counts_and_leave_expiry_unchanged() {
         let before = (
             r.revision(),
             r.state.now,
-            r.state.next_unblock,
+            r.state.next_unblock.clone(),
             r.state.sequence,
             r.state.random.clone().next_u64(),
         );
@@ -163,7 +163,7 @@ fn exact_queries_match_native_membership_counts_and_leave_expiry_unchanged() {
             (
                 r.revision(),
                 r.state.now,
-                r.state.next_unblock,
+                r.state.next_unblock.clone(),
                 r.state.sequence,
                 r.state.random.clone().next_u64()
             )

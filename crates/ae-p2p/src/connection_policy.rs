@@ -6,6 +6,7 @@ pub enum Timeout {
     Handshake,
     FirstPing,
     Close,
+    PeerCount,
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Error {

@@ -541,7 +541,10 @@ pub(crate) async fn create_bound(
     }
     let setup = blocking::Pool::new(1, 1, 256).map_err(|_| Error::Configuration)?;
     let store = db.clone();
-    let policy_config = config.registry.clone();
+    let mut policy_config = config.registry.clone();
+    policy_config
+        .wall_clock
+        .get_or_insert_with(registry::clock::Reader::system);
     let local = identity.public_key();
     let pending = setup
         .submit(256, move |_| {

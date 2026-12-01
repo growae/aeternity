@@ -179,6 +179,8 @@ dependencies = [
  "ae-types",
  "curve25519-dalek",
  "hex",
+ "num-bigint",
+ "num-traits",
  "rand",
  "serde_json",
  "sha1",

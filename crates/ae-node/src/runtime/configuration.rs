@@ -243,6 +243,7 @@ impl Prepared {
             Settings::Hyperchain(s) => &mut s.config.connections,
         };
         connections.network.connection_policy = Some(source.clone());
+        connections.observer.peer_count_policy = Some(source.clone());
         connections.peer.connection_policy = Some(source);
         Ok(())
     }

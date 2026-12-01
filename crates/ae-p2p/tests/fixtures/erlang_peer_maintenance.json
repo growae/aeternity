@@ -1,0 +1,2676 @@
+{
+  "unblock": [
+    {
+      "input": {
+        "value": "0",
+        "kind": "integer"
+      },
+      "mode": "first",
+      "result": {
+        "blocked": 1,
+        "next": {
+          "offset": {
+            "value": "0",
+            "kind": "integer"
+          },
+          "absolute_zero": false
+        },
+        "unchanged": false
+      }
+    },
+    {
+      "input": {
+        "value": "0",
+        "kind": "integer"
+      },
+      "mode": "future",
+      "result": {
+        "blocked": 1,
+        "next": {
+          "kind": "retained"
+        },
+        "unchanged": true
+      }
+    },
+    {
+      "input": {
+        "value": "0",
+        "kind": "integer"
+      },
+      "mode": "expired",
+      "result": {
+        "blocked": 0,
+        "next": {
+          "offset": {
+            "value": "0",
+            "kind": "integer"
+          },
+          "absolute_zero": false
+        },
+        "unchanged": false
+      }
+    },
+    {
+      "input": {
+        "value": "0",
+        "kind": "integer"
+      },
+      "mode": "equal",
+      "result": {
+        "blocked": 1,
+        "next": {
+          "kind": "retained"
+        },
+        "unchanged": true
+      }
+    },
+    {
+      "input": {
+        "value": "0",
+        "kind": "integer"
+      },
+      "mode": "before",
+      "result": {
+        "blocked": 0,
+        "next": {
+          "offset": {
+            "value": "0",
+            "kind": "integer"
+          },
+          "absolute_zero": false
+        },
+        "unchanged": false
+      }
+    },
+    {
+      "input": {
+        "value": "0",
+        "kind": "integer"
+      },
+      "mode": "float_zero",
+      "result": {
+        "blocked": 0,
+        "next": {
+          "offset": {
+            "value": "0",
+            "kind": "integer"
+          },
+          "absolute_zero": false
+        },
+        "unchanged": false
+      }
+    },
+    {
+      "input": {
+        "value": "1",
+        "kind": "integer"
+      },
+      "mode": "first",
+      "result": {
+        "blocked": 1,
+        "next": {
+          "offset": {
+            "value": "1",
+            "kind": "integer"
+          },
+          "absolute_zero": false
+        },
+        "unchanged": false
+      }
+    },
+    {
+      "input": {
+        "value": "1",
+        "kind": "integer"
+      },
+      "mode": "future",
+      "result": {
+        "blocked": 1,
+        "next": {
+          "kind": "retained"
+        },
+        "unchanged": true
+      }
+    },
+    {
+      "input": {
+        "value": "1",
+        "kind": "integer"
+      },
+      "mode": "expired",
+      "result": {
+        "blocked": 0,
+        "next": {
+          "offset": {
+            "value": "1",
+            "kind": "integer"
+          },
+          "absolute_zero": false
+        },
+        "unchanged": false
+      }
+    },
+    {
+      "input": {
+        "value": "1",
+        "kind": "integer"
+      },
+      "mode": "equal",
+      "result": {
+        "blocked": 1,
+        "next": {
+          "kind": "retained"
+        },
+        "unchanged": true
+      }
+    },
+    {
+      "input": {
+        "value": "1",
+        "kind": "integer"
+      },
+      "mode": "before",
+      "result": {
+        "blocked": 0,
+        "next": {
+          "offset": {
+            "value": "1",
+            "kind": "integer"
+          },
+          "absolute_zero": false
+        },
+        "unchanged": false
+      }
+    },
+    {
+      "input": {
+        "value": "1",
+        "kind": "integer"
+      },
+      "mode": "float_zero",
+      "result": {
+        "blocked": 0,
+        "next": {
+          "offset": {
+            "value": "1",
+            "kind": "integer"
+          },
+          "absolute_zero": false
+        },
+        "unchanged": false
+      }
+    },
+    {
+      "input": {
+        "value": "-1",
+        "kind": "integer"
+      },
+      "mode": "first",
+      "result": {
+        "blocked": 1,
+        "next": {
+          "offset": {
+            "value": "-1",
+            "kind": "integer"
+          },
+          "absolute_zero": false
+        },
+        "unchanged": false
+      }
+    },
+    {
+      "input": {
+        "value": "-1",
+        "kind": "integer"
+      },
+      "mode": "future",
+      "result": {
+        "blocked": 1,
+        "next": {
+          "kind": "retained"
+        },
+        "unchanged": true
+      }
+    },
+    {
+      "input": {
+        "value": "-1",
+        "kind": "integer"
+      },
+      "mode": "expired",
+      "result": {
+        "blocked": 0,
+        "next": {
+          "offset": {
+            "value": "-1",
+            "kind": "integer"
+          },
+          "absolute_zero": false
+        },
+        "unchanged": false
+      }
+    },
+    {
+      "input": {
+        "value": "-1",
+        "kind": "integer"
+      },
+      "mode": "equal",
+      "result": {
+        "blocked": 1,
+        "next": {
+          "kind": "retained"
+        },
+        "unchanged": true
+      }
+    },
+    {
+      "input": {
+        "value": "-1",
+        "kind": "integer"
+      },
+      "mode": "before",
+      "result": {
+        "blocked": 0,
+        "next": {
+          "kind": "retained"
+        },
+        "unchanged": false
+      }
+    },
+    {
+      "input": {
+        "value": "-1",
+        "kind": "integer"
+      },
+      "mode": "float_zero",
+      "result": {
+        "blocked": 0,
+        "next": {
+          "offset": {
+            "value": "-1",
+            "kind": "integer"
+          },
+          "absolute_zero": false
+        },
+        "unchanged": false
+      }
+    },
+    {
+      "input": {
+        "value": "18446744073709551616",
+        "kind": "integer"
+      },
+      "mode": "first",
+      "result": {
+        "blocked": 1,
+        "next": {
+          "offset": {
+            "value": "18446744073709551616",
+            "kind": "integer"
+          },
+          "absolute_zero": false
+        },
+        "unchanged": false
+      }
+    },
+    {
+      "input": {
+        "value": "18446744073709551616",
+        "kind": "integer"
+      },
+      "mode": "future",
+      "result": {
+        "blocked": 1,
+        "next": {
+          "kind": "retained"
+        },
+        "unchanged": true
+      }
+    },
+    {
+      "input": {
+        "value": "18446744073709551616",
+        "kind": "integer"
+      },
+      "mode": "expired",
+      "result": {
+        "blocked": 0,
+        "next": {
+          "offset": {
+            "value": "18446744073709551616",
+            "kind": "integer"
+          },
+          "absolute_zero": false
+        },
+        "unchanged": false
+      }
+    },
+    {
+      "input": {
+        "value": "18446744073709551616",
+        "kind": "integer"
+      },
+      "mode": "equal",
+      "result": {
+        "blocked": 1,
+        "next": {
+          "kind": "retained"
+        },
+        "unchanged": true
+      }
+    },
+    {
+      "input": {
+        "value": "18446744073709551616",
+        "kind": "integer"
+      },
+      "mode": "before",
+      "result": {
+        "blocked": 0,
+        "next": {
+          "offset": {
+            "value": "18446744073709551616",
+            "kind": "integer"
+          },
+          "absolute_zero": false
+        },
+        "unchanged": false
+      }
+    },
+    {
+      "input": {
+        "value": "18446744073709551616",
+        "kind": "integer"
+      },
+      "mode": "float_zero",
+      "result": {
+        "blocked": 0,
+        "next": {
+          "offset": {
+            "value": "18446744073709551616",
+            "kind": "integer"
+          },
+          "absolute_zero": false
+        },
+        "unchanged": false
+      }
+    },
+    {
+      "input": {
+        "value": "-1208925819614629174706176",
+        "kind": "integer"
+      },
+      "mode": "first",
+      "result": {
+        "blocked": 1,
+        "next": {
+          "offset": {
+            "value": "-1208925819614629174706176",
+            "kind": "integer"
+          },
+          "absolute_zero": false
+        },
+        "unchanged": false
+      }
+    },
+    {
+      "input": {
+        "value": "-1208925819614629174706176",
+        "kind": "integer"
+      },
+      "mode": "future",
+      "result": {
+        "blocked": 1,
+        "next": {
+          "kind": "retained"
+        },
+        "unchanged": true
+      }
+    },
+    {
+      "input": {
+        "value": "-1208925819614629174706176",
+        "kind": "integer"
+      },
+      "mode": "expired",
+      "result": {
+        "blocked": 0,
+        "next": {
+          "offset": {
+            "value": "-1208925819614629174706176",
+            "kind": "integer"
+          },
+          "absolute_zero": false
+        },
+        "unchanged": false
+      }
+    },
+    {
+      "input": {
+        "value": "-1208925819614629174706176",
+        "kind": "integer"
+      },
+      "mode": "equal",
+      "result": {
+        "blocked": 1,
+        "next": {
+          "kind": "retained"
+        },
+        "unchanged": true
+      }
+    },
+    {
+      "input": {
+        "value": "-1208925819614629174706176",
+        "kind": "integer"
+      },
+      "mode": "before",
+      "result": {
+        "blocked": 0,
+        "next": {
+          "offset": {
+            "value": "-1208925819614629174706176",
+            "kind": "integer"
+          },
+          "absolute_zero": false
+        },
+        "unchanged": false
+      }
+    },
+    {
+      "input": {
+        "value": "-1208925819614629174706176",
+        "kind": "integer"
+      },
+      "mode": "float_zero",
+      "result": {
+        "blocked": 0,
+        "next": {
+          "offset": {
+            "value": "-1208925819614629174706176",
+            "kind": "integer"
+          },
+          "absolute_zero": false
+        },
+        "unchanged": false
+      }
+    },
+    {
+      "input": {
+        "value": "115792089237316195423570985008687907853269984665640564039457584007913129639936",
+        "kind": "integer"
+      },
+      "mode": "first",
+      "result": {
+        "blocked": 1,
+        "next": {
+          "offset": {
+            "value": "115792089237316195423570985008687907853269984665640564039457584007913129639936",
+            "kind": "integer"
+          },
+          "absolute_zero": false
+        },
+        "unchanged": false
+      }
+    },
+    {
+      "input": {
+        "value": "115792089237316195423570985008687907853269984665640564039457584007913129639936",
+        "kind": "integer"
+      },
+      "mode": "future",
+      "result": {
+        "blocked": 1,
+        "next": {
+          "kind": "retained"
+        },
+        "unchanged": true
+      }
+    },
+    {
+      "input": {
+        "value": "115792089237316195423570985008687907853269984665640564039457584007913129639936",
+        "kind": "integer"
+      },
+      "mode": "expired",
+      "result": {
+        "blocked": 0,
+        "next": {
+          "offset": {
+            "value": "115792089237316195423570985008687907853269984665640564039457584007913129639936",
+            "kind": "integer"
+          },
+          "absolute_zero": false
+        },
+        "unchanged": false
+      }
+    },
+    {
+      "input": {
+        "value": "115792089237316195423570985008687907853269984665640564039457584007913129639936",
+        "kind": "integer"
+      },
+      "mode": "equal",
+      "result": {
+        "blocked": 1,
+        "next": {
+          "kind": "retained"
+        },
+        "unchanged": true
+      }
+    },
+    {
+      "input": {
+        "value": "115792089237316195423570985008687907853269984665640564039457584007913129639936",
+        "kind": "integer"
+      },
+      "mode": "before",
+      "result": {
+        "blocked": 0,
+        "next": {
+          "offset": {
+            "value": "115792089237316195423570985008687907853269984665640564039457584007913129639936",
+            "kind": "integer"
+          },
+          "absolute_zero": false
+        },
+        "unchanged": false
+      }
+    },
+    {
+      "input": {
+        "value": "115792089237316195423570985008687907853269984665640564039457584007913129639936",
+        "kind": "integer"
+      },
+      "mode": "float_zero",
+      "result": {
+        "blocked": 0,
+        "next": {
+          "offset": {
+            "value": "115792089237316195423570985008687907853269984665640564039457584007913129639936",
+            "kind": "integer"
+          },
+          "absolute_zero": false
+        },
+        "unchanged": false
+      }
+    },
+    {
+      "input": {
+        "value": "0.0",
+        "kind": "float"
+      },
+      "mode": "first",
+      "result": {
+        "blocked": 1,
+        "next": {
+          "offset": {
+            "value": "0.0",
+            "kind": "float"
+          },
+          "absolute_zero": false
+        },
+        "unchanged": false
+      }
+    },
+    {
+      "input": {
+        "value": "0.0",
+        "kind": "float"
+      },
+      "mode": "future",
+      "result": {
+        "blocked": 1,
+        "next": {
+          "kind": "retained"
+        },
+        "unchanged": true
+      }
+    },
+    {
+      "input": {
+        "value": "0.0",
+        "kind": "float"
+      },
+      "mode": "expired",
+      "result": {
+        "blocked": 0,
+        "next": {
+          "offset": {
+            "value": "0.0",
+            "kind": "float"
+          },
+          "absolute_zero": false
+        },
+        "unchanged": false
+      }
+    },
+    {
+      "input": {
+        "value": "0.0",
+        "kind": "float"
+      },
+      "mode": "equal",
+      "result": {
+        "blocked": 1,
+        "next": {
+          "kind": "retained"
+        },
+        "unchanged": true
+      }
+    },
+    {
+      "input": {
+        "value": "0.0",
+        "kind": "float"
+      },
+      "mode": "before",
+      "result": {
+        "blocked": 0,
+        "next": {
+          "offset": {
+            "value": "0.0",
+            "kind": "float"
+          },
+          "absolute_zero": false
+        },
+        "unchanged": false
+      }
+    },
+    {
+      "input": {
+        "value": "0.0",
+        "kind": "float"
+      },
+      "mode": "float_zero",
+      "result": {
+        "blocked": 0,
+        "next": {
+          "offset": {
+            "value": "0.0",
+            "kind": "float"
+          },
+          "absolute_zero": false
+        },
+        "unchanged": false
+      }
+    },
+    {
+      "input": {
+        "value": "-0.0",
+        "kind": "float"
+      },
+      "mode": "first",
+      "result": {
+        "blocked": 1,
+        "next": {
+          "offset": {
+            "value": "0.0",
+            "kind": "float"
+          },
+          "absolute_zero": false
+        },
+        "unchanged": false
+      }
+    },
+    {
+      "input": {
+        "value": "-0.0",
+        "kind": "float"
+      },
+      "mode": "future",
+      "result": {
+        "blocked": 1,
+        "next": {
+          "kind": "retained"
+        },
+        "unchanged": true
+      }
+    },
+    {
+      "input": {
+        "value": "-0.0",
+        "kind": "float"
+      },
+      "mode": "expired",
+      "result": {
+        "blocked": 0,
+        "next": {
+          "offset": {
+            "value": "0.0",
+            "kind": "float"
+          },
+          "absolute_zero": false
+        },
+        "unchanged": false
+      }
+    },
+    {
+      "input": {
+        "value": "-0.0",
+        "kind": "float"
+      },
+      "mode": "equal",
+      "result": {
+        "blocked": 1,
+        "next": {
+          "kind": "retained"
+        },
+        "unchanged": true
+      }
+    },
+    {
+      "input": {
+        "value": "-0.0",
+        "kind": "float"
+      },
+      "mode": "before",
+      "result": {
+        "blocked": 0,
+        "next": {
+          "offset": {
+            "value": "0.0",
+            "kind": "float"
+          },
+          "absolute_zero": false
+        },
+        "unchanged": false
+      }
+    },
+    {
+      "input": {
+        "value": "-0.0",
+        "kind": "float"
+      },
+      "mode": "float_zero",
+      "result": {
+        "blocked": 0,
+        "next": {
+          "offset": {
+            "value": "0.0",
+            "kind": "float"
+          },
+          "absolute_zero": false
+        },
+        "unchanged": false
+      }
+    },
+    {
+      "input": {
+        "value": "0.5",
+        "kind": "float"
+      },
+      "mode": "first",
+      "result": {
+        "blocked": 1,
+        "next": {
+          "offset": {
+            "value": "0.5",
+            "kind": "float"
+          },
+          "absolute_zero": false
+        },
+        "unchanged": false
+      }
+    },
+    {
+      "input": {
+        "value": "0.5",
+        "kind": "float"
+      },
+      "mode": "future",
+      "result": {
+        "blocked": 1,
+        "next": {
+          "kind": "retained"
+        },
+        "unchanged": true
+      }
+    },
+    {
+      "input": {
+        "value": "0.5",
+        "kind": "float"
+      },
+      "mode": "expired",
+      "result": {
+        "blocked": 0,
+        "next": {
+          "offset": {
+            "value": "0.5",
+            "kind": "float"
+          },
+          "absolute_zero": false
+        },
+        "unchanged": false
+      }
+    },
+    {
+      "input": {
+        "value": "0.5",
+        "kind": "float"
+      },
+      "mode": "equal",
+      "result": {
+        "blocked": 1,
+        "next": {
+          "kind": "retained"
+        },
+        "unchanged": true
+      }
+    },
+    {
+      "input": {
+        "value": "0.5",
+        "kind": "float"
+      },
+      "mode": "before",
+      "result": {
+        "blocked": 0,
+        "next": {
+          "offset": {
+            "value": "0.5",
+            "kind": "float"
+          },
+          "absolute_zero": false
+        },
+        "unchanged": false
+      }
+    },
+    {
+      "input": {
+        "value": "0.5",
+        "kind": "float"
+      },
+      "mode": "float_zero",
+      "result": {
+        "blocked": 0,
+        "next": {
+          "offset": {
+            "value": "0.5",
+            "kind": "float"
+          },
+          "absolute_zero": false
+        },
+        "unchanged": false
+      }
+    },
+    {
+      "input": {
+        "value": "-0.5",
+        "kind": "float"
+      },
+      "mode": "first",
+      "result": {
+        "blocked": 1,
+        "next": {
+          "offset": {
+            "value": "-0.5",
+            "kind": "float"
+          },
+          "absolute_zero": false
+        },
+        "unchanged": false
+      }
+    },
+    {
+      "input": {
+        "value": "-0.5",
+        "kind": "float"
+      },
+      "mode": "future",
+      "result": {
+        "blocked": 1,
+        "next": {
+          "kind": "retained"
+        },
+        "unchanged": true
+      }
+    },
+    {
+      "input": {
+        "value": "-0.5",
+        "kind": "float"
+      },
+      "mode": "expired",
+      "result": {
+        "blocked": 0,
+        "next": {
+          "offset": {
+            "value": "-0.5",
+            "kind": "float"
+          },
+          "absolute_zero": false
+        },
+        "unchanged": false
+      }
+    },
+    {
+      "input": {
+        "value": "-0.5",
+        "kind": "float"
+      },
+      "mode": "equal",
+      "result": {
+        "blocked": 1,
+        "next": {
+          "kind": "retained"
+        },
+        "unchanged": true
+      }
+    },
+    {
+      "input": {
+        "value": "-0.5",
+        "kind": "float"
+      },
+      "mode": "before",
+      "result": {
+        "blocked": 0,
+        "next": {
+          "offset": {
+            "value": "-0.5",
+            "kind": "float"
+          },
+          "absolute_zero": false
+        },
+        "unchanged": false
+      }
+    },
+    {
+      "input": {
+        "value": "-0.5",
+        "kind": "float"
+      },
+      "mode": "float_zero",
+      "result": {
+        "blocked": 0,
+        "next": {
+          "offset": {
+            "value": "-0.5",
+            "kind": "float"
+          },
+          "absolute_zero": false
+        },
+        "unchanged": false
+      }
+    },
+    {
+      "input": {
+        "value": "0.99999",
+        "kind": "float"
+      },
+      "mode": "first",
+      "result": {
+        "blocked": 1,
+        "next": {
+          "offset": {
+            "value": "1.0",
+            "kind": "float"
+          },
+          "absolute_zero": false
+        },
+        "unchanged": false
+      }
+    },
+    {
+      "input": {
+        "value": "0.99999",
+        "kind": "float"
+      },
+      "mode": "future",
+      "result": {
+        "blocked": 1,
+        "next": {
+          "kind": "retained"
+        },
+        "unchanged": true
+      }
+    },
+    {
+      "input": {
+        "value": "0.99999",
+        "kind": "float"
+      },
+      "mode": "expired",
+      "result": {
+        "blocked": 0,
+        "next": {
+          "offset": {
+            "value": "1.0",
+            "kind": "float"
+          },
+          "absolute_zero": false
+        },
+        "unchanged": false
+      }
+    },
+    {
+      "input": {
+        "value": "0.99999",
+        "kind": "float"
+      },
+      "mode": "equal",
+      "result": {
+        "blocked": 1,
+        "next": {
+          "kind": "retained"
+        },
+        "unchanged": true
+      }
+    },
+    {
+      "input": {
+        "value": "0.99999",
+        "kind": "float"
+      },
+      "mode": "before",
+      "result": {
+        "blocked": 0,
+        "next": {
+          "offset": {
+            "value": "1.0",
+            "kind": "float"
+          },
+          "absolute_zero": false
+        },
+        "unchanged": false
+      }
+    },
+    {
+      "input": {
+        "value": "0.99999",
+        "kind": "float"
+      },
+      "mode": "float_zero",
+      "result": {
+        "blocked": 0,
+        "next": {
+          "offset": {
+            "value": "1.0",
+            "kind": "float"
+          },
+          "absolute_zero": false
+        },
+        "unchanged": false
+      }
+    },
+    {
+      "input": {
+        "value": "-0.99999",
+        "kind": "float"
+      },
+      "mode": "first",
+      "result": {
+        "blocked": 1,
+        "next": {
+          "offset": {
+            "value": "-1.0",
+            "kind": "float"
+          },
+          "absolute_zero": false
+        },
+        "unchanged": false
+      }
+    },
+    {
+      "input": {
+        "value": "-0.99999",
+        "kind": "float"
+      },
+      "mode": "future",
+      "result": {
+        "blocked": 1,
+        "next": {
+          "kind": "retained"
+        },
+        "unchanged": true
+      }
+    },
+    {
+      "input": {
+        "value": "-0.99999",
+        "kind": "float"
+      },
+      "mode": "expired",
+      "result": {
+        "blocked": 0,
+        "next": {
+          "offset": {
+            "value": "-1.0",
+            "kind": "float"
+          },
+          "absolute_zero": false
+        },
+        "unchanged": false
+      }
+    },
+    {
+      "input": {
+        "value": "-0.99999",
+        "kind": "float"
+      },
+      "mode": "equal",
+      "result": {
+        "blocked": 1,
+        "next": {
+          "kind": "retained"
+        },
+        "unchanged": true
+      }
+    },
+    {
+      "input": {
+        "value": "-0.99999",
+        "kind": "float"
+      },
+      "mode": "before",
+      "result": {
+        "blocked": 0,
+        "next": {
+          "offset": {
+            "value": "-1.0",
+            "kind": "float"
+          },
+          "absolute_zero": false
+        },
+        "unchanged": false
+      }
+    },
+    {
+      "input": {
+        "value": "-0.99999",
+        "kind": "float"
+      },
+      "mode": "float_zero",
+      "result": {
+        "blocked": 0,
+        "next": {
+          "offset": {
+            "value": "-1.0",
+            "kind": "float"
+          },
+          "absolute_zero": false
+        },
+        "unchanged": false
+      }
+    },
+    {
+      "input": {
+        "value": "1.0e308",
+        "kind": "float"
+      },
+      "mode": "first",
+      "result": {
+        "blocked": 1,
+        "next": {
+          "offset": {
+            "value": "1.0e308",
+            "kind": "float"
+          },
+          "absolute_zero": false
+        },
+        "unchanged": false
+      }
+    },
+    {
+      "input": {
+        "value": "1.0e308",
+        "kind": "float"
+      },
+      "mode": "future",
+      "result": {
+        "blocked": 1,
+        "next": {
+          "kind": "retained"
+        },
+        "unchanged": true
+      }
+    },
+    {
+      "input": {
+        "value": "1.0e308",
+        "kind": "float"
+      },
+      "mode": "expired",
+      "result": {
+        "blocked": 0,
+        "next": {
+          "offset": {
+            "value": "1.0e308",
+            "kind": "float"
+          },
+          "absolute_zero": false
+        },
+        "unchanged": false
+      }
+    },
+    {
+      "input": {
+        "value": "1.0e308",
+        "kind": "float"
+      },
+      "mode": "equal",
+      "result": {
+        "blocked": 1,
+        "next": {
+          "kind": "retained"
+        },
+        "unchanged": true
+      }
+    },
+    {
+      "input": {
+        "value": "1.0e308",
+        "kind": "float"
+      },
+      "mode": "before",
+      "result": {
+        "blocked": 0,
+        "next": {
+          "offset": {
+            "value": "1.0e308",
+            "kind": "float"
+          },
+          "absolute_zero": false
+        },
+        "unchanged": false
+      }
+    },
+    {
+      "input": {
+        "value": "1.0e308",
+        "kind": "float"
+      },
+      "mode": "float_zero",
+      "result": {
+        "blocked": 0,
+        "next": {
+          "offset": {
+            "value": "1.0e308",
+            "kind": "float"
+          },
+          "absolute_zero": false
+        },
+        "unchanged": false
+      }
+    },
+    {
+      "input": {
+        "value": "-1.0e308",
+        "kind": "float"
+      },
+      "mode": "first",
+      "result": {
+        "blocked": 1,
+        "next": {
+          "offset": {
+            "value": "-1.0e308",
+            "kind": "float"
+          },
+          "absolute_zero": false
+        },
+        "unchanged": false
+      }
+    },
+    {
+      "input": {
+        "value": "-1.0e308",
+        "kind": "float"
+      },
+      "mode": "future",
+      "result": {
+        "blocked": 1,
+        "next": {
+          "kind": "retained"
+        },
+        "unchanged": true
+      }
+    },
+    {
+      "input": {
+        "value": "-1.0e308",
+        "kind": "float"
+      },
+      "mode": "expired",
+      "result": {
+        "blocked": 0,
+        "next": {
+          "offset": {
+            "value": "-1.0e308",
+            "kind": "float"
+          },
+          "absolute_zero": false
+        },
+        "unchanged": false
+      }
+    },
+    {
+      "input": {
+        "value": "-1.0e308",
+        "kind": "float"
+      },
+      "mode": "equal",
+      "result": {
+        "blocked": 1,
+        "next": {
+          "kind": "retained"
+        },
+        "unchanged": true
+      }
+    },
+    {
+      "input": {
+        "value": "-1.0e308",
+        "kind": "float"
+      },
+      "mode": "before",
+      "result": {
+        "blocked": 0,
+        "next": {
+          "offset": {
+            "value": "-1.0e308",
+            "kind": "float"
+          },
+          "absolute_zero": false
+        },
+        "unchanged": false
+      }
+    },
+    {
+      "input": {
+        "value": "-1.0e308",
+        "kind": "float"
+      },
+      "mode": "float_zero",
+      "result": {
+        "blocked": 0,
+        "next": {
+          "offset": {
+            "value": "-1.0e308",
+            "kind": "float"
+          },
+          "absolute_zero": false
+        },
+        "unchanged": false
+      }
+    },
+    {
+      "input": {
+        "value": "infinity",
+        "kind": "term"
+      },
+      "mode": "first",
+      "result": {
+        "reason": "badarith",
+        "class": "error"
+      }
+    },
+    {
+      "input": {
+        "value": "infinity",
+        "kind": "term"
+      },
+      "mode": "future",
+      "result": {
+        "blocked": 1,
+        "next": {
+          "kind": "retained"
+        },
+        "unchanged": true
+      }
+    },
+    {
+      "input": {
+        "value": "infinity",
+        "kind": "term"
+      },
+      "mode": "expired",
+      "result": {
+        "reason": "badarith",
+        "class": "error"
+      }
+    },
+    {
+      "input": {
+        "value": "infinity",
+        "kind": "term"
+      },
+      "mode": "equal",
+      "result": {
+        "blocked": 1,
+        "next": {
+          "kind": "retained"
+        },
+        "unchanged": true
+      }
+    },
+    {
+      "input": {
+        "value": "infinity",
+        "kind": "term"
+      },
+      "mode": "before",
+      "result": {
+        "reason": "badarith",
+        "class": "error"
+      }
+    },
+    {
+      "input": {
+        "value": "infinity",
+        "kind": "term"
+      },
+      "mode": "float_zero",
+      "result": {
+        "reason": "badarith",
+        "class": "error"
+      }
+    },
+    {
+      "input": {
+        "value": "false",
+        "kind": "term"
+      },
+      "mode": "first",
+      "result": {
+        "reason": "badarith",
+        "class": "error"
+      }
+    },
+    {
+      "input": {
+        "value": "false",
+        "kind": "term"
+      },
+      "mode": "future",
+      "result": {
+        "blocked": 1,
+        "next": {
+          "kind": "retained"
+        },
+        "unchanged": true
+      }
+    },
+    {
+      "input": {
+        "value": "false",
+        "kind": "term"
+      },
+      "mode": "expired",
+      "result": {
+        "reason": "badarith",
+        "class": "error"
+      }
+    },
+    {
+      "input": {
+        "value": "false",
+        "kind": "term"
+      },
+      "mode": "equal",
+      "result": {
+        "blocked": 1,
+        "next": {
+          "kind": "retained"
+        },
+        "unchanged": true
+      }
+    },
+    {
+      "input": {
+        "value": "false",
+        "kind": "term"
+      },
+      "mode": "before",
+      "result": {
+        "reason": "badarith",
+        "class": "error"
+      }
+    },
+    {
+      "input": {
+        "value": "false",
+        "kind": "term"
+      },
+      "mode": "float_zero",
+      "result": {
+        "reason": "badarith",
+        "class": "error"
+      }
+    },
+    {
+      "input": {
+        "value": "<<\"5\">>",
+        "kind": "term"
+      },
+      "mode": "first",
+      "result": {
+        "reason": "badarith",
+        "class": "error"
+      }
+    },
+    {
+      "input": {
+        "value": "<<\"5\">>",
+        "kind": "term"
+      },
+      "mode": "future",
+      "result": {
+        "blocked": 1,
+        "next": {
+          "kind": "retained"
+        },
+        "unchanged": true
+      }
+    },
+    {
+      "input": {
+        "value": "<<\"5\">>",
+        "kind": "term"
+      },
+      "mode": "expired",
+      "result": {
+        "reason": "badarith",
+        "class": "error"
+      }
+    },
+    {
+      "input": {
+        "value": "<<\"5\">>",
+        "kind": "term"
+      },
+      "mode": "equal",
+      "result": {
+        "blocked": 1,
+        "next": {
+          "kind": "retained"
+        },
+        "unchanged": true
+      }
+    },
+    {
+      "input": {
+        "value": "<<\"5\">>",
+        "kind": "term"
+      },
+      "mode": "before",
+      "result": {
+        "reason": "badarith",
+        "class": "error"
+      }
+    },
+    {
+      "input": {
+        "value": "<<\"5\">>",
+        "kind": "term"
+      },
+      "mode": "float_zero",
+      "result": {
+        "reason": "badarith",
+        "class": "error"
+      }
+    },
+    {
+      "input": {
+        "value": "[]",
+        "kind": "term"
+      },
+      "mode": "first",
+      "result": {
+        "reason": "badarith",
+        "class": "error"
+      }
+    },
+    {
+      "input": {
+        "value": "[]",
+        "kind": "term"
+      },
+      "mode": "future",
+      "result": {
+        "blocked": 1,
+        "next": {
+          "kind": "retained"
+        },
+        "unchanged": true
+      }
+    },
+    {
+      "input": {
+        "value": "[]",
+        "kind": "term"
+      },
+      "mode": "expired",
+      "result": {
+        "reason": "badarith",
+        "class": "error"
+      }
+    },
+    {
+      "input": {
+        "value": "[]",
+        "kind": "term"
+      },
+      "mode": "equal",
+      "result": {
+        "blocked": 1,
+        "next": {
+          "kind": "retained"
+        },
+        "unchanged": true
+      }
+    },
+    {
+      "input": {
+        "value": "[]",
+        "kind": "term"
+      },
+      "mode": "before",
+      "result": {
+        "reason": "badarith",
+        "class": "error"
+      }
+    },
+    {
+      "input": {
+        "value": "[]",
+        "kind": "term"
+      },
+      "mode": "float_zero",
+      "result": {
+        "reason": "badarith",
+        "class": "error"
+      }
+    },
+    {
+      "input": {
+        "value": "#{}",
+        "kind": "term"
+      },
+      "mode": "first",
+      "result": {
+        "reason": "badarith",
+        "class": "error"
+      }
+    },
+    {
+      "input": {
+        "value": "#{}",
+        "kind": "term"
+      },
+      "mode": "future",
+      "result": {
+        "blocked": 1,
+        "next": {
+          "kind": "retained"
+        },
+        "unchanged": true
+      }
+    },
+    {
+      "input": {
+        "value": "#{}",
+        "kind": "term"
+      },
+      "mode": "expired",
+      "result": {
+        "reason": "badarith",
+        "class": "error"
+      }
+    },
+    {
+      "input": {
+        "value": "#{}",
+        "kind": "term"
+      },
+      "mode": "equal",
+      "result": {
+        "blocked": 1,
+        "next": {
+          "kind": "retained"
+        },
+        "unchanged": true
+      }
+    },
+    {
+      "input": {
+        "value": "#{}",
+        "kind": "term"
+      },
+      "mode": "before",
+      "result": {
+        "reason": "badarith",
+        "class": "error"
+      }
+    },
+    {
+      "input": {
+        "value": "#{}",
+        "kind": "term"
+      },
+      "mode": "float_zero",
+      "result": {
+        "reason": "badarith",
+        "class": "error"
+      }
+    },
+    {
+      "input": {
+        "value": "negative_clock",
+        "kind": "term"
+      },
+      "mode": "first",
+      "result": {
+        "blocked": 1,
+        "next": {
+          "kind": "retained"
+        },
+        "unchanged": true
+      }
+    },
+    {
+      "input": {
+        "value": "negative_clock",
+        "kind": "term"
+      },
+      "mode": "future",
+      "result": {
+        "blocked": 1,
+        "next": {
+          "kind": "retained"
+        },
+        "unchanged": true
+      }
+    },
+    {
+      "input": {
+        "value": "negative_clock",
+        "kind": "term"
+      },
+      "mode": "expired",
+      "result": {
+        "blocked": 0,
+        "next": {
+          "absolute": {
+            "value": "0",
+            "kind": "integer"
+          }
+        },
+        "unchanged": false
+      }
+    },
+    {
+      "input": {
+        "value": "negative_clock",
+        "kind": "term"
+      },
+      "mode": "equal",
+      "result": {
+        "blocked": 1,
+        "next": {
+          "kind": "retained"
+        },
+        "unchanged": true
+      }
+    },
+    {
+      "input": {
+        "value": "negative_clock",
+        "kind": "term"
+      },
+      "mode": "before",
+      "result": {
+        "blocked": 0,
+        "next": {
+          "absolute": {
+            "value": "0",
+            "kind": "integer"
+          }
+        },
+        "unchanged": false
+      }
+    },
+    {
+      "input": {
+        "value": "negative_clock",
+        "kind": "term"
+      },
+      "mode": "float_zero",
+      "result": {
+        "blocked": 0,
+        "next": {
+          "absolute": {
+            "value": "0",
+            "kind": "integer"
+          }
+        },
+        "unchanged": false
+      }
+    },
+    {
+      "input": {
+        "value": "negative_float_clock",
+        "kind": "term"
+      },
+      "mode": "first",
+      "result": {
+        "blocked": 1,
+        "next": {
+          "absolute": {
+            "value": "0.0",
+            "kind": "float"
+          }
+        },
+        "unchanged": false
+      }
+    },
+    {
+      "input": {
+        "value": "negative_float_clock",
+        "kind": "term"
+      },
+      "mode": "future",
+      "result": {
+        "blocked": 1,
+        "next": {
+          "kind": "retained"
+        },
+        "unchanged": true
+      }
+    },
+    {
+      "input": {
+        "value": "negative_float_clock",
+        "kind": "term"
+      },
+      "mode": "expired",
+      "result": {
+        "blocked": 0,
+        "next": {
+          "absolute": {
+            "value": "0.0",
+            "kind": "float"
+          }
+        },
+        "unchanged": false
+      }
+    },
+    {
+      "input": {
+        "value": "negative_float_clock",
+        "kind": "term"
+      },
+      "mode": "equal",
+      "result": {
+        "blocked": 1,
+        "next": {
+          "kind": "retained"
+        },
+        "unchanged": true
+      }
+    },
+    {
+      "input": {
+        "value": "negative_float_clock",
+        "kind": "term"
+      },
+      "mode": "before",
+      "result": {
+        "blocked": 0,
+        "next": {
+          "absolute": {
+            "value": "0.0",
+            "kind": "float"
+          }
+        },
+        "unchanged": false
+      }
+    },
+    {
+      "input": {
+        "value": "negative_float_clock",
+        "kind": "term"
+      },
+      "mode": "float_zero",
+      "result": {
+        "blocked": 0,
+        "next": {
+          "kind": "retained"
+        },
+        "unchanged": false
+      }
+    }
+  ],
+  "sockets": false,
+  "sequence": {
+    "batch_emits_no_event": true,
+    "changed_interval_keeps_deadline": true,
+    "expired_clears": 0,
+    "initial_kept_block": 1,
+    "negative_interval_clears_again": 0,
+    "wide_reschedule": true
+  },
+  "full_node": false,
+  "logging": [
+    {
+      "input": {
+        "value": "0",
+        "kind": "integer"
+      },
+      "user": {},
+      "result": "started",
+      "after_patch": false,
+      "before_patch": "none",
+      "fired": true,
+      "logs": [],
+      "phase": "startup"
+    },
+    {
+      "input": {
+        "value": "1",
+        "kind": "integer"
+      },
+      "user": {},
+      "result": "started",
+      "after_patch": false,
+      "before_patch": "none",
+      "fired": true,
+      "logs": [],
+      "phase": "startup"
+    },
+    {
+      "input": {
+        "value": "10000",
+        "kind": "integer"
+      },
+      "user": {},
+      "result": "started",
+      "after_patch": false,
+      "before_patch": "none",
+      "fired": false,
+      "logs": [],
+      "phase": "startup"
+    },
+    {
+      "input": {
+        "value": "-1",
+        "kind": "integer"
+      },
+      "user": {},
+      "result": {
+        "reason": "badarg",
+        "class": "error"
+      },
+      "after_patch": false,
+      "before_patch": "none",
+      "fired": false,
+      "logs": [],
+      "phase": "startup"
+    },
+    {
+      "input": {
+        "value": "4294967296",
+        "kind": "integer"
+      },
+      "user": {},
+      "result": "started",
+      "after_patch": false,
+      "before_patch": "none",
+      "fired": false,
+      "logs": [],
+      "phase": "startup"
+    },
+    {
+      "input": {
+        "value": "9223372036854775808",
+        "kind": "integer"
+      },
+      "user": {},
+      "result": {
+        "reason": "badarg",
+        "class": "error"
+      },
+      "after_patch": false,
+      "before_patch": "none",
+      "fired": false,
+      "logs": [],
+      "phase": "startup"
+    },
+    {
+      "input": {
+        "value": "1208925819614629174706176",
+        "kind": "integer"
+      },
+      "user": {},
+      "result": {
+        "reason": "badarg",
+        "class": "error"
+      },
+      "after_patch": false,
+      "before_patch": "none",
+      "fired": false,
+      "logs": [],
+      "phase": "startup"
+    },
+    {
+      "input": {
+        "value": "0.0",
+        "kind": "float"
+      },
+      "user": {},
+      "result": {
+        "reason": "badarg",
+        "class": "error"
+      },
+      "after_patch": false,
+      "before_patch": "none",
+      "fired": false,
+      "logs": [],
+      "phase": "startup"
+    },
+    {
+      "input": {
+        "value": "1.5",
+        "kind": "float"
+      },
+      "user": {},
+      "result": {
+        "reason": "badarg",
+        "class": "error"
+      },
+      "after_patch": false,
+      "before_patch": "none",
+      "fired": false,
+      "logs": [],
+      "phase": "startup"
+    },
+    {
+      "input": {
+        "value": "infinity",
+        "kind": "term"
+      },
+      "user": {},
+      "result": {
+        "reason": "badarg",
+        "class": "error"
+      },
+      "after_patch": false,
+      "before_patch": "none",
+      "fired": false,
+      "logs": [],
+      "phase": "startup"
+    },
+    {
+      "input": {
+        "value": "false",
+        "kind": "term"
+      },
+      "user": {},
+      "result": {
+        "reason": "badarg",
+        "class": "error"
+      },
+      "after_patch": false,
+      "before_patch": "none",
+      "fired": false,
+      "logs": [],
+      "phase": "startup"
+    },
+    {
+      "input": {
+        "value": "<<\"5\">>",
+        "kind": "term"
+      },
+      "user": {},
+      "result": {
+        "reason": "badarg",
+        "class": "error"
+      },
+      "after_patch": false,
+      "before_patch": "none",
+      "fired": false,
+      "logs": [],
+      "phase": "startup"
+    },
+    {
+      "input": {
+        "value": "[]",
+        "kind": "term"
+      },
+      "user": {},
+      "result": {
+        "reason": "badarg",
+        "class": "error"
+      },
+      "after_patch": false,
+      "before_patch": "none",
+      "fired": false,
+      "logs": [],
+      "phase": "startup"
+    },
+    {
+      "input": {
+        "value": "#{}",
+        "kind": "term"
+      },
+      "user": {},
+      "result": {
+        "reason": "badarg",
+        "class": "error"
+      },
+      "after_patch": false,
+      "before_patch": "none",
+      "fired": false,
+      "logs": [],
+      "phase": "startup"
+    },
+    {
+      "input": {
+        "value": "0",
+        "kind": "integer"
+      },
+      "user": {},
+      "result": "unchanged",
+      "after_patch": false,
+      "before_patch": "none",
+      "fired": true,
+      "logs": [
+        {
+          "args": [
+            2,
+            8,
+            1,
+            7,
+            0,
+            0,
+            0
+          ],
+          "format": "Peer connections outbound: ~p/~p, inbound: ~p/~p, verified ~p, unverified ~p, standby ~p"
+        }
+      ],
+      "phase": "callback"
+    },
+    {
+      "input": {
+        "value": "1",
+        "kind": "integer"
+      },
+      "user": {},
+      "result": "unchanged",
+      "after_patch": false,
+      "before_patch": "none",
+      "fired": true,
+      "logs": [
+        {
+          "args": [
+            2,
+            8,
+            1,
+            7,
+            0,
+            0,
+            0
+          ],
+          "format": "Peer connections outbound: ~p/~p, inbound: ~p/~p, verified ~p, unverified ~p, standby ~p"
+        }
+      ],
+      "phase": "callback"
+    },
+    {
+      "input": {
+        "value": "10000",
+        "kind": "integer"
+      },
+      "user": {},
+      "result": "unchanged",
+      "after_patch": false,
+      "before_patch": "none",
+      "fired": false,
+      "logs": [
+        {
+          "args": [
+            2,
+            8,
+            1,
+            7,
+            0,
+            0,
+            0
+          ],
+          "format": "Peer connections outbound: ~p/~p, inbound: ~p/~p, verified ~p, unverified ~p, standby ~p"
+        }
+      ],
+      "phase": "callback"
+    },
+    {
+      "input": {
+        "value": "-1",
+        "kind": "integer"
+      },
+      "user": {},
+      "result": {
+        "reason": "badarg",
+        "class": "error"
+      },
+      "after_patch": false,
+      "before_patch": "none",
+      "fired": false,
+      "logs": [
+        {
+          "args": [
+            2,
+            8,
+            1,
+            7,
+            0,
+            0,
+            0
+          ],
+          "format": "Peer connections outbound: ~p/~p, inbound: ~p/~p, verified ~p, unverified ~p, standby ~p"
+        }
+      ],
+      "phase": "callback"
+    },
+    {
+      "input": {
+        "value": "4294967296",
+        "kind": "integer"
+      },
+      "user": {},
+      "result": "unchanged",
+      "after_patch": false,
+      "before_patch": "none",
+      "fired": false,
+      "logs": [
+        {
+          "args": [
+            2,
+            8,
+            1,
+            7,
+            0,
+            0,
+            0
+          ],
+          "format": "Peer connections outbound: ~p/~p, inbound: ~p/~p, verified ~p, unverified ~p, standby ~p"
+        }
+      ],
+      "phase": "callback"
+    },
+    {
+      "input": {
+        "value": "9223372036854775808",
+        "kind": "integer"
+      },
+      "user": {},
+      "result": {
+        "reason": "badarg",
+        "class": "error"
+      },
+      "after_patch": false,
+      "before_patch": "none",
+      "fired": false,
+      "logs": [
+        {
+          "args": [
+            2,
+            8,
+            1,
+            7,
+            0,
+            0,
+            0
+          ],
+          "format": "Peer connections outbound: ~p/~p, inbound: ~p/~p, verified ~p, unverified ~p, standby ~p"
+        }
+      ],
+      "phase": "callback"
+    },
+    {
+      "input": {
+        "value": "1208925819614629174706176",
+        "kind": "integer"
+      },
+      "user": {},
+      "result": {
+        "reason": "badarg",
+        "class": "error"
+      },
+      "after_patch": false,
+      "before_patch": "none",
+      "fired": false,
+      "logs": [
+        {
+          "args": [
+            2,
+            8,
+            1,
+            7,
+            0,
+            0,
+            0
+          ],
+          "format": "Peer connections outbound: ~p/~p, inbound: ~p/~p, verified ~p, unverified ~p, standby ~p"
+        }
+      ],
+      "phase": "callback"
+    },
+    {
+      "input": {
+        "value": "0.0",
+        "kind": "float"
+      },
+      "user": {},
+      "result": {
+        "reason": "badarg",
+        "class": "error"
+      },
+      "after_patch": false,
+      "before_patch": "none",
+      "fired": false,
+      "logs": [
+        {
+          "args": [
+            2,
+            8,
+            1,
+            7,
+            0,
+            0,
+            0
+          ],
+          "format": "Peer connections outbound: ~p/~p, inbound: ~p/~p, verified ~p, unverified ~p, standby ~p"
+        }
+      ],
+      "phase": "callback"
+    },
+    {
+      "input": {
+        "value": "1.5",
+        "kind": "float"
+      },
+      "user": {},
+      "result": {
+        "reason": "badarg",
+        "class": "error"
+      },
+      "after_patch": false,
+      "before_patch": "none",
+      "fired": false,
+      "logs": [
+        {
+          "args": [
+            2,
+            8,
+            1,
+            7,
+            0,
+            0,
+            0
+          ],
+          "format": "Peer connections outbound: ~p/~p, inbound: ~p/~p, verified ~p, unverified ~p, standby ~p"
+        }
+      ],
+      "phase": "callback"
+    },
+    {
+      "input": {
+        "value": "infinity",
+        "kind": "term"
+      },
+      "user": {},
+      "result": {
+        "reason": "badarg",
+        "class": "error"
+      },
+      "after_patch": false,
+      "before_patch": "none",
+      "fired": false,
+      "logs": [
+        {
+          "args": [
+            2,
+            8,
+            1,
+            7,
+            0,
+            0,
+            0
+          ],
+          "format": "Peer connections outbound: ~p/~p, inbound: ~p/~p, verified ~p, unverified ~p, standby ~p"
+        }
+      ],
+      "phase": "callback"
+    },
+    {
+      "input": {
+        "value": "false",
+        "kind": "term"
+      },
+      "user": {},
+      "result": {
+        "reason": "badarg",
+        "class": "error"
+      },
+      "after_patch": false,
+      "before_patch": "none",
+      "fired": false,
+      "logs": [
+        {
+          "args": [
+            2,
+            8,
+            1,
+            7,
+            0,
+            0,
+            0
+          ],
+          "format": "Peer connections outbound: ~p/~p, inbound: ~p/~p, verified ~p, unverified ~p, standby ~p"
+        }
+      ],
+      "phase": "callback"
+    },
+    {
+      "input": {
+        "value": "<<\"5\">>",
+        "kind": "term"
+      },
+      "user": {},
+      "result": {
+        "reason": "badarg",
+        "class": "error"
+      },
+      "after_patch": false,
+      "before_patch": "none",
+      "fired": false,
+      "logs": [
+        {
+          "args": [
+            2,
+            8,
+            1,
+            7,
+            0,
+            0,
+            0
+          ],
+          "format": "Peer connections outbound: ~p/~p, inbound: ~p/~p, verified ~p, unverified ~p, standby ~p"
+        }
+      ],
+      "phase": "callback"
+    },
+    {
+      "input": {
+        "value": "[]",
+        "kind": "term"
+      },
+      "user": {},
+      "result": {
+        "reason": "badarg",
+        "class": "error"
+      },
+      "after_patch": false,
+      "before_patch": "none",
+      "fired": false,
+      "logs": [
+        {
+          "args": [
+            2,
+            8,
+            1,
+            7,
+            0,
+            0,
+            0
+          ],
+          "format": "Peer connections outbound: ~p/~p, inbound: ~p/~p, verified ~p, unverified ~p, standby ~p"
+        }
+      ],
+      "phase": "callback"
+    },
+    {
+      "input": {
+        "value": "#{}",
+        "kind": "term"
+      },
+      "user": {},
+      "result": {
+        "reason": "badarg",
+        "class": "error"
+      },
+      "after_patch": false,
+      "before_patch": "none",
+      "fired": false,
+      "logs": [
+        {
+          "args": [
+            2,
+            8,
+            1,
+            7,
+            0,
+            0,
+            0
+          ],
+          "format": "Peer connections outbound: ~p/~p, inbound: ~p/~p, verified ~p, unverified ~p, standby ~p"
+        }
+      ],
+      "phase": "callback"
+    },
+    {
+      "input": {
+        "value": "10000",
+        "kind": "integer"
+      },
+      "user": {},
+      "result": "unchanged",
+      "after_patch": false,
+      "before_patch": "env_zero",
+      "fired": true,
+      "logs": [
+        {
+          "args": [
+            2,
+            8,
+            1,
+            7,
+            0,
+            0,
+            0
+          ],
+          "format": "Peer connections outbound: ~p/~p, inbound: ~p/~p, verified ~p, unverified ~p, standby ~p"
+        }
+      ],
+      "phase": "callback"
+    },
+    {
+      "input": {
+        "value": "10000",
+        "kind": "integer"
+      },
+      "user": {},
+      "result": "unchanged",
+      "after_patch": true,
+      "before_patch": "none",
+      "fired": false,
+      "logs": [
+        {
+          "args": [
+            2,
+            8,
+            1,
+            7,
+            0,
+            0,
+            0
+          ],
+          "format": "Peer connections outbound: ~p/~p, inbound: ~p/~p, verified ~p, unverified ~p, standby ~p"
+        }
+      ],
+      "phase": "callback"
+    },
+    {
+      "input": {
+        "value": "0",
+        "kind": "integer"
+      },
+      "user": {
+        "sync": {
+          "log_peer_connection_count_interval": 10000
+        }
+      },
+      "result": "unchanged",
+      "after_patch": false,
+      "before_patch": "env_zero",
+      "fired": false,
+      "logs": [
+        {
+          "args": [
+            2,
+            8,
+            1,
+            7,
+            0,
+            0,
+            0
+          ],
+          "format": "Peer connections outbound: ~p/~p, inbound: ~p/~p, verified ~p, unverified ~p, standby ~p"
+        }
+      ],
+      "phase": "callback"
+    },
+    {
+      "input": {
+        "value": "10000",
+        "kind": "integer"
+      },
+      "user": {
+        "sync": {
+          "log_peer_connection_count_interval": 10000
+        }
+      },
+      "result": "unchanged",
+      "after_patch": false,
+      "before_patch": "user_zero",
+      "fired": true,
+      "logs": [
+        {
+          "args": [
+            2,
+            8,
+            1,
+            7,
+            0,
+            0,
+            0
+          ],
+          "format": "Peer connections outbound: ~p/~p, inbound: ~p/~p, verified ~p, unverified ~p, standby ~p"
+        }
+      ],
+      "phase": "callback"
+    }
+  ]
+}

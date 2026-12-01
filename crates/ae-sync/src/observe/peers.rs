@@ -10,6 +10,23 @@ pub(super) async fn wait(deadline: Option<Instant>) {
     }
 }
 impl Service {
+    pub(super) fn peer_count_deadline(&self) -> Result<Option<Instant>, Error> {
+        let Some(fallback) = self.config.peer_count_interval else {
+            return Ok(None);
+        };
+        let timeout = self
+            .config
+            .peer_count_policy
+            .as_ref()
+            .map_or(Ok(fallback), |source| {
+                source.timeout(ae_p2p::connection_policy::Timeout::PeerCount)
+            })
+            .map_err(Error::Policy)?;
+        Instant::now()
+            .checked_add(timeout)
+            .map(Some)
+            .ok_or(Error::Time)
+    }
     pub(super) fn count_peers(&mut self) {
         let network = self.sources.network.clone();
         let timeout = self.config.sample_timeout;

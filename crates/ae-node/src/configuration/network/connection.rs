@@ -5,7 +5,7 @@ use ae_types::Unsigned;
 #[cfg(test)]
 mod tests;
 
-const FIELDS: [(&[&str], &str, u64); 6] = [
+const FIELDS: [(&[&str], &str, u64); 7] = [
     (&["sync", "connect_timeout"], "sync_connect_timeout", 1000),
     (&["sync", "noise_hs_timeout"], "sync_noise_hs_timeout", 5000),
     (
@@ -24,26 +24,33 @@ const FIELDS: [(&[&str], &str, u64); 6] = [
         "sync_ping_connected_peer_percentage",
         10,
     ),
+    (
+        &["sync", "log_peer_connection_count_interval"],
+        "log_peer_connection_count_interval",
+        300000,
+    ),
 ];
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Policy {
-    input: [Value; 6],
-    timeouts: [Result<Duration, ReadError>; 4],
+    input: [Value; 7],
+    timeouts: [Result<Duration, ReadError>; 5],
     share: Result<Unsigned, ReadError>,
     percent: Result<u8, ReadError>,
 }
 impl Policy {
     pub fn resolve(r: &Resolved<'_>) -> Result<Self, Error> {
-        let mut values = Vec::with_capacity(6);
+        let mut values = Vec::with_capacity(FIELDS.len());
         for (path, key, fallback) in FIELDS {
             values.push(r.user_or_application(path, "aecore", key, &json!(fallback))?);
         }
-        Ok(Self::new(values.try_into().expect("six fields")))
+        Ok(Self::new(values.try_into().expect("seven fields")))
     }
-    fn new(input: [Value; 6]) -> Self {
+    fn new(input: [Value; 7]) -> Self {
         let timeouts = std::array::from_fn(|i| {
-            let value = input[i].as_u64().ok_or(ReadError::Value)?;
+            let value = input[if i == 4 { 6 } else { i }]
+                .as_u64()
+                .ok_or(ReadError::Value)?;
             // The pinned OTP26 runtime exposes this maximum lifetime in ms.
             // Its exact moving end-of-VM boundary remains a clock-profile limit.
             let maximum = if i == 1 {
@@ -78,6 +85,7 @@ impl Policy {
             Timeout::Handshake => 1,
             Timeout::FirstPing => 2,
             Timeout::Close => 3,
+            Timeout::PeerCount => 4,
         }]
     }
     pub fn share(&self) -> Result<Unsigned, ReadError> {

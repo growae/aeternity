@@ -16,6 +16,7 @@ use std::{
 };
 
 static NEXT_OWNER: AtomicU64 = AtomicU64::new(1);
+pub mod clock;
 pub mod startup;
 pub mod worker;
 
@@ -24,6 +25,7 @@ pub struct Config {
     pub policy: policy::Config,
     pub policy_source: Option<Arc<dyn policy::configuration::Source>>,
     pub analytics_defaults: bool,
+    pub wall_clock: Option<clock::Reader>,
     pub storage: peers::Limits,
     pub effects: usize,
     pub effect_bytes: usize,
@@ -45,6 +47,7 @@ impl Default for Config {
             policy: Default::default(),
             policy_source: None,
             analytics_defaults: false,
+            wall_clock: None,
             storage: Default::default(),
             effects: 8192,
             effect_bytes: 8 << 20,
@@ -135,6 +138,7 @@ struct Core<S> {
     instrumentation: ae_chain::instrumentation::Publisher,
     registry: Registry,
     policy_source: Option<Arc<dyn policy::configuration::Source>>,
+    wall_clock: Option<clock::Reader>,
     analytics_defaults: bool,
     store: S,
     version: Version,
@@ -279,6 +283,7 @@ impl<S: Store> Core<S> {
             instrumentation: Default::default(),
             registry,
             policy_source: config.policy_source.clone(),
+            wall_clock: config.wall_clock.clone(),
             analytics_defaults: config.analytics_defaults,
             store,
             version,
@@ -322,10 +327,14 @@ impl<S: Store> Core<S> {
         } else {
             self.operational()?
         };
-        let prepared = match operational {
-            Some(policy) => self.registry.prepare_with_policy(now, command, &policy)?,
-            None => self.registry.prepare(now, command)?,
+        let wall_now = if matches!(command, Command::Shutdown) {
+            now.into()
+        } else {
+            self.wall_now(now)
         };
+        let prepared =
+            self.registry
+                .prepare_with_clock(now, wall_now, command, operational.as_deref())?;
         let mut writes: Vec<_> = prepared
             .persistence()
             .map(|e| match e {
@@ -349,6 +358,11 @@ impl<S: Store> Core<S> {
             .into_iter()
             .collect();
         self.budget(prepared, writes, retire, false)
+    }
+    fn wall_now(&self, now: u64) -> num_bigint::BigInt {
+        self.wall_clock
+            .as_ref()
+            .map_or_else(|| now.into(), clock::Reader::now)
     }
     fn operational(&self) -> Result<Option<Arc<policy::configuration::Operational>>, Error> {
         self.policy_source
@@ -556,13 +570,13 @@ impl<S: Store> Core<S> {
     fn install_startup(&mut self, now: u64) -> Result<(), Error> {
         self.storage_ready()?;
         let startup = self.startup.as_ref().ok_or(startup::Error::NotConfigured)?;
-        let prepared = match self.operational()? {
-            Some(policy) => {
-                self.registry
-                    .prepare_initial_blocks_with_policy(now, &startup.blocks, &policy)?
-            }
-            None => self.registry.prepare_initial_blocks(now, &startup.blocks)?,
-        };
+        let operational = self.operational()?;
+        let prepared = self.registry.prepare_initial_blocks_with_clock(
+            now,
+            self.wall_now(now),
+            &startup.blocks,
+            operational.as_deref(),
+        )?;
         let writes = startup
             .blocks
             .iter()

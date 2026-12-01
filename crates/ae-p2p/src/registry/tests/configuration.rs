@@ -7,6 +7,7 @@ fn policy(v: &Value) -> Operational {
         maximum_outbound: v["outbound"].as_u64().unwrap() as usize,
         maximum_probes: v["probes"].as_u64().unwrap() as usize,
         ping_interval: v["ping"].as_u64().unwrap(),
+        unblock_interval: Config::default().unblock_interval,
         single_outbound_per_group: v["group"].as_bool().unwrap(),
         resolver_retries: v["retries"].as_u64().unwrap(),
         resolver_backoff: serde_json::from_value(v["backoff"].clone()).unwrap(),

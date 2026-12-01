@@ -2,6 +2,66 @@ use super::*;
 use policy::configuration::{Operational, Source, Unavailable};
 use std::sync::Mutex;
 
+struct Wall {
+    now: Mutex<num_bigint::BigInt>,
+    reads: std::sync::atomic::AtomicUsize,
+}
+impl clock::Source for Wall {
+    fn now(&self) -> num_bigint::BigInt {
+        self.reads.fetch_add(1, Ordering::Relaxed);
+        self.now.lock().unwrap().clone()
+    }
+}
+
+#[test]
+fn wall_clock_and_unblock_policy_are_captured_once_for_durable_recovery() {
+    for fault in [Fault::Before, Fault::Absent, Fault::After] {
+        let temp = Temp::new();
+        let database = db(&temp);
+        let mut core = faulty(database);
+        let clock = Arc::new(Wall {
+            now: Mutex::new(100.into()),
+            reads: Default::default(),
+        });
+        core.wall_clock = Some(clock::Reader::new(clock.clone()));
+        let mut policy = Operational::from(&policy::Config::default());
+        policy.unblock_interval = 5.into();
+        let live = Arc::new(Live(Mutex::new(Some(Arc::new(policy.clone())))));
+        core.policy_source = Some(live.clone());
+        core.apply(0, Command::Add(peer(1, false))).unwrap();
+        drain(&mut core);
+        core.store.fault = fault;
+        assert!(
+            core.apply(0, Command::Block(policy::Info::from(&peer(1, false))))
+                .is_err()
+        );
+        let reads = clock.reads.load(Ordering::Relaxed);
+        *clock.now.lock().unwrap() = 105.into();
+        policy.unblock_interval = (-1).into();
+        *live.0.lock().unwrap() = Some(Arc::new(policy));
+        core.recover().unwrap();
+        assert_eq!(clock.reads.load(Ordering::Relaxed), reads);
+        assert_eq!(
+            core.apply(1, Command::IsBlocked(key(1))).unwrap(),
+            Outcome::Bool(matches!(fault, Fault::After))
+        );
+        *clock.now.lock().unwrap() = 99.into();
+        assert_eq!(
+            core.apply(2, Command::IsBlocked(key(1))).unwrap(),
+            Outcome::Bool(matches!(fault, Fault::After))
+        );
+        *clock.now.lock().unwrap() = 106.into();
+        assert_eq!(
+            core.apply(3, Command::IsBlocked(key(1))).unwrap(),
+            Outcome::Bool(false)
+        );
+        let reads = clock.reads.load(Ordering::Relaxed);
+        *live.0.lock().unwrap() = None;
+        core.apply(4, Command::Shutdown).unwrap();
+        assert_eq!(clock.reads.load(Ordering::Relaxed), reads);
+    }
+}
+
 struct Live(Mutex<Option<Arc<Operational>>>);
 impl Source for Live {
     fn read(&self, _: bool) -> Result<Arc<Operational>, Unavailable> {

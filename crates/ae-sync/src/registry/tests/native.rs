@@ -52,7 +52,7 @@ fn original_registry_traces_publish_only_after_real_peer_storage_commits() {
         if scenario["label"] == "grouped-resolver-and-trusted-retries" {
             cfg.policy.resolver_retries = 2;
         }
-        let unblock = cfg.policy.unblock_interval;
+        let unblock = u64::try_from(cfg.policy.unblock_interval.as_integer().unwrap()).unwrap();
         let mut s = service(database.clone(), cfg);
         let mut actors = BTreeMap::new();
         let mut resolutions = BTreeMap::new();

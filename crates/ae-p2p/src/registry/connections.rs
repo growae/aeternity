@@ -165,7 +165,7 @@ impl State {
             Ok(Outcome::Rejected(reason))
         };
         let id = info.id;
-        if self.blocked_or_local(id) {
+        if self.blocked_or_local(id)? {
             return reject(Rejection::Blocked, effects);
         }
         let peer = match self.pool.find(id).cloned() {

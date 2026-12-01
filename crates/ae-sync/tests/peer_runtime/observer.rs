@@ -10,6 +10,9 @@ use std::{
     sync::{Condvar, Mutex},
 };
 
+#[path = "observer/maintenance.rs"]
+mod maintenance;
+
 type Finish<'a> = Pin<Box<dyn Future<Output = sync::Status> + 'a>>;
 struct Running<'a> {
     observer: observe::Handle,

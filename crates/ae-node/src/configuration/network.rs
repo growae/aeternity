@@ -44,7 +44,7 @@ pub struct Transport {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Peers {
     pub ping_interval: u64,
-    pub unblock_interval: u64,
+    pub unblock_interval: ae_p2p::registry::unblock::Interval,
     pub maximum_inbound: usize,
     pub maximum_outbound: usize,
     pub maximum_probes: usize,
@@ -118,7 +118,7 @@ fn peers(r: &Resolved<'_>) -> Result<Peers, Error> {
             &read("ping_interval", "ping_interval", json!(120000))?,
             "ping_interval",
         )?,
-        unblock_interval: number(&unblock, "peer_unblock_interval")?,
+        unblock_interval: registry::unblock(&unblock),
         maximum_inbound: size(
             &read("max_inbound", "sync_max_inbound", json!(100))?,
             "max_inbound",
@@ -151,9 +151,6 @@ fn peers(r: &Resolved<'_>) -> Result<Peers, Error> {
     };
     if peers.ping_interval == 0 || peers.ping_interval.checked_mul(3).is_none() {
         return Err(Error::Range("ping_interval"));
-    }
-    if peers.unblock_interval == 0 {
-        return Err(Error::Range("peer_unblock_interval"));
     }
     Ok(peers)
 }
@@ -265,14 +262,11 @@ impl Network {
                 )?,
                 "mempool.sync_interval",
             )?,
-            peer_count_interval: Duration::from_millis(number(
-                &read(
-                    "log_peer_connection_count_interval",
-                    "log_peer_connection_count_interval",
-                    json!(300000),
-                )?,
+            peer_count_interval: duration(
                 "log_peer_connection_count_interval",
-            )?),
+                "log_peer_connection_count_interval",
+                300000,
+            )?,
             startup: r.peers()?,
             user_limits: user_limits(r)?,
         })
@@ -321,7 +315,7 @@ impl Network {
         transport.runtime.minimum_ping = self.minimum_ping;
         let policy = &mut network.registry.policy;
         policy.ping_interval = self.peers.ping_interval;
-        policy.unblock_interval = self.peers.unblock_interval;
+        policy.unblock_interval = self.peers.unblock_interval.clone();
         policy.maximum_inbound = self.peers.maximum_inbound;
         policy.maximum_outbound = self.peers.maximum_outbound;
         policy.maximum_probes = self.peers.maximum_probes;

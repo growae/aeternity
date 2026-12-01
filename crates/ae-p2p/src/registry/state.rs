@@ -79,26 +79,26 @@ impl State {
             sequence: self.sequence,
         })
     }
-    fn maybe_unblock(&mut self) {
-        match self.next_unblock {
-            None => self.next_unblock = Some(self.now + self.config.unblock_interval),
-            Some(t) if self.now > t => {
-                self.blocked.clear();
-                self.next_unblock = Some(self.now + self.config.unblock_interval);
-            }
-            _ => {}
+    fn maybe_unblock(&mut self) -> Result<(), Error> {
+        if self.next_unblock.unset() {
+            self.next_unblock = self.config.unblock_interval.after(&self.wall_now)?;
+        } else if self.next_unblock.expired(&self.wall_now) {
+            let next = self.config.unblock_interval.after(&self.wall_now)?;
+            self.blocked.clear();
+            self.next_unblock = next;
         }
+        Ok(())
     }
-    pub(super) fn blocked_or_local(&mut self, id: PeerPublicKey) -> bool {
-        self.maybe_unblock();
-        id == self.local || self.blocked.contains_key(&id)
+    pub(super) fn blocked_or_local(&mut self, id: PeerPublicKey) -> Result<bool, Error> {
+        self.maybe_unblock()?;
+        Ok(id == self.local || self.blocked.contains_key(&id))
     }
     pub(super) fn add(
         &mut self,
         mut peer: Peer,
         effects: &mut Vec<Effect>,
     ) -> Result<Outcome, Error> {
-        if self.blocked_or_local(peer.id) {
+        if self.blocked_or_local(peer.id)? {
             return Ok(Outcome::Ignored);
         }
         let id = peer.id;
@@ -149,7 +149,7 @@ impl State {
         info: crate::address::Address,
         effects: &mut Vec<Effect>,
     ) -> Result<Outcome, Error> {
-        self.maybe_unblock();
+        self.maybe_unblock()?;
         let info = match self.pool.find(info.id) {
             Some(p) if p.trusted => return Ok(Outcome::Ignored),
             Some(p) => crate::address::Address {
@@ -256,7 +256,7 @@ impl State {
                 Ok(result)
             }
             Command::BlockId(id) => {
-                self.maybe_unblock();
+                self.maybe_unblock()?;
                 let info = self
                     .pool
                     .find(id)
@@ -274,7 +274,7 @@ impl State {
                 Ok(Outcome::Bool(true))
             }
             Command::Unblock(id) => {
-                self.maybe_unblock();
+                self.maybe_unblock()?;
                 if self.blocked.remove(&id).is_some() {
                     effects.push(Effect::Unblocked(id));
                 }
@@ -284,12 +284,12 @@ impl State {
             Command::UnblockAll => {
                 // Native batch unblocking emits no per-peer Unblocked events.
                 self.blocked.clear();
-                self.next_unblock = Some(self.now + self.config.unblock_interval);
+                self.next_unblock = self.config.unblock_interval.after(&self.wall_now)?;
                 self.schedule_connect(None)?;
                 Ok(Outcome::Done)
             }
             Command::IsBlocked(id) => {
-                self.maybe_unblock();
+                self.maybe_unblock()?;
                 Ok(Outcome::Bool(self.blocked.contains_key(&id)))
             }
             Command::Resolve {

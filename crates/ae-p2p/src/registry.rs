@@ -18,12 +18,14 @@ mod state;
 #[cfg(test)]
 mod tests;
 mod timers;
+pub mod unblock;
 
 static NEXT_REGISTRY: AtomicU64 = AtomicU64::new(1);
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Error {
     Configuration,
+    UnblockInterval,
     ResourceLimit,
     TimeReversed,
     TimeOverflow,
@@ -64,7 +66,7 @@ pub struct Config {
     pub admission_timeout: u64,
     pub attempt_timeout: u64,
     pub ping_interval: u64,
-    pub unblock_interval: u64,
+    pub unblock_interval: unblock::Interval,
     pub single_outbound_per_group: bool,
     pub analytics: bool,
 }
@@ -89,7 +91,7 @@ impl Default for Config {
             admission_timeout: 30_000,
             attempt_timeout: 30_000,
             ping_interval: 120_000,
-            unblock_interval: 900_000,
+            unblock_interval: 900_000.into(),
             single_outbound_per_group: true,
             analytics: false,
         }
@@ -97,6 +99,7 @@ impl Default for Config {
 }
 impl Config {
     fn validate(&self) -> Result<(), Error> {
+        self.unblock_interval.validate()?;
         // Direction/probe policy thresholds do not reserve resources. The
         // separate connection, queue and pending-operation quotas bound work.
         for n in [
@@ -122,7 +125,6 @@ impl Config {
                 self.admission_timeout,
                 self.attempt_timeout,
                 self.ping_interval,
-                self.unblock_interval,
             ]
             .contains(&0)
             || self.ping_interval.checked_mul(3).is_none()
@@ -141,7 +143,6 @@ impl Config {
                 &self.admission_timeout,
                 &self.attempt_timeout,
                 &self.ping_interval,
-                &self.unblock_interval,
             ])
             .max()
             .unwrap()
@@ -427,7 +428,8 @@ struct State {
     probe_timers: [Option<Token>; 2],
     last_connect: Option<u64>,
     last_probe: [Option<u64>; 2],
-    next_unblock: Option<u64>,
+    next_unblock: unblock::Deadline,
+    wall_now: num_bigint::BigInt,
     now: u64,
     registry: u64,
     sequence: u64,
@@ -549,7 +551,8 @@ impl Registry {
                 probe_timers: [None; 2],
                 last_connect: None,
                 last_probe: [None; 2],
-                next_unblock: None,
+                next_unblock: Default::default(),
+                wall_now: 0.into(),
                 now: 0,
                 registry,
                 sequence: 0,
@@ -558,7 +561,7 @@ impl Registry {
         })
     }
     pub fn prepare(&self, now: u64, command: Command) -> Result<Prepared, Error> {
-        self.prepare_policy(now, command, None)
+        self.prepare_with_clock(now, now.into(), command, None)
     }
     pub fn prepare_with_policy(
         &self,
@@ -566,7 +569,7 @@ impl Registry {
         command: Command,
         policy: &configuration::Operational,
     ) -> Result<Prepared, Error> {
-        self.prepare_policy(now, command, Some(policy))
+        self.prepare_with_clock(now, now.into(), command, Some(policy))
     }
     fn configured(
         &self,
@@ -584,9 +587,10 @@ impl Registry {
             })
             .transpose()
     }
-    fn prepare_policy(
+    pub fn prepare_with_clock(
         &self,
         now: u64,
+        wall_now: num_bigint::BigInt,
         command: Command,
         policy: Option<&configuration::Operational>,
     ) -> Result<Prepared, Error> {
@@ -606,7 +610,9 @@ impl Registry {
         )
         .ok_or(Error::TimeOverflow)?;
         self.state.validate_command(&command)?;
+        unblock::bounded(&wall_now)?;
         let mut next = self.state.clone();
+        next.wall_now = wall_now;
         if let Some(config) = config {
             next.config = config;
         }
@@ -631,7 +637,7 @@ impl Registry {
         now: u64,
         peers: &[crate::address::Address],
     ) -> Result<Prepared, Error> {
-        self.prepare_blocks_policy(now, peers, None)
+        self.prepare_initial_blocks_with_clock(now, now.into(), peers, None)
     }
     pub fn prepare_initial_blocks_with_policy(
         &self,
@@ -639,11 +645,12 @@ impl Registry {
         peers: &[crate::address::Address],
         policy: &configuration::Operational,
     ) -> Result<Prepared, Error> {
-        self.prepare_blocks_policy(now, peers, Some(policy))
+        self.prepare_initial_blocks_with_clock(now, now.into(), peers, Some(policy))
     }
-    fn prepare_blocks_policy(
+    pub fn prepare_initial_blocks_with_clock(
         &self,
         now: u64,
+        wall_now: num_bigint::BigInt,
         peers: &[crate::address::Address],
         policy: Option<&configuration::Operational>,
     ) -> Result<Prepared, Error> {
@@ -665,7 +672,9 @@ impl Registry {
                 .maximum_delay(),
         )
         .ok_or(Error::TimeOverflow)?;
+        unblock::bounded(&wall_now)?;
         let mut next = self.state.clone();
+        next.wall_now = wall_now;
         if let Some(config) = config {
             next.config = config;
         }

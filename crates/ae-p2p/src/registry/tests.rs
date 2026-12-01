@@ -1,4 +1,5 @@
 use super::*;
+mod maintenance;
 use serde_json::{Value, json};
 mod admin;
 mod configuration;
@@ -239,7 +240,10 @@ fn native_lifecycles(data: &Value, expected_steps: usize) {
                 }
                 "suspect" => Command::Suspect(id),
                 "expire_blocks" => {
-                    now = now.max(r.state.next_unblock.unwrap() + 1);
+                    let unblock::Deadline::Integer(deadline) = &r.state.next_unblock else {
+                        panic!("integer fixture deadline")
+                    };
+                    now = now.max(u64::try_from(deadline.as_ref()).unwrap() + 1);
                     Command::IsBlocked(key(0))
                 }
                 "queue" => {
@@ -582,7 +586,7 @@ fn temporary_inbound_and_pending_admission_have_owned_caps_and_deadlines() {
 #[test]
 fn lazy_batch_unblock_is_strict_and_sampling_is_bounded_unique_and_filtered() {
     let mut c = config();
-    c.unblock_interval = 10;
+    c.unblock_interval = 10.into();
     c.maximum_outbound = 0;
     let mut r = registry(c);
     let p = peer(1, false);
@@ -949,7 +953,7 @@ fn randomized_registry_churn_keeps_owned_resources_indices_and_persistence_coher
     c.admission_timeout = 4;
     c.attempt_timeout = 5;
     c.ping_interval = 3;
-    c.unblock_interval = 7;
+    c.unblock_interval = 7.into();
     let mut r = registry(c);
     let mut rng = StdRng::seed_from_u64(212);
     let mut persisted = BTreeMap::new();

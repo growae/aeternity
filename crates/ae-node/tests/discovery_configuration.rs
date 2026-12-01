@@ -159,12 +159,12 @@ fn typed_boundaries_and_native_raw_constructor_values_remain_explicit() {
         json!("$env(other)"),
     )
     .unwrap();
-    assert!(matches!(
-        ae_node::configuration::network::Network::resolve(&config.resolve(&ctx).unwrap()),
-        Err(ae_node::configuration::network::Error::Range(
-            "peer_unblock_interval"
-        ))
-    ));
+    let network =
+        ae_node::configuration::network::Network::resolve(&config.resolve(&ctx).unwrap()).unwrap();
+    assert_eq!(
+        network.peers().unblock_interval,
+        ae_p2p::registry::unblock::Interval::non_numeric()
+    );
 }
 
 #[test]

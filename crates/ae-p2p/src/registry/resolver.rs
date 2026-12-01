@@ -34,7 +34,7 @@ impl State {
         trusted: bool,
         effects: &mut Vec<Effect>,
     ) -> Result<Outcome, Error> {
-        if self.blocked_or_local(peer.id) {
+        if self.blocked_or_local(peer.id)? {
             return Ok(Outcome::Ignored);
         }
         let host = peer.host.clone();

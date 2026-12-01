@@ -31,6 +31,7 @@ pub struct Config {
     pub statsd: Option<statsd::Config>,
     pub sample_timeout: Duration,
     pub peer_count_interval: Option<Duration>,
+    pub peer_count_policy: Option<ae_p2p::connection_policy::Reader>,
     pub records: usize,
     pub history_bytes: usize,
     pub record_bytes: usize,
@@ -45,6 +46,7 @@ impl Default for Config {
             statsd: None,
             sample_timeout: Duration::from_secs(5),
             peer_count_interval: Some(Duration::from_secs(300)),
+            peer_count_policy: None,
             records: 1024,
             history_bytes: 1 << 20,
             record_bytes: 64 << 10,
@@ -91,6 +93,7 @@ impl Config {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Error {
     Configuration,
+    Policy(ae_p2p::connection_policy::Error),
     Closed,
     InputClosed,
     ForeignCursor,
@@ -484,10 +487,24 @@ impl Service {
     pub async fn run(mut self) -> Status {
         let mut interval = tokio::time::interval(self.config.interval);
         interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-        let mut next_peer_count = self.config.peer_count_interval.map(|d| Instant::now() + d);
-        self.record("observer", json!({"state":"started"}));
+        let mut startup_failed = false;
+        let mut next_peer_count = if *self.stopped.borrow() {
+            None
+        } else {
+            match self.peer_count_deadline() {
+                Ok(deadline) => {
+                    self.record("observer", json!({"state":"started"}));
+                    deadline
+                }
+                Err(error) => {
+                    self.current.last_error = Some(error);
+                    startup_failed = true;
+                    None
+                }
+            }
+        };
         loop {
-            if *self.stopped.borrow() {
+            if *self.stopped.borrow() || startup_failed {
                 break;
             }
             if let Some(statsd) = &self.statsd {
@@ -526,7 +543,10 @@ impl Service {
                 result = async { self.peer_counts.as_mut().expect("active peer count").await }, if self.peer_counts.is_some() => {
                     self.peer_counts = None;
                     self.peer_counted(result);
-                    next_peer_count = self.config.peer_count_interval.map(|d| Instant::now() + d);
+                    match self.peer_count_deadline() {
+                        Ok(deadline) => next_peer_count = deadline,
+                        Err(error) => { self.current.last_error = Some(error); break; }
+                    }
                 },
                 _ = self.admission.changed() => (),
                 _ = async{match &mut self.routing {Some(r)=>r.changed().await,None=>std::future::pending().await}}=>(),

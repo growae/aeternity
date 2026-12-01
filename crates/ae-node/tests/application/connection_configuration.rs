@@ -142,6 +142,7 @@ async fn connection_policy_file_changes_rollback_and_rebind_preserve_live_overri
             let mut config = lab.config();
             config["chain"]["persist"] = json!(persist);
             config["sync"]["close_timeout"] = json!(100);
+            config["sync"]["log_peer_connection_count_interval"] = json!(123456);
             lab.write("node.json", &config);
             let original = stage(&lab).unwrap();
             let running = launch(&original).await;
@@ -149,7 +150,7 @@ async fn connection_policy_file_changes_rollback_and_rebind_preserve_live_overri
             let source = storage.configuration();
             patch(
                 &running,
-                json!({"sync":{"close_timeout":0,"connect_timeout":23,"first_ping_timeout":29,"noise_hs_timeout":31,"gossiped_peers_count":7,"ping":{"peer_percentage":42}}}),
+                json!({"sync":{"log_peer_connection_count_interval":234567,"close_timeout":0,"connect_timeout":23,"first_ping_timeout":29,"noise_hs_timeout":31,"gossiped_peers_count":7,"ping":{"peer_percentage":42}}}),
             );
             let mut guard = source.begin_transition().unwrap();
             config["mempool"] = json!({"tx_ttl":40});
@@ -158,6 +159,10 @@ async fn connection_policy_file_changes_rollback_and_rebind_preserve_live_overri
                     .as_object_mut()
                     .unwrap()
                     .remove("close_timeout");
+                config["sync"]
+                    .as_object_mut()
+                    .unwrap()
+                    .remove("log_peer_connection_count_interval");
             }
             lab.write("node.json", &config);
             let candidate = stage(&lab).unwrap();
@@ -166,6 +171,10 @@ async fn connection_policy_file_changes_rollback_and_rebind_preserve_live_overri
             let mut running = bound.activate().unwrap().launch().unwrap();
             running.start_http().await.unwrap();
             assert_eq!(source.timeout(Timeout::Close), Ok(Duration::ZERO));
+            assert_eq!(
+                source.timeout(Timeout::PeerCount),
+                Ok(Duration::from_millis(234567))
+            );
             running
                 .apply_reload(&original, &candidate, &mut guard)
                 .await
@@ -187,10 +196,18 @@ async fn connection_policy_file_changes_rollback_and_rebind_preserve_live_overri
                 Ok(Duration::from_millis(31))
             );
             assert_eq!(source.share().unwrap(), 7.into());
+            assert_eq!(
+                source.timeout(Timeout::PeerCount),
+                Ok(Duration::from_millis(if changed { 300000 } else { 234567 }))
+            );
             assert_eq!(source.connected_percent(), Ok(42));
             stop(running).await;
             guard.prepare_rollback().unwrap();
             assert_eq!(source.timeout(Timeout::Close), Ok(Duration::ZERO));
+            assert_eq!(
+                source.timeout(Timeout::PeerCount),
+                Ok(Duration::from_millis(234567))
+            );
             let mut recovered = original
                 .clone()
                 .bind_reload(&storage, &guard)
@@ -213,11 +230,51 @@ async fn connection_policy_file_changes_rollback_and_rebind_preserve_live_overri
                 .unwrap();
             rebound.start_http().await.unwrap();
             assert_eq!(source.timeout(Timeout::Close), Ok(Duration::ZERO));
+            assert_eq!(
+                source.timeout(Timeout::PeerCount),
+                Ok(Duration::from_millis(234567))
+            );
             assert_eq!(source.share().unwrap(), 7.into());
             assert_eq!(source.connected_percent(), Ok(42));
             stop(rebound).await;
             drop(storage);
             assert_eq!(source.share(), Err(PolicyError::Unavailable));
         }
+    }
+}
+
+#[tokio::test]
+async fn configured_peer_count_timer_consumes_updates_without_restarting_connections() {
+    for kind in ["on_demand", "pow_cuckoo"] {
+        let lab = Lab::new(kind, true);
+        let mut config = lab.config();
+        config["sync"]["log_peer_connection_count_interval"] = json!(1000);
+        lab.write("node.json", &config);
+        let running = launch(&stage(&lab).unwrap()).await;
+        let connection = running.handle().pow().unwrap().connections().unwrap();
+        let generation = connection.current().unwrap();
+        let mut observer = generation.observer.clone();
+        let before = observer.status().peer_count_samples;
+        patch(
+            &running,
+            json!({"sync":{"log_peer_connection_count_interval":0}}),
+        );
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while observer.status().peer_count_samples < before + 3 {
+                observer.changed().await.unwrap();
+            }
+        })
+        .await
+        .unwrap();
+        assert_eq!(connection.current().unwrap().number, generation.number);
+        assert_eq!(observer.status().peer_count_errors, 0);
+        assert_eq!(
+            running
+                .storage()
+                .configuration()
+                .timeout(Timeout::PeerCount),
+            Ok(Duration::ZERO)
+        );
+        stop(running).await;
     }
 }
