@@ -371,6 +371,7 @@ fn plan_routed_checked(
             profile: super::dry_run::Profile::Internal,
             ..
         } | Operation::Construction { .. }
+            | Operation::Internal { .. }
     ) {
         authorize_internal()?;
     }
@@ -417,6 +418,12 @@ pub(super) fn dispatch(
     result: Result<serde_json::Value, Response>,
 ) -> Response {
     match (plan, result) {
+        (Ok((Operation::Internal { operation, v3 }, strings)), result) => {
+            let response = result
+                .map(|body| Response::json(200, body))
+                .unwrap_or_else(|response| response);
+            super::internal::finish(operation, v3, strings, response)
+        }
         (Ok((Operation::Hyperchain(operation), _)), Ok(body)) => {
             super::hyperchain::finish(operation, body)
         }
@@ -627,7 +634,17 @@ async fn respond(
     let mut pending_candidate = None;
     let mut account_pool_credits = None;
     let mut construction_pool_credits = None;
+    let mut internal_update = None;
     let result = match &plan {
+        Ok((Operation::Internal { operation, .. }, _)) => {
+            match super::internal::query(parent, config, posts, *operation).await {
+                Ok((response, permit)) => {
+                    internal_update = Some(permit);
+                    Err(response)
+                }
+                Err(response) => Err(response),
+            }
+        }
         Ok((Operation::Construction { endpoint, v3 }, _)) => {
             let request = super::construction::service::Request {
                 endpoint: *endpoint,
@@ -892,6 +909,7 @@ async fn respond(
     drop(pending_candidate);
     drop(account_pool_credits);
     drop(construction_pool_credits);
+    drop(internal_update);
     written && !close && input.finish(stream, config).await
 }
 

@@ -533,3 +533,44 @@ fn candidate_public_queries_follow_queued_promotions_and_drain_the_captured_work
     assert!(matches!(client.candidate_public_key(), Err(Error::Stopped)));
     replacement.shutdown().unwrap();
 }
+
+#[test]
+fn signing_public_queries_observe_queued_promotions_and_retire_with_the_owner() {
+    let temp = Temp::new();
+    let mut config = temp.config();
+    config.requests = 4;
+    let worker = Worker::spawn(config.clone()).unwrap();
+    let client = worker.client();
+    let initial = client.info().keys;
+    assert_ne!(initial.signing, initial.candidate);
+    let (ready, release) = worker::pause(&client);
+    ready.recv_timeout(Duration::from_secs(10)).unwrap();
+    let before = client.signing_public_key().unwrap();
+    let promotion = client.promote_candidate(initial.candidate).unwrap();
+    let after = client.signing_public_key().unwrap();
+    assert!(matches!(client.signing_public_key(), Err(Error::Busy)));
+    assert_eq!(client.info().keys.signing, initial.signing);
+    worker.request_shutdown();
+    assert!(matches!(client.signing_public_key(), Err(Error::Stopped)));
+    release.send(()).unwrap();
+    worker.shutdown().unwrap();
+    let promoted = promotion.blocking_wait().unwrap();
+    assert_eq!(before.blocking_wait().unwrap(), initial.signing);
+    assert_eq!(after.blocking_wait().unwrap(), initial.candidate);
+    assert_eq!(promoted.signing, initial.candidate);
+    assert_ne!(promoted.candidate, promoted.signing);
+    assert_eq!((client.info().submitted, client.info().completed), (4, 4));
+    let replacement = Worker::spawn(config).unwrap();
+    let current = replacement.client();
+    assert!(!client.same_worker(&current));
+    assert_eq!(
+        current
+            .signing_public_key()
+            .unwrap()
+            .blocking_wait()
+            .unwrap(),
+        current.info().keys.signing
+    );
+    assert!(matches!(client.signing_public_key(), Err(Error::Stopped)));
+    replacement.shutdown().unwrap();
+}

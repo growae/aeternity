@@ -66,6 +66,31 @@ async fn hyperchain_construction_http_reads_bound_nonce_and_contracts_in_both_st
             .current()
             .unwrap()
             .client;
+        let keys = h
+            .hyperchain()
+            .unwrap()
+            .workers()
+            .unwrap()
+            .bindings()
+            .keys
+            .unwrap()
+            .current()
+            .unwrap();
+        let signing = keys.signing_public_key().unwrap().await.unwrap();
+        for version in ["v2", "v3"] {
+            let (code, raw) = get(&server, &format!("/{version}/debug/accounts/node")).await;
+            assert_eq!(code, 200);
+            assert_eq!(
+                serde_json::from_slice::<Value>(&raw).unwrap(),
+                json!({"pub_key":api::encode(ApiType::AccountPubkey,signing.as_ref())})
+            );
+            let (code, raw) = get(&server, &format!("/{version}/debug/crash")).await;
+            assert_eq!(code, 500);
+            assert_eq!(
+                serde_json::from_slice::<Value>(&raw).unwrap(),
+                json!({"reason":"Internal server error"})
+            );
+        }
         let submitted = pool.info().submitted;
         let before = db.view().unwrap().source().prefix(&[], 100_000).unwrap();
         let mut expected =

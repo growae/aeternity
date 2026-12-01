@@ -4,7 +4,7 @@ use super::{Config, response::Response};
 use crate::runtime;
 use ae_codec::api::{self, ApiType};
 use ae_sync::keys;
-use ae_types::PeerPublicKey;
+use ae_types::{AccountPublicKey, PeerPublicKey};
 use serde_json::{Value, json};
 
 fn failure(error: keys::Error) -> Response {
@@ -17,6 +17,35 @@ pub(super) fn body(key: PeerPublicKey) -> Value {
     json!({"pubkey":api::encode(ApiType::PeerPubkey, key.as_ref())})
 }
 pub(super) async fn query(parent: &runtime::Handle, config: &Config) -> Result<Value, Response> {
+    from_worker(parent, config, keys::Client::peer_public_key, failure)
+        .await
+        .map(body)
+}
+pub(super) fn signing_failure(error: keys::Error) -> Response {
+    match error {
+        keys::Error::KeyNotFound => Response::json(404, json!({"reason":"Public key not found"})),
+        error => failure(error),
+    }
+}
+pub(super) fn signing_body(key: AccountPublicKey) -> Value {
+    json!({"pub_key":api::encode(ApiType::AccountPubkey, key.as_ref())})
+}
+pub(super) async fn signing(parent: &runtime::Handle, config: &Config) -> Result<Value, Response> {
+    from_worker(
+        parent,
+        config,
+        keys::Client::signing_public_key,
+        signing_failure,
+    )
+    .await
+    .map(signing_body)
+}
+async fn from_worker<T>(
+    parent: &runtime::Handle,
+    config: &Config,
+    request: impl FnOnce(&keys::Client) -> Result<keys::Ticket<T>, keys::Error>,
+    failure: impl Fn(keys::Error) -> Response,
+) -> Result<T, Response> {
     if !parent.status().ready {
         return Err(Response::unavailable(false));
     }
@@ -25,7 +54,7 @@ pub(super) async fn query(parent: &runtime::Handle, config: &Config) -> Result<V
         .and_then(|w| w.keys)
         .ok_or_else(Response::internal)?;
     let captured = binding.current().ok_or_else(Response::internal)?;
-    let ticket = captured.peer_public_key().map_err(failure)?;
+    let ticket = request(&captured).map_err(&failure)?;
     let key = tokio::time::timeout(config.timeout, ticket)
         .await
         .map_err(|_| Response::internal())?
@@ -42,7 +71,7 @@ pub(super) async fn query(parent: &runtime::Handle, config: &Config) -> Result<V
     {
         return Err(Response::internal());
     }
-    Ok(body(key))
+    Ok(key)
 }
 
 #[cfg(test)]

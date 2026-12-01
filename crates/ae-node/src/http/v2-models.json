@@ -734,6 +734,40 @@
     },
     "DryRunError": {
       "$ref": "#/definitions/Error"
+    },
+    "GetNodePubkey:200": {
+      "type": "object",
+      "properties": {
+        "pub_key": {
+          "description": "Base58Check encoded tagged pubkey",
+          "type": "string"
+        }
+      },
+      "required": [
+        "pub_key"
+      ]
+    },
+    "GetNodePubkey:404": {
+      "type": "object",
+      "properties": {
+        "reason": {
+          "type": "string"
+        },
+        "error_code": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "reason"
+      ]
+    },
+    "GetCrashRequest:200": {
+      "type": "object",
+      "properties": {
+        "next_nonce": {
+          "type": "integer"
+        }
+      }
     }
   }
 }

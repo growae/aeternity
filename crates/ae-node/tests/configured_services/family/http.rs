@@ -17,6 +17,8 @@ mod ends;
 mod gas;
 #[path = "http/info.rs"]
 mod info;
+#[path = "http/internal.rs"]
+mod internal;
 #[path = "http/names.rs"]
 mod names;
 #[path = "http/oracles.rs"]

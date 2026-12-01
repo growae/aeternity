@@ -58,6 +58,9 @@ enum Command {
     CandidatePublicKey {
         reply: oneshot::Sender<Result<AccountPublicKey, Error>>,
     },
+    SigningPublicKey {
+        reply: oneshot::Sender<Result<AccountPublicKey, Error>>,
+    },
 }
 struct Queue {
     commands: VecDeque<Command>,
@@ -157,6 +160,11 @@ impl Client {
     // The ticket stays bound to this worker even if its owner replaces it.
     pub fn candidate_public_key(&self) -> Result<Ticket<AccountPublicKey>, Error> {
         self.submit(|reply| Command::CandidatePublicKey { reply })
+    }
+    // aec_keys:get_pubkey reads the active signing key after queued promotions.
+    // Candidate and peer identity queries are separate capabilities.
+    pub fn signing_public_key(&self) -> Result<Ticket<AccountPublicKey>, Error> {
+        self.submit(|reply| Command::SigningPublicKey { reply })
     }
 }
 pub struct Worker {
@@ -301,6 +309,11 @@ fn run(shared: &Shared, mut state: keeper::State, mut rng: keeper::Os) {
             }
             Command::CandidatePublicKey { reply } => {
                 let result = state.public().candidate;
+                shared.complete(state.public(), false, None);
+                let _ = reply.send(Ok(result));
+            }
+            Command::SigningPublicKey { reply } => {
+                let result = state.public().signing;
                 shared.complete(state.public(), false, None);
                 let _ = reply.send(Ok(result));
             }

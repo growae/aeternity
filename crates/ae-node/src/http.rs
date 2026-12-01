@@ -17,6 +17,7 @@ pub mod dry_run;
 mod ends;
 pub(crate) mod gas;
 mod hyperchain;
+mod internal;
 mod json;
 mod key;
 mod listeners;
