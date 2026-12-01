@@ -18,8 +18,8 @@ use tokio::{
 
 const MAXIMUM_WATCHES: usize = 1024;
 pub(crate) struct Bound {
-    database: Weak<Database>,
-    identity: repo::Identity,
+    pub(super) database: Weak<Database>,
+    pub(super) identity: repo::Identity,
     slots: Arc<Semaphore>,
 }
 impl Bound {
@@ -99,7 +99,7 @@ pub struct Registration {
     lease: Option<Arc<OwnedSemaphorePermit>>,
     completed: bool,
 }
-fn live(
+pub(super) fn live(
     parent: &runtime::Handle,
     expected: &Weak<chain::Importer>,
 ) -> Result<Arc<chain::Importer>, Error> {

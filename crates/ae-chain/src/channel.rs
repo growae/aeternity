@@ -7,6 +7,7 @@ use ae_trie::{Nibbles, Trie, Value};
 use ae_types::Id;
 
 pub mod confirmation;
+pub mod history;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Error {

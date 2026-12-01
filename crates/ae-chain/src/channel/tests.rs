@@ -19,6 +19,8 @@ use std::{
     sync::Arc,
 };
 
+mod history;
+
 #[derive(Clone, Default)]
 struct Memory {
     data: Arc<BTreeMap<Vec<u8>, Vec<u8>>>,
