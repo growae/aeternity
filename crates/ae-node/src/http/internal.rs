@@ -1,4 +1,4 @@
-// aehttp_dispatch_int GetNodePubkey/GetCrashRequest, aeternity fa2a6d7.
+// aehttp_dispatch_int internal GET operations, aeternity fa2a6d7.
 // Copyright (c) Aeternity developers. ISC: repository LICENSE.
 use super::{Config, post, response::Response};
 use crate::runtime;
@@ -13,25 +13,29 @@ mod tests;
 pub(super) enum Operation {
     NodePublicKey,
     Crash,
+    Commitment,
 }
 impl Operation {
-    pub const ALL: [Self; 2] = [Self::NodePublicKey, Self::Crash];
+    pub const ALL: [Self; 3] = [Self::NodePublicKey, Self::Crash, Self::Commitment];
     pub fn id(self) -> &'static str {
         match self {
             Self::NodePublicKey => "GetNodePubkey",
             Self::Crash => "GetCrashRequest",
+            Self::Commitment => "GetCommitmentId",
         }
     }
     pub fn path(self) -> &'static str {
         match self {
             Self::NodePublicKey => "/debug/accounts/node",
             Self::Crash => "/debug/crash",
+            Self::Commitment => "/debug/names/commitment-id",
         }
     }
     pub fn tags(self) -> &'static [&'static str] {
         match self {
             Self::NodePublicKey => &["internal", "node_info", "debug"],
             Self::Crash => &["internal", "debug"],
+            Self::Commitment => &["internal", "name_service", "debug"],
         }
     }
 }
@@ -62,8 +66,11 @@ pub(super) fn finish(
     rendered
 }
 
-fn admit(ready: bool, updates: Arc<Semaphore>) -> Result<OwnedSemaphorePermit, Response> {
-    // Both GETs use the original update queue, after the stability check.
+pub(super) fn admit(
+    ready: bool,
+    updates: Arc<Semaphore>,
+) -> Result<OwnedSemaphorePermit, Response> {
+    // These GETs use the original update queue, after the stability check.
     if !ready {
         return Err(Response::unavailable(false));
     }
@@ -73,12 +80,23 @@ fn admit(ready: bool, updates: Arc<Semaphore>) -> Result<OwnedSemaphorePermit, R
         .map_err(|_| Response::unavailable(!updates.is_closed()))
 }
 
+pub(super) struct Completed {
+    pub response: Response,
+    pub update: Option<OwnedSemaphorePermit>,
+    pub credits: Option<ae_sync::blocking::Credits>,
+}
 pub(super) async fn query(
     parent: &runtime::Handle,
     config: &Config,
     posts: &post::Service,
     operation: Operation,
-) -> Result<(Response, OwnedSemaphorePermit), Response> {
+    v3: bool,
+    strings: bool,
+    query: String,
+) -> Result<Completed, Response> {
+    if operation == Operation::Commitment {
+        return super::commitment::query(parent, config, posts, query, v3).await;
+    }
     let permit = admit(parent.status().ready, posts.updates())?;
     let response = match operation {
         Operation::NodePublicKey => super::key::signing(parent, config)
@@ -88,6 +106,11 @@ pub(super) async fn query(
         // The original request's deliberate badmatch is caught by its own
         // dispatcher. The node and the HTTP listener remain alive.
         Operation::Crash => Response::internal(),
+        Operation::Commitment => unreachable!("commitment uses bounded CPU dispatch"),
     };
-    Ok((response, permit))
+    Ok(Completed {
+        response: finish(operation, v3, strings, response),
+        update: Some(permit),
+        credits: None,
+    })
 }

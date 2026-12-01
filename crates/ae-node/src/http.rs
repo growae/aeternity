@@ -9,6 +9,7 @@ use tokio::{
 mod accounts;
 mod blocks;
 mod channels;
+mod commitment;
 mod configured;
 pub mod construction;
 mod contracts;

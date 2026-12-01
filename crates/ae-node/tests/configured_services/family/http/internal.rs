@@ -1,7 +1,7 @@
 use super::*;
 use ae_node::http::Target;
 
-fn prepared(lab: &Lab, persist: bool, debug: bool) -> node::Prepared {
+pub(super) fn prepared(lab: &Lab, persist: bool, debug: bool) -> node::Prepared {
     let config = Configuration::from_value(json!({
         "fork_management":{"network_id":"ae_configured_services"},
         "system":{"dev_mode":true,"custom_prefunded_accs_file":"alloc.json"},

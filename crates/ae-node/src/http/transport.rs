@@ -394,6 +394,10 @@ fn plan_routed_checked(
                 | Operation::PostTransaction { .. }
                 | Operation::DryRun { .. }
                 | Operation::Construction { .. }
+                | Operation::Internal {
+                    operation: super::internal::Operation::Commitment,
+                    ..
+                }
         ) {
         strings(&request.query)?
     } else {
@@ -636,11 +640,15 @@ async fn respond(
     let mut construction_pool_credits = None;
     let mut internal_update = None;
     let result = match &plan {
-        Ok((Operation::Internal { operation, .. }, _)) => {
-            match super::internal::query(parent, config, posts, *operation).await {
-                Ok((response, permit)) => {
-                    internal_update = Some(permit);
-                    Err(response)
+        Ok((Operation::Internal { operation, v3 }, strings)) => {
+            match super::internal::query(parent, config, posts, *operation, *v3, *strings, query)
+                .await
+            {
+                Ok(reply) => {
+                    internal_update = reply.update;
+                    post_credits = reply.credits;
+                    rendered = Some(reply.response);
+                    Err(Response::unavailable(false))
                 }
                 Err(response) => Err(response),
             }

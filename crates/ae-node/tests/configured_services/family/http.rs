@@ -3,6 +3,8 @@ use super::*;
 mod accounts;
 #[path = "http/channels.rs"]
 mod channels;
+#[path = "http/commitment.rs"]
+mod commitment;
 #[path = "http/construction.rs"]
 mod construction;
 #[path = "http/contracts.rs"]

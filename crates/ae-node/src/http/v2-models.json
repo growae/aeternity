@@ -768,6 +768,32 @@
           "type": "integer"
         }
       }
+    },
+    "GetCommitmentId:200": {
+      "type": "object",
+      "properties": {
+        "commitment_id": {
+          "description": "Base58Check encoded tagged value",
+          "type": "string"
+        }
+      },
+      "required": [
+        "commitment_id"
+      ]
+    },
+    "GetCommitmentId:400": {
+      "type": "object",
+      "properties": {
+        "reason": {
+          "type": "string"
+        },
+        "error_code": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "reason"
+      ]
     }
   }
 }

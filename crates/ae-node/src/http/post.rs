@@ -77,6 +77,9 @@ impl Service {
     pub fn updates(&self) -> Arc<Semaphore> {
         self.updates.clone()
     }
+    pub fn reserve_query(&self, bytes: usize) -> Result<blocking::Reservation, Response> {
+        self.cpu.reserve(bytes).map_err(cpu_error)
+    }
     pub async fn finish(&self) {
         self.updates.close();
         self.cpu.stop();

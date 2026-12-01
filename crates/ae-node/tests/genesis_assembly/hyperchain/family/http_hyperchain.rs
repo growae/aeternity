@@ -1,6 +1,8 @@
 use super::*;
 use ae_chain::repository::Read;
 use ae_node::http;
+#[path = "../../../common/commitment.rs"]
+mod commitment_fixture;
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
     net::TcpStream,
@@ -78,6 +80,27 @@ async fn hyperchain_construction_http_reads_bound_nonce_and_contracts_in_both_st
             .unwrap();
         let signing = keys.signing_public_key().unwrap().await.unwrap();
         for version in ["v2", "v3"] {
+            let fixture = commitment_fixture::corpus();
+            let expected = fixture["core"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|row| {
+                    row["input"]["name_hex"] == hex::encode(b"name.chain")
+                        && row["input"]["salt"] == "1"
+                        && row["input"]["failure"] == "none"
+                })
+                .unwrap();
+            let (code, raw) = get(
+                &server,
+                &format!("/{version}/debug/names/commitment-id?name=name.chain&salt=1"),
+            )
+            .await;
+            assert_eq!(u64::from(code), expected["code"].as_u64().unwrap());
+            assert_eq!(
+                serde_json::from_slice::<Value>(&raw).unwrap(),
+                expected["body"]
+            );
             let (code, raw) = get(&server, &format!("/{version}/debug/accounts/node")).await;
             assert_eq!(code, 200);
             assert_eq!(

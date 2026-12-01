@@ -2686,6 +2686,34 @@
           ]
         }
       }
+    },
+    "GetCommitmentId:200": {
+      "type": "object",
+      "properties": {
+        "commitment_id": {
+          "description": "Base58Check encoded AENS commitment",
+          "type": "string",
+          "example": "cm_psy8tRXPzGxh6975H7K6XQcMFVsdrxJMt7YkzMY8oUTevutzw",
+          "pattern": "^cm_\\w+$"
+        }
+      },
+      "required": [
+        "commitment_id"
+      ]
+    },
+    "GetCommitmentId:400": {
+      "type": "object",
+      "properties": {
+        "reason": {
+          "type": "string"
+        },
+        "error_code": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "reason"
+      ]
     }
   }
 }
