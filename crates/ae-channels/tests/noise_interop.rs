@@ -1,6 +1,10 @@
 use ae_channels::{
     codec::{self, Data, Limits, Message},
-    noise::{MAX_PLAINTEXT, Role, connection::Connection},
+    noise::{
+        MAX_PLAINTEXT, Role,
+        connection::Connection,
+        session::{Budget, Config, Session},
+    },
 };
 use serde_json::Value;
 use std::time::Duration;
@@ -93,24 +97,75 @@ async fn native_channel_loopback_worker() {
             Role::Responder,
         )
     };
-    let mut connection = Connection::handshake(socket, role, b"", Limits::default(), deadline)
+    let connection = Connection::handshake(socket, role, b"", Limits::default(), deadline)
         .await
         .unwrap();
     println!(
         "CHANNEL_HASH {}",
         hex::encode(connection.handshake_hash().unwrap())
     );
-    for wire in messages() {
-        let message = codec::decode(&wire, Limits::default()).unwrap();
+    let budget = Budget::new(4 * 1024 * 1024, 4 * 1024 * 1024).unwrap();
+    let mut session = Session::spawn(connection, budget.clone(), Config::default()).unwrap();
+    let sender = session.sender();
+    let messages = messages();
+    for wire in &messages {
+        let message = codec::decode(wire, Limits::default()).unwrap();
         if role == Role::Initiator {
-            connection.send(&message, deadline).await.unwrap();
-            assert_eq!(connection.receive(deadline).await.unwrap().bytes(), wire);
+            sender
+                .try_send(&message, deadline)
+                .unwrap()
+                .wait()
+                .await
+                .unwrap();
+            assert_eq!(
+                timeout_at(deadline, session.receive())
+                    .await
+                    .unwrap()
+                    .unwrap()
+                    .bytes(),
+                wire
+            );
         } else {
-            assert_eq!(connection.receive(deadline).await.unwrap().bytes(), wire);
-            connection.send(&message, deadline).await.unwrap();
+            assert_eq!(
+                timeout_at(deadline, session.receive())
+                    .await
+                    .unwrap()
+                    .unwrap()
+                    .bytes(),
+                wire
+            );
+            sender
+                .try_send(&message, deadline)
+                .unwrap()
+                .wait()
+                .await
+                .unwrap();
         }
     }
-    connection.close();
-    assert!(connection.is_closed());
-    println!("CHANNEL_MESSAGES 28");
+    // Both peers enqueue their complete batch before consuming the other's batch.
+    let tickets = messages
+        .iter()
+        .map(|wire| {
+            sender
+                .try_send(&codec::decode(wire, Limits::default()).unwrap(), deadline)
+                .unwrap()
+        })
+        .collect::<Vec<_>>();
+    for ticket in tickets {
+        ticket.wait().await.unwrap();
+    }
+    for wire in &messages {
+        assert_eq!(
+            timeout_at(deadline, session.receive())
+                .await
+                .unwrap()
+                .unwrap()
+                .bytes(),
+            wire
+        );
+    }
+    session.shutdown().await;
+    assert!(!sender.is_running());
+    assert_eq!(budget.available(), (4 * 1024 * 1024, 4 * 1024 * 1024));
+    println!("CHANNEL_MESSAGES 56");
 }

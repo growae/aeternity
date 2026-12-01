@@ -47,6 +47,13 @@ pub struct Frame {
     limits: Limits,
 }
 impl Frame {
+    pub(super) fn from_bytes(
+        bytes: Zeroizing<Vec<u8>>,
+        limits: Limits,
+    ) -> Result<Self, codec::Error> {
+        codec::decode(&bytes, limits)?;
+        Ok(Self { bytes, limits })
+    }
     pub fn bytes(&self) -> &[u8] {
         &self.bytes
     }
@@ -64,6 +71,10 @@ pub struct Connection {
     limits: Limits,
 }
 impl Connection {
+    pub(super) fn into_parts(mut self) -> Result<(TcpStream, Transport, Limits), NoiseError> {
+        let inner = self.inner.take().ok_or(NoiseError::Closed)?;
+        Ok((inner.socket, inner.transport, self.limits))
+    }
     pub async fn handshake(
         socket: TcpStream,
         role: Role,

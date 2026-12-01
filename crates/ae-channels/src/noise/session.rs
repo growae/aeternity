@@ -1,0 +1,293 @@
+use super::{
+    Error as NoiseError, Transport,
+    connection::{Connection, Frame},
+};
+use crate::codec::{self, Limits, Message};
+use std::{
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+    time::Duration,
+};
+use tokio::{
+    net::TcpStream,
+    sync::{OwnedSemaphorePermit, Semaphore, mpsc, oneshot, watch},
+    task::JoinHandle,
+    time::Instant,
+};
+use zeroize::Zeroizing;
+
+mod driver;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Error {
+    Configuration,
+    Closed,
+    Requested,
+    Aborted,
+    Capacity,
+    Timeout,
+    Cancelled,
+    PeerClosed,
+    Io(std::io::ErrorKind),
+    Noise(NoiseError),
+    Codec(codec::Error),
+}
+impl From<NoiseError> for Error {
+    fn from(e: NoiseError) -> Self {
+        Self::Noise(e)
+    }
+}
+impl From<codec::Error> for Error {
+    fn from(e: codec::Error) -> Self {
+        Self::Codec(e)
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct Generation(Arc<()>);
+impl PartialEq for Generation {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+impl Eq for Generation {}
+
+#[derive(Clone)]
+pub struct Budget {
+    incoming: Arc<Semaphore>,
+    outgoing: Arc<Semaphore>,
+    incoming_size: usize,
+    outgoing_size: usize,
+}
+impl Budget {
+    pub fn new(incoming: usize, outgoing: usize) -> Result<Self, Error> {
+        let max = Semaphore::MAX_PERMITS.min(u32::MAX as usize);
+        if incoming == 0 || outgoing == 0 || incoming > max || outgoing > max {
+            return Err(Error::Configuration);
+        }
+        Ok(Self {
+            incoming: Arc::new(Semaphore::new(incoming)),
+            outgoing: Arc::new(Semaphore::new(outgoing)),
+            incoming_size: incoming,
+            outgoing_size: outgoing,
+        })
+    }
+    pub fn available(&self) -> (usize, usize) {
+        (
+            self.incoming.available_permits(),
+            self.outgoing.available_permits(),
+        )
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct Config {
+    pub queued_messages: usize,
+    pub incoming_messages: usize,
+    pub frame_timeout: Duration,
+}
+impl Default for Config {
+    fn default() -> Self {
+        Self {
+            queued_messages: 64,
+            incoming_messages: 64,
+            frame_timeout: Duration::from_secs(30),
+        }
+    }
+}
+
+pub struct Received {
+    frame: Frame,
+    generation: Generation,
+    _credits: OwnedSemaphorePermit,
+}
+impl Received {
+    pub fn bytes(&self) -> &[u8] {
+        self.frame.bytes()
+    }
+    pub fn message(&self) -> Result<Message<'_>, codec::Error> {
+        self.frame.message()
+    }
+    pub fn generation(&self) -> &Generation {
+        &self.generation
+    }
+}
+
+struct Shared {
+    live: AtomicBool,
+    generation: Generation,
+    stop: watch::Sender<bool>,
+    terminal: watch::Sender<Option<Error>>,
+}
+struct Command {
+    bytes: Zeroizing<Vec<u8>>,
+    deadline: Instant,
+    reply: Option<oneshot::Sender<Result<(), Error>>>,
+    _credits: OwnedSemaphorePermit,
+}
+
+pub struct Ticket(oneshot::Receiver<Result<(), Error>>);
+impl Ticket {
+    pub async fn wait(self) -> Result<(), Error> {
+        self.0.await.unwrap_or(Err(Error::Closed))
+    }
+}
+
+#[derive(Clone)]
+pub struct Sender {
+    shared: Arc<Shared>,
+    queue: mpsc::Sender<Command>,
+    budget: Budget,
+    limits: Limits,
+}
+impl Sender {
+    pub fn generation(&self) -> &Generation {
+        &self.shared.generation
+    }
+    pub fn is_running(&self) -> bool {
+        self.shared.live.load(Ordering::Acquire)
+    }
+    pub fn try_send(&self, message: &Message<'_>, deadline: Instant) -> Result<Ticket, Error> {
+        let (reply, receiver) = oneshot::channel();
+        self.enqueue(message, deadline, Some(reply))?;
+        Ok(Ticket(receiver))
+    }
+    // Fire-and-forget posting is explicit; dropping a Ticket instead cancels it.
+    pub fn post(&self, message: &Message<'_>, deadline: Instant) -> Result<(), Error> {
+        self.enqueue(message, deadline, None)
+    }
+    fn enqueue(
+        &self,
+        message: &Message<'_>,
+        deadline: Instant,
+        reply: Option<oneshot::Sender<Result<(), Error>>>,
+    ) -> Result<(), Error> {
+        if !self.is_running() {
+            return Err(Error::Closed);
+        }
+        if Instant::now() >= deadline {
+            return Err(Error::Timeout);
+        }
+        let slot = self.queue.try_reserve().map_err(|e| match e {
+            mpsc::error::TrySendError::Full(_) => Error::Capacity,
+            mpsc::error::TrySendError::Closed(_) => Error::Closed,
+        })?;
+        let n = message.encoded_len(self.limits)?;
+        let cost = outgoing_cost(n);
+        if cost > self.budget.outgoing_size {
+            return Err(Error::Capacity);
+        }
+        let credits = self
+            .budget
+            .outgoing
+            .clone()
+            .try_acquire_many_owned(cost as u32)
+            .map_err(|_| Error::Capacity)?;
+        let bytes = Zeroizing::new(message.encode(self.limits)?);
+        if !self.is_running() {
+            return Err(Error::Closed);
+        }
+        if Instant::now() >= deadline {
+            return Err(Error::Timeout);
+        }
+        slot.send(Command {
+            bytes,
+            deadline,
+            reply,
+            _credits: credits,
+        });
+        Ok(())
+    }
+}
+
+pub struct Session {
+    sender: Sender,
+    events: mpsc::Receiver<Received>,
+    status: watch::Receiver<Option<Error>>,
+    task: Option<JoinHandle<Error>>,
+}
+impl Session {
+    pub fn spawn(connection: Connection, budget: Budget, config: Config) -> Result<Self, Error> {
+        if !(1..=65_536).contains(&config.queued_messages)
+            || !(1..=65_536).contains(&config.incoming_messages)
+            || config.frame_timeout.is_zero()
+            || Instant::now().checked_add(config.frame_timeout).is_none()
+        {
+            return Err(Error::Configuration);
+        }
+        let runtime = tokio::runtime::Handle::try_current().map_err(|_| Error::Configuration)?;
+        let (socket, crypto, limits) = connection.into_parts()?;
+        let (queue, commands) = mpsc::channel(config.queued_messages);
+        let (publish, events) = mpsc::channel(config.incoming_messages);
+        let (stop, stopping) = watch::channel(false);
+        let (terminal, status) = watch::channel(None);
+        let shared = Arc::new(Shared {
+            live: AtomicBool::new(true),
+            generation: Generation(Arc::new(())),
+            stop,
+            terminal,
+        });
+        let sender = Sender {
+            shared: shared.clone(),
+            queue,
+            budget: budget.clone(),
+            limits,
+        };
+        let driver = driver::Driver::new(
+            socket, crypto, commands, publish, stopping, shared, budget, config, limits,
+        );
+        let task = runtime.spawn(driver.run());
+        Ok(Self {
+            sender,
+            events,
+            status,
+            task: Some(task),
+        })
+    }
+    pub fn sender(&self) -> Sender {
+        self.sender.clone()
+    }
+    pub fn generation(&self) -> &Generation {
+        self.sender.generation()
+    }
+    // Completed messages precede the terminal state: drain until None before
+    // treating status() as a peer disconnect, as with the native session mailbox.
+    pub async fn receive(&mut self) -> Option<Received> {
+        self.events.recv().await
+    }
+    pub fn status(&self) -> Option<Error> {
+        *self.status.borrow()
+    }
+    pub fn close(&self) {
+        self.sender.shared.live.store(false, Ordering::Release);
+        self.sender.shared.stop.send_replace(true);
+    }
+    pub async fn shutdown(mut self) -> Error {
+        self.close();
+        self.task
+            .as_mut()
+            .expect("owned session task")
+            .await
+            .unwrap_or(Error::Aborted)
+    }
+}
+impl Drop for Session {
+    fn drop(&mut self) {
+        self.close();
+        if let Some(task) = self.task.take() {
+            task.abort();
+        }
+    }
+}
+
+fn outgoing_cost(n: usize) -> usize {
+    512 + 2 * n + 18
+}
+fn incoming_cost(n: usize, limits: Limits) -> usize {
+    1024 + 2 * n + limits.updates.min(n / 2) * std::mem::size_of::<&[u8]>()
+}
+
+#[cfg(test)]
+mod tests;
