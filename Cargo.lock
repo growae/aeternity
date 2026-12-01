@@ -25,6 +25,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "ae-channels"
+version = "0.1.0"
+dependencies = [
+ "hex",
+ "num-bigint",
+ "serde_json",
+]
+
+[[package]]
 name = "ae-codec"
 version = "0.1.0"
 dependencies = [
