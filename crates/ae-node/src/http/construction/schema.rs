@@ -88,6 +88,7 @@ enum Rule {
     Minimum(String),
     Maximum(String),
     MinItems(usize),
+    MaxItems(usize),
     Items(Schema),
     Pattern(String),
     Enum(Vec<Value>),
@@ -130,6 +131,10 @@ fn schema(value: &Value) -> Schema {
                 "minimum" => Rule::Minimum(string(value)),
                 "maximum" => Rule::Maximum(string(value)),
                 "min_items" => Rule::MinItems(
+                    usize::try_from(value.as_u64().expect("schema item count"))
+                        .expect("schema item bound"),
+                ),
+                "max_items" => Rule::MaxItems(
                     usize::try_from(value.as_u64().expect("schema item count"))
                         .expect("schema item bound"),
                 ),
@@ -193,9 +198,39 @@ pub fn request(
     query: &str,
     limits: Limits,
 ) -> Result<Parsed, Error> {
+    request_from(catalog(v3), endpoint.id(), body, v3, query, limits)
+}
+fn key_block_catalog(v3: bool) -> &'static Catalog {
+    static MODELS: LazyLock<Models> =
+        LazyLock::new(|| Models::parse(include_str!("../key_block/models.json")));
+    if v3 { &MODELS.v3 } else { &MODELS.v2 }
+}
+pub(in crate::http) fn key_block_request(
+    body: Body<'_>,
+    v3: bool,
+    query: &str,
+    limits: Limits,
+) -> Result<Parsed, Error> {
+    request_from(
+        key_block_catalog(v3),
+        "PostKeyBlock",
+        body,
+        // This operation declares no query parameters, including in v3.
+        false,
+        query,
+        limits,
+    )
+}
+fn request_from(
+    catalog: &Catalog,
+    id: &str,
+    body: Body<'_>,
+    v3: bool,
+    query: &str,
+    limits: Limits,
+) -> Result<Parsed, Error> {
     let input = body_json::parse(body, limits.body_bytes)?;
-    let catalog = catalog(v3);
-    let specification = &catalog.endpoints[endpoint.id()];
+    let specification = &catalog.endpoints[id];
     let mut evaluator = Evaluator::new(catalog, limits);
     evaluator.input(&input, 0)?;
     evaluator.check(&specification.request, &input, &mut Vec::new(), 0)?;
@@ -209,12 +244,36 @@ pub fn request(
 pub fn render(
     endpoint: Endpoint,
     code: u16,
-    mut body: Value,
+    body: Value,
     v3: bool,
     strings: bool,
     limits: Limits,
 ) -> Result<Value, Error> {
-    let catalog = catalog(v3);
+    render_from(catalog(v3), endpoint.id(), code, body, strings, limits)
+}
+pub(in crate::http) fn key_block_response(
+    code: u16,
+    body: Value,
+    v3: bool,
+    limits: Limits,
+) -> Result<Value, Error> {
+    render_from(
+        key_block_catalog(v3),
+        "PostKeyBlock",
+        code,
+        body,
+        false,
+        limits,
+    )
+}
+fn render_from(
+    catalog: &Catalog,
+    id: &str,
+    code: u16,
+    mut body: Value,
+    strings: bool,
+    limits: Limits,
+) -> Result<Value, Error> {
     let mut evaluator = Evaluator::new(catalog, limits);
     evaluator.input(&body, 0)?;
     if strings {
@@ -223,7 +282,7 @@ pub fn render(
     if (500..600).contains(&code) {
         return Ok(body);
     }
-    let schema = catalog.endpoints[endpoint.id()]
+    let schema = catalog.endpoints[id]
         .responses
         .get(&code)
         .ok_or(Error::Stream(500))?;
@@ -370,6 +429,11 @@ impl<'a> Evaluator<'a> {
                 }
                 Rule::MinItems(min) => {
                     if value.as_array().is_some_and(|a| a.len() < *min) {
+                        return Err(self.invalid("wrong_size", value, path));
+                    }
+                }
+                Rule::MaxItems(max) => {
+                    if value.as_array().is_some_and(|a| a.len() > *max) {
                         return Err(self.invalid("wrong_size", value, path));
                     }
                 }

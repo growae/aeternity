@@ -1,0 +1,531 @@
+{
+  "v2": {
+    "endpoints": {
+      "PostKeyBlock": {
+        "path": "/key-blocks",
+        "tags": [
+          "internal",
+          "chain"
+        ],
+        "request_name": "KeyBlock",
+        "request": [
+          {
+            "reference": "KeyBlock"
+          }
+        ],
+        "responses": {
+          "200": [],
+          "400": [
+            {
+              "reference": "Error"
+            }
+          ]
+        }
+      }
+    },
+    "definitions": {
+      "Error": [
+        {
+          "type": "object"
+        },
+        {
+          "properties": [
+            [
+              "reason",
+              [
+                {
+                  "type": "string"
+                }
+              ]
+            ],
+            [
+              "error_code",
+              [
+                {
+                  "type": "string"
+                }
+              ]
+            ]
+          ]
+        },
+        {
+          "required": [
+            "reason"
+          ]
+        }
+      ],
+      "KeyBlock": [
+        {
+          "type": "object"
+        },
+        {
+          "properties": [
+            [
+              "hash",
+              [
+                {
+                  "reference": "EncodedHash"
+                }
+              ]
+            ],
+            [
+              "height",
+              [
+                {
+                  "reference": "UInt64"
+                }
+              ]
+            ],
+            [
+              "prev_hash",
+              [
+                {
+                  "reference": "EncodedHash"
+                }
+              ]
+            ],
+            [
+              "prev_key_hash",
+              [
+                {
+                  "reference": "EncodedHash"
+                }
+              ]
+            ],
+            [
+              "state_hash",
+              [
+                {
+                  "reference": "EncodedHash"
+                }
+              ]
+            ],
+            [
+              "miner",
+              [
+                {
+                  "reference": "EncodedPubkey"
+                }
+              ]
+            ],
+            [
+              "beneficiary",
+              [
+                {
+                  "reference": "EncodedPubkey"
+                }
+              ]
+            ],
+            [
+              "flags",
+              [
+                {
+                  "reference": "EncodedByteArray"
+                }
+              ]
+            ],
+            [
+              "target",
+              [
+                {
+                  "reference": "UInt32"
+                }
+              ]
+            ],
+            [
+              "pow",
+              [
+                {
+                  "reference": "Pow"
+                }
+              ]
+            ],
+            [
+              "nonce",
+              [
+                {
+                  "reference": "UInt64"
+                }
+              ]
+            ],
+            [
+              "time",
+              [
+                {
+                  "reference": "UInt64"
+                }
+              ]
+            ],
+            [
+              "version",
+              [
+                {
+                  "reference": "UInt32"
+                }
+              ]
+            ],
+            [
+              "info",
+              [
+                {
+                  "reference": "EncodedByteArray"
+                }
+              ]
+            ]
+          ]
+        },
+        {
+          "required": [
+            "hash",
+            "height",
+            "prev_hash",
+            "prev_key_hash",
+            "state_hash",
+            "miner",
+            "beneficiary",
+            "target",
+            "time",
+            "version",
+            "info"
+          ]
+        }
+      ],
+      "EncodedHash": [
+        {
+          "type": "string"
+        }
+      ],
+      "UInt64": [
+        {
+          "type": "integer"
+        },
+        {
+          "minimum": "0"
+        },
+        {
+          "maximum": "18446744073709551615"
+        }
+      ],
+      "EncodedPubkey": [
+        {
+          "type": "string"
+        }
+      ],
+      "EncodedByteArray": [
+        {
+          "type": "string"
+        }
+      ],
+      "UInt32": [
+        {
+          "type": "integer"
+        },
+        {
+          "minimum": "0"
+        },
+        {
+          "maximum": "4294967295"
+        }
+      ],
+      "Pow": [
+        {
+          "type": "array"
+        },
+        {
+          "items": [
+            {
+              "reference": "UInt32"
+            }
+          ]
+        },
+        {
+          "min_items": 42
+        },
+        {
+          "max_items": 42
+        }
+      ]
+    }
+  },
+  "v3": {
+    "endpoints": {
+      "PostKeyBlock": {
+        "path": "/key-blocks",
+        "tags": [
+          "internal",
+          "chain"
+        ],
+        "request_name": "KeyBlock",
+        "request": [
+          {
+            "reference": "KeyBlock"
+          }
+        ],
+        "responses": {
+          "200": [],
+          "400": [
+            {
+              "reference": "Error"
+            }
+          ]
+        }
+      }
+    },
+    "definitions": {
+      "Error": [
+        {
+          "type": "object"
+        },
+        {
+          "properties": [
+            [
+              "reason",
+              [
+                {
+                  "type": "string"
+                }
+              ]
+            ],
+            [
+              "error_code",
+              [
+                {
+                  "type": "string"
+                }
+              ]
+            ]
+          ]
+        },
+        {
+          "required": [
+            "reason"
+          ]
+        }
+      ],
+      "KeyBlock": [
+        {
+          "type": "object"
+        },
+        {
+          "properties": [
+            [
+              "hash",
+              [
+                {
+                  "reference": "EncodedHash"
+                }
+              ]
+            ],
+            [
+              "height",
+              [
+                {
+                  "reference": "UInt64"
+                }
+              ]
+            ],
+            [
+              "prev_hash",
+              [
+                {
+                  "reference": "EncodedHash"
+                }
+              ]
+            ],
+            [
+              "prev_key_hash",
+              [
+                {
+                  "reference": "EncodedHash"
+                }
+              ]
+            ],
+            [
+              "state_hash",
+              [
+                {
+                  "reference": "EncodedHash"
+                }
+              ]
+            ],
+            [
+              "miner",
+              [
+                {
+                  "reference": "EncodedPubkey"
+                }
+              ]
+            ],
+            [
+              "beneficiary",
+              [
+                {
+                  "reference": "EncodedPubkey"
+                }
+              ]
+            ],
+            [
+              "flags",
+              [
+                {
+                  "reference": "EncodedByteArray"
+                }
+              ]
+            ],
+            [
+              "target",
+              [
+                {
+                  "reference": "UInt32"
+                }
+              ]
+            ],
+            [
+              "pow",
+              [
+                {
+                  "reference": "Pow"
+                }
+              ]
+            ],
+            [
+              "nonce",
+              [
+                {
+                  "reference": "UInt64"
+                }
+              ]
+            ],
+            [
+              "time",
+              [
+                {
+                  "reference": "UInt64"
+                }
+              ]
+            ],
+            [
+              "version",
+              [
+                {
+                  "reference": "UInt32"
+                }
+              ]
+            ],
+            [
+              "info",
+              [
+                {
+                  "reference": "EncodedContractByteArray"
+                }
+              ]
+            ]
+          ]
+        },
+        {
+          "required": [
+            "hash",
+            "height",
+            "prev_hash",
+            "prev_key_hash",
+            "state_hash",
+            "miner",
+            "beneficiary",
+            "target",
+            "time",
+            "version",
+            "info"
+          ]
+        }
+      ],
+      "EncodedHash": [
+        {
+          "type": "string"
+        }
+      ],
+      "UInt64": [
+        {
+          "one_of": [
+            [
+              {
+                "type": "integer"
+              },
+              {
+                "minimum": "0"
+              },
+              {
+                "maximum": "18446744073709552000"
+              }
+            ],
+            [
+              {
+                "type": "string"
+              }
+            ]
+          ]
+        }
+      ],
+      "EncodedPubkey": [
+        {
+          "type": "string"
+        }
+      ],
+      "EncodedByteArray": [
+        {
+          "type": "string"
+        },
+        {
+          "pattern": "^ba_[0-9A-Za-z+/=]+$"
+        }
+      ],
+      "UInt32": [
+        {
+          "one_of": [
+            [
+              {
+                "type": "integer"
+              },
+              {
+                "minimum": "0"
+              },
+              {
+                "maximum": "4294967295"
+              }
+            ],
+            [
+              {
+                "type": "string"
+              }
+            ]
+          ]
+        }
+      ],
+      "Pow": [
+        {
+          "type": "array"
+        },
+        {
+          "items": [
+            {
+              "reference": "UInt32"
+            }
+          ]
+        },
+        {
+          "min_items": 42
+        },
+        {
+          "max_items": 42
+        }
+      ],
+      "EncodedContractByteArray": [
+        {
+          "type": "string"
+        },
+        {
+          "pattern": "^cb_[0-9A-Za-z+/=]+$"
+        }
+      ]
+    }
+  }
+}

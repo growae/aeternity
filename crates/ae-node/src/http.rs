@@ -24,6 +24,7 @@ mod hyperchain;
 mod internal;
 mod json;
 mod key;
+pub mod key_block;
 mod listeners;
 mod model;
 mod names;
