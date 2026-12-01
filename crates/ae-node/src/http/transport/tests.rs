@@ -2,6 +2,40 @@ use super::*;
 use ae_types::Hash256;
 
 #[test]
+fn key_block_submission_uses_internal_chain_post_without_debug_or_query_parsing() {
+    for version in ["v2", "v3"] {
+        for tag in ["internal", "chain", "debug", "external"] {
+            let mut request = Request {
+                method: "POST".into(),
+                path: format!("/{version}/key-blocks"),
+                query: "int-as-string=invalid&ignored=%zz".into(),
+                headers: [("content-type".into(), "application/json".into())].into(),
+            };
+            let config = Config {
+                target: super::super::Target::Internal,
+                groups: [tag.into()].into(),
+                ..Default::default()
+            };
+            let result = plan_checked(&request, &config, || {
+                panic!("key submission has no debug authorization")
+            });
+            if ["internal", "chain"].contains(&tag) {
+                assert!(matches!(
+                    result,
+                    Ok((Operation::PostKeyBlock { .. }, false))
+                ));
+                request.method = "GET".into();
+                let response = plan(&request, &config).unwrap_err();
+                assert_eq!(response.status, 405);
+                assert_eq!(response.headers["allow"], "POST");
+            } else {
+                assert_eq!(result.unwrap_err().status, 404);
+            }
+        }
+    }
+}
+
+#[test]
 fn beneficiary_route_ignores_queries_after_method_and_debug_authorization() {
     for v3 in [false, true] {
         for query in [
@@ -695,6 +729,7 @@ fn original_full_router_groups_match_every_implemented_route_without_exposing_ot
         "GetStatus",
         "GetSyncStatus",
         "PostTransaction",
+        "PostKeyBlock",
         "GetTransactionByHash",
         "GetTransactionInfoByHash",
         "ProtectedDryRunTxs",
@@ -706,13 +741,13 @@ fn original_full_router_groups_match_every_implemented_route_without_exposing_ot
         .into_iter()
         .flat_map(|v| fixture["tables"][v].as_array().unwrap())
         .collect();
-    assert_eq!(implemented.len(), 77);
+    assert_eq!(implemented.len(), 78);
     assert_eq!(
         catalog
             .iter()
             .filter(|op| implemented.contains(&op["id"].as_str().unwrap()))
             .count(),
-        144
+        146
     );
     assert_eq!(fixture["rows"].as_array().unwrap().len(), 280);
     let mut checked = 0;

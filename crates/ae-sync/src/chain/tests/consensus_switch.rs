@@ -4,6 +4,42 @@ use crate::test_support::consensus_switch::Fixture;
 const WALL: u64 = u64::MAX - 600_000;
 
 #[tokio::test]
+async fn key_submission_rules_keep_schedule_height_and_importer_lifetime() {
+    for index in 0..2 {
+        let fixture = Fixture::new(index);
+        let importer = Importer::new(
+            fixture.db.clone(),
+            fixtures::execution(&fixture.network),
+            fixtures::rules(fixture.identity.genesis),
+            Default::default(),
+        )
+        .unwrap();
+        for height in [
+            0,
+            u128::from(fixture.switch) - 1,
+            u128::from(fixture.switch),
+            u128::from(u64::MAX) + 1,
+        ] {
+            let at = height.min(u128::from(u64::MAX)) as u64;
+            let (mode, algorithm) = importer.key_block_consensus(height).unwrap();
+            assert_eq!(mode, ae_codec::headers::HeaderMode::ProofOfWork);
+            assert_eq!(algorithm, fixture.identity.algorithm_at(at));
+            assert_eq!(
+                importer.key_block_rules(height).unwrap().protocol,
+                fixture.network.version_at(at).unwrap()
+            );
+        }
+        importer.stop();
+        importer.join().await;
+        assert!(matches!(
+            importer.key_block_consensus(1),
+            Err(Error::Closed)
+        ));
+        assert!(matches!(importer.key_block_rules(1), Err(Error::Closed)));
+    }
+}
+
+#[tokio::test]
 async fn live_native_mixed_admission_uses_height_rules_and_filters_only_on_demand_checkpoints() {
     for index in 0..2 {
         let fixture = Fixture::new(index);

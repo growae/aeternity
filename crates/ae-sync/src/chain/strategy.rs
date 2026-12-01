@@ -53,6 +53,21 @@ impl<O: MapOrder> Strategy<O> {
             Self::Pow(pow) => {
                 let mut rules = pow.rules.admission.clone();
                 rules.now_ms = now_ms;
+                if let Block::Key(key) = block
+                    && key.common.height == 0
+                    && pow.identity.algorithm_at(0) == ae_protocol::ConsensusAlgorithm::OnDemand
+                {
+                    return ae_consensus::on_demand::validate_standalone_with_genesis(
+                        &block.header(),
+                        network,
+                        now_ms,
+                        pow.rules.genesis_hash,
+                    )
+                    .map_err(|e| Error::Validation {
+                        operational: false,
+                        reason: format!("{e:?}"),
+                    });
+                }
                 let validate = if pow.identity.algorithm_at(block.header().common().height)
                     == ae_protocol::ConsensusAlgorithm::OnDemand
                 {

@@ -349,6 +349,7 @@ fn plan_routed_checked(
     } else if matches!(
         operation,
         Operation::PostTransaction { .. }
+            | Operation::PostKeyBlock { .. }
             | Operation::DryRun { .. }
             | Operation::Construction { .. }
     ) {
@@ -384,6 +385,7 @@ fn plan_routed_checked(
     if matches!(
         operation,
         Operation::PostTransaction { .. }
+            | Operation::PostKeyBlock { .. }
             | Operation::DryRun { .. }
             | Operation::Construction { .. }
     ) {
@@ -396,6 +398,7 @@ fn plan_routed_checked(
                 | Operation::SyncStatus { .. }
                 | Operation::Hyperchain(_)
                 | Operation::PostTransaction { .. }
+                | Operation::PostKeyBlock { .. }
                 | Operation::DryRun { .. }
                 | Operation::Construction { .. }
                 | Operation::Internal {
@@ -506,6 +509,7 @@ pub(super) fn dispatch(
                 | Operation::PeerPublicKey
                 | Operation::Blocks { .. }
                 | Operation::PendingKey
+                | Operation::PostKeyBlock { .. }
                 | Operation::PostTransaction { .. },
                 // Dry-run normally returns its already validated raw body.
                 strings,
@@ -902,6 +906,32 @@ async fn respond(
                 Err(response) => Err(response),
             }
         }
+        Ok((Operation::PostKeyBlock { v3 }, _)) => {
+            let request = super::key_block::service::Submission {
+                v3: *v3,
+                query,
+                importer: captured.clone(),
+                body: super::post::Body::Complete(Vec::new()),
+            };
+            match post_key_block(
+                stream,
+                &headers,
+                input,
+                posts,
+                parent.clone(),
+                config,
+                (request, http11),
+            )
+            .await
+            {
+                Ok(reply) => {
+                    post_credits = Some(reply.credits);
+                    rendered = Some(reply.value);
+                    Err(Response::unavailable(false))
+                }
+                Err(response) => Err(response),
+            }
+        }
         Ok((Operation::PostTransaction { v3 }, _)) => {
             match post(
                 stream,
@@ -994,6 +1024,36 @@ async fn construct(
     request.body = body::read(stream, input, config).await?;
     tokio::select! {
         result = super::construction::service::submit(posts, reservation, parent, config, request) => result,
+        _ = input.monitor(stream, config.header_bytes) => Err(Response::empty(400)),
+    }
+}
+async fn post_key_block(
+    stream: &mut Socket,
+    headers: &Headers,
+    input: &mut body::Input,
+    posts: &super::post::Service,
+    parent: runtime::Handle,
+    config: &Config,
+    options: (super::key_block::service::Submission, bool),
+) -> Result<ae_sync::blocking::Retained<Response>, Response> {
+    let (mut request, http11) = options;
+    let reservation = posts.reserve(config)?;
+    if http11
+        && headers
+            .get("expect")
+            .is_some_and(|e| e.eq_ignore_ascii_case("100-continue"))
+    {
+        tokio::time::timeout(
+            config.timeout,
+            stream.write_all(b"HTTP/1.1 100 Continue\r\n\r\n"),
+        )
+        .await
+        .map_err(|_| Response::empty(408))?
+        .map_err(|_| Response::empty(400))?;
+    }
+    request.body = body::read(stream, input, config).await?;
+    tokio::select! {
+        result = super::key_block::service::submit(posts, reservation, parent, config, request) => result,
         _ = input.monitor(stream, config.header_bytes) => Err(Response::empty(400)),
     }
 }

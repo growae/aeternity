@@ -85,6 +85,7 @@ pub enum Error {
     WrongConsensus,
     SpecialConsensusActive,
     BlockedByWhitelist,
+    SameKeyDifferentContent,
     Policy {
         height: u64,
         top: u64,

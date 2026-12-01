@@ -154,6 +154,9 @@ pub(super) fn integers_as_strings(value: &mut Value) {
 }
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum Operation {
+    PostKeyBlock {
+        v3: bool,
+    },
     DeleteTransaction(Vec<u8>),
     CheckTransaction {
         hash: Vec<u8>,
@@ -261,6 +264,13 @@ pub(super) fn route(path: &str, config: &Config) -> Option<(bool, Operation)> {
         return Some((v3, Operation::DryRun { v3, profile }));
     }
     if config.target == Target::Internal {
+        if suffix.as_slice() == [b"key-blocks".as_slice()]
+            && ["internal", "chain"]
+                .iter()
+                .any(|tag| config.groups.contains(*tag))
+        {
+            return Some((v3, Operation::PostKeyBlock { v3 }));
+        }
         if let (true, [b"node", b"operator", b"mempool", b"hash", hash]) = (v3, suffix.as_slice())
             && ["internal", "node-operator"]
                 .iter()

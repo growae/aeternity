@@ -21,12 +21,28 @@ pub fn validate_standalone(
     network: &NetworkProfile,
     now_ms: u64,
 ) -> Result<(), Error> {
+    validate_with_anchor(header, network, now_ms, None)
+}
+pub fn validate_standalone_with_genesis(
+    header: &Header,
+    network: &NetworkProfile,
+    now_ms: u64,
+    genesis: ae_types::Hash256,
+) -> Result<(), Error> {
+    validate_with_anchor(header, network, now_ms, Some(genesis))
+}
+fn validate_with_anchor(
+    header: &Header,
+    network: &NetworkProfile,
+    now_ms: u64,
+    genesis: Option<ae_types::Hash256>,
+) -> Result<(), Error> {
     header.encode()?;
     if let Header::Key(k) = header {
         if k.hole || k.end_of_epoch {
             return Err(HeaderError::HyperchainFlags.into());
         }
-        if k.common.height == 0 {
+        if k.common.height == 0 && genesis != Some(header.hash()?) {
             return Err(Error::GenesisRequiresAnchor);
         }
         if k.target != TAG {

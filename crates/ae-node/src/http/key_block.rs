@@ -11,6 +11,7 @@ use num_traits::ToPrimitive;
 pub use schema::{Body, Error as SchemaError, Limits};
 use serde_json::Value;
 
+pub(super) mod service;
 #[cfg(test)]
 mod tests;
 mod validation;

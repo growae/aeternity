@@ -15,7 +15,9 @@ pub mod oracles;
 pub use header::CurrentHeader;
 mod service;
 pub use service::ServiceWork;
+mod key_submission;
 pub mod transactions;
+pub use key_submission::KeyBlockRules;
 
 pub(super) struct Height {
     reader: Reader,

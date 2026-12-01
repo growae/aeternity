@@ -342,6 +342,17 @@ impl<O: MapOrder> Context<O> {
                 }
                 if view.block(hash)?.is_some() {
                     view.require_record(hash)?;
+                    let stored = view
+                        .header_record(hash)?
+                        .ok_or(repository::Error::Corrupt("known header"))?;
+                    let header = block.header();
+                    if stored.header != header
+                        || matches!(&header, ae_codec::headers::Header::Key(key)
+                            if stored.seal_present.unwrap_or_else(|| key.seal.iter().any(|n| *n != 0))
+                                != (expected.sealed_key || key.seal.iter().any(|n| *n != 0)))
+                    {
+                        return Err(Error::SameKeyDifferentContent);
+                    }
                     return Ok(Accepted {
                         hash,
                         outcome: Outcome::Present,

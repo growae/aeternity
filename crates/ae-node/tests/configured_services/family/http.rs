@@ -25,6 +25,8 @@ mod gas;
 mod info;
 #[path = "http/internal.rs"]
 mod internal;
+#[path = "http/key_block.rs"]
+mod key_block;
 #[path = "http/names.rs"]
 mod names;
 #[path = "http/oracles.rs"]
