@@ -445,7 +445,10 @@ fn failure_limits_match_original_schema_defaults_and_overrides() {
         );
         assert_eq!(
             settings.limit(row["kind"].as_str().unwrap(), reason),
-            row["limit"].as_u64().map(num_bigint::BigInt::from).as_ref(),
+            row["limit"]
+                .as_u64()
+                .map(pool::FailureThreshold::from)
+                .as_ref(),
             "limit {i}"
         );
     }

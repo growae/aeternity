@@ -47,14 +47,14 @@ fn native_pool_configuration_reads_follow_silent_patches_and_application_fallbac
             for (got, key) in [
                 (&p.tx_ttl, "tx_ttl"),
                 (&p.future_nonce_ttl, "future_nonce_ttl"),
+                (&p.nonce_baseline, "nonce_baseline"),
+                (&p.nonce_offset, "nonce_offset"),
                 (&p.invalid_tx_ttl, "invalid_tx_ttl"),
             ] {
                 assert_eq!(got.to_string(), row[key].to_string());
             }
             assert_eq!(p.allow_reentry, row["allow_reentry"].as_bool().unwrap());
             for (got, key) in [
-                (&p.nonce_baseline, "nonce_baseline"),
-                (&p.nonce_offset, "nonce_offset"),
                 (&p.minimum_miner_gas_price, "minimum_miner_gas_price"),
                 (&p.maximum_auth_gas, "maximum_auth_gas"),
             ] {
@@ -113,7 +113,7 @@ fn original_core_consumer_defaults_precedence_merges_and_tree_expansion() {
         // These are native lookup values outside the existing typed owners'
         // domain. They are rejected, not coerced or called equivalent startup.
         if name == "negative-runtime-values" {
-            assert!(matches!(got, Err(Error::Range("nonce_baseline"))));
+            assert!(matches!(got, Err(Error::Range("cache_size"))));
             boundaries += 1;
             continue;
         }
@@ -151,8 +151,6 @@ fn original_core_consumer_defaults_precedence_merges_and_tree_expansion() {
             "{name}"
         );
         for (actual, key) in [
-            (&p.nonce_baseline, "nonce_baseline"),
-            (&p.nonce_offset, "nonce_offset"),
             (&p.minimum_miner_gas_price, "minimum_miner_gas_price"),
             (&p.maximum_auth_gas, "maximum_auth_fun_gas"),
         ] {
@@ -161,6 +159,12 @@ fn original_core_consumer_defaults_precedence_merges_and_tree_expansion() {
                 &Unsigned::from_decimal(q[key].as_number().unwrap().as_str()).unwrap(),
                 "{name}/{key}"
             );
+        }
+        for (value, key) in [
+            (&p.nonce_baseline, "nonce_baseline"),
+            (&p.nonce_offset, "nonce_offset"),
+        ] {
+            assert_eq!(value.to_string(), q[key].to_string(), "{name}/{key}");
         }
         let failures = got.failures();
         let mut expected = want["failures"].as_object().unwrap().clone();
@@ -368,11 +372,18 @@ fn idle_cache_configuration_keeps_binding_hard_limit_and_incarnation_rules() {
     );
 }
 
-fn thresholds(values: &std::collections::BTreeMap<String, num_bigint::BigInt>) -> Value {
+fn thresholds(
+    values: &std::collections::BTreeMap<String, ae_mempool::pool::FailureThreshold>,
+) -> Value {
     Value::Object(
         values
             .iter()
-            .map(|(k, v)| (k.clone(), serde_json::from_str(&v.to_string()).unwrap()))
+            .map(|(k, v)| {
+                (
+                    k.clone(),
+                    serde_json::from_str(&v.as_integer().unwrap().to_string()).unwrap(),
+                )
+            })
             .collect(),
     )
 }
@@ -394,7 +405,9 @@ fn signed_failure_thresholds_match_native_merging_and_transaction_eviction() {
             .failures()
             .limit("spend_tx", row["reason"].as_str().unwrap());
         assert_eq!(
-            limit.map(ToString::to_string),
+            limit
+                .and_then(ae_mempool::pool::FailureThreshold::as_integer)
+                .map(ToString::to_string),
             (!row["limit"].is_null()).then(|| row["limit"].to_string())
         );
         let mut spend = ae_tx::Spend::new(
@@ -437,8 +450,60 @@ fn signed_failure_thresholds_match_native_merging_and_transaction_eviction() {
                 .failures()
                 .limit("spend_tx", "unknown")
                 .unwrap()
+                .as_integer()
+                .unwrap()
                 .to_string(),
             decimal
         );
     }
+}
+
+#[test]
+fn configured_signed_nonce_and_custom_failure_values_match_native() {
+    let data: Value =
+        serde_json::from_str(include_str!("fixtures/erlang_pool_nonce_boundaries.json")).unwrap();
+    let mut pairs = std::collections::BTreeSet::new();
+    for row in data["rows"].as_array().unwrap() {
+        if pairs.insert((row["baseline"].to_string(), row["offset"].to_string())) {
+            let settings = core(
+                json!({"mempool":{"nonce_baseline":row["baseline"],"nonce_offset":row["offset"]}}),
+            );
+            assert_eq!(
+                settings.pool().nonce_baseline.to_string(),
+                row["baseline"].to_string()
+            );
+            assert_eq!(
+                settings.pool().nonce_offset.to_string(),
+                row["offset"].to_string()
+            );
+        }
+    }
+    assert_eq!(pairs.len(), 10);
+    let rows = data["thresholds"].as_array().unwrap();
+    assert_eq!(rows.len(), 304);
+    for row in rows {
+        let failure = if row["specific"] == true {
+            json!({"common":{"custom":-1},"spend_tx":{"custom":row["value"]}})
+        } else {
+            json!({"common":{"custom":row["value"]}})
+        };
+        let settings = core(json!({"mempool":{"tx_failures":failure}}));
+        let threshold = settings.failures().limit("spend_tx", "custom").unwrap();
+        assert_eq!(
+            threshold.as_float().map(|f| f.to_bits()),
+            row["float_bits"]
+                .as_str()
+                .map(|s| u64::from_str_radix(s, 16).unwrap()),
+            "{row}"
+        );
+        let count: num_bigint::BigInt = row["count"].to_string().parse().unwrap();
+        assert_eq!(
+            threshold.reached(&count),
+            row["removed"].as_bool().unwrap(),
+            "{row}"
+        );
+    }
+    assert!(ae_mempool::pool::FailureThreshold::float(f64::NAN).is_none());
+    assert!(ae_mempool::pool::FailureThreshold::float(f64::INFINITY).is_none());
+    assert!(ae_mempool::pool::FailureThreshold::float(f64::NEG_INFINITY).is_none());
 }

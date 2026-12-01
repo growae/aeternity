@@ -67,11 +67,23 @@ fn schema(r: &Resolved<'_>, path: &[&str]) -> Result<Value, Error> {
         .ok_or(Error::Field("schema default"))
 }
 fn merge_thresholds(
-    target: &mut BTreeMap<String, num_bigint::BigInt>,
+    target: &mut BTreeMap<String, pool::FailureThreshold>,
     v: &Value,
 ) -> Result<(), Error> {
     for (key, value) in v.as_object().ok_or(Error::Field("tx_failures"))? {
-        target.insert(key.clone(), signed(value, "tx_failures")?);
+        let threshold = if let Some(number) = value.as_number() {
+            if number.as_str().contains(['.', 'e', 'E']) {
+                number
+                    .as_f64()
+                    .and_then(pool::FailureThreshold::float)
+                    .ok_or(Error::Range("tx_failures"))?
+            } else {
+                signed(value, "tx_failures")?.into()
+            }
+        } else {
+            pool::FailureThreshold::non_numeric()
+        };
+        target.insert(key.clone(), threshold);
     }
     Ok(())
 }
@@ -122,7 +134,7 @@ pub fn pool_policy(r: &Resolved<'_>) -> Result<pool::Config, Error> {
             )?,
             "future_nonce_tx_ttl",
         )?,
-        nonce_baseline: unsigned(
+        nonce_baseline: signed(
             &read(
                 "mempool",
                 "nonce_baseline",
@@ -131,7 +143,7 @@ pub fn pool_policy(r: &Resolved<'_>) -> Result<pool::Config, Error> {
             )?,
             "nonce_baseline",
         )?,
-        nonce_offset: unsigned(
+        nonce_offset: signed(
             &read("mempool", "nonce_offset", "mempool_nonce_offset", json!(5))?,
             "nonce_offset",
         )?,

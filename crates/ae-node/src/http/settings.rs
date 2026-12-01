@@ -37,18 +37,17 @@ fn body(policy: PolicySettings, information: &runtime::Information) -> Result<Va
     if length > 1 << 20 {
         return Err(Response::unavailable(true));
     }
-    let ttl_bytes = ae_mempool::pool::integer_bytes(&policy.tx_ttl);
-    let mut work = (64usize << 20)
-        .checked_sub(
-            ttl_bytes
-                .checked_mul(ttl_bytes)
-                .ok_or_else(|| Response::unavailable(true))?,
-        )
-        .ok_or_else(|| Response::unavailable(true))?;
+    let mut work = 64usize << 20;
+    for n in [&policy.tx_ttl, &policy.nonce_offset] {
+        let bytes = ae_mempool::pool::integer_bytes(n);
+        work = bytes
+            .checked_mul(bytes)
+            .and_then(|n| work.checked_sub(n))
+            .ok_or_else(|| Response::unavailable(true))?;
+    }
     for n in [
         &policy.minimum_miner_gas_price,
         &policy.maximum_auth_gas,
-        &policy.nonce_offset,
         &information.block_gas_limit,
     ] {
         work = n
@@ -63,10 +62,15 @@ fn body(policy: PolicySettings, information: &runtime::Information) -> Result<Va
         .to_string()
         .parse()
         .map_err(|_| Response::internal())?;
+    let offset: serde_json::Number = policy
+        .nonce_offset
+        .to_string()
+        .parse()
+        .map_err(|_| Response::internal())?;
     Ok(json!({
         "min_miner_gas_price":super::accounts::number(&policy.minimum_miner_gas_price)?.to_string(),
         "max_auth_fun_gas":super::accounts::number(&policy.maximum_auth_gas)?,
-        "mempool_tx_ttl":ttl,"mempool_nonce_offset":super::accounts::number(&policy.nonce_offset)?,
+        "mempool_tx_ttl":ttl,"mempool_nonce_offset":offset,
         "dry_run_gas_limit":dry.as_ref(),"block_gas_limit":super::accounts::number(&information.block_gas_limit)?
     }))
 }

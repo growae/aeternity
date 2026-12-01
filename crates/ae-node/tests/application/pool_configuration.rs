@@ -10,6 +10,8 @@ use ae_tx::CanonicalTransaction;
 use std::sync::Arc;
 #[path = "pool_configuration/failures.rs"]
 mod failures;
+#[path = "pool_configuration/numeric.rs"]
+mod numeric;
 
 fn pool(running: &application::Running) -> worker::Client {
     running
@@ -216,8 +218,14 @@ async fn live_pool_policy_changes_admission_expiry_reentry_and_http_without_chai
                 running.storage().database().view().unwrap().status(),
                 before
             );
+            patch(
+                &running,
+                json!({"mempool":{"tx_failures":{"common":{"custom":{"value":3}}}}}),
+            );
             let prior = cache.snapshot().unwrap();
-            assert!(cache.update(Configuration::from_value(json!({"mempool":{"nonce_baseline":-1},"sync":{"sync_allowed_height_from_top":7}})).unwrap(),true,None,||true).is_err());
+            // Native recursive updates cannot replace an existing map with a
+            // scalar, even when both values independently satisfy the schema.
+            assert!(cache.update(Configuration::from_value(json!({"mempool":{"tx_failures":{"common":{"custom":-1}}},"sync":{"sync_allowed_height_from_top":7}})).unwrap(),true,None,||true).is_err());
             let after = cache.snapshot().unwrap();
             assert_eq!(after.revision, prior.revision);
             assert_eq!(after.source, prior.source);

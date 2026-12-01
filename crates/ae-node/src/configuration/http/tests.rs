@@ -276,19 +276,22 @@ fn original_settings_lookup_matches_nested_application_precedence_and_typed_pool
                     )
                     .unwrap()
                 );
-                for (actual, field) in [
-                    (policy.maximum_auth_gas, "max_auth_fun_gas"),
-                    (policy.nonce_offset, "mempool_nonce_offset"),
-                ] {
-                    assert_eq!(
-                        actual,
-                        ae_types::Unsigned::from_decimal(
-                            row["body"][field].as_number().unwrap().as_str()
-                        )
-                        .unwrap(),
-                        "{row}"
-                    );
-                }
+                assert_eq!(
+                    policy.maximum_auth_gas,
+                    ae_types::Unsigned::from_decimal(
+                        row["body"]["max_auth_fun_gas"]
+                            .as_number()
+                            .unwrap()
+                            .as_str()
+                    )
+                    .unwrap(),
+                    "{row}"
+                );
+                assert_eq!(
+                    policy.nonce_offset.to_string(),
+                    row["body"]["mempool_nonce_offset"].to_string(),
+                    "{row}"
+                );
                 assert_eq!(
                     policy.tx_ttl.to_string(),
                     row["body"]["mempool_tx_ttl"].to_string()

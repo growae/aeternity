@@ -118,21 +118,26 @@ fn failure_threshold_magnitudes_are_charged_before_queue_admission() {
         transactions: Default::default(),
     };
     let threshold = num_bigint::BigInt::from(1) << 4096usize;
-    failures.common.insert("wide".into(), threshold.clone());
+    failures
+        .common
+        .insert("wide".into(), threshold.clone().into());
     failures.transactions.insert(
         "spend_tx".into(),
-        [("specific".into(), -threshold.clone())].into(),
+        [("specific".into(), (-threshold.clone()).into())].into(),
     );
-    let cfg = config().policy;
+    let mut cfg = config().policy;
+    cfg.nonce_baseline = -threshold.clone();
+    cfg.nonce_offset = threshold.clone();
     let expected = BASE_WEIGHT
-        + cfg.nonce_baseline.as_bytes().len()
-        + cfg.nonce_offset.as_bytes().len()
+        + policy::integer_bytes(&cfg.nonce_baseline)
+        + policy::integer_bytes(&cfg.nonce_offset)
         + cfg.maximum_auth_gas.as_bytes().len()
         + cfg.minimum_miner_gas_price.as_bytes().len()
         + policy::integer_bytes(&cfg.tx_ttl)
         + policy::integer_bytes(&cfg.future_nonce_ttl)
         + policy::integer_bytes(&cfg.invalid_tx_ttl)
         + 3 * 64
+        + 2 * std::mem::size_of::<policy::FailureThreshold>()
         + failures.common.keys().next().unwrap().capacity()
         + failures.transactions.keys().next().unwrap().capacity()
         + failures.transactions["spend_tx"]
@@ -145,9 +150,23 @@ fn failure_threshold_magnitudes_are_charged_before_queue_admission() {
     let second = client.reconfigure(cfg.clone(), failures.clone()).unwrap();
     assert_eq!(client.info().retained_request_bytes, BASE_WEIGHT + expected);
     let submitted = client.info().submitted;
-    failures
-        .common
-        .insert("wide".into(), num_bigint::BigInt::from(1) << 65536usize);
+    for baseline in [false, true] {
+        let mut oversized = cfg.clone();
+        let value = -(num_bigint::BigInt::from(1) << 65536usize);
+        if baseline {
+            oversized.nonce_baseline = value;
+        } else {
+            oversized.nonce_offset = value;
+        }
+        assert_eq!(
+            client.reconfigure(oversized, failures.clone()).err(),
+            Some(Error::RequestTooLarge)
+        );
+    }
+    failures.common.insert(
+        "wide".into(),
+        (num_bigint::BigInt::from(1) << 65536usize).into(),
+    );
     assert_eq!(
         client.reconfigure(cfg, failures).err(),
         Some(Error::RequestTooLarge)
@@ -157,6 +176,65 @@ fn failure_threshold_magnitudes_are_charged_before_queue_admission() {
     release.send(()).unwrap();
     first.wait().unwrap();
     second.wait().unwrap();
+    until(&client, |i| i.retained_request_bytes == 0);
+    worker.shutdown().unwrap();
+}
+
+#[test]
+fn signed_nonce_setting_replies_are_bounded_and_retain_credits_after_retirement() {
+    let temp = Temp::new();
+    let db = database(&temp);
+    let worker = spawn(db);
+    let client = worker.client();
+    let mut config = config();
+    let offset = -(num_bigint::BigInt::from(1) << 4096usize);
+    config.policy.nonce_offset = offset.clone();
+    client
+        .reconfigure(config.policy, config.failures)
+        .unwrap()
+        .wait()
+        .unwrap();
+    assert!(matches!(
+        client.policy_settings(512).unwrap().wait(),
+        Err(Error::Service(crate::pool::Failure::Policy(
+            policy::Error::ResourceLimit
+        )))
+    ));
+    let reply = client.policy_settings(4096).unwrap().wait().unwrap();
+    assert_eq!(reply.value.nonce_offset, offset);
+    assert_eq!(client.account_query_usage().0, 1);
+    worker.shutdown().unwrap();
+    assert_eq!(client.account_query_usage().0, 1);
+    drop(reply);
+    assert_eq!(client.account_query_usage(), (0, 0));
+}
+
+#[test]
+fn float_threshold_ceiling_storage_is_charged_to_queued_policy_updates() {
+    let temp = Temp::new();
+    let worker = spawn(database(&temp));
+    let client = worker.client();
+    let mut failures = policy::FailureSettings {
+        enabled: true,
+        common: [("limit".into(), 0.into())].into(),
+        transactions: Default::default(),
+    };
+    let (release, first) = gate(&client);
+    let integer = client
+        .reconfigure(config().policy, failures.clone())
+        .unwrap();
+    let integer_bytes = client.info().retained_request_bytes - BASE_WEIGHT;
+    failures.common.insert(
+        "limit".into(),
+        policy::FailureThreshold::float(f64::MAX).unwrap(),
+    );
+    let floating = client.reconfigure(config().policy, failures).unwrap();
+    let float_bytes = client.info().retained_request_bytes - BASE_WEIGHT - integer_bytes;
+    assert_eq!(float_bytes - integer_bytes, 8 + 128);
+    release.send(()).unwrap();
+    first.wait().unwrap();
+    integer.wait().unwrap();
+    floating.wait().unwrap();
     until(&client, |i| i.retained_request_bytes == 0);
     worker.shutdown().unwrap();
 }

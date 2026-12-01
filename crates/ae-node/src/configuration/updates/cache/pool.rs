@@ -65,8 +65,8 @@ pub(super) fn reflect(
             }
         };
     }
-    copy!(mempool, "nonce_baseline", nonce_baseline, integer);
-    copy!(mempool, "nonce_offset", nonce_offset, integer);
+    copy!(mempool, "nonce_baseline", nonce_baseline, signed);
+    copy!(mempool, "nonce_offset", nonce_offset, signed);
     copy!(mempool, "tx_ttl", tx_ttl, signed);
     copy!(mempool, "future_nonce_tx_ttl", future_nonce_ttl, signed);
     copy!(mempool, "invalid_tx_ttl", invalid_tx_ttl, signed);

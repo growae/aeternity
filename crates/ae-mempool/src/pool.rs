@@ -21,6 +21,8 @@ mod selection;
 #[cfg(test)]
 mod tests;
 pub use maintenance::{FailureSettings, Reconcile};
+mod failure_threshold;
+pub use failure_threshold::FailureThreshold;
 pub use selection::{Candidate, CandidateRequest, MIN_TRANSACTION_GAS, SelectOptions};
 pub type Signed = SignedTransaction<Transaction>;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -77,8 +79,8 @@ impl Error {
 }
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Config {
-    pub nonce_baseline: Unsigned,
-    pub nonce_offset: Unsigned,
+    pub nonce_baseline: BigInt,
+    pub nonce_offset: BigInt,
     pub maximum_auth_gas: Unsigned,
     pub minimum_miner_gas_price: Unsigned,
     pub tx_ttl: BigInt,
@@ -231,7 +233,7 @@ fn nonce_check(
     cfg: &Config,
 ) -> Result<(), Error> {
     match account {
-        None if created && nonce > &cfg.nonce_baseline => Err(Error::NonceTooHigh),
+        None if created && signed_nonce(nonce) > cfg.nonce_baseline => Err(Error::NonceTooHigh),
         None => Ok(()),
         Some(a) if a.generalized => {
             if nonce == &0.into() {
@@ -241,9 +243,17 @@ fn nonce_check(
             }
         }
         Some(a) if nonce <= &a.nonce => Err(Error::NonceTooLow),
-        Some(a) if created && nonce > &a.nonce.add(&cfg.nonce_offset) => Err(Error::NonceTooHigh),
+        Some(a) if created && above_nonce_ceiling(nonce, &a.nonce, &cfg.nonce_offset) => {
+            Err(Error::NonceTooHigh)
+        }
         _ => Ok(()),
     }
+}
+fn signed_nonce(nonce: &Unsigned) -> BigInt {
+    BigInt::from_bytes_be(num_bigint::Sign::Plus, nonce.as_bytes())
+}
+fn above_nonce_ceiling(nonce: &Unsigned, account: &Unsigned, offset: &BigInt) -> bool {
+    signed_nonce(nonce) > signed_nonce(account) + offset
 }
 fn meta_gas(mut tx: TransactionRef<'_>, cfg: &Config) -> Result<(), Error> {
     while let Some(Wrapper::GaMeta(m)) = tx.layer().map(|l| l.wrapper()) {
@@ -375,7 +385,7 @@ impl Pool {
         if let Ok(key) = tx.origin()
             && let Some(a) = lookup(key)?
             && !a.generalized
-            && tx.nonce() > a.nonce.add(&self.config.nonce_offset)
+            && above_nonce_ceiling(&tx.nonce(), &a.nonce, &self.config.nonce_offset)
         {
             let zero = BigInt::from(0);
             let future = (&self.config.future_nonce_ttl).max(&zero);

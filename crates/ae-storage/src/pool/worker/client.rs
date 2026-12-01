@@ -45,8 +45,8 @@ fn policy_bytes(
 ) -> Result<usize, Error> {
     let mut bytes = sum([
         BASE_WEIGHT,
-        policy.nonce_baseline.as_bytes().len(),
-        policy.nonce_offset.as_bytes().len(),
+        policy::integer_bytes(&policy.nonce_baseline),
+        policy::integer_bytes(&policy.nonce_offset),
         policy.maximum_auth_gas.as_bytes().len(),
         policy.minimum_miner_gas_price.as_bytes().len(),
         policy::integer_bytes(&policy.tx_ttl),
@@ -64,7 +64,11 @@ fn policy_bytes(
     for (reason, threshold) in &failures.common {
         charge([
             reason.capacity(),
-            sum([64, policy::integer_bytes(threshold)])?,
+            sum([
+                64,
+                std::mem::size_of::<policy::FailureThreshold>(),
+                threshold.retained_bytes(),
+            ])?,
         ])?;
     }
     for (kind, reasons) in &failures.transactions {
@@ -72,7 +76,11 @@ fn policy_bytes(
         for (reason, threshold) in reasons {
             charge([
                 reason.capacity(),
-                sum([64, policy::integer_bytes(threshold)])?,
+                sum([
+                    64,
+                    std::mem::size_of::<policy::FailureThreshold>(),
+                    threshold.retained_bytes(),
+                ])?,
             ])?;
         }
     }
