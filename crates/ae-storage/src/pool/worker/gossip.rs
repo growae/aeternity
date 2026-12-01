@@ -115,9 +115,31 @@ impl GossipCache {
         self.check_instance(&instance, hash)
     }
     fn check_instance(&self, instance: &Mutex<Cache>, hash: ae_types::Hash256) -> bool {
-        self.lock(instance, false)
-            .map(|mut c| c.check(hash))
-            .unwrap_or(false)
+        let Ok(mut cache) = self.lock(instance, false) else {
+            return false;
+        };
+        match self.check_staged(&mut cache, hash) {
+            Ok(hit) => hit,
+            Err(()) => {
+                self.retire(instance);
+                false
+            }
+        }
+    }
+    fn check_staged(&self, cache: &mut Cache, hash: ae_types::Hash256) -> Result<bool, ()> {
+        if let Source::Managed(state) = &self.source
+            && let Some(source) = state.capacity_source()
+        {
+            let capacity = source.capacity().map_err(|_| ())?;
+            cache.check_with_capacity(hash, &capacity).map_err(|_| ())
+        } else {
+            Ok(cache.check(hash))
+        }
+    }
+    fn retire(&self, instance: &Mutex<Cache>) {
+        if let Source::Managed(state) = &self.source {
+            state.retire(instance);
+        }
     }
 }
 impl ae_mempool::gossip::Transactional for GossipCache {
@@ -126,6 +148,7 @@ impl ae_mempool::gossip::Transactional for GossipCache {
         let mut guard = None;
         let mut staged = None;
         let mut attempted = false;
+        let mut failed = false;
         // Do not lock/clone for callbacks that never check a transaction hash
         // (notably parent/finalization I/O). At most one bounded lock attempt
         // is made per callback. A retired instance never overwrites its successor.
@@ -137,10 +160,25 @@ impl ae_mempool::gossip::Transactional for GossipCache {
                     .and_then(|cache| self.lock(cache, false).ok());
                 staged = guard.as_deref().cloned();
             }
-            staged.as_mut().is_some_and(|cache| cache.check(hash))
+            if failed {
+                return false;
+            }
+            staged
+                .as_mut()
+                .is_some_and(|cache| match self.check_staged(cache, hash) {
+                    Ok(hit) => hit,
+                    Err(()) => {
+                        failed = true;
+                        false
+                    }
+                })
         });
         if commit && let (Some(mut guard), Some(staged)) = (guard, staged) {
-            *guard = staged;
+            if failed {
+                self.retire(instance.as_ref().expect("captured instance"));
+            } else {
+                *guard = staged;
+            }
         }
     }
 }

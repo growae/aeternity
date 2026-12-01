@@ -1,0 +1,1046 @@
+{
+  "sockets": false,
+  "rows": [
+    {
+      "name": "zero",
+      "steps": [
+        {
+          "value": 0,
+          "state": null,
+          "op": "user",
+          "stats": "timeout"
+        },
+        {
+          "state": {
+            "size": 0,
+            "queue": [],
+            "hit": 0,
+            "miss": 0
+          },
+          "op": "start",
+          "stats": {
+            "hit": 0,
+            "miss": 0
+          }
+        },
+        {
+          "state": null,
+          "op": "check",
+          "stats": "timeout",
+          "hit": false,
+          "empty_eviction_crash": true,
+          "hash": 1
+        },
+        {
+          "state": null,
+          "op": "check",
+          "stats": "timeout",
+          "hit": false,
+          "empty_eviction_crash": false,
+          "hash": 1
+        },
+        {
+          "value": 2,
+          "state": null,
+          "op": "env",
+          "stats": "timeout"
+        },
+        {
+          "state": {
+            "size": 0,
+            "queue": [],
+            "hit": 0,
+            "miss": 0
+          },
+          "op": "start",
+          "stats": {
+            "hit": 0,
+            "miss": 0
+          }
+        },
+        {
+          "state": null,
+          "op": "check",
+          "stats": "timeout",
+          "hit": false,
+          "empty_eviction_crash": true,
+          "hash": 1
+        },
+        {
+          "value": 2,
+          "state": null,
+          "op": "user",
+          "stats": "timeout"
+        },
+        {
+          "state": {
+            "size": 0,
+            "queue": [],
+            "hit": 0,
+            "miss": 0
+          },
+          "op": "start",
+          "stats": {
+            "hit": 0,
+            "miss": 0
+          }
+        },
+        {
+          "state": {
+            "size": 1,
+            "queue": [
+              1
+            ],
+            "hit": 0,
+            "miss": 1
+          },
+          "op": "check",
+          "stats": {
+            "hit": 0,
+            "miss": 1
+          },
+          "hit": false,
+          "empty_eviction_crash": false,
+          "hash": 1
+        },
+        {
+          "state": {
+            "size": 1,
+            "queue": [
+              1
+            ],
+            "hit": 1,
+            "miss": 1
+          },
+          "op": "check",
+          "stats": {
+            "hit": 1,
+            "miss": 1
+          },
+          "hit": true,
+          "empty_eviction_crash": false,
+          "hash": 1
+        },
+        {
+          "state": null,
+          "op": "stop",
+          "stats": "timeout"
+        }
+      ]
+    },
+    {
+      "name": "negative",
+      "steps": [
+        {
+          "value": -115792089237316195423570985008687907853269984665640564039457584007913129639936,
+          "state": null,
+          "op": "user",
+          "stats": "timeout"
+        },
+        {
+          "state": {
+            "size": 0,
+            "queue": [],
+            "hit": 0,
+            "miss": 0
+          },
+          "op": "start",
+          "stats": {
+            "hit": 0,
+            "miss": 0
+          }
+        },
+        {
+          "state": null,
+          "op": "check",
+          "stats": "timeout",
+          "hit": false,
+          "empty_eviction_crash": true,
+          "hash": 1
+        },
+        {
+          "value": 3,
+          "state": null,
+          "op": "user",
+          "stats": "timeout"
+        },
+        {
+          "state": {
+            "size": 0,
+            "queue": [],
+            "hit": 0,
+            "miss": 0
+          },
+          "op": "start",
+          "stats": {
+            "hit": 0,
+            "miss": 0
+          }
+        },
+        {
+          "state": {
+            "size": 1,
+            "queue": [
+              1
+            ],
+            "hit": 0,
+            "miss": 1
+          },
+          "op": "check",
+          "stats": {
+            "hit": 0,
+            "miss": 1
+          },
+          "hit": false,
+          "empty_eviction_crash": false,
+          "hash": 1
+        },
+        {
+          "state": {
+            "size": 2,
+            "queue": [
+              1,
+              2
+            ],
+            "hit": 0,
+            "miss": 2
+          },
+          "op": "check",
+          "stats": {
+            "hit": 0,
+            "miss": 2
+          },
+          "hit": false,
+          "empty_eviction_crash": false,
+          "hash": 2
+        },
+        {
+          "state": {
+            "size": 3,
+            "queue": [
+              1,
+              2,
+              3
+            ],
+            "hit": 0,
+            "miss": 3
+          },
+          "op": "check",
+          "stats": {
+            "hit": 0,
+            "miss": 3
+          },
+          "hit": false,
+          "empty_eviction_crash": false,
+          "hash": 3
+        },
+        {
+          "value": 0,
+          "state": {
+            "size": 3,
+            "queue": [
+              1,
+              2,
+              3
+            ],
+            "hit": 0,
+            "miss": 3
+          },
+          "op": "user",
+          "stats": {
+            "hit": 0,
+            "miss": 3
+          }
+        },
+        {
+          "state": {
+            "size": 3,
+            "queue": [
+              1,
+              2,
+              3
+            ],
+            "hit": 1,
+            "miss": 3
+          },
+          "op": "check",
+          "stats": {
+            "hit": 1,
+            "miss": 3
+          },
+          "hit": true,
+          "empty_eviction_crash": false,
+          "hash": 2
+        },
+        {
+          "state": {
+            "size": 3,
+            "queue": [
+              2,
+              3,
+              4
+            ],
+            "hit": 1,
+            "miss": 4
+          },
+          "op": "check",
+          "stats": {
+            "hit": 1,
+            "miss": 4
+          },
+          "hit": false,
+          "empty_eviction_crash": false,
+          "hash": 4
+        },
+        {
+          "value": -115792089237316195423570985008687907853269984665640564039457584007913129639936,
+          "state": {
+            "size": 3,
+            "queue": [
+              2,
+              3,
+              4
+            ],
+            "hit": 1,
+            "miss": 4
+          },
+          "op": "user",
+          "stats": {
+            "hit": 1,
+            "miss": 4
+          }
+        },
+        {
+          "state": {
+            "size": 3,
+            "queue": [
+              2,
+              3,
+              4
+            ],
+            "hit": 2,
+            "miss": 4
+          },
+          "op": "check",
+          "stats": {
+            "hit": 2,
+            "miss": 4
+          },
+          "hit": true,
+          "empty_eviction_crash": false,
+          "hash": 4
+        },
+        {
+          "state": {
+            "size": 3,
+            "queue": [
+              3,
+              4,
+              5
+            ],
+            "hit": 2,
+            "miss": 5
+          },
+          "op": "check",
+          "stats": {
+            "hit": 2,
+            "miss": 5
+          },
+          "hit": false,
+          "empty_eviction_crash": false,
+          "hash": 5
+        },
+        {
+          "value": 115792089237316195423570985008687907853269984665640564039457584007913129639936,
+          "state": {
+            "size": 3,
+            "queue": [
+              3,
+              4,
+              5
+            ],
+            "hit": 2,
+            "miss": 5
+          },
+          "op": "user",
+          "stats": {
+            "hit": 2,
+            "miss": 5
+          }
+        },
+        {
+          "state": {
+            "size": 4,
+            "queue": [
+              3,
+              4,
+              5,
+              6
+            ],
+            "hit": 2,
+            "miss": 6
+          },
+          "op": "check",
+          "stats": {
+            "hit": 2,
+            "miss": 6
+          },
+          "hit": false,
+          "empty_eviction_crash": false,
+          "hash": 6
+        },
+        {
+          "state": {
+            "size": 5,
+            "queue": [
+              3,
+              4,
+              5,
+              6,
+              7
+            ],
+            "hit": 2,
+            "miss": 7
+          },
+          "op": "check",
+          "stats": {
+            "hit": 2,
+            "miss": 7
+          },
+          "hit": false,
+          "empty_eviction_crash": false,
+          "hash": 7
+        },
+        {
+          "value": 1,
+          "state": {
+            "size": 5,
+            "queue": [
+              3,
+              4,
+              5,
+              6,
+              7
+            ],
+            "hit": 2,
+            "miss": 7
+          },
+          "op": "user",
+          "stats": {
+            "hit": 2,
+            "miss": 7
+          }
+        },
+        {
+          "state": {
+            "size": 5,
+            "queue": [
+              4,
+              5,
+              6,
+              7,
+              8
+            ],
+            "hit": 2,
+            "miss": 8
+          },
+          "op": "check",
+          "stats": {
+            "hit": 2,
+            "miss": 8
+          },
+          "hit": false,
+          "empty_eviction_crash": false,
+          "hash": 8
+        },
+        {
+          "state": {
+            "size": 0,
+            "queue": [],
+            "hit": 0,
+            "miss": 0
+          },
+          "op": "reset",
+          "stats": {
+            "hit": 0,
+            "miss": 0
+          }
+        },
+        {
+          "state": {
+            "size": 1,
+            "queue": [
+              9
+            ],
+            "hit": 0,
+            "miss": 1
+          },
+          "op": "check",
+          "stats": {
+            "hit": 0,
+            "miss": 1
+          },
+          "hit": false,
+          "empty_eviction_crash": false,
+          "hash": 9
+        },
+        {
+          "state": null,
+          "op": "stop",
+          "stats": "timeout"
+        }
+      ]
+    },
+    {
+      "name": "reset",
+      "steps": [
+        {
+          "value": 2,
+          "state": null,
+          "op": "user",
+          "stats": "timeout"
+        },
+        {
+          "state": {
+            "size": 0,
+            "queue": [],
+            "hit": 0,
+            "miss": 0
+          },
+          "op": "start",
+          "stats": {
+            "hit": 0,
+            "miss": 0
+          }
+        },
+        {
+          "state": {
+            "size": 1,
+            "queue": [
+              1
+            ],
+            "hit": 0,
+            "miss": 1
+          },
+          "op": "check",
+          "stats": {
+            "hit": 0,
+            "miss": 1
+          },
+          "hit": false,
+          "empty_eviction_crash": false,
+          "hash": 1
+        },
+        {
+          "value": -1,
+          "state": {
+            "size": 1,
+            "queue": [
+              1
+            ],
+            "hit": 0,
+            "miss": 1
+          },
+          "op": "user",
+          "stats": {
+            "hit": 0,
+            "miss": 1
+          }
+        },
+        {
+          "state": {
+            "size": 1,
+            "queue": [
+              1
+            ],
+            "hit": 1,
+            "miss": 1
+          },
+          "op": "check",
+          "stats": {
+            "hit": 1,
+            "miss": 1
+          },
+          "hit": true,
+          "empty_eviction_crash": false,
+          "hash": 1
+        },
+        {
+          "state": {
+            "size": 1,
+            "queue": [
+              2
+            ],
+            "hit": 1,
+            "miss": 2
+          },
+          "op": "check",
+          "stats": {
+            "hit": 1,
+            "miss": 2
+          },
+          "hit": false,
+          "empty_eviction_crash": false,
+          "hash": 2
+        },
+        {
+          "state": {
+            "size": 0,
+            "queue": [],
+            "hit": 0,
+            "miss": 0
+          },
+          "op": "reset",
+          "stats": {
+            "hit": 0,
+            "miss": 0
+          }
+        },
+        {
+          "state": null,
+          "op": "check",
+          "stats": "timeout",
+          "hit": false,
+          "empty_eviction_crash": true,
+          "hash": 3
+        },
+        {
+          "value": 1,
+          "state": null,
+          "op": "user",
+          "stats": "timeout"
+        },
+        {
+          "state": {
+            "size": 0,
+            "queue": [],
+            "hit": 0,
+            "miss": 0
+          },
+          "op": "start",
+          "stats": {
+            "hit": 0,
+            "miss": 0
+          }
+        },
+        {
+          "state": {
+            "size": 1,
+            "queue": [
+              3
+            ],
+            "hit": 0,
+            "miss": 1
+          },
+          "op": "check",
+          "stats": {
+            "hit": 0,
+            "miss": 1
+          },
+          "hit": false,
+          "empty_eviction_crash": false,
+          "hash": 3
+        },
+        {
+          "state": {
+            "size": 1,
+            "queue": [
+              3
+            ],
+            "hit": 1,
+            "miss": 1
+          },
+          "op": "check",
+          "stats": {
+            "hit": 1,
+            "miss": 1
+          },
+          "hit": true,
+          "empty_eviction_crash": false,
+          "hash": 3
+        },
+        {
+          "state": null,
+          "op": "stop",
+          "stats": "timeout"
+        }
+      ]
+    },
+    {
+      "name": "environment",
+      "steps": [
+        {
+          "value": 2,
+          "state": null,
+          "op": "env",
+          "stats": "timeout"
+        },
+        {
+          "state": {
+            "size": 0,
+            "queue": [],
+            "hit": 0,
+            "miss": 0
+          },
+          "op": "start",
+          "stats": {
+            "hit": 0,
+            "miss": 0
+          }
+        },
+        {
+          "state": {
+            "size": 1,
+            "queue": [
+              1
+            ],
+            "hit": 0,
+            "miss": 1
+          },
+          "op": "check",
+          "stats": {
+            "hit": 0,
+            "miss": 1
+          },
+          "hit": false,
+          "empty_eviction_crash": false,
+          "hash": 1
+        },
+        {
+          "state": {
+            "size": 2,
+            "queue": [
+              1,
+              2
+            ],
+            "hit": 0,
+            "miss": 2
+          },
+          "op": "check",
+          "stats": {
+            "hit": 0,
+            "miss": 2
+          },
+          "hit": false,
+          "empty_eviction_crash": false,
+          "hash": 2
+        },
+        {
+          "value": 1,
+          "state": {
+            "size": 2,
+            "queue": [
+              1,
+              2
+            ],
+            "hit": 0,
+            "miss": 2
+          },
+          "op": "user",
+          "stats": {
+            "hit": 0,
+            "miss": 2
+          }
+        },
+        {
+          "value": -1,
+          "state": {
+            "size": 2,
+            "queue": [
+              1,
+              2
+            ],
+            "hit": 0,
+            "miss": 2
+          },
+          "op": "env",
+          "stats": {
+            "hit": 0,
+            "miss": 2
+          }
+        },
+        {
+          "state": {
+            "size": 2,
+            "queue": [
+              2,
+              3
+            ],
+            "hit": 0,
+            "miss": 3
+          },
+          "op": "check",
+          "stats": {
+            "hit": 0,
+            "miss": 3
+          },
+          "hit": false,
+          "empty_eviction_crash": false,
+          "hash": 3
+        },
+        {
+          "state": {
+            "size": 2,
+            "queue": [
+              2,
+              3
+            ],
+            "hit": 0,
+            "miss": 3
+          },
+          "op": "clear_user",
+          "stats": {
+            "hit": 0,
+            "miss": 3
+          }
+        },
+        {
+          "state": {
+            "size": 2,
+            "queue": [
+              2,
+              3
+            ],
+            "hit": 1,
+            "miss": 3
+          },
+          "op": "check",
+          "stats": {
+            "hit": 1,
+            "miss": 3
+          },
+          "hit": true,
+          "empty_eviction_crash": false,
+          "hash": 2
+        },
+        {
+          "state": {
+            "size": 2,
+            "queue": [
+              3,
+              4
+            ],
+            "hit": 1,
+            "miss": 4
+          },
+          "op": "check",
+          "stats": {
+            "hit": 1,
+            "miss": 4
+          },
+          "hit": false,
+          "empty_eviction_crash": false,
+          "hash": 4
+        },
+        {
+          "state": {
+            "size": 0,
+            "queue": [],
+            "hit": 0,
+            "miss": 0
+          },
+          "op": "reset",
+          "stats": {
+            "hit": 0,
+            "miss": 0
+          }
+        },
+        {
+          "state": null,
+          "op": "check",
+          "stats": "timeout",
+          "hit": false,
+          "empty_eviction_crash": true,
+          "hash": 5
+        },
+        {
+          "value": 4,
+          "state": null,
+          "op": "env",
+          "stats": "timeout"
+        },
+        {
+          "state": {
+            "size": 0,
+            "queue": [],
+            "hit": 0,
+            "miss": 0
+          },
+          "op": "start",
+          "stats": {
+            "hit": 0,
+            "miss": 0
+          }
+        },
+        {
+          "state": {
+            "size": 1,
+            "queue": [
+              5
+            ],
+            "hit": 0,
+            "miss": 1
+          },
+          "op": "check",
+          "stats": {
+            "hit": 0,
+            "miss": 1
+          },
+          "hit": false,
+          "empty_eviction_crash": false,
+          "hash": 5
+        },
+        {
+          "state": null,
+          "op": "stop",
+          "stats": "timeout"
+        }
+      ]
+    },
+    {
+      "name": "wide",
+      "steps": [
+        {
+          "value": 115792089237316195423570985008687907853269984665640564039457584007913129639936,
+          "state": null,
+          "op": "user",
+          "stats": "timeout"
+        },
+        {
+          "state": {
+            "size": 0,
+            "queue": [],
+            "hit": 0,
+            "miss": 0
+          },
+          "op": "start",
+          "stats": {
+            "hit": 0,
+            "miss": 0
+          }
+        },
+        {
+          "state": {
+            "size": 1,
+            "queue": [
+              1
+            ],
+            "hit": 0,
+            "miss": 1
+          },
+          "op": "check",
+          "stats": {
+            "hit": 0,
+            "miss": 1
+          },
+          "hit": false,
+          "empty_eviction_crash": false,
+          "hash": 1
+        },
+        {
+          "state": {
+            "size": 2,
+            "queue": [
+              1,
+              2
+            ],
+            "hit": 0,
+            "miss": 2
+          },
+          "op": "check",
+          "stats": {
+            "hit": 0,
+            "miss": 2
+          },
+          "hit": false,
+          "empty_eviction_crash": false,
+          "hash": 2
+        },
+        {
+          "state": {
+            "size": 2,
+            "queue": [
+              1,
+              2
+            ],
+            "hit": 1,
+            "miss": 2
+          },
+          "op": "check",
+          "stats": {
+            "hit": 1,
+            "miss": 2
+          },
+          "hit": true,
+          "empty_eviction_crash": false,
+          "hash": 1
+        },
+        {
+          "state": null,
+          "op": "stop",
+          "stats": "timeout"
+        }
+      ]
+    },
+    {
+      "name": "default",
+      "steps": [
+        {
+          "state": {
+            "size": 0,
+            "queue": [],
+            "hit": 0,
+            "miss": 0
+          },
+          "op": "start",
+          "stats": {
+            "hit": 0,
+            "miss": 0
+          }
+        },
+        {
+          "state": {
+            "size": 1,
+            "queue": [
+              1
+            ],
+            "hit": 0,
+            "miss": 1
+          },
+          "op": "check",
+          "stats": {
+            "hit": 0,
+            "miss": 1
+          },
+          "hit": false,
+          "empty_eviction_crash": false,
+          "hash": 1
+        },
+        {
+          "state": {
+            "size": 1,
+            "queue": [
+              1
+            ],
+            "hit": 1,
+            "miss": 1
+          },
+          "op": "check",
+          "stats": {
+            "hit": 1,
+            "miss": 1
+          },
+          "hit": true,
+          "empty_eviction_crash": false,
+          "hash": 1
+        },
+        {
+          "state": null,
+          "op": "stop",
+          "stats": "timeout"
+        }
+      ]
+    }
+  ],
+  "full_node": false
+}

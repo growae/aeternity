@@ -88,7 +88,6 @@ fn original_core_consumer_defaults_precedence_merges_and_tree_expansion() {
     let fixture: Value =
         serde_json::from_str(include_str!("fixtures/erlang_core_runtime_config.json")).unwrap();
     let mut comparisons = 0;
-    let mut boundaries = 0;
     let mut schema_boundaries = 0;
     for c in fixture["cases"].as_array().unwrap() {
         let name = c["name"].as_str().unwrap();
@@ -110,13 +109,6 @@ fn original_core_consumer_defaults_precedence_merges_and_tree_expansion() {
         let user = Configuration::from_value(c["user"].clone()).unwrap();
         let resolved = user.resolve(&ctx).unwrap();
         let got = Core::resolve(&resolved, Path::new("/startup"));
-        // These are native lookup values outside the existing typed owners'
-        // domain. They are rejected, not coerced or called equivalent startup.
-        if name == "negative-runtime-values" {
-            assert!(matches!(got, Err(Error::Range("cache_size"))));
-            boundaries += 1;
-            continue;
-        }
         let got = got.unwrap_or_else(|e| panic!("{name}: {e:?}"));
         let want = &c["result"];
         let p = got.pool();
@@ -190,8 +182,8 @@ fn original_core_consumer_defaults_precedence_merges_and_tree_expansion() {
             "{name}"
         );
         assert_eq!(
-            got.cache_size() as u64,
-            want["cache_size"].as_u64().unwrap(),
+            got.cache_size().to_string(),
+            want["cache_size"].to_string(),
             "{name}"
         );
         let gc = got.garbage_collection();
@@ -221,7 +213,7 @@ fn original_core_consumer_defaults_precedence_merges_and_tree_expansion() {
         }
         comparisons += 1;
     }
-    assert_eq!((comparisons, boundaries, schema_boundaries), (43, 1, 1));
+    assert_eq!((comparisons, schema_boundaries), (44, 1));
     println!(
         "Core configuration: 43 native policy/merge/GC comparisons, one typed-owner boundary and one schema rejection"
     );
@@ -279,15 +271,17 @@ fn resilience_schema_rules_and_key_paths_use_explicit_startup_context() {
 #[test]
 fn applying_core_is_atomic_and_keeps_resource_and_consensus_settings() {
     let invalid = Configuration::from_value(json!({"mempool":{"cache_size":0}})).unwrap();
-    assert!(matches!(
-        Core::resolve(&invalid.resolve(&context()).unwrap(), Path::new("/startup")),
-        Err(Error::Cache(ae_mempool::gossip::Error::InvalidCapacity))
-    ));
+    assert_eq!(
+        Core::resolve(&invalid.resolve(&context()).unwrap(), Path::new("/startup"))
+            .unwrap()
+            .cache_size(),
+        &0.into()
+    );
     let core = core(
         json!({"mempool":{"tx_ttl":73,"cache_size":7},"chain":{"garbage_collection":{"history":55}}}),
     );
     let mut cfg = ae_node::pow::Config {
-        cache_limit: 3,
+        cache_limit: 0,
         ..Default::default()
     };
     cfg.workers.pool.limits.entries = 123;
@@ -317,7 +311,10 @@ fn applying_core_is_atomic_and_keeps_resource_and_consensus_settings() {
     let Settings::Cuckoo(v) = s else {
         unreachable!()
     };
-    assert_eq!(v.config.cache_entries, 7);
+    assert_eq!(
+        *v.config.cache_source.as_ref().unwrap().capacity().unwrap(),
+        7.into()
+    );
     assert_eq!(v.config.workers.pool.policy.tx_ttl, 73.into());
     assert_eq!(v.config.workers.pool.limits.entries, 123);
     assert_eq!(v.config.workers.pool.events, 19);

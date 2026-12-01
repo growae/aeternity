@@ -25,8 +25,8 @@ fn resilience(core: &Core, target: &mut Option<ae_sync::resilience::Config>) {
 }
 fn pow<P>(core: &Core, target: &mut crate::pow::Config<P>) -> Result<(), Error> {
     // Validate before changing any caller-owned settings.
-    ae_mempool::gossip::Cache::new(core.cache_size, target.cache_limit).map_err(Error::Cache)?;
-    target.cache_entries = core.cache_size;
+    ae_mempool::gossip::Cache::new(1, target.cache_limit).map_err(Error::Cache)?;
+    target.cache_source = Some(ae_mempool::gossip::fixed_capacity(core.cache_size.clone()));
     keys(core, &mut target.workers.keys);
     gc(core, &mut target.workers.gc);
     pool(core, &mut target.workers.pool);
@@ -35,6 +35,21 @@ fn pow<P>(core: &Core, target: &mut crate::pow::Config<P>) -> Result<(), Error> 
     Ok(())
 }
 impl Settings {
+    pub(crate) fn retain_gossip_configuration(
+        &mut self,
+        source: std::sync::Arc<dyn ae_mempool::gossip::CapacitySource>,
+    ) -> Result<(), Error> {
+        match self {
+            Self::Cuckoo(s) | Self::OnDemandAutomatic(s) => s.config.cache_source = Some(source),
+            Self::OnDemand(s) => s.config.cache_source = Some(source),
+            Self::Hyperchain(s) => s.cache.configure_source_idle(source).map_err(|e| {
+                Error::CacheConfiguration(
+                    ae_storage::pool::worker::CacheConfigurationError::Lifecycle(e),
+                )
+            })?,
+        }
+        Ok(())
+    }
     pub(crate) fn retain_resilience(&mut self, parent: &ae_sync::resilience::Parent) {
         // These fields bind a borrowed parent to its original lifetime. Live
         // policy comes from that parent's revisioned source, not these seeds.
@@ -75,8 +90,14 @@ impl Settings {
                     return Err(Error::CacheBinding);
                 }
                 s.cache
-                    .configure_idle(core.cache_size)
-                    .map_err(Error::CacheConfiguration)?;
+                    .configure_source_idle(ae_mempool::gossip::fixed_capacity(
+                        core.cache_size.clone(),
+                    ))
+                    .map_err(|e| {
+                        Error::CacheConfiguration(
+                            ae_storage::pool::worker::CacheConfigurationError::Lifecycle(e),
+                        )
+                    })?;
                 keys(core, &mut s.config.workers.keys);
                 gc(core, &mut s.config.workers.gc);
                 pool(core, &mut s.runtime.pool);

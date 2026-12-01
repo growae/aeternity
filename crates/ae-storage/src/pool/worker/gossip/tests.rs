@@ -2,6 +2,7 @@ use super::*;
 use crate::pool::tests::{Temp, config, database, tx};
 use ae_mempool::pool::PushOutcome;
 use std::sync::mpsc;
+mod policy;
 
 #[test]
 fn unavailable_cache_fails_open_and_reset_recovers_a_poisoned_cache() {

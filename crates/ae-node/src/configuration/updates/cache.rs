@@ -26,6 +26,7 @@ struct State {
     closed: bool,
     transitioning: bool,
     pool: Arc<ae_mempool::pool::Config>,
+    gossip: Arc<num_bigint::BigInt>,
 }
 struct Shared {
     source: resilience::Source,
@@ -36,6 +37,7 @@ pub struct Owner(Arc<Shared>);
 // A client cannot keep the application cache or policy parent alive.
 #[derive(Clone)]
 pub struct Client(Weak<Shared>);
+mod gossip;
 mod pool;
 mod transition;
 
@@ -126,6 +128,7 @@ impl Owner {
             return Err(Error::Conflict);
         }
         let pool = pool::project(&configuration, &context)?;
+        let gossip = gossip::project(&configuration, &context)?;
         // Native aeutils_app claims the failure-settings table during startup.
         // Configuration publication and service replacement retain this owner.
         let resolved = configuration
@@ -146,6 +149,7 @@ impl Owner {
                 closed: false,
                 transitioning: false,
                 pool,
+                gossip,
             }),
         })))
     }
@@ -165,6 +169,7 @@ impl Owner {
         let revision = state.revision.checked_add(1).ok_or(Error::Revision)?;
         let configuration = reflect(configuration, &context, source.value)?;
         let configuration = pool::reflect(configuration, &context, &state.pool)?;
+        let configuration = gossip::reflect(configuration, &context, &state.gossip)?;
         state.configuration = configuration;
         state.context = context;
         state.source = source;
@@ -242,6 +247,7 @@ impl Client {
         // Prepare every connected lazy consumer before accepting any source
         // publication. The shared lock makes the cache and projection one read.
         let pool = pool::project(update.configuration(), &state.context)?;
+        let gossip = gossip::project(update.configuration(), &state.context)?;
         if !accepting() {
             return Err(Error::Closed);
         }
@@ -251,6 +257,7 @@ impl Client {
         // A rejected/unavailable notification does not undo the stored value.
         state.configuration = update.into_configuration();
         state.pool = pool;
+        state.gossip = gossip;
         state.source = publication.configuration;
         state.revision = revision;
         Ok(Accepted {

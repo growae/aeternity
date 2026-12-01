@@ -189,10 +189,8 @@ impl Plan {
             .install(
                 self.assembly.configuration.clone(),
                 self.assembly.snapshot.context(),
-                previous.assembly.core.resilience(),
-                self.assembly.core.resilience(),
-                &previous.assembly.core.pool,
-                &self.assembly.core.pool,
+                &previous.assembly.core,
+                &self.assembly.core,
             )
             .map_err(|e| Error::at("configuration publication", e))
     }
@@ -276,6 +274,9 @@ impl Assembly {
             .apply_core(&core)
             .map_err(|e| Error::at("core services", e))?;
         settings.retain_resilience(storage.parent());
+        settings
+            .retain_gossip_configuration(Arc::new(storage.configuration()))
+            .map_err(|e| Error::at("gossip configuration", e))?;
         node.configure_network(&resolved, &mut settings)
             .map_err(|e| Error::at("network configuration", e))?;
         node.configure_optional_network(&resolved, &mut settings)

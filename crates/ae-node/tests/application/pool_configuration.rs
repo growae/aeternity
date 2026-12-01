@@ -10,6 +10,8 @@ use ae_tx::CanonicalTransaction;
 use std::sync::Arc;
 #[path = "pool_configuration/failures.rs"]
 mod failures;
+#[path = "pool_configuration/gossip.rs"]
+mod gossip;
 #[path = "pool_configuration/numeric.rs"]
 mod numeric;
 

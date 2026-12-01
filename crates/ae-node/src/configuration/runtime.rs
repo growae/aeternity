@@ -38,7 +38,7 @@ pub struct Core {
     pub(crate) gc: retention::Config,
     pub(crate) resilience: resilience::Config,
     pub(crate) keys: keys::Config,
-    pub(crate) cache_size: usize,
+    pub(crate) cache_size: num_bigint::BigInt,
 }
 impl std::fmt::Debug for Core {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -58,6 +58,17 @@ fn signed(v: &Value, field: &'static str) -> Result<num_bigint::BigInt, Error> {
         .as_str()
         .parse()
         .map_err(|_| Error::Range(field))
+}
+pub fn gossip_capacity(r: &Resolved<'_>) -> Result<num_bigint::BigInt, Error> {
+    signed(
+        &r.user_or_application(
+            &["mempool", "cache_size"],
+            "aecore",
+            "cache_size",
+            &json!(200),
+        )?,
+        "cache_size",
+    )
 }
 fn flag(v: &Value, field: &'static str) -> Result<bool, Error> {
     v.as_bool().ok_or(Error::Field(field))
@@ -230,19 +241,7 @@ impl Core {
         gc.validate()
             .map_err(|_| Error::Range("garbage_collection.history"))?;
         let resilience = resilience(r)?;
-        let cache_size = usize::try_from(number(
-            &r.user_or_application(
-                &["mempool", "cache_size"],
-                "aecore",
-                "cache_size",
-                &json!(200),
-            )?,
-            "cache_size",
-        )?)
-        .map_err(|_| Error::Range("cache_size"))?;
-        if cache_size == 0 {
-            return Err(Error::Cache(ae_mempool::gossip::Error::InvalidCapacity));
-        }
+        let cache_size = gossip_capacity(r)?;
         let mut keys = r.keys()?;
         keys.directory = cwd.join(&keys.directory);
         Ok(Self {
@@ -269,7 +268,7 @@ impl Core {
     pub fn keys(&self) -> &keys::Config {
         &self.keys
     }
-    pub fn cache_size(&self) -> usize {
-        self.cache_size
+    pub fn cache_size(&self) -> &num_bigint::BigInt {
+        &self.cache_size
     }
 }

@@ -30,11 +30,11 @@ impl Transition {
         &mut self,
         configuration: Configuration,
         context: Arc<resolution::Context>,
-        before: ae_chain::resilience::Config,
-        after: ae_chain::resilience::Config,
-        before_pool: &ae_mempool::pool::Config,
-        after_pool: &ae_mempool::pool::Config,
+        before_core: &runtime::Core,
+        after_core: &runtime::Core,
     ) -> Result<(), Error> {
+        let before = before_core.resilience;
+        let after = after_core.resilience;
         let mut state = self.shared.lock()?;
         if !state.transitioning || self.installed {
             return Err(Error::Conflict);
@@ -54,8 +54,14 @@ impl Transition {
             value.from_start = after.from_start;
         }
         let configuration = reflect(configuration, &context, value)?;
-        let pool = pool::file_changes(before_pool, after_pool, &state.pool);
+        let pool = pool::file_changes(&before_core.pool, &after_core.pool, &state.pool);
         let configuration = pool::reflect(configuration, &context, &pool)?;
+        let gossip = if before_core.cache_size != after_core.cache_size {
+            Arc::new(after_core.cache_size.clone())
+        } else {
+            state.gossip.clone()
+        };
+        let configuration = gossip::reflect(configuration, &context, &gossip)?;
         let publication = if changed {
             Some(
                 self.shared
@@ -76,6 +82,7 @@ impl Transition {
         }
         state.configuration = configuration;
         state.pool = Arc::new(pool);
+        state.gossip = gossip;
         state.context = context;
         state.source = source;
         state.revision = revision;
@@ -111,8 +118,10 @@ impl Transition {
             let revision = state.revision.checked_add(1).ok_or(Error::Revision)?;
             let configuration = reflect(configuration.clone(), context, source.value)?;
             let pool = pool::project(&configuration, context)?;
+            let gossip = gossip::project(&configuration, context)?;
             state.configuration = configuration;
             state.pool = pool;
+            state.gossip = gossip;
             state.context = context.clone();
             state.source = source;
             state.revision = revision;

@@ -169,6 +169,47 @@ fn inputs(
 fn fixed(n: u8) -> root::Identity {
     root::Identity::Fixed(Arc::new(noise::Identity::from_secret([n; 32])))
 }
+#[tokio::test]
+async fn dynamic_gossip_failure_restarts_hyperchain_connections_and_keeps_admission() {
+    let node = Node::new(1);
+    let mut input = inputs(&node, fixed(119), |_| {});
+    let capacity = Arc::new(Mutex::new(Arc::new(num_bigint::BigInt::from(0))));
+    let source = capacity.clone();
+    input
+        .cache
+        .configure_source_idle(Arc::new(move || Ok(source.lock().unwrap().clone())))
+        .unwrap();
+    let pool = input.conductor.pool();
+    let cache = pool.gossip_cache();
+    let running = launch(input, config(), Clock::new());
+    let mut handle = running.handle();
+    ready(&mut handle).await;
+    let connections = handle.connections().unwrap();
+    let old = connections.current().unwrap();
+    let before = node.db.view().unwrap().status();
+    assert!(!cache.check(ae_types::Hash256([1; 32])));
+    assert!(!old.cache.as_ref().unwrap().is_running());
+    *capacity.lock().unwrap() = Arc::new(2.into());
+    within(async {
+        while !connections.current().is_some_and(|g| g.number > old.number) {
+            assert!(handle.status().failure.is_none());
+            tokio::time::sleep(Duration::from_millis(2)).await;
+        }
+    })
+    .await;
+    assert!(pool.info().running);
+    assert!(!cache.check(ae_types::Hash256([1; 32])));
+    assert!(!cache.check(ae_types::Hash256([2; 32])));
+    *capacity.lock().unwrap() = Arc::new((-1).into());
+    assert!(cache.check(ae_types::Hash256([2; 32])));
+    assert!(!cache.check(ae_types::Hash256([3; 32])));
+    old.cache.as_ref().unwrap().shutdown();
+    assert!(connections.current().unwrap().cache.unwrap().is_running());
+    assert_eq!(node.db.view().unwrap().status(), before);
+    let exit = within(running.shutdown()).await.unwrap();
+    clean(&exit);
+    assert!(exit.status.failure.is_none());
+}
 fn config() -> root::Config {
     let listener = std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
     let std::net::SocketAddr::V4(addr) = listener.local_addr().unwrap() else {

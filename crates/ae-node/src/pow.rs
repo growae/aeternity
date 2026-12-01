@@ -32,6 +32,7 @@ pub struct Config<P = configured::Production> {
     pub stratum: Option<Arc<crate::stratum::configured::Config>>,
     pub pending_key: pending::Limits,
     pub cache_entries: usize,
+    pub cache_source: Option<Arc<dyn ae_mempool::gossip::CapacitySource>>,
     pub cache_limit: usize,
     pub startup_timeout: Duration,
     pub poll: Duration,
@@ -51,6 +52,7 @@ impl<P> Config<P> {
             stratum: None,
             pending_key: Default::default(),
             cache_entries: 1000,
+            cache_source: None,
             cache_limit: 100_000,
             startup_timeout: Duration::from_secs(30),
             poll: Duration::from_millis(10),
@@ -67,6 +69,7 @@ impl<P> Config<P> {
                 stratum: self.stratum,
                 pending_key: self.pending_key,
                 cache_entries: self.cache_entries,
+                cache_source: self.cache_source,
                 cache_limit: self.cache_limit,
                 startup_timeout: self.startup_timeout,
                 poll: self.poll,
@@ -647,9 +650,13 @@ impl Owner {
             .mode()
             .application()
             == ApplicationMode::Normal;
-        let (cache, controller) =
-            GossipCache::managed(self.config.cache_entries, self.config.cache_limit)
-                .map_err(|e| Error::Start(format!("{e:?}")))?;
+        let (cache, controller) = match &self.config.cache_source {
+            Some(source) => {
+                GossipCache::managed_with_source(source.clone(), self.config.cache_limit)
+            }
+            None => GossipCache::managed(self.config.cache_entries, self.config.cache_limit),
+        }
+        .map_err(|e| Error::Start(format!("{e:?}")))?;
         // The native cache belongs to aesync, absent outside normal mode.
         // Dropping the unused controller preserves unavailable-cache misses;
         // a fixed in-memory default would incorrectly retain duplicate hits.

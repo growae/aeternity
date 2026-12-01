@@ -4,6 +4,7 @@ use std::sync::Weak;
 pub(super) struct State(Mutex<Inner>);
 struct Inner {
     template: Cache,
+    capacity: Option<Arc<dyn ae_mempool::gossip::CapacitySource>>,
     current: Option<Arc<Mutex<Cache>>>,
     closed: bool,
 }
@@ -35,15 +36,21 @@ impl State {
         {
             return Err(Error::CacheUnavailable);
         }
+        if inner.capacity.is_some() {
+            return Err(Error::Cache(ae_mempool::gossip::Error::SourceBound));
+        }
         inner.template.reconfigure(capacity).map_err(Error::Cache)?;
         cache.reconfigure(capacity).map_err(Error::Cache)
     }
-    fn retire(&self, instance: &Arc<Mutex<Cache>>) {
+    pub(super) fn capacity_source(&self) -> Option<Arc<dyn ae_mempool::gossip::CapacitySource>> {
+        self.lock().capacity.clone()
+    }
+    pub(super) fn retire(&self, instance: &Mutex<Cache>) {
         let mut inner = self.lock();
         if inner
             .current
             .as_ref()
-            .is_some_and(|c| Arc::ptr_eq(c, instance))
+            .is_some_and(|c| std::ptr::eq(&**c, instance))
         {
             inner.current = None;
         }
@@ -81,6 +88,20 @@ pub struct CacheHandle {
     instance: Weak<Mutex<Cache>>,
 }
 impl CacheController {
+    pub fn configure_source_idle(
+        &mut self,
+        source: Arc<dyn ae_mempool::gossip::CapacitySource>,
+    ) -> Result<(), LifecycleError> {
+        let mut inner = self.0.lock();
+        if inner.closed {
+            return Err(LifecycleError::Closed);
+        }
+        if inner.current.is_some() {
+            return Err(LifecycleError::AlreadyRunning);
+        }
+        inner.capacity = Some(source);
+        Ok(())
+    }
     // Update only an idle template, preserving the binding and its hard limit.
     // A live incarnation must be changed through GossipCache::reconfigure.
     pub fn configure_idle(&mut self, capacity: usize) -> Result<(), CacheConfigurationError> {
@@ -91,6 +112,11 @@ impl CacheController {
         if inner.current.is_some() {
             return Err(CacheConfigurationError::Lifecycle(
                 LifecycleError::AlreadyRunning,
+            ));
+        }
+        if inner.capacity.is_some() {
+            return Err(CacheConfigurationError::Capacity(
+                ae_mempool::gossip::Error::SourceBound,
             ));
         }
         inner
@@ -166,6 +192,7 @@ impl GossipCache {
     ) -> Result<(Self, CacheController), ae_mempool::gossip::Error> {
         let state = Arc::new(State(Mutex::new(Inner {
             template: Cache::new(capacity, limit)?,
+            capacity: None,
             current: None,
             closed: false,
         })));
@@ -176,5 +203,16 @@ impl GossipCache {
             },
             CacheController(state),
         ))
+    }
+    pub fn managed_with_source(
+        source: Arc<dyn ae_mempool::gossip::CapacitySource>,
+        limit: usize,
+    ) -> Result<(Self, CacheController), ae_mempool::gossip::Error> {
+        // A source is consumed at lookup, including hits, never at startup.
+        let (cache, mut controller) = Self::managed(1, limit)?;
+        controller
+            .configure_source_idle(source)
+            .expect("new controller");
+        Ok((cache, controller))
     }
 }

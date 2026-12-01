@@ -141,7 +141,7 @@ impl Plan {
         resolved: &Resolved<'_>,
         node: &runtime::Prepared,
         directories: &mining::Directories,
-        cache_size: usize,
+        cache_size: &num_bigint::BigInt,
         stratum: Option<crate::stratum::configured::Config>,
     ) -> Result<runtime::Settings, Error> {
         Ok(match node.family() {
@@ -206,9 +206,11 @@ impl Plan {
                 }
             }
             runtime::Family::Hyperchain => {
-                let (gossip, cache) =
-                    ae_storage::pool::worker::GossipCache::managed(cache_size, 100_000)
-                        .map_err(|e| Error::at("gossip cache", e))?;
+                let (gossip, cache) = ae_storage::pool::worker::GossipCache::managed_with_source(
+                    ae_mempool::gossip::fixed_capacity(cache_size.clone()),
+                    100_000,
+                )
+                .map_err(|e| Error::at("gossip cache", e))?;
                 let mut runtime = node.hyperchain().expect("checked family").runtime();
                 runtime.gossip = gossip;
                 runtime.producing = self.autostart;
