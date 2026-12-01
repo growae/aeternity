@@ -225,6 +225,27 @@ impl Prepared {
         settings.apply_network(&network);
         Ok(())
     }
+    pub(crate) fn configure_live_network(
+        &self,
+        resolved: &Resolved<'_>,
+        settings: &mut Settings,
+        source: ae_p2p::connection_policy::Reader,
+    ) -> Result<(), crate::configuration::network::Error> {
+        if self.family() != settings.family() {
+            return Err(crate::configuration::network::Error::Family);
+        }
+        settings.apply_network(&crate::configuration::network::Network::resolve_live(
+            resolved,
+        )?);
+        let connections = match settings {
+            Settings::Cuckoo(s) | Settings::OnDemandAutomatic(s) => &mut s.config.connections,
+            Settings::OnDemand(s) => &mut s.config.connections,
+            Settings::Hyperchain(s) => &mut s.config.connections,
+        };
+        connections.network.connection_policy = Some(source.clone());
+        connections.peer.connection_policy = Some(source);
+        Ok(())
+    }
     pub fn configure_core(
         &self,
         resolved: &Resolved<'_>,

@@ -33,6 +33,7 @@ pub struct Config {
     pub port: u16,
     pub port_mapping: Option<crate::upnp::ListenerSource>,
     pub ping: ping::Config,
+    pub connection_policy: Option<ae_p2p::connection_policy::Reader>,
     pub messages: message::Limits,
     pub capabilities: Vec<ChainPoi>,
     pub capability_limits: capabilities::Limits,
@@ -52,6 +53,7 @@ impl Default for Config {
             port: 3015,
             port_mapping: None,
             ping: Default::default(),
+            connection_policy: None,
             messages: Default::default(),
             capabilities: vec![],
             capability_limits: Default::default(),
@@ -91,6 +93,7 @@ impl Config {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Error {
     Configuration,
+    Policy(ae_p2p::connection_policy::Error),
     Busy,
     Closed,
     Stale,

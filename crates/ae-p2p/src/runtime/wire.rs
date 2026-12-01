@@ -1,5 +1,6 @@
 use super::*;
 
+#[cfg(test)]
 pub(super) async fn read(socket: &TcpStream, mut bytes: &mut [u8]) -> Result<(), Error> {
     while !bytes.is_empty() {
         socket.readable().await?;
@@ -24,37 +25,64 @@ pub(super) async fn write(socket: &TcpStream, mut bytes: &[u8]) -> Result<(), Er
     }
     Ok(())
 }
+async fn handshake_read(
+    socket: &TcpStream,
+    mut bytes: &mut [u8],
+    timeout: Result<Duration, crate::connection_policy::Error>,
+) -> Result<(), Error> {
+    let timeout = timeout.map_err(Error::Policy)?;
+    // OTP receive-after (used by enoise) has a different domain from BIF timers.
+    if timeout.as_millis() > u128::from(u32::MAX) {
+        return Err(Error::Policy(crate::connection_policy::Error::Value));
+    }
+    while !bytes.is_empty() {
+        let count = tokio::time::timeout(timeout, async {
+            loop {
+                socket.readable().await?;
+                match socket.try_read(bytes) {
+                    Ok(0) => return Err(Error::Io(io::ErrorKind::UnexpectedEof)),
+                    Ok(n) => return Ok(n),
+                    Err(e) if e.kind() == io::ErrorKind::WouldBlock => (),
+                    Err(e) => return Err(e.into()),
+                }
+            }
+        })
+        .await
+        .map_err(|_| Error::Timeout)??;
+        bytes = &mut bytes[count..];
+    }
+    Ok(())
+}
 pub(super) async fn handshake(
     socket: &TcpStream,
     identity: &noise::Identity,
     network: &noise::Network,
     role: noise::Role,
-    timeout: Duration,
+    timeout: Result<Duration, crate::connection_policy::Error>,
 ) -> Result<noise::Transport, Error> {
-    let deadline = Instant::now()
-        .checked_add(timeout)
-        .ok_or(Error::Configuration)?;
-    tokio::time::timeout_at(deadline, async {
-        let mut handshake = noise::Handshake::new(identity, network, role)?;
-        while !handshake.is_finished() {
-            if handshake.is_my_turn() {
-                write(socket, &noise::record::encode(&handshake.write()?)?).await?;
-            } else {
-                let mut prefix = [0; 2];
-                read(socket, &mut prefix).await?;
-                let size = usize::from(u16::from_be_bytes(prefix));
-                if size < 16 {
-                    return Err(Error::Noise(noise::Error::InvalidRecord));
-                }
-                let mut record = vec![0; size];
-                read(socket, &mut record).await?;
-                handshake.read(&record)?;
+    let mut handshake = noise::Handshake::new(identity, network, role)?;
+    while !handshake.is_finished() {
+        if handshake.is_my_turn() {
+            // The original socket send timeout is independent of HSTimeout.
+            tokio::time::timeout(
+                Duration::from_secs(1),
+                write(socket, &noise::record::encode(&handshake.write()?)?),
+            )
+            .await
+            .map_err(|_| Error::Timeout)??;
+        } else {
+            let mut prefix = [0; 2];
+            handshake_read(socket, &mut prefix, timeout).await?;
+            let size = usize::from(u16::from_be_bytes(prefix));
+            if size < 16 {
+                return Err(Error::Noise(noise::Error::InvalidRecord));
             }
+            let mut record = vec![0; size];
+            handshake_read(socket, &mut record, timeout).await?;
+            handshake.read(&record)?;
         }
-        handshake.finish().map_err(Error::Noise)
-    })
-    .await
-    .map_err(|_| Error::Timeout)?
+    }
+    handshake.finish().map_err(Error::Noise)
 }
 
 pub(super) struct Outgoing {

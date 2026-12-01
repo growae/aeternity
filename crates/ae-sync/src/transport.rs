@@ -37,6 +37,7 @@ pub enum Stage {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Error {
     Configuration,
+    Policy(ae_p2p::connection_policy::Error),
     Busy,
     Duplicate,
     Stopped,
@@ -120,6 +121,7 @@ pub struct Sockets {
     identity: Arc<noise::Identity>,
     network: Arc<noise::Network>,
     settings: Settings,
+    source: Option<ae_p2p::connection_policy::Reader>,
     attempts: BTreeMap<Token, Attempt>,
     work: Tasks<Token, Result<Completed, Error>>,
     clients: BTreeMap<Token, net::Client>,
@@ -133,13 +135,21 @@ impl Sockets {
         network: Arc<noise::Network>,
         settings: Settings,
     ) -> Result<Self, Error> {
+        Self::with_policy(identity, network, settings, None)
+    }
+    pub fn with_policy(
+        identity: Arc<noise::Identity>,
+        network: Arc<noise::Network>,
+        settings: Settings,
+        source: Option<ae_p2p::connection_policy::Reader>,
+    ) -> Result<Self, Error> {
         if settings.connections == 0
             || settings.connections > 65_536
             || settings.pre_admission_events == 0
             || settings.pre_admission_events > 65_536
             || [settings.connect_timeout, settings.first_ping_timeout]
                 .iter()
-                .any(|d| d.is_zero() || Instant::now().checked_add(*d).is_none())
+                .any(|d| Instant::now().checked_add(*d).is_none())
         {
             return Err(Error::Configuration);
         }
@@ -148,6 +158,7 @@ impl Sockets {
             identity,
             network,
             settings,
+            source,
             attempts: BTreeMap::new(),
             work: Tasks::new(),
             clients: BTreeMap::new(),
@@ -184,25 +195,35 @@ impl Sockets {
             Attempt::Dial(peer.id)
         };
         let settings = self.settings;
+        let source = self.source.clone();
         let identity = self.identity.clone();
         let network = self.network.clone();
         self.work.insert(token, async move {
-            let socket =
-                tokio::time::timeout(settings.connect_timeout, TcpStream::connect(peer.socket()))
-                    .await
-                    .map_err(|_| Error::Timeout(Stage::Connect))??;
+            let timeout = source
+                .as_ref()
+                .map_or(Ok(settings.connect_timeout), |s| {
+                    s.timeout(ae_p2p::connection_policy::Timeout::Connect)
+                })
+                .map_err(Error::Policy)?;
+            let deadline = Instant::now()
+                .checked_add(timeout)
+                .ok_or(Error::Configuration)?;
+            let socket = tokio::time::timeout_at(deadline, TcpStream::connect(peer.socket()))
+                .await
+                .map_err(|_| Error::Timeout(Stage::Connect))??;
             if probe {
                 // Native tcp probes stop on connect, without writing Noise or
                 // ping bytes. Close the socket before reporting reachability.
                 drop(socket);
                 return Ok(Completed::Probe);
             }
-            let (client, events, driver) = net::establish(
+            let (client, events, driver) = net::establish_with_policy(
                 socket,
                 &identity,
                 &network,
                 noise::Role::Initiator(peer.id),
                 settings.runtime,
+                source.clone(),
             )
             .await?;
             let connection =
@@ -251,22 +272,30 @@ impl Sockets {
         };
         let address = *remote.ip();
         let settings = self.settings;
+        let source = self.source.clone();
         let identity = self.identity.clone();
         let network = self.network.clone();
         self.work.insert(token, async move {
-            let (client, events, driver) = net::establish(
+            let (client, events, driver) = net::establish_with_policy(
                 socket,
                 &identity,
                 &network,
                 noise::Role::Responder,
                 settings.runtime,
+                source.clone(),
             )
             .await?;
             let id = client.peer();
             let mut connection =
                 Connection::new(client, events, driver).map_err(|_| Error::Configuration)?;
+            let timeout = source
+                .as_ref()
+                .map_or(Ok(settings.first_ping_timeout), |s| {
+                    s.timeout(ae_p2p::connection_policy::Timeout::FirstPing)
+                })
+                .map_err(Error::Policy)?;
             let deadline = Instant::now()
-                .checked_add(settings.first_ping_timeout)
+                .checked_add(timeout)
                 .ok_or(Error::Configuration)?;
             if early {
                 return Ok(Completed::Authenticated(

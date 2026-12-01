@@ -272,16 +272,14 @@ async fn abrupt_shutdown_and_abandonment_remain_distinct_from_graceful_close() {
         }
         assert_eq!(within(monitor.wait()).await.reason, expected);
     }
-    for close_timeout in [Duration::ZERO, Duration::MAX] {
-        assert_eq!(
-            Config {
-                close_timeout,
-                ..config()
-            }
-            .validate(),
-            Err(Error::Configuration)
-        );
-    }
+    assert_eq!(
+        Config {
+            close_timeout: Duration::MAX,
+            ..config()
+        }
+        .validate(),
+        Err(Error::Configuration)
+    );
 }
 
 #[tokio::test]

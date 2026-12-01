@@ -11,3 +11,5 @@ pub mod pool;
 pub mod registry;
 pub mod requests;
 pub mod runtime;
+
+pub mod connection_policy;

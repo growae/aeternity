@@ -21,6 +21,7 @@ pub use queue::{
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Error {
     Configuration,
+    Policy(crate::connection_policy::Error),
     Busy,
     Closed,
     Cancelled,
@@ -108,14 +109,13 @@ impl Config {
             return Err(Error::Configuration);
         }
         requests::Requests::new(self.requests, self.minimum_ping).map_err(Error::Request)?;
-        for duration in [
-            self.handshake_timeout,
-            self.write_timeout,
-            self.partial_timeout,
-            self.ping_timeout,
-            self.close_timeout,
-        ] {
+        for duration in [self.write_timeout, self.partial_timeout, self.ping_timeout] {
             if duration.is_zero() || Instant::now().checked_add(duration).is_none() {
+                return Err(Error::Configuration);
+            }
+        }
+        for duration in [self.handshake_timeout, self.close_timeout] {
+            if Instant::now().checked_add(duration).is_none() {
                 return Err(Error::Configuration);
             }
         }
@@ -146,12 +146,28 @@ pub async fn establish(
     role: noise::Role,
     config: Config,
 ) -> Result<(Client, Events, Driver), Error> {
+    establish_with_policy(socket, identity, network, role, config, None).await
+}
+
+pub async fn establish_with_policy(
+    socket: TcpStream,
+    identity: &noise::Identity,
+    network: &noise::Network,
+    role: noise::Role,
+    config: Config,
+    source: Option<crate::connection_policy::Reader>,
+) -> Result<(Client, Events, Driver), Error> {
     config.validate()?;
+    let timeout = source.as_ref().map_or(Ok(config.handshake_timeout), |s| {
+        s.timeout(crate::connection_policy::Timeout::Handshake)
+    });
+    if timeout == Err(crate::connection_policy::Error::Unavailable) {
+        return Err(Error::Policy(crate::connection_policy::Error::Unavailable));
+    }
     let requests =
         requests::Requests::new(config.requests, config.minimum_ping).map_err(Error::Request)?;
     socket.set_nodelay(true)?;
-    let crypto =
-        wire::handshake(&socket, identity, network, role, config.handshake_timeout).await?;
+    let crypto = wire::handshake(&socket, identity, network, role, timeout).await?;
     let peer: PeerPublicKey = crypto.peer();
     let generation = Generation::new();
     let (commands, receiver) = mpsc::channel(config.commands);
@@ -190,6 +206,7 @@ pub async fn establish(
         requests,
         config,
         selected_ping,
+        source,
         guard,
     );
     Ok((client, Events(incoming), driver))

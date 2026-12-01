@@ -93,9 +93,18 @@ impl Session {
         response_to: Option<&Message>,
     ) -> Result<Message, Error> {
         let local = self.local().await?;
+        let local_share = self
+            .ctx
+            .config
+            .connection_policy
+            .as_ref()
+            .map_or_else(|| Ok(self.ctx.config.ping.share.into()), |s| s.share());
+        if local_share == Err(ae_p2p::connection_policy::Error::Unavailable) {
+            return Err(Error::Policy(ae_p2p::connection_policy::Error::Unavailable));
+        }
         let share = match response_to {
             Some(m) => ping::Remote::from_message(m)?.share.clone(),
-            None => self.ctx.config.ping.share.into(),
+            None => local_share.map_err(Error::Policy)?,
         };
         let excluded = ping::exclusions(&self.client.peer().0, response_to)?
             .into_iter()
@@ -111,12 +120,21 @@ impl Session {
         let peers = if maximum == 0 {
             vec![]
         } else {
+            let percent = self
+                .ctx
+                .config
+                .connection_policy
+                .as_ref()
+                .map_or(Ok(self.ctx.config.ping.connected_percent), |s| {
+                    s.connected_percent()
+                })
+                .map_err(Error::Policy)?;
             match self
                 .ctx
                 .network
                 .command(policy::Command::Sample {
                     maximum,
-                    percent_connected: Some(self.ctx.config.ping.connected_percent),
+                    percent_connected: Some(percent),
                     exclude: excluded,
                 })?
                 .wait()

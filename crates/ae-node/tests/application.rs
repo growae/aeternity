@@ -593,5 +593,7 @@ mod pool_configuration;
 #[path = "application/supervision.rs"]
 mod supervision;
 
+#[path = "application/connection_configuration.rs"]
+mod connection_configuration;
 #[path = "application/peer_configuration.rs"]
 mod peer_configuration;

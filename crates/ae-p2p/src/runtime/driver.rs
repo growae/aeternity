@@ -43,6 +43,7 @@ pub struct Driver {
     budget: Arc<Semaphore>,
     selected_ping: Arc<std::sync::atomic::AtomicU16>,
     config: Config,
+    source: Option<crate::connection_policy::Reader>,
     // Struct fields drop in declaration order. Keep this guard last: observers
     // must not see completion until the socket, queues and pending replies drop,
     // including cancellation before run() is polled and task abort/unwinding.
@@ -64,6 +65,7 @@ impl Driver {
         requests: requests::Requests,
         config: Config,
         selected_ping: Arc<std::sync::atomic::AtomicU16>,
+        source: Option<crate::connection_policy::Reader>,
         terminal: lifecycle::Guard,
     ) -> Self {
         Self {
@@ -97,6 +99,7 @@ impl Driver {
             budget: Arc::new(Semaphore::new(config.incoming_bytes)),
             selected_ping,
             config,
+            source,
             terminal,
         }
     }
@@ -209,7 +212,8 @@ impl Driver {
                         let outgoing = self.outgoing.take().unwrap();
                         if self.sending_close {
                             self.sending_close = false;
-                            self.close_deadline = Some(Instant::now().checked_add(self.config.close_timeout).ok_or(Error::Configuration)?);
+                            let timeout = self.source.as_ref().map_or(Ok(self.config.close_timeout), |s| s.timeout(crate::connection_policy::Timeout::Close)).map_err(Error::Policy)?;
+                            self.close_deadline = Some(Instant::now().checked_add(timeout).ok_or(Error::Configuration)?);
                         }
                         if let Some(answer) = outgoing.answer {
                             if self.finishing {

@@ -75,6 +75,49 @@ fn sample() -> Vec<Peer> {
     })
     .collect()
 }
+
+#[test]
+fn native_live_connection_policy_ping_packets_shares_and_sorting_match() {
+    let fixture: J =
+        serde_json::from_str(include_str!("fixtures/erlang_connection_policy.json")).unwrap();
+    let mut count = 0;
+    for row in fixture["rows"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|r| r["op"] == "ping")
+    {
+        let result = &row["result"];
+        let share = result["reply_share"]
+            .as_u64()
+            .unwrap_or_else(|| row["settings"]["share"].as_u64().unwrap());
+        let peers = sample().into_iter().take(share as usize).collect();
+        let packet = ping::encode(
+            &local(false),
+            peers,
+            &[],
+            ping::Encoding {
+                version: result["version"].as_u64().unwrap() as u16,
+                minimum_version: 1,
+                port: 3015,
+                share: share.into(),
+                limits: Default::default(),
+            },
+        )
+        .unwrap()
+        .encode_packet(Default::default())
+        .unwrap();
+        assert_eq!(hex::encode(packet), result["packet"]);
+        if share == 0 {
+            assert!(result["sample"].is_null());
+        } else {
+            assert_eq!(result["sample"]["maximum"], share);
+            assert_eq!(result["sample"]["percent"], row["settings"]["percent"]);
+        }
+        count += 1;
+    }
+    assert_eq!(count, 8);
+}
 fn caps() -> Vec<ChainPoi> {
     [1, 2]
         .into_iter()

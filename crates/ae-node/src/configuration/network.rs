@@ -2,12 +2,13 @@
 // socket/worker activation belongs to the existing connection owner.
 use super::resolution::{self, Resolved, Strategy};
 use ae_p2p::{listener, ping};
-use ae_sync::{registry::startup, runtime::connection};
+use ae_sync::{registry::startup, runtime::connection as sync_connection};
 use serde_json::{Value, json};
 use std::{
     net::{IpAddr, SocketAddrV4},
     time::Duration,
 };
+pub(crate) mod connection;
 mod optional;
 pub(crate) mod registry;
 pub use optional::Optional;
@@ -158,6 +159,12 @@ fn peers(r: &Resolved<'_>) -> Result<Peers, Error> {
 }
 impl Network {
     pub fn resolve(r: &Resolved<'_>) -> Result<Self, Error> {
+        Self::resolve_mode(r, false)
+    }
+    pub(crate) fn resolve_live(r: &Resolved<'_>) -> Result<Self, Error> {
+        Self::resolve_mode(r, true)
+    }
+    fn resolve_mode(r: &Resolved<'_>, live: bool) -> Result<Self, Error> {
         let read = |name, application, fallback| {
             r.user_or_application(&["sync", name], "aecore", application, &fallback)
         };
@@ -189,11 +196,11 @@ impl Network {
         };
         listener.validate().map_err(|_| Error::Range("acceptors"))?;
         let duration = |name, application, fallback| -> Result<Duration, Error> {
-            let millis = number(&read(name, application, json!(fallback))?, name)?;
-            // Current transport owners require positive operation deadlines.
-            if millis == 0 {
-                return Err(Error::Range(name));
-            }
+            let millis = if live {
+                fallback
+            } else {
+                number(&read(name, application, json!(fallback))?, name)?
+            };
             Ok(Duration::from_millis(millis))
         };
         let transport = Transport {
@@ -203,19 +210,27 @@ impl Network {
             close_timeout: duration("close_timeout", "sync_close_timeout", 3000)?,
         };
         let peers = peers(r)?;
-        let share = number(
-            &read("gossiped_peers_count", "gossiped_peers_count", json!(32))?,
-            "gossiped_peers_count",
-        )?;
-        let percent = number(
-            &r.user_or_application(
-                &["sync", "ping", "peer_percentage"],
-                "aecore",
-                "sync_ping_connected_peer_percentage",
-                &json!(10),
-            )?,
-            "peer_percentage",
-        )?;
+        let share = if live {
+            32
+        } else {
+            number(
+                &read("gossiped_peers_count", "gossiped_peers_count", json!(32))?,
+                "gossiped_peers_count",
+            )?
+        };
+        let percent = if live {
+            10
+        } else {
+            number(
+                &r.user_or_application(
+                    &["sync", "ping", "peer_percentage"],
+                    "aecore",
+                    "sync_ping_connected_peer_percentage",
+                    &json!(10),
+                )?,
+                "peer_percentage",
+            )?
+        };
         let ping = ping::Config {
             share,
             connected_percent: u8::try_from(percent)
@@ -293,7 +308,7 @@ impl Network {
         self.peer_count_interval
     }
 
-    pub fn apply(&self, config: &mut connection::Config) {
+    pub fn apply(&self, config: &mut sync_connection::Config) {
         config.analytics_limits = self.user_limits;
         let network = &mut config.network;
         network.listen = Some(self.listen);

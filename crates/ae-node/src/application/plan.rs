@@ -14,6 +14,7 @@ struct Assembly {
     snapshot: Snapshot,
     core: configuration::runtime::Core,
     peers: configuration::network::registry::Policy,
+    connection: configuration::network::connection::Policy,
     stratum_directory: PathBuf,
     stratum_enabled: bool,
     options: Options,
@@ -92,6 +93,8 @@ impl Plan {
             .map_err(|e| Error::at("core configuration", e))?;
         let peers = configuration::network::registry::Policy::resolve(&resolved)
             .map_err(|e| Error::at("peer configuration", e))?;
+        let connection = configuration::network::connection::Policy::resolve(&resolved)
+            .map_err(|e| Error::at("connection configuration", e))?;
         let bootstrap = bootstrap::configured::Prepared::load(
             &resolved,
             options.network.as_deref(),
@@ -111,6 +114,7 @@ impl Plan {
                 snapshot,
                 core,
                 peers,
+                connection,
                 stratum_directory,
                 stratum_enabled,
                 options,
@@ -193,10 +197,16 @@ impl Plan {
             .install(
                 self.assembly.configuration.clone(),
                 self.assembly.snapshot.context(),
-                &previous.assembly.core,
-                &self.assembly.core,
-                &previous.assembly.peers,
-                &self.assembly.peers,
+                configuration::updates::FilePolicies {
+                    core: &previous.assembly.core,
+                    peers: &previous.assembly.peers,
+                    connection: &previous.assembly.connection,
+                },
+                configuration::updates::FilePolicies {
+                    core: &self.assembly.core,
+                    peers: &self.assembly.peers,
+                    connection: &self.assembly.connection,
+                },
             )
             .map_err(|e| Error::at("configuration publication", e))
     }
@@ -235,6 +245,7 @@ impl Assembly {
             snapshot,
             core,
             peers: _,
+            connection: _,
             stratum_directory,
             stratum_enabled,
             options,
@@ -284,8 +295,12 @@ impl Assembly {
         settings
             .retain_gossip_configuration(Arc::new(storage.configuration()))
             .map_err(|e| Error::at("gossip configuration", e))?;
-        node.configure_network(&resolved, &mut settings)
-            .map_err(|e| Error::at("network configuration", e))?;
+        node.configure_live_network(
+            &resolved,
+            &mut settings,
+            ae_p2p::connection_policy::Reader::new(Arc::new(storage.configuration())),
+        )
+        .map_err(|e| Error::at("network configuration", e))?;
         node.configure_optional_network(&resolved, &mut settings)
             .map_err(|e| Error::at("optional network configuration", e))?;
         settings.retain_peer_configuration(Arc::new(storage.configuration()));

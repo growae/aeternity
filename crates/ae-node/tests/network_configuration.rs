@@ -139,7 +139,6 @@ fn network_domain_errors_are_explicit_and_zero_listener_threshold_is_retained() 
     for (field, value) in [
         ("port", json!(-1)),
         ("external_port", json!(65536)),
-        ("connect_timeout", json!(0)),
         ("minimum_ping_version", json!(3)),
         ("acceptors", json!(65537)),
     ] {

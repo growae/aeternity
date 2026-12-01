@@ -7,6 +7,8 @@ use ae_types::{Hash256, Unsigned};
 use std::future::Future;
 use tokio::{net::TcpListener, task::JoinHandle};
 
+mod connection_policy;
+
 fn identity(n: u8) -> Arc<noise::Identity> {
     Arc::new(noise::Identity::from_secret([n; 32]))
 }
@@ -131,7 +133,7 @@ fn configuration_and_advertised_ports_are_checked_without_truncation() {
             ..Default::default()
         },
         Settings {
-            connect_timeout: Duration::ZERO,
+            connect_timeout: Duration::MAX,
             ..Default::default()
         },
         Settings {

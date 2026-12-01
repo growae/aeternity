@@ -26,6 +26,7 @@ pub struct Config {
     pub startup_limits: registry::startup::Settings,
     pub resolver: resolver::Settings,
     pub transport: transport::Settings,
+    pub connection_policy: Option<ae_p2p::connection_policy::Reader>,
     pub pool: pool::Config,
 }
 impl Default for Config {
@@ -44,6 +45,7 @@ impl Default for Config {
             startup: Default::default(),
             startup_limits: Default::default(),
             resolver: Default::default(),
+            connection_policy: None,
             transport: transport::Settings {
                 runtime: net::Config {
                     defer_pings: true,
@@ -562,7 +564,12 @@ pub(crate) async fn create_bound(
     );
     let worker = registry::worker::Worker::start(registry, config.worker)?;
     let resolver = resolver::Resolver::start(config.resolver)?;
-    let sockets = transport::Sockets::new(identity, network, config.transport)?;
+    let sockets = transport::Sockets::with_policy(
+        identity,
+        network,
+        config.transport,
+        config.connection_policy.clone(),
+    )?;
     let database = Arc::downgrade(&db);
     let instrumentation = db.instrumentation().clone();
     let (peers, incoming, pool_service) = pool::create_bound(db, admission, config.pool)?;

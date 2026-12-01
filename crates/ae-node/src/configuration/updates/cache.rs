@@ -28,6 +28,7 @@ struct State {
     pool: Arc<ae_mempool::pool::Config>,
     gossip: Arc<num_bigint::BigInt>,
     peers: crate::configuration::network::registry::Policy,
+    connection: crate::configuration::network::connection::Policy,
 }
 struct Shared {
     source: resilience::Source,
@@ -38,6 +39,7 @@ pub struct Owner(Arc<Shared>);
 // A client cannot keep the application cache or policy parent alive.
 #[derive(Clone)]
 pub struct Client(Weak<Shared>);
+mod connection;
 mod gossip;
 mod peers;
 mod pool;
@@ -132,6 +134,7 @@ impl Owner {
         let pool = pool::project(&configuration, &context)?;
         let gossip = gossip::project(&configuration, &context)?;
         let peers = peers::project(&configuration, &context)?;
+        let connection = connection::project(&configuration, &context)?;
         // Native aeutils_app claims the failure-settings table during startup.
         // Configuration publication and service replacement retain this owner.
         let resolved = configuration
@@ -154,6 +157,7 @@ impl Owner {
                 pool,
                 gossip,
                 peers,
+                connection,
             }),
         })))
     }
@@ -175,6 +179,7 @@ impl Owner {
         let configuration = pool::reflect(configuration, &context, &state.pool)?;
         let configuration = gossip::reflect(configuration, &context, &state.gossip)?;
         let configuration = peers::reflect(configuration, &context, &state.peers)?;
+        let configuration = state.connection.reflect(configuration, &context)?;
         state.configuration = configuration;
         state.context = context;
         state.source = source;
@@ -254,6 +259,7 @@ impl Client {
         let pool = pool::project(update.configuration(), &state.context)?;
         let gossip = gossip::project(update.configuration(), &state.context)?;
         let peers = peers::project(update.configuration(), &state.context)?;
+        let connection = connection::project(update.configuration(), &state.context)?;
         if !accepting() {
             return Err(Error::Closed);
         }
@@ -265,6 +271,7 @@ impl Client {
         state.pool = pool;
         state.gossip = gossip;
         state.peers = peers;
+        state.connection = connection;
         state.source = publication.configuration;
         state.revision = revision;
         Ok(Accepted {

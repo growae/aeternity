@@ -30,11 +30,11 @@ impl Transition {
         &mut self,
         configuration: Configuration,
         context: Arc<resolution::Context>,
-        before_core: &runtime::Core,
-        after_core: &runtime::Core,
-        before_peers: &crate::configuration::network::registry::Policy,
-        after_peers: &crate::configuration::network::registry::Policy,
+        before_file: FilePolicies<'_>,
+        after_file: FilePolicies<'_>,
     ) -> Result<(), Error> {
+        let before_core = before_file.core;
+        let after_core = after_file.core;
         let before = before_core.resilience;
         let after = after_core.resilience;
         let mut state = self.shared.lock()?;
@@ -64,8 +64,14 @@ impl Transition {
             state.gossip.clone()
         };
         let configuration = gossip::reflect(configuration, &context, &gossip)?;
-        let peers = peers::file_changes(before_peers, after_peers, &state.peers);
+        let peers = peers::file_changes(before_file.peers, after_file.peers, &state.peers);
         let configuration = peers::reflect(configuration, &context, &peers)?;
+        let connection = crate::configuration::network::connection::Policy::file_changes(
+            before_file.connection,
+            after_file.connection,
+            &state.connection,
+        );
+        let configuration = connection.reflect(configuration, &context)?;
         let publication = if changed {
             Some(
                 self.shared
@@ -88,6 +94,7 @@ impl Transition {
         state.pool = Arc::new(pool);
         state.gossip = gossip;
         state.peers = peers;
+        state.connection = connection;
         state.context = context;
         state.source = source;
         state.revision = revision;
@@ -125,10 +132,12 @@ impl Transition {
             let pool = pool::project(&configuration, context)?;
             let gossip = gossip::project(&configuration, context)?;
             let peers = peers::project(&configuration, context)?;
+            let connection = connection::project(&configuration, context)?;
             state.configuration = configuration;
             state.pool = pool;
             state.gossip = gossip;
             state.peers = peers;
+            state.connection = connection;
             state.context = context.clone();
             state.source = source;
             state.revision = revision;

@@ -183,6 +183,7 @@ struct Raw {
     socket: TcpStream,
     crypto: noise::Transport,
 }
+mod connection_policy;
 impl Raw {
     fn record(&mut self, packet: &[u8]) -> Vec<u8> {
         noise::record::encode(&self.crypto.seal(packet).unwrap()).unwrap()
@@ -224,7 +225,7 @@ async fn raw_streams(a: TcpStream, b: TcpStream, config: Config) -> (Client, Eve
             &kb,
             &network,
             noise::Role::Responder,
-            Duration::from_secs(2)
+            Ok(Duration::from_secs(2))
         )
     );
     let (client, events, driver) = a.unwrap();

@@ -3,6 +3,12 @@
 use super::{Configuration, Error, budget, merge, resolution, runtime};
 use ae_sync::resilience;
 
+pub(crate) struct FilePolicies<'a> {
+    pub core: &'a runtime::Core,
+    pub peers: &'a super::network::registry::Policy,
+    pub connection: &'a super::network::connection::Policy,
+}
+
 mod cache;
 pub use cache::{Accepted, Client, Error as CacheError, Owner, Snapshot, Transition};
 

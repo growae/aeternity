@@ -1,0 +1,484 @@
+{
+  "close": [
+    {
+      "value": "0",
+      "result": "disconnecting",
+      "writes": 1,
+      "after_patch": false,
+      "before_patch": false,
+      "fired": true
+    },
+    {
+      "value": "-1",
+      "result": {
+        "reason": "badarg",
+        "class": "error"
+      },
+      "writes": 1,
+      "after_patch": false,
+      "before_patch": false,
+      "fired": false
+    },
+    {
+      "value": "4294967296",
+      "result": "disconnecting",
+      "writes": 1,
+      "after_patch": false,
+      "before_patch": false,
+      "fired": false
+    },
+    {
+      "value": "9223372036854775808",
+      "result": {
+        "reason": "badarg",
+        "class": "error"
+      },
+      "writes": 1,
+      "after_patch": false,
+      "before_patch": false,
+      "fired": false
+    },
+    {
+      "value": "18446744073709551615",
+      "result": {
+        "reason": "badarg",
+        "class": "error"
+      },
+      "writes": 1,
+      "after_patch": false,
+      "before_patch": false,
+      "fired": false
+    },
+    {
+      "value": "1208925819614629174706176",
+      "result": {
+        "reason": "badarg",
+        "class": "error"
+      },
+      "writes": 1,
+      "after_patch": false,
+      "before_patch": false,
+      "fired": false
+    },
+    {
+      "value": "10000",
+      "result": "disconnecting",
+      "writes": 1,
+      "after_patch": false,
+      "before_patch": true,
+      "fired": true
+    },
+    {
+      "value": "10000",
+      "result": "disconnecting",
+      "writes": 1,
+      "after_patch": true,
+      "before_patch": false,
+      "fired": false
+    }
+  ],
+  "sockets": false,
+  "rows": [
+    {
+      "value": {},
+      "op": "config",
+      "settings": {
+        "close": 3000,
+        "connect": 1000,
+        "first_ping": 30000,
+        "handshake": 5000,
+        "percent": 10,
+        "share": 32
+      }
+    },
+    {
+      "op": "ping",
+      "result": {
+        "packet": "0001f8db01820bc720a000000000000000000000000000000000000000000000000000000000000000008203e8a0000000000000000000000000000000000000000000000000000000000000000101f88eadec89612e6578616d706c6501a00000000000000000000000000000000000000000000000000000000000000005afee89612e6578616d706c65820bc7a00000000000000000000000000000000000000000000000000000000000000004afee897a2e6578616d706c65820bb8a00000000000000000000000000000000000000000000000000000000000000003",
+        "version": 1,
+        "sample": {
+          "maximum": 32,
+          "percent": 10,
+          "excluded": [
+            "0000000000000000000000000000000000000000000000000000000000000002"
+          ]
+        },
+        "reply_share": null
+      },
+      "settings": {
+        "close": 3000,
+        "connect": 1000,
+        "first_ping": 30000,
+        "handshake": 5000,
+        "percent": 10,
+        "share": 32
+      }
+    },
+    {
+      "value": 17,
+      "op": "env",
+      "key": "sync_connect_timeout",
+      "settings": {
+        "close": 3000,
+        "connect": 17,
+        "first_ping": 30000,
+        "handshake": 5000,
+        "percent": 10,
+        "share": 32
+      }
+    },
+    {
+      "value": 23,
+      "op": "env",
+      "key": "sync_first_ping_timeout",
+      "settings": {
+        "close": 3000,
+        "connect": 17,
+        "first_ping": 23,
+        "handshake": 5000,
+        "percent": 10,
+        "share": 32
+      }
+    },
+    {
+      "value": 31,
+      "op": "env",
+      "key": "sync_noise_hs_timeout",
+      "settings": {
+        "close": 3000,
+        "connect": 17,
+        "first_ping": 23,
+        "handshake": 31,
+        "percent": 10,
+        "share": 32
+      }
+    },
+    {
+      "value": 41,
+      "op": "env",
+      "key": "sync_close_timeout",
+      "settings": {
+        "close": 41,
+        "connect": 17,
+        "first_ping": 23,
+        "handshake": 31,
+        "percent": 10,
+        "share": 32
+      }
+    },
+    {
+      "value": 2,
+      "op": "env",
+      "key": "gossiped_peers_count",
+      "settings": {
+        "close": 41,
+        "connect": 17,
+        "first_ping": 23,
+        "handshake": 31,
+        "percent": 10,
+        "share": 2
+      }
+    },
+    {
+      "value": 70,
+      "op": "env",
+      "key": "sync_ping_connected_peer_percentage",
+      "settings": {
+        "close": 41,
+        "connect": 17,
+        "first_ping": 23,
+        "handshake": 31,
+        "percent": 70,
+        "share": 2
+      }
+    },
+    {
+      "op": "ping",
+      "result": {
+        "packet": "0001f8ba02c9c88470696e67c20102820bc702a00000000000000000000000000000000000000000000000000000000000000000658203e8a000000000000000000000000000000000000000000000000000000000000000010181c0f860afee89612e6578616d706c65820bc7a00000000000000000000000000000000000000000000000000000000000000004afee897a2e6578616d706c65820bb8a00000000000000000000000000000000000000000000000000000000000000003",
+        "version": 2,
+        "sample": {
+          "maximum": 2,
+          "percent": 70,
+          "excluded": [
+            "0000000000000000000000000000000000000000000000000000000000000002"
+          ]
+        },
+        "reply_share": null
+      },
+      "settings": {
+        "close": 41,
+        "connect": 17,
+        "first_ping": 23,
+        "handshake": 31,
+        "percent": 70,
+        "share": 2
+      }
+    },
+    {
+      "value": 0,
+      "op": "env",
+      "key": "gossiped_peers_count",
+      "settings": {
+        "close": 41,
+        "connect": 17,
+        "first_ping": 23,
+        "handshake": 31,
+        "percent": 70,
+        "share": 0
+      }
+    },
+    {
+      "op": "ping",
+      "result": {
+        "packet": "0001f84c01820bc700a000000000000000000000000000000000000000000000000000000000000000008203e8a0000000000000000000000000000000000000000000000000000000000000000101c0",
+        "version": 1,
+        "sample": null,
+        "reply_share": null
+      },
+      "settings": {
+        "close": 41,
+        "connect": 17,
+        "first_ping": 23,
+        "handshake": 31,
+        "percent": 70,
+        "share": 0
+      }
+    },
+    {
+      "value": 2,
+      "op": "env",
+      "key": "gossiped_peers_count",
+      "settings": {
+        "close": 41,
+        "connect": 17,
+        "first_ping": 23,
+        "handshake": 31,
+        "percent": 70,
+        "share": 2
+      }
+    },
+    {
+      "value": {
+        "sync": {
+          "close_timeout": 9000,
+          "connect_timeout": 0,
+          "first_ping_timeout": 10000,
+          "gossiped_peers_count": 1,
+          "noise_hs_timeout": 0,
+          "ping": {
+            "peer_percentage": 100
+          }
+        }
+      },
+      "op": "patch",
+      "settings": {
+        "close": 9000,
+        "connect": 0,
+        "first_ping": 10000,
+        "handshake": 0,
+        "percent": 100,
+        "share": 1
+      }
+    },
+    {
+      "op": "ping",
+      "result": {
+        "packet": "0001f87c01820bc701a000000000000000000000000000000000000000000000000000000000000000008203e8a0000000000000000000000000000000000000000000000000000000000000000101f0afee897a2e6578616d706c65820bb8a00000000000000000000000000000000000000000000000000000000000000003",
+        "version": 1,
+        "sample": {
+          "maximum": 1,
+          "percent": 100,
+          "excluded": [
+            "0000000000000000000000000000000000000000000000000000000000000002"
+          ]
+        },
+        "reply_share": null
+      },
+      "settings": {
+        "close": 9000,
+        "connect": 0,
+        "first_ping": 10000,
+        "handshake": 0,
+        "percent": 100,
+        "share": 1
+      }
+    },
+    {
+      "op": "ping",
+      "result": {
+        "packet": "0001f85902c9c88470696e67c20102820bc700a00000000000000000000000000000000000000000000000000000000000000000658203e8a000000000000000000000000000000000000000000000000000000000000000010181c0c0",
+        "version": 2,
+        "sample": null,
+        "reply_share": 0
+      },
+      "settings": {
+        "close": 9000,
+        "connect": 0,
+        "first_ping": 10000,
+        "handshake": 0,
+        "percent": 100,
+        "share": 1
+      }
+    },
+    {
+      "op": "ping",
+      "result": {
+        "packet": "0001f8ba02c9c88470696e67c20102820bc702a00000000000000000000000000000000000000000000000000000000000000000658203e8a000000000000000000000000000000000000000000000000000000000000000010181c0f860afee89612e6578616d706c65820bc7a00000000000000000000000000000000000000000000000000000000000000004afee897a2e6578616d706c65820bb8a00000000000000000000000000000000000000000000000000000000000000003",
+        "version": 2,
+        "sample": {
+          "maximum": 2,
+          "percent": 100,
+          "excluded": [
+            "0000000000000000000000000000000000000000000000000000000000000002",
+            "0000000000000000000000000000000000000000000000000000000000000006"
+          ]
+        },
+        "reply_share": 2
+      },
+      "settings": {
+        "close": 9000,
+        "connect": 0,
+        "first_ping": 10000,
+        "handshake": 0,
+        "percent": 100,
+        "share": 1
+      }
+    },
+    {
+      "value": 3,
+      "op": "env",
+      "key": "gossiped_peers_count",
+      "settings": {
+        "close": 9000,
+        "connect": 0,
+        "first_ping": 10000,
+        "handshake": 0,
+        "percent": 100,
+        "share": 1
+      }
+    },
+    {
+      "value": 1,
+      "op": "env",
+      "key": "sync_ping_connected_peer_percentage",
+      "settings": {
+        "close": 9000,
+        "connect": 0,
+        "first_ping": 10000,
+        "handshake": 0,
+        "percent": 100,
+        "share": 1
+      }
+    },
+    {
+      "op": "ping",
+      "result": {
+        "packet": "0001f8ad01820bc702a000000000000000000000000000000000000000000000000000000000000000008203e8a0000000000000000000000000000000000000000000000000000000000000000101f860afee89612e6578616d706c65820bc7a00000000000000000000000000000000000000000000000000000000000000004afee897a2e6578616d706c65820bb8a00000000000000000000000000000000000000000000000000000000000000003",
+        "version": 1,
+        "sample": {
+          "maximum": 2,
+          "percent": 100,
+          "excluded": [
+            "0000000000000000000000000000000000000000000000000000000000000002",
+            "0000000000000000000000000000000000000000000000000000000000000006"
+          ]
+        },
+        "reply_share": 2
+      },
+      "settings": {
+        "close": 9000,
+        "connect": 0,
+        "first_ping": 10000,
+        "handshake": 0,
+        "percent": 100,
+        "share": 1
+      }
+    },
+    {
+      "value": {},
+      "op": "config",
+      "settings": {
+        "close": 41,
+        "connect": 17,
+        "first_ping": 23,
+        "handshake": 31,
+        "percent": 1,
+        "share": 3
+      }
+    },
+    {
+      "op": "ping",
+      "result": {
+        "packet": "0001f8e802c9c88470696e67c20102820bc703a00000000000000000000000000000000000000000000000000000000000000000658203e8a000000000000000000000000000000000000000000000000000000000000000010181c0f88eadec89612e6578616d706c6501a00000000000000000000000000000000000000000000000000000000000000005afee89612e6578616d706c65820bc7a00000000000000000000000000000000000000000000000000000000000000004afee897a2e6578616d706c65820bb8a00000000000000000000000000000000000000000000000000000000000000003",
+        "version": 2,
+        "sample": {
+          "maximum": 3,
+          "percent": 1,
+          "excluded": [
+            "0000000000000000000000000000000000000000000000000000000000000002"
+          ]
+        },
+        "reply_share": null
+      },
+      "settings": {
+        "close": 41,
+        "connect": 17,
+        "first_ping": 23,
+        "handshake": 31,
+        "percent": 1,
+        "share": 3
+      }
+    }
+  ],
+  "clock": {
+    "end_ms": "8646911283000",
+    "start_ms": "-576460752000"
+  },
+  "full_node": false,
+  "noise_timeouts": [
+    {
+      "value": "0",
+      "result": "timeout"
+    },
+    {
+      "value": "-1",
+      "result": {
+        "reason": "timeout_value",
+        "class": "error"
+      }
+    },
+    {
+      "value": "1",
+      "result": "timeout"
+    },
+    {
+      "value": "4294967296",
+      "result": {
+        "reason": "timeout_value",
+        "class": "error"
+      }
+    },
+    {
+      "value": "1099511627776",
+      "result": {
+        "reason": "timeout_value",
+        "class": "error"
+      }
+    },
+    {
+      "value": "9223372036854775808",
+      "result": {
+        "reason": "timeout_value",
+        "class": "error"
+      }
+    },
+    {
+      "value": "1208925819614629174706176",
+      "result": {
+        "reason": "timeout_value",
+        "class": "error"
+      }
+    }
+  ]
+}
