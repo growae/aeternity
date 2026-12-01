@@ -10,6 +10,8 @@ use std::sync::Arc;
 mod deployment;
 #[path = "payout/standalone.rs"]
 mod standalone;
+#[path = "payout/work.rs"]
+mod work;
 
 struct App {
     ready: Value,
@@ -98,6 +100,7 @@ impl Drop for App {
         self.task.take().unwrap().join().unwrap();
     }
 }
+#[track_caller]
 fn until<T>(mut f: impl FnMut() -> Option<T>) -> T {
     let end = Instant::now() + Duration::from_secs(30);
     loop {
@@ -150,6 +153,7 @@ fn seal(app: &App, key: &mut KeyHeader) {
         other => panic!("unexpected payout test algorithm: {other:?}"),
     }
 }
+#[track_caller]
 fn branch(app: &App, remote: PeerPublicKey, parent: Hash256) -> Hash256 {
     let builder = app
         .handle
@@ -179,15 +183,37 @@ fn branch(app: &App, remote: PeerPublicKey, parent: Hash256) -> Hash256 {
     drop(prepared.state);
     seal(app, &mut key);
     let hash = Header::Key(key.clone()).hash().unwrap();
-    let peer = Peer::gossip(&app.ready, remote, key);
-    until(|| {
-        app.database
-            .view()
+    let peer = Peer::gossip(&app.ready, remote, key.clone());
+    let end = Instant::now() + Duration::from_secs(30);
+    loop {
+        let blocks = app
+            .handle
+            .connections()
             .unwrap()
-            .block(hash)
+            .current()
             .unwrap()
-            .map(|_| ())
-    });
+            .sync
+            .status()
+            .blocks;
+        // Visibility precedes worker completion. Keep the sender alive until
+        // this admission settles, so disconnect does not cancel its waiter or
+        // leave intake credits in flight when the next branch is sent.
+        let accepted = blocks.last.as_ref().is_some_and(|completion| {
+            matches!(
+                &completion.result,
+                Ok(ae_sync::chain::sync::blocks::Outcome::Accepted(report))
+                    if report.accepted.iter().any(|block| block.hash == hash)
+            )
+        });
+        if accepted && app.database.view().unwrap().block(hash).unwrap().is_some() {
+            break;
+        }
+        assert!(
+            Instant::now() < end,
+            "fork block {hash:?} from {parent:?} did not finish admission: header={key:?}, blocks={blocks:?}",
+        );
+        thread::sleep(Duration::from_millis(10));
+    }
     drop(peer);
     hash
 }
@@ -458,20 +484,11 @@ fn payout(on_demand: bool, reward_delay: u64) {
     );
     assert_eq!(reply(&mut stream, 2, &mut jobs)["result"], true);
     let peer = advance(&app, remote);
-    let mut submitted = false;
+    let mut submitted = 0;
     for attempt in 0..4 {
-        let work = jobs.pop_front().unwrap_or_else(|| {
-            loop {
-                let v = packet(&mut stream);
-                if v["method"] == "mining.notify" {
-                    break v;
-                }
-            }
-        });
-        if height(app.address()) == 3 {
-            submitted = true;
+        let Some(work) = work::next(&mut stream, &mut jobs, || height(app.address()) == 3) else {
             break;
-        }
+        };
         let hash = Hash256(
             hex::decode(work["params"][2].as_str().unwrap())
                 .unwrap()
@@ -492,12 +509,9 @@ fn payout(on_demand: bool, reward_delay: u64) {
         );
         let result = reply(&mut stream, 3 + attempt, &mut jobs);
         assert_eq!(result["result"], true, "{result}");
-        if height(app.address()) == 3 {
-            submitted = true;
-            break;
-        }
+        submitted += 1;
     }
-    assert!(submitted);
+    assert!(submitted > 0);
     at_height(app.address(), 3);
     drop(stream);
     drop(peer);

@@ -352,15 +352,11 @@ fn foreground_payout_uses_operator_contract_and_real_180_block_rewards_and_confi
     );
     assert_eq!(reply(&mut stream, 2, &mut jobs)["result"], true);
     advance(&ready, &feed);
+    let mut submitted = 0;
     for attempt in 0..4 {
-        let work = jobs.pop_front().unwrap_or_else(|| {
-            loop {
-                let v = packet(&mut stream);
-                if v["method"] == "mining.notify" {
-                    break v;
-                }
-            }
-        });
+        let Some(work) = work::next(&mut stream, &mut jobs, || height(address) == 3) else {
+            break;
+        };
         let hash = Hash256(
             hex::decode(work["params"][2].as_str().unwrap())
                 .unwrap()
@@ -380,10 +376,9 @@ fn foreground_payout_uses_operator_contract_and_real_180_block_rewards_and_confi
             ]),
         );
         assert_eq!(reply(&mut stream, 3 + attempt, &mut jobs)["result"], true);
-        if height(address) == 3 {
-            break;
-        }
+        submitted += 1;
     }
+    assert!(submitted > 0);
     at_height(address, 3);
     drop(stream);
     assert_eq!(account(address, &caller).1["balance"], 1);

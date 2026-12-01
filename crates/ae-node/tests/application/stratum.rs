@@ -77,6 +77,7 @@ fn solve(hash: Hash256, target: u32, extra: Part) -> (Part, [u64; 42]) {
     }
     panic!("bounded local Cuckoo search exhausted")
 }
+#[track_caller]
 fn packet(peer: &mut BufReader<TcpStream>) -> Value {
     let mut text = String::new();
     assert!(peer.read_line(&mut text).unwrap() > 0);
