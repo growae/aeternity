@@ -79,6 +79,13 @@ pub struct Funding {
     expired: Option<String>,
     defer_own_locked: bool,
 }
+pub(super) struct Restored {
+    pub exchange: Exchange,
+    pub cache: cache::Lease,
+    pub cached_base: Arc<ae_execution::channels::state::State>,
+    pub watcher: watcher::Client,
+    pub timeouts: timers::Policy,
+}
 
 impl runtime::Handle {
     pub fn fund_channel(&self, exchange: Exchange) -> Result<Funding, Error> {
@@ -126,6 +133,39 @@ impl runtime::Handle {
 }
 
 impl Funding {
+    // Called after the reconnect owner has validated the peer, installed its
+    // actual continuous watcher and published the initial live cache state.
+    pub(super) fn reestablished(
+        parent: &runtime::Handle,
+        restored: Restored,
+    ) -> Result<Self, Error> {
+        if restored.exchange.phase() != Phase::Open || !restored.cache.belongs_to(parent) {
+            return Err(Error::Phase);
+        }
+        let parent = parent.clone().without_http();
+        let importer = Arc::downgrade(&parent.importer().ok_or(Error::Closed)?);
+        watch::live(&parent, &importer).map_err(Error::Node)?;
+        Ok(Self {
+            parent,
+            importer,
+            exchange: restored.exchange,
+            cache: Some(restored.cache),
+            cached_base: Some(restored.cached_base),
+            watcher: Some(restored.watcher),
+            timeouts: restored.timeouts,
+            registered: true,
+            broadcast: None,
+            submission: None,
+            broadcast_failure: None,
+            price: None,
+            minimum_depth: None,
+            pending_chain: None,
+            early_locks: VecDeque::new(),
+            clock: timers::Clock::default(),
+            expired: None,
+            defer_own_locked: false,
+        })
+    }
     pub(super) fn timeouts(&self) -> &timers::Policy {
         &self.timeouts
     }

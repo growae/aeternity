@@ -291,6 +291,27 @@ impl Session {
         session.bind(owner)?;
         Ok((session, receiver))
     }
+    pub(super) fn restart_from_cache(
+        &mut self,
+        owner: &cache::Lease,
+        options: &cache::Options,
+    ) -> Result<(), Error> {
+        if !self.bound_to(owner) {
+            return Err(Error::Binding);
+        }
+        self.check_owner()?;
+        let log = Window::new(self.policy.log_keep)?;
+        self.restore_last_change(options)?;
+        self.log = log;
+        self.up = None;
+        self.update = None;
+        self.signing = None;
+        self.token = None;
+        self.last_round = None;
+        self.open_reported = false;
+        self.funding_ids = None;
+        Ok(())
+    }
     pub fn new(
         policy: Policy,
         initial_token: Option<cache::Token>,
@@ -565,6 +586,24 @@ impl Session {
             self.open_reported = true;
         }
         self.report_update(owner, deadline).await
+    }
+    pub(super) async fn reestablished_phase(
+        &mut self,
+        closing: bool,
+        deadline: Instant,
+    ) -> Result<(), Error> {
+        self.report(
+            "info",
+            Payload::Info(if closing { "closing" } else { "open" }.into()),
+            None,
+            deadline,
+        )
+        .await?;
+        // Initial lifecycle delivery is complete, including when restored into
+        // Closing. Later updates must not repeat the funding/open notification.
+        self.open_reported = true;
+        self.token = None;
+        Ok(())
     }
     pub async fn report_update(
         &mut self,

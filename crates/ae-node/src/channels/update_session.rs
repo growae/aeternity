@@ -202,6 +202,14 @@ impl Established {
     }
 }
 impl Session {
+    pub(super) fn restored_phase(&mut self, closing: bool) {
+        self.channel_closing = closing;
+        self.lifecycle = if closing {
+            chain::Lifecycle::Closing
+        } else {
+            chain::Lifecycle::Open
+        };
+    }
     pub(super) fn check_parent(&self, parent: &runtime::Handle) -> Result<(), Error> {
         watch::live(parent, &self.importer).map_err(Error::Node)?;
         self.check(Instant::now() + std::time::Duration::from_secs(1))

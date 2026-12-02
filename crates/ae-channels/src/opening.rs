@@ -337,7 +337,7 @@ impl Default for Config {
     }
 }
 impl Config {
-    fn validate(&self) -> Result<(), Error> {
+    pub fn validate(&self) -> Result<(), Error> {
         if self.postponed_messages == 0
             || self.postponed_messages > 65536
             || self.prologue.len() > noise::MAX_PROLOGUE

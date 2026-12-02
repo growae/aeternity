@@ -124,6 +124,9 @@ pub struct Listener {
     owner: admission::Owner,
 }
 impl Listener {
+    pub fn binding(&self) -> Binding {
+        self.binding
+    }
     pub fn listen(
         address: SocketAddr,
         binding: Binding,

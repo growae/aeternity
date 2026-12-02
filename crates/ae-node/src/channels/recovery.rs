@@ -78,7 +78,7 @@ pub struct Anchor {
     source: u64,
 }
 impl Anchor {
-    fn check<S: Read>(&self, view: &View<S>) -> Result<(), Error> {
+    pub(super) fn check<S: Read>(&self, view: &View<S>) -> Result<(), Error> {
         if self.source != view.source().source_id()
             || !view.is_canonical(self.tip).map_err(Error::Repository)?
         {

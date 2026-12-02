@@ -1,0 +1,989 @@
+// Owned restart reconnect, aesc_fsm awaiting_reestablish/reestablish_init.
+// Copyright (c) Aeternity developers. ISC notice: repository LICENSE.
+use super::{
+    cache, client, execution, funding, funding_service::Established, history, recovery,
+    reestablish, restore::Restored, update_session, watch, watcher,
+};
+use crate::runtime;
+use ae_chain::{
+    channel::{history::index::Index, report::replay},
+    repository::{self as repo, View, point},
+};
+use ae_channels::{
+    admission::Admission,
+    codec,
+    funding::exchange::Exchange,
+    noise::{
+        Role,
+        session::{Budget, Received},
+    },
+    opening::{
+        self,
+        reconnect::{self as transport, Binding, Listener, Transport},
+    },
+};
+use ae_storage::Snapshot;
+use ae_sync::chain;
+use ae_types::work::Control;
+use std::{
+    collections::VecDeque,
+    future::Future,
+    net::SocketAddr,
+    pin::Pin,
+    sync::{Arc, Weak},
+};
+use tokio::{
+    sync::{OwnedSemaphorePermit, watch as signal},
+    task::JoinHandle,
+    time::{Instant, timeout_at},
+};
+
+#[derive(Debug)]
+pub enum Error {
+    Configuration,
+    Capacity,
+    Timeout,
+    Stopped,
+    Completed,
+    Terminal,
+    Task,
+    Binding,
+    Node(watch::Error),
+    Cache(cache::Error),
+    Recovery(Box<recovery::Error>),
+    Opening(opening::Error),
+    Codec(codec::Error),
+    Peer(ae_channels::noise::session::Error),
+    Validation(Box<reestablish::Error>),
+    Client(Box<client::Error>),
+    Watcher(watcher::Error),
+    History(history::Error),
+    Repository(repo::Error),
+    Replay(replay::Error),
+    Closing(super::closing::Error),
+    Funding(Box<funding::Error>),
+    Live(Box<update_session::Error>),
+    Options(ae_channels::options::Error),
+}
+pub enum Peer {
+    Connect {
+        address: SocketAddr,
+        admission: Admission,
+        budget: Budget,
+        config: opening::Config,
+    },
+    Accept(Listener),
+}
+#[derive(Clone)]
+pub struct Config {
+    pub updates: update_session::Config,
+    pub page_blocks: usize,
+    pub page_transactions: usize,
+    pub page_results: usize,
+    pub maximum_entries: usize,
+    pub maximum_pages: usize,
+    pub maximum_postponed: usize,
+    pub forwarding: bool,
+}
+impl Default for Config {
+    fn default() -> Self {
+        Self {
+            updates: Default::default(),
+            page_blocks: 128,
+            page_transactions: 1024,
+            page_results: 256,
+            maximum_entries: 32768,
+            maximum_pages: 16384,
+            maximum_postponed: 64,
+            forwarding: false,
+        }
+    }
+}
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Stage {
+    Initial,
+    Up,
+    Connect,
+    Send,
+    Receive,
+    Validate,
+    Report,
+    Watch,
+    Ack,
+    Select,
+    History,
+    Enter,
+    Publish,
+    Build,
+    Gap,
+    Done,
+    Failed,
+}
+type Connecting =
+    Pin<Box<dyn Future<Output = Result<(Transport, Option<Received>), opening::Error>> + Send>>;
+type Sending = Pin<Box<dyn Future<Output = Result<(), ae_channels::noise::session::Error>> + Send>>;
+pub struct Session {
+    parent: runtime::Handle,
+    importer: Weak<chain::Importer>,
+    recovered: Option<Box<recovery::Recovered>>,
+    peer: Option<Peer>,
+    connecting: Option<Connecting>,
+    transport: Option<Transport>,
+    frame: Option<Received>,
+    sending: Option<Sending>,
+    postponed: VecDeque<Received>,
+    token: cache::Token,
+    config: Config,
+    binding: Binding,
+    role: Role,
+    stage: Stage,
+    validated: Option<reestablish::Validated>,
+    watcher: Option<watcher::Client>,
+    checkpoint: Option<watcher::Checkpoint>,
+    cursor: Option<history::Cursor>,
+    entries: VecDeque<history::Entry>,
+    pages: usize,
+    closing: bool,
+    index: Index,
+    notifications: VecDeque<watcher::Notification>,
+    handling_chain: bool,
+    live: Option<update_session::Session>,
+    slot: Arc<OwnedSemaphorePermit>,
+}
+pub enum Outcome {
+    Reconnected(Box<update_session::Session>),
+    Interrupted { session: Box<Session>, error: Error },
+    Failed(Error),
+}
+pub struct Running {
+    stop: signal::Sender<bool>,
+    task: Option<JoinHandle<Outcome>>,
+}
+impl Running {
+    pub fn stop(&self) {
+        self.stop.send_replace(true);
+    }
+    pub async fn finish(&mut self, deadline: Instant) -> Result<Outcome, Error> {
+        let task = self.task.as_mut().ok_or(Error::Completed)?;
+        let result = timeout_at(deadline, task)
+            .await
+            .map_err(|_| Error::Timeout)?;
+        self.task = None;
+        result.map_err(|_| Error::Task)
+    }
+}
+impl Drop for Running {
+    fn drop(&mut self) {
+        self.stop();
+    }
+}
+struct Cancel(Control);
+impl Drop for Cancel {
+    fn drop(&mut self) {
+        self.0.cancel();
+    }
+}
+impl runtime::Handle {
+    pub fn start_channel_reconnect(
+        &self,
+        recovered: Box<recovery::Recovered>,
+        peer: Peer,
+        token: cache::Token,
+        mut config: Config,
+        deadline: Instant,
+    ) -> Result<Running, Error> {
+        if deadline <= Instant::now() {
+            return Err(Error::Timeout);
+        }
+        execution::weight(config.updates.execution).map_err(|_| Error::Configuration)?;
+        config
+            .updates
+            .authentication
+            .weight()
+            .map_err(|_| Error::Configuration)?;
+        config.updates.pin = config
+            .updates
+            .pin
+            .normalize()
+            .map_err(|_| Error::Configuration)?;
+        if [
+            config.page_blocks,
+            config.page_transactions,
+            config.page_results,
+            config.maximum_entries,
+            config.maximum_pages,
+            config.maximum_postponed,
+        ]
+        .iter()
+        .any(|n| *n == 0 || *n > 65536)
+        {
+            return Err(Error::Configuration);
+        }
+        if !recovered.restored.owner.belongs_to(self)
+            || !recovered
+                .restored
+                .reports
+                .bound_to(&recovered.restored.owner)
+        {
+            return Err(Error::Binding);
+        }
+        let binding = Binding {
+            chain: self.information.channel_watches.identity.genesis.0,
+            channel: recovered.restored.owner.id().channel,
+        };
+        let role = recovered.restored.options.role;
+        match (&peer, role, recovered.next) {
+            (Peer::Connect { config, .. }, Role::Initiator, recovery::Next::AwaitingConnect) => {
+                config.validate().map_err(Error::Opening)?
+            }
+            (Peer::Accept(listener), Role::Responder, recovery::Next::AwaitingReestablish)
+                if listener.binding() == binding => {}
+            _ => return Err(Error::Binding),
+        }
+        let parent = self.clone().without_http();
+        let importer = Arc::downgrade(
+            &parent
+                .importer()
+                .ok_or(Error::Node(watch::Error::Unavailable))?,
+        );
+        watch::live(&parent, &importer).map_err(Error::Node)?;
+        let slot = parent
+            .information
+            .channel_watches
+            .slots
+            .clone()
+            .try_acquire_owned()
+            .map_err(|_| Error::Capacity)?;
+        Ok(Session {
+            parent,
+            importer,
+            recovered: Some(recovered),
+            peer: Some(peer),
+            connecting: None,
+            transport: None,
+            frame: None,
+            sending: None,
+            postponed: VecDeque::new(),
+            token,
+            config,
+            binding,
+            role,
+            stage: Stage::Initial,
+            validated: None,
+            watcher: None,
+            checkpoint: None,
+            cursor: None,
+            entries: VecDeque::new(),
+            pages: 0,
+            closing: false,
+            index: Index::default(),
+            notifications: VecDeque::new(),
+            handling_chain: false,
+            live: None,
+            slot: Arc::new(slot),
+        }
+        .resume(deadline))
+    }
+}
+impl Session {
+    // Re-read the actual cache through its ordered worker: an earlier timed-out
+    // publication may already have committed. Preserve ownership and the client
+    // receiver while restarting recovery from that committed state.
+    pub async fn into_restored(
+        mut self,
+        deadline: Instant,
+    ) -> Result<Restored, (Box<Self>, Error)> {
+        if self.live.is_some() || self.recovered.is_none() {
+            return Err((Box::new(self), Error::Terminal));
+        }
+        let recovered = self.recovered.as_mut().unwrap();
+        let fetched = match recovered.restored.owner.fetch(deadline).await {
+            Ok(fetched) => fetched,
+            Err(error) => return Err((Box::new(self), Error::Cache(error))),
+        };
+        let options = match ae_channels::options::Cached::from_cache(&fetched.options) {
+            Ok(options) => options,
+            Err(error) => return Err((Box::new(self), Error::Options(error))),
+        };
+        if let Err(error) = recovered
+            .restored
+            .reports
+            .restart_from_cache(&recovered.restored.owner, &fetched.options)
+        {
+            return Err((Box::new(self), Error::Client(Box::new(error))));
+        }
+        let mut recovered = self.recovered.take().unwrap();
+        recovered.restored.state = fetched.state;
+        recovered.restored.options = options;
+        Ok(recovered.restored)
+    }
+    pub fn resume(mut self, deadline: Instant) -> Running {
+        let (stop, mut stopped) = signal::channel(false);
+        let task = tokio::spawn(async move {
+            let result = tokio::select! {
+                biased;
+                _ = stopped.changed() => Err(Error::Stopped),
+                result = self.run(deadline) => result,
+            };
+            match result {
+                Ok(()) => Outcome::Reconnected(Box::new(
+                    self.live.take().expect("completed live channel"),
+                )),
+                Err(error) if self.live.is_none() && self.recovered.is_none() => {
+                    Outcome::Failed(error)
+                }
+                Err(error) => Outcome::Interrupted {
+                    session: Box::new(self),
+                    error,
+                },
+            }
+        });
+        Running {
+            stop,
+            task: Some(task),
+        }
+    }
+    fn check(&self, deadline: Instant) -> Result<(), Error> {
+        if deadline <= Instant::now() {
+            return Err(Error::Timeout);
+        }
+        watch::live(&self.parent, &self.importer).map_err(Error::Node)?;
+        if let Some(recovered) = &self.recovered {
+            recovered
+                .restored
+                .owner
+                .observe()
+                .check()
+                .map_err(Error::Cache)?;
+        }
+        if let Some(checkpoint) = &self.checkpoint {
+            checkpoint.check().map_err(Error::Watcher)?;
+        }
+        Ok(())
+    }
+    async fn query<T: Send + 'static>(
+        &mut self,
+        deadline: Instant,
+        work: impl FnOnce(&View<point::Meter<Snapshot<'_>>>) -> Result<T, Error> + Send + 'static,
+    ) -> Result<T, Error> {
+        self.check(deadline)?;
+        let importer = watch::live(&self.parent, &self.importer).map_err(Error::Node)?;
+        let bound = self.parent.information.channel_watches.clone();
+        let database = bound
+            .database
+            .upgrade()
+            .ok_or(Error::Node(watch::Error::Unavailable))?;
+        let limits = self.config.updates.execution;
+        let weight = execution::weight(limits).map_err(|_| Error::Configuration)?;
+        let work_slot = timeout_at(deadline, importer.service_work_wait(weight))
+            .await
+            .map_err(|_| Error::Timeout)?
+            .map_err(|e| Error::Node(watch::Error::Importer(e)))?;
+        let cancel = Cancel(Control::new(move || Instant::now() >= deadline));
+        let control = cancel.0.clone();
+        let slot = self.slot.clone();
+        let job = work_slot
+            .submit(move || {
+                let _slot = slot;
+                control.check().map_err(|_| Error::Timeout)?;
+                let view = database.view().map_err(Error::Repository)?;
+                if view.identity() != &bound.identity {
+                    return Err(Error::Binding);
+                }
+                let view =
+                    point::view(&view, limits.environment.reads).map_err(Error::Repository)?;
+                let result = work(&view)?;
+                control.check().map_err(|_| Error::Timeout)?;
+                Ok(result)
+            })
+            .map_err(|e| Error::Node(watch::Error::Importer(e)))?;
+        let result = timeout_at(deadline, job.wait())
+            .await
+            .map_err(|_| Error::Timeout)?
+            .map_err(|e| Error::Node(watch::Error::Importer(e)))??;
+        self.check(deadline)?;
+        Ok(result)
+    }
+    async fn run(&mut self, deadline: Instant) -> Result<(), Error> {
+        loop {
+            self.check(deadline)?;
+            match self.stage {
+                Stage::Initial => {
+                    let recovered = self.recovered.as_ref().unwrap();
+                    let fetched = recovered
+                        .restored
+                        .owner
+                        .fetch(deadline)
+                        .await
+                        .map_err(Error::Cache)?;
+                    if !Arc::ptr_eq(&fetched.state, &recovered.cached_base) {
+                        return Err(Error::Cache(cache::Error::StateChanged));
+                    }
+                    let anchor = recovered.anchor;
+                    self.query(deadline, move |view| {
+                        anchor.check(view).map_err(|e| Error::Recovery(Box::new(e)))
+                    })
+                    .await?;
+                    self.stage = Stage::Up;
+                }
+                Stage::Up => {
+                    let recovered = self.recovered.as_mut().unwrap();
+                    recovered
+                        .restored
+                        .reports
+                        .up(
+                            self.token.clone(),
+                            Some(&recovered.restored.owner),
+                            deadline,
+                        )
+                        .await
+                        .map_err(|e| Error::Client(Box::new(e)))?;
+                    self.stage = Stage::Connect;
+                }
+                Stage::Connect => {
+                    if self.connecting.is_none() {
+                        let peer = self.peer.take().ok_or(Error::Terminal)?;
+                        let binding = self.binding;
+                        self.connecting = Some(Box::pin(async move {
+                            match peer {
+                                Peer::Connect {
+                                    address,
+                                    admission,
+                                    budget,
+                                    config,
+                                } => transport::connect(
+                                    address, binding, &admission, budget, config, deadline,
+                                )
+                                .await
+                                .map(|peer| (peer, None)),
+                                Peer::Accept(listener) => listener
+                                    .wait(deadline)
+                                    .await
+                                    .map(|(peer, first)| (peer, Some(first))),
+                            }
+                        }));
+                    }
+                    let result = self.connecting.as_mut().unwrap().await;
+                    self.connecting = None;
+                    match result {
+                        Ok((peer, first)) => {
+                            self.transport = Some(peer);
+                            self.frame = first;
+                        }
+                        Err(error) => {
+                            self.stage = Stage::Failed;
+                            return Err(Error::Opening(error));
+                        }
+                    }
+                    self.stage = if self.role == Role::Initiator {
+                        Stage::Send
+                    } else {
+                        Stage::Receive
+                    };
+                }
+                Stage::Send | Stage::Ack => {
+                    self.send(deadline).await?;
+                    self.stage = if self.role == Role::Initiator {
+                        Stage::Receive
+                    } else {
+                        Stage::Select
+                    };
+                }
+                Stage::Receive => self.receive(deadline).await?,
+                Stage::Validate => {
+                    let recovered = self.recovered.as_ref().unwrap();
+                    let options = &recovered.restored.options;
+                    let message = self
+                        .frame
+                        .as_ref()
+                        .unwrap()
+                        .message()
+                        .map_err(Error::Codec)?;
+                    let (codec::Message::ChannelReestablish(message)
+                    | codec::Message::ChannelReestablishAck(message)) = message
+                    else {
+                        return Err(Error::Binding);
+                    };
+                    let input = reestablish::Input {
+                        mode: if self.role == Role::Responder {
+                            reestablish::Mode::Incoming
+                        } else {
+                            reestablish::Mode::Acknowledgement {
+                                expected_channel: self.binding.channel,
+                                minimum_depth: opening::Preference {
+                                    value: options.minimum_depth.clone(),
+                                    strategy: None,
+                                },
+                            }
+                        },
+                        chain: message.chain_hash.try_into().map_err(|_| Error::Binding)?,
+                        channel: message.channel_id.try_into().map_err(|_| Error::Binding)?,
+                        transaction: Arc::from(message.tx),
+                        state: recovered.restored.state.clone(),
+                    };
+                    let checked = self
+                        .parent
+                        .check_channel_reestablish(
+                            self.binding.chain,
+                            input,
+                            self.config.updates.execution,
+                            deadline,
+                        )
+                        .await;
+                    let checked = match checked {
+                        Ok(checked) => checked,
+                        Err(error) => {
+                            if !matches!(
+                                error,
+                                reestablish::Error::Timeout
+                                    | reestablish::Error::Capacity
+                                    | reestablish::Error::Node(_)
+                            ) {
+                                self.stage = Stage::Failed;
+                            }
+                            return Err(Error::Validation(Box::new(error)));
+                        }
+                    };
+                    if checked.channel.initiator != recovered.channel.initiator
+                        || checked.channel.responder != recovered.channel.responder
+                    {
+                        return Err(Error::Binding);
+                    }
+                    self.validated = Some(checked);
+                    self.frame = None;
+                    self.stage = Stage::Report;
+                }
+                Stage::Report => {
+                    self.recovered
+                        .as_mut()
+                        .unwrap()
+                        .restored
+                        .reports
+                        .report(
+                            "info",
+                            client::Payload::Info("channel_reestablished".into()),
+                            None,
+                            deadline,
+                        )
+                        .await
+                        .map_err(|e| Error::Client(Box::new(e)))?;
+                    self.stage = Stage::Watch;
+                }
+                Stage::Watch => {
+                    if self.watcher.is_none() {
+                        self.watcher = Some(
+                            self.parent
+                                .watch_channels(deadline)
+                                .await
+                                .map_err(Error::Watcher)?,
+                        );
+                    }
+                    self.checkpoint = Some(
+                        self.watcher
+                            .as_mut()
+                            .unwrap()
+                            .register_checkpoint(
+                                self.binding.channel,
+                                vec![watcher::Request::Watch],
+                                deadline,
+                            )
+                            .await
+                            .map_err(Error::Watcher)?,
+                    );
+                    self.stage = if self.role == Role::Responder {
+                        Stage::Ack
+                    } else {
+                        Stage::Select
+                    };
+                }
+                Stage::Select => {
+                    self.closing = if self.role == Role::Initiator {
+                        self.parent
+                            .channel_closing_observation(
+                                self.binding.channel,
+                                Default::default(),
+                                deadline,
+                            )
+                            .await
+                            .map_err(Error::Closing)?
+                            .channel
+                            .ok_or(Error::Binding)?
+                            .is_solo_closing()
+                    } else {
+                        false
+                    };
+                    self.stage = Stage::History;
+                }
+                Stage::History => {
+                    self.collect(deadline).await?;
+                    self.stage = Stage::Enter;
+                }
+                Stage::Enter => {
+                    let reports = &mut self.recovered.as_mut().unwrap().restored.reports;
+                    reports
+                        .reestablished_phase(self.closing, deadline)
+                        .await
+                        .map_err(|e| Error::Client(Box::new(e)))?;
+                    if self.role == Role::Responder {
+                        reports.force_update_report();
+                    }
+                    self.stage = Stage::Publish;
+                }
+                Stage::Publish => {
+                    self.check_branch(deadline).await?;
+                    let recovered = self.recovered.as_mut().unwrap();
+                    if let Err(error) = recovered
+                        .restored
+                        .reports
+                        .report_live_update(
+                            &recovered.restored.owner,
+                            recovered.cached_base.clone(),
+                            recovered.restored.state.clone(),
+                            deadline,
+                        )
+                        .await
+                    {
+                        if matches!(error, client::Error::Cache(cache::Error::StateChanged)) {
+                            self.stage = Stage::Failed;
+                        }
+                        return Err(Error::Client(Box::new(error)));
+                    }
+                    recovered.cached_base = recovered.restored.state.clone();
+                    self.stage = Stage::Build;
+                }
+                Stage::Build => {
+                    self.build()?;
+                    self.stage = Stage::Gap;
+                }
+                Stage::Gap => {
+                    self.catch_up(deadline).await?;
+                    self.check_branch(deadline).await?;
+                    self.stage = Stage::Done;
+                }
+                Stage::Done => return Ok(()),
+                Stage::Failed => return Err(Error::Terminal),
+            }
+        }
+    }
+    async fn check_branch(&mut self, deadline: Instant) -> Result<(), Error> {
+        let anchor = self.recovered.as_ref().map(|r| r.anchor);
+        let checkpoint = self.checkpoint.as_ref().unwrap().clone();
+        self.query(deadline, move |view| {
+            if let Some(anchor) = anchor {
+                anchor
+                    .check(view)
+                    .map_err(|e| Error::Recovery(Box::new(e)))?;
+            }
+            if !view
+                .is_canonical(checkpoint.tip())
+                .map_err(Error::Repository)?
+            {
+                return Err(Error::History(history::Error::History(
+                    ae_chain::channel::history::Error::SnapshotChanged,
+                )));
+            }
+            Ok(())
+        })
+        .await
+    }
+    async fn send(&mut self, deadline: Instant) -> Result<(), Error> {
+        if self.sending.is_none() {
+            let recovered = self.recovered.as_ref().unwrap();
+            let raw = recovered
+                .restored
+                .state
+                .latest_signed()
+                .map_err(|_| Error::Binding)?
+                .1
+                .encode();
+            let body = codec::Reestablish {
+                chain_hash: &self.binding.chain,
+                channel_id: &self.binding.channel,
+                tx: &raw,
+            };
+            let message = if self.role == Role::Initiator {
+                codec::Message::ChannelReestablish(body)
+            } else {
+                codec::Message::ChannelReestablishAck(body)
+            };
+            let ticket = self
+                .transport
+                .as_ref()
+                .unwrap()
+                .sender()
+                .try_send(&message, deadline)
+                .map_err(Error::Peer)?;
+            self.sending = Some(Box::pin(ticket.wait()));
+        }
+        let result = timeout_at(deadline, self.sending.as_mut().unwrap())
+            .await
+            .map_err(|_| Error::Timeout)?;
+        self.sending = None;
+        if let Err(error) = result {
+            self.stage = Stage::Failed;
+            return Err(Error::Peer(error));
+        }
+        Ok(())
+    }
+    async fn receive(&mut self, deadline: Instant) -> Result<(), Error> {
+        if self.frame.is_none() {
+            self.frame = Some(
+                self.transport
+                    .as_mut()
+                    .unwrap()
+                    .receive(deadline)
+                    .await
+                    .map_err(Error::Opening)?,
+            );
+        }
+        let frame = self.frame.as_ref().unwrap();
+        if frame.generation() != self.transport.as_ref().unwrap().sender().generation() {
+            return Err(Error::Binding);
+        }
+        let message = frame.message().map_err(Error::Codec)?;
+        if matches!(
+            (&message, self.role),
+            (codec::Message::ChannelReestablish(_), Role::Responder)
+                | (codec::Message::ChannelReestablishAck(_), Role::Initiator)
+        ) {
+            self.stage = Stage::Validate;
+            return Ok(());
+        }
+        if let codec::Message::Inband {
+            channel_id,
+            from,
+            to,
+            info,
+        } = message
+        {
+            let recovered = self.recovered.as_mut().unwrap();
+            let (me, other) = if self.role == Role::Initiator {
+                (recovered.channel.initiator, recovered.channel.responder)
+            } else {
+                (recovered.channel.responder, recovered.channel.initiator)
+            };
+            if let Ok(notice) = ae_channels::inband::incoming(
+                recovered.restored.reports.connected(),
+                &self.binding.channel,
+                channel_id,
+                &me.0,
+                &other.0,
+                from,
+                to,
+                self.config.forwarding,
+            ) {
+                let payload = client::Payload::Message {
+                    from: Arc::from(from),
+                    to: Arc::from(to),
+                    info: Arc::from(info),
+                };
+                recovered
+                    .restored
+                    .reports
+                    .report("message", payload, Some(notice.name().into()), deadline)
+                    .await
+                    .map_err(|e| Error::Client(Box::new(e)))?;
+            }
+            self.frame = None;
+        } else {
+            if self.postponed.len() >= self.config.maximum_postponed {
+                return Err(Error::Capacity);
+            }
+            self.postponed.push_back(self.frame.take().unwrap());
+        }
+        Ok(())
+    }
+    async fn collect(&mut self, deadline: Instant) -> Result<(), Error> {
+        if self.cursor.is_none() {
+            let anchor = self.recovered.as_ref().unwrap().anchor;
+            self.cursor = Some(
+                self.watcher
+                    .as_ref()
+                    .unwrap()
+                    .history_since(
+                        self.checkpoint.as_ref().unwrap(),
+                        repo::Status {
+                            tip: Some(anchor.tip),
+                            revision: anchor.revision,
+                        },
+                        self.config.updates.execution.environment.reads,
+                        deadline,
+                    )
+                    .await
+                    .map_err(Error::History)?,
+            );
+        }
+        while !self.cursor.as_ref().unwrap().is_complete() {
+            if self.pages == self.config.maximum_pages {
+                return Err(Error::Capacity);
+            }
+            let room = self.config.maximum_entries - self.entries.len();
+            let limits = history::Limits {
+                reads: self.config.updates.execution.environment.reads,
+                blocks: self.config.page_blocks,
+                transactions: self.config.page_transactions,
+                results: self.config.page_results.min(room.max(1)),
+            };
+            let page = self
+                .cursor
+                .as_mut()
+                .unwrap()
+                .next_page(limits, deadline)
+                .await
+                .map_err(Error::History)?;
+            if page.entries.len() > room {
+                self.stage = Stage::Failed;
+                return Err(Error::Capacity);
+            }
+            for entry in page.entries.into_iter().rev() {
+                self.entries.push_front(entry);
+            }
+            self.pages += 1;
+        }
+        Ok(())
+    }
+    fn build(&mut self) -> Result<(), Error> {
+        let recovered = self.recovered.take().unwrap();
+        let checked = self.validated.take().unwrap();
+        let depth = checked.minimum_depth.or_else(|| {
+            opening::Preference {
+                value: recovered.restored.options.minimum_depth.clone(),
+                strategy: None,
+            }
+            .normalize(Role::Responder)
+        });
+        let parameters = opening::Parameters {
+            initiator: checked.channel.initiator.0,
+            responder: checked.channel.responder.0,
+            channel_reserve: checked.channel.channel_reserve.clone(),
+            lock_period: recovered.restored.options.lock_period.clone(),
+        };
+        let accepted = self
+            .transport
+            .take()
+            .unwrap()
+            .into_accepted(
+                parameters,
+                depth,
+                recovered.restored.state.clone(),
+                std::mem::take(&mut self.postponed),
+            )
+            .map_err(Error::Opening)?;
+        let exchange = Exchange::reestablished(accepted).map_err(|_| Error::Binding)?;
+        let funding = funding::Funding::reestablished(
+            &self.parent,
+            funding::Restored {
+                exchange,
+                cache: recovered.restored.owner,
+                cached_base: recovered.restored.state,
+                watcher: self.watcher.take().unwrap(),
+                timeouts: recovered.restored.options.timeouts,
+            },
+        )
+        .map_err(|e| Error::Funding(Box::new(e)))?;
+        let mut live = Established {
+            funding,
+            reports: recovered.restored.reports,
+            postponed: VecDeque::new(),
+        }
+        .updates(&self.parent, self.config.updates.clone())
+        .map_err(|e| Error::Live(Box::new(e)))?;
+        live.restored_phase(self.closing);
+        self.live = Some(live);
+        Ok(())
+    }
+    async fn catch_up(&mut self, deadline: Instant) -> Result<(), Error> {
+        loop {
+            if self.handling_chain {
+                self.live
+                    .as_mut()
+                    .unwrap()
+                    .resume_chain(deadline)
+                    .await
+                    .map_err(|e| Error::Live(Box::new(e)))?;
+                self.handling_chain = false;
+                self.notifications.pop_front();
+            }
+            if let Some(event) = self.notifications.front() {
+                if self
+                    .live
+                    .as_mut()
+                    .unwrap()
+                    .begin_chain(event.clone(), deadline)
+                    .map_err(|e| Error::Live(Box::new(e)))?
+                {
+                    self.handling_chain = true;
+                } else {
+                    self.notifications.pop_front();
+                }
+                continue;
+            }
+            let Some(first) = self.entries.front().copied() else {
+                return Ok(());
+            };
+            let entries: Vec<_> = self
+                .entries
+                .iter()
+                .take_while(|e| e.block == first.block)
+                .copied()
+                .collect();
+            let count = entries.len();
+            let channel = self.binding.channel;
+            let index = self.index.clone();
+            let checkpoint = self.checkpoint.as_ref().unwrap().clone();
+            let resolved = self
+                .query(deadline, move |view| {
+                    if !view
+                        .is_canonical(checkpoint.tip())
+                        .map_err(Error::Repository)?
+                    {
+                        return Err(Error::History(history::Error::History(
+                            ae_chain::channel::history::Error::SnapshotChanged,
+                        )));
+                    }
+                    let top = replay::metadata(view, first.block).map_err(Error::Replay)?;
+                    let mut events = Vec::with_capacity(entries.len());
+                    for entry in entries {
+                        if view
+                            .location(entry.transaction)
+                            .map_err(Error::Repository)?
+                            != Some(entry.block)
+                        {
+                            return Err(Error::Binding);
+                        }
+                        let tx = view
+                            .transaction(entry.transaction)
+                            .map_err(Error::Repository)?
+                            .ok_or(Error::Binding)?;
+                        if ae_execution::channels::channel_key(&tx).map_err(|_| Error::Binding)?
+                            != channel
+                        {
+                            return Err(Error::Binding);
+                        }
+                        let mut inner = tx.transaction().view();
+                        while matches!(
+                            inner.layer().map(|l| l.wrapper()),
+                            Some(ae_tx::Wrapper::GaMeta(_))
+                        ) {
+                            inner = inner.inner().expect("GA inner");
+                        }
+                        events.push(ae_chain::channel::events::Event {
+                            channel,
+                            transaction: entry.transaction,
+                            kind: inner.kind(),
+                        });
+                    }
+                    replay::query(view, checkpoint.revision(), top, channel, index, events)
+                        .map_err(Error::Replay)
+                })
+                .await?;
+            self.index = resolved.index;
+            self.notifications = resolved
+                .notifications
+                .into_iter()
+                .map(|(event, _)| event)
+                .collect();
+            self.entries.drain(..count);
+        }
+    }
+}

@@ -9,6 +9,8 @@ mod chain_events;
 mod leave;
 #[path = "funding_service/mutual.rs"]
 mod mutual;
+#[path = "funding_service/reconnect.rs"]
+mod reconnect;
 #[path = "funding_service/recovery.rs"]
 mod recovery;
 #[path = "funding_service/reestablish.rs"]
@@ -83,6 +85,7 @@ enum Case {
     AdjustmentPreparation,
     ReestablishChecks,
     RecoveryReplay,
+    Reconnect(reconnect::Case),
     AdjustmentFlow,
     Leave(leave::Case),
     AdjustmentFailure(adjustment_flow::Failure),
@@ -104,6 +107,26 @@ async fn reestablish_checks_bind_real_chain_pool_and_offchain_signatures() {
 #[tokio::test]
 async fn recovery_owner_restores_cache_pages_history_and_retains_backpressure() {
     run(Case::RecoveryReplay).await;
+}
+#[tokio::test]
+async fn reconnect_restart_authenticates_noise_and_resumes_signed_updates() {
+    run(Case::Reconnect(reconnect::Case::Pair)).await;
+}
+#[tokio::test]
+async fn reconnect_restart_retains_listener_and_report_order_across_stop() {
+    run(Case::Reconnect(reconnect::Case::Stopped)).await;
+}
+#[tokio::test]
+async fn reconnect_restart_replays_registration_gap_before_handoff() {
+    run(Case::Reconnect(reconnect::Case::Gap)).await;
+}
+#[tokio::test]
+async fn reconnect_rejected_ack_preserves_recoverable_cache_ownership() {
+    run(Case::Reconnect(reconnect::Case::BadAck)).await;
+}
+#[tokio::test]
+async fn reconnect_rejects_rolled_back_recovery_before_token_rotation() {
+    run(Case::Reconnect(reconnect::Case::Rollback)).await;
 }
 #[tokio::test]
 async fn leave_postpones_mutual_close_and_force_progress() {
@@ -424,6 +447,7 @@ async fn run(case: Case) {
             | Case::ClosedZombie
             | Case::ReestablishChecks
             | Case::RecoveryReplay
+            | Case::Reconnect(_)
             | Case::AdjustmentPreparation
             | Case::Leave(_)
             | Case::AdjustmentFlow
@@ -542,6 +566,8 @@ async fn run(case: Case) {
                     reestablish::checks(&handle, &network, a, b, a_client, b_client).await;
                 } else if matches!(case, Case::RecoveryReplay) {
                     recovery::run(&handle, &database, &network, a, b).await;
+                } else if let Case::Reconnect(which) = case {
+                    reconnect::run(which, &handle, &database, &network, a, b).await;
                 } else if let Case::Leave(which) = case {
                     leave::run(which, &handle, &network, a, b, a_client, b_client).await;
                 } else if matches!(case, Case::AdjustmentFlow) {
