@@ -23,6 +23,63 @@ pub(super) async fn run(
         .ledger_snapshot();
     let before = state.serialize(Default::default()).unwrap();
     let pinned = database.view().unwrap().canonical_key(1).unwrap().unwrap();
+    // Native settlement skips the expected adjustment callback and ledger check;
+    // successful metadata still describes the explicitly selected old header.
+    let settle = ae_tx::channels::ChannelTransaction::new(
+        ae_tx::channels::Operation::Settle {
+            channel: [255; 32],
+            from: payer().public_key(),
+            initiator_amount: 1.into(),
+            responder_amount: 2.into(),
+        },
+        99.into(),
+        0.into(),
+        0.into(),
+        Default::default(),
+    )
+    .unwrap();
+    let settle = Arc::new(SignedTransaction::new(
+        ae_tx::Transaction::new(ae_tx::TransactionLeaf::Channel(Box::new(settle))),
+        vec![],
+    ));
+    for kind in [Change::Deposit, Change::Withdraw] {
+        let checked = handle
+            .execute_channel_update(
+                genesis,
+                execution::Input {
+                    state: state.clone(),
+                    updates: Arc::from([]),
+                    channel,
+                    reserve: 10.into(),
+                    block: Block::Hash(pinned),
+                },
+                execution::Action::CheckAdjustment {
+                    kind,
+                    signed: settle.clone(),
+                    bounds: ae_chain::channel::pin::Bounds {
+                        not_newer_than: 0.into(),
+                        not_older_than: 100.into(),
+                    },
+                },
+                Default::default(),
+                deadline(),
+            )
+            .await
+            .unwrap();
+        assert!(matches!(checked.outcome, execution::Outcome::Checked));
+        assert_eq!(checked.block, pinned);
+        assert_eq!(checked.height, 1);
+        assert_eq!(
+            checked.protocol as u32,
+            database
+                .view()
+                .unwrap()
+                .require_header(pinned)
+                .unwrap()
+                .common()
+                .version
+        );
+    }
     let mut input = Input {
         kind: Change::Deposit,
         channel,

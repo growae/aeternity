@@ -9,6 +9,10 @@ pub enum State {
     SigningContract,
     SigningAck,
     SigningSolo(Tag),
+    SigningAdjustment(crate::adjustment::Kind, bool),
+    AdjustmentHalf(crate::adjustment::Kind),
+    AdjustmentDepth(crate::adjustment::Kind),
+    AdjustmentLocked(crate::adjustment::Kind),
     SigningShutdown,
     SigningShutdownAck,
     MutualClosing,
@@ -54,6 +58,11 @@ impl State {
     pub fn name(self) -> &'static str {
         match self {
             Self::Open => "open",
+            Self::AdjustmentHalf(crate::adjustment::Kind::Deposit) => "dep_half_signed",
+            Self::AdjustmentHalf(crate::adjustment::Kind::Withdraw) => "wdraw_half_signed",
+            Self::AdjustmentDepth(_) => "awaiting_locked",
+            Self::AdjustmentLocked(crate::adjustment::Kind::Deposit) => "dep_signed",
+            Self::AdjustmentLocked(crate::adjustment::Kind::Withdraw) => "wdraw_signed",
             Self::AwaitingAck => "awaiting_update_ack",
             Self::Closing => "channel_closing",
             Self::Closed => "channel_closed",
@@ -65,7 +74,11 @@ impl State {
     pub fn ongoing(self) -> bool {
         matches!(
             self,
-            Self::SigningContract
+            Self::SigningAdjustment(_, _)
+                | Self::AdjustmentHalf(_)
+                | Self::AdjustmentDepth(_)
+                | Self::AdjustmentLocked(_)
+                | Self::SigningContract
                 | Self::SigningAck
                 | Self::SigningSolo(_)
                 | Self::AwaitingAck
@@ -86,7 +99,11 @@ impl State {
             }
             // Native fallback clears error_msg_type before timeout recovery
             // (which supplies no explicit msg_type), suppressing the peer send.
-            Self::SigningContract
+            Self::SigningAdjustment(_, _)
+            | Self::AdjustmentHalf(_)
+            | Self::AdjustmentDepth(_)
+            | Self::AdjustmentLocked(_)
+            | Self::SigningContract
             | Self::SigningAck
             | Self::SigningSolo(_)
             | Self::AwaitingAck
@@ -103,7 +120,9 @@ impl State {
             | Self::SigningSolo(_)
             | Self::SigningShutdownAck
             | Self::MutualClosed => PeerUpdate::Postpone,
-            Self::MutualClosing => PeerUpdate::ProtocolError,
+            Self::MutualClosing | Self::AdjustmentDepth(_) | Self::AdjustmentLocked(_) => {
+                PeerUpdate::ProtocolError
+            }
             Self::Closing | Self::Closed => PeerUpdate::Discard,
             _ => PeerUpdate::Conflict,
         }
@@ -111,12 +130,16 @@ impl State {
     pub fn local_update(self) -> LocalUpdate {
         match self {
             Self::Open => LocalUpdate::Begin,
-            Self::SigningSolo(_) | Self::SigningShutdownAck | Self::MutualClosing => {
-                LocalUpdate::Postpone
-            }
-            Self::SigningContract | Self::SigningAck | Self::SigningShutdown => {
-                LocalUpdate::Conflict
-            }
+            Self::SigningTransfer
+            | Self::AwaitingAck
+            | Self::AdjustmentDepth(_)
+            | Self::SigningSolo(_)
+            | Self::SigningShutdownAck
+            | Self::MutualClosing => LocalUpdate::Postpone,
+            Self::SigningAdjustment(_, _)
+            | Self::SigningContract
+            | Self::SigningAck
+            | Self::SigningShutdown => LocalUpdate::Conflict,
             _ => LocalUpdate::UnknownRequest,
         }
     }
@@ -125,6 +148,9 @@ impl State {
             Self::SigningTransfer | Self::SigningContract => Some(Tag::Update),
             Self::SigningAck => Some(Tag::UpdateAck),
             Self::SigningSolo(tag) => Some(tag),
+            Self::SigningAdjustment(kind, peer) => {
+                Some(if peer { kind.created_tag() } else { kind.tag() })
+            }
             Self::SigningShutdown => Some(Tag::Shutdown),
             Self::SigningShutdownAck => Some(Tag::ShutdownAck),
             _ => None,
@@ -132,7 +158,11 @@ impl State {
     }
 }
 pub fn signing_error_respond(tag: Tag, code: u16) -> bool {
-    !matches!(tag, Tag::Update | Tag::Shutdown) || code == 2 || code == 5
+    !matches!(
+        tag,
+        Tag::Update | Tag::Shutdown | Tag::Deposit | Tag::Withdraw
+    ) || code == 2
+        || code == 5
 }
 
 #[cfg(test)]

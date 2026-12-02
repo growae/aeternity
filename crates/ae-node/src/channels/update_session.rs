@@ -17,6 +17,7 @@ use ae_types::{AccountPublicKey, Hash256, Unsigned};
 use std::sync::{Arc, Weak};
 use tokio::time::Instant;
 
+pub(super) mod adjustment;
 mod chain;
 pub(super) mod mutual;
 mod solo;
@@ -49,6 +50,9 @@ pub enum Error {
     Unilateral(Box<super::unilateral::Error>),
     ForceProgress(Box<super::force_progress::Error>),
     Mutual(Box<super::mutual::Error>),
+    Adjustment(Box<super::adjustment::Error>),
+    AdjustmentOuter,
+    AdjustmentFatal,
 }
 #[derive(Clone, Default)]
 pub struct Config {
@@ -72,6 +76,10 @@ pub enum Phase {
     MutualClosing,
     MutualClosed,
     MutualWork,
+    AdjustmentHalf,
+    AdjustmentDepth,
+    AdjustmentLocked,
+    AdjustmentWork,
 }
 #[derive(Debug)]
 pub struct Prepared {
@@ -113,6 +121,7 @@ pub struct Session {
     pending: Option<Pending>,
     solo: Option<solo::Pending>,
     mutual: Option<mutual::Pending>,
+    adjustment: Option<adjustment::Pending>,
     recovery: Option<Recovery>,
     chain_pending: Option<chain::Pending>,
     lifecycle: chain::Lifecycle,
@@ -176,6 +185,7 @@ impl Established {
             pending: None,
             solo: None,
             mutual: None,
+            adjustment: None,
             recovery: None,
             chain_pending: None,
             lifecycle: chain::Lifecycle::Open,
@@ -221,13 +231,14 @@ impl Session {
     pub(super) fn discard_pending(&mut self) -> Result<(), Error> {
         if matches!(
             self.phase(),
-            Phase::Committing | Phase::Submitting | Phase::MutualWork
+            Phase::Committing | Phase::Submitting | Phase::MutualWork | Phase::AdjustmentWork
         ) {
             return Err(Error::AlreadyAccepted);
         }
         self.pending = None;
         self.solo = None;
         self.mutual = None;
+        self.adjustment = None;
         self.recovery = None;
         self.established.reports.abort_signing();
         Ok(())
@@ -243,6 +254,9 @@ impl Session {
     }
     pub(super) fn flow(&self) -> Option<ae_channels::updates::flow::State> {
         use ae_channels::updates::flow::State;
+        if let Some(p) = self.adjustment.as_ref().filter(|p| p.active) {
+            return p.flow();
+        }
         if let Some(p) = self.mutual.as_ref().filter(|p| p.active) {
             return p.flow();
         }
@@ -273,6 +287,9 @@ impl Session {
         }
     }
     pub(super) fn signing_action(&self) -> Option<signing::Action> {
+        if let Some(p) = self.adjustment.as_ref().filter(|p| p.active) {
+            return p.action;
+        }
         if let Some(p) = self.mutual.as_ref().filter(|p| p.active) {
             return p.action;
         }
@@ -380,6 +397,9 @@ impl Session {
         if self.recovery.is_some() {
             return Phase::Recovering;
         }
+        if let Some(p) = self.adjustment.as_ref().filter(|p| p.active) {
+            return p.phase();
+        }
         if let Some(p) = self.mutual.as_ref().filter(|p| p.active) {
             return p.phase();
         }
@@ -418,6 +438,9 @@ impl Session {
         &mut self.established.reports
     }
     pub fn request(&self) -> Option<&Arc<signing::Request>> {
+        if let Some(p) = self.adjustment.as_ref().filter(|p| p.active) {
+            return Some(&p.request);
+        }
         if let Some(p) = self.mutual.as_ref().filter(|p| p.active) {
             return Some(&p.request);
         }
@@ -521,12 +544,16 @@ impl Session {
         });
         self.solo = None;
         self.mutual = None;
+        self.adjustment = None;
         self.resume_preparation(deadline).await
     }
     pub async fn resume_preparation(&mut self, deadline: Instant) -> Result<Prepared, Error> {
         self.check(deadline)?;
         if self.phase() != Phase::AwaitingSignature {
             return Err(Error::Phase);
+        }
+        if self.adjustment.as_ref().is_some_and(|p| p.active) {
+            return self.resume_adjustment_preparation(deadline).await;
         }
         if self.mutual.as_ref().is_some_and(|p| p.active) {
             return self.resume_mutual_preparation(deadline).await;
@@ -599,6 +626,11 @@ impl Session {
         deadline: Instant,
     ) -> Result<(), Error> {
         self.check(deadline)?;
+        if self.adjustment.as_ref().is_some_and(|p| p.active) {
+            return self
+                .submit_adjustment_signature(tag, signed, deadline)
+                .await;
+        }
         if self.mutual.as_ref().is_some_and(|p| p.active) {
             return self.submit_mutual_signature(tag, signed, deadline).await;
         }
@@ -701,6 +733,74 @@ impl Session {
             return Err(Error::Binding);
         }
         match frame.message().map_err(Error::Codec)? {
+            codec::Message::DepositCreated(m) => {
+                self.receive_adjustment_created(
+                    ae_channels::adjustment::Kind::Deposit,
+                    &m,
+                    deadline,
+                )
+                .await?;
+                Ok(true)
+            }
+            codec::Message::WithdrawCreated(m) => {
+                self.receive_adjustment_created(
+                    ae_channels::adjustment::Kind::Withdraw,
+                    &m,
+                    deadline,
+                )
+                .await?;
+                Ok(true)
+            }
+            codec::Message::DepositSigned(m) => {
+                self.receive_adjustment_signed(
+                    ae_channels::adjustment::Kind::Deposit,
+                    &m,
+                    deadline,
+                )
+                .await?;
+                Ok(true)
+            }
+            codec::Message::WithdrawSigned(m) => {
+                self.receive_adjustment_signed(
+                    ae_channels::adjustment::Kind::Withdraw,
+                    &m,
+                    deadline,
+                )
+                .await?;
+                Ok(true)
+            }
+            codec::Message::DepositLocked(m) => {
+                self.receive_adjustment_locked(
+                    ae_channels::adjustment::Kind::Deposit,
+                    &m,
+                    deadline,
+                )
+                .await?;
+                Ok(true)
+            }
+            codec::Message::WithdrawLocked(m) => {
+                self.receive_adjustment_locked(
+                    ae_channels::adjustment::Kind::Withdraw,
+                    &m,
+                    deadline,
+                )
+                .await?;
+                Ok(true)
+            }
+            codec::Message::DepositError(m) => {
+                self.receive_adjustment_error(ae_channels::adjustment::Kind::Deposit, &m, deadline)
+                    .await?;
+                Ok(true)
+            }
+            codec::Message::WithdrawError(m) => {
+                self.receive_adjustment_error(
+                    ae_channels::adjustment::Kind::Withdraw,
+                    &m,
+                    deadline,
+                )
+                .await?;
+                Ok(true)
+            }
             codec::Message::Shutdown(message) => {
                 self.receive_shutdown(&message, deadline).await?;
                 Ok(true)
@@ -968,6 +1068,10 @@ impl Session {
     ) -> Result<(), Error> {
         self.check(deadline)?;
         if self.phase() == Phase::Committing
+            || self
+                .adjustment
+                .as_ref()
+                .is_some_and(adjustment::Pending::accepted_work)
             || self.solo.as_ref().is_some_and(solo::Pending::accepted_work)
             || self
                 .mutual
@@ -988,6 +1092,7 @@ impl Session {
             self.pending = None;
             self.solo = None;
             self.mutual = None;
+            self.adjustment = None;
             self.established.reports.abort_signing();
             self.recovery = Some(Recovery {
                 kind,

@@ -32,6 +32,103 @@ fn kind(v: &Value) -> Kind {
 fn wide(n: usize) -> Unsigned {
     Unsigned::from_field_bytes(&(num_bigint::BigUint::from(1u8) << n).to_bytes_be()).unwrap()
 }
+#[test]
+fn native_incoming_and_settlement_response_ordering_matches() {
+    use crate::updates::flow::{LocalUpdate, State as Flow};
+    let data: Value = serde_json::from_str(include_str!(
+        "../../tests/fixtures/erlang_channel_adjustment_checks.json"
+    ))
+    .unwrap();
+    let state = State::deserialize(
+        &bytes(&data["state"]),
+        Default::default(),
+        Default::default(),
+    )
+    .unwrap();
+    let network = ae_protocol::NetworkProfile::mainnet();
+    let config = transactions::Config::primitives(&network);
+    let trees = ae_state::Trees {
+        accounts: Default::default(),
+        calls: Default::default(),
+        channels: Default::default(),
+        contracts: Default::default(),
+        names: Default::default(),
+        oracles: Default::default(),
+    };
+    let protocol = 8u32.try_into().unwrap();
+    let context = Context::transaction(50, protocol);
+    let execution = state::Execution {
+        onchain: &trees,
+        context: &context,
+        reserve: &7.into(),
+        config: &config,
+    };
+    let rows = data["incoming"].as_array().unwrap();
+    assert_eq!(rows.len(), 240);
+    let mut incoming_decode_rejections = 0;
+    for row in rows {
+        let kind = kind(&row["expected"]);
+        let signed = match Signed::decode(&bytes(&row["new"])) {
+            Err(ae_tx::Error::NotAllowedToPayFor(TransactionKind::ChannelOffchain)) => {
+                assert_eq!(row["kind"], "offchain");
+                assert_eq!(row["result"], kind.wrong_kind().native());
+                incoming_decode_rejections += 1;
+                continue;
+            }
+            other => other.unwrap(),
+        };
+        let changes: Vec<_> = row["updates"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|u| Update::decode(&bytes(u)).unwrap())
+            .collect();
+        let actual = match incoming(kind, &signed, &state, key(9).0) {
+            Err(error) => error.native(),
+            Ok(false) => "ok",
+            Ok(true) => match state.check_update(&signed, &changes, key(9).0, protocol, &execution)
+            {
+                Ok(()) => "ok",
+                Err(state::Error::Rejected(reason)) => reason,
+                Err(other) => panic!("{other:?}"),
+            },
+        };
+        assert_eq!(actual, row["result"], "{row}");
+    }
+    assert_eq!(incoming_decode_rejections, 24);
+    let rows = data["expected"].as_array().unwrap();
+    assert_eq!(rows.len(), 240);
+    let mut expected_decode_rejections = 0;
+    for row in rows {
+        let old = Signed::decode(&bytes(&row["old"])).unwrap();
+        let new = match Signed::decode(&bytes(&row["new"])) {
+            Err(ae_tx::Error::NotAllowedToPayFor(TransactionKind::ChannelOffchain)) => {
+                assert_eq!(row["kind"], "offchain");
+                assert_eq!(row["result"], "undef");
+                expected_decode_rejections += 1;
+                continue;
+            }
+            other => other.unwrap(),
+        };
+        let result =
+            expected(kind(&row["expected"]), &new, &old).map_or_else(|e| e.native(), |_| "ok");
+        assert_eq!(result, row["result"], "{row}");
+    }
+    assert_eq!(expected_decode_rejections, 24);
+    let rows = data["transitions"].as_array().unwrap();
+    assert_eq!(rows.len(), 6);
+    for row in rows {
+        let flow = if row["kind"] == "transfer" {
+            Flow::SigningTransfer
+        } else {
+            Flow::AwaitingAck
+        };
+        assert_eq!(flow.local_update(), LocalUpdate::Postpone);
+        assert_eq!(row["result"]["action"], "keep");
+        assert_eq!(row["result"]["next"], flow.name());
+        assert_eq!(row["result"]["postpone"], true);
+    }
+}
 fn ledger_error(e: state::Error, account: AccountPublicKey) -> &'static str {
     match e {
         state::Error::Execution(e) => match *e {
@@ -56,6 +153,117 @@ fn ledger_error(e: state::Error, account: AccountPublicKey) -> &'static str {
         },
         e => panic!("{e:?}"),
     }
+}
+#[test]
+fn native_adjustment_timeouts_conflicts_and_signing_rejections_match() {
+    use crate::{
+        noise::Role,
+        updates::flow::{LocalUpdate, PeerUpdate, State as Flow, Timeout, signing_error_respond},
+    };
+    let data: Value = serde_json::from_str(include_str!(
+        "../../tests/fixtures/erlang_channel_adjustment_flow.json"
+    ))
+    .unwrap();
+    let rows = data["flow"].as_array().unwrap();
+    assert_eq!(rows.len(), 176);
+    let mut compared = 0;
+    for row in rows {
+        let kind = kind(&row["kind"]);
+        let flow = match row["stage"].as_str().unwrap() {
+            "local_sign" => Flow::SigningAdjustment(kind, false),
+            "peer_sign" => Flow::SigningAdjustment(kind, true),
+            "half" => Flow::AdjustmentHalf(kind),
+            "locked_wait" => Flow::AdjustmentDepth(kind),
+            "peer_lock" => Flow::AdjustmentLocked(kind),
+            _ => panic!(),
+        };
+        assert!(flow.ongoing());
+        let result = &row["result"];
+        let peer = result["peer"].as_array().unwrap();
+        let event = row["event"].as_str().unwrap();
+        let conflict = || {
+            assert_eq!(result["action"], "next", "{row}");
+            assert_eq!(result["next"], "open", "{row}");
+            assert_eq!(result["messages"][0]["report"]["tag"], "conflict", "{row}");
+            assert_eq!(result["messages"][0]["report"]["info"]["round"], 1, "{row}");
+        };
+        let conflict_code = || {
+            result["messages"][0]["report"]["info"]["error_code"]
+                .as_u64()
+                .unwrap()
+        };
+        match event {
+            "timeout" => {
+                let role = if row["role"] == "initiator" {
+                    Role::Initiator
+                } else {
+                    Role::Responder
+                };
+                assert_eq!(
+                    flow.timeout(role, row["keep_running"].as_bool().unwrap()),
+                    Timeout::Recover { respond: false }
+                );
+                conflict();
+                assert_eq!(conflict_code(), 3);
+                assert!(peer.is_empty());
+            }
+            "peer_update" | "peer_deposit" | "peer_withdraw" => match flow.peer_update() {
+                PeerUpdate::Conflict => {
+                    conflict();
+                    assert_eq!(conflict_code(), 2);
+                    let tag = match event {
+                        "peer_update" => "update_error",
+                        "peer_deposit" => "dep_error",
+                        _ => "wdraw_error",
+                    };
+                    assert_eq!(peer[0]["tag"], tag);
+                    assert_eq!(peer[0]["message"]["error_code"], 2);
+                }
+                PeerUpdate::ProtocolError => {
+                    assert_eq!(result["action"], "stop");
+                    assert_eq!(result["next"], "protocol_error");
+                    assert!(peer.is_empty());
+                }
+                other => panic!("{other:?}: {row}"),
+            },
+            "local_update" | "local_adjustment" => match flow.local_update() {
+                LocalUpdate::Conflict => {
+                    conflict();
+                    assert_eq!(conflict_code(), 2);
+                    assert_eq!(
+                        peer[0]["tag"],
+                        if kind == Kind::Deposit {
+                            "dep_error"
+                        } else {
+                            "wdraw_error"
+                        }
+                    );
+                }
+                LocalUpdate::Postpone | LocalUpdate::UnknownRequest => {
+                    assert_eq!(result["action"], "keep");
+                    assert_eq!(result["next"], flow.name());
+                    assert_eq!(
+                        result["postpone"],
+                        flow.local_update() == LocalUpdate::Postpone
+                    );
+                    assert!(peer.is_empty());
+                }
+                other => panic!("{other:?}: {row}"),
+            },
+            "signed_error" => {
+                conflict();
+                let code = row["code"].as_u64().unwrap() as u16;
+                assert_eq!(conflict_code(), u64::from(code));
+                assert_eq!(
+                    signing_error_respond(flow.signing_tag().unwrap(), code),
+                    !peer.is_empty()
+                );
+            }
+            _ => continue,
+        }
+        compared += 1;
+    }
+    assert_eq!(compared, 106);
 }
 #[test]
 fn native_adjustment_preparation_matches_ledger_roots_fees_reserves_and_all_protocols() {

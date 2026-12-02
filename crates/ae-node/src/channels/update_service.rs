@@ -87,6 +87,7 @@ impl Ticket {
     }
 }
 enum Kind {
+    Adjustment(Box<super::adjustment::Command>),
     Mutual {
         options: ae_channels::mutual::Options,
         block: updates::Block,
@@ -140,6 +141,36 @@ pub struct Handle {
     call_bytes: usize,
 }
 impl Handle {
+    pub fn adjustment(
+        &self,
+        command: super::adjustment::Command,
+        deadline: Instant,
+    ) -> Result<Ticket, CommandError> {
+        if !super::unilateral::bounded(&command.options)
+            || command.amount.as_bytes().len() > 4096
+            || command.metadata.len() > 1023
+        {
+            return Err(CommandError::Capacity);
+        }
+        let weight = command
+            .metadata
+            .iter()
+            .fold(command.amount.as_bytes().len(), |n, data| {
+                n.saturating_add(data.len())
+                    .saturating_add(std::mem::size_of::<Update>())
+            });
+        if weight > (1 << 20) {
+            return Err(CommandError::Capacity);
+        }
+        if let updates::Block::Policy(policy) = &command.block {
+            policy.normalize().map_err(|_| CommandError::Capacity)?;
+        }
+        self.command(
+            Kind::Adjustment(Box::new(command)),
+            (2 << 20) + 32768,
+            deadline,
+        )
+    }
     pub fn mutual_close(
         &self,
         options: ae_channels::mutual::Options,
@@ -630,6 +661,7 @@ impl Driver {
                 Phase::HandlingChain => self.session.resume_chain(self.deadline()).await,
                 Phase::Submitting => self.session.resume_solo(self.deadline()).await,
                 Phase::MutualWork => self.session.resume_mutual(self.deadline()).await,
+                Phase::AdjustmentWork => self.session.resume_adjustment(self.deadline()).await,
                 Phase::Committing => self.session.resume_commit(self.deadline()).await,
                 Phase::Recovering => self.session.resume_recovery(self.deadline()).await,
                 Phase::AwaitingSignature => {
@@ -675,7 +707,11 @@ impl Driver {
                 | Phase::Closing
                 | Phase::Closed
                 | Phase::Stopped => return Ok(None),
-                Phase::MutualClosing | Phase::MutualClosed => return Ok(None),
+                Phase::MutualClosing
+                | Phase::MutualClosed
+                | Phase::AdjustmentHalf
+                | Phase::AdjustmentDepth
+                | Phase::AdjustmentLocked => return Ok(None),
             };
             match result {
                 Ok(()) => {
@@ -685,6 +721,7 @@ impl Driver {
                             | Phase::Recovering
                             | Phase::Submitting
                             | Phase::MutualWork
+                            | Phase::AdjustmentWork
                     ) {
                         continue;
                     }
@@ -710,6 +747,12 @@ impl Driver {
     async fn run(mut self) -> Result<Outcome, Error> {
         loop {
             if let Some(error) = self.settle_internal().await? {
+                if matches!(
+                    error,
+                    round::Error::AdjustmentOuter | round::Error::AdjustmentFatal
+                ) {
+                    return Err(Error::ProtocolError);
+                }
                 return Ok(self.handoff(Reason::Operational { error, event: None }));
             }
             if let Some(reason) = self.session.stopped() {
@@ -799,6 +842,44 @@ impl Driver {
                     }
                     let deadline = command.deadline.min(self.deadline());
                     match &command.kind {
+                        Kind::Adjustment(input) => match state.local_update() {
+                            flow::LocalUpdate::Begin => {
+                                let result = self
+                                    .session
+                                    .prepare_adjustment(input.as_ref().clone(), deadline)
+                                    .await
+                                    .map(Reply::Prepared)
+                                    .map_err(|e| match &e {
+                                        round::Error::Adjustment(e)
+                                            if matches!(
+                                                e.as_ref(),
+                                                super::adjustment::Error::UnknownRequest
+                                            ) =>
+                                        {
+                                            CommandError::UnknownRequest
+                                        }
+                                        _ => CommandError::Round(Box::new(e)),
+                                    });
+                                Self::answer(command, result);
+                            }
+                            flow::LocalUpdate::Conflict => {
+                                Self::answer(command, Ok(Reply::Conflict));
+                                self.session
+                                    .stage_recovery(
+                                        2,
+                                        true,
+                                        state.signing_tag().map_or(PeerKind::Update, signing_kind),
+                                        self.deadline(),
+                                    )
+                                    .map_err(|e| Error::Round(Box::new(e)))?;
+                            }
+                            flow::LocalUpdate::Postpone => {
+                                self.postpone(state, Input::Command(command))?
+                            }
+                            flow::LocalUpdate::UnknownRequest => {
+                                Self::answer(command, Err(CommandError::UnknownRequest))
+                            }
+                        },
                         Kind::Mutual { options, block } => {
                             let result = self
                                 .session
@@ -869,7 +950,13 @@ impl Driver {
                             }
                         },
                         Kind::Signature { tag, signed } => {
-                            if state == State::MutualClosing {
+                            if matches!(
+                                state,
+                                State::MutualClosing
+                                    | State::AdjustmentHalf(_)
+                                    | State::AdjustmentDepth(_)
+                                    | State::AdjustmentLocked(_)
+                            ) {
                                 Self::answer(command, Ok(Reply::Done));
                                 return Err(Error::ProtocolError);
                             }
@@ -887,7 +974,13 @@ impl Driver {
                             }
                         }
                         Kind::Rejection { tag, code } => {
-                            if state == State::MutualClosing {
+                            if matches!(
+                                state,
+                                State::MutualClosing
+                                    | State::AdjustmentHalf(_)
+                                    | State::AdjustmentDepth(_)
+                                    | State::AdjustmentLocked(_)
+                            ) {
                                 Self::answer(command, Ok(Reply::Done));
                                 return Err(Error::ProtocolError);
                             }
@@ -943,6 +1036,12 @@ impl Driver {
                             return Ok(self.handoff(Reason::Event(funding::Event::Chain(event))));
                         }
                         Err(error) => {
+                            if matches!(
+                                error,
+                                round::Error::AdjustmentOuter | round::Error::AdjustmentFatal
+                            ) {
+                                return Err(Error::ProtocolError);
+                            }
                             return Ok(self.handoff(Reason::Operational {
                                 error,
                                 event: Some(funding::Event::Chain(event)),
@@ -992,16 +1091,17 @@ impl Driver {
                                     .map_err(|e| Error::Round(Box::new(e)))?;
                                 continue;
                             }
-                            flow::PeerUpdate::Accept if kind != PeerKind::Update => {
-                                return Ok(self.handoff(Reason::Event(funding::Event::Peer(frame))));
-                            }
                             _ => (),
                         }
                     }
                     let shutdown = matches!(message, codec::Message::Shutdown(_));
                     let mutual_ack = matches!(message, codec::Message::ShutdownAck(_));
                     let mutual_error = matches!(message, codec::Message::ShutdownError(_));
-                    if shutdown && matches!(state, State::Open | State::Closing)
+                    if shutdown
+                        && matches!(
+                            state,
+                            State::Open | State::Closing | State::AdjustmentLocked(_)
+                        )
                         || mutual_ack && state == State::MutualClosing
                         || mutual_error
                             && matches!(state, State::MutualClosing | State::MutualClosed)
@@ -1046,6 +1146,87 @@ impl Driver {
                         }
                         continue;
                     }
+                    let adjustment = match message {
+                        codec::Message::DepositCreated(_)
+                        | codec::Message::DepositSigned(_)
+                        | codec::Message::DepositLocked(_)
+                        | codec::Message::DepositError(_) => {
+                            Some(ae_channels::adjustment::Kind::Deposit)
+                        }
+                        codec::Message::WithdrawCreated(_)
+                        | codec::Message::WithdrawSigned(_)
+                        | codec::Message::WithdrawLocked(_)
+                        | codec::Message::WithdrawError(_) => {
+                            Some(ae_channels::adjustment::Kind::Withdraw)
+                        }
+                        _ => None,
+                    };
+                    if matches!(state, State::AdjustmentDepth(_))
+                        && matches!(
+                            message,
+                            codec::Message::DepositLocked(_) | codec::Message::WithdrawLocked(_)
+                        )
+                    {
+                        self.postpone(state, Input::Peer(frame))?;
+                        continue;
+                    }
+                    if let Some(adjustment) = adjustment {
+                        let signed = matches!(
+                            message,
+                            codec::Message::DepositSigned(_) | codec::Message::WithdrawSigned(_)
+                        );
+                        let rejection = matches!(
+                            message,
+                            codec::Message::DepositError(_) | codec::Message::WithdrawError(_)
+                        );
+                        let locked = matches!(
+                            message,
+                            codec::Message::DepositLocked(_) | codec::Message::WithdrawLocked(_)
+                        );
+                        let eligible = state == State::Open && kind.is_some()
+                            || state == State::AdjustmentHalf(adjustment) && (signed || rejection)
+                            || state == State::AdjustmentDepth(adjustment) && rejection
+                            || state == State::AdjustmentLocked(adjustment) && locked;
+                        if eligible {
+                            if let Err(error) = self.session.receive(&frame, self.deadline()).await
+                            {
+                                if retryable(&error) {
+                                    if !matches!(
+                                        self.session.phase(),
+                                        Phase::AdjustmentWork
+                                            | Phase::AwaitingSignature
+                                            | Phase::Recovering
+                                    ) {
+                                        self.queued.push_front(funding::Event::Peer(frame));
+                                        tokio::time::sleep(Duration::from_millis(1)).await;
+                                    }
+                                    continue;
+                                }
+                                if matches!(
+                                    error,
+                                    round::Error::AdjustmentOuter | round::Error::AdjustmentFatal
+                                ) {
+                                    return Err(Error::ProtocolError);
+                                }
+                                if !rejection && !locked && round::adjustment::semantic(&error) {
+                                    self.session
+                                        .stage_recovery(
+                                            2,
+                                            true,
+                                            adjustment.peer_kind(),
+                                            self.deadline(),
+                                        )
+                                        .map_err(|e| Error::Round(Box::new(e)))?;
+                                    continue;
+                                }
+                                return Ok(self.handoff(Reason::Operational {
+                                    error,
+                                    event: Some(funding::Event::Peer(frame)),
+                                }));
+                            }
+                            continue;
+                        }
+                    }
                     let update = kind == Some(PeerKind::Update);
                     let ack = matches!(message, codec::Message::UpdateAck(_));
                     let rejection = matches!(message, codec::Message::UpdateError(_));
@@ -1071,7 +1252,13 @@ impl Driver {
                     {
                         continue;
                     }
-                    if state == State::MutualClosing {
+                    if matches!(
+                        state,
+                        State::MutualClosing
+                            | State::AdjustmentHalf(_)
+                            | State::AdjustmentDepth(_)
+                            | State::AdjustmentLocked(_)
+                    ) {
                         return Err(Error::ProtocolError);
                     }
                     if state.passive() {
@@ -1094,6 +1281,10 @@ impl Driver {
                             | codec::Message::UpdateError(_)
                             | codec::Message::DepositError(_)
                             | codec::Message::WithdrawError(_)
+                            | codec::Message::DepositSigned(_)
+                            | codec::Message::WithdrawSigned(_)
+                            | codec::Message::DepositLocked(_)
+                            | codec::Message::WithdrawLocked(_)
                             | codec::Message::FundingLocked { .. }
                             | codec::Message::FundingSigned(_)
                     ) {
@@ -1112,6 +1303,12 @@ fn polling_timeout(error: &round::Error) -> bool {
 fn retryable(error: &round::Error) -> bool {
     match error {
         round::Error::Timeout => true,
+        round::Error::Adjustment(e) => match e.as_ref() {
+            super::adjustment::Error::Timeout
+            | super::adjustment::Error::Inputs(super::inputs::Error::Timeout) => true,
+            super::adjustment::Error::Execution(e) => matches!(e.as_ref(), updates::Error::Timeout),
+            _ => false,
+        },
         round::Error::Mutual(e) => matches!(
             e.as_ref(),
             super::mutual::Error::Timeout
@@ -1139,10 +1336,11 @@ fn retryable(error: &round::Error) -> bool {
     }
 }
 fn signing_kind(tag: signing::Tag) -> PeerKind {
-    if matches!(tag, signing::Tag::Shutdown | signing::Tag::ShutdownAck) {
-        PeerKind::Shutdown
-    } else {
-        PeerKind::Update
+    match tag {
+        signing::Tag::Shutdown | signing::Tag::ShutdownAck => PeerKind::Shutdown,
+        signing::Tag::Deposit | signing::Tag::DepositCreated => PeerKind::Deposit,
+        signing::Tag::Withdraw | signing::Tag::WithdrawCreated => PeerKind::Withdraw,
+        _ => PeerKind::Update,
     }
 }
 fn signature_rejection(error: &round::Error) -> Option<&'static str> {

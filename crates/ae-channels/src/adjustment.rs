@@ -15,6 +15,18 @@ pub enum Kind {
     Withdraw,
 }
 impl Kind {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Deposit => "deposit",
+            Self::Withdraw => "withdraw",
+        }
+    }
+    pub fn peer_kind(self) -> crate::updates::flow::PeerKind {
+        match self {
+            Self::Deposit => crate::updates::flow::PeerKind::Deposit,
+            Self::Withdraw => crate::updates::flow::PeerKind::Withdraw,
+        }
+    }
     pub fn tag(self) -> signing::Tag {
         match self {
             Self::Deposit => signing::Tag::Deposit,
@@ -162,6 +174,14 @@ pub fn expected(kind: Kind, signed: &Signed, old: &Signed) -> Result<(), updates
     let TransactionLeaf::Channel(old) = old.transaction().leaf() else {
         return Err(E::UndefinedCallback);
     };
+    if let Operation::Settle { channel, .. } = old.operation() {
+        return unilateral::flow::expected_close(
+            signed,
+            *channel,
+            TransactionKind::ChannelSettle,
+            kind.wrong_kind(),
+        );
+    }
     let (channel, round, hash) = match (kind, old.operation()) {
         (
             Kind::Deposit,
@@ -235,5 +255,42 @@ pub fn expected(kind: Kind, signed: &Signed, old: &Signed) -> Result<(), updates
     }
     Ok(())
 }
+// Native check_tx obtains the next round first and special-cases settlement
+// before the expected callback type. true requests the ordinary ledger check.
+pub fn incoming(
+    kind: Kind,
+    signed: &Signed,
+    state: &ae_execution::channels::state::State,
+    channel: [u8; 32],
+) -> Result<bool, updates::Error> {
+    let next = state
+        .latest_signed()
+        .map_err(|_| updates::Error::MissingState)?
+        .0
+        .add(&1.into());
+    let view = unilateral::flow::inner(signed);
+    if view.layer().is_some() {
+        return Err(kind.wrong_kind());
+    }
+    let TransactionLeaf::Channel(tx) = signed.transaction().leaf() else {
+        return Err(kind.wrong_kind());
+    };
+    if matches!(tx.operation(), Operation::Settle { .. }) {
+        return Ok(false);
+    }
+    let (actual, round) = match (kind, tx.operation()) {
+        (Kind::Deposit, Operation::Deposit { channel, round, .. })
+        | (Kind::Withdraw, Operation::Withdraw { channel, round, .. }) => (*channel, round),
+        _ => return Err(kind.wrong_kind()),
+    };
+    if actual != channel {
+        return Err(updates::Error::ChannelId);
+    }
+    if round != &next {
+        return Err(updates::Error::WrongRound);
+    }
+    Ok(true)
+}
+
 #[cfg(test)]
 mod tests;

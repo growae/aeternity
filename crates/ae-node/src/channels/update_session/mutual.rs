@@ -195,6 +195,7 @@ impl Session {
             .map_err(|e| Error::Client(Box::new(e)))?;
         self.pending = None;
         self.solo = None;
+        self.adjustment = None;
         self.mutual = Some(Pending::new(request.clone(), Some(action)));
         Ok(Prepared {
             request,
@@ -283,7 +284,10 @@ impl Session {
         deadline: Instant,
     ) -> Result<(), Error> {
         let closing = self.phase() == Phase::Closing;
-        if !matches!(self.phase(), Phase::Open | Phase::Closing) {
+        if !matches!(
+            self.phase(),
+            Phase::Open | Phase::Closing | Phase::AdjustmentLocked
+        ) {
             return Err(Error::Phase);
         }
         if message.channel_id != self.channel {
@@ -363,6 +367,7 @@ impl Session {
             .map_err(|_| Error::Capacity)?;
         self.pending = None;
         self.solo = None;
+        self.adjustment = None;
         self.mutual = Some(Pending::new(request, None));
         match self.resume_mutual_preparation(deadline).await {
             Err(Error::Client(e))

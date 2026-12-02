@@ -128,6 +128,7 @@ impl Session {
                 | Phase::HandlingChain
                 | Phase::Stopped
                 | Phase::MutualWork
+                | Phase::AdjustmentWork
         ) {
             return Err(Error::Phase);
         }
@@ -167,6 +168,7 @@ impl Session {
             .map_err(|e| Error::Client(Box::new(e)))?;
         self.pending = None;
         self.mutual = None;
+        self.adjustment = None;
         self.recovery = None;
         self.solo = Some(Pending {
             request: request.clone(),

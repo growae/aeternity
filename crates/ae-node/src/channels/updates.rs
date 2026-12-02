@@ -43,6 +43,11 @@ pub enum Action {
         signed: Arc<Signed>,
         bounds: pin::Bounds,
     },
+    CheckAdjustment {
+        kind: ae_channels::adjustment::Kind,
+        signed: Arc<Signed>,
+        bounds: pin::Bounds,
+    },
     Apply(Arc<Signed>),
 }
 struct Cancel(Control);
@@ -89,10 +94,13 @@ impl runtime::Handle {
             .and_then(|n| n.checked_add(base))
             .filter(|n| *n <= 128 << 20)
             .ok_or(Error::Capacity)?;
-        if let Action::Check { signed, .. } | Action::Apply(signed) = &action {
+        if let Action::Check { signed, .. }
+        | Action::CheckAdjustment { signed, .. }
+        | Action::Apply(signed) = &action
+        {
             signing::transaction_weight(signed).map_err(|_| Error::Capacity)?;
         }
-        if let Action::Check { bounds, .. } = &action
+        if let Action::Check { bounds, .. } | Action::CheckAdjustment { bounds, .. } = &action
             && (bounds.not_newer_than.as_bytes().len() > 4096
                 || bounds.not_older_than.as_bytes().len() > 4096)
         {
@@ -161,14 +169,44 @@ impl runtime::Handle {
                     ae_channels::updates::incoming(signed, &input.state, input.channel)
                         .map_err(Error::Validation)?;
                 }
+                if let Action::CheckAdjustment {
+                    kind,
+                    bounds,
+                    signed,
+                } = &action
+                {
+                    pin::check(&view, height, &hash.0, bounds).map_err(Error::Pin)?;
+                    if !ae_channels::adjustment::incoming(
+                        *kind,
+                        signed,
+                        &input.state,
+                        input.channel,
+                    )
+                    .map_err(Error::Validation)?
+                    {
+                        let selected = if hash == Hash256::ZERO { tip } else { hash };
+                        let header = view
+                            .require_header(selected)
+                            .map_err(|e| node(watch::Error::Repository(e)))?;
+                        return Ok(Executed {
+                            outcome: Outcome::Checked,
+                            block: selected,
+                            height: header.common().height,
+                            protocol: ae_protocol::Protocol::try_from(header.common().version)
+                                .map_err(|_| Error::Configuration)?,
+                        });
+                    }
+                }
                 let action = match &action {
                     Action::Prepare => chain::Action::Prepare {
                         channel: input.channel,
                     },
-                    Action::Check { signed, .. } => chain::Action::Check {
-                        signed,
-                        channel: input.channel,
-                    },
+                    Action::Check { signed, .. } | Action::CheckAdjustment { signed, .. } => {
+                        chain::Action::Check {
+                            signed,
+                            channel: input.channel,
+                        }
+                    }
                     Action::Apply(signed) => chain::Action::Apply(signed),
                 };
                 chain::Runner {

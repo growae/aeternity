@@ -1,6 +1,8 @@
 use super::*;
 #[path = "funding_service/adjustment.rs"]
 mod adjustment;
+#[path = "funding_service/adjustment_flow.rs"]
+mod adjustment_flow;
 #[path = "funding_service/chain_events.rs"]
 mod chain_events;
 #[path = "funding_service/mutual.rs"]
@@ -73,6 +75,8 @@ enum Case {
     ClosedZombie,
     UnilateralPreparation,
     AdjustmentPreparation,
+    AdjustmentFlow,
+    AdjustmentFailure(adjustment_flow::Failure),
     ImmediateSettlement,
     CancelledSettlement,
     SoloRejections,
@@ -83,6 +87,48 @@ enum Case {
     Timeout,
     KeepRunning,
     Shutdown,
+}
+#[tokio::test]
+async fn adjustment_rejections_recover_original_round_and_pool_failures() {
+    run(Case::AdjustmentFailure(
+        adjustment_flow::Failure::Rejections,
+    ))
+    .await;
+}
+#[tokio::test]
+async fn adjustment_outer_channel_errors_preserve_native_deposit_withdraw_difference() {
+    for kind in [
+        ae_channels::adjustment::Kind::Deposit,
+        ae_channels::adjustment::Kind::Withdraw,
+    ] {
+        run(Case::AdjustmentFailure(adjustment_flow::Failure::Outer(
+            kind,
+        )))
+        .await;
+    }
+}
+#[tokio::test]
+async fn adjustment_malformed_update_terminates_before_transaction_validation() {
+    run(Case::AdjustmentFailure(adjustment_flow::Failure::Updates)).await;
+}
+#[tokio::test]
+async fn adjustment_early_lock_waits_for_confirmation_and_bad_locks_send_fatal_errors() {
+    for kind in [
+        ae_channels::adjustment::Kind::Deposit,
+        ae_channels::adjustment::Kind::Withdraw,
+    ] {
+        for wrong_channel in [false, true] {
+            run(Case::AdjustmentFailure(adjustment_flow::Failure::Lock(
+                kind,
+                wrong_channel,
+            )))
+            .await;
+        }
+    }
+}
+#[tokio::test]
+async fn adjustment_flow_owns_signatures_depth_peer_locks_and_cache_for_both_participants() {
+    run(Case::AdjustmentFlow).await;
 }
 #[tokio::test]
 async fn adjustment_preparation_uses_pinned_ledger_pending_nonce_and_real_chain_admission() {
@@ -310,6 +356,8 @@ async fn run(case: Case) {
             | Case::Closed
             | Case::ClosedZombie
             | Case::AdjustmentPreparation
+            | Case::AdjustmentFlow
+            | Case::AdjustmentFailure(_)
             | Case::UnilateralPreparation
             | Case::ImmediateSettlement
             | Case::CancelledSettlement
@@ -420,6 +468,11 @@ async fn run(case: Case) {
                     update_service::run(&handle, &network, a, b, a_client, b_client).await;
                 } else if matches!(case, Case::AdjustmentPreparation) {
                     adjustment::run(&handle, &database, &network, a, b).await;
+                } else if matches!(case, Case::AdjustmentFlow) {
+                    adjustment_flow::run(&handle, &network, a, b, a_client, b_client).await;
+                } else if let Case::AdjustmentFailure(failure) = case {
+                    adjustment_flow::failure(failure, &handle, &network, a, b, a_client, b_client)
+                        .await;
                 } else if matches!(case, Case::MutualWrongChannel) {
                     mutual::wrong_channel(&handle, a, b).await;
                 } else if matches!(case, Case::MutualClose | Case::MutualClosing) {

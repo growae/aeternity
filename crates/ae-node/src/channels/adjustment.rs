@@ -21,8 +21,19 @@ pub struct Input {
     pub options: Options,
     pub block: updates::Block,
 }
+#[derive(Clone)]
+pub struct Command {
+    pub kind: Kind,
+    pub account: Option<AccountPublicKey>,
+    pub amount: Unsigned,
+    pub metadata: Arc<[Vec<u8>]>,
+    pub options: Options,
+    pub block: updates::Block,
+}
 #[derive(Debug)]
 pub enum Error {
+    UnknownRequest,
+    ConflictingAccount,
     Capacity,
     Timeout,
     Inputs(inputs::Error),

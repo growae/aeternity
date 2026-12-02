@@ -66,8 +66,11 @@ fn watcher_error(e: watcher::Error) -> Error {
 }
 impl Session {
     pub(in crate::channels) fn postpone_chain(&self, event: &watcher::Notification) -> bool {
-        (matches!(self.lifecycle, Lifecycle::Closed(_)) || self.phase() == Phase::MutualClosed)
-            && matches!(event, watcher::Notification::Change(c) if c.kind == ChangeKind::Closing && inner(&c.latest.transaction).kind() == TransactionKind::ChannelForceProgress)
+        (self.phase() == Phase::AwaitingSignature
+            && matches!(event,watcher::Notification::MinimumDepth{tag,..} if tag=="deposit"||tag=="withdraw"))
+            || (matches!(self.lifecycle, Lifecycle::Closed(_))
+                || self.phase() == Phase::MutualClosed)
+                && matches!(event, watcher::Notification::Change(c) if c.kind == ChangeKind::Closing && inner(&c.latest.transaction).kind() == TransactionKind::ChannelForceProgress)
     }
     pub(in crate::channels) fn begin_chain(
         &mut self,
@@ -78,6 +81,22 @@ impl Session {
         if let watcher::Notification::Unlocked(unlocked) = &event
             && self.begin_unlock(unlocked.channel_id)
         {
+            return Ok(true);
+        }
+        if self.begin_adjustment_depth(&event)? {
+            return Ok(true);
+        }
+        if matches!(&event,watcher::Notification::MinimumDepth{tag,..} if tag=="deposit"||tag=="withdraw")
+        {
+            if matches!(
+                self.phase(),
+                Phase::AdjustmentHalf
+                    | Phase::AdjustmentDepth
+                    | Phase::AdjustmentLocked
+                    | Phase::Closed
+            ) {
+                return Err(Error::AdjustmentOuter);
+            }
             return Ok(true);
         }
         let mode = self.flow().ok_or(Error::Phase)?.name();
@@ -410,6 +429,9 @@ impl Session {
                 if let Some(p) = &mut self.solo {
                     p.active = false;
                 }
+                if let Some(p) = &mut self.adjustment {
+                    p.active = false;
+                }
                 if let Some(p) = &mut self.mutual {
                     p.active = false;
                 }
@@ -464,6 +486,7 @@ impl Session {
                         self.pending = None;
                         self.solo = None;
                         self.mutual = None;
+                        self.adjustment = None;
                         self.recovery = None;
                         self.established.reports.abort_signing();
                         self.established
@@ -596,6 +619,9 @@ impl Session {
         } else {
             Lifecycle::Open
         };
+        if let Some(p) = &mut self.adjustment {
+            p.active = false;
+        }
         if let Some(p) = &mut self.mutual {
             p.active = false;
         }
