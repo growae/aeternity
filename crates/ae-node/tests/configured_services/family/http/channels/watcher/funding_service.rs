@@ -19,6 +19,8 @@ mod recovery;
 mod reestablish;
 #[path = "funding_service/retained.rs"]
 mod retained;
+#[path = "funding_service/timers.rs"]
+mod timers;
 #[path = "funding_service/update_service.rs"]
 mod update_service;
 #[path = "funding_service/updates.rs"]
@@ -80,6 +82,7 @@ fn sign(
 enum Case {
     Complete,
     FundingHistoryBackpressure,
+    FundingTimer(timers::Case),
     UpdateTimeout,
     ChainEvents,
     ForceProgress,
@@ -463,13 +466,28 @@ async fn run(case: Case) {
         }
         drop(initiator);
     } else {
+        let mut initiator_config = config.clone();
+        let mut responder_config = config;
+        if let Case::FundingTimer(which) = case {
+            which.configure(&mut initiator_config, &mut responder_config);
+        }
         let (mut initiator, mut a_client) = handle
-            .start_channel_funding(initiator, config.clone())
+            .start_channel_funding(initiator, initiator_config)
             .unwrap();
-        let (mut responder, mut b_client) =
-            handle.start_channel_funding(responder, config).unwrap();
+        let (mut responder, mut b_client) = handle
+            .start_channel_funding(responder, responder_config)
+            .unwrap();
         let request = signing(&mut a_client, Tag::Create).await;
         match case {
+            Case::FundingTimer(which) => {
+                timers::run(
+                    which,
+                    &network,
+                    (initiator, a_client, responder, b_client),
+                    request,
+                )
+                .await;
+            }
             Case::ClientDrop => {
                 let importer = handle.importer().unwrap();
                 let held = importer.service_work_wait(128 << 20).await.unwrap();

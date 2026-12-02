@@ -299,7 +299,7 @@ impl Funding {
         Ok(())
     }
 
-    fn arm_timer(&mut self) -> Result<(), Error> {
+    pub(super) fn arm_timer(&mut self) -> Result<(), Error> {
         let state = match self.exchange.phase() {
             Phase::AwaitingLocked => "awaiting_locked",
             Phase::Signed => "signed",
@@ -398,7 +398,8 @@ impl Funding {
     }
     pub async fn advance(&mut self, deadline: Instant) -> Result<(), Error> {
         self.prepare_watch(deadline).await?;
-        self.complete_watch(deadline)
+        self.complete_watch(deadline)?;
+        self.arm_timer()
     }
     // Keep watcher acknowledgement separate from synchronous publication so
     // the client owner can reserve native signature/send history in between.
@@ -494,7 +495,7 @@ impl Funding {
                 .watch_installed(deadline)
                 .map_err(Error::Exchange)?;
         }
-        self.arm_timer()
+        Ok(())
     }
 
     pub async fn next(&mut self, deadline: Instant) -> Result<Event, Error> {

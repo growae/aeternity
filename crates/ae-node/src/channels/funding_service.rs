@@ -555,6 +555,11 @@ impl Driver {
             )
             .await
             .map_err(|e| Error::Client(Box::new(e)))?;
+        // The native callback reports the watched transaction before selecting
+        // the next state's timer, including when that timer is invalid or zero.
+        funding
+            .arm_timer()
+            .map_err(|e| Error::Funding(Box::new(e)))?;
         loop {
             if !self.client_down && !self.reports.connected() {
                 self.disconnect().await?;
