@@ -334,6 +334,7 @@ pub struct Accepted {
     data: Negotiation,
     postponed: VecDeque<Received>,
     role: noise::Role,
+    connection_options: crate::options::Connection,
     _listener: Option<manager::Lease>,
     _admission: admission::Owner,
 }
@@ -346,6 +347,9 @@ impl Accepted {
     }
     pub fn role(&self) -> noise::Role {
         self.role
+    }
+    pub fn connection_options(&self) -> &crate::options::Connection {
+        &self.connection_options
     }
     pub fn handshake_hash(&self) -> [u8; 64] {
         *self.session.handshake_hash()
@@ -429,6 +433,11 @@ pub async fn connect(
                     data,
                     postponed,
                     role: noise::Role::Initiator,
+                    connection_options: crate::options::Connection::for_socket(
+                        address,
+                        noise::Role::Initiator,
+                        &config.prologue,
+                    ),
                     _listener: None,
                     _admission: owner,
                 });
@@ -567,6 +576,11 @@ impl Responder {
                 data,
                 postponed: VecDeque::new(),
                 role: noise::Role::Responder,
+                connection_options: crate::options::Connection::for_socket(
+                    self.lease.local_addr(),
+                    noise::Role::Responder,
+                    self.lease.prologue(),
+                ),
                 _listener: Some(self.lease),
                 _admission: self.owner,
             });

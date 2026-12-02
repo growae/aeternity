@@ -120,6 +120,16 @@ pub struct Session {
     funding_ids: Option<([u8; 32], [u8; 32])>,
 }
 impl Session {
+    pub(super) fn restored(
+        owner: &cache::Lease,
+        policy: Policy,
+        options: &cache::Options,
+    ) -> Result<(Self, Receiver), Error> {
+        let (mut session, receiver) = Self::new(policy, None)?;
+        session.restore_last_change(options)?;
+        session.bind(owner)?;
+        Ok((session, receiver))
+    }
     pub fn new(
         policy: Policy,
         initial_token: Option<cache::Token>,

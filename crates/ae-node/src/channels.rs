@@ -7,5 +7,6 @@ pub mod funding;
 pub mod history;
 pub mod inputs;
 pub mod report;
+pub mod restore;
 pub mod watch;
 pub mod watcher;

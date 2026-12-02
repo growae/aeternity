@@ -41,6 +41,7 @@ pub enum Error {
 pub enum CompletionError {
     Execution(execution::Error),
     Cache(cache::Error),
+    Options(ae_channels::options::Error),
 }
 
 pub enum Event {
@@ -127,7 +128,7 @@ impl Funding {
         temporary: &[u8],
         channel: &[u8],
         token: cache::Token,
-        mut options: cache::Options,
+        options: cache::Options,
         limits: execution::Limits,
         deadline: Instant,
     ) -> Result<(), ae_channels::funding::exchange::AsyncError<CompletionError>> {
@@ -159,7 +160,14 @@ impl Funding {
             account: ae_types::AccountPublicKey(account),
         };
         let genesis = *opening.negotiation().chain_hash();
-        self.timeouts.write_cache(&mut options);
+        cache::bounded_options(&options)
+            .map_err(|e| AsyncError::Execution(CompletionError::Cache(e)))?;
+        let report = ae_channels::client::Policy::from_cache(&options, opening.role())
+            .map_err(|e| AsyncError::Execution(CompletionError::Options(e.into())))?;
+        let options =
+            ae_channels::options::Cached::from_opening(opening, self.timeouts.clone(), report)
+                .encode()
+                .map_err(|e| AsyncError::Execution(CompletionError::Options(e)))?;
         let mut lease = None;
         let parent = &self.parent;
         self.exchange

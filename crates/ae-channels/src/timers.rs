@@ -31,6 +31,7 @@ pub enum Value {
     // Native normalization retains bad values until their timer is selected.
     // Their precise untyped term is not needed to reproduce that failure.
     Invalid,
+    InvalidTerm(crate::options::Value),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -99,6 +100,7 @@ impl Policy {
             let size = match value {
                 Value::Milliseconds(n) if n.bits() <= MAX_INTEGER => n.bits().div_ceil(8) as usize,
                 Value::Milliseconds(_) => return Err(Error::Capacity),
+                Value::InvalidTerm(value) => value.encode().map_err(|_| Error::Capacity)?.len(),
                 _ => 0,
             };
             bytes += key.len() + size + 32;
@@ -120,7 +122,7 @@ impl Policy {
             .get(state)
             .or_else(|| alias(state).and_then(|name| self.0.get(name)))
             .ok_or(Error::UnknownState)?;
-        if *value == Value::Invalid {
+        if matches!(value, Value::Invalid | Value::InvalidTerm(_)) {
             return Err(Error::InvalidValue);
         }
         Ok(Action {
@@ -139,6 +141,9 @@ impl Policy {
                     Value::Milliseconds(n) => (0, n.to_signed_bytes_be()),
                     Value::Infinity => (1, vec![]),
                     Value::Invalid => (2, vec![]),
+                    Value::InvalidTerm(value) => {
+                        (3, value.encode().expect("validated policy term"))
+                    }
                 };
                 (key.as_bytes(), [tag], bytes)
             })
@@ -197,6 +202,9 @@ impl Policy {
                 }
                 [1] if bytes.is_empty() => Value::Infinity,
                 [2] if bytes.is_empty() => Value::Invalid,
+                [3] => Value::InvalidTerm(
+                    crate::options::Value::decode(bytes).map_err(|_| Error::Malformed)?,
+                ),
                 _ => return Err(Error::Malformed),
             };
             map.insert(key.into(), value);
@@ -247,7 +255,7 @@ impl Clock {
                     .ok_or(Error::ClockRange)?;
                 (Some(deadline), ms == 0)
             }
-            Value::Invalid => return Err(Error::InvalidValue),
+            Value::Invalid | Value::InvalidTerm(_) => return Err(Error::InvalidValue),
         };
         self.0 = Some(Armed {
             state: action.state,

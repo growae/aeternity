@@ -39,7 +39,7 @@ fn original_state_aliases_overrides_and_delayed_errors_match() {
                 let value = match timeout {
                     Value::Milliseconds(n) => json!({"integer":n.to_string()}),
                     Value::Infinity => json!({"atom":"infinity"}),
-                    Value::Invalid => unreachable!(),
+                    Value::Invalid | Value::InvalidTerm(_) => unreachable!(),
                 };
                 json!({"ok":{"tuple":[{"atom":"timeout"},value,{"atom":state}]}})
             }

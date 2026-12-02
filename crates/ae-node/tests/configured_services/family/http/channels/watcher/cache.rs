@@ -77,7 +77,22 @@ async fn cache_owns_fsm_exit_restore_close_depth_and_shutdown_persistence() {
         account: responder,
     };
     let token = Token::from_bytes([7; 32]);
-    let options = Options::from([("role".into(), b"initiator".to_vec())]);
+    let options = ae_channels::options::Cached {
+        role: ae_channels::noise::Role::Initiator,
+        initiator: ae_channels::routing::Initiator::Exact(initiator.0),
+        responder: responder.0,
+        connection: ae_channels::options::Connection::for_socket(
+            "127.0.0.1:3014".parse().unwrap(),
+            ae_channels::noise::Role::Initiator,
+            b"cached",
+        ),
+        minimum_depth: Some(3.into()),
+        lock_period: 2.into(),
+        timeouts: Default::default(),
+        report: Default::default(),
+    }
+    .encode()
+    .unwrap();
     let first = h
         .cache_channel(a, state.clone(), options.clone(), token.clone(), deadline())
         .await
@@ -130,6 +145,13 @@ async fn cache_owns_fsm_exit_restore_close_depth_and_shutdown_persistence() {
     assert!(
         matches!(h.restore_channel(a, Token::from_bytes([8;32]), deadline()).await, Err(CacheError::Cache(e)) if matches!(*e, core::Error::InvalidFsmId))
     );
+    assert!(matches!(
+        h.restore_channel_session(a, token.clone(), deadline())
+            .await,
+        Err(ae_node::channels::restore::Error::MissingSignedState)
+    ));
+    // Handler preparation failed after disk recovery. Dropping its owner must
+    // persist the original record again, so low-level recovery still succeeds.
     let (first, fetched) = h
         .restore_channel(a, token.clone(), deadline())
         .await

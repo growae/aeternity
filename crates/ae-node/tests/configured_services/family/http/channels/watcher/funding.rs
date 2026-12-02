@@ -95,11 +95,15 @@ async fn run(reject: bool, expire: bool) {
     let admission = Admission::new(4, 4);
     let router = Router::new(Default::default()).unwrap();
     let budget = Budget::new(8 << 20, 8 << 20).unwrap();
+    let prologue = b"channel-cache-recovery".to_vec();
     let manager = Manager::new(
         router.clone(),
         budget.clone(),
         Intake::new(4).unwrap(),
-        Default::default(),
+        ae_channels::listener::Config {
+            prologue: prologue.clone(),
+            ..Default::default()
+        },
         Default::default(),
     )
     .unwrap();
@@ -120,7 +124,10 @@ async fn run(reject: bool, expire: bool) {
             setup,
             &admission,
             budget,
-            Default::default(),
+            opening::Config {
+                prologue,
+                ..Default::default()
+            },
             deadline()
         ),
         responder.wait(
@@ -132,6 +139,12 @@ async fn run(reject: bool, expire: bool) {
     );
     let initiator = initiator.unwrap();
     let responder = responder.unwrap();
+    // A responder's opening config has an empty prologue; its shared listener
+    // owns the effective Noise setting that must survive cached recovery.
+    assert_eq!(
+        initiator.connection_options().noise,
+        responder.connection_options().noise
+    );
     let options = funding::Options {
         fee: Some(100_000_000_000_000u64.into()),
         ..Default::default()
@@ -801,6 +814,22 @@ async fn run(reject: bool, expire: bool) {
             ae_channels::timers::Policy::from_cache(&cached.options).unwrap(),
             ae_channels::timers::Policy::default()
         );
+        let restored_options = ae_channels::options::Cached::from_cache(&cached.options).unwrap();
+        assert_eq!(restored_options.role, funding.exchange().opening().role());
+        assert_eq!(
+            restored_options.connection,
+            *funding.exchange().opening().connection_options()
+        );
+        assert_eq!(
+            restored_options.lock_period,
+            funding
+                .exchange()
+                .opening()
+                .negotiation()
+                .terms()
+                .lock_period
+        );
+        assert!(!cached.options.contains_key("minimum_depth_strategy"));
         assert!(std::sync::Arc::ptr_eq(
             &cached.state,
             &funding.exchange().opening().negotiation().ledger_snapshot()
@@ -819,15 +848,115 @@ async fn run(reject: bool, expire: bool) {
         initiator.exchange().opening().negotiation().ledger().hash(),
         responder.exchange().opening().negotiation().ledger().hash()
     );
-    handle.request_shutdown();
-    assert!(matches!(
-        initiator.next(deadline()).await,
-        Err(FundingError::Node(_)) | Err(FundingError::Watcher(_))
-    ));
     tokio::join!(initiator.shutdown(), responder.shutdown());
     manager.shutdown().await;
     assert_eq!(admission.admitted().unwrap(), 0);
     assert_eq!(handle.channel_watch_count(), 0);
+    use ae_node::channels::{cache, client, restore};
+    let mut recovered = vec![];
+    for (index, (account, role)) in [
+        (payer().public_key(), ae_channels::noise::Role::Initiator),
+        (
+            self::responder().public_key(),
+            ae_channels::noise::Role::Responder,
+        ),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let id = cache::Id { channel, account };
+        assert!(matches!(
+            handle
+                .restore_channel_session(id, cache::Token::from_bytes([99; 32]), deadline())
+                .await,
+            Err(restore::Error::Cache(_))
+        ));
+        let (mut restored, mut receiver) = handle
+            .restore_channel_session(id, cache::Token::from_bytes([5; 32]), deadline())
+            .await
+            .unwrap();
+        assert_eq!(restored.options.account().unwrap(), account);
+        assert_eq!(restored.handler.role, role);
+        assert_eq!(restored.state.latest_signed().unwrap().1.hash(), hash);
+        assert_eq!(
+            restored.options.restored_depth().unwrap().strategy,
+            Strategy::TxFee
+        );
+        assert!(matches!(
+            receiver
+                .recv(Instant::now() + Duration::from_millis(5))
+                .await,
+            Err(client::Error::Timeout)
+        ));
+        let token = cache::Token::from_bytes([20 + index as u8; 32]);
+        restored
+            .reports
+            .up(token.clone(), Some(&restored.owner), deadline())
+            .await
+            .unwrap();
+        let message = receiver.recv(deadline()).await.unwrap();
+        let client::Payload::FsmUp(actual) = &message.report.info else {
+            panic!("restored FSM token");
+        };
+        assert!(actual.matches(&token));
+        assert_eq!(message.report.channel, Some(channel));
+        assert!(
+            restored
+                .owner
+                .authenticate(token.clone(), deadline())
+                .await
+                .unwrap()
+        );
+        assert!(
+            !restored
+                .owner
+                .authenticate(cache::Token::from_bytes([5; 32]), deadline())
+                .await
+                .unwrap()
+        );
+        restored
+            .reports
+            .report_update(&restored.owner, deadline())
+            .await
+            .unwrap();
+        let message = receiver.recv(deadline()).await.unwrap();
+        let client::Payload::Signed(actual) = &message.report.info else {
+            panic!("restored signed state");
+        };
+        assert_eq!(
+            actual.as_ref(),
+            restored.state.latest_signed().unwrap().1.encode()
+        );
+        recovered.push((restored, receiver, token));
+    }
+    let revision = db.view().unwrap().status().revision;
+    handle.request_shutdown();
     let stopped = running.wait().await.unwrap().status();
     assert!(stopped.joined && stopped.failure.is_none(), "{stopped:?}");
+    for (restored, _, _) in &mut recovered {
+        assert!(restored.owner.fetch(deadline()).await.is_err());
+        assert!(matches!(
+            restored
+                .reports
+                .report(
+                    "info",
+                    client::Payload::Info("retired".into()),
+                    None,
+                    deadline()
+                )
+                .await,
+            Err(client::Error::Cache(_))
+        ));
+    }
+    let writer = ae_storage::channel_cache::Writer::start(db.clone(), Default::default()).unwrap();
+    let mut disk = ae_channels::cache::Cache::new(writer, Default::default());
+    for (restored, _, token) in recovered {
+        let saved = disk.reestablish(restored.owner.id(), token).unwrap();
+        assert_eq!(
+            ae_channels::options::Cached::from_cache(&saved.options).unwrap(),
+            restored.options
+        );
+        assert_eq!(saved.state.latest_signed().unwrap().1.hash(), hash);
+    }
+    assert_eq!(db.view().unwrap().status().revision, revision);
 }

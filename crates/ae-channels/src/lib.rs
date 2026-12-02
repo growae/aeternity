@@ -7,5 +7,6 @@ pub mod funding;
 pub mod listener;
 pub mod noise;
 pub mod opening;
+pub mod options;
 pub mod routing;
 pub mod timers;

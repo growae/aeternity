@@ -264,7 +264,7 @@ async fn call<T: Send + 'static>(
         .map_err(|_| Error::Timeout)?
         .map_err(|_| Error::Closed)?
 }
-fn bounded_options(options: &Options) -> Result<(), Error> {
+pub(super) fn bounded_options(options: &Options) -> Result<(), Error> {
     let limits = core::Limits::default();
     if options.len() > limits.option_entries {
         return Err(Error::Capacity);
