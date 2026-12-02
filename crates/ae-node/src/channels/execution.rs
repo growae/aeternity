@@ -106,6 +106,36 @@ fn bounded_updates(updates: &[Update], reserve: &ae_types::Unsigned, maximum: us
     }
     bytes <= maximum
 }
+pub(super) fn preflight(
+    exchange: &Exchange,
+    temporary: &[u8],
+    channel: &[u8],
+    limits: Limits,
+) -> Result<usize, AsyncError<Error>> {
+    // Wrong phase and peer IDs win before any environment or ledger work.
+    exchange
+        .check_locked(temporary, channel)
+        .map_err(AsyncError::Protocol)?;
+    let weight = weight(limits).map_err(AsyncError::Execution)?;
+    if let Some(pending) = exchange.pending() {
+        if !bounded_updates(
+            pending.updates(),
+            &exchange.opening().negotiation().terms().channel_reserve,
+            limits.transaction.rlp.max_input_bytes,
+        ) {
+            return Err(AsyncError::Execution(Error::Capacity));
+        }
+        pending
+            .signed()
+            .signatures()
+            .len()
+            .checked_mul(66)
+            .and_then(|n| n.checked_add(pending.signed().transaction().view().wire_size()))
+            .filter(|n| *n <= limits.transaction.rlp.max_input_bytes)
+            .ok_or(AsyncError::Execution(Error::Capacity))?;
+    }
+    Ok(weight)
+}
 impl runtime::Handle {
     pub async fn receive_channel_funding_locked(
         &self,
@@ -115,36 +145,15 @@ impl runtime::Handle {
         limits: Limits,
         deadline: Instant,
     ) -> Result<(), AsyncError<Error>> {
-        // Wrong phase and peer IDs win before any environment or ledger work.
-        exchange
-            .check_locked(temporary, channel)
-            .map_err(AsyncError::Protocol)?;
+        let weight = preflight(exchange, temporary, channel, limits)?;
         let genesis = *exchange.opening().negotiation().chain_hash();
-        let weight = weight(limits).map_err(AsyncError::Execution)?;
-        if let Some(pending) = exchange.pending() {
-            if !bounded_updates(
-                pending.updates(),
-                &exchange.opening().negotiation().terms().channel_reserve,
-                limits.transaction.rlp.max_input_bytes,
-            ) {
-                return Err(AsyncError::Execution(Error::Capacity));
-            }
-            pending
-                .signed()
-                .signatures()
-                .len()
-                .checked_mul(66)
-                .and_then(|n| n.checked_add(pending.signed().transaction().view().wire_size()))
-                .filter(|n| *n <= limits.transaction.rlp.max_input_bytes)
-                .ok_or(AsyncError::Execution(Error::Capacity))?;
-        }
         exchange
             .receive_locked_with(temporary, channel, |input| {
                 self.execute_channel_locked(genesis, input, limits, weight, deadline)
             })
             .await
     }
-    async fn execute_channel_locked(
+    pub(super) async fn execute_channel_locked(
         &self,
         genesis: [u8; 32],
         input: Locked,

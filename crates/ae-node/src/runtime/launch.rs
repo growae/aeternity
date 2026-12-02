@@ -72,6 +72,7 @@ impl Prepared {
                 &self,
             )),
             channel_watches: Arc::new(crate::channels::watch::Bound::capture(&self)),
+            channel_cache: Arc::new(crate::channels::cache::Hub::default()),
             configuration: self.2.clone(),
             peer_analytics_enabled: self.configured().dry_run().peer_analytics_enabled(),
             construction: http::construction::service::Bound::capture(&self),
@@ -248,6 +249,7 @@ impl Prepared {
         let mut running = Running {
             http_handle: tokio::sync::watch::channel(None).0,
             gas_cache_owner: http::gas::Owner(information.gas_cache.clone()),
+            channel_cache_owner: crate::channels::cache::Owner(information.channel_cache.clone()),
             channel_watcher_owner: crate::channels::watcher::Owner(
                 information.channel_watches.hub.clone(),
             ),

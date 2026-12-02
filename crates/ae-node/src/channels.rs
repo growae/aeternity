@@ -1,4 +1,5 @@
 pub mod authentication;
+pub mod cache;
 pub mod closing;
 pub mod execution;
 pub mod funding;

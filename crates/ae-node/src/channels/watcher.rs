@@ -68,6 +68,7 @@ impl Drop for Active {
     }
 }
 struct Connection {
+    importer: std::sync::Weak<ae_sync::chain::Importer>,
     commands: mpsc::Sender<Command>,
     stop: signal::Sender<bool>,
     task: JoinHandle<()>,
@@ -98,6 +99,21 @@ impl Hub {
         if self.closed.load(Ordering::Acquire) {
             return Err(Error::Unavailable);
         }
+        // A failed source stays failed for that importer generation. Only a
+        // new generation may replace a worker, after its actual termination.
+        if let Some(previous) = connection.as_ref()
+            && previous.task.is_finished()
+        {
+            let current = parent.importer().ok_or(Error::Unavailable)?;
+            if previous
+                .importer
+                .upgrade()
+                .is_some_and(|old| Arc::ptr_eq(&old, &current))
+            {
+                return Err(Error::Unavailable);
+            }
+            connection.take();
+        }
         if let Some(connection) = connection.as_ref() {
             return Ok(connection.commands.clone());
         }
@@ -114,9 +130,11 @@ impl Hub {
         let cursor = source.cursor();
         let (commands, receiver) = mpsc::channel(64);
         let (stop, stopped) = signal::channel(false);
-        let worker = worker::Worker::new(parent, importer, source, cursor, self.wake.clone());
+        let worker =
+            worker::Worker::new(parent, importer.clone(), source, cursor, self.wake.clone());
         let task = executor.spawn(worker.run(receiver, stopped));
         *connection = Some(Connection {
+            importer,
             commands: commands.clone(),
             stop,
             task,

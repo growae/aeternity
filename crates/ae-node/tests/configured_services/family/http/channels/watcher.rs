@@ -1,6 +1,8 @@
 use super::*;
 use ae_node::channels::watcher::{Client, Error, Notification};
 use tokio::time::Instant;
+#[path = "watcher/cache.rs"]
+mod cache;
 #[path = "watcher/funding.rs"]
 mod funding;
 #[path = "watcher/scheduling.rs"]

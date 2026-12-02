@@ -638,6 +638,17 @@ impl Exchange {
         channel: &[u8],
         execute: impl FnOnce(Locked) -> F,
     ) -> Result<(), AsyncError<E>> {
+        self.receive_locked_shared_with(temporary, channel, |input| async {
+            execute(input).await.map(Arc::new)
+        })
+        .await
+    }
+    pub async fn receive_locked_shared_with<E, F: Future<Output = Result<Arc<State>, E>>>(
+        &mut self,
+        temporary: &[u8],
+        channel: &[u8],
+        execute: impl FnOnce(Locked) -> F,
+    ) -> Result<(), AsyncError<E>> {
         self.check_locked(temporary, channel)?;
         let pending = self.pending.as_ref().expect("funding operation");
         let state = execute(Locked {

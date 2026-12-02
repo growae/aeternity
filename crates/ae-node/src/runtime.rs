@@ -27,6 +27,7 @@ mod metrics;
 pub(crate) struct Information {
     pub channel_authentication: Arc<crate::channels::authentication::Bound>,
     pub channel_watches: Arc<crate::channels::watch::Bound>,
+    pub channel_cache: Arc<crate::channels::cache::Hub>,
     pub configuration: Option<crate::configuration::updates::Client>,
     pub peer_analytics_enabled: Result<bool, crate::configuration::resolution::Error>,
     pub construction: http::construction::service::Bound,
@@ -204,6 +205,7 @@ pub enum Error {
     UnsupportedControl,
     Metrics(observe::Error),
     Http(http::Error),
+    ChannelCache(crate::channels::cache::Failure),
     Pow(Box<pow::Error>),
     Hyperchain(Box<hyperchain::Error>),
 }
@@ -398,6 +400,7 @@ impl Handle {
         Ok(self.status())
     }
     pub fn request_shutdown(&self) {
+        self.information.channel_cache.close();
         self.information.channel_watches.hub.close();
         self.information.gas_cache.close();
         if let Some(http) = self.http() {
@@ -526,6 +529,7 @@ pub struct Running {
     http_handle: tokio::sync::watch::Sender<Option<http::Handle>>,
     gas_cache_owner: http::gas::Owner,
     channel_watcher_owner: crate::channels::watcher::Owner,
+    channel_cache_owner: crate::channels::cache::Owner,
     inner: RunningInner,
     mode: ApplicationMode,
     metrics: Option<metrics::Owner>,
@@ -595,6 +599,7 @@ impl Running {
         // This guard also closes the cache if the waiting future is dropped.
         let _gas_cache_owner = self.gas_cache_owner;
         let _channel_watcher_owner = self.channel_watcher_owner;
+        let _channel_cache_owner = self.channel_cache_owner;
         let mut metrics = self.metrics;
         let http = self.http;
         let exit = match self.inner {
@@ -615,6 +620,7 @@ impl Running {
                 .map_err(|error| Error::Hyperchain(Box::new(error))),
         };
         self.information.gas_cache.close();
+        let cache = self.information.channel_cache.finish().await;
         self.information.channel_watches.hub.finish().await;
         if let Some(metrics) = &mut metrics {
             metrics.finish().await;
@@ -627,6 +633,7 @@ impl Running {
             Some(http) => Some(http.finish().await),
             None => None,
         };
+        cache.map_err(Error::ChannelCache)?;
         exit.map(|inner| match http {
             Some(status) => Exit::Http {
                 inner: Box::new(inner),

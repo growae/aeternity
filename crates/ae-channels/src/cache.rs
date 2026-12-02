@@ -434,6 +434,46 @@ impl<S: Store> Cache<S> {
                 .map_err(Error::Storage)?,
         })
     }
+    // Graceful owner shutdown also preserves restorations whose earlier
+    // durable delete had an uncertain outcome. On error the unflushed entries
+    // remain owned here, with their tokens, for an explicit retry.
+    pub fn flush(&mut self) -> Result<(), Error<S::Error>> {
+        while let Some((id, entry)) = self
+            .ram
+            .iter()
+            .next()
+            .or_else(|| self.restoring.iter().next())
+        {
+            let id = *id;
+            let plaintext = Zeroizing::new(
+                entry
+                    .state
+                    .serialize(self.limits.state)
+                    .map_err(|e| Error::State(Box::new(e)))?,
+            );
+            let (nonce, ciphertext) = entry.token.seal(&plaintext).map_err(Error::Token)?;
+            self.store
+                .write(
+                    id,
+                    &Persisted {
+                        nonce,
+                        ciphertext,
+                        options: entry.options(),
+                    },
+                    self.limits,
+                )
+                .map_err(Error::Storage)?;
+            let entry = self
+                .ram
+                .remove(&id)
+                .or_else(|| self.restoring.remove(&id))
+                .expect("flushed entry");
+            self.bytes -= entry.bytes;
+        }
+        self.monitors.clear();
+        self.latest.clear();
+        Ok(())
+    }
 }
 
 #[cfg(test)]

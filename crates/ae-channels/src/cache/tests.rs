@@ -339,3 +339,49 @@ fn capacity_failures_are_atomic_and_records_reject_corruption() {
     };
     assert!(Persisted::decode(&encoded, tiny).is_err());
 }
+
+#[test]
+fn flush_preserves_live_and_uncertain_restore_entries_until_write_acknowledgement() {
+    for deletion in [3, 4] {
+        for write in [1, 2] {
+            let mut cache = Cache::new(Memory::default(), Default::default());
+            let token = Token::from_bytes(key(7));
+            let first = id(10, 1);
+            let second = id(10, 2);
+            let initial = state(0);
+            let monitor = cache
+                .insert(first, initial.clone(), options(1), token.clone())
+                .unwrap();
+            cache.down(monitor, false).unwrap();
+            cache.store.fail = deletion;
+            assert!(cache.reestablish(first, token.clone()).is_err());
+            assert!(cache.fetch(first).is_none());
+            cache
+                .insert(second, state(1), options(2), token.clone())
+                .unwrap();
+            let bytes = cache.bytes();
+            cache.store.fail = write;
+            assert!(cache.flush().is_err());
+            assert_eq!(cache.bytes(), bytes);
+            assert!(cache.fetch(second).is_some());
+            cache.store.fail = 0;
+            cache.flush().unwrap();
+            assert_eq!(cache.bytes(), 0);
+            assert_eq!(cache.monitor_count(), 0);
+            assert!(cache.status(first.channel).unwrap().in_ram.is_empty());
+            assert_eq!(cache.status(first.channel).unwrap().on_disk.len(), 2);
+            assert_eq!(
+                cache
+                    .reestablish(first, token.clone())
+                    .unwrap()
+                    .state
+                    .hash(),
+                initial.hash()
+            );
+            assert_eq!(
+                cache.reestablish(second, token).unwrap().state.hash(),
+                state(1).hash()
+            );
+        }
+    }
+}

@@ -659,16 +659,44 @@ async fn run(reject: bool) {
             &funding.exchange().opening().negotiation().ledger_snapshot()
         ));
         drop(held);
-        handle
-            .receive_channel_funding_locked(
-                funding.exchange_mut(),
+        use ae_node::channels::{cache, funding::CompletionError};
+        assert!(matches!(
+            funding
+                .complete_locked(
+                    temporary_channel_id,
+                    channel_id,
+                    cache::Token::from_bytes([5; 32]),
+                    cache::Options::from([("oversize".into(), vec![0; 65536])]),
+                    Default::default(),
+                    deadline(),
+                )
+                .await,
+            Err(AsyncError::Execution(CompletionError::Cache(
+                cache::Error::Capacity
+            )))
+        ));
+        assert_eq!(funding.exchange().phase(), Phase::Signed);
+        assert!(funding.cache().is_none());
+        assert!(std::sync::Arc::ptr_eq(
+            &before,
+            &funding.exchange().opening().negotiation().ledger_snapshot()
+        ));
+        funding
+            .complete_locked(
                 temporary_channel_id,
                 channel_id,
+                cache::Token::from_bytes([5; 32]),
+                cache::Options::new(),
                 Default::default(),
                 deadline(),
             )
             .await
             .unwrap();
+        let cached = funding.cache().unwrap().fetch(deadline()).await.unwrap();
+        assert!(std::sync::Arc::ptr_eq(
+            &cached.state,
+            &funding.exchange().opening().negotiation().ledger_snapshot()
+        ));
         assert_eq!(funding.exchange().phase(), Phase::Open);
         let (round, latest) = funding
             .exchange()

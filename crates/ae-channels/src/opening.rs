@@ -172,8 +172,8 @@ impl Negotiation {
     pub fn ledger_snapshot(&self) -> Arc<State> {
         self.ledger.clone()
     }
-    pub(crate) fn replace_ledger(&mut self, state: State) {
-        self.ledger = Arc::new(state);
+    pub(crate) fn replace_ledger(&mut self, state: Arc<State>) {
+        self.ledger = state;
     }
     pub fn terms(&self) -> &Terms {
         &self.terms

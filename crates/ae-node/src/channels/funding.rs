@@ -1,6 +1,6 @@
 // Owned funding backend, aesc_fsm safe_watched_action_report / watcher_request.
 // Copyright (c) 2018, Aeternity Anstalt. ISC notice: LICENSE.
-use super::{watch, watcher};
+use super::{cache, execution, watch, watcher};
 use crate::runtime;
 use ae_channels::{
     codec,
@@ -34,6 +34,12 @@ pub enum Error {
     Exchange(Failure),
 }
 
+#[derive(Debug)]
+pub enum CompletionError {
+    Execution(execution::Error),
+    Cache(cache::Error),
+}
+
 pub enum Event {
     Peer(session::Received),
     Chain(watcher::Notification),
@@ -51,6 +57,7 @@ pub struct Funding {
     parent: runtime::Handle,
     importer: Weak<chain::Importer>,
     exchange: Exchange,
+    cache: Option<cache::Lease>,
     broadcast: Option<worker::Ticket<Submission>>,
     submission: Option<Submission>,
     broadcast_failure: Option<worker::Error>,
@@ -81,6 +88,7 @@ impl runtime::Handle {
             parent,
             importer,
             exchange,
+            cache: None,
             broadcast: None,
             submission: None,
             broadcast_failure: None,
@@ -95,6 +103,65 @@ impl runtime::Handle {
 }
 
 impl Funding {
+    pub fn cache(&self) -> Option<&cache::Lease> {
+        self.cache.as_ref()
+    }
+    pub async fn complete_locked(
+        &mut self,
+        temporary: &[u8],
+        channel: &[u8],
+        token: cache::Token,
+        options: cache::Options,
+        limits: execution::Limits,
+        deadline: Instant,
+    ) -> Result<(), ae_channels::funding::exchange::AsyncError<CompletionError>> {
+        use ae_channels::funding::exchange::AsyncError;
+        let weight = execution::preflight(&self.exchange, temporary, channel, limits).map_err(
+            |e| match e {
+                AsyncError::Protocol(e) => AsyncError::Protocol(e),
+                AsyncError::Authentication(e) => {
+                    AsyncError::Authentication(CompletionError::Execution(e))
+                }
+                AsyncError::Validation(e) => AsyncError::Validation(CompletionError::Execution(e)),
+                AsyncError::Execution(e) => AsyncError::Execution(CompletionError::Execution(e)),
+            },
+        )?;
+        watch::live(&self.parent, &self.importer).map_err(|e| {
+            AsyncError::Execution(CompletionError::Execution(execution::Error::Node(e)))
+        })?;
+        let opening = self.exchange.opening();
+        let terms = opening.negotiation().terms();
+        let account = match opening.role() {
+            ae_channels::noise::Role::Initiator => terms.initiator,
+            ae_channels::noise::Role::Responder => terms.responder,
+        };
+        let id = cache::Id {
+            channel: self.exchange.channel().expect("checked funding channel"),
+            account: ae_types::AccountPublicKey(account),
+        };
+        let genesis = *opening.negotiation().chain_hash();
+        let mut lease = None;
+        let parent = &self.parent;
+        self.exchange
+            .receive_locked_shared_with(temporary, channel, |input| async {
+                let state = Arc::new(
+                    parent
+                        .execute_channel_locked(genesis, input, limits, weight, deadline)
+                        .await
+                        .map_err(CompletionError::Execution)?,
+                );
+                lease = Some(
+                    parent
+                        .cache_channel(id, state.clone(), options, token, deadline)
+                        .await
+                        .map_err(CompletionError::Cache)?,
+                );
+                Ok(state)
+            })
+            .await?;
+        self.cache = lease;
+        Ok(())
+    }
     pub fn exchange(&self) -> &Exchange {
         &self.exchange
     }
@@ -307,9 +374,13 @@ impl Funding {
     pub async fn shutdown(self) {
         // Drop callback ownership before waiting for the Noise session to retire.
         let Self {
-            exchange, watcher, ..
+            exchange,
+            watcher,
+            cache,
+            ..
         } = self;
         drop(watcher);
+        drop(cache);
         exchange.shutdown().await;
     }
 }
