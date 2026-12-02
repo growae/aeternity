@@ -9,6 +9,8 @@ mod chain_events;
 mod leave;
 #[path = "funding_service/mutual.rs"]
 mod mutual;
+#[path = "funding_service/reestablish.rs"]
+mod reestablish;
 #[path = "funding_service/update_service.rs"]
 mod update_service;
 #[path = "funding_service/updates.rs"]
@@ -77,6 +79,7 @@ enum Case {
     ClosedZombie,
     UnilateralPreparation,
     AdjustmentPreparation,
+    ReestablishChecks,
     AdjustmentFlow,
     Leave(leave::Case),
     AdjustmentFailure(adjustment_flow::Failure),
@@ -90,6 +93,10 @@ enum Case {
     Timeout,
     KeepRunning,
     Shutdown,
+}
+#[tokio::test]
+async fn reestablish_checks_bind_real_chain_pool_and_offchain_signatures() {
+    run(Case::ReestablishChecks).await;
 }
 #[tokio::test]
 async fn leave_postpones_mutual_close_and_force_progress() {
@@ -408,6 +415,7 @@ async fn run(case: Case) {
             | Case::ForceProgressClosing
             | Case::Closed
             | Case::ClosedZombie
+            | Case::ReestablishChecks
             | Case::AdjustmentPreparation
             | Case::Leave(_)
             | Case::AdjustmentFlow
@@ -522,6 +530,8 @@ async fn run(case: Case) {
                     update_service::run(&handle, &network, a, b, a_client, b_client).await;
                 } else if matches!(case, Case::AdjustmentPreparation) {
                     adjustment::run(&handle, &database, &network, a, b).await;
+                } else if matches!(case, Case::ReestablishChecks) {
+                    reestablish::checks(&handle, &network, a, b, a_client, b_client).await;
                 } else if let Case::Leave(which) = case {
                     leave::run(which, &handle, &network, a, b, a_client, b_client).await;
                 } else if matches!(case, Case::AdjustmentFlow) {

@@ -10,6 +10,7 @@ pub mod funding_service;
 pub mod history;
 pub mod inputs;
 pub mod mutual;
+pub mod reestablish;
 pub mod report;
 pub mod restore;
 pub mod signing;
