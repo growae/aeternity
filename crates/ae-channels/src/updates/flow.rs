@@ -9,6 +9,10 @@ pub enum State {
     SigningContract,
     SigningAck,
     SigningSolo(Tag),
+    SigningShutdown,
+    SigningShutdownAck,
+    MutualClosing,
+    MutualClosed,
     AwaitingAck,
     Closing,
     Closed,
@@ -18,6 +22,8 @@ pub enum Timeout {
     Recover { respond: bool },
     Keep,
     Close,
+    CloseSilent,
+    ReturnClosing { clear: bool },
 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PeerUpdate {
@@ -25,6 +31,7 @@ pub enum PeerUpdate {
     Postpone,
     Conflict,
     Discard,
+    ProtocolError,
 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LocalUpdate {
@@ -38,6 +45,7 @@ pub enum PeerKind {
     Update,
     Deposit,
     Withdraw,
+    Shutdown,
 }
 impl State {
     pub fn passive(self) -> bool {
@@ -49,22 +57,41 @@ impl State {
             Self::AwaitingAck => "awaiting_update_ack",
             Self::Closing => "channel_closing",
             Self::Closed => "channel_closed",
+            Self::MutualClosing => "mutual_closing",
+            Self::MutualClosed => "mutual_closed",
             _ => "awaiting_signature",
         }
     }
     pub fn ongoing(self) -> bool {
         matches!(
             self,
-            Self::SigningContract | Self::SigningAck | Self::SigningSolo(_) | Self::AwaitingAck
+            Self::SigningContract
+                | Self::SigningAck
+                | Self::SigningSolo(_)
+                | Self::AwaitingAck
+                | Self::SigningShutdown
+                | Self::MutualClosing
         )
     }
     pub fn timeout(self, role: Role, keep_running: bool) -> Timeout {
+        self.timeout_with_closing(role, keep_running, false)
+    }
+    pub fn timeout_with_closing(self, role: Role, keep_running: bool, closing: bool) -> Timeout {
         match self {
+            Self::MutualClosed => Timeout::CloseSilent,
+            Self::SigningShutdown | Self::SigningShutdownAck | Self::MutualClosing if closing => {
+                Timeout::ReturnClosing {
+                    clear: self != Self::MutualClosing,
+                }
+            }
             // Native fallback clears error_msg_type before timeout recovery
             // (which supplies no explicit msg_type), suppressing the peer send.
-            Self::SigningContract | Self::SigningAck | Self::SigningSolo(_) | Self::AwaitingAck => {
-                Timeout::Recover { respond: false }
-            }
+            Self::SigningContract
+            | Self::SigningAck
+            | Self::SigningSolo(_)
+            | Self::AwaitingAck
+            | Self::SigningShutdown
+            | Self::MutualClosing => Timeout::Recover { respond: false },
             _ if role == Role::Responder && keep_running => Timeout::Keep,
             _ => Timeout::Close,
         }
@@ -72,7 +99,11 @@ impl State {
     pub fn peer_update(self) -> PeerUpdate {
         match self {
             Self::Open => PeerUpdate::Accept,
-            Self::SigningTransfer | Self::SigningSolo(_) => PeerUpdate::Postpone,
+            Self::SigningTransfer
+            | Self::SigningSolo(_)
+            | Self::SigningShutdownAck
+            | Self::MutualClosed => PeerUpdate::Postpone,
+            Self::MutualClosing => PeerUpdate::ProtocolError,
             Self::Closing | Self::Closed => PeerUpdate::Discard,
             _ => PeerUpdate::Conflict,
         }
@@ -80,8 +111,12 @@ impl State {
     pub fn local_update(self) -> LocalUpdate {
         match self {
             Self::Open => LocalUpdate::Begin,
-            Self::SigningSolo(_) => LocalUpdate::Postpone,
-            Self::SigningContract | Self::SigningAck => LocalUpdate::Conflict,
+            Self::SigningSolo(_) | Self::SigningShutdownAck | Self::MutualClosing => {
+                LocalUpdate::Postpone
+            }
+            Self::SigningContract | Self::SigningAck | Self::SigningShutdown => {
+                LocalUpdate::Conflict
+            }
             _ => LocalUpdate::UnknownRequest,
         }
     }
@@ -90,12 +125,14 @@ impl State {
             Self::SigningTransfer | Self::SigningContract => Some(Tag::Update),
             Self::SigningAck => Some(Tag::UpdateAck),
             Self::SigningSolo(tag) => Some(tag),
+            Self::SigningShutdown => Some(Tag::Shutdown),
+            Self::SigningShutdownAck => Some(Tag::ShutdownAck),
             _ => None,
         }
     }
 }
 pub fn signing_error_respond(tag: Tag, code: u16) -> bool {
-    tag != Tag::Update || code == 2 || code == 5
+    !matches!(tag, Tag::Update | Tag::Shutdown) || code == 2 || code == 5
 }
 
 #[cfg(test)]
@@ -143,6 +180,7 @@ mod tests {
                             assert!(!peer);
                             assert_eq!(row["reports"][0]["info"], "timeout");
                         }
+                        _ => panic!("non-mutual flow"),
                     }
                 }
                 "peer_update" => match state.peer_update() {

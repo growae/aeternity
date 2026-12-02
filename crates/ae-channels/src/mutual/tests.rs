@@ -227,3 +227,101 @@ fn native_mutual_signed_response_checks_keep_wrapper_boundaries_and_field_order(
         );
     }
 }
+
+#[test]
+fn native_mutual_timeouts_conflicts_postponement_and_signing_rejections_match() {
+    use crate::{
+        noise::Role,
+        signing::Tag,
+        updates::flow::{LocalUpdate, PeerUpdate, State, Timeout, signing_error_respond},
+    };
+    let fixture: Value = serde_json::from_str(include_str!(
+        "../../tests/fixtures/erlang_channel_mutual_flow.json"
+    ))
+    .unwrap();
+    let mut checked = 0;
+    for row in fixture["flow"].as_array().unwrap() {
+        let state = match row["kind"].as_str().unwrap() {
+            "sign_shutdown" => State::SigningShutdown,
+            "sign_ack" => State::SigningShutdownAck,
+            "mutual_closing" => State::MutualClosing,
+            "mutual_closed" => State::MutualClosed,
+            _ => panic!(),
+        };
+        let r = &row["result"];
+        let peer = r["peer"].as_array().unwrap();
+        match row["event"].as_str().unwrap() {
+            "timeout" => match state.timeout_with_closing(
+                if row["role"] == "initiator" {
+                    Role::Initiator
+                } else {
+                    Role::Responder
+                },
+                row["keep_running"].as_bool().unwrap(),
+                row["closing"].as_bool().unwrap(),
+            ) {
+                Timeout::Recover { respond } => {
+                    assert_eq!(r["next"], "open");
+                    assert_eq!(respond, !peer.is_empty());
+                    assert_eq!(r["messages"][0]["report"]["info"]["error_code"], 3);
+                }
+                Timeout::ReturnClosing { .. } => {
+                    assert_eq!(r["next"], "channel_closing");
+                    assert!(r["messages"].as_array().unwrap().is_empty());
+                }
+                Timeout::Close => {
+                    assert_eq!(r["action"], "stop");
+                    assert_eq!(r["messages"][0]["report"]["info"], "timeout");
+                }
+                Timeout::CloseSilent => {
+                    assert_eq!(r["action"], "stop");
+                    assert!(r["messages"].as_array().unwrap().is_empty());
+                }
+                Timeout::Keep => assert_eq!(r["action"], "keep"),
+            },
+            "peer_update" | "peer_deposit" | "peer_withdraw" => match state.peer_update() {
+                PeerUpdate::Postpone => assert_eq!(r["postpone"], true),
+                PeerUpdate::Conflict => {
+                    assert_eq!(r["next"], "open");
+                    assert_eq!(peer[0]["message"]["error_code"], 2);
+                }
+                PeerUpdate::ProtocolError => {
+                    assert_eq!(r["action"], "stop");
+                    assert_eq!(r["next"], "protocol_error");
+                }
+                _ => panic!("unexpected policy"),
+            },
+            "local_update" => match state.local_update() {
+                LocalUpdate::Postpone => assert_eq!(r["postpone"], true),
+                LocalUpdate::Conflict => {
+                    assert_eq!(r["next"], "open");
+                    assert_eq!(peer[0]["tag"], "shutdown_error");
+                }
+                LocalUpdate::UnknownRequest => {
+                    assert_eq!(r["action"], "keep");
+                    assert_eq!(r["postpone"], false);
+                }
+                _ => panic!(),
+            },
+            "signed_error" => {
+                let tag = if state == State::SigningShutdown {
+                    Tag::Shutdown
+                } else {
+                    Tag::ShutdownAck
+                };
+                assert_eq!(
+                    signing_error_respond(tag, row["code"].as_u64().unwrap() as u16),
+                    !peer.is_empty(),
+                    "{row}"
+                );
+                assert_eq!(r["next"], "open");
+            }
+            // These full-callback traces are checked through the owned node
+            // exchange; this test covers only the shared event policy.
+            "signed" | "peer_shutdown" => continue,
+            _ => panic!(),
+        }
+        checked += 1;
+    }
+    assert_eq!(checked, 80);
+}

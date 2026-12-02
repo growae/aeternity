@@ -66,7 +66,7 @@ fn watcher_error(e: watcher::Error) -> Error {
 }
 impl Session {
     pub(in crate::channels) fn postpone_chain(&self, event: &watcher::Notification) -> bool {
-        matches!(self.lifecycle, Lifecycle::Closed(_))
+        (matches!(self.lifecycle, Lifecycle::Closed(_)) || self.phase() == Phase::MutualClosed)
             && matches!(event, watcher::Notification::Change(c) if c.kind == ChangeKind::Closing && inner(&c.latest.transaction).kind() == TransactionKind::ChannelForceProgress)
     }
     pub(in crate::channels) fn begin_chain(
@@ -410,6 +410,9 @@ impl Session {
                 if let Some(p) = &mut self.solo {
                     p.active = false;
                 }
+                if let Some(p) = &mut self.mutual {
+                    p.active = false;
+                }
             }
             Plan::Force {
                 signed,
@@ -460,6 +463,7 @@ impl Session {
                             .map_err(|_| Error::Phase)?;
                         self.pending = None;
                         self.solo = None;
+                        self.mutual = None;
                         self.recovery = None;
                         self.established.reports.abort_signing();
                         self.established
@@ -592,6 +596,9 @@ impl Session {
         } else {
             Lifecycle::Open
         };
+        if let Some(p) = &mut self.mutual {
+            p.active = false;
+        }
         if let Some(p) = self.solo.as_mut().filter(|p| p.signed.is_none()) {
             p.active = false;
             self.established.reports.abort_signing();

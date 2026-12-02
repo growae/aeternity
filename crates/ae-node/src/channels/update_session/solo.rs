@@ -98,7 +98,7 @@ impl Session {
             .map_err(|e| Error::ForceProgress(Box::new(e)))?;
         self.stage_solo(request, deadline)
     }
-    fn participants(&self) -> [AccountPublicKey; 2] {
+    pub(super) fn participants(&self) -> [AccountPublicKey; 2] {
         let terms = self
             .established
             .funding
@@ -127,6 +127,7 @@ impl Session {
                 | Phase::Recovering
                 | Phase::HandlingChain
                 | Phase::Stopped
+                | Phase::MutualWork
         ) {
             return Err(Error::Phase);
         }
@@ -165,6 +166,7 @@ impl Session {
             .replace_unsigned_signing(request.clone(), self.genesis, self.me)
             .map_err(|e| Error::Client(Box::new(e)))?;
         self.pending = None;
+        self.mutual = None;
         self.recovery = None;
         self.solo = Some(Pending {
             request: request.clone(),

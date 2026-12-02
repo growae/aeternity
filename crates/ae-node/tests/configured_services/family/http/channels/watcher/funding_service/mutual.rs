@@ -1,0 +1,280 @@
+use super::update_service::open;
+use super::*;
+use ae_channels::{codec, mutual::Options};
+use ae_node::channels::{
+    funding_service::Established,
+    update_service as service,
+    update_session::{Phase, Stop},
+    updates::Block,
+};
+use ae_types::Hash256;
+
+async fn phase(h: &service::Handle, expected: Phase) {
+    within(async {
+        while h.status().phase != expected {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await;
+}
+async fn conflict(c: &mut Receiver, code: u16) {
+    let m = c.recv(deadline()).await.unwrap();
+    assert!(
+        matches!(&m.message.info,Payload::Conflict{code:actual,..}if *actual==code),
+        "{:?}",
+        m.message.info
+    );
+}
+async fn info(c: &mut Receiver, expected: &str) {
+    assert_eq!(
+        c.recv(deadline()).await.unwrap().message.info,
+        Payload::Info(expected.into())
+    );
+}
+async fn onchain(c: &mut Receiver, expected: &str, signed: &SignedTransaction<ae_tx::Transaction>) {
+    let m = c.recv(deadline()).await.unwrap();
+    assert!(
+        matches!(&m.message.info,Payload::OnChain{transaction,info,transaction_type}if transaction.as_ref()==signed.encode()&&info==expected&&transaction_type=="channel_close_mutual_tx"),
+        "{:?}",
+        m.message.info
+    );
+}
+async fn request(
+    a: &service::Handle,
+    c: &mut Receiver,
+    nonce: Option<u64>,
+    ttl: u64,
+) -> Arc<ae_channels::signing::Request> {
+    let reply = a
+        .mutual_close(
+            Options {
+                pricing: ae_channels::funding::Options {
+                    nonce: nonce.map(Into::into),
+                    ..Default::default()
+                },
+                ttl: ae_channels::mutual::Ttl::Absolute(ttl.into()),
+            },
+            Block::Hash(Hash256::ZERO),
+            deadline(),
+        )
+        .unwrap()
+        .wait(deadline())
+        .await
+        .unwrap();
+    let service::Reply::Prepared(prepared) = reply else {
+        panic!("prepared")
+    };
+    let sign = signing(c, Tag::Shutdown).await;
+    assert_eq!(prepared.request.signed(), sign.signed());
+    sign
+}
+async fn submit(h: &service::Handle, tag: Tag, s: SignedTransaction<ae_tx::Transaction>) {
+    assert!(matches!(
+        h.submit_signature(tag, s, deadline())
+            .unwrap()
+            .wait(deadline())
+            .await
+            .unwrap(),
+        service::Reply::Done
+    ));
+}
+pub(super) async fn run(
+    handle: &ae_node::runtime::Handle,
+    network: &ae_protocol::NetworkProfile,
+    a: Established,
+    b: Established,
+    mut ac: Receiver,
+    mut bc: Receiver,
+    closing: bool,
+) {
+    let channel = a.funding.exchange().channel().unwrap();
+    let peer = b.funding.exchange().opening().sender().clone();
+    let mut a = handle.start_channel_updates(a, Default::default()).unwrap();
+    let mut b = handle.start_channel_updates(b, Default::default()).unwrap();
+    if closing {
+        a.handle
+            .unilateral(
+                ae_channels::unilateral::Kind::CloseSolo,
+                Default::default(),
+                Block::Hash(Hash256::ZERO),
+                deadline(),
+            )
+            .unwrap()
+            .wait(deadline())
+            .await
+            .unwrap();
+        let r = signing(&mut ac, Tag::CloseSolo).await;
+        submit(&a.handle, Tag::CloseSolo, sign(&r, network, false)).await;
+        mine(handle, Kind::Micro).await;
+        for c in [&mut ac, &mut bc] {
+            loop {
+                let m = c.recv(deadline()).await.unwrap();
+                if m.message.info == Payload::Info("closing".into()) {
+                    break;
+                }
+            }
+        }
+        phase(&a.handle, Phase::Closing).await;
+        phase(&b.handle, Phase::Closing).await;
+    }
+    if !closing {
+        let r = request(&a.handle, &mut ac, None, 0).await;
+        let invalid = SignedTransaction::new(r.signed().transaction().clone(), vec![]);
+        assert!(
+            a.handle
+                .submit_signature(Tag::Shutdown, invalid, deadline())
+                .unwrap()
+                .wait(deadline())
+                .await
+                .is_err()
+        );
+        info(&mut ac, "bad_signature").await;
+        conflict(&mut ac, 1).await;
+        open(&a.handle, 1).await;
+        open(&b.handle, 1).await;
+        let _ = request(&a.handle, &mut ac, None, 0).await;
+        a.handle
+            .reject_signature(Tag::Shutdown, 1, deadline())
+            .unwrap()
+            .wait(deadline())
+            .await
+            .unwrap();
+        conflict(&mut ac, 1).await;
+        open(&a.handle, 1).await;
+        // An explicit local TTL is not copied by the peer's native reconstruction.
+        let r = request(&a.handle, &mut ac, None, 999).await;
+        submit(&a.handle, Tag::Shutdown, sign(&r, network, false)).await;
+        conflict(&mut bc, 1).await;
+        conflict(&mut ac, 1).await;
+        open(&a.handle, 1).await;
+        open(&b.handle, 1).await;
+        // A rejected countersignature sends ShutdownError; the initiator cannot
+        // resubmit its singly signed transaction and returns to the stable state.
+        let r = request(&a.handle, &mut ac, None, 0).await;
+        submit(&a.handle, Tag::Shutdown, sign(&r, network, false)).await;
+        info(&mut bc, "shutdown").await;
+        let _ = signing(&mut bc, Tag::ShutdownAck).await;
+        b.handle
+            .reject_signature(Tag::ShutdownAck, 1, deadline())
+            .unwrap()
+            .wait(deadline())
+            .await
+            .unwrap();
+        conflict(&mut bc, 1).await;
+        conflict(&mut ac, 1).await;
+        open(&a.handle, 1).await;
+        open(&b.handle, 1).await;
+        // Both parties authenticate a bad nonce; rejection occurs at pool admission.
+        let r = request(&a.handle, &mut ac, Some(99), 0).await;
+        submit(&a.handle, Tag::Shutdown, sign(&r, network, false)).await;
+        info(&mut bc, "shutdown").await;
+        let r = signing(&mut bc, Tag::ShutdownAck).await;
+        let bad = sign(&r, network, true);
+        submit(&b.handle, Tag::ShutdownAck, bad.clone()).await;
+        onchain(&mut bc, "close_mutual", &bad).await;
+        info(&mut bc, "closing").await;
+        conflict(&mut ac, 5).await;
+        conflict(&mut bc, 5).await;
+        info(&mut bc, "open").await;
+        open(&a.handle, 1).await;
+        open(&b.handle, 1).await;
+    }
+    let r = request(&a.handle, &mut ac, None, 0).await;
+    assert_eq!(
+        r.signed().transaction().view().nonce(),
+        (if closing { 3 } else { 2 }).into()
+    );
+    submit(&a.handle, Tag::Shutdown, sign(&r, network, false)).await;
+    info(&mut bc, "shutdown").await;
+    let r = signing(&mut bc, Tag::ShutdownAck).await;
+    let signed = sign(&r, network, true);
+    let held = handle
+        .importer()
+        .unwrap()
+        .service_work_wait(128 << 20)
+        .await
+        .unwrap();
+    let mut ticket = b
+        .handle
+        .submit_signature(Tag::ShutdownAck, signed.clone(), deadline())
+        .unwrap();
+    assert!(matches!(
+        ticket
+            .wait(Instant::now() + Duration::from_millis(10))
+            .await,
+        Err(service::CommandError::Timeout)
+    ));
+    drop(held);
+    ticket.wait(deadline()).await.unwrap();
+    for c in [&mut ac, &mut bc] {
+        onchain(c, "close_mutual", &signed).await;
+        if !closing {
+            info(c, "closing").await;
+        }
+    }
+    phase(&a.handle, Phase::MutualClosed).await;
+    phase(&b.handle, Phase::MutualClosed).await;
+    for (id, notice) in [
+        (channel, "tx_already_on_chain"),
+        ([0xff; 32], "chain_id_mismatch"),
+    ] {
+        peer.post(
+            &codec::Message::ShutdownError(codec::Rejected {
+                channel_id: &id,
+                round: 999.into(),
+                error_code: 42.into(),
+            }),
+            deadline(),
+        )
+        .unwrap();
+        let m = ac.recv(deadline()).await.unwrap();
+        assert!(
+            matches!(&m.message.info,Payload::Conflict{channel,round,code}if *channel==id&&*round==999.into()&&*code==42)
+        );
+        assert_eq!(m.message.notice.as_deref(), Some(notice));
+        phase(&a.handle, Phase::MutualClosed).await;
+    }
+    mine(handle, Kind::Micro).await;
+    for c in [&mut ac, &mut bc] {
+        onchain(c, "channel_closed", &signed).await;
+    }
+    phase(&a.handle, Phase::Closed).await;
+    phase(&b.handle, Phase::Closed).await;
+    mine(handle, Kind::Key).await;
+    for c in [&mut ac, &mut bc] {
+        info(c, "closed_confirmed").await;
+    }
+    for result in [a.finish(deadline()).await, b.finish(deadline()).await] {
+        let service::Outcome::Stopped(s) = result.unwrap() else {
+            panic!("confirmed")
+        };
+        assert_eq!(s.reason, Stop::ClosedConfirmed);
+        assert_eq!(s.round, 1.into());
+    }
+}
+
+pub(super) async fn wrong_channel(
+    handle: &ae_node::runtime::Handle,
+    a: Established,
+    b: Established,
+) {
+    let sender = a.funding.exchange().opening().sender().clone();
+    let mut a = handle.start_channel_updates(a, Default::default()).unwrap();
+    let mut b = handle.start_channel_updates(b, Default::default()).unwrap();
+    sender
+        .post(
+            &codec::Message::Shutdown(codec::Signed {
+                channel_id: &[0xff; 32],
+                block_hash: &[0; 32],
+                tx: &[],
+            }),
+            deadline(),
+        )
+        .unwrap();
+    assert!(matches!(
+        b.finish(deadline()).await,
+        Err(service::Error::ProtocolError)
+    ));
+    a.stop();
+    assert!(a.finish(deadline()).await.is_err());
+}

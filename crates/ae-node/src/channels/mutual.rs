@@ -8,6 +8,8 @@ use ae_execution::channels::state::State;
 use ae_types::AccountPublicKey;
 use std::sync::Arc;
 use tokio::time::{Instant, timeout_at};
+mod checks;
+pub(super) use checks::Check;
 
 #[derive(Clone)]
 pub struct Input {
@@ -26,6 +28,15 @@ pub enum Error {
     Prepare(core::Error),
     Signing(signing::Error),
     Node(watch::Error),
+    Genesis,
+    Pin(ae_chain::channel::pin::Error),
+    Validation(ae_channels::updates::Error),
+    Read(ae_chain::channel::preparation::Error),
+    Storage(ae_chain::repository::Error),
+    UnknownRequest,
+    InvalidShutdown,
+    OuterChannel,
+    Proposal,
 }
 impl runtime::Handle {
     pub async fn prepare_channel_mutual_close(

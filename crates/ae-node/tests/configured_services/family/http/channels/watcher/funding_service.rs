@@ -1,6 +1,8 @@
 use super::*;
 #[path = "funding_service/chain_events.rs"]
 mod chain_events;
+#[path = "funding_service/mutual.rs"]
+mod mutual;
 #[path = "funding_service/update_service.rs"]
 mod update_service;
 #[path = "funding_service/updates.rs"]
@@ -71,10 +73,25 @@ enum Case {
     ImmediateSettlement,
     CancelledSettlement,
     SoloRejections,
+    MutualClose,
+    MutualClosing,
+    MutualWrongChannel,
     ClientDrop,
     Timeout,
     KeepRunning,
     Shutdown,
+}
+#[tokio::test]
+async fn mutual_close_owns_signing_rejection_peer_errors_pool_and_confirmation() {
+    run(Case::MutualClose).await;
+}
+#[tokio::test]
+async fn mutual_close_completes_after_unilateral_closing() {
+    run(Case::MutualClosing).await;
+}
+#[tokio::test]
+async fn mutual_close_wrong_outer_channel_stops_without_recovery() {
+    run(Case::MutualWrongChannel).await;
 }
 #[tokio::test]
 async fn service_drives_signatures_pool_watchers_and_persistent_open() {
@@ -288,7 +305,10 @@ async fn run(case: Case) {
             | Case::UnilateralPreparation
             | Case::ImmediateSettlement
             | Case::CancelledSettlement
-            | Case::SoloRejections => {
+            | Case::SoloRejections
+            | Case::MutualClose
+            | Case::MutualClosing
+            | Case::MutualWrongChannel => {
                 let invalid =
                     SignedTransaction::new(request.signed().transaction().clone(), vec![]);
                 assert!(matches!(
@@ -390,6 +410,19 @@ async fn run(case: Case) {
                     let (a, b) =
                         updates::run(&handle, &network, a, b, &mut a_client, &mut b_client).await;
                     update_service::run(&handle, &network, a, b, a_client, b_client).await;
+                } else if matches!(case, Case::MutualWrongChannel) {
+                    mutual::wrong_channel(&handle, a, b).await;
+                } else if matches!(case, Case::MutualClose | Case::MutualClosing) {
+                    mutual::run(
+                        &handle,
+                        &network,
+                        a,
+                        b,
+                        a_client,
+                        b_client,
+                        matches!(case, Case::MutualClosing),
+                    )
+                    .await;
                 } else if matches!(case, Case::UpdateTimeout) {
                     update_service::timeout(&handle, &network, a, b, a_client, b_client).await;
                 } else {

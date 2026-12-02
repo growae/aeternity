@@ -18,6 +18,7 @@ use std::sync::{Arc, Weak};
 use tokio::time::Instant;
 
 mod chain;
+pub(super) mod mutual;
 mod solo;
 pub use ae_channels::lifecycle::Stop;
 
@@ -47,12 +48,14 @@ pub enum Error {
     UnilateralState(ae_channels::unilateral::flow::CommandError),
     Unilateral(Box<super::unilateral::Error>),
     ForceProgress(Box<super::force_progress::Error>),
+    Mutual(Box<super::mutual::Error>),
 }
 #[derive(Clone, Default)]
 pub struct Config {
     pub pin: Policy,
     pub authentication: authentication::Limits,
     pub execution: execution::Limits,
+    pub mutual_ttl: ae_channels::mutual::Ttl,
 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Phase {
@@ -66,6 +69,9 @@ pub enum Phase {
     Closing,
     Closed,
     Stopped,
+    MutualClosing,
+    MutualClosed,
+    MutualWork,
 }
 #[derive(Debug)]
 pub struct Prepared {
@@ -106,6 +112,7 @@ pub struct Session {
     reserve: Unsigned,
     pending: Option<Pending>,
     solo: Option<solo::Pending>,
+    mutual: Option<mutual::Pending>,
     recovery: Option<Recovery>,
     chain_pending: Option<chain::Pending>,
     lifecycle: chain::Lifecycle,
@@ -168,6 +175,7 @@ impl Established {
             reserve,
             pending: None,
             solo: None,
+            mutual: None,
             recovery: None,
             chain_pending: None,
             lifecycle: chain::Lifecycle::Open,
@@ -211,11 +219,15 @@ impl Session {
         self.discard_pending()
     }
     pub(super) fn discard_pending(&mut self) -> Result<(), Error> {
-        if matches!(self.phase(), Phase::Committing | Phase::Submitting) {
+        if matches!(
+            self.phase(),
+            Phase::Committing | Phase::Submitting | Phase::MutualWork
+        ) {
             return Err(Error::AlreadyAccepted);
         }
         self.pending = None;
         self.solo = None;
+        self.mutual = None;
         self.recovery = None;
         self.established.reports.abort_signing();
         Ok(())
@@ -223,11 +235,17 @@ impl Session {
     pub(super) fn role(&self) -> Role {
         self.established.funding.exchange().opening().role()
     }
+    pub(super) fn closing_status(&self) -> bool {
+        self.channel_closing
+    }
     pub(super) fn timeouts(&self) -> &ae_channels::timers::Policy {
         self.established.funding.timeouts()
     }
     pub(super) fn flow(&self) -> Option<ae_channels::updates::flow::State> {
         use ae_channels::updates::flow::State;
+        if let Some(p) = self.mutual.as_ref().filter(|p| p.active) {
+            return p.flow();
+        }
         match self.phase() {
             Phase::Open => Some(State::Open),
             Phase::AwaitingAck => Some(State::AwaitingAck),
@@ -255,6 +273,9 @@ impl Session {
         }
     }
     pub(super) fn signing_action(&self) -> Option<signing::Action> {
+        if let Some(p) = self.mutual.as_ref().filter(|p| p.active) {
+            return p.action;
+        }
         if let Some(p) = self.solo.as_ref().filter(|p| p.active) {
             return Some(p.action);
         }
@@ -359,6 +380,9 @@ impl Session {
         if self.recovery.is_some() {
             return Phase::Recovering;
         }
+        if let Some(p) = self.mutual.as_ref().filter(|p| p.active) {
+            return p.phase();
+        }
         if let Some(p) = self.solo.as_ref().filter(|p| p.active) {
             return if p.signed.is_some() {
                 Phase::Submitting
@@ -394,6 +418,9 @@ impl Session {
         &mut self.established.reports
     }
     pub fn request(&self) -> Option<&Arc<signing::Request>> {
+        if let Some(p) = self.mutual.as_ref().filter(|p| p.active) {
+            return Some(&p.request);
+        }
         if let Some(p) = self.solo.as_ref().filter(|p| p.active) {
             return Some(&p.request);
         }
@@ -493,12 +520,16 @@ impl Session {
             signature_finished: false,
         });
         self.solo = None;
+        self.mutual = None;
         self.resume_preparation(deadline).await
     }
     pub async fn resume_preparation(&mut self, deadline: Instant) -> Result<Prepared, Error> {
         self.check(deadline)?;
         if self.phase() != Phase::AwaitingSignature {
             return Err(Error::Phase);
+        }
+        if self.mutual.as_ref().is_some_and(|p| p.active) {
+            return self.resume_mutual_preparation(deadline).await;
         }
         if let Some(p) = self.solo.as_ref().filter(|p| p.active) {
             return Ok(Prepared {
@@ -568,6 +599,9 @@ impl Session {
         deadline: Instant,
     ) -> Result<(), Error> {
         self.check(deadline)?;
+        if self.mutual.as_ref().is_some_and(|p| p.active) {
+            return self.submit_mutual_signature(tag, signed, deadline).await;
+        }
         if self.solo.as_ref().is_some_and(|p| p.active) {
             return self.submit_solo_signature(tag, signed, deadline).await;
         }
@@ -667,6 +701,18 @@ impl Session {
             return Err(Error::Binding);
         }
         match frame.message().map_err(Error::Codec)? {
+            codec::Message::Shutdown(message) => {
+                self.receive_shutdown(&message, deadline).await?;
+                Ok(true)
+            }
+            codec::Message::ShutdownAck(message) => {
+                self.receive_shutdown_ack(&message, deadline).await?;
+                Ok(true)
+            }
+            codec::Message::ShutdownError(message) => {
+                self.receive_shutdown_error(&message, deadline).await?;
+                Ok(true)
+            }
             codec::Message::Update(message) => {
                 self.receive_update(&message, deadline).await?;
                 Ok(true)
@@ -923,6 +969,10 @@ impl Session {
         self.check(deadline)?;
         if self.phase() == Phase::Committing
             || self.solo.as_ref().is_some_and(solo::Pending::accepted_work)
+            || self
+                .mutual
+                .as_ref()
+                .is_some_and(mutual::Pending::accepted_work)
         {
             return Err(Error::AlreadyAccepted);
         }
@@ -932,13 +982,12 @@ impl Session {
             }
         } else {
             let round = self.state().latest_signed().map_err(|_| Error::Phase)?.0;
-            let closing = self
-                .solo
-                .as_ref()
-                .is_some_and(|p| p.active)
-                .then_some(false);
+            let closing = (self.mutual.as_ref().is_some_and(|p| p.active)
+                || self.solo.as_ref().is_some_and(|p| p.active))
+            .then_some(false);
             self.pending = None;
             self.solo = None;
+            self.mutual = None;
             self.established.reports.abort_signing();
             self.recovery = Some(Recovery {
                 kind,
@@ -964,6 +1013,9 @@ impl Session {
                 error_code: r.code.into(),
             };
             let message = match r.kind {
+                ae_channels::updates::flow::PeerKind::Shutdown => {
+                    codec::Message::ShutdownError(message)
+                }
                 ae_channels::updates::flow::PeerKind::Update => {
                     codec::Message::UpdateError(message)
                 }

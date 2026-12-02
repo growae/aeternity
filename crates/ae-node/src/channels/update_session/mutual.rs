@@ -1,0 +1,693 @@
+use super::*;
+use crate::channels::mutual as node;
+use ae_chain::channel::authentication::ClientSigners;
+use ae_channels::{
+    mutual as core,
+    updates::flow::{PeerKind, State as Flow},
+};
+use ae_execution::channels::authentication::authentication_count;
+use ae_mempool::pool::Location;
+use ae_storage::pool::{Submission, worker};
+use tokio::time::timeout_at;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Stage {
+    Signing,
+    Send,
+    AwaitAck,
+    Submit,
+    Report,
+    Closed,
+    ErrorLocation,
+    ErrorCheck,
+    ErrorAuth,
+    ErrorSubmit,
+    ErrorReport,
+}
+struct PeerError {
+    channel: [u8; 32],
+    round: Unsigned,
+    code: u16,
+    restore: Stage,
+    notice: Option<&'static str>,
+    open: bool,
+    reported: bool,
+}
+pub(super) struct Pending {
+    pub active: bool,
+    pub request: Arc<signing::Request>,
+    pub action: Option<signing::Action>,
+    stage: Stage,
+    signed: Option<Arc<Signed>>,
+    sent: bool,
+    signature_finished: bool,
+    info_reported: bool,
+    onchain_reported: bool,
+    pool: Option<worker::Client>,
+    push: Option<worker::Ticket<Submission>>,
+    pushed: Option<Result<Submission, worker::Error>>,
+    error: Option<PeerError>,
+}
+impl Pending {
+    fn new(request: Arc<signing::Request>, action: Option<signing::Action>) -> Self {
+        Self {
+            active: true,
+            info_reported: request.tag == signing::Tag::Shutdown,
+            request,
+            action,
+            stage: Stage::Signing,
+            signed: None,
+            sent: false,
+            signature_finished: false,
+            onchain_reported: false,
+            pool: None,
+            push: None,
+            pushed: None,
+            error: None,
+        }
+    }
+    pub fn accepted_work(&self) -> bool {
+        self.push.is_some()
+    }
+    pub fn phase(&self) -> Phase {
+        match self.stage {
+            Stage::Signing => Phase::AwaitingSignature,
+            Stage::AwaitAck => Phase::MutualClosing,
+            Stage::Closed => Phase::MutualClosed,
+            _ => Phase::MutualWork,
+        }
+    }
+    pub fn flow(&self) -> Option<Flow> {
+        match self.stage {
+            Stage::Signing => Some(if self.request.tag == signing::Tag::Shutdown {
+                Flow::SigningShutdown
+            } else {
+                Flow::SigningShutdownAck
+            }),
+            Stage::AwaitAck => Some(Flow::MutualClosing),
+            Stage::Closed => Some(Flow::MutualClosed),
+            _ => None,
+        }
+    }
+}
+fn error(e: node::Error) -> Error {
+    Error::Mutual(Box::new(e))
+}
+fn pool_error(e: worker::Error) -> Error {
+    Error::Funding(Box::new(funding::Error::Pool(e)))
+}
+impl Session {
+    fn mutual_keys(&self, signed: &Signed, who: AccountPublicKey, both: bool) -> ClientSigners {
+        if both || authentication_count(signed) >= 2 {
+            ClientSigners::Both([self.other, self.me])
+        } else {
+            ClientSigners::One(who)
+        }
+    }
+    async fn mutual_auth(
+        &mut self,
+        signed: Arc<Signed>,
+        who: AccountPublicKey,
+        both: bool,
+        deadline: Instant,
+    ) -> Result<(), Error> {
+        let keys = self.mutual_keys(&signed, who, both);
+        self.parent
+            .verify_channel_client_transaction(
+                self.genesis,
+                self.channel,
+                signed,
+                keys,
+                false,
+                self.config.authentication,
+                deadline,
+            )
+            .await
+            .map_err(|e| Error::Authentication(Box::new(e)))?;
+        self.check(deadline)
+    }
+    async fn mutual_check(
+        &mut self,
+        signed: Arc<Signed>,
+        block: Hash256,
+        deadline: Instant,
+    ) -> Result<(), Error> {
+        self.parent
+            .check_channel_mutual_close(
+                self.genesis,
+                node::Check {
+                    channel: self.channel,
+                    signed,
+                    state: self.state(),
+                    block,
+                    bounds: pin::Bounds {
+                        not_newer_than: self.config.pin.not_newer_than.clone(),
+                        not_older_than: self.config.pin.not_older_than.clone(),
+                    },
+                },
+                deadline,
+            )
+            .await
+            .map_err(error)
+    }
+    pub async fn prepare_mutual_close(
+        &mut self,
+        options: core::Options,
+        block: updates::Block,
+        deadline: Instant,
+    ) -> Result<Prepared, Error> {
+        self.check(deadline)?;
+        if !matches!(self.phase(), Phase::Open | Phase::Closing) {
+            return Err(Error::Phase);
+        }
+        if self.phase() == Phase::Closing
+            && self
+                .parent
+                .mutual_protocol(self.genesis, deadline)
+                .await
+                .map_err(error)?
+                < ae_protocol::Protocol::Lima
+        {
+            return Err(error(node::Error::UnknownRequest));
+        }
+        let request = self
+            .parent
+            .prepare_channel_mutual_close(
+                self.genesis,
+                node::Input {
+                    channel: self.channel,
+                    account: self.me,
+                    participants: self.participants(),
+                    state: self.state(),
+                    options,
+                    block,
+                },
+                Default::default(),
+                deadline,
+            )
+            .await
+            .map_err(error)?;
+        self.check(deadline)?;
+        let action = self
+            .established
+            .reports
+            .replace_unsigned_signing(request.clone(), self.genesis, self.me)
+            .map_err(|e| Error::Client(Box::new(e)))?;
+        self.pending = None;
+        self.solo = None;
+        self.mutual = Some(Pending::new(request.clone(), Some(action)));
+        Ok(Prepared {
+            request,
+            calls: Arc::from([]),
+            action,
+        })
+    }
+    pub(super) async fn resume_mutual_preparation(
+        &mut self,
+        deadline: Instant,
+    ) -> Result<Prepared, Error> {
+        self.check(deadline)?;
+        let p = self.mutual.as_ref().ok_or(Error::Phase)?;
+        if !p.info_reported {
+            self.established
+                .reports
+                .report(
+                    "info",
+                    client::Payload::Info("shutdown".into()),
+                    None,
+                    deadline,
+                )
+                .await
+                .map_err(|e| Error::Client(Box::new(e)))?;
+            self.mutual.as_mut().unwrap().info_reported = true;
+        }
+        let request = self.mutual.as_ref().unwrap().request.clone();
+        let action = self
+            .established
+            .reports
+            .request_signature(
+                &self.parent,
+                self.genesis,
+                self.me,
+                request.clone(),
+                signing::Source::Signed,
+                signing::Mode::Defer,
+                deadline,
+            )
+            .await
+            .map_err(|e| Error::Client(Box::new(e)))?;
+        self.mutual.as_mut().unwrap().action = Some(action);
+        Ok(Prepared {
+            request,
+            calls: Arc::from([]),
+            action,
+        })
+    }
+    pub(super) async fn submit_mutual_signature(
+        &mut self,
+        tag: signing::Tag,
+        signed: Signed,
+        deadline: Instant,
+    ) -> Result<(), Error> {
+        signing::transaction_weight(&signed).map_err(|_| Error::Capacity)?;
+        let p = self.mutual.as_ref().ok_or(Error::Phase)?;
+        if tag != p.request.tag {
+            return Err(Error::Binding);
+        }
+        if let Some(accepted) = &p.signed {
+            if accepted.as_ref() != &signed {
+                return Err(Error::AlreadyAccepted);
+            }
+            return self.resume_mutual(deadline).await;
+        }
+        if p.stage != Stage::Signing || p.action.is_none() {
+            return Err(Error::Phase);
+        }
+        core::expected(&signed, self.channel).map_err(Error::Validation)?;
+        let signed = Arc::new(signed);
+        self.mutual_auth(
+            signed.clone(),
+            self.me,
+            tag == signing::Tag::ShutdownAck,
+            deadline,
+        )
+        .await?;
+        let p = self.mutual.as_mut().unwrap();
+        p.signed = Some(signed);
+        p.stage = Stage::Send;
+        self.resume_mutual(deadline).await
+    }
+    pub(super) async fn receive_shutdown(
+        &mut self,
+        message: &codec::Signed<'_>,
+        deadline: Instant,
+    ) -> Result<(), Error> {
+        let closing = self.phase() == Phase::Closing;
+        if !matches!(self.phase(), Phase::Open | Phase::Closing) {
+            return Err(Error::Phase);
+        }
+        if message.channel_id != self.channel {
+            return Err(error(node::Error::OuterChannel));
+        }
+        // Native closing evaluates validation too, but has no observable send or
+        // state change before Lima. All acceptance still requires the gate.
+        if closing
+            && self
+                .parent
+                .mutual_protocol(self.genesis, deadline)
+                .await
+                .map_err(error)?
+                < ae_protocol::Protocol::Lima
+        {
+            return Ok(());
+        }
+        let signed = Arc::new(self.decode(message.tx).map_err(|e| {
+            if matches!(e, Error::Transaction(_)) {
+                error(node::Error::InvalidShutdown)
+            } else {
+                e
+            }
+        })?);
+        let view = ae_channels::unilateral::flow::inner(&signed);
+        if view.layer().is_some() {
+            return Err(error(node::Error::InvalidShutdown));
+        }
+        let ae_tx::TransactionLeaf::Channel(tx) = signed.transaction().leaf() else {
+            return Err(error(node::Error::InvalidShutdown));
+        };
+        let ae_tx::channels::Operation::CloseMutual { from, .. } = tx.operation() else {
+            return Err(error(node::Error::InvalidShutdown));
+        };
+        if from.tag != ae_types::IdTag::Account || from.value != self.other.0 {
+            return Err(error(node::Error::InvalidShutdown));
+        }
+        // Reconstruct before checking the peer pin/signatures, using only the
+        // copied fee/nonce/origin and the receiving session's default TTL.
+        let fake = self
+            .parent
+            .prepare_channel_mutual_close(
+                self.genesis,
+                node::Input {
+                    channel: self.channel,
+                    account: self.other,
+                    participants: self.participants(),
+                    state: self.state(),
+                    options: core::Options {
+                        pricing: ae_channels::funding::Options {
+                            nonce: Some(tx.nonce().clone()),
+                            fee: Some(tx.fee().clone()),
+                            gas_price: None,
+                        },
+                        ttl: self.config.mutual_ttl.clone(),
+                    },
+                    block: updates::Block::Policy(self.config.pin.clone()),
+                },
+                Default::default(),
+                deadline,
+            )
+            .await
+            .map_err(error)?;
+        let block = Hash256(
+            message
+                .block_hash
+                .try_into()
+                .map_err(|_| Error::BlockHash)?,
+        );
+        self.mutual_check(signed.clone(), block, deadline).await?;
+        self.mutual_auth(signed.clone(), self.other, false, deadline)
+            .await?;
+        if !core::same_proposal(&signed, fake.signed()) {
+            return Err(error(node::Error::Proposal));
+        }
+        let request = signing::Request::new(signing::Tag::ShutdownAck, &signed, &[], block.0)
+            .map_err(|_| Error::Capacity)?;
+        self.pending = None;
+        self.solo = None;
+        self.mutual = Some(Pending::new(request, None));
+        match self.resume_mutual_preparation(deadline).await {
+            Err(Error::Client(e))
+                if matches!(
+                    e.as_ref(),
+                    client::Error::Signing(signing::Error::ClientDisconnected)
+                ) =>
+            {
+                self.mutual = None;
+                Ok(())
+            }
+            result => result.map(|_| ()),
+        }
+    }
+    pub(super) async fn receive_shutdown_ack(
+        &mut self,
+        message: &codec::Signed<'_>,
+        deadline: Instant,
+    ) -> Result<(), Error> {
+        if self.phase() != Phase::MutualClosing {
+            return Err(Error::Phase);
+        }
+        // Native co-authenticated acknowledgements ignore the outer channel and
+        // block pin. The transaction channel remains checked against the request.
+        let signed = Arc::new(self.decode(message.tx)?);
+        core::expected(&signed, self.channel).map_err(Error::Validation)?;
+        self.mutual_auth(signed.clone(), self.other, true, deadline)
+            .await?;
+        let p = self.mutual.as_mut().unwrap();
+        p.signed = Some(signed);
+        p.stage = Stage::Submit;
+        self.resume_mutual(deadline).await
+    }
+    pub(super) async fn receive_shutdown_error(
+        &mut self,
+        message: &codec::Rejected<'_>,
+        deadline: Instant,
+    ) -> Result<(), Error> {
+        let phase = self.phase();
+        if !matches!(phase, Phase::MutualClosing | Phase::MutualClosed) {
+            return Err(Error::Phase);
+        }
+        let code = u16::try_from(&message.error_code).map_err(|_| Error::Capacity)?;
+        if phase == Phase::MutualClosing && code == 5 {
+            return self
+                .recover_kind(5, false, PeerKind::Shutdown, deadline)
+                .await;
+        }
+        let (sign, bytes) = message.round.to_bytes_be();
+        if sign == num_bigint::Sign::Minus {
+            return Err(Error::Capacity);
+        }
+        let round = Unsigned::from_field_bytes(&bytes).map_err(|_| Error::Capacity)?;
+        let channel = message
+            .channel_id
+            .try_into()
+            .map_err(|_| Error::ChannelId)?;
+        let p = self.mutual.as_mut().unwrap();
+        p.error = Some(PeerError {
+            channel,
+            round,
+            code,
+            restore: p.stage,
+            notice: None,
+            open: false,
+            reported: false,
+        });
+        p.stage = Stage::ErrorLocation;
+        self.resume_mutual(deadline).await
+    }
+    async fn mutual_push(
+        &mut self,
+        deadline: Instant,
+    ) -> Result<Result<Submission, worker::Error>, Error> {
+        let p = self.mutual.as_mut().unwrap();
+        if let Some(result) = &p.pushed {
+            return Ok(result.clone());
+        }
+        if p.pool.is_none() {
+            p.pool = Some(
+                self.established
+                    .funding
+                    .pool()
+                    .map_err(|e| Error::Funding(Box::new(e)))?,
+            );
+        }
+        if p.push.is_none() {
+            p.push = Some(
+                p.pool
+                    .as_ref()
+                    .unwrap()
+                    .push(
+                        p.signed.as_ref().unwrap().clone(),
+                        ae_mempool::pool::Event::Created,
+                        false,
+                    )
+                    .map_err(pool_error)?,
+            );
+        }
+        let result = timeout_at(deadline, p.push.as_mut().unwrap())
+            .await
+            .map_err(|_| Error::Timeout)?;
+        p.push = None;
+        p.pushed = Some(result.clone());
+        Ok(result)
+    }
+    fn mutual_error_report(&mut self, open: bool, notice: Option<&'static str>) {
+        let p = self.mutual.as_mut().unwrap();
+        let e = p.error.as_mut().unwrap();
+        e.open = open;
+        e.notice = notice;
+        p.stage = Stage::ErrorReport;
+    }
+    pub(in crate::channels) async fn mutual_timeout_closing(
+        &mut self,
+        clear: bool,
+        deadline: Instant,
+    ) -> Result<(), Error> {
+        if clear {
+            self.established.reports.abort_signing();
+            self.mutual = None;
+        } else if let Some(p) = &mut self.mutual {
+            p.active = false;
+        }
+        self.enter_lifecycle(true, deadline).await
+    }
+    pub(in crate::channels) async fn resume_mutual(
+        &mut self,
+        deadline: Instant,
+    ) -> Result<(), Error> {
+        loop {
+            self.check(deadline)?;
+            let p = self.mutual.as_ref().ok_or(Error::Phase)?;
+            let stage = p.stage;
+            let signed = p.signed.clone();
+            match stage {
+                Stage::Signing | Stage::AwaitAck | Stage::Closed => return Ok(()),
+                Stage::Send => {
+                    let p = self.mutual.as_mut().unwrap();
+                    if !p.sent {
+                        let bytes = p.signed.as_ref().unwrap().encode();
+                        let m = codec::Signed {
+                            channel_id: &self.channel,
+                            block_hash: p.request.block_hash(),
+                            tx: &bytes,
+                        };
+                        let m = if p.request.tag == signing::Tag::Shutdown {
+                            codec::Message::Shutdown(m)
+                        } else {
+                            codec::Message::ShutdownAck(m)
+                        };
+                        self.established
+                            .funding
+                            .exchange()
+                            .opening()
+                            .sender()
+                            .post(&m, deadline)
+                            .map_err(Error::Peer)?;
+                        p.sent = true;
+                    }
+                    if !p.signature_finished {
+                        self.established
+                            .reports
+                            .finish_signing(&p.request)
+                            .map_err(|e| Error::Client(Box::new(e)))?;
+                        p.signature_finished = true;
+                    }
+                    p.stage = if p.request.tag == signing::Tag::Shutdown {
+                        Stage::AwaitAck
+                    } else {
+                        Stage::Report
+                    };
+                }
+                Stage::Submit => match self.mutual_push(deadline).await? {
+                    Ok(_) => self.mutual.as_mut().unwrap().stage = Stage::Report,
+                    Err(e) if !e.is_operational() => {
+                        return self
+                            .recover_kind(5, true, PeerKind::Shutdown, deadline)
+                            .await;
+                    }
+                    Err(e) => return Err(pool_error(e)),
+                },
+                Stage::Report => {
+                    let signed = signed.unwrap();
+                    if !self.mutual.as_ref().unwrap().onchain_reported {
+                        self.established
+                            .reports
+                            .report(
+                                "on_chain_tx",
+                                client::Payload::OnChain {
+                                    transaction: signed.encode().into(),
+                                    transaction_type: "channel_close_mutual_tx".into(),
+                                    info: "close_mutual".into(),
+                                },
+                                None,
+                                deadline,
+                            )
+                            .await
+                            .map_err(|e| Error::Client(Box::new(e)))?;
+                        self.mutual.as_mut().unwrap().onchain_reported = true;
+                    }
+                    self.enter_lifecycle(true, deadline).await?;
+                    let p = self.mutual.as_mut().unwrap();
+                    p.active = true;
+                    p.stage = Stage::Closed;
+                }
+                Stage::ErrorLocation => {
+                    if self
+                        .mutual
+                        .as_ref()
+                        .unwrap()
+                        .error
+                        .as_ref()
+                        .unwrap()
+                        .channel
+                        != self.channel
+                    {
+                        self.mutual_error_report(false, Some("chain_id_mismatch"));
+                        continue;
+                    }
+                    match self
+                        .parent
+                        .mutual_transaction_location(self.genesis, signed.unwrap().hash(), deadline)
+                        .await
+                        .map_err(error)?
+                    {
+                        Location::Block(_) | Location::Pool => {
+                            self.mutual_error_report(false, Some("tx_already_on_chain"))
+                        }
+                        Location::Unknown => {
+                            self.mutual.as_mut().unwrap().stage = Stage::ErrorCheck
+                        }
+                        Location::Deleted => self.mutual_error_report(true, None),
+                    }
+                }
+                Stage::ErrorCheck => {
+                    let block = Hash256(*self.mutual.as_ref().unwrap().request.block_hash());
+                    match self.mutual_check(signed.unwrap(), block, deadline).await {
+                        Ok(()) => self.mutual.as_mut().unwrap().stage = Stage::ErrorAuth,
+                        Err(e) if semantic(&e) => self.mutual_error_report(true, None),
+                        Err(e) => return Err(e),
+                    }
+                }
+                Stage::ErrorAuth => match self
+                    .mutual_auth(signed.unwrap(), self.other, true, deadline)
+                    .await
+                {
+                    Ok(()) => {
+                        let p = self.mutual.as_mut().unwrap();
+                        p.push = None;
+                        p.pushed = None;
+                        p.stage = Stage::ErrorSubmit;
+                    }
+                    Err(e) if semantic(&e) => self.mutual_error_report(true, None),
+                    Err(e) => return Err(e),
+                },
+                Stage::ErrorSubmit => match self.mutual_push(deadline).await? {
+                    Ok(_) => {
+                        let p = self.mutual.as_mut().unwrap();
+                        p.stage = p.error.take().unwrap().restore;
+                    }
+                    Err(e) if !e.is_operational() => self.mutual_error_report(true, None),
+                    Err(e) => return Err(pool_error(e)),
+                },
+                Stage::ErrorReport => {
+                    let e = self.mutual.as_ref().unwrap().error.as_ref().unwrap();
+                    if !e.reported {
+                        self.established
+                            .reports
+                            .report(
+                                "conflict",
+                                client::Payload::Conflict {
+                                    channel: e.channel,
+                                    round: e.round.clone(),
+                                    code: e.code,
+                                },
+                                e.notice.map(Into::into),
+                                deadline,
+                            )
+                            .await
+                            .map_err(|e| Error::Client(Box::new(e)))?;
+                        self.mutual
+                            .as_mut()
+                            .unwrap()
+                            .error
+                            .as_mut()
+                            .unwrap()
+                            .reported = true;
+                    }
+                    let open = self.mutual.as_ref().unwrap().error.as_ref().unwrap().open;
+                    if open {
+                        self.enter_lifecycle(false, deadline).await?;
+                        self.mutual = None;
+                    } else {
+                        let p = self.mutual.as_mut().unwrap();
+                        p.stage = p.error.take().unwrap().restore;
+                    }
+                    return Ok(());
+                }
+            }
+        }
+    }
+}
+pub(in crate::channels) fn semantic(e: &Error) -> bool {
+    match e {
+        Error::ChannelId | Error::BlockHash | Error::Validation(_) | Error::Transaction(_) => true,
+        Error::Mutual(e) => match e.as_ref() {
+            node::Error::Pin(e) => !e.is_operational(),
+            node::Error::Validation(_) | node::Error::InvalidShutdown | node::Error::Proposal => {
+                true
+            }
+            node::Error::Prepare(
+                core::Error::Arithmetic
+                | core::Error::InsufficientBalance
+                | core::Error::AccountUnavailable
+                | core::Error::Funding(
+                    ae_channels::funding::Error::TooLowFee
+                    | ae_channels::funding::Error::CouldNotComputeFee,
+                ),
+            ) => true,
+            _ => false,
+        },
+        Error::Authentication(e) => {
+            matches!(e.as_ref(),authentication::Error::Verification(e) if !e.is_operational())
+        }
+        _ => false,
+    }
+}
