@@ -62,6 +62,9 @@ pub struct Funding {
     importer: Weak<chain::Importer>,
     exchange: Exchange,
     cache: Option<cache::Lease>,
+    // Native force progress can advance the live ledger before cache_state.
+    // Keep the expected cache snapshot independent of that live ledger.
+    pub(super) cached_base: Option<Arc<ae_execution::channels::state::State>>,
     broadcast: Option<worker::Ticket<Submission>>,
     submission: Option<Submission>,
     broadcast_failure: Option<worker::Error>,
@@ -104,6 +107,7 @@ impl runtime::Handle {
             importer,
             exchange,
             cache: None,
+            cached_base: None,
             broadcast: None,
             submission: None,
             broadcast_failure: None,
@@ -180,6 +184,7 @@ impl Funding {
                 .encode()
                 .map_err(|e| AsyncError::Execution(CompletionError::Options(e)))?;
         let mut lease = None;
+        let mut cached_base = None;
         let parent = &self.parent;
         self.exchange
             .receive_locked_shared_with(temporary, channel, |input| async {
@@ -195,10 +200,12 @@ impl Funding {
                         .await
                         .map_err(CompletionError::Cache)?,
                 );
+                cached_base = Some(state.clone());
                 Ok(state)
             })
             .await?;
         self.cache = lease;
+        self.cached_base = cached_base;
         Ok(())
     }
     pub fn exchange(&self) -> &Exchange {
@@ -303,7 +310,7 @@ impl Funding {
         watch::live(&self.parent, &self.importer).map_err(Error::Node)?;
         Ok(())
     }
-    fn pool(&self) -> Result<worker::Client, Error> {
+    pub(super) fn pool(&self) -> Result<worker::Client, Error> {
         self.parent
             .worker_bindings()
             .and_then(|b| b.admission.current())

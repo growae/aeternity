@@ -17,6 +17,9 @@ use ae_types::{AccountPublicKey, Hash256, Unsigned};
 use std::sync::{Arc, Weak};
 use tokio::time::Instant;
 
+mod chain;
+pub use chain::Transition as ChainTransition;
+
 #[derive(Debug)]
 pub enum Error {
     Phase,
@@ -39,6 +42,7 @@ pub enum Error {
     Peer(session::Error),
     Funding(Box<funding::Error>),
     Inband(ae_channels::inband::Error),
+    Observation(Box<super::closing::Error>),
 }
 #[derive(Clone, Default)]
 pub struct Config {
@@ -53,6 +57,7 @@ pub enum Phase {
     AwaitingAck,
     Committing,
     Recovering,
+    HandlingChain,
 }
 #[derive(Debug)]
 pub struct Prepared {
@@ -91,6 +96,8 @@ pub struct Session {
     reserve: Unsigned,
     pending: Option<Pending>,
     recovery: Option<Recovery>,
+    chain_pending: Option<chain::Pending>,
+    chain_transition: Option<ChainTransition>,
 }
 impl Established {
     pub fn updates(self, parent: &runtime::Handle, mut config: Config) -> Result<Session, Error> {
@@ -147,6 +154,8 @@ impl Established {
             reserve,
             pending: None,
             recovery: None,
+            chain_pending: None,
+            chain_transition: None,
         })
     }
 }
@@ -285,6 +294,9 @@ impl Session {
         Ok(())
     }
     pub fn phase(&self) -> Phase {
+        if self.chain_pending.is_some() {
+            return Phase::HandlingChain;
+        }
         if self.recovery.is_some() {
             return Phase::Recovering;
         }
@@ -764,13 +776,18 @@ impl Session {
         let next = p.next.as_ref().unwrap().clone();
         self.cache()
             .replace_state_if_current(
-                p.input.state.clone(),
+                self.established
+                    .funding
+                    .cached_base
+                    .clone()
+                    .ok_or(Error::Binding)?,
                 next.clone(),
                 cache::Options::new(),
                 deadline,
             )
             .await
             .map_err(Error::Cache)?;
+        self.established.funding.cached_base = Some(next.clone());
         self.established
             .funding
             .exchange_mut()

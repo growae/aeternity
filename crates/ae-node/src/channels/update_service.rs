@@ -228,6 +228,7 @@ impl Handle {
 }
 pub enum Reason {
     Requested,
+    ChainTransition(round::ChainTransition),
     Event(funding::Event),
     Operational {
         error: round::Error,
@@ -483,6 +484,7 @@ impl Driver {
                 continue;
             }
             let result = match self.session.phase() {
+                Phase::HandlingChain => self.session.resume_chain(self.deadline()).await,
                 Phase::Committing => self.session.resume_commit(self.deadline()).await,
                 Phase::Recovering => self.session.resume_recovery(self.deadline()).await,
                 Phase::AwaitingSignature => {
@@ -543,6 +545,9 @@ impl Driver {
         loop {
             if let Some(error) = self.settle_internal().await? {
                 return Ok(self.handoff(Reason::Operational { error, event: None }));
+            }
+            if let Some(transition) = self.session.take_chain_transition() {
+                return Ok(self.handoff(Reason::ChainTransition(transition)));
             }
             self.publish()?;
             let state = self.session.flow().ok_or(Error::Configuration)?;
@@ -679,6 +684,20 @@ impl Driver {
                         }
                     }
                 }
+                Input::Event(funding::Event::Chain(event)) => {
+                    match self.session.begin_chain(event.clone(), self.deadline()) {
+                        Ok(true) => (),
+                        Ok(false) => {
+                            return Ok(self.handoff(Reason::Event(funding::Event::Chain(event))));
+                        }
+                        Err(error) => {
+                            return Ok(self.handoff(Reason::Operational {
+                                error,
+                                event: Some(funding::Event::Chain(event)),
+                            }));
+                        }
+                    }
+                }
                 Input::Event(event) => return Ok(self.handoff(Reason::Event(event))),
                 Input::Peer(frame) => {
                     let message = frame
@@ -780,6 +799,14 @@ fn retryable(error: &round::Error) -> bool {
         round::Error::Timeout => true,
         round::Error::Client(e) => matches!(e.as_ref(), client::Error::Timeout),
         round::Error::Cache(super::cache::Error::Timeout) => true,
+        round::Error::Funding(e) => matches!(
+            e.as_ref(),
+            funding::Error::Timeout | funding::Error::Watcher(super::watcher::Error::Timeout)
+        ),
+        round::Error::Observation(e) => matches!(
+            e.as_ref(),
+            super::closing::Error::Runtime(watch::Error::Timeout)
+        ),
         round::Error::Peer(
             ae_channels::noise::session::Error::Timeout
             | ae_channels::noise::session::Error::Capacity,

@@ -80,6 +80,59 @@ fn signed(step: &J) -> Signed {
 }
 
 #[test]
+fn pinned_force_progress_reproduces_seven_original_vm_states_without_changing_input() {
+    let native: J = serde_json::from_str(include_str!(
+        "../../../../../ae-channels/tests/fixtures/erlang_channel_chain_events.json"
+    ))
+    .unwrap();
+    let configured = configured_profile(&native["profile"]);
+    let rows = native["vms"].as_array().unwrap();
+    assert_eq!(rows.len(), 7);
+    for row in rows {
+        let protocol = row["protocol"].as_u64().unwrap() as u32;
+        let (db, pin) = fixture(protocol);
+        let view = View::load(db.clone()).unwrap();
+        let state = State::deserialize(
+            &hex::decode(row["before"].as_str().unwrap()).unwrap(),
+            Default::default(),
+            Default::default(),
+        )
+        .unwrap();
+        let before = state.serialize(Default::default()).unwrap();
+        let tx = Signed::decode(&hex::decode(row["signed"].as_str().unwrap()).unwrap()).unwrap();
+        let update =
+            Update::decode(&hex::decode(row["update"].as_str().unwrap()).unwrap()).unwrap();
+        let runner = Runner {
+            identity: view.identity(),
+            execution: &configured,
+            block_gas_limit: &6_000_000.into(),
+            limits: Default::default(),
+            control: None,
+        };
+        let result = runner
+            .apply(
+                &view,
+                Transition {
+                    state: &state,
+                    signed: &tx,
+                    updates: &[update],
+                    block_hash: pin,
+                    reserve: &7.into(),
+                },
+            )
+            .unwrap();
+        assert_eq!(
+            result.state.serialize(Default::default()).unwrap(),
+            hex::decode(row["result"]["state"].as_str().unwrap()).unwrap(),
+            "protocol {protocol}, vm {}",
+            row["vm"]
+        );
+        assert_eq!(state.serialize(Default::default()).unwrap(), before);
+        assert_eq!(result.state.latest_signed().unwrap().0, 3.into());
+    }
+}
+
+#[test]
 fn pinned_prepare_and_check_reproduce_native_contract_updates_without_committing() {
     use crate::channel::execution::{Action, Outcome, Request};
     let configured = configured_profile(&SESSION["profile"]);

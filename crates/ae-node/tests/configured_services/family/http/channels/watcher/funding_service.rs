@@ -1,4 +1,6 @@
 use super::*;
+#[path = "funding_service/chain_events.rs"]
+mod chain_events;
 #[path = "funding_service/update_service.rs"]
 mod update_service;
 #[path = "funding_service/updates.rs"]
@@ -60,6 +62,9 @@ fn sign(
 enum Case {
     Complete,
     UpdateTimeout,
+    ChainEvents,
+    ForceProgress,
+    Closed,
     ClientDrop,
     Timeout,
     KeepRunning,
@@ -72,6 +77,18 @@ async fn service_drives_signatures_pool_watchers_and_persistent_open() {
 #[tokio::test]
 async fn update_service_recovers_ack_timeout_without_a_native_peer_error() {
     run(Case::UpdateTimeout).await;
+}
+#[tokio::test]
+async fn update_service_handles_snapshot_during_signing_and_solo_close() {
+    run(Case::ChainEvents).await;
+}
+#[tokio::test]
+async fn update_service_consumes_real_force_progress_and_preserves_native_cache_timing() {
+    run(Case::ForceProgress).await;
+}
+#[tokio::test]
+async fn update_service_registers_close_confirmation_before_handoff() {
+    run(Case::Closed).await;
 }
 #[tokio::test]
 async fn service_retires_on_client_loss_before_first_signature() {
@@ -230,7 +247,11 @@ async fn run(case: Case) {
                 ));
                 let _ = responder.finish(deadline()).await;
             }
-            Case::Complete | Case::UpdateTimeout => {
+            Case::Complete
+            | Case::UpdateTimeout
+            | Case::ChainEvents
+            | Case::ForceProgress
+            | Case::Closed => {
                 let invalid =
                     SignedTransaction::new(request.signed().transaction().clone(), vec![]);
                 assert!(matches!(
@@ -327,14 +348,26 @@ async fn run(case: Case) {
                     }
                     assert_eq!(infos, vec!["own_funding_locked", "funding_locked", "open"]);
                 }
+                let channel = a.funding.exchange().channel().unwrap();
                 if matches!(case, Case::Complete) {
                     let (a, b) =
                         updates::run(&handle, &network, a, b, &mut a_client, &mut b_client).await;
                     update_service::run(&handle, &network, a, b, a_client, b_client).await;
-                } else {
+                } else if matches!(case, Case::UpdateTimeout) {
                     update_service::timeout(&handle, &network, a, b, a_client, b_client).await;
+                } else {
+                    chain_events::run(case, &handle, &network, a, b, a_client, b_client).await;
                 }
-                assert_eq!(handle.channel_watch_count(), 0);
+                // Owner retirement persists both recoverable states and starts
+                // the cache's independent close watch. That watch belongs to
+                // the node and must survive the channel sessions shutting down.
+                let cached = handle
+                    .channel_cache_status(channel, deadline())
+                    .await
+                    .unwrap();
+                assert!(cached.state.in_ram.is_empty());
+                assert_eq!(cached.state.on_disk.len(), 2);
+                assert!(cached.close_watch_pending);
             }
             _ => unreachable!(),
         }
@@ -349,4 +382,5 @@ async fn run(case: Case) {
     handle.request_shutdown();
     let stopped = running.wait().await.unwrap().status();
     assert!(stopped.joined && stopped.failure.is_none(), "{stopped:?}");
+    assert_eq!(handle.channel_watch_count(), 0);
 }

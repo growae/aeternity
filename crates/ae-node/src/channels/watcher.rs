@@ -20,6 +20,8 @@ use tokio::{
 };
 
 mod read;
+#[cfg(test)]
+mod tests;
 mod worker;
 
 const CLIENTS: usize = 1024;
@@ -30,6 +32,7 @@ const CALLBACK_BYTES: usize = 64 << 20;
 pub enum Error {
     Unavailable,
     Timeout,
+    Completed,
     Capacity,
     AlreadyRegistered,
     UnknownChannel,
@@ -234,6 +237,20 @@ pub struct Client {
     wake: Arc<Notify>,
     _permit: Arc<OwnedSemaphorePermit>,
 }
+
+// Once accepted, a request belongs to the watcher. Retaining its receipt
+// prevents a timed-out caller from reinstalling the same watch on retry.
+pub struct RequestTicket(Option<oneshot::Receiver<Result<u64, Error>>>);
+impl RequestTicket {
+    pub async fn wait(&mut self, deadline: Instant) -> Result<u64, Error> {
+        let receive = self.0.as_mut().ok_or(Error::Completed)?;
+        let result = timeout_at(deadline, receive)
+            .await
+            .map_err(|_| Error::Timeout)?;
+        self.0 = None;
+        result.map_err(|_| Error::Unavailable)?
+    }
+}
 impl Drop for Client {
     fn drop(&mut self) {
         self.receiver.close();
@@ -347,6 +364,17 @@ impl Client {
         request: Request,
         deadline: Instant,
     ) -> Result<u64, Error> {
+        self.begin_request(channel, request, deadline)
+            .await?
+            .wait(deadline)
+            .await
+    }
+    pub async fn begin_request(
+        &self,
+        channel: [u8; 32],
+        request: Request,
+        deadline: Instant,
+    ) -> Result<RequestTicket, Error> {
         if deadline <= Instant::now() {
             return Err(Error::Timeout);
         }
@@ -370,10 +398,7 @@ impl Client {
         .await
         .map_err(|_| Error::Timeout)?
         .map_err(|_| Error::Unavailable)?;
-        timeout_at(deadline, receive)
-            .await
-            .map_err(|_| Error::Timeout)?
-            .map_err(|_| Error::Unavailable)?
+        Ok(RequestTicket(Some(receive)))
     }
     pub async fn barrier(&self, deadline: Instant) -> Result<u64, Error> {
         if deadline <= Instant::now() {

@@ -1,6 +1,7 @@
 #![forbid(unsafe_code)]
 pub mod admission;
 pub mod cache;
+pub mod chain_events;
 pub mod client;
 pub mod codec;
 pub mod funding;

@@ -31,6 +31,11 @@ pub enum Payload {
         to: Arc<[u8]>,
         info: Arc<[u8]>,
     },
+    MinimumDepth {
+        event: String,
+        transaction_type: String,
+        transaction: ae_types::Hash256,
+    },
     Conflict {
         channel: [u8; 32],
         round: Unsigned,
@@ -75,6 +80,18 @@ impl PartialEq for Payload {
             ) => a == b && ar == br && ac == bc,
             (Self::Sign(a), Self::Sign(b)) => a == b,
             (
+                Self::MinimumDepth {
+                    event: a,
+                    transaction_type: at,
+                    transaction: ah,
+                },
+                Self::MinimumDepth {
+                    event: b,
+                    transaction_type: bt,
+                    transaction: bh,
+                },
+            ) => a == b && at == bt && ah == bh,
+            (
                 Self::OnChain {
                     transaction: a,
                     transaction_type: at,
@@ -100,6 +117,11 @@ impl Payload {
             Self::Message { from, to, info } => from.len() + to.len() + info.len(),
             Self::Conflict { round, .. } => 64 + round.as_bytes().len(),
             Self::Sign(request) => request.weight(),
+            Self::MinimumDepth {
+                event,
+                transaction_type,
+                ..
+            } => event.len() + transaction_type.len() + 32,
             Self::OnChain {
                 transaction,
                 transaction_type,
@@ -203,6 +225,26 @@ pub struct Session {
     signing: Option<Signing>,
 }
 impl Session {
+    pub(super) fn force_progress_reported(&mut self, round: Unsigned) -> Result<(), Error> {
+        if self.update.is_some() {
+            return Err(Error::Pending);
+        }
+        self.last_round = Some(round);
+        Ok(())
+    }
+    pub(super) async fn transient_report(
+        &mut self,
+        tag: &str,
+        info: Payload,
+        deadline: Instant,
+    ) -> Result<bool, Error> {
+        // The native force-progress dispute path sends a report but discards
+        // the returned data record, including that report's history entry.
+        let old = self.log.clone();
+        let result = self.report(tag, info, None, deadline).await;
+        self.log = old;
+        result
+    }
     pub(super) fn monitor(&self) -> Monitor {
         Monitor(self.sender.clone())
     }
@@ -603,6 +645,26 @@ impl Session {
         self.open(funding.cache().ok_or(Error::Binding)?, deadline)
             .await
     }
+}
+pub(super) fn onchain_payload(
+    signed: &SignedTransaction<Transaction>,
+    info: &str,
+) -> Result<Payload, Error> {
+    let mut view = signed.transaction().view();
+    while matches!(
+        view.layer().map(|l| l.wrapper()),
+        Some(ae_tx::Wrapper::GaMeta(_))
+    ) {
+        view = view.inner().expect("GA inner");
+    }
+    let Payload::Signed(transaction) = signed_payload(signed)? else {
+        unreachable!()
+    };
+    Ok(Payload::OnChain {
+        transaction,
+        transaction_type: view.kind().native_name().into(),
+        info: info.into(),
+    })
 }
 fn signed_payload(signed: &SignedTransaction<Transaction>) -> Result<Payload, Error> {
     signed

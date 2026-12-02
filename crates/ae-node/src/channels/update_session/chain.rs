@@ -1,0 +1,481 @@
+use super::*;
+use crate::channels::{client, watcher};
+use ae_chain::channel::report::ChangeKind;
+use ae_channels::{chain_events as policy, funding::depth, opening::Strategy};
+use ae_storage::pool::worker;
+use ae_tx::{TransactionKind, TransactionLeaf, TransactionRef, Wrapper, channels::Operation};
+
+// The next lifecycle owner receives the live session after entry reports and
+// watch installation, together with the original watcher event.
+pub enum Transition {
+    Closing {
+        event: watcher::Notification,
+    },
+    Closed {
+        transaction: Hash256,
+        event: watcher::Notification,
+    },
+}
+#[derive(Clone)]
+enum Plan {
+    Change {
+        signed: Arc<Signed>,
+        snapshot: bool,
+    },
+    Closing {
+        signed: Arc<Signed>,
+        info: &'static str,
+    },
+    Closed {
+        signed: Arc<Signed>,
+    },
+    Force {
+        signed: Arc<Signed>,
+        block: Hash256,
+        update: Arc<[Update]>,
+        round: Unsigned,
+        decision: policy::Force,
+    },
+    Depth {
+        transaction: Hash256,
+    },
+    Ignore,
+}
+pub(super) struct Pending {
+    event: watcher::Notification,
+    mode: &'static str,
+    plan: Option<Plan>,
+    step: u8,
+    price: Option<worker::Ticket<worker::accounts::Retained<Unsigned>>>,
+    depth: Option<Unsigned>,
+    watch: Option<watcher::RequestTicket>,
+    watched: Option<Result<(), watcher::Error>>,
+    next: Option<Arc<State>>,
+}
+fn inner(signed: &Signed) -> TransactionRef<'_> {
+    let mut view = signed.transaction().view();
+    while matches!(view.layer().map(|l| l.wrapper()), Some(Wrapper::GaMeta(_))) {
+        view = view.inner().expect("GA inner");
+    }
+    view
+}
+fn watcher_error(e: watcher::Error) -> Error {
+    Error::Funding(Box::new(funding::Error::Watcher(e)))
+}
+impl Session {
+    pub(in crate::channels) fn begin_chain(
+        &mut self,
+        event: watcher::Notification,
+        deadline: Instant,
+    ) -> Result<bool, Error> {
+        self.check(deadline)?;
+        let mode = self.flow().ok_or(Error::Phase)?.name();
+        let channel = match &event {
+            watcher::Notification::Change(c) => c.channel_id,
+            watcher::Notification::Closed { channel, .. } => *channel,
+            watcher::Notification::MinimumDepth {
+                channel,
+                transaction: Some(_),
+                tag,
+            } if tag == "snapshot_solo" => *channel,
+            _ => return Ok(false),
+        };
+        if channel != self.channel {
+            return Err(Error::Binding);
+        }
+        self.chain_pending = Some(Pending {
+            event,
+            mode,
+            plan: None,
+            step: 0,
+            price: None,
+            depth: None,
+            watch: None,
+            watched: None,
+            next: None,
+        });
+        Ok(true)
+    }
+    pub fn take_chain_transition(&mut self) -> Option<Transition> {
+        self.chain_transition.take()
+    }
+    async fn chain_plan(&mut self, deadline: Instant) -> Result<(), Error> {
+        if self
+            .chain_pending
+            .as_ref()
+            .ok_or(Error::Phase)?
+            .plan
+            .is_some()
+        {
+            return Ok(());
+        }
+        let event = self.chain_pending.as_ref().unwrap().event.clone();
+        let plan = match event {
+            watcher::Notification::Change(change) => {
+                let signed = change.latest.transaction;
+                let kind = inner(&signed).kind();
+                if kind == TransactionKind::ChannelForceProgress {
+                    let TransactionLeaf::Channel(tx) = signed.transaction().leaf() else {
+                        return Err(Error::Binding);
+                    };
+                    let Operation::ForceProgress { round, update, .. } = tx.operation() else {
+                        return Err(Error::Binding);
+                    };
+                    // Current channel selection is independent of the event
+                    // block used to execute the historical contract update.
+                    let observed = self
+                        .parent
+                        .channel_closing_observation(self.channel, Default::default(), deadline)
+                        .await
+                        .map_err(|e| Error::Observation(Box::new(e)))?;
+                    self.check(deadline)?;
+                    let channel = observed.channel.ok_or(Error::Binding)?;
+                    let state = self.state();
+                    let (local, last) = state.latest_signed().map_err(|_| Error::Phase)?;
+                    let decision = policy::force(
+                        self.chain_pending.as_ref().unwrap().mode,
+                        &channel.solo_round,
+                        channel.is_solo_closing(),
+                        &local,
+                        inner(last).kind() == TransactionKind::ChannelForceProgress,
+                        round,
+                    );
+                    Plan::Force {
+                        round: round.clone(),
+                        update: vec![update.clone()].into(),
+                        signed,
+                        block: change.latest.block,
+                        decision,
+                    }
+                } else if change.kind == ChangeKind::Closing {
+                    let state = self.state();
+                    let (local, last) = state.latest_signed().map_err(|_| Error::Phase)?;
+                    match policy::closing(
+                        &change.channel.round,
+                        &change.channel.solo_round,
+                        change.channel.is_solo_closing(),
+                        &local,
+                    ) {
+                        policy::Closing::Ignore => Plan::Ignore,
+                        policy::Closing::CanSlash => Plan::Closing {
+                            signed: Arc::new(last.clone()),
+                            info: "can_slash",
+                        },
+                        policy::Closing::Solo => Plan::Closing {
+                            signed,
+                            info: "solo_closing",
+                        },
+                    }
+                } else {
+                    let snapshot = kind == TransactionKind::ChannelSnapshotSolo
+                        && inner(&signed).origin().ok() == Some(self.me);
+                    Plan::Change { signed, snapshot }
+                }
+            }
+            watcher::Notification::Closed { report, .. } => Plan::Closed {
+                signed: report.transaction,
+            },
+            watcher::Notification::MinimumDepth {
+                transaction: Some(transaction),
+                ..
+            } => Plan::Depth { transaction },
+            _ => return Err(Error::Phase),
+        };
+        self.chain_pending.as_mut().unwrap().plan = Some(plan);
+        Ok(())
+    }
+    async fn chain_report(
+        &mut self,
+        signed: &Signed,
+        info: &str,
+        transient: bool,
+        deadline: Instant,
+    ) -> Result<(), Error> {
+        let payload =
+            client::onchain_payload(signed, info).map_err(|e| Error::Client(Box::new(e)))?;
+        let reports = &mut self.established.reports;
+        if transient {
+            reports
+                .transient_report("on_chain_tx", payload, deadline)
+                .await
+        } else {
+            reports.report("on_chain_tx", payload, None, deadline).await
+        }
+        .map_err(|e| Error::Client(Box::new(e)))?;
+        Ok(())
+    }
+    async fn chain_watch(
+        &mut self,
+        signed: &Signed,
+        tag: &str,
+        deadline: Instant,
+    ) -> Result<(), Error> {
+        if let Some(result) = &self.chain_pending.as_ref().unwrap().watched {
+            return result.clone().map_err(watcher_error);
+        }
+        if self.chain_pending.as_ref().unwrap().depth.is_none() {
+            let depth = self
+                .established
+                .funding
+                .exchange()
+                .opening()
+                .negotiation()
+                .depth()
+                .ok_or(Error::Configuration)?
+                .clone();
+            let price = if depth.strategy == Strategy::Plain {
+                0.into()
+            } else {
+                if self.chain_pending.as_ref().unwrap().price.is_none() {
+                    let price = self
+                        .established
+                        .funding
+                        .pool()
+                        .map_err(|e| Error::Funding(Box::new(e)))?
+                        .bounded_miner_gas_price(4096)
+                        .map_err(|e| Error::Funding(Box::new(funding::Error::Pool(e))))?;
+                    self.chain_pending.as_mut().unwrap().price = Some(price);
+                }
+                let result = tokio::time::timeout_at(
+                    deadline,
+                    self.chain_pending.as_mut().unwrap().price.as_mut().unwrap(),
+                )
+                .await
+                .map_err(|_| Error::Timeout)?;
+                self.chain_pending.as_mut().unwrap().price = None;
+                result
+                    .map_err(|e| Error::Funding(Box::new(funding::Error::Pool(e))))?
+                    .value
+            };
+            self.chain_pending.as_mut().unwrap().depth = Some(
+                depth::minimum(&depth, signed.transaction().view().fee(), &price)
+                    .map_err(|e| Error::Funding(Box::new(funding::Error::Depth(e))))?,
+            );
+        }
+        self.check(deadline)?;
+        if self.chain_pending.as_ref().unwrap().watch.is_none() {
+            let request = watcher::Request::Transaction {
+                transaction: signed.hash(),
+                minimum_depth: self
+                    .chain_pending
+                    .as_ref()
+                    .unwrap()
+                    .depth
+                    .as_ref()
+                    .unwrap()
+                    .clone(),
+                tag: tag.into(),
+            };
+            let ticket = self
+                .established
+                .funding
+                .watcher()
+                .ok_or(Error::Binding)?
+                .begin_request(self.channel, request, deadline)
+                .await
+                .map_err(watcher_error)?;
+            self.chain_pending.as_mut().unwrap().watch = Some(ticket);
+        }
+        let result = self
+            .chain_pending
+            .as_mut()
+            .unwrap()
+            .watch
+            .as_mut()
+            .unwrap()
+            .wait(deadline)
+            .await;
+        if matches!(result, Err(watcher::Error::Timeout)) {
+            return Err(watcher_error(watcher::Error::Timeout));
+        }
+        let result = result.map(|_| ());
+        self.chain_pending.as_mut().unwrap().watched = Some(result.clone());
+        result.map_err(watcher_error)?;
+        self.check(deadline)
+    }
+    // Stages remain owned across timeout or dropped continuations. The driver
+    // settles an accepted update commit before consuming a chain event.
+    pub async fn resume_chain(&mut self, deadline: Instant) -> Result<(), Error> {
+        self.check(deadline)?;
+        self.chain_plan(deadline).await?;
+        let plan = self
+            .chain_pending
+            .as_ref()
+            .unwrap()
+            .plan
+            .as_ref()
+            .unwrap()
+            .clone();
+        if self.chain_pending.as_ref().unwrap().step == 0 {
+            let hash = match &self.chain_pending.as_ref().unwrap().event {
+                watcher::Notification::Change(c) => Some(c.transaction_hash().0),
+                watcher::Notification::Closed { report, .. } => {
+                    Some(report.fields.transaction_hash.0)
+                }
+                _ => None,
+            };
+            if let Some(hash) = hash {
+                self.established.reports.last_change(Some(hash));
+            }
+            self.chain_pending.as_mut().unwrap().step = 1;
+        }
+        match plan {
+            Plan::Change { signed, snapshot } => {
+                if self.chain_pending.as_ref().unwrap().step == 1 {
+                    self.chain_report(&signed, "channel_changed", false, deadline)
+                        .await?;
+                    self.chain_pending.as_mut().unwrap().step = 2;
+                }
+                if snapshot {
+                    self.chain_watch(&signed, "snapshot_solo", deadline).await?;
+                }
+            }
+            Plan::Closing { signed, info } => {
+                if self.chain_pending.as_ref().unwrap().step == 1 {
+                    self.chain_report(&signed, info, false, deadline).await?;
+                    self.chain_pending.as_mut().unwrap().step = 2;
+                }
+                self.established
+                    .reports
+                    .report(
+                        "info",
+                        client::Payload::Info("closing".into()),
+                        None,
+                        deadline,
+                    )
+                    .await
+                    .map_err(|e| Error::Client(Box::new(e)))?;
+                self.chain_transition = Some(Transition::Closing {
+                    event: self.chain_pending.as_ref().unwrap().event.clone(),
+                });
+            }
+            Plan::Closed { signed } => {
+                self.chain_watch(&signed, "closed", deadline).await?;
+                self.chain_report(&signed, "channel_closed", false, deadline)
+                    .await?;
+                self.chain_transition = Some(Transition::Closed {
+                    transaction: signed.hash(),
+                    event: self.chain_pending.as_ref().unwrap().event.clone(),
+                });
+            }
+            Plan::Force {
+                signed,
+                block,
+                update,
+                round,
+                decision,
+            } => match decision {
+                policy::Force::Consume { closing } => {
+                    if self.chain_pending.as_ref().unwrap().next.is_none() {
+                        let input = self.input(update, updates::Block::Hash(block));
+                        let result = self
+                            .parent
+                            .execute_channel_update(
+                                self.genesis,
+                                input,
+                                updates::Action::Apply(signed.clone()),
+                                self.config.execution,
+                                deadline,
+                            )
+                            .await;
+                        match result {
+                            Ok(updates::Executed {
+                                outcome: updates::Outcome::Applied(next),
+                                ..
+                            }) => self.chain_pending.as_mut().unwrap().next = Some(Arc::from(next)),
+                            Ok(_) => return Err(Error::Phase),
+                            Err(e) if native_execution_failure(&e) => {
+                                self.chain_pending = None;
+                                return Ok(());
+                            }
+                            Err(e) => return Err(Error::Execution(Box::new(e))),
+                        }
+                    }
+                    if self.chain_pending.as_ref().unwrap().step == 1 {
+                        let next = self
+                            .chain_pending
+                            .as_ref()
+                            .unwrap()
+                            .next
+                            .as_ref()
+                            .unwrap()
+                            .clone();
+                        self.established
+                            .funding
+                            .exchange_mut()
+                            .replace_open_ledger(next)
+                            .map_err(|_| Error::Phase)?;
+                        self.pending = None;
+                        self.recovery = None;
+                        self.established.reports.abort_signing();
+                        self.established
+                            .reports
+                            .force_progress_reported(round)
+                            .map_err(|e| Error::Client(Box::new(e)))?;
+                        self.chain_pending.as_mut().unwrap().step = 2;
+                    }
+                    if self.chain_pending.as_ref().unwrap().step == 2 {
+                        self.chain_report(&signed, "consumed_forced_progress", false, deadline)
+                            .await?;
+                        self.chain_pending.as_mut().unwrap().step = 3;
+                    }
+                    if closing {
+                        self.established
+                            .reports
+                            .report(
+                                "info",
+                                client::Payload::Info("closing".into()),
+                                None,
+                                deadline,
+                            )
+                            .await
+                            .map_err(|e| Error::Client(Box::new(e)))?;
+                        self.chain_transition = Some(Transition::Closing {
+                            event: self.chain_pending.as_ref().unwrap().event.clone(),
+                        });
+                    }
+                }
+                policy::Force::Dispute { closing } => {
+                    self.chain_report(
+                        &signed,
+                        if closing { "can_slash" } else { "can_snapshot" },
+                        true,
+                        deadline,
+                    )
+                    .await?
+                }
+                policy::Force::Keep => (),
+                policy::Force::Postpone => return Err(Error::Phase),
+            },
+            Plan::Depth { transaction } => {
+                self.established
+                    .reports
+                    .report(
+                        "info",
+                        client::Payload::MinimumDepth {
+                            event: "min_depth_achieved".into(),
+                            transaction_type: "channel_snapshot_solo_tx".into(),
+                            transaction,
+                        },
+                        None,
+                        deadline,
+                    )
+                    .await
+                    .map_err(|e| Error::Client(Box::new(e)))?;
+            }
+            Plan::Ignore => (),
+        }
+        self.chain_pending = None;
+        Ok(())
+    }
+}
+fn native_execution_failure(e: &updates::Error) -> bool {
+    matches!(
+        e,
+        updates::Error::Execution(execution::Error::Execution(
+            ae_chain::channel::execution::Error::State(_)
+                | ae_chain::channel::execution::Error::Rejected(_)
+                | ae_chain::channel::execution::Error::NativeException
+        ))
+    )
+}

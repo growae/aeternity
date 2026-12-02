@@ -5,7 +5,7 @@ use ae_node::channels::{
 use ae_tx::channels::Update;
 use ae_types::Hash256;
 
-fn transfer() -> Arc<[Update]> {
+pub(super) fn transfer() -> Arc<[Update]> {
     vec![Update::Transfer {
         from: payer().public_key(),
         to: responder().public_key(),
@@ -13,7 +13,7 @@ fn transfer() -> Arc<[Update]> {
     }]
     .into()
 }
-async fn update(receiver: &mut Receiver, round: u64) -> Vec<u8> {
+pub(super) async fn update(receiver: &mut Receiver, round: u64) -> Vec<u8> {
     let message = receiver.recv(deadline()).await.unwrap();
     assert_eq!(message.message.tag, "update");
     let Payload::Signed(raw) = &message.message.info else {
@@ -23,7 +23,7 @@ async fn update(receiver: &mut Receiver, round: u64) -> Vec<u8> {
     assert_eq!(signed.transaction().leaf().nonce(), &round.into());
     raw.to_vec()
 }
-async fn open(handle: &service::Handle, round: u64) {
+pub(super) async fn open(handle: &service::Handle, round: u64) {
     within(async {
         loop {
             let s = handle.status();
@@ -35,7 +35,7 @@ async fn open(handle: &service::Handle, round: u64) {
     })
     .await;
 }
-async fn finish(mut a: service::Running, mut b: service::Running, round: u64) {
+pub(super) async fn finish(mut a: service::Running, mut b: service::Running, round: u64) {
     a.handle
         .handoff(deadline())
         .unwrap()

@@ -12,6 +12,71 @@ fn signing_request() -> Arc<Request> {
     let signed = ae_execution::channels::state::Signed::decode(&raw).unwrap();
     Request::new(Tag::Create, &signed, &[], [4; 32]).unwrap()
 }
+
+#[tokio::test]
+async fn native_chain_reports_and_transient_force_disputes_preserve_history() {
+    let native: serde_json::Value = serde_json::from_str(include_str!(
+        "../../../../ae-channels/tests/fixtures/erlang_channel_chain_events.json"
+    ))
+    .unwrap();
+    let (mut session, mut receiver) = Session::new(Policy::default(), None).unwrap();
+    session
+        .report("info", Payload::Info("existing".into()), None, deadline())
+        .await
+        .unwrap();
+    drop(receiver.recv(deadline()).await.unwrap());
+    let before = session
+        .history(100, None, None)
+        .into_iter()
+        .cloned()
+        .collect::<Vec<_>>();
+    let mut count = 0;
+    for group in ["ordinary", "force"] {
+        for row in native[group].as_array().unwrap() {
+            for message in row["result"]["messages"].as_array().unwrap() {
+                let Some(report) = message.get("report") else {
+                    continue;
+                };
+                if report["tag"] != "on_chain_tx" {
+                    continue;
+                }
+                let info = &report["info"];
+                let raw = hex::decode(info["tx"].as_str().unwrap()).unwrap();
+                let signed = SignedTransaction::<Transaction>::decode(&raw).unwrap();
+                let name = info["info"].as_str().unwrap();
+                let payload = onchain_payload(&signed, name).unwrap();
+                assert_eq!(
+                    payload,
+                    Payload::OnChain {
+                        transaction: raw.into(),
+                        transaction_type: info["type"].as_str().unwrap().into(),
+                        info: name.into(),
+                    }
+                );
+                if matches!(name, "can_snapshot" | "can_slash") {
+                    assert!(row["result"]["log_tags"].as_array().unwrap().is_empty());
+                    session
+                        .transient_report("on_chain_tx", payload.clone(), deadline())
+                        .await
+                        .unwrap();
+                    assert_eq!(
+                        receiver.recv(deadline()).await.unwrap().message.info,
+                        payload
+                    );
+                    assert_eq!(session.history(100, None, None).len(), before.len());
+                    assert!(Arc::ptr_eq(
+                        &session.history(100, None, None)[0].entry.value,
+                        &before[0].entry.value
+                    ));
+                    count += 1;
+                }
+            }
+        }
+    }
+    assert!(count > 0);
+    session.force_progress_reported(3.into()).unwrap();
+    assert_eq!(session.last_round, Some(3.into()));
+}
 fn stage(session: &mut Session, source: Source, present: bool) -> Result<(), Error> {
     session.stage_signing(
         signing_request(),

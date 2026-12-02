@@ -32,6 +32,38 @@ pub enum TransactionKind {
     Spend,
 }
 impl TransactionKind {
+    pub fn native_name(self) -> &'static str {
+        use TransactionKind::*;
+        match self {
+            ChannelCloseMutual => "channel_close_mutual_tx",
+            ChannelCloseSolo => "channel_close_solo_tx",
+            ChannelCreate => "channel_create_tx",
+            ChannelDeposit => "channel_deposit_tx",
+            ChannelForceProgress => "channel_force_progress_tx",
+            ChannelOffchain => "channel_offchain_tx",
+            ChannelSetDelegates => "channel_set_delegates_tx",
+            ChannelSettle => "channel_settle_tx",
+            ChannelSlash => "channel_slash_tx",
+            ChannelSnapshotSolo => "channel_snapshot_solo_tx",
+            ChannelWithdraw => "channel_withdraw_tx",
+            ContractCall => "contract_call_tx",
+            ContractCreate => "contract_create_tx",
+            GaAttach => "ga_attach_tx",
+            GaMeta => "ga_meta_tx",
+            HcVote => "hc_vote_tx",
+            NameClaim => "name_claim_tx",
+            NamePreclaim => "name_preclaim_tx",
+            NameRevoke => "name_revoke_tx",
+            NameTransfer => "name_transfer_tx",
+            NameUpdate => "name_update_tx",
+            OracleExtend => "oracle_extend_tx",
+            OracleQuery => "oracle_query_tx",
+            OracleRegister => "oracle_register_tx",
+            OracleResponse => "oracle_response_tx",
+            PayingFor => "paying_for_tx",
+            Spend => "spend_tx",
+        }
+    }
     pub const ALL: [Self; 27] = [
         Self::ChannelCloseMutual,
         Self::ChannelCloseSolo,
