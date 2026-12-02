@@ -1,0 +1,331 @@
+use super::*;
+use ae_node::channels::{
+    funding_service::Established, update_service as service, update_session::Phase, updates::Block,
+};
+use ae_tx::channels::Update;
+use ae_types::Hash256;
+
+fn transfer() -> Arc<[Update]> {
+    vec![Update::Transfer {
+        from: payer().public_key(),
+        to: responder().public_key(),
+        amount: 1.into(),
+    }]
+    .into()
+}
+async fn update(receiver: &mut Receiver, round: u64) -> Vec<u8> {
+    let message = receiver.recv(deadline()).await.unwrap();
+    assert_eq!(message.message.tag, "update");
+    let Payload::Signed(raw) = &message.message.info else {
+        panic!("update report")
+    };
+    let signed = ae_execution::channels::state::Signed::decode(raw).unwrap();
+    assert_eq!(signed.transaction().leaf().nonce(), &round.into());
+    raw.to_vec()
+}
+async fn open(handle: &service::Handle, round: u64) {
+    within(async {
+        loop {
+            let s = handle.status();
+            if s.phase == Phase::Open && s.round == round.into() {
+                break;
+            }
+            tokio::task::yield_now().await;
+        }
+    })
+    .await;
+}
+async fn finish(mut a: service::Running, mut b: service::Running, round: u64) {
+    a.handle
+        .handoff(deadline())
+        .unwrap()
+        .wait(deadline())
+        .await
+        .unwrap();
+    b.handle
+        .handoff(deadline())
+        .unwrap()
+        .wait(deadline())
+        .await
+        .unwrap();
+    let (a, b) = tokio::join!(a.finish(deadline()), b.finish(deadline()));
+    let a = a.ok().unwrap();
+    let b = b.ok().unwrap();
+    assert!(matches!(a.reason, service::Reason::Requested));
+    assert!(matches!(b.reason, service::Reason::Requested));
+    assert!(a.postponed.is_empty() && b.postponed.is_empty());
+    assert_eq!(a.session.state().hash(), b.session.state().hash());
+    for side in [&a, &b] {
+        assert_eq!(
+            side.session
+                .cache()
+                .fetch(deadline())
+                .await
+                .unwrap()
+                .state
+                .latest_signed()
+                .unwrap()
+                .0,
+            round.into()
+        );
+    }
+    tokio::join!(a.session.shutdown(), b.session.shutdown());
+}
+async fn backpressure_handoff(
+    handle: &ae_node::runtime::Handle,
+    a: &service::Handle,
+    mut b: service::Running,
+    client: &mut Receiver,
+) -> service::Running {
+    for index in 0u8..33 {
+        a.message(
+            None,
+            Arc::from(responder().public_key().0),
+            Arc::from([index]),
+            deadline(),
+        )
+        .unwrap()
+        .wait(deadline())
+        .await
+        .unwrap();
+    }
+    let handoff = b.finish(deadline()).await.unwrap();
+    let service::Reason::Operational {
+        error: ae_node::channels::update_session::Error::Client(error),
+        event: Some(ae_node::channels::funding::Event::Peer(frame)),
+    } = handoff.reason
+    else {
+        panic!("retain undelivered peer message")
+    };
+    assert!(matches!(
+        error.as_ref(),
+        ae_node::channels::client::Error::Timeout
+    ));
+    assert_eq!(handoff.session.phase(), Phase::Open);
+    assert!(handoff.postponed.is_empty());
+    for index in 0u8..32 {
+        let message = client.recv(deadline()).await.unwrap();
+        let Payload::Message { info, .. } = &message.message.info else {
+            panic!("message")
+        };
+        assert_eq!(info.as_ref(), &[index]);
+    }
+    let mut established = handoff.session.into_established().ok().unwrap();
+    established.postponed.push_front(frame);
+    let b = handle
+        .start_channel_updates(established, Default::default())
+        .unwrap();
+    let message = client.recv(deadline()).await.unwrap();
+    let Payload::Message { info, .. } = &message.message.info else {
+        panic!("replayed message")
+    };
+    assert_eq!(info.as_ref(), &[32]);
+    open(&b.handle, 3).await;
+    b
+}
+pub(super) async fn run(
+    handle: &ae_node::runtime::Handle,
+    network: &ae_protocol::NetworkProfile,
+    a: Established,
+    b: Established,
+    mut a_client: Receiver,
+    mut b_client: Receiver,
+) {
+    let channel = a.funding.exchange().channel().unwrap();
+    let a = handle.start_channel_updates(a, Default::default()).unwrap();
+    let b = handle
+        .start_channel_updates(
+            b,
+            service::Config {
+                operation_timeout: Duration::from_millis(500),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    let prepared = a
+        .handle
+        .update(transfer(), Block::Hash(Hash256::ZERO), deadline())
+        .unwrap()
+        .wait(deadline())
+        .await
+        .unwrap();
+    assert!(matches!(prepared, service::Reply::Prepared(_)));
+    let request = signing(&mut a_client, Tag::Update).await;
+    let error = a
+        .handle
+        .submit_signature(Tag::Update, request.signed().as_ref().clone(), deadline())
+        .unwrap()
+        .wait(deadline())
+        .await;
+    assert!(matches!(error, Err(service::CommandError::Round(_))));
+    assert_eq!(
+        a_client.recv(deadline()).await.unwrap().message.info,
+        Payload::Info("bad_signature".into())
+    );
+    assert_eq!(
+        a_client.recv(deadline()).await.unwrap().message.info,
+        Payload::Conflict {
+            channel,
+            round: 3.into(),
+            code: 1
+        }
+    );
+    open(&a.handle, 3).await;
+    // Common messages continue without changing the stable round.
+    a.handle
+        .message(
+            None,
+            Arc::from(responder().public_key().0),
+            Arc::from(b"hello".as_slice()),
+            deadline(),
+        )
+        .unwrap()
+        .wait(deadline())
+        .await
+        .unwrap();
+    let message = b_client.recv(deadline()).await.unwrap();
+    assert_eq!(message.message.tag, "message");
+    assert_eq!(message.message.notice.as_deref(), Some("direct"));
+    assert_eq!(
+        message.message.info,
+        Payload::Message {
+            from: Arc::from(payer().public_key().0),
+            to: Arc::from(responder().public_key().0),
+            info: Arc::from(b"hello".as_slice())
+        }
+    );
+    // A full client mailbox returns the exact undelivered peer frame and live
+    // session. Resuming that handoff delivers it once, in order.
+    let b = backpressure_handoff(handle, &a.handle, b, &mut b_client).await;
+    // Dropping a prepare receipt does not abandon the accepted update request.
+    drop(
+        a.handle
+            .update(transfer(), Block::Policy(Default::default()), deadline())
+            .unwrap(),
+    );
+    let request = signing(&mut a_client, Tag::Update).await;
+    let held = handle
+        .importer()
+        .unwrap()
+        .service_work_wait(128 << 20)
+        .await
+        .unwrap();
+    let mut ticket = a
+        .handle
+        .submit_signature(Tag::Update, sign(&request, network, false), deadline())
+        .unwrap();
+    assert!(matches!(
+        ticket
+            .wait(Instant::now() + Duration::from_millis(10))
+            .await,
+        Err(service::CommandError::Timeout)
+    ));
+    drop(held);
+    ticket.wait(deadline()).await.unwrap();
+    let request = signing(&mut b_client, Tag::UpdateAck).await;
+    let signed = sign(&request, network, true);
+    b.handle
+        .submit_signature(Tag::UpdateAck, signed.clone(), deadline())
+        .unwrap()
+        .wait(deadline())
+        .await
+        .unwrap();
+    assert_eq!(update(&mut a_client, 4).await, signed.encode());
+    assert_eq!(update(&mut b_client, 4).await, signed.encode());
+    open(&a.handle, 4).await;
+    open(&b.handle, 4).await;
+    // A disconnected client can automatically accept a request containing its
+    // existing valid signature. The service performs the full authorization.
+    drop(b_client);
+    within(async {
+        while b.handle.status().connected {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await;
+    a.handle
+        .update(transfer(), Block::Hash(Hash256::ZERO), deadline())
+        .unwrap()
+        .wait(deadline())
+        .await
+        .unwrap();
+    let request = signing(&mut a_client, Tag::Update).await;
+    let signed = sign(&request, network, true);
+    a.handle
+        .submit_signature(Tag::Update, signed.clone(), deadline())
+        .unwrap()
+        .wait(deadline())
+        .await
+        .unwrap();
+    assert_eq!(update(&mut a_client, 5).await, signed.encode());
+    open(&a.handle, 5).await;
+    open(&b.handle, 5).await;
+    finish(a, b, 5).await;
+}
+pub(super) async fn timeout(
+    handle: &ae_node::runtime::Handle,
+    network: &ae_protocol::NetworkProfile,
+    a: Established,
+    b: Established,
+    mut a_client: Receiver,
+    mut b_client: Receiver,
+) {
+    let channel = a.funding.exchange().channel().unwrap();
+    let a = handle.start_channel_updates(a, Default::default()).unwrap();
+    let b = handle.start_channel_updates(b, Default::default()).unwrap();
+    a.handle
+        .update(transfer(), Block::Hash(Hash256::ZERO), deadline())
+        .unwrap()
+        .wait(deadline())
+        .await
+        .unwrap();
+    let request = signing(&mut a_client, Tag::Update).await;
+    a.handle
+        .submit_signature(Tag::Update, sign(&request, network, false), deadline())
+        .unwrap()
+        .wait(deadline())
+        .await
+        .unwrap();
+    let _request = signing(&mut b_client, Tag::UpdateAck).await;
+    assert_eq!(
+        a_client.recv(deadline()).await.unwrap().message.info,
+        Payload::Conflict {
+            channel,
+            round: 1.into(),
+            code: 3
+        }
+    );
+    open(&a.handle, 1).await;
+    assert_eq!(b.handle.status().phase, Phase::AwaitingSignature);
+    b.handle
+        .reject_signature(Tag::UpdateAck, 128, deadline())
+        .unwrap()
+        .wait(deadline())
+        .await
+        .unwrap();
+    assert_eq!(
+        b_client.recv(deadline()).await.unwrap().message.info,
+        Payload::Conflict {
+            channel,
+            round: 1.into(),
+            code: 128
+        }
+    );
+    open(&b.handle, 1).await;
+    // The late UpdateError is discarded in Open; the next common message is
+    // still delivered, and neither stable state advances.
+    b.handle
+        .message(
+            None,
+            Arc::from(payer().public_key().0),
+            Arc::from(b"after timeout".as_slice()),
+            deadline(),
+        )
+        .unwrap()
+        .wait(deadline())
+        .await
+        .unwrap();
+    let message = a_client.recv(deadline()).await.unwrap();
+    assert_eq!(message.message.tag, "message");
+    finish(a, b, 1).await;
+}

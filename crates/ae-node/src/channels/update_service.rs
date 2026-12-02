@@ -1,0 +1,839 @@
+// Owned open/update dispatch. Unimplemented lifecycle events leave with their
+// exact live session and postponed inputs for the next lifecycle owner.
+use super::{
+    client, execution, funding,
+    funding_service::Established,
+    update_session::{self as round, Phase, Session},
+    updates, watch,
+};
+use crate::runtime;
+use ae_channels::{
+    codec,
+    noise::{Role, session::Received},
+    signing, timers,
+    updates::flow::{self, PeerKind, State},
+};
+use ae_execution::channels::state::Signed;
+use ae_tx::channels::Update;
+use ae_types::Unsigned;
+use std::{collections::VecDeque, sync::Arc, time::Duration};
+use tokio::{
+    sync::{OwnedSemaphorePermit, Semaphore, mpsc, oneshot, watch as signal},
+    task::JoinHandle,
+    time::{Instant, timeout_at},
+};
+
+const MAILBOX: usize = 32;
+const BYTES: usize = 16 << 20;
+#[derive(Clone)]
+pub struct Config {
+    pub updates: round::Config,
+    pub operation_timeout: Duration,
+    pub message_forwarding: bool,
+}
+impl Default for Config {
+    fn default() -> Self {
+        Self {
+            updates: Default::default(),
+            operation_timeout: Duration::from_secs(30),
+            message_forwarding: false,
+        }
+    }
+}
+#[derive(Debug)]
+pub enum Error {
+    Configuration,
+    Capacity,
+    Closed,
+    Stopped,
+    Timeout,
+    Completed,
+    Task,
+    PeerClosed,
+    EventTimeout(String),
+    Timer(timers::Error),
+    Node(watch::Error),
+    Round(Box<round::Error>),
+}
+#[derive(Debug)]
+pub enum CommandError {
+    Capacity,
+    Closed,
+    Timeout,
+    Completed,
+    UnknownRequest,
+    Round(Box<round::Error>),
+}
+#[derive(Debug)]
+pub enum Reply {
+    Done,
+    Prepared(round::Prepared),
+    Conflict,
+}
+struct Receipt {
+    reply: Result<Reply, CommandError>,
+    _bytes: OwnedSemaphorePermit,
+}
+pub struct Ticket(Option<oneshot::Receiver<Receipt>>);
+impl Ticket {
+    pub async fn wait(&mut self, deadline: Instant) -> Result<Reply, CommandError> {
+        let receiver = self.0.as_mut().ok_or(CommandError::Completed)?;
+        let receipt = timeout_at(deadline, receiver)
+            .await
+            .map_err(|_| CommandError::Timeout)?;
+        self.0 = None;
+        receipt.map_err(|_| CommandError::Closed)?.reply
+    }
+}
+enum Kind {
+    Update {
+        updates: Arc<[Update]>,
+        block: updates::Block,
+    },
+    Signature {
+        tag: signing::Tag,
+        signed: Box<Signed>,
+    },
+    Rejection {
+        tag: signing::Tag,
+        code: u16,
+    },
+    Message {
+        from: Option<Arc<[u8]>>,
+        to: Arc<[u8]>,
+        info: Arc<[u8]>,
+    },
+    Handoff,
+}
+struct Command {
+    kind: Kind,
+    deadline: Instant,
+    reply: oneshot::Sender<Receipt>,
+    bytes: OwnedSemaphorePermit,
+}
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Status {
+    pub phase: Phase,
+    pub round: Unsigned,
+    pub connected: bool,
+}
+#[derive(Clone)]
+pub struct Handle {
+    sender: mpsc::Sender<Command>,
+    bytes: Arc<Semaphore>,
+    status: signal::Receiver<Status>,
+    call_bytes: usize,
+}
+impl Handle {
+    pub fn status(&self) -> Status {
+        self.status.borrow().clone()
+    }
+    fn command(
+        &self,
+        kind: Kind,
+        weight: usize,
+        deadline: Instant,
+    ) -> Result<Ticket, CommandError> {
+        if deadline <= Instant::now() {
+            return Err(CommandError::Timeout);
+        }
+        let bytes = self
+            .bytes
+            .clone()
+            .try_acquire_many_owned(u32::try_from(weight).map_err(|_| CommandError::Capacity)?)
+            .map_err(|_| CommandError::Capacity)?;
+        let (reply, rx) = oneshot::channel();
+        self.sender
+            .try_send(Command {
+                kind,
+                deadline,
+                reply,
+                bytes,
+            })
+            .map_err(|e| match e {
+                mpsc::error::TrySendError::Full(_) => CommandError::Capacity,
+                mpsc::error::TrySendError::Closed(_) => CommandError::Closed,
+            })?;
+        Ok(Ticket(Some(rx)))
+    }
+    pub fn update(
+        &self,
+        updates: Arc<[Update]>,
+        block: updates::Block,
+        deadline: Instant,
+    ) -> Result<Ticket, CommandError> {
+        if !execution::bounded_updates(&updates, &0.into(), 1 << 20) {
+            return Err(CommandError::Capacity);
+        }
+        if let updates::Block::Policy(policy) = &block {
+            policy.normalize().map_err(|_| CommandError::Capacity)?;
+        }
+        // Input plus bounded request and call-result output, including a queued
+        // result whose caller has not consumed its receipt yet.
+        let calls = updates.iter().any(|u| {
+            matches!(
+                u,
+                Update::CreateContract { .. } | Update::CallContract { .. }
+            )
+        });
+        let weight = (2 << 20)
+            + updates.len() * std::mem::size_of::<Option<ae_state::calls::Call>>()
+            + if calls { self.call_bytes } else { 0 };
+        self.command(Kind::Update { updates, block }, weight, deadline)
+    }
+    pub fn submit_signature(
+        &self,
+        tag: signing::Tag,
+        signed: Signed,
+        deadline: Instant,
+    ) -> Result<Ticket, CommandError> {
+        let weight =
+            signing::transaction_weight(&signed).map_err(|_| CommandError::Capacity)? * 2 + 512;
+        self.command(
+            Kind::Signature {
+                tag,
+                signed: Box::new(signed),
+            },
+            weight,
+            deadline,
+        )
+    }
+    pub fn reject_signature(
+        &self,
+        tag: signing::Tag,
+        code: u16,
+        deadline: Instant,
+    ) -> Result<Ticket, CommandError> {
+        self.command(Kind::Rejection { tag, code }, 512, deadline)
+    }
+    pub fn message(
+        &self,
+        from: Option<Arc<[u8]>>,
+        to: Arc<[u8]>,
+        info: Arc<[u8]>,
+        deadline: Instant,
+    ) -> Result<Ticket, CommandError> {
+        if info.len() > codec::MAX_INBAND_MESSAGE
+            || to.len() > 255
+            || from.as_ref().is_some_and(|x| x.len() > 255)
+        {
+            return Err(CommandError::Capacity);
+        }
+        let weight = 512 + 2 * (info.len() + to.len() + from.as_ref().map_or(0, |x| x.len()));
+        self.command(Kind::Message { from, to, info }, weight, deadline)
+    }
+    pub fn handoff(&self, deadline: Instant) -> Result<Ticket, CommandError> {
+        self.command(Kind::Handoff, 512, deadline)
+    }
+}
+pub enum Reason {
+    Requested,
+    Event(funding::Event),
+    Operational {
+        error: round::Error,
+        event: Option<funding::Event>,
+    },
+    PeerDisconnected,
+}
+pub struct Handoff {
+    pub session: Session,
+    pub reason: Reason,
+    pub postponed: VecDeque<Received>,
+}
+pub struct Running {
+    pub handle: Handle,
+    stop: signal::Sender<bool>,
+    task: Option<JoinHandle<Result<Handoff, Error>>>,
+}
+impl Running {
+    pub fn stop(&self) {
+        self.stop.send_replace(true);
+    }
+    pub async fn finish(&mut self, deadline: Instant) -> Result<Handoff, Error> {
+        let task = self.task.as_mut().ok_or(Error::Completed)?;
+        let result = timeout_at(deadline, task)
+            .await
+            .map_err(|_| Error::Timeout)?;
+        self.task = None;
+        result.map_err(|_| Error::Task)?
+    }
+}
+impl Drop for Running {
+    fn drop(&mut self) {
+        self.stop();
+    }
+}
+impl runtime::Handle {
+    pub fn start_channel_updates(
+        &self,
+        established: Established,
+        config: Config,
+    ) -> Result<Running, Error> {
+        if config.operation_timeout.is_zero()
+            || config.operation_timeout > Duration::from_secs(3600)
+        {
+            return Err(Error::Configuration);
+        }
+        let mut session = established
+            .updates(self, config.updates.clone())
+            .map_err(|e| Error::Round(Box::new(e)))?;
+        let role = session.role();
+        let keep_running = session.reports().policy().keep_running == Some(true);
+        let monitor = session.reports().monitor();
+        let timeouts = session.timeouts().clone();
+        let (status, status_receiver) = signal::channel(status_of(&mut session)?);
+        let (sender, commands) = mpsc::channel(MAILBOX);
+        let handle = Handle {
+            sender,
+            bytes: Arc::new(Semaphore::new(BYTES)),
+            status: status_receiver,
+            call_bytes: config.updates.execution.state.max_input_bytes,
+        };
+        let (stop, mut cancelled) = signal::channel(false);
+        let mut parent = self.clone().without_http();
+        let importer = Arc::downgrade(&parent.importer().ok_or(Error::Closed)?);
+        let driver = Driver {
+            session,
+            config,
+            commands,
+            status,
+            monitor,
+            client_down: false,
+            role,
+            keep_running,
+            timeouts,
+            clock: Default::default(),
+            deferred: VecDeque::new(),
+            rejection: None,
+        };
+        let task = tokio::spawn(async move {
+            tokio::select! {
+                biased;
+                _=async{if !*cancelled.borrow(){let _=cancelled.changed().await;}}=>Err(Error::Stopped),
+            error=async{
+                loop {
+                    if let Err(e)=watch::live(&parent,&importer){break e;}
+                    if parent.changed().await.is_err(){break watch::Error::Unavailable;}
+                }
+            }=>Err(Error::Node(error)),
+                result=driver.run()=>result,
+            }
+        });
+        Ok(Running {
+            handle,
+            stop,
+            task: Some(task),
+        })
+    }
+}
+fn status_of(session: &mut Session) -> Result<Status, Error> {
+    Ok(Status {
+        phase: session.phase(),
+        round: session
+            .state()
+            .latest_signed()
+            .map_err(|_| Error::Configuration)?
+            .0,
+        connected: session.reports().connected(),
+    })
+}
+enum Input {
+    Command(Command),
+    Peer(Received),
+    Event(funding::Event),
+    Down,
+    Timeout(String),
+}
+struct Rejected {
+    reason: &'static str,
+    tag: signing::Tag,
+    reported: bool,
+}
+struct Driver {
+    session: Session,
+    config: Config,
+    commands: mpsc::Receiver<Command>,
+    status: signal::Sender<Status>,
+    monitor: client::Monitor,
+    client_down: bool,
+    role: Role,
+    keep_running: bool,
+    timeouts: timers::Policy,
+    clock: timers::Clock,
+    deferred: VecDeque<(State, Input)>,
+    rejection: Option<Rejected>,
+}
+impl Driver {
+    fn deadline(&self) -> Instant {
+        Instant::now() + self.config.operation_timeout
+    }
+    fn publish(&mut self) -> Result<(), Error> {
+        self.status.send_replace(status_of(&mut self.session)?);
+        Ok(())
+    }
+    async fn report(&mut self, tag: &str, info: client::Payload) -> Result<(), Error> {
+        let deadline = self.deadline();
+        self.session
+            .reports()
+            .report(tag, info, None, deadline)
+            .await
+            .map_err(|e| Error::Round(Box::new(round::Error::Client(Box::new(e)))))?;
+        Ok(())
+    }
+    fn answer(command: Command, result: Result<Reply, CommandError>) {
+        let _ = command.reply.send(Receipt {
+            reply: result,
+            _bytes: command.bytes,
+        });
+    }
+    fn postpone(&mut self, state: State, input: Input) -> Result<(), Error> {
+        if self.deferred.len() == MAILBOX {
+            return Err(Error::Capacity);
+        }
+        self.deferred.push_back((state, input));
+        Ok(())
+    }
+    fn replay(&mut self, state: State) -> Option<Input> {
+        let i = self
+            .deferred
+            .iter()
+            .position(|(previous, _)| *previous != state)?;
+        Some(self.deferred.remove(i).unwrap().1)
+    }
+    fn handoff(mut self, reason: Reason) -> Handoff {
+        let mut postponed = VecDeque::new();
+        for (_, input) in self.deferred.drain(..) {
+            match input {
+                Input::Peer(frame) | Input::Event(funding::Event::Peer(frame)) => {
+                    postponed.push_back(frame)
+                }
+                Input::Command(command) => Self::answer(command, Err(CommandError::Closed)),
+                _ => unreachable!("only commands and peer frames are postponed"),
+            }
+        }
+        Handoff {
+            session: self.session,
+            reason,
+            postponed,
+        }
+    }
+    async fn signature(
+        &mut self,
+        tag: signing::Tag,
+        signed: Signed,
+        deadline: Instant,
+    ) -> Result<Result<(), round::Error>, Error> {
+        match self.session.submit_signature(tag, signed, deadline).await {
+            Ok(()) => Ok(Ok(())),
+            Err(error) => {
+                if let Some(reason) = signature_rejection(&error) {
+                    self.rejection = Some(Rejected {
+                        reason,
+                        tag,
+                        reported: false,
+                    });
+                }
+                Ok(Err(error))
+            }
+        }
+    }
+    async fn settle_internal(&mut self) -> Result<Option<round::Error>, Error> {
+        loop {
+            if !self.client_down && !self.session.reports().connected() {
+                self.session.reports().disconnect();
+                self.client_down = true;
+            }
+            if let Some(rejected) = &self.rejection {
+                if !rejected.reported {
+                    let reason = rejected.reason;
+                    let deadline = self.deadline();
+                    if let Err(e) = self
+                        .session
+                        .reports()
+                        .report(
+                            "error",
+                            client::Payload::Info(reason.into()),
+                            None,
+                            deadline,
+                        )
+                        .await
+                    {
+                        let e = round::Error::Client(Box::new(e));
+                        if retryable(&e) {
+                            tokio::time::sleep(Duration::from_millis(1)).await;
+                            continue;
+                        }
+                        return Ok(Some(e));
+                    }
+                    self.rejection.as_mut().unwrap().reported = true;
+                }
+                let tag = self.rejection.as_ref().unwrap().tag;
+                if let Err(e) = self
+                    .session
+                    .recover(1, flow::signing_error_respond(tag, 1), self.deadline())
+                    .await
+                {
+                    if retryable(&e) {
+                        tokio::time::sleep(Duration::from_millis(1)).await;
+                        continue;
+                    }
+                    return Ok(Some(e));
+                }
+                self.rejection = None;
+                continue;
+            }
+            let result = match self.session.phase() {
+                Phase::Committing => self.session.resume_commit(self.deadline()).await,
+                Phase::Recovering => self.session.resume_recovery(self.deadline()).await,
+                Phase::AwaitingSignature => {
+                    let action = if let Some(action) = self.session.signing_action() {
+                        action
+                    } else {
+                        match self.session.resume_preparation(self.deadline()).await {
+                            Ok(p) => p.action,
+                            Err(e) if retryable(&e) => {
+                                tokio::time::sleep(Duration::from_millis(1)).await;
+                                continue;
+                            }
+                            Err(e) => return Ok(Some(e)),
+                        }
+                    };
+                    if action == signing::Action::Automatic {
+                        let request = self.session.request().unwrap().clone();
+                        let outcome = self
+                            .signature(
+                                request.tag,
+                                request.signed().as_ref().clone(),
+                                self.deadline(),
+                            )
+                            .await?;
+                        if let Err(e) = outcome
+                            && self.rejection.is_none()
+                        {
+                            if retryable(&e) {
+                                tokio::time::sleep(Duration::from_millis(1)).await;
+                            } else {
+                                return Ok(Some(e));
+                            }
+                        }
+                        continue;
+                    }
+                    self.session
+                        .deliver_signature_request(self.deadline())
+                        .await
+                        .map(|_| ())
+                }
+                Phase::Open | Phase::AwaitingAck => return Ok(None),
+            };
+            match result {
+                Ok(()) => {
+                    if matches!(self.session.phase(), Phase::Committing | Phase::Recovering) {
+                        continue;
+                    }
+                    return Ok(None);
+                }
+                Err(e) if retryable(&e) => {
+                    tokio::time::sleep(Duration::from_millis(1)).await;
+                }
+                Err(e) => return Ok(Some(e)),
+            }
+        }
+    }
+    async fn run(mut self) -> Result<Handoff, Error> {
+        loop {
+            if let Some(error) = self.settle_internal().await? {
+                return Ok(self.handoff(Reason::Operational { error, event: None }));
+            }
+            self.publish()?;
+            let state = self.session.flow().ok_or(Error::Configuration)?;
+            if self.clock.state().is_none() {
+                self.clock
+                    .arm(self.timeouts.action(state.name()).map_err(Error::Timer)?)
+                    .map_err(Error::Timer)?;
+            }
+            let input = if let Some(input) = self.replay(state) {
+                input
+            } else if let Some(state) = self.clock.zero() {
+                Input::Timeout(state.into())
+            } else {
+                let deadline = self.deadline();
+                tokio::select! {
+                    command=self.commands.recv()=>Input::Command(command.ok_or(Error::Closed)?),
+                    _=self.monitor.closed(),if !self.client_down=>Input::Down,
+                    event=self.session.next_event(deadline)=>match event{
+                        Ok(funding::Event::Peer(frame))=>Input::Peer(frame),
+                        Ok(event)=>Input::Event(event),
+                        Err(e) if polling_timeout(&e)=>continue,
+                        Err(round::Error::Funding(e)) if matches!(e.as_ref(),funding::Error::Closed)=>{
+                            if self.role==Role::Responder && self.keep_running{
+                                self.session.discard_pending().map_err(|e|Error::Round(Box::new(e)))?;
+                                self.report("info",client::Payload::Info("peer_disconnected".into())).await?;
+                                return Ok(self.handoff(Reason::PeerDisconnected));
+                            }
+                            return Err(Error::PeerClosed);
+                        },
+                        Err(error)=>return Ok(self.handoff(Reason::Operational{error,event:None})),
+                    },
+                    state=self.clock.wait()=>Input::Timeout(state.into()),
+                }
+            };
+            self.clock.on_event();
+            match input {
+                Input::Down => {
+                    self.session.reports().disconnect();
+                    self.client_down = true;
+                }
+                Input::Timeout(name) => match state.timeout(self.role, self.keep_running) {
+                    flow::Timeout::Recover { respond } => self
+                        .session
+                        .stage_recovery(3, respond, PeerKind::Update, self.deadline())
+                        .map_err(|e| Error::Round(Box::new(e)))?,
+                    flow::Timeout::Keep => tokio::task::yield_now().await,
+                    flow::Timeout::Close => {
+                        self.report("info", client::Payload::Info("timeout".into()))
+                            .await?;
+                        return Err(Error::EventTimeout(name));
+                    }
+                },
+                Input::Command(command) => {
+                    if command.deadline <= Instant::now() {
+                        Self::answer(command, Err(CommandError::Timeout));
+                        continue;
+                    }
+                    let deadline = command.deadline.min(self.deadline());
+                    match &command.kind {
+                        Kind::Update { updates, block } => match state.local_update() {
+                            flow::LocalUpdate::Begin => {
+                                let result = self
+                                    .session
+                                    .prepare(updates.clone(), block.clone(), deadline)
+                                    .await
+                                    .map(Reply::Prepared)
+                                    .map_err(|e| CommandError::Round(Box::new(e)));
+                                // Reply acceptance precedes the retained signing send.
+                                Self::answer(command, result);
+                            }
+                            flow::LocalUpdate::Conflict => {
+                                Self::answer(command, Ok(Reply::Conflict));
+                                self.session
+                                    .stage_recovery(2, true, PeerKind::Update, self.deadline())
+                                    .map_err(|e| Error::Round(Box::new(e)))?;
+                            }
+                            flow::LocalUpdate::UnknownRequest => {
+                                Self::answer(command, Err(CommandError::UnknownRequest))
+                            }
+                        },
+                        Kind::Signature { tag, signed } => {
+                            if state == State::Open {
+                                Self::answer(command, Ok(Reply::Done));
+                            } else if state.signing_tag() != Some(*tag) {
+                                self.postpone(state, Input::Command(command))?;
+                            } else {
+                                let result = self
+                                    .signature(*tag, signed.as_ref().clone(), deadline)
+                                    .await?
+                                    .map(|_| Reply::Done)
+                                    .map_err(|e| CommandError::Round(Box::new(e)));
+                                Self::answer(command, result);
+                            }
+                        }
+                        Kind::Rejection { tag, code } => {
+                            if state == State::Open {
+                                Self::answer(command, Ok(Reply::Done));
+                            } else if state.signing_tag() != Some(*tag) {
+                                self.postpone(state, Input::Command(command))?;
+                            } else {
+                                let result = self
+                                    .session
+                                    .stage_recovery(
+                                        *code,
+                                        flow::signing_error_respond(*tag, *code),
+                                        PeerKind::Update,
+                                        deadline,
+                                    )
+                                    .map(|_| Reply::Done)
+                                    .map_err(|e| CommandError::Round(Box::new(e)));
+                                Self::answer(command, result);
+                            }
+                        }
+                        Kind::Message { from, to, info } => {
+                            let result = self
+                                .session
+                                .message(
+                                    from.as_deref(),
+                                    to,
+                                    info,
+                                    self.config.message_forwarding,
+                                    deadline,
+                                )
+                                .map(|_| Reply::Done)
+                                .map_err(|e| CommandError::Round(Box::new(e)));
+                            Self::answer(command, result);
+                        }
+                        Kind::Handoff => {
+                            if state == State::Open {
+                                Self::answer(command, Ok(Reply::Done));
+                                return Ok(self.handoff(Reason::Requested));
+                            }
+                            Self::answer(command, Err(CommandError::UnknownRequest));
+                        }
+                    }
+                }
+                Input::Event(event) => return Ok(self.handoff(Reason::Event(event))),
+                Input::Peer(frame) => {
+                    let message = frame
+                        .message()
+                        .map_err(|e| Error::Round(Box::new(round::Error::Codec(e))))?;
+                    if matches!(message, codec::Message::Inband { .. }) {
+                        if let Err(error) = self
+                            .session
+                            .incoming_message(
+                                &frame,
+                                self.config.message_forwarding,
+                                self.deadline(),
+                            )
+                            .await
+                        {
+                            return Ok(self.handoff(Reason::Operational {
+                                error,
+                                event: Some(funding::Event::Peer(frame)),
+                            }));
+                        }
+                        continue;
+                    }
+                    let kind = match message {
+                        codec::Message::Update(_) => Some(PeerKind::Update),
+                        codec::Message::DepositCreated(_) => Some(PeerKind::Deposit),
+                        codec::Message::WithdrawCreated(_) => Some(PeerKind::Withdraw),
+                        _ => None,
+                    };
+                    if let Some(kind) = kind {
+                        match state.peer_update() {
+                            flow::PeerUpdate::Postpone => {
+                                self.postpone(state, Input::Peer(frame))?;
+                                continue;
+                            }
+                            flow::PeerUpdate::Conflict => {
+                                self.session
+                                    .stage_recovery(2, true, kind, self.deadline())
+                                    .map_err(|e| Error::Round(Box::new(e)))?;
+                                continue;
+                            }
+                            flow::PeerUpdate::Accept if kind != PeerKind::Update => {
+                                return Ok(self.handoff(Reason::Event(funding::Event::Peer(frame))));
+                            }
+                            _ => (),
+                        }
+                    }
+                    let update = kind == Some(PeerKind::Update);
+                    let ack = matches!(message, codec::Message::UpdateAck(_));
+                    let rejection = matches!(message, codec::Message::UpdateError(_));
+                    if update || state == State::AwaitingAck && (ack || rejection) {
+                        if let Err(error) = self.session.receive(&frame, self.deadline()).await {
+                            if retryable(&error) && self.session.phase() != Phase::Open {
+                                continue;
+                            }
+                            if !rejection && peer_rejection(&error) {
+                                self.session
+                                    .stage_recovery(2, true, PeerKind::Update, self.deadline())
+                                    .map_err(|e| Error::Round(Box::new(e)))?;
+                            } else {
+                                return Ok(self.handoff(Reason::Operational {
+                                    error,
+                                    event: Some(funding::Event::Peer(frame)),
+                                }));
+                            }
+                        }
+                        continue;
+                    }
+                    if matches!(message,codec::Message::UpdateError(ref m)|codec::Message::DepositError(ref m)|codec::Message::WithdrawError(ref m) if m.channel_id==self.session.channel() && m.error_code==2.into())
+                    {
+                        continue;
+                    }
+                    if state != State::Open {
+                        self.postpone(state, Input::Peer(frame))?;
+                        continue;
+                    }
+                    if matches!(
+                        message,
+                        codec::Message::UpdateAck(_)
+                            | codec::Message::UpdateError(_)
+                            | codec::Message::DepositError(_)
+                            | codec::Message::WithdrawError(_)
+                            | codec::Message::FundingLocked { .. }
+                            | codec::Message::FundingSigned(_)
+                    ) {
+                        continue;
+                    }
+                    return Ok(self.handoff(Reason::Event(funding::Event::Peer(frame))));
+                }
+            }
+        }
+    }
+}
+fn polling_timeout(error: &round::Error) -> bool {
+    matches!(error, round::Error::Timeout)
+        || matches!(error,round::Error::Funding(e) if matches!(e.as_ref(),funding::Error::Timeout|funding::Error::Watcher(super::watcher::Error::Timeout)))
+}
+fn retryable(error: &round::Error) -> bool {
+    match error {
+        round::Error::Timeout => true,
+        round::Error::Client(e) => matches!(e.as_ref(), client::Error::Timeout),
+        round::Error::Cache(super::cache::Error::Timeout) => true,
+        round::Error::Peer(
+            ae_channels::noise::session::Error::Timeout
+            | ae_channels::noise::session::Error::Capacity,
+        ) => true,
+        round::Error::Execution(e) => matches!(e.as_ref(), updates::Error::Timeout),
+        _ => false,
+    }
+}
+fn signature_rejection(error: &round::Error) -> Option<&'static str> {
+    match error {
+        round::Error::Validation(e) if *e != ae_channels::updates::Error::UndefinedCallback => {
+            Some(e.native())
+        }
+        round::Error::Authentication(e)
+            if matches!(
+                e.as_ref(),
+                super::authentication::Error::Verification(
+                    ae_chain::channel::authentication::Error::Rejected(_)
+                )
+            ) =>
+        {
+            Some("bad_signature")
+        }
+        _ => None,
+    }
+}
+fn peer_rejection(error: &round::Error) -> bool {
+    match error {
+        round::Error::ChannelId
+        | round::Error::BlockHash
+        | round::Error::Validation(_)
+        | round::Error::Transaction(_)
+        | round::Error::Codec(_) => true,
+        round::Error::Authentication(e) => {
+            matches!(e.as_ref(),super::authentication::Error::Verification(e) if !e.is_operational())
+        }
+        round::Error::Execution(e) => match e.as_ref() {
+            updates::Error::Pin(e) => !e.is_operational(),
+            updates::Error::Validation(_) => true,
+            updates::Error::Execution(execution::Error::Execution(e)) => matches!(
+                e,
+                ae_chain::channel::execution::Error::State(_)
+                    | ae_chain::channel::execution::Error::Rejected(_)
+                    | ae_chain::channel::execution::Error::NativeException
+            ),
+            _ => false,
+        },
+        round::Error::Client(e) => matches!(
+            e.as_ref(),
+            client::Error::Signing(signing::Error::ClientDisconnected)
+        ),
+        _ => false,
+    }
+}
+
+#[cfg(test)]
+mod tests;

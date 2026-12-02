@@ -4,6 +4,7 @@ pub mod cache;
 pub mod client;
 pub mod codec;
 pub mod funding;
+pub mod inband;
 pub mod listener;
 pub mod noise;
 pub mod opening;

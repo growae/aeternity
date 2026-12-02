@@ -26,6 +26,11 @@ pub enum Payload {
     Info(String),
     FsmUp(cache::Token),
     Signed(Arc<[u8]>),
+    Message {
+        from: Arc<[u8]>,
+        to: Arc<[u8]>,
+        info: Arc<[u8]>,
+    },
     Conflict {
         channel: [u8; 32],
         round: Unsigned,
@@ -44,6 +49,18 @@ impl PartialEq for Payload {
             (Self::Info(a), Self::Info(b)) => a == b,
             (Self::FsmUp(a), Self::FsmUp(b)) => a.matches(b),
             (Self::Signed(a), Self::Signed(b)) => a == b,
+            (
+                Self::Message {
+                    from: af,
+                    to: at,
+                    info: ai,
+                },
+                Self::Message {
+                    from: bf,
+                    to: bt,
+                    info: bi,
+                },
+            ) => af == bf && at == bt && ai == bi,
             (
                 Self::Conflict {
                     channel: a,
@@ -80,6 +97,7 @@ impl Payload {
             Self::Info(s) => s.len(),
             Self::FsmUp(_) => 32,
             Self::Signed(raw) => raw.len(),
+            Self::Message { from, to, info } => from.len() + to.len() + info.len(),
             Self::Conflict { round, .. } => 64 + round.as_bytes().len(),
             Self::Sign(request) => request.weight(),
             Self::OnChain {
@@ -125,6 +143,13 @@ pub struct Received {
     _bytes: OwnedSemaphorePermit,
 }
 pub struct Receiver(mpsc::Receiver<Received>);
+#[derive(Clone)]
+pub(super) struct Monitor(mpsc::Sender<Received>);
+impl Monitor {
+    pub(super) async fn closed(&self) {
+        self.0.closed().await;
+    }
+}
 impl Receiver {
     pub async fn recv(&mut self, deadline: Instant) -> Result<Received, Error> {
         timeout_at(deadline, self.0.recv())
@@ -178,6 +203,9 @@ pub struct Session {
     signing: Option<Signing>,
 }
 impl Session {
+    pub(super) fn monitor(&self) -> Monitor {
+        Monitor(self.sender.clone())
+    }
     pub(super) async fn client_closed(&self) {
         self.sender.closed().await;
     }

@@ -34,7 +34,7 @@ pub(super) async fn run(
     b: Established,
     a_client: &mut Receiver,
     b_client: &mut Receiver,
-) {
+) -> (Established, Established) {
     let channel = a.funding.exchange().channel().unwrap();
     let genesis = *a.funding.exchange().opening().negotiation().chain_hash();
     let sender = a.funding.exchange().opening().sender();
@@ -294,5 +294,8 @@ pub(super) async fn run(
         a.state().balance(payer().public_key()).unwrap().unwrap(),
         balance.checked_sub(&8.into()).unwrap()
     );
-    tokio::join!(a.shutdown(), b.shutdown());
+    (
+        a.into_established().ok().unwrap(),
+        b.into_established().ok().unwrap(),
+    )
 }

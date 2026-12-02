@@ -122,6 +122,9 @@ impl runtime::Handle {
 }
 
 impl Funding {
+    pub(super) fn timeouts(&self) -> &timers::Policy {
+        &self.timeouts
+    }
     pub(super) fn belongs_to(&self, parent: &runtime::Handle) -> bool {
         match (self.importer.upgrade(), parent.importer()) {
             (Some(a), Some(b)) => Arc::ptr_eq(&a, &b),

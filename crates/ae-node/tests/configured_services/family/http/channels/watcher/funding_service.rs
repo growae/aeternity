@@ -1,4 +1,6 @@
 use super::*;
+#[path = "funding_service/update_service.rs"]
+mod update_service;
 #[path = "funding_service/updates.rs"]
 mod updates;
 use ae_channels::{
@@ -57,6 +59,7 @@ fn sign(
 #[derive(Clone, Copy)]
 enum Case {
     Complete,
+    UpdateTimeout,
     ClientDrop,
     Timeout,
     KeepRunning,
@@ -65,6 +68,10 @@ enum Case {
 #[tokio::test]
 async fn service_drives_signatures_pool_watchers_and_persistent_open() {
     run(Case::Complete).await;
+}
+#[tokio::test]
+async fn update_service_recovers_ack_timeout_without_a_native_peer_error() {
+    run(Case::UpdateTimeout).await;
 }
 #[tokio::test]
 async fn service_retires_on_client_loss_before_first_signature() {
@@ -148,6 +155,14 @@ async fn run(case: Case) {
     let responder = responder.unwrap();
     let mut config = Config::default();
     config.create.fee = Some(100_000_000_000_000u64.into());
+    if matches!(case, Case::UpdateTimeout) {
+        config.timeouts =
+            ae_channels::timers::Policy::normalize(std::collections::BTreeMap::from([(
+                "awaiting_update_ack".into(),
+                ae_channels::timers::Value::Milliseconds(300.into()),
+            )]))
+            .unwrap();
+    }
     if matches!(case, Case::Timeout | Case::KeepRunning) {
         config.timeouts =
             ae_channels::timers::Policy::normalize(std::collections::BTreeMap::from([(
@@ -215,7 +230,7 @@ async fn run(case: Case) {
                 ));
                 let _ = responder.finish(deadline()).await;
             }
-            Case::Complete => {
+            Case::Complete | Case::UpdateTimeout => {
                 let invalid =
                     SignedTransaction::new(request.signed().transaction().clone(), vec![]);
                 assert!(matches!(
@@ -312,7 +327,13 @@ async fn run(case: Case) {
                     }
                     assert_eq!(infos, vec!["own_funding_locked", "funding_locked", "open"]);
                 }
-                updates::run(&handle, &network, a, b, &mut a_client, &mut b_client).await;
+                if matches!(case, Case::Complete) {
+                    let (a, b) =
+                        updates::run(&handle, &network, a, b, &mut a_client, &mut b_client).await;
+                    update_service::run(&handle, &network, a, b, a_client, b_client).await;
+                } else {
+                    update_service::timeout(&handle, &network, a, b, a_client, b_client).await;
+                }
                 assert_eq!(handle.channel_watch_count(), 0);
             }
             _ => unreachable!(),

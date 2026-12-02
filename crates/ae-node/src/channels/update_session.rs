@@ -38,6 +38,7 @@ pub enum Error {
     Codec(codec::Error),
     Peer(session::Error),
     Funding(Box<funding::Error>),
+    Inband(ae_channels::inband::Error),
 }
 #[derive(Clone, Default)]
 pub struct Config {
@@ -53,6 +54,7 @@ pub enum Phase {
     Committing,
     Recovering,
 }
+#[derive(Debug)]
 pub struct Prepared {
     pub request: Arc<signing::Request>,
     pub calls: Arc<[Option<ae_state::calls::Call>]>,
@@ -71,6 +73,7 @@ struct Pending {
     signature_finished: bool,
 }
 struct Recovery {
+    kind: ae_channels::updates::flow::PeerKind,
     code: u16,
     round: Unsigned,
     respond: bool,
@@ -148,6 +151,139 @@ impl Established {
     }
 }
 impl Session {
+    pub(super) fn discard_pending(&mut self) -> Result<(), Error> {
+        if self.phase() == Phase::Committing {
+            return Err(Error::AlreadyAccepted);
+        }
+        self.pending = None;
+        self.recovery = None;
+        self.established.reports.abort_signing();
+        Ok(())
+    }
+    pub(super) fn role(&self) -> Role {
+        self.established.funding.exchange().opening().role()
+    }
+    pub(super) fn timeouts(&self) -> &ae_channels::timers::Policy {
+        self.established.funding.timeouts()
+    }
+    pub(super) fn flow(&self) -> Option<ae_channels::updates::flow::State> {
+        use ae_channels::updates::flow::State;
+        match self.phase() {
+            Phase::Open => Some(State::Open),
+            Phase::AwaitingAck => Some(State::AwaitingAck),
+            Phase::AwaitingSignature => {
+                let pending = self.pending.as_ref().unwrap();
+                Some(if pending.request.tag == signing::Tag::UpdateAck {
+                    State::SigningAck
+                } else if pending.input.updates.iter().any(|u| {
+                    matches!(
+                        u,
+                        Update::CreateContract { .. } | Update::CallContract { .. }
+                    )
+                }) {
+                    State::SigningContract
+                } else {
+                    State::SigningTransfer
+                })
+            }
+            _ => None,
+        }
+    }
+    pub(super) fn signing_action(&self) -> Option<signing::Action> {
+        self.pending.as_ref()?.action
+    }
+    pub(super) fn channel(&self) -> [u8; 32] {
+        self.channel
+    }
+    pub(super) fn message(
+        &self,
+        from: Option<&[u8]>,
+        to: &[u8],
+        info: &[u8],
+        forwarding: bool,
+        deadline: Instant,
+    ) -> Result<(), Error> {
+        self.check(deadline)?;
+        if info.len() > codec::MAX_INBAND_MESSAGE
+            || from.is_some_and(|f| f.len() > 255)
+            || to.len() > 255
+        {
+            return Err(Error::Capacity);
+        }
+        let from = from.unwrap_or(&self.me.0);
+        ae_channels::inband::outgoing(&self.me.0, &self.other.0, from, to, forwarding)
+            .map_err(Error::Inband)?;
+        self.established
+            .funding
+            .exchange()
+            .opening()
+            .sender()
+            .post(
+                &codec::Message::Inband {
+                    channel_id: &self.channel,
+                    from,
+                    to,
+                    info,
+                },
+                deadline,
+            )
+            .map_err(Error::Peer)
+    }
+    pub(super) async fn incoming_message(
+        &mut self,
+        frame: &session::Received,
+        forwarding: bool,
+        deadline: Instant,
+    ) -> Result<(), Error> {
+        self.check(deadline)?;
+        if frame.generation()
+            != self
+                .established
+                .funding
+                .exchange()
+                .opening()
+                .sender()
+                .generation()
+        {
+            return Err(Error::Binding);
+        }
+        let codec::Message::Inband {
+            channel_id,
+            from,
+            to,
+            info,
+        } = frame.message().map_err(Error::Codec)?
+        else {
+            return Err(Error::Phase);
+        };
+        let Ok(notice) = ae_channels::inband::incoming(
+            self.established.reports.connected(),
+            &self.channel,
+            channel_id,
+            &self.me.0,
+            &self.other.0,
+            from,
+            to,
+            forwarding,
+        ) else {
+            return Ok(());
+        };
+        self.established
+            .reports
+            .report(
+                "message",
+                client::Payload::Message {
+                    from: Arc::from(from),
+                    to: Arc::from(to),
+                    info: Arc::from(info),
+                },
+                Some(notice.name().into()),
+                deadline,
+            )
+            .await
+            .map_err(|e| Error::Client(Box::new(e)))?;
+        Ok(())
+    }
     pub fn phase(&self) -> Phase {
         if self.recovery.is_some() {
             return Phase::Recovering;
@@ -656,12 +792,37 @@ impl Session {
         respond: bool,
         deadline: Instant,
     ) -> Result<(), Error> {
+        self.recover_kind(
+            code,
+            respond,
+            ae_channels::updates::flow::PeerKind::Update,
+            deadline,
+        )
+        .await
+    }
+    pub(super) async fn recover_kind(
+        &mut self,
+        code: u16,
+        respond: bool,
+        kind: ae_channels::updates::flow::PeerKind,
+        deadline: Instant,
+    ) -> Result<(), Error> {
+        self.stage_recovery(code, respond, kind, deadline)?;
+        self.resume_recovery(deadline).await
+    }
+    pub(super) fn stage_recovery(
+        &mut self,
+        code: u16,
+        respond: bool,
+        kind: ae_channels::updates::flow::PeerKind,
+        deadline: Instant,
+    ) -> Result<(), Error> {
         self.check(deadline)?;
         if self.phase() == Phase::Committing {
             return Err(Error::AlreadyAccepted);
         }
         if let Some(recovery) = &self.recovery {
-            if recovery.code != code || recovery.respond != respond {
+            if recovery.code != code || recovery.respond != respond || recovery.kind != kind {
                 return Err(Error::Binding);
             }
         } else {
@@ -669,13 +830,14 @@ impl Session {
             self.pending = None;
             self.established.reports.abort_signing();
             self.recovery = Some(Recovery {
+                kind,
                 code,
                 round,
                 respond,
                 sent: false,
             });
         }
-        self.resume_recovery(deadline).await
+        Ok(())
     }
     pub async fn resume_recovery(&mut self, deadline: Instant) -> Result<(), Error> {
         self.check(deadline)?;
@@ -683,19 +845,28 @@ impl Session {
         if r.respond && !r.sent {
             let round =
                 num_bigint::BigInt::from_bytes_be(num_bigint::Sign::Plus, r.round.as_bytes());
+            let message = codec::Rejected {
+                channel_id: &self.channel,
+                round,
+                error_code: r.code.into(),
+            };
+            let message = match r.kind {
+                ae_channels::updates::flow::PeerKind::Update => {
+                    codec::Message::UpdateError(message)
+                }
+                ae_channels::updates::flow::PeerKind::Deposit => {
+                    codec::Message::DepositError(message)
+                }
+                ae_channels::updates::flow::PeerKind::Withdraw => {
+                    codec::Message::WithdrawError(message)
+                }
+            };
             self.established
                 .funding
                 .exchange()
                 .opening()
                 .sender()
-                .post(
-                    &codec::Message::UpdateError(codec::Rejected {
-                        channel_id: &self.channel,
-                        round,
-                        error_code: r.code.into(),
-                    }),
-                    deadline,
-                )
+                .post(&message, deadline)
                 .map_err(Error::Peer)?;
             r.sent = true;
         }
