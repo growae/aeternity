@@ -8,6 +8,7 @@ pub mod codec;
 pub mod force_progress;
 pub mod funding;
 pub mod inband;
+pub mod leave;
 pub mod lifecycle;
 pub mod listener;
 pub mod mutual;

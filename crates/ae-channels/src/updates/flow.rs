@@ -5,6 +5,7 @@ use crate::{noise::Role, signing::Tag};
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum State {
     Open,
+    AwaitingLeaveAck,
     SigningTransfer,
     SigningContract,
     SigningAck,
@@ -58,6 +59,7 @@ impl State {
     pub fn name(self) -> &'static str {
         match self {
             Self::Open => "open",
+            Self::AwaitingLeaveAck => "awaiting_leave_ack",
             Self::AdjustmentHalf(crate::adjustment::Kind::Deposit) => "dep_half_signed",
             Self::AdjustmentHalf(crate::adjustment::Kind::Withdraw) => "wdraw_half_signed",
             Self::AdjustmentDepth(_) => "awaiting_locked",
@@ -117,6 +119,7 @@ impl State {
         match self {
             Self::Open => PeerUpdate::Accept,
             Self::SigningTransfer
+            | Self::AwaitingLeaveAck
             | Self::SigningSolo(_)
             | Self::SigningShutdownAck
             | Self::MutualClosed => PeerUpdate::Postpone,
@@ -131,6 +134,7 @@ impl State {
         match self {
             Self::Open => LocalUpdate::Begin,
             Self::SigningTransfer
+            | Self::AwaitingLeaveAck
             | Self::AwaitingAck
             | Self::AdjustmentDepth(_)
             | Self::SigningSolo(_)

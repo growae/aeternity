@@ -129,6 +129,7 @@ impl Session {
                 | Phase::Stopped
                 | Phase::MutualWork
                 | Phase::AdjustmentWork
+                | Phase::LeaveWork
         ) {
             return Err(Error::Phase);
         }
@@ -169,6 +170,7 @@ impl Session {
         self.pending = None;
         self.mutual = None;
         self.adjustment = None;
+        self.leave = None;
         self.recovery = None;
         self.solo = Some(Pending {
             request: request.clone(),

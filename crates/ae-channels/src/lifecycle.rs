@@ -29,6 +29,7 @@ pub fn entry_report(was_closing: bool, closing: bool) -> Option<&'static str> {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Stop {
+    Leave,
     ClosedConfirmed,
     ZombieChannel,
     UnexpectedTransaction,
@@ -37,6 +38,7 @@ pub enum Stop {
 impl Stop {
     pub fn report(self) -> &'static str {
         match self {
+            Self::Leave => "leave",
             Self::ClosedConfirmed => "closed_confirmed",
             Self::ZombieChannel => "zombie_channel",
             Self::UnexpectedTransaction => "unexpected_tx_on_chain",

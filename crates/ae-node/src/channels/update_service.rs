@@ -87,6 +87,7 @@ impl Ticket {
     }
 }
 enum Kind {
+    Leave,
     Adjustment(Box<super::adjustment::Command>),
     Mutual {
         options: ae_channels::mutual::Options,
@@ -141,6 +142,9 @@ pub struct Handle {
     call_bytes: usize,
 }
 impl Handle {
+    pub fn leave(&self, deadline: Instant) -> Result<Ticket, CommandError> {
+        self.command(Kind::Leave, 512, deadline)
+    }
     pub fn adjustment(
         &self,
         command: super::adjustment::Command,
@@ -660,6 +664,7 @@ impl Driver {
             let result = match self.session.phase() {
                 Phase::HandlingChain => self.session.resume_chain(self.deadline()).await,
                 Phase::Submitting => self.session.resume_solo(self.deadline()).await,
+                Phase::LeaveWork => self.session.resume_leave(self.deadline()).await,
                 Phase::MutualWork => self.session.resume_mutual(self.deadline()).await,
                 Phase::AdjustmentWork => self.session.resume_adjustment(self.deadline()).await,
                 Phase::Committing => self.session.resume_commit(self.deadline()).await,
@@ -703,6 +708,7 @@ impl Driver {
                         .map(|_| ())
                 }
                 Phase::Open
+                | Phase::AwaitingLeaveAck
                 | Phase::AwaitingAck
                 | Phase::Closing
                 | Phase::Closed
@@ -722,6 +728,7 @@ impl Driver {
                             | Phase::Submitting
                             | Phase::MutualWork
                             | Phase::AdjustmentWork
+                            | Phase::LeaveWork
                     ) {
                         continue;
                     }
@@ -749,7 +756,9 @@ impl Driver {
             if let Some(error) = self.settle_internal().await? {
                 if matches!(
                     error,
-                    round::Error::AdjustmentOuter | round::Error::AdjustmentFatal
+                    round::Error::AdjustmentOuter
+                        | round::Error::AdjustmentFatal
+                        | round::Error::LeaveChannel
                 ) {
                     return Err(Error::ProtocolError);
                 }
@@ -841,7 +850,30 @@ impl Driver {
                         continue;
                     }
                     let deadline = command.deadline.min(self.deadline());
+                    if state == State::AwaitingLeaveAck
+                        && matches!(
+                            command.kind,
+                            Kind::Mutual { .. } | Kind::ForceProgress { .. }
+                        )
+                    {
+                        self.postpone(state, Input::Command(command))?;
+                        continue;
+                    }
                     match &command.kind {
+                        Kind::Leave => match ae_channels::leave::command(state) {
+                            flow::LocalUpdate::Begin => {
+                                let result = self
+                                    .session
+                                    .begin_leave(deadline)
+                                    .map(|_| Reply::Done)
+                                    .map_err(|e| CommandError::Round(Box::new(e)));
+                                Self::answer(command, result);
+                            }
+                            flow::LocalUpdate::Postpone => {
+                                self.postpone(state, Input::Command(command))?
+                            }
+                            _ => Self::answer(command, Err(CommandError::UnknownRequest)),
+                        },
                         Kind::Adjustment(input) => match state.local_update() {
                             flow::LocalUpdate::Begin => {
                                 let result = self
@@ -1038,7 +1070,9 @@ impl Driver {
                         Err(error) => {
                             if matches!(
                                 error,
-                                round::Error::AdjustmentOuter | round::Error::AdjustmentFatal
+                                round::Error::AdjustmentOuter
+                                    | round::Error::AdjustmentFatal
+                                    | round::Error::LeaveChannel
                             ) {
                                 return Err(Error::ProtocolError);
                             }
@@ -1070,6 +1104,19 @@ impl Driver {
                             }));
                         }
                         continue;
+                    }
+                    if matches!(state, State::Open | State::AwaitingLeaveAck) {
+                        let leave = match &message {
+                            codec::Message::Leave { channel_id } => Some((false, *channel_id)),
+                            codec::Message::LeaveAck { channel_id } => Some((true, *channel_id)),
+                            _ => None,
+                        };
+                        if let Some((ack, channel)) = leave {
+                            self.session
+                                .receive_leave(ack, channel, self.keep_running, self.deadline())
+                                .map_err(|e| Error::Round(Box::new(e)))?;
+                            continue;
+                        }
                     }
                     let kind = match message {
                         codec::Message::Update(_) => Some(PeerKind::Update),
@@ -1204,7 +1251,9 @@ impl Driver {
                                 }
                                 if matches!(
                                     error,
-                                    round::Error::AdjustmentOuter | round::Error::AdjustmentFatal
+                                    round::Error::AdjustmentOuter
+                                        | round::Error::AdjustmentFatal
+                                        | round::Error::LeaveChannel
                                 ) {
                                     return Err(Error::ProtocolError);
                                 }

@@ -378,7 +378,7 @@ impl Session {
     pub fn last_change(&mut self, hash: Option<[u8; 32]>) {
         self.last_change = hash;
     }
-    fn dynamic(&self) -> cache::Options {
+    pub(super) fn dynamic(&self) -> cache::Options {
         let mut raw = vec![u8::from(self.last_change.is_some())];
         if let Some(hash) = self.last_change {
             raw.extend_from_slice(&hash);
@@ -666,7 +666,7 @@ pub(super) fn onchain_payload(
         info: info.into(),
     })
 }
-fn signed_payload(signed: &SignedTransaction<Transaction>) -> Result<Payload, Error> {
+pub(super) fn signed_payload(signed: &SignedTransaction<Transaction>) -> Result<Payload, Error> {
     signed
         .signatures()
         .len()

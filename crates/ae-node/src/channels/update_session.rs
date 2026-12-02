@@ -19,6 +19,7 @@ use tokio::time::Instant;
 
 pub(super) mod adjustment;
 mod chain;
+mod leave;
 pub(super) mod mutual;
 mod solo;
 pub use ae_channels::lifecycle::Stop;
@@ -53,6 +54,7 @@ pub enum Error {
     Adjustment(Box<super::adjustment::Error>),
     AdjustmentOuter,
     AdjustmentFatal,
+    LeaveChannel,
 }
 #[derive(Clone, Default)]
 pub struct Config {
@@ -80,6 +82,8 @@ pub enum Phase {
     AdjustmentDepth,
     AdjustmentLocked,
     AdjustmentWork,
+    AwaitingLeaveAck,
+    LeaveWork,
 }
 #[derive(Debug)]
 pub struct Prepared {
@@ -122,6 +126,7 @@ pub struct Session {
     solo: Option<solo::Pending>,
     mutual: Option<mutual::Pending>,
     adjustment: Option<adjustment::Pending>,
+    leave: Option<leave::Pending>,
     recovery: Option<Recovery>,
     chain_pending: Option<chain::Pending>,
     lifecycle: chain::Lifecycle,
@@ -186,6 +191,7 @@ impl Established {
             solo: None,
             mutual: None,
             adjustment: None,
+            leave: None,
             recovery: None,
             chain_pending: None,
             lifecycle: chain::Lifecycle::Open,
@@ -231,7 +237,11 @@ impl Session {
     pub(super) fn discard_pending(&mut self) -> Result<(), Error> {
         if matches!(
             self.phase(),
-            Phase::Committing | Phase::Submitting | Phase::MutualWork | Phase::AdjustmentWork
+            Phase::Committing
+                | Phase::Submitting
+                | Phase::MutualWork
+                | Phase::AdjustmentWork
+                | Phase::LeaveWork
         ) {
             return Err(Error::AlreadyAccepted);
         }
@@ -239,6 +249,7 @@ impl Session {
         self.solo = None;
         self.mutual = None;
         self.adjustment = None;
+        self.leave = None;
         self.recovery = None;
         self.established.reports.abort_signing();
         Ok(())
@@ -261,6 +272,7 @@ impl Session {
             return p.flow();
         }
         match self.phase() {
+            Phase::AwaitingLeaveAck => Some(State::AwaitingLeaveAck),
             Phase::Open => Some(State::Open),
             Phase::AwaitingAck => Some(State::AwaitingAck),
             Phase::Closing => Some(State::Closing),
@@ -396,6 +408,9 @@ impl Session {
         }
         if self.recovery.is_some() {
             return Phase::Recovering;
+        }
+        if let Some(p) = &self.leave {
+            return p.phase();
         }
         if let Some(p) = self.adjustment.as_ref().filter(|p| p.active) {
             return p.phase();
@@ -545,6 +560,7 @@ impl Session {
         self.solo = None;
         self.mutual = None;
         self.adjustment = None;
+        self.leave = None;
         self.resume_preparation(deadline).await
     }
     pub async fn resume_preparation(&mut self, deadline: Instant) -> Result<Prepared, Error> {
@@ -1093,6 +1109,7 @@ impl Session {
             self.solo = None;
             self.mutual = None;
             self.adjustment = None;
+            self.leave = None;
             self.established.reports.abort_signing();
             self.recovery = Some(Recovery {
                 kind,

@@ -5,6 +5,8 @@ mod adjustment;
 mod adjustment_flow;
 #[path = "funding_service/chain_events.rs"]
 mod chain_events;
+#[path = "funding_service/leave.rs"]
+mod leave;
 #[path = "funding_service/mutual.rs"]
 mod mutual;
 #[path = "funding_service/update_service.rs"]
@@ -76,6 +78,7 @@ enum Case {
     UnilateralPreparation,
     AdjustmentPreparation,
     AdjustmentFlow,
+    Leave(leave::Case),
     AdjustmentFailure(adjustment_flow::Failure),
     ImmediateSettlement,
     CancelledSettlement,
@@ -87,6 +90,42 @@ enum Case {
     Timeout,
     KeepRunning,
     Shutdown,
+}
+#[tokio::test]
+async fn leave_postpones_mutual_close_and_force_progress() {
+    run(Case::Leave(leave::Case::PostponeCommands)).await;
+}
+#[tokio::test]
+async fn solo_close_replaces_pending_leave() {
+    run(Case::Leave(leave::Case::SoloClose)).await;
+}
+#[tokio::test]
+async fn leave_closes_both_peers_from_either_participant() {
+    for initiator in [false, true] {
+        run(Case::Leave(leave::Case::Pair(initiator))).await;
+    }
+}
+#[tokio::test]
+async fn leave_retains_dropped_receipt_and_accepts_simultaneous_leave() {
+    run(Case::Leave(leave::Case::Simultaneous)).await;
+}
+#[tokio::test]
+async fn leave_wrong_ack_reports_and_sends_error_before_retiring() {
+    for ack in [false, true] {
+        run(Case::Leave(leave::Case::WrongAck(ack))).await;
+    }
+}
+#[tokio::test]
+async fn leave_keep_running_responder_persists_latest_chain_change() {
+    run(Case::Leave(leave::Case::KeepResponder)).await;
+}
+#[tokio::test]
+async fn leave_timeout_reports_without_generic_peer_error() {
+    run(Case::Leave(leave::Case::Timeout)).await;
+}
+#[tokio::test]
+async fn leave_postpones_behind_update_and_returns_latest_signed_state() {
+    run(Case::Leave(leave::Case::AfterUpdate)).await;
 }
 #[tokio::test]
 async fn adjustment_rejections_recover_original_round_and_pool_failures() {
@@ -273,6 +312,20 @@ async fn run(case: Case) {
     let responder = responder.unwrap();
     let mut config = Config::default();
     config.create.fee = Some(100_000_000_000_000u64.into());
+    if matches!(
+        case,
+        Case::Leave(leave::Case::KeepResponder | leave::Case::Pair(false))
+    ) {
+        config.reports.keep_running = Some(true);
+    }
+    if matches!(case, Case::Leave(leave::Case::Timeout)) {
+        config.timeouts =
+            ae_channels::timers::Policy::normalize(std::collections::BTreeMap::from([(
+                "awaiting_leave_ack".into(),
+                ae_channels::timers::Value::Milliseconds(200.into()),
+            )]))
+            .unwrap();
+    }
     if matches!(case, Case::UpdateTimeout) {
         config.timeouts =
             ae_channels::timers::Policy::normalize(std::collections::BTreeMap::from([(
@@ -356,6 +409,7 @@ async fn run(case: Case) {
             | Case::Closed
             | Case::ClosedZombie
             | Case::AdjustmentPreparation
+            | Case::Leave(_)
             | Case::AdjustmentFlow
             | Case::AdjustmentFailure(_)
             | Case::UnilateralPreparation
@@ -468,6 +522,8 @@ async fn run(case: Case) {
                     update_service::run(&handle, &network, a, b, a_client, b_client).await;
                 } else if matches!(case, Case::AdjustmentPreparation) {
                     adjustment::run(&handle, &database, &network, a, b).await;
+                } else if let Case::Leave(which) = case {
+                    leave::run(which, &handle, &network, a, b, a_client, b_client).await;
                 } else if matches!(case, Case::AdjustmentFlow) {
                     adjustment_flow::run(&handle, &network, a, b, a_client, b_client).await;
                 } else if let Case::AdjustmentFailure(failure) = case {

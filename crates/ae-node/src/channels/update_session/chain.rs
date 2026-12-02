@@ -425,6 +425,7 @@ impl Session {
                 self.chain_watch = Some(signed.hash());
                 self.chain_report(&signed, "channel_closed", false, deadline)
                     .await?;
+                self.leave = None;
                 self.lifecycle = Lifecycle::Closed(signed.hash());
                 if let Some(p) = &mut self.solo {
                     p.active = false;
@@ -614,6 +615,7 @@ impl Session {
                 .map_err(|e| Error::Client(Box::new(e)))?;
             self.channel_closing = closing;
         }
+        self.leave = None;
         self.lifecycle = if closing {
             Lifecycle::Closing
         } else {
