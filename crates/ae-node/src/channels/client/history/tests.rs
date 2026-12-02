@@ -61,7 +61,7 @@ async fn peer_and_event_history_remains_distinct_from_client_reports() {
         let HistoryValue::Peer(peer) = entry.entry.value.as_ref() else {
             panic!("peer history");
         };
-        assert_eq!(peer.encoded(), encoded);
+        assert_eq!(peer.encoded().unwrap(), encoded);
         assert!(
             matches!(peer.message().unwrap(), codec::Message::ChannelReestablishAck(m) if m.tx == vec![7;512])
         );

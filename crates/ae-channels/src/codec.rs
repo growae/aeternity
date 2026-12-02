@@ -1,6 +1,8 @@
 // aesc_codec, aeternity fa2a6d7. Copyright (c) 2017, aeternity developers.
 // ISC notice: LICENSE.
 use num_bigint::{BigInt, Sign};
+mod owned;
+pub use owned::OwnedMessage;
 
 pub const MAX_INBAND_MESSAGE: usize = 65_000;
 
@@ -29,10 +31,20 @@ pub enum Error {
     ResourceLimit,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum MinimumDepthStrategy {
     Undefined,
     TxFee,
+    Other(String),
+}
+impl MinimumDepthStrategy {
+    pub fn as_str(&self) -> &str {
+        match self {
+            Self::Undefined => "undefined",
+            Self::TxFee => "txfee",
+            Self::Other(name) => name,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -218,8 +230,8 @@ impl Message<'_> {
                 w.id(m.chain_hash)?;
                 w.id(m.temporary_channel_id)?;
                 w.integer(&m.minimum_depth, 4)?;
-                if let Some(strategy) = m.minimum_depth_strategy {
-                    w.bytes(&[u8::from(strategy == MinimumDepthStrategy::TxFee)])?;
+                if let Some(strategy) = &m.minimum_depth_strategy {
+                    w.bytes(&[u8::from(strategy.as_str() == "txfee")])?;
                 }
                 w.integer(&m.initiator_amount, 8)?;
                 w.integer(&m.responder_amount, 8)?;

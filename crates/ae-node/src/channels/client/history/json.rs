@@ -46,7 +46,7 @@ impl Term {
                     .map(|(k, v)| Ok((k.clone(), v.json()?)))
                     .collect::<Result<Map<_, _>, ()>>()?,
             ),
-            Self::Binary(b) => Value::String(String::from_utf8_lossy(b).into_owned()),
+            Self::Binary(b) => Value::String(ae_codec::jsx::clean_string(b)),
             Self::Atom(s) => Value::String(s.clone()),
             Self::Number(n) => Value::Number(n.clone()),
             Self::List(items) => {
@@ -98,9 +98,105 @@ impl Term {
         }
     }
 }
-fn peer(message: codec::Message<'_>) -> Term {
+fn peer_work(message: &codec::Message<'_>, work: &mut usize) -> Result<(), FormatError> {
     use codec::Message::*;
+    let mut cost = 0usize;
+    let mut number = |value: &num_bigint::BigInt| {
+        cost = cost.saturating_add((value.bits().div_ceil(8).max(1) as usize).saturating_pow(2));
+    };
     match message {
+        ChannelOpen(m) => {
+            for n in [
+                &m.lock_period,
+                &m.push_amount,
+                &m.initiator_amount,
+                &m.responder_amount,
+                &m.channel_reserve,
+            ] {
+                number(n);
+            }
+        }
+        ChannelAccept(m) => {
+            for n in [
+                &m.minimum_depth,
+                &m.initiator_amount,
+                &m.responder_amount,
+                &m.channel_reserve,
+            ] {
+                number(n);
+            }
+        }
+        UpdateError(m) | DepositError(m) | WithdrawError(m) | ShutdownError(m) => {
+            number(&m.round);
+            number(&m.error_code);
+        }
+        _ => (),
+    }
+    // Both native encode_info passes encode these fields with base58/checksum.
+    let mut id = |value: &[u8]| {
+        cost = cost
+            .saturating_add(value.len().saturating_add(4).saturating_pow(2))
+            .saturating_add(
+                value
+                    .len()
+                    .saturating_mul(2)
+                    .saturating_add(32)
+                    .saturating_pow(2),
+            );
+    };
+    match message {
+        ChannelOpen(m) => {
+            for value in [m.temporary_channel_id, m.initiator, m.responder] {
+                id(value);
+            }
+        }
+        ChannelAccept(m) => {
+            for value in [m.temporary_channel_id, m.initiator, m.responder] {
+                id(value);
+            }
+        }
+        ChannelReestablish(m) | ChannelReestablishAck(m) => id(m.channel_id),
+        FundingCreated(m) | Update(m) | DepositCreated(m) | WithdrawCreated(m) => {
+            id(m.channel_id);
+            id(m.block_hash);
+        }
+        FundingSigned(m) | DepositSigned(m) | WithdrawSigned(m) | Shutdown(m) | ShutdownAck(m) => {
+            id(m.channel_id);
+            id(m.block_hash);
+        }
+        FundingLocked {
+            temporary_channel_id,
+            channel_id,
+        } => {
+            id(temporary_channel_id);
+            id(channel_id);
+        }
+        UpdateAck(m) | Error(m) => id(m.channel_id),
+        DepositLocked(m) | WithdrawLocked(m) => {
+            id(m.channel_id);
+            id(m.data);
+        }
+        UpdateError(m) | DepositError(m) | WithdrawError(m) | ShutdownError(m) => id(m.channel_id),
+        Leave { channel_id } | LeaveAck { channel_id } => id(channel_id),
+        Inband {
+            channel_id,
+            from,
+            to,
+            ..
+        } => {
+            id(channel_id);
+            id(from);
+            id(to);
+        }
+    }
+    *work = work.checked_sub(cost).ok_or(FormatError::Capacity)?;
+    Ok(())
+}
+
+fn peer(message: codec::Message<'_>, work: &mut usize) -> Result<Term, FormatError> {
+    peer_work(&message, work)?;
+    use codec::Message::*;
+    Ok(match message {
         ChannelOpen(m) => map([
             ("chain_hash", binary(m.chain_hash)),
             ("temporary_channel_id", binary(m.temporary_channel_id)),
@@ -126,13 +222,7 @@ fn peer(message: codec::Message<'_>) -> Term {
                 unreachable!()
             };
             if let Some(strategy) = m.minimum_depth_strategy {
-                fields.insert(
-                    "minimum_depth_strategy".into(),
-                    atom(match strategy {
-                        codec::MinimumDepthStrategy::Undefined => "undefined",
-                        codec::MinimumDepthStrategy::TxFee => "txfee",
-                    }),
-                );
+                fields.insert("minimum_depth_strategy".into(), atom(strategy.as_str()));
             }
             Term::Map(fields)
         }
@@ -181,8 +271,9 @@ fn peer(message: codec::Message<'_>) -> Term {
             ("channel_id", binary(m.channel_id)),
             ("data", binary(m.data)),
         ]),
-    }
+    })
 }
+
 fn created(m: codec::Created<'_>, temporary: bool) -> Term {
     map([
         (
@@ -383,26 +474,6 @@ fn timestamp((mega, seconds, micros): (u64, u32, u32)) -> Result<String, FormatE
 pub(super) fn entry(logged: &Logged, work: &mut usize) -> Result<Option<Value>, FormatError> {
     let (kind, info) = match (logged.entry.operation.as_str(), logged.entry.value.as_ref()) {
         ("rpt", HistoryValue::Report(message)) => ("report", report(message, work)?),
-        (
-            "snd",
-            HistoryValue::Rejection {
-                channel,
-                round,
-                code,
-            },
-        ) => {
-            let cost = (round.bits().div_ceil(8).max(1) as usize).saturating_pow(2);
-            *work = work.checked_sub(cost).ok_or(FormatError::Capacity)?;
-            (
-                "send",
-                map([
-                    ("channel_id", binary(channel)),
-                    ("round", number(round)),
-                    ("error_code", number(code)),
-                ])
-                .encode_info(),
-            )
-        }
         ("rcv", HistoryValue::Signature { tag, transaction }) => (
             "receive",
             map([
@@ -422,7 +493,7 @@ pub(super) fn entry(logged: &Logged, work: &mut usize) -> Result<Option<Value>, 
             } else {
                 "receive"
             },
-            peer(message.message().map_err(FormatError::Codec)?).encode_info(),
+            peer(message.message().map_err(FormatError::Codec)?, work)?.encode_info(),
         ),
         _ => return Ok(None),
     };

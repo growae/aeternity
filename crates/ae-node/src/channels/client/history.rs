@@ -19,32 +19,32 @@ pub enum Event {
 }
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PeerMessage {
-    raw: Arc<[u8]>,
+    logical: Arc<codec::OwnedMessage>,
 }
 impl PeerMessage {
     pub(in crate::channels) fn new(message: &codec::Message<'_>) -> Result<Self, Error> {
-        let raw = message
-            .encode(codec::Limits {
+        let logical = codec::OwnedMessage::capture(
+            message,
+            codec::Limits {
                 message_bytes: MESSAGE - 256,
                 ..Default::default()
-            })
-            .map_err(Error::Codec)?;
-        Ok(Self { raw: raw.into() })
+            },
+            MESSAGE,
+        )
+        .map_err(Error::Codec)?;
+        Ok(Self {
+            logical: Arc::new(logical),
+        })
     }
-    pub fn encoded(&self) -> &[u8] {
-        &self.raw
+    pub fn encoded(&self) -> Result<Vec<u8>, codec::Error> {
+        self.logical.message().encode(codec::Limits::default())
     }
     pub fn message(&self) -> Result<codec::Message<'_>, codec::Error> {
-        codec::decode(&self.raw, codec::Limits::default())
+        Ok(self.logical.message())
     }
 }
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum HistoryValue {
-    Rejection {
-        channel: [u8; 32],
-        round: num_bigint::BigInt,
-        code: u16,
-    },
     Signature {
         tag: signing::Tag,
         transaction: Arc<[u8]>,
@@ -74,7 +74,7 @@ impl Session {
         message: &codec::Message<'_>,
     ) -> Result<Prepared, Error> {
         self.check_owner()?;
-        // Own canonical bytes, never a Received frame with Noise byte credits.
+        // Own logical fields, never a Received frame with Noise byte credits.
         // History has its own bound and cannot stall peer intake by retention.
         self.prepare_peer_after(None, direction, message)
     }
@@ -85,7 +85,7 @@ impl Session {
         message: &codec::Message<'_>,
     ) -> Result<Prepared, Error> {
         let peer = PeerMessage::new(message)?;
-        let weight = peer.raw.len() + 256;
+        let weight = peer.logical.retained_bytes();
         self.prepare_history_after(
             previous,
             match direction {
@@ -132,25 +132,9 @@ impl Session {
         tag: &'static str,
         message: &codec::Message<'_>,
     ) -> Result<Prepared, Error> {
-        let codec::Message::UpdateError(message) = message else {
-            return Err(Error::Capacity);
-        };
-        let channel = message.channel_id.try_into().map_err(|_| Error::Capacity)?;
-        let code = u16::try_from(&message.error_code).map_err(|_| Error::Capacity)?;
-        let weight = 256 + message.round.bits().div_ceil(8).max(1) as usize;
-        if weight > MESSAGE {
-            return Err(Error::Capacity);
-        }
-        self.prepare_history(
-            "snd",
-            tag,
-            HistoryValue::Rejection {
-                channel,
-                round: message.round.clone(),
-                code,
-            },
-            weight,
-        )
+        let peer = PeerMessage::new(message)?;
+        let weight = peer.logical.retained_bytes();
+        self.prepare_history("snd", tag, HistoryValue::Peer(peer), weight)
     }
 
     pub(in crate::channels) fn log_close_error(&mut self, reason: &str) -> Result<(), Error> {

@@ -1,5 +1,117 @@
 use super::*;
 use ae_types::{AccountPublicKey, Hash256};
+mod codec_fixture {
+    include!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../ae-channels/tests/support/codec.rs"
+    ));
+}
+
+fn logical_fixture() -> Value {
+    let packed: Value = serde_json::from_str(include_str!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/fixtures/erlang_channel_logical_history.json"
+    )))
+    .unwrap();
+    codec_fixture::unpack(&packed["root"], packed["values"].as_array().unwrap())
+}
+
+#[test]
+fn original_logical_history_survives_lossy_wire_encoding_for_all_message_kinds() {
+    let fixture = logical_fixture();
+    let rows = fixture["cases"].as_array().unwrap();
+    assert_eq!(rows.len(), 400);
+    let mut kinds = std::collections::BTreeSet::new();
+    let mut capacity_rejections = 0;
+    let mut formatted = 0;
+    for row in rows {
+        let input = &row["input"];
+        let kind = input["kind"].as_str().unwrap();
+        kinds.insert(kind);
+        let retained = {
+            let body = codec_fixture::Body::new(&input["message"]);
+            let message = body.message(kind);
+            if input["index"] == 297 {
+                // The original accepts 16385 empty updates. The node's
+                // explicit retention/intake limit is 16384 updates.
+                assert_eq!(
+                    input["message"]["data"]["updates"]
+                        .as_array()
+                        .unwrap()
+                        .len(),
+                    16385
+                );
+                assert!(matches!(
+                    PeerMessage::new(&message),
+                    Err(Error::Codec(codec::Error::ResourceLimit))
+                ));
+                capacity_rejections += 1;
+                continue;
+            }
+            let retained = PeerMessage::new(&message).unwrap();
+            assert_eq!(retained.message().unwrap(), message);
+            retained
+        };
+        assert_eq!(
+            retained.encoded().unwrap(),
+            hex::decode(input["wire"].as_str().unwrap()).unwrap(),
+            "wire {} {kind}",
+            input["index"]
+        );
+        let row = serde_json::json!({
+            "name": format!("{} {kind}", input["index"]),
+            "operation": row["operation"],
+            "tag": kind,
+            "time": [0, 0, 0],
+            "result": row["result"],
+        });
+        compare(&row, &logged(&row, HistoryValue::Peer(retained)));
+        formatted += 1;
+    }
+    assert_eq!(kinds.len(), 25);
+    assert_eq!((formatted, capacity_rejections), (398, 2));
+}
+
+#[test]
+fn logical_peer_history_preflights_aggregate_conversion_work() {
+    let fixture = logical_fixture();
+    let rows = fixture["resource_cases"].as_array().unwrap();
+    assert_eq!(rows.len(), 2);
+    for row in rows {
+        let body = codec_fixture::Body::new(&row["message"]);
+        let retained = PeerMessage::new(&body.message(row["kind"].as_str().unwrap())).unwrap();
+        let mut work = WORK;
+        assert!(matches!(
+            peer(retained.message().unwrap(), &mut work),
+            Err(FormatError::Capacity)
+        ));
+        assert_eq!(work, WORK);
+    }
+    let id = [1; 32];
+    let ordinary = codec::Message::UpdateError(codec::Rejected {
+        channel_id: &id,
+        round: num_bigint::BigInt::from_bytes_be(num_bigint::Sign::Minus, &[255; 64]),
+        error_code: 1.into(),
+    });
+    let mut work = WORK;
+    peer_work(&ordinary, &mut work).unwrap();
+    let mut exact = WORK - work;
+    assert!(peer(ordinary.clone(), &mut exact).is_ok());
+    assert_eq!(exact, 0);
+    assert!(matches!(
+        peer(ordinary, &mut exact),
+        Err(FormatError::Capacity)
+    ));
+    let huge = codec::Message::UpdateError(codec::Rejected {
+        channel_id: &id,
+        round: num_bigint::BigInt::from_bytes_be(num_bigint::Sign::Minus, &[255; 8193]),
+        error_code: 1.into(),
+    });
+    let mut work = WORK;
+    assert!(matches!(peer(huge, &mut work), Err(FormatError::Capacity)));
+    assert_eq!(work, WORK);
+}
+
 fn fixture() -> Value {
     serde_json::from_str(include_str!(concat!(
         env!("CARGO_MANIFEST_DIR"),
@@ -57,7 +169,12 @@ fn original_peer_history_formats_all_wire_messages_and_timestamps() {
         let raw = hex::decode(row["wire"].as_str().unwrap()).unwrap();
         compare(
             row,
-            &logged(row, HistoryValue::Peer(PeerMessage { raw: raw.into() })),
+            &logged(
+                row,
+                HistoryValue::Peer(
+                    PeerMessage::new(&codec::decode(&raw, Default::default()).unwrap()).unwrap(),
+                ),
+            ),
         );
     }
 }

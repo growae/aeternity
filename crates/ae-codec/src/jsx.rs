@@ -92,6 +92,45 @@ pub fn decode(input: &[u8], limits: Limits) -> Result<Value, Error> {
     Ok(value)
 }
 
+// jsx_parser:clean_string with default options. Callers bound input bytes;
+// replacement expands each consumed input byte to at most three UTF-8 bytes.
+pub fn clean_string(mut input: &[u8]) -> String {
+    let mut out = String::with_capacity(input.len());
+    while !input.is_empty() {
+        match std::str::from_utf8(input) {
+            Ok(text) => {
+                out.push_str(text);
+                break;
+            }
+            Err(error) => {
+                let (valid, rest) = input.split_at(error.valid_up_to());
+                out.push_str(std::str::from_utf8(valid).expect("validated prefix"));
+                input = rest;
+            }
+        }
+        let width = match input[0] {
+            0xc0..=0xdf => 2,
+            0xe0..=0xef => 3,
+            0xf0..=0xf7 => 4,
+            _ => 1,
+        };
+        let consumed = if input.len() >= 3 && input[0] == 0xed && input[1] >= 0xa0 {
+            // The original surrogate clause also consumes a non-continuation
+            // third byte. Preserve that observable encoder behavior.
+            3
+        } else {
+            1 + input[1..]
+                .iter()
+                .take(width - 1)
+                .take_while(|&&b| (0x80..=0xbf).contains(&b))
+                .count()
+        };
+        out.push('\u{fffd}');
+        input = &input[consumed..];
+    }
+    out
+}
+
 struct Parser<'a> {
     input: &'a [u8],
     at: usize,

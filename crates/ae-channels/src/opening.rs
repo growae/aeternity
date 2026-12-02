@@ -281,7 +281,11 @@ impl Negotiation {
         }
         if self.depth.is_none() {
             self.depth = Some(
-                if message.minimum_depth_strategy == Some(codec::MinimumDepthStrategy::TxFee)
+                if message
+                    .minimum_depth_strategy
+                    .as_ref()
+                    .map(codec::MinimumDepthStrategy::as_str)
+                    == Some("txfee")
                     && message.minimum_depth.sign() != Sign::Minus
                 {
                     Depth {
