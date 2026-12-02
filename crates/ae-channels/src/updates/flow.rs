@@ -8,6 +8,7 @@ pub enum State {
     SigningTransfer,
     SigningContract,
     SigningAck,
+    SigningSolo(Tag),
     AwaitingAck,
     Closing,
     Closed,
@@ -28,6 +29,7 @@ pub enum PeerUpdate {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LocalUpdate {
     Begin,
+    Postpone,
     Conflict,
     UnknownRequest,
 }
@@ -53,14 +55,14 @@ impl State {
     pub fn ongoing(self) -> bool {
         matches!(
             self,
-            Self::SigningContract | Self::SigningAck | Self::AwaitingAck
+            Self::SigningContract | Self::SigningAck | Self::SigningSolo(_) | Self::AwaitingAck
         )
     }
     pub fn timeout(self, role: Role, keep_running: bool) -> Timeout {
         match self {
             // Native fallback clears error_msg_type before timeout recovery
             // (which supplies no explicit msg_type), suppressing the peer send.
-            Self::SigningContract | Self::SigningAck | Self::AwaitingAck => {
+            Self::SigningContract | Self::SigningAck | Self::SigningSolo(_) | Self::AwaitingAck => {
                 Timeout::Recover { respond: false }
             }
             _ if role == Role::Responder && keep_running => Timeout::Keep,
@@ -70,7 +72,7 @@ impl State {
     pub fn peer_update(self) -> PeerUpdate {
         match self {
             Self::Open => PeerUpdate::Accept,
-            Self::SigningTransfer => PeerUpdate::Postpone,
+            Self::SigningTransfer | Self::SigningSolo(_) => PeerUpdate::Postpone,
             Self::Closing | Self::Closed => PeerUpdate::Discard,
             _ => PeerUpdate::Conflict,
         }
@@ -78,6 +80,7 @@ impl State {
     pub fn local_update(self) -> LocalUpdate {
         match self {
             Self::Open => LocalUpdate::Begin,
+            Self::SigningSolo(_) => LocalUpdate::Postpone,
             Self::SigningContract | Self::SigningAck => LocalUpdate::Conflict,
             _ => LocalUpdate::UnknownRequest,
         }
@@ -86,6 +89,7 @@ impl State {
         match self {
             Self::SigningTransfer | Self::SigningContract => Some(Tag::Update),
             Self::SigningAck => Some(Tag::UpdateAck),
+            Self::SigningSolo(tag) => Some(tag),
             _ => None,
         }
     }

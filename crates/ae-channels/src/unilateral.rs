@@ -6,6 +6,7 @@ use ae_tx::{
     ChannelTransaction, Transaction, TransactionKind, TransactionLeaf, Wrapper, channels::Operation,
 };
 use ae_types::{AccountPublicKey, Unsigned};
+pub mod flow;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Kind {

@@ -3,6 +3,22 @@ use ae_channels::funding::exchange::{Exchange, SignTag};
 use ae_types::AccountPublicKey;
 
 impl Session {
+    pub(in crate::channels) fn replace_unsigned_signing(
+        &mut self,
+        request: Arc<signing::Request>,
+        genesis: [u8; 32],
+        account: AccountPublicKey,
+    ) -> Result<signing::Action, Error> {
+        self.check_owner()?;
+        let previous = self.signing.take();
+        if let Err(error) =
+            self.stage_signing(request, signing::Source::Unsigned, genesis, account, false)
+        {
+            self.signing = previous;
+            return Err(error);
+        }
+        Ok(self.signing.as_ref().expect("staged signing").action)
+    }
     pub(in crate::channels) fn finish_signing(
         &mut self,
         request: &Arc<signing::Request>,

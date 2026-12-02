@@ -7,6 +7,7 @@ pub mod flow;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Error {
     NotOffchain,
+    NotSettle,
     ChannelId,
     WrongRound,
     StateHash,
@@ -143,6 +144,7 @@ pub fn acknowledgement(signed: &Signed, half_signed: &Signed) -> Result<(), Erro
 impl Error {
     pub fn native(self) -> &'static str {
         match self {
+            Self::NotSettle => "not_settle_tx",
             Self::NotOffchain => "not_offchain_tx",
             Self::ChannelId => "different_channel_id",
             Self::WrongRound => "wrong_round",

@@ -1,5 +1,6 @@
 use super::update_service::{finish, open, transfer, update};
 use super::*;
+use ae_channels::unilateral::Kind as Solo;
 use ae_execution::channels::state::{Signed, State};
 use ae_node::channels::{
     funding_service::Established,
@@ -8,6 +9,95 @@ use ae_node::channels::{
     updates::Block,
 };
 use ae_tx::channels::{OffchainTrees, Update};
+
+async fn command_request(
+    handle: &service::Handle,
+    client: &mut Receiver,
+    kind: Solo,
+) -> Arc<ae_channels::signing::Request> {
+    let reply = handle
+        .unilateral(
+            kind,
+            ae_channels::unilateral::Options {
+                pricing: ae_channels::funding::Options {
+                    fee: Some(100_000_000_000_000u64.into()),
+                    ..Default::default()
+                },
+                ..Default::default()
+            },
+            Block::Hash(Hash256::ZERO),
+            deadline(),
+        )
+        .unwrap()
+        .wait(deadline())
+        .await
+        .unwrap();
+    let service::Reply::Prepared(prepared) = reply else {
+        panic!("prepared command");
+    };
+    let request = signing(client, kind.tag()).await;
+    assert_eq!(request.signed(), prepared.request.signed());
+    request
+}
+async fn command_signature(handle: &service::Handle, kind: Solo, signed: &Signed) {
+    let mut ticket = handle
+        .submit_signature(kind.tag(), signed.clone(), deadline())
+        .unwrap();
+    // The node executor may finish before the first poll. A timed-out wait
+    // retains the same receipt; a ready result is already consumed.
+    match ticket.wait(Instant::now()).await {
+        Ok(service::Reply::Done) => (),
+        Err(service::CommandError::Timeout) => {
+            assert!(matches!(
+                ticket.wait(deadline()).await.unwrap(),
+                service::Reply::Done
+            ));
+        }
+        other => panic!("unexpected signature result: {other:?}"),
+    }
+}
+async fn owned_unilateral(
+    handle: &service::Handle,
+    client: &mut Receiver,
+    network: &ae_protocol::NetworkProfile,
+    kind: Solo,
+    respondent: bool,
+    nonce: u64,
+) -> Arc<Signed> {
+    let request = command_request(handle, client, kind).await;
+    assert_eq!(request.signed().transaction().view().nonce(), nonce.into());
+    let tx = request.signed().transaction().clone();
+    let mut bytes = network.signing_prefix(false);
+    bytes.extend(tx.encode());
+    let signed = Arc::new(Signed::new(
+        tx,
+        vec![if respondent {
+            responder().sign(&bytes)
+        } else {
+            payer().sign(&bytes)
+        }],
+    ));
+    command_signature(handle, kind, &signed).await;
+    signed
+}
+async fn pooled(handle: &node::Handle, hash: Hash256) -> bool {
+    handle
+        .pow()
+        .unwrap()
+        .workers()
+        .unwrap()
+        .bindings()
+        .admission
+        .current()
+        .unwrap()
+        .client
+        .peek(20, None, None)
+        .unwrap()
+        .await
+        .unwrap()
+        .iter()
+        .any(|signed| signed.hash() == hash)
+}
 
 fn onchain(
     network: &ae_protocol::NetworkProfile,
@@ -144,12 +234,15 @@ pub(super) async fn run(
     let a = handle.start_channel_updates(a, Default::default()).unwrap();
     let b = handle.start_channel_updates(b, Default::default()).unwrap();
     match case {
+        Case::SoloRejections => {
+            solo_rejections(handle, network, channel, a, b, &mut a_client, &mut b_client).await;
+        }
         Case::UnilateralPreparation => {
             preparation(handle, database, network, channel, initial).await;
             take(a).await.session.shutdown().await;
             take(b).await.session.shutdown().await;
         }
-        Case::ChainEvents => {
+        Case::ChainEvents | Case::ImmediateSettlement | Case::CancelledSettlement => {
             snapshot_close(
                 handle,
                 network,
@@ -159,6 +252,7 @@ pub(super) async fn run(
                 b,
                 &mut a_client,
                 &mut b_client,
+                case,
             )
             .await
         }
@@ -415,6 +509,131 @@ async fn prepared_unilateral(
     }
     signed
 }
+async fn conflict(client: &mut Receiver, code: u16, round: u64) {
+    assert!(
+        matches!(&client.recv(deadline()).await.unwrap().message.info, Payload::Conflict { code: actual, round: actual_round, .. } if *actual == code && actual_round == &round.into())
+    );
+}
+#[allow(clippy::too_many_arguments)]
+async fn solo_rejections(
+    handle: &node::Handle,
+    network: &ae_protocol::NetworkProfile,
+    channel: [u8; 32],
+    a: service::Running,
+    b: service::Running,
+    a_client: &mut Receiver,
+    b_client: &mut Receiver,
+) {
+    for kind in [Solo::Slash, Solo::Settle] {
+        assert!(
+            matches!(a.handle.unilateral(kind, Default::default(), Block::Hash(Hash256::ZERO), deadline()).unwrap().wait(deadline()).await, Err(service::CommandError::Round(e)) if matches!(e.as_ref(), ae_node::channels::update_session::Error::UnilateralState(_)))
+        );
+    }
+    cosign(
+        network,
+        &a.handle,
+        &b.handle,
+        a_client,
+        b_client,
+        transfer(),
+        2,
+    )
+    .await;
+    let snapshot = command_request(&a.handle, a_client, Solo::SnapshotSolo).await;
+    command_signature(&a.handle, Solo::SnapshotSolo, snapshot.signed()).await;
+    open(&a.handle, 2).await;
+    assert!(matches!(
+        a_client
+            .recv(Instant::now() + Duration::from_millis(10))
+            .await,
+        Err(ae_node::channels::client::Error::Timeout)
+    ));
+    let close = command_request(&a.handle, a_client, Solo::CloseSolo).await;
+    command_signature(&a.handle, Solo::CloseSolo, close.signed()).await;
+    conflict(a_client, 5, 2).await;
+    open(&a.handle, 2).await;
+    let close = command_request(&a.handle, a_client, Solo::CloseSolo).await;
+    let TransactionLeaf::Channel(tx) = close.signed().transaction().leaf() else {
+        panic!()
+    };
+    let bad_nonce = onchain(network, 0, tx.operation().clone(), false);
+    command_signature(&a.handle, Solo::CloseSolo, &bad_nonce).await;
+    conflict(a_client, 5, 2).await;
+    open(&a.handle, 2).await;
+    assert!(!pooled(handle, bad_nonce.hash()).await);
+    let _close = command_request(&a.handle, a_client, Solo::CloseSolo).await;
+    let mut postponed = a
+        .handle
+        .update(transfer(), Block::Hash(Hash256::ZERO), deadline())
+        .unwrap();
+    assert!(matches!(
+        postponed.wait(Instant::now()).await,
+        Err(service::CommandError::Timeout)
+    ));
+    a.handle
+        .reject_signature(Tag::CloseSolo, 42, deadline())
+        .unwrap()
+        .wait(deadline())
+        .await
+        .unwrap();
+    conflict(a_client, 42, 2).await;
+    assert!(matches!(
+        postponed.wait(deadline()).await.unwrap(),
+        service::Reply::Prepared(_)
+    ));
+    let request = signing(a_client, Tag::Update).await;
+    complete(
+        network, &a.handle, &b.handle, a_client, b_client, &request, 3,
+    )
+    .await;
+    let close = owned_unilateral(&a.handle, a_client, network, Solo::CloseSolo, false, 2).await;
+    let late = command_request(&a.handle, a_client, Solo::CloseSolo).await;
+    mine(handle, Kind::Micro).await;
+    for client in [&mut *a_client, &mut *b_client] {
+        report(client, "solo_closing", &close).await;
+        assert_eq!(
+            client.recv(deadline()).await.unwrap().message.info,
+            Payload::Info("closing".into())
+        );
+    }
+    phase(&a.handle, Phase::Closing).await;
+    let late = sign(&late, network, false);
+    command_signature(&a.handle, Solo::CloseSolo, &late).await;
+    assert!(!pooled(handle, late.hash()).await);
+    assert!(
+        matches!(a.handle.unilateral(Solo::CloseSolo, Default::default(), Block::Hash(Hash256::ZERO), deadline()).unwrap().wait(deadline()).await, Err(service::CommandError::Round(e)) if matches!(e.as_ref(), ae_node::channels::update_session::Error::UnilateralState(_)))
+    );
+    let settle = command_request(&a.handle, a_client, Solo::Settle).await;
+    let TransactionLeaf::Channel(tx) = settle.signed().transaction().leaf() else {
+        panic!()
+    };
+    let mut op = tx.operation().clone();
+    let Operation::Settle { channel: wrong, .. } = &mut op else {
+        panic!()
+    };
+    *wrong = [0xff; 32];
+    let wrong = onchain(network, 3, op, false);
+    assert!(
+        matches!(a.handle.submit_signature(Tag::Settle, wrong.as_ref().clone(), deadline()).unwrap().wait(deadline()).await, Err(service::CommandError::Round(e)) if matches!(e.as_ref(), ae_node::channels::update_session::Error::Validation(ae_channels::updates::Error::ChannelId)))
+    );
+    let error = a_client.recv(deadline()).await.unwrap();
+    assert_eq!(error.message.tag, "error");
+    assert_eq!(
+        error.message.info,
+        Payload::Info("different_channel_id".into())
+    );
+    conflict(a_client, 1, 3).await;
+    assert_eq!(
+        a_client.recv(deadline()).await.unwrap().message.info,
+        Payload::Info("open".into())
+    );
+    open(&a.handle, 3).await;
+    assert_eq!(a.handle.status().round, 3.into());
+    assert!(!pooled(handle, wrong.hash()).await);
+    assert_ne!(channel, [0xff; 32]);
+    take(a).await.session.shutdown().await;
+    take(b).await.session.shutdown().await;
+}
 #[allow(clippy::too_many_arguments)]
 async fn snapshot_close(
     handle: &node::Handle,
@@ -425,7 +644,9 @@ async fn snapshot_close(
     b: service::Running,
     a_client: &mut Receiver,
     b_client: &mut Receiver,
+    case: Case,
 ) {
+    let immediate = matches!(case, Case::ImmediateSettlement | Case::CancelledSettlement);
     let signed = cosign(
         network,
         &a.handle,
@@ -439,6 +660,9 @@ async fn snapshot_close(
     let handoff = take(a).await;
     let state = handoff.session.state();
     let a = start(handle, handoff);
+    let snapshot =
+        owned_unilateral(&a.handle, a_client, network, Solo::SnapshotSolo, false, 2).await;
+    open(&a.handle, 2).await;
     a.handle
         .update(transfer(), Block::Hash(Hash256::ZERO), deadline())
         .unwrap()
@@ -446,21 +670,10 @@ async fn snapshot_close(
         .await
         .unwrap();
     let request = signing(a_client, Tag::Update).await;
-    let snapshot = prepared_unilateral(
-        handle,
-        network,
-        genesis,
-        channel,
-        state.clone(),
-        ae_node::channels::unilateral::Kind::SnapshotSolo,
-        2,
-    )
-    .await;
     assert!(
         matches!(snapshot.transaction().leaf(), TransactionLeaf::Channel(tx)
         if matches!(tx.operation(), Operation::SnapshotSolo { payload, .. } if payload == &signed.encode()))
     );
-    admit(handle, snapshot.clone()).await;
     mine(handle, Kind::Micro).await;
     report(a_client, "channel_changed", &snapshot).await;
     report(b_client, "channel_changed", &snapshot).await;
@@ -504,7 +717,11 @@ async fn snapshot_close(
         3,
     )
     .await;
-    admit(handle, close.clone()).await;
+    let requested = command_request(&a.handle, a_client, Solo::CloseSolo).await;
+    assert_ne!(requested.signed().transaction(), close.transaction());
+    // Native close_solo accepts a different signed template. Keep the stale
+    // state to exercise the peer's actual slash path through its own command.
+    command_signature(&a.handle, Solo::CloseSolo, &close).await;
     mine(handle, Kind::Micro).await;
     for client in [&mut *a_client, &mut *b_client] {
         report(client, "can_slash", &latest).await;
@@ -550,35 +767,43 @@ async fn snapshot_close(
     // Native watcher history orders equal-height microblocks by block hash.
     // A new generation makes the slash the unambiguous latest transaction.
     mine(handle, Kind::Key).await;
-    let slash = prepared_unilateral(
-        handle,
-        network,
-        genesis,
-        channel,
-        state.clone(),
-        ae_node::channels::unilateral::Kind::Slash,
-        4,
-    )
-    .await;
-    admit(handle, slash.clone()).await;
+    let slash = owned_unilateral(&b.handle, b_client, network, Solo::Slash, true, 1).await;
     mine(handle, Kind::Micro).await;
     report(b_client, "solo_closing", &slash).await;
     // No repeated closing entry report; a disconnected peer cannot interrupt
     // the remaining participant's on-chain closing sequence.
-    for _ in 0..3 {
-        mine(handle, Kind::Key).await;
+    if immediate {
+        for _ in 0..3 {
+            mine(handle, Kind::Key).await;
+        }
     }
-    let settle = prepared_unilateral(
-        handle,
-        network,
-        genesis,
-        channel,
-        state.clone(),
-        ae_node::channels::unilateral::Kind::Settle,
-        5,
-    )
-    .await;
-    admit(handle, settle.clone()).await;
+    let settle = if matches!(case, Case::CancelledSettlement) {
+        let (resumed, signed) = cancelled_settlement(handle, network, b, b_client).await;
+        b = resumed;
+        signed
+    } else {
+        owned_unilateral(&b.handle, b_client, network, Solo::Settle, true, 2).await
+    };
+    phase(&b.handle, Phase::Closing).await;
+    assert_eq!(pooled(handle, settle.hash()).await, immediate);
+    if !immediate {
+        // A handoff while waiting retains the exact signed settlement and its
+        // installed unlock request, including after the caller's timed-out wait.
+        let handoff = take(b).await;
+        b = handle
+            .resume_channel_updates(handoff, Default::default())
+            .unwrap();
+        for _ in 0..3 {
+            mine(handle, Kind::Key).await;
+        }
+        tokio::time::timeout_at(deadline(), async {
+            while !pooled(handle, settle.hash()).await {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .unwrap();
+    }
     mine(handle, Kind::Micro).await;
     report(b_client, "channel_closed", &settle).await;
     phase(&b.handle, Phase::Closed).await;
@@ -593,6 +818,105 @@ async fn snapshot_close(
     assert_eq!(stopped.reason, Stop::ClosedConfirmed);
     assert_eq!(stopped.round, 3.into());
     assert_eq!(stopped.state_hash, state.hash());
+}
+async fn cancelled_settlement(
+    handle: &node::Handle,
+    network: &ae_protocol::NetworkProfile,
+    running: service::Running,
+    client: &mut Receiver,
+) -> (service::Running, Arc<Signed>) {
+    use std::{future::Future, task::Poll};
+    let mut handoff = take(running).await;
+    let session = &mut handoff.session;
+    let prepared = session
+        .prepare_unilateral(
+            Solo::Settle,
+            ae_channels::unilateral::Options {
+                pricing: ae_channels::funding::Options {
+                    fee: Some(100_000_000_000_000u64.into()),
+                    ..Default::default()
+                },
+                ..Default::default()
+            },
+            Block::Hash(Hash256::ZERO),
+            deadline(),
+        )
+        .await
+        .unwrap();
+    session.deliver_signature_request(deadline()).await.unwrap();
+    let request = signing(client, Tag::Settle).await;
+    assert_eq!(request.signed(), prepared.request.signed());
+    assert_eq!(request.signed().transaction().view().nonce(), 2.into());
+    let transaction = request.signed().transaction().clone();
+    let mut bytes = network.signing_prefix(false);
+    bytes.extend(transaction.encode());
+    let signed = Arc::new(Signed::new(transaction, vec![responder().sign(&bytes)]));
+    let pool = handle
+        .pow()
+        .unwrap()
+        .workers()
+        .unwrap()
+        .bindings()
+        .admission
+        .current()
+        .unwrap()
+        .client;
+    let before = pool.info().submitted;
+    {
+        let mut submit = std::pin::pin!(session.submit_signature(
+            Tag::Settle,
+            signed.as_ref().clone(),
+            deadline()
+        ));
+        // Cancel after the real pool accepted the push, while either that
+        // receipt or the following watcher receipt is still being awaited.
+        let result = tokio::time::timeout_at(
+            deadline(),
+            std::future::poll_fn(|cx| match submit.as_mut().poll(cx) {
+                Poll::Ready(result) => Poll::Ready(Some(result)),
+                Poll::Pending if pool.info().submitted > before => Poll::Ready(None),
+                Poll::Pending => Poll::Pending,
+            }),
+        )
+        .await
+        .unwrap();
+        assert!(result.is_none(), "cancel an accepted, unfinished operation");
+    }
+    assert_eq!(session.phase(), Phase::Submitting);
+    assert!(matches!(
+        session
+            .prepare_unilateral(
+                Solo::Settle,
+                Default::default(),
+                Block::Hash(Hash256::ZERO),
+                deadline()
+            )
+            .await,
+        Err(ae_node::channels::update_session::Error::Phase)
+    ));
+    assert!(matches!(
+        session
+            .submit_signature(Tag::Settle, request.signed().as_ref().clone(), deadline())
+            .await,
+        Err(ae_node::channels::update_session::Error::AlreadyAccepted)
+    ));
+    session.resume_solo(deadline()).await.unwrap();
+    assert_eq!(session.phase(), Phase::Closing);
+    assert_eq!(
+        pool.info().submitted,
+        before + 1,
+        "never resubmit an accepted pool push"
+    );
+    assert!(matches!(
+        session.resume_solo(deadline()).await,
+        Err(ae_node::channels::update_session::Error::Phase)
+    ));
+    (
+        handle
+            .resume_channel_updates(handoff, Default::default())
+            .unwrap(),
+        signed,
+    )
 }
 #[allow(clippy::too_many_arguments)]
 async fn closed(

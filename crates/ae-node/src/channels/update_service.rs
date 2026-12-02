@@ -1,4 +1,4 @@
-// Owned updates and passive closing lifecycle. Unimplemented client protocols
+// Owned updates, unilateral commands and closing lifecycle. Other client protocols
 // leave with their exact live session and postponed inputs.
 use super::{
     client, execution, funding,
@@ -86,6 +86,11 @@ impl Ticket {
     }
 }
 enum Kind {
+    Unilateral {
+        kind: ae_channels::unilateral::Kind,
+        options: ae_channels::unilateral::Options,
+        block: updates::Block,
+    },
     Update {
         updates: Arc<[Update]>,
         block: updates::Block,
@@ -125,6 +130,29 @@ pub struct Handle {
     call_bytes: usize,
 }
 impl Handle {
+    pub fn unilateral(
+        &self,
+        kind: ae_channels::unilateral::Kind,
+        options: ae_channels::unilateral::Options,
+        block: updates::Block,
+        deadline: Instant,
+    ) -> Result<Ticket, CommandError> {
+        if !super::unilateral::bounded(&options) {
+            return Err(CommandError::Capacity);
+        }
+        if let updates::Block::Policy(policy) = &block {
+            policy.normalize().map_err(|_| CommandError::Capacity)?;
+        }
+        self.command(
+            Kind::Unilateral {
+                kind,
+                options,
+                block,
+            },
+            (2 << 20) + 32768,
+            deadline,
+        )
+    }
     pub fn status(&self) -> Status {
         self.status.borrow().clone()
     }
@@ -455,7 +483,7 @@ impl Driver {
         let i = self
             .deferred
             .iter()
-            .position(|(previous, _)| *previous != state)?;
+            .position(|(previous, _)| previous.name() != state.name())?;
         Some(self.deferred.remove(i).unwrap().1)
     }
     fn handoff(mut self, reason: Reason) -> Outcome {
@@ -542,6 +570,7 @@ impl Driver {
             }
             let result = match self.session.phase() {
                 Phase::HandlingChain => self.session.resume_chain(self.deadline()).await,
+                Phase::Submitting => self.session.resume_solo(self.deadline()).await,
                 Phase::Committing => self.session.resume_commit(self.deadline()).await,
                 Phase::Recovering => self.session.resume_recovery(self.deadline()).await,
                 Phase::AwaitingSignature => {
@@ -590,10 +619,23 @@ impl Driver {
             };
             match result {
                 Ok(()) => {
-                    if matches!(self.session.phase(), Phase::Committing | Phase::Recovering) {
+                    if matches!(
+                        self.session.phase(),
+                        Phase::Committing | Phase::Recovering | Phase::Submitting
+                    ) {
                         continue;
                     }
                     return Ok(None);
+                }
+                Err(e)
+                    if self.session.phase() == Phase::Submitting
+                        && signature_rejection(&e).is_some() =>
+                {
+                    self.rejection = Some(Rejected {
+                        reason: signature_rejection(&e).unwrap(),
+                        tag: self.session.request().ok_or(Error::Configuration)?.tag,
+                        reported: false,
+                    });
                 }
                 Err(e) if retryable(&e) => {
                     tokio::time::sleep(Duration::from_millis(1)).await;
@@ -684,6 +726,19 @@ impl Driver {
                     }
                     let deadline = command.deadline.min(self.deadline());
                     match &command.kind {
+                        Kind::Unilateral {
+                            kind,
+                            options,
+                            block,
+                        } => {
+                            let result = self
+                                .session
+                                .prepare_unilateral(*kind, options.clone(), block.clone(), deadline)
+                                .await
+                                .map(Reply::Prepared)
+                                .map_err(|e| CommandError::Round(Box::new(e)));
+                            Self::answer(command, result);
+                        }
                         Kind::Update { updates, block } => match state.local_update() {
                             flow::LocalUpdate::Begin => {
                                 let result = self
@@ -700,6 +755,9 @@ impl Driver {
                                 self.session
                                     .stage_recovery(2, true, PeerKind::Update, self.deadline())
                                     .map_err(|e| Error::Round(Box::new(e)))?;
+                            }
+                            flow::LocalUpdate::Postpone => {
+                                self.postpone(state, Input::Command(command))?
                             }
                             flow::LocalUpdate::UnknownRequest => {
                                 Self::answer(command, Err(CommandError::UnknownRequest))
@@ -904,6 +962,9 @@ fn retryable(error: &round::Error) -> bool {
             | ae_channels::noise::session::Error::Capacity,
         ) => true,
         round::Error::Execution(e) => matches!(e.as_ref(), updates::Error::Timeout),
+        round::Error::Authentication(e) => {
+            matches!(e.as_ref(), super::authentication::Error::Timeout)
+        }
         _ => false,
     }
 }

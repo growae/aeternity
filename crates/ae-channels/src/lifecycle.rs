@@ -32,6 +32,7 @@ pub enum Stop {
     ClosedConfirmed,
     ZombieChannel,
     UnexpectedTransaction,
+    ChannelUnavailable,
 }
 impl Stop {
     pub fn report(self) -> &'static str {
@@ -39,6 +40,7 @@ impl Stop {
             Self::ClosedConfirmed => "closed_confirmed",
             Self::ZombieChannel => "zombie_channel",
             Self::UnexpectedTransaction => "unexpected_tx_on_chain",
+            Self::ChannelUnavailable => "not_found",
         }
     }
 }

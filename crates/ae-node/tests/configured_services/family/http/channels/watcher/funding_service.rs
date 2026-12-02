@@ -67,6 +67,9 @@ enum Case {
     Closed,
     ClosedZombie,
     UnilateralPreparation,
+    ImmediateSettlement,
+    CancelledSettlement,
+    SoloRejections,
     ClientDrop,
     Timeout,
     KeepRunning,
@@ -99,6 +102,18 @@ async fn update_service_terminates_zombie_channel_after_real_rollback() {
 #[tokio::test]
 async fn unilateral_preparation_uses_real_nonce_pool_pin_and_bounded_reads() {
     run(Case::UnilateralPreparation).await;
+}
+#[tokio::test]
+async fn unilateral_commands_submit_immediate_settlement_after_unlock_height() {
+    run(Case::ImmediateSettlement).await;
+}
+#[tokio::test]
+async fn unilateral_settlement_retains_accepted_pool_and_watch_work_after_cancellation() {
+    run(Case::CancelledSettlement).await;
+}
+#[tokio::test]
+async fn unilateral_commands_preserve_native_rejections_postponement_and_interrupted_signing() {
+    run(Case::SoloRejections).await;
 }
 #[tokio::test]
 async fn service_retires_on_client_loss_before_first_signature() {
@@ -264,7 +279,10 @@ async fn run(case: Case) {
             | Case::ForceProgress
             | Case::Closed
             | Case::ClosedZombie
-            | Case::UnilateralPreparation => {
+            | Case::UnilateralPreparation
+            | Case::ImmediateSettlement
+            | Case::CancelledSettlement
+            | Case::SoloRejections => {
                 let invalid =
                     SignedTransaction::new(request.signed().transaction().clone(), vec![]);
                 assert!(matches!(

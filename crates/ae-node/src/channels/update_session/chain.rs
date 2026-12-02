@@ -75,6 +75,11 @@ impl Session {
         deadline: Instant,
     ) -> Result<bool, Error> {
         self.check(deadline)?;
+        if let watcher::Notification::Unlocked(unlocked) = &event
+            && self.begin_unlock(unlocked.channel_id)
+        {
+            return Ok(true);
+        }
         let mode = self.flow().ok_or(Error::Phase)?.name();
         let channel = match &event {
             watcher::Notification::Change(c) => c.channel_id,
@@ -402,6 +407,9 @@ impl Session {
                 self.chain_report(&signed, "channel_closed", false, deadline)
                     .await?;
                 self.lifecycle = Lifecycle::Closed(signed.hash());
+                if let Some(p) = &mut self.solo {
+                    p.active = false;
+                }
             }
             Plan::Force {
                 signed,
@@ -451,6 +459,7 @@ impl Session {
                             .replace_open_ledger(next)
                             .map_err(|_| Error::Phase)?;
                         self.pending = None;
+                        self.solo = None;
                         self.recovery = None;
                         self.established.reports.abort_signing();
                         self.established
@@ -565,7 +574,11 @@ impl Session {
         self.chain_pending.as_mut().unwrap().error_sent = true;
         Ok(())
     }
-    async fn enter_lifecycle(&mut self, closing: bool, deadline: Instant) -> Result<(), Error> {
+    pub(super) async fn enter_lifecycle(
+        &mut self,
+        closing: bool,
+        deadline: Instant,
+    ) -> Result<(), Error> {
         if let Some(info) = lifecycle::entry_report(self.channel_closing, closing) {
             self.established
                 .reports
@@ -579,6 +592,10 @@ impl Session {
         } else {
             Lifecycle::Open
         };
+        if let Some(p) = self.solo.as_mut().filter(|p| p.signed.is_none()) {
+            p.active = false;
+            self.established.reports.abort_signing();
+        }
         Ok(())
     }
 }

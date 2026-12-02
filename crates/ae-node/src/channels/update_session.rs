@@ -18,6 +18,7 @@ use std::sync::{Arc, Weak};
 use tokio::time::Instant;
 
 mod chain;
+mod solo;
 pub use ae_channels::lifecycle::Stop;
 
 #[derive(Debug)]
@@ -43,6 +44,8 @@ pub enum Error {
     Funding(Box<funding::Error>),
     Inband(ae_channels::inband::Error),
     Observation(Box<super::closing::Error>),
+    UnilateralState(ae_channels::unilateral::flow::CommandError),
+    Unilateral(Box<super::unilateral::Error>),
 }
 #[derive(Clone, Default)]
 pub struct Config {
@@ -56,6 +59,7 @@ pub enum Phase {
     AwaitingSignature,
     AwaitingAck,
     Committing,
+    Submitting,
     Recovering,
     HandlingChain,
     Closing,
@@ -86,6 +90,8 @@ struct Recovery {
     round: Unsigned,
     respond: bool,
     sent: bool,
+    reported: bool,
+    closing: Option<bool>,
 }
 pub struct Session {
     parent: runtime::Handle,
@@ -98,6 +104,7 @@ pub struct Session {
     other: AccountPublicKey,
     reserve: Unsigned,
     pending: Option<Pending>,
+    solo: Option<solo::Pending>,
     recovery: Option<Recovery>,
     chain_pending: Option<chain::Pending>,
     lifecycle: chain::Lifecycle,
@@ -159,6 +166,7 @@ impl Established {
             other: AccountPublicKey(other),
             reserve,
             pending: None,
+            solo: None,
             recovery: None,
             chain_pending: None,
             lifecycle: chain::Lifecycle::Open,
@@ -202,10 +210,11 @@ impl Session {
         self.discard_pending()
     }
     pub(super) fn discard_pending(&mut self) -> Result<(), Error> {
-        if self.phase() == Phase::Committing {
+        if matches!(self.phase(), Phase::Committing | Phase::Submitting) {
             return Err(Error::AlreadyAccepted);
         }
         self.pending = None;
+        self.solo = None;
         self.recovery = None;
         self.established.reports.abort_signing();
         Ok(())
@@ -224,6 +233,9 @@ impl Session {
             Phase::Closing => Some(State::Closing),
             Phase::Closed => Some(State::Closed),
             Phase::AwaitingSignature => {
+                if let Some(p) = self.solo.as_ref().filter(|p| p.active) {
+                    return Some(State::SigningSolo(p.kind.tag()));
+                }
                 let pending = self.pending.as_ref().unwrap();
                 Some(if pending.request.tag == signing::Tag::UpdateAck {
                     State::SigningAck
@@ -242,6 +254,9 @@ impl Session {
         }
     }
     pub(super) fn signing_action(&self) -> Option<signing::Action> {
+        if let Some(p) = self.solo.as_ref().filter(|p| p.active) {
+            return Some(p.action);
+        }
         self.pending.as_ref()?.action
     }
     pub(super) fn channel(&self) -> [u8; 32] {
@@ -340,14 +355,21 @@ impl Session {
         if self.chain_pending.is_some() {
             return Phase::HandlingChain;
         }
+        if self.recovery.is_some() {
+            return Phase::Recovering;
+        }
+        if let Some(p) = self.solo.as_ref().filter(|p| p.active) {
+            return if p.signed.is_some() {
+                Phase::Submitting
+            } else {
+                Phase::AwaitingSignature
+            };
+        }
         match self.lifecycle {
             chain::Lifecycle::Open => (),
             chain::Lifecycle::Closing => return Phase::Closing,
             chain::Lifecycle::Closed(_) => return Phase::Closed,
             chain::Lifecycle::Stopped(_) => return Phase::Stopped,
-        }
-        if self.recovery.is_some() {
-            return Phase::Recovering;
         }
         match &self.pending {
             None => Phase::Open,
@@ -371,6 +393,9 @@ impl Session {
         &mut self.established.reports
     }
     pub fn request(&self) -> Option<&Arc<signing::Request>> {
+        if let Some(p) = self.solo.as_ref().filter(|p| p.active) {
+            return Some(&p.request);
+        }
         self.pending.as_ref().map(|p| &p.request)
     }
     pub fn half_signed(&self) -> Option<&Signed> {
@@ -466,12 +491,20 @@ impl Session {
             ack_sent: false,
             signature_finished: false,
         });
+        self.solo = None;
         self.resume_preparation(deadline).await
     }
     pub async fn resume_preparation(&mut self, deadline: Instant) -> Result<Prepared, Error> {
         self.check(deadline)?;
         if self.phase() != Phase::AwaitingSignature {
             return Err(Error::Phase);
+        }
+        if let Some(p) = self.solo.as_ref().filter(|p| p.active) {
+            return Ok(Prepared {
+                request: p.request.clone(),
+                calls: Arc::from([]),
+                action: p.action,
+            });
         }
         let p = self.pending.as_ref().unwrap();
         if !p.info_reported {
@@ -534,6 +567,9 @@ impl Session {
         deadline: Instant,
     ) -> Result<(), Error> {
         self.check(deadline)?;
+        if self.solo.as_ref().is_some_and(|p| p.active) {
+            return self.submit_solo_signature(tag, signed, deadline).await;
+        }
         self.check_signing()?;
         signing::transaction_weight(&signed).map_err(|_| Error::Capacity)?;
         let p = self.pending.as_ref().ok_or(Error::Phase)?;
@@ -884,7 +920,9 @@ impl Session {
         deadline: Instant,
     ) -> Result<(), Error> {
         self.check(deadline)?;
-        if self.phase() == Phase::Committing {
+        if self.phase() == Phase::Committing
+            || self.solo.as_ref().is_some_and(solo::Pending::accepted_work)
+        {
             return Err(Error::AlreadyAccepted);
         }
         if let Some(recovery) = &self.recovery {
@@ -893,7 +931,13 @@ impl Session {
             }
         } else {
             let round = self.state().latest_signed().map_err(|_| Error::Phase)?.0;
+            let closing = self
+                .solo
+                .as_ref()
+                .is_some_and(|p| p.active)
+                .then_some(false);
             self.pending = None;
+            self.solo = None;
             self.established.reports.abort_signing();
             self.recovery = Some(Recovery {
                 kind,
@@ -901,6 +945,8 @@ impl Session {
                 round,
                 respond,
                 sent: false,
+                reported: false,
+                closing,
             });
         }
         Ok(())
@@ -936,20 +982,26 @@ impl Session {
                 .map_err(Error::Peer)?;
             r.sent = true;
         }
-        self.established
-            .reports
-            .report(
-                "conflict",
-                client::Payload::Conflict {
-                    channel: self.channel,
-                    round: r.round.clone(),
-                    code: r.code,
-                },
-                None,
-                deadline,
-            )
-            .await
-            .map_err(|e| Error::Client(Box::new(e)))?;
+        if !r.reported {
+            self.established
+                .reports
+                .report(
+                    "conflict",
+                    client::Payload::Conflict {
+                        channel: self.channel,
+                        round: r.round.clone(),
+                        code: r.code,
+                    },
+                    None,
+                    deadline,
+                )
+                .await
+                .map_err(|e| Error::Client(Box::new(e)))?;
+            self.recovery.as_mut().unwrap().reported = true;
+        }
+        if let Some(closing) = self.recovery.as_ref().unwrap().closing {
+            self.enter_lifecycle(closing, deadline).await?;
+        }
         self.recovery = None;
         Ok(())
     }
