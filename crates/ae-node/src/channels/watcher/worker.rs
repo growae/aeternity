@@ -25,6 +25,7 @@ pub(super) struct Worker {
     importer: Weak<chain::Importer>,
     source: events::Reader,
     cursor: events::Cursor,
+    position: Status,
     wake: Arc<Notify>,
     clients: BTreeMap<u64, Slot>,
     log: txlog::Log,
@@ -43,6 +44,7 @@ impl Worker {
         importer: Weak<chain::Importer>,
         source: events::Reader,
         cursor: events::Cursor,
+        position: Status,
         wake: Arc<Notify>,
     ) -> Self {
         Self {
@@ -50,6 +52,7 @@ impl Worker {
             importer,
             source,
             cursor,
+            position,
             wake,
             clients: BTreeMap::new(),
             log: Default::default(),
@@ -178,6 +181,10 @@ impl Worker {
                 if reply.is_closed() {
                     return Ok(());
                 }
+                if self.position.tip.is_none() || self.position.revision != fence {
+                    let _ = reply.send(Err(Error::Unavailable));
+                    return Ok(());
+                }
                 let Some(slot) = self.clients.get_mut(&id) else {
                     let _ = reply.send(Err(Error::Unavailable));
                     return Ok(());
@@ -207,7 +214,13 @@ impl Worker {
                     },
                 );
                 // An unreceived reply drops Active, undoing the registration.
-                let _ = reply.send(Ok((fence, active)));
+                let _ = reply.send(Ok((
+                    Position {
+                        source: self.cursor.clone(),
+                        status: self.position,
+                    },
+                    active,
+                )));
             }
             Command::Request {
                 id,
@@ -255,6 +268,10 @@ impl Worker {
         let batch = self.source.after(&self.cursor, 1).map_err(Error::Source)?;
         for payload in &batch.records {
             self.publication(payload).await?;
+            self.position = Status {
+                revision: payload.change().revision,
+                tip: Some(payload.change().new_tip),
+            };
         }
         self.cursor = batch.cursor;
         if batch.closed {

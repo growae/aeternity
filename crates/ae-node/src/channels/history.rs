@@ -11,6 +11,7 @@ use tokio::time::{Instant, timeout_at};
 pub enum Error {
     Runtime(watch::Error),
     History(history::Error),
+    Watcher(super::watcher::Error),
 }
 impl From<watch::Error> for Error {
     fn from(error: watch::Error) -> Self {
@@ -101,6 +102,7 @@ impl runtime::Handle {
             parent,
             importer,
             cursor,
+            registration: None,
         })
     }
 }
@@ -110,8 +112,50 @@ pub struct Cursor {
     parent: runtime::Handle,
     importer: Weak<chain::Importer>,
     cursor: history::Cursor,
+    registration: Option<super::watcher::Checkpoint>,
 }
 impl Cursor {
+    pub(super) async fn between(
+        parent: &runtime::Handle,
+        checkpoint: super::watcher::Checkpoint,
+        after: repo::Status,
+        reads: repo::point::Limits,
+        deadline: Instant,
+    ) -> Result<Self, Error> {
+        validate(reads.read_bytes, deadline)?;
+        let parent = parent.clone().without_http();
+        let importer = Arc::downgrade(&parent.importer().ok_or(watch::Error::Unavailable)?);
+        let database = parent
+            .information
+            .channel_watches
+            .database
+            .upgrade()
+            .ok_or(watch::Error::Unavailable)?;
+        checkpoint
+            .check_source(&database.events())
+            .map_err(Error::Watcher)?;
+        drop(database);
+        let through = checkpoint.status();
+        let channel = checkpoint.channel();
+        let cursor = query(
+            &parent,
+            &importer,
+            reads.read_bytes,
+            deadline,
+            move |view| {
+                history::Cursor::between(view, channel, after, through, reads)
+                    .map_err(Error::History)
+            },
+        )
+        .await?;
+        checkpoint.check().map_err(Error::Watcher)?;
+        Ok(Self {
+            parent,
+            importer,
+            cursor,
+            registration: Some(checkpoint),
+        })
+    }
     pub fn is_complete(&self) -> bool {
         self.cursor.is_complete()
     }
@@ -122,6 +166,9 @@ impl Cursor {
         self.cursor.revision()
     }
     pub async fn next_page(&mut self, limits: Limits, deadline: Instant) -> Result<Page, Error> {
+        if let Some(checkpoint) = &self.registration {
+            checkpoint.check().map_err(Error::Watcher)?;
+        }
         if self.cursor.is_complete() {
             return Err(Error::History(history::Error::Completed));
         }
@@ -137,6 +184,9 @@ impl Cursor {
             },
         )
         .await?;
+        if let Some(checkpoint) = &self.registration {
+            checkpoint.check().map_err(Error::Watcher)?;
+        }
         // Advance only after successful delivery and the final lifecycle check.
         // Cancelling this future or timing out leaves the old position reusable.
         self.cursor = cursor;

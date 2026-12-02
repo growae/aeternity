@@ -90,6 +90,7 @@ pub struct Cursor {
     stop: Stop,
     next: Option<Hash256>,
     remaining: Option<usize>,
+    strict_boundary: bool,
 }
 impl Cursor {
     pub fn new<S: Read>(
@@ -123,6 +124,52 @@ impl Cursor {
             stop,
             next: Some(tip),
             remaining: None,
+            strict_boundary: false,
+        })
+    }
+    // Reconnect catch-up has an exclusive earlier commit and an inclusive
+    // registration fence. Authenticate both revision/hash pairs against the
+    // repository, then page only that suffix even when the live tip advances.
+    pub fn between<S: Read>(
+        view: &View<S>,
+        channel: [u8; 32],
+        after: repo::Status,
+        through: repo::Status,
+        reads: point::Limits,
+    ) -> Result<Self, Error> {
+        let view = point::view(view, reads)?;
+        if after.revision > through.revision || through.revision > view.status().revision {
+            return Err(Error::BadStopCondition);
+        }
+        let mut anchors = Vec::with_capacity(2);
+        for status in [after, through] {
+            let hash = status.tip.ok_or(Error::BadStopCondition)?;
+            if view
+                .event(status.revision)?
+                .is_none_or(|change| change.new_tip != hash)
+            {
+                return Err(Error::BadStopCondition);
+            }
+            if !view.is_canonical(hash)? {
+                return Err(Error::SnapshotChanged);
+            }
+            anchors.push(hash);
+        }
+        if view.require_header(anchors[0])?.common().height
+            > view.require_header(anchors[1])?.common().height
+        {
+            return Err(Error::BadStopCondition);
+        }
+        Ok(Self {
+            identity: view.identity().clone(),
+            source: view.source().source_id(),
+            revision: through.revision,
+            tip: anchors[1],
+            channel,
+            stop: Stop::Block(Some(anchors[0])),
+            next: Some(anchors[1]),
+            remaining: None,
+            strict_boundary: true,
         })
     }
     pub fn is_complete(&self) -> bool {
@@ -154,6 +201,11 @@ impl Cursor {
         if view.identity() != &self.identity
             || view.source().source_id() != self.source
             || !view.is_canonical(self.tip)?
+        {
+            return Err(Error::SnapshotChanged);
+        }
+        if self.strict_boundary
+            && matches!(self.stop, Stop::Block(Some(hash)) if !view.is_canonical(hash)?)
         {
             return Err(Error::SnapshotChanged);
         }
@@ -207,7 +259,14 @@ impl Cursor {
                 break;
             }
             next.remaining = None;
-            next.next = (!chunk.done).then_some(chunk.previous);
+            if next.strict_boundary {
+                if chunk.genesis {
+                    return Err(Error::BadStopCondition);
+                }
+                next.next = Some(chunk.previous);
+            } else {
+                next.next = (!chunk.done).then_some(chunk.previous);
+            }
         }
         entries.reverse();
         let page = Page {
@@ -226,6 +285,7 @@ struct Chunk {
     previous: Hash256,
     done: bool,
     examined: usize,
+    genesis: bool,
     entries: Vec<Entry>,
 }
 fn chunk<S: Read>(
@@ -287,6 +347,7 @@ fn chunk<S: Read>(
         previous,
         done: done || genesis,
         examined,
+        genesis,
         entries,
     })
 }

@@ -5,6 +5,7 @@ use crate::runtime;
 use ae_chain::channel::report;
 use ae_chain::channel::schedule;
 pub use ae_chain::channel::schedule::Request;
+use ae_chain::repository::Status;
 use ae_storage::events;
 use std::{
     collections::BTreeMap,
@@ -37,6 +38,7 @@ pub enum Error {
     AlreadyRegistered,
     UnknownChannel,
     Configuration,
+    Binding,
     Request(ae_chain::channel::closing::Error),
     Source(events::Error),
     Runtime(Arc<watch::Error>),
@@ -63,6 +65,56 @@ struct Delivery {
 struct Active {
     live: Arc<AtomicBool>,
     wake: Arc<Notify>,
+}
+#[derive(Clone)]
+struct Position {
+    source: events::Cursor,
+    status: Status,
+}
+// A checkpoint belongs to one actual registration. Cloning it keeps neither
+// the subscription nor its worker alive. The position is the worker's commit
+// fence, not a later snapshot of the database tip.
+#[derive(Clone)]
+pub struct Checkpoint {
+    position: Position,
+    channel: [u8; 32],
+    live: std::sync::Weak<AtomicBool>,
+    failure: signal::Receiver<Option<Error>>,
+}
+impl Checkpoint {
+    pub fn channel(&self) -> [u8; 32] {
+        self.channel
+    }
+    pub fn revision(&self) -> u64 {
+        self.position.status.revision
+    }
+    pub fn tip(&self) -> ae_types::Hash256 {
+        self.position.status.tip.expect("initialized registration")
+    }
+    pub(super) fn status(&self) -> Status {
+        self.position.status
+    }
+    pub(super) fn check(&self) -> Result<(), Error> {
+        if let Some(error) = self.failure.borrow().as_ref() {
+            return Err(error.clone());
+        }
+        if self.failure.has_changed().is_err()
+            || !self
+                .live
+                .upgrade()
+                .is_some_and(|live| live.load(Ordering::Acquire))
+        {
+            return Err(Error::Unavailable);
+        }
+        Ok(())
+    }
+    pub(super) fn check_source(&self, source: &events::Reader) -> Result<(), Error> {
+        self.check()?;
+        if source.at_revision(self.revision()).map_err(Error::Source)? != self.position.source {
+            return Err(Error::Binding);
+        }
+        Ok(())
+    }
 }
 impl Drop for Active {
     fn drop(&mut self) {
@@ -130,11 +182,21 @@ impl Hub {
             .upgrade()
             .ok_or(Error::Unavailable)?;
         let source = database.events();
-        let cursor = source.cursor();
+        // Capture both fields from the same source status. Binding that
+        // revision afterwards is safe even if another commit arrives: the
+        // worker must process it from this exact initial position.
+        let status = source.info().status;
+        let cursor = source.at_revision(status.revision).map_err(Error::Source)?;
         let (commands, receiver) = mpsc::channel(64);
         let (stop, stopped) = signal::channel(false);
-        let worker =
-            worker::Worker::new(parent, importer.clone(), source, cursor, self.wake.clone());
+        let worker = worker::Worker::new(
+            parent,
+            importer.clone(),
+            source,
+            cursor,
+            status,
+            self.wake.clone(),
+        );
         let task = executor.spawn(worker.run(receiver, stopped));
         *connection = Some(Connection {
             importer,
@@ -211,7 +273,7 @@ enum Command {
         id: u64,
         channel: [u8; 32],
         permit: OwnedSemaphorePermit,
-        reply: oneshot::Sender<Result<(u64, Active), Error>>,
+        reply: oneshot::Sender<Result<(Position, Active), Error>>,
         requests: Vec<Request>,
         _input: OwnedSemaphorePermit,
     },
@@ -318,6 +380,16 @@ impl Client {
         requests: Vec<Request>,
         deadline: Instant,
     ) -> Result<u64, Error> {
+        self.register_checkpoint(channel, requests, deadline)
+            .await
+            .map(|checkpoint| checkpoint.revision())
+    }
+    pub async fn register_checkpoint(
+        &mut self,
+        channel: [u8; 32],
+        requests: Vec<Request>,
+        deadline: Instant,
+    ) -> Result<Checkpoint, Error> {
         if deadline <= Instant::now() {
             return Err(Error::Timeout);
         }
@@ -349,12 +421,37 @@ impl Client {
         .await
         .map_err(|_| Error::Timeout)?
         .map_err(|_| Error::Unavailable)?;
-        let (revision, active) = timeout_at(deadline, receive)
+        let (position, active) = timeout_at(deadline, receive)
             .await
             .map_err(|_| Error::Timeout)?
             .map_err(|_| Error::Unavailable)??;
+        let checkpoint = Checkpoint {
+            position,
+            channel,
+            live: Arc::downgrade(&active.live),
+            failure: self.failure.clone(),
+        };
         self.registrations.insert(channel, active);
-        Ok(revision)
+        self.check()?;
+        Ok(checkpoint)
+    }
+    pub async fn history_since(
+        &self,
+        checkpoint: &Checkpoint,
+        after: Status,
+        reads: ae_chain::repository::point::Limits,
+        deadline: Instant,
+    ) -> Result<super::history::Cursor, super::history::Error> {
+        self.check().map_err(super::history::Error::Watcher)?;
+        if !self
+            .registrations
+            .get(&checkpoint.channel)
+            .is_some_and(|active| checkpoint.live.ptr_eq(&Arc::downgrade(&active.live)))
+        {
+            return Err(super::history::Error::Watcher(Error::Binding));
+        }
+        super::history::Cursor::between(&self.parent, checkpoint.clone(), after, reads, deadline)
+            .await
     }
     // Same mode/hash replaces its pending request. As with a native server
     // call, a replacement accepted by the worker may survive caller timeout.
