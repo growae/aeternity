@@ -11,9 +11,8 @@ use ae_channels::{
     opening::{self, Preference, Setup, Strategy, Terms},
     routing::{Initiator, Router},
 };
-use ae_execution::{channels::state::Execution, transactions};
+use ae_node::channels::execution::Error as ExecutionError;
 use ae_node::channels::funding::{Error as FundingError, Event, Funding};
-use ae_protocol::Protocol;
 
 fn sign(
     transaction: &Transaction,
@@ -73,22 +72,6 @@ async fn run(reject: bool) {
     ready(&mut handle).await;
     mine(&handle, Kind::Key).await;
     let pinned = db.view().unwrap().canonical_key(1).unwrap().unwrap();
-    let view = db.view().unwrap();
-    let trees = view.trees(pinned, Default::default()).unwrap();
-    let encoded = trees.serialize_to_binary(Default::default()).unwrap();
-    let memory: Trees = Trees::deserialize_from_binary(
-        &encoded,
-        Default::default(),
-        Default::default(),
-        Default::default(),
-    )
-    .unwrap();
-    let header = view.require_header(pinned).unwrap();
-    let context = ae_execution::Context::transaction(
-        header.common().height,
-        Protocol::try_from(header.common().version).unwrap(),
-    );
-    let config = transactions::Config::primitives(&network);
     let setup = Setup {
         chain_hash: genesis.0,
         minimum_depth: Preference {
@@ -603,12 +586,6 @@ async fn run(reject: bool) {
         mine(&handle, Kind::Key).await;
     }
     own_locked(&mut initiator, hash, channel).await;
-    let execution = Execution {
-        onchain: &memory,
-        context: &context,
-        reserve: &10.into(),
-        config: &config,
-    };
     for funding in [&mut initiator, &mut responder] {
         let Event::Peer(frame) = funding.next(deadline()).await.unwrap() else {
             panic!("peer funding_locked");
@@ -620,9 +597,77 @@ async fn run(reject: bool) {
         else {
             panic!("funding_locked");
         };
-        funding
-            .exchange_mut()
-            .receive_locked(temporary_channel_id, channel_id, &execution)
+        let before = funding.exchange().opening().negotiation().ledger_snapshot();
+        assert!(matches!(
+            handle
+                .receive_channel_funding_locked(
+                    funding.exchange_mut(),
+                    &[255; 32],
+                    channel_id,
+                    Default::default(),
+                    Instant::now()
+                )
+                .await,
+            Err(AsyncError::Protocol(
+                ae_channels::funding::exchange::Failure::TemporaryId
+            ))
+        ));
+        assert!(matches!(
+            handle
+                .receive_channel_funding_locked(
+                    funding.exchange_mut(),
+                    temporary_channel_id,
+                    channel_id,
+                    Default::default(),
+                    Instant::now()
+                )
+                .await,
+            Err(AsyncError::Execution(ExecutionError::Timeout))
+        ));
+        let mut limited = ae_node::channels::execution::Limits::default();
+        limited.state.max_input_bytes = 0;
+        assert!(matches!(
+            handle
+                .receive_channel_funding_locked(
+                    funding.exchange_mut(),
+                    temporary_channel_id,
+                    channel_id,
+                    limited,
+                    deadline()
+                )
+                .await,
+            Err(AsyncError::Execution(ExecutionError::Execution(_)))
+        ));
+        let held = importer.service_work_wait(128 << 20).await.unwrap();
+        assert!(
+            tokio::time::timeout(
+                Duration::from_millis(10),
+                handle.receive_channel_funding_locked(
+                    funding.exchange_mut(),
+                    temporary_channel_id,
+                    channel_id,
+                    Default::default(),
+                    deadline()
+                )
+            )
+            .await
+            .is_err()
+        );
+        assert_eq!(funding.exchange().phase(), Phase::Signed);
+        assert!(std::sync::Arc::ptr_eq(
+            &before,
+            &funding.exchange().opening().negotiation().ledger_snapshot()
+        ));
+        drop(held);
+        handle
+            .receive_channel_funding_locked(
+                funding.exchange_mut(),
+                temporary_channel_id,
+                channel_id,
+                Default::default(),
+                deadline(),
+            )
+            .await
             .unwrap();
         assert_eq!(funding.exchange().phase(), Phase::Open);
         let (round, latest) = funding

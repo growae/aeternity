@@ -14,7 +14,7 @@ use crate::{
 use ae_execution::channels::state::{Initial, State};
 use ae_types::{AccountPublicKey, Unsigned};
 use num_bigint::{BigInt, Sign};
-use std::{collections::VecDeque, future::Future, net::SocketAddr, time::Duration};
+use std::{collections::VecDeque, future::Future, net::SocketAddr, sync::Arc, time::Duration};
 use tokio::{
     net::TcpStream,
     time::{Instant, timeout_at},
@@ -147,7 +147,7 @@ pub struct Negotiation {
     temporary: Option<[u8; 32]>,
     terms: Terms,
     depth: Option<Depth>,
-    ledger: State,
+    ledger: Arc<State>,
 }
 impl Negotiation {
     pub fn new(setup: Setup, role: noise::Role) -> Result<Self, Error> {
@@ -157,7 +157,7 @@ impl Negotiation {
             temporary: None,
             terms: setup.terms,
             depth: setup.minimum_depth.normalize(role),
-            ledger,
+            ledger: Arc::new(ledger),
         })
     }
     pub fn ledger(&self) -> &State {
@@ -167,7 +167,13 @@ impl Negotiation {
         &self.chain
     }
     pub fn ledger_mut(&mut self) -> &mut State {
-        &mut self.ledger
+        Arc::make_mut(&mut self.ledger)
+    }
+    pub fn ledger_snapshot(&self) -> Arc<State> {
+        self.ledger.clone()
+    }
+    pub(crate) fn replace_ledger(&mut self, state: State) {
+        self.ledger = Arc::new(state);
     }
     pub fn terms(&self) -> &Terms {
         &self.terms

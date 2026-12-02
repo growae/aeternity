@@ -19,8 +19,8 @@ use std::sync::Arc;
 use tokio::time::{Instant, timeout_at};
 
 pub(crate) struct Bound {
-    execution: Owned,
-    gas_limit: Unsigned,
+    pub(super) execution: Owned,
+    pub(super) gas_limit: Unsigned,
 }
 impl Bound {
     pub fn capture(prepared: &runtime::Prepared) -> Self {
@@ -68,7 +68,7 @@ impl Limits {
         decode.updates = decode.updates.min(1024);
         decode
     }
-    fn weight(self) -> Result<usize, Error> {
+    pub(super) fn weight(self) -> Result<usize, Error> {
         let e = self.execution;
         if self.transaction_bytes > 1 << 20
             || e.reads.reads > 4096

@@ -22,6 +22,9 @@ use ae_vm_fate::{
 use serde_json::Value as J;
 use std::sync::LazyLock;
 
+#[path = "channel_execution.rs"]
+mod execution;
+
 static NATIVE: LazyLock<J> = LazyLock::new(|| {
     fn unpack(v: &J, pool: &[J]) -> J {
         match v {
@@ -67,7 +70,9 @@ fn tree(v: &J) -> Trie {
     t
 }
 fn configured() -> Owned {
-    let p = &NATIVE["profile"];
+    configured_profile(&NATIVE["profile"])
+}
+fn configured_profile(p: &J) -> Owned {
     let atoms = p["atoms"]
         .as_array()
         .unwrap()

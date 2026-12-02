@@ -1,5 +1,6 @@
 pub mod authentication;
 pub mod closing;
+pub mod execution;
 pub mod funding;
 pub mod history;
 pub mod inputs;

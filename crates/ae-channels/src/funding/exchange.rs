@@ -55,6 +55,7 @@ pub enum AsyncError<E> {
     Protocol(Failure),
     Authentication(E),
     Validation(E),
+    Execution(E),
 }
 impl<E> From<Failure> for AsyncError<E> {
     fn from(error: Failure) -> Self {
@@ -253,6 +254,13 @@ pub struct Pending {
     signed: Signed,
     block_hash: [u8; 32],
     updates: Vec<Update>,
+}
+pub struct Locked {
+    pub state: Arc<State>,
+    pub signed: Signed,
+    pub updates: Vec<Update>,
+    pub block_hash: Hash256,
+    pub reserve: Unsigned,
 }
 impl Pending {
     pub fn signed(&self) -> &Signed {
@@ -619,8 +627,29 @@ impl Exchange {
         self.opening
             .negotiation_mut()
             .ledger_mut()
-            .set_signed(pending.signed.clone(), &pending.updates, true, execution)
+            .set_signed(pending.signed.clone(), &pending.updates, false, execution)
             .map_err(Failure::State)?;
+        self.phase = Phase::Open;
+        Ok(())
+    }
+    pub async fn receive_locked_with<E, F: Future<Output = Result<State, E>>>(
+        &mut self,
+        temporary: &[u8],
+        channel: &[u8],
+        execute: impl FnOnce(Locked) -> F,
+    ) -> Result<(), AsyncError<E>> {
+        self.check_locked(temporary, channel)?;
+        let pending = self.pending.as_ref().expect("funding operation");
+        let state = execute(Locked {
+            state: self.opening.negotiation().ledger_snapshot(),
+            signed: pending.signed.clone(),
+            updates: pending.updates.clone(),
+            block_hash: Hash256(pending.block_hash),
+            reserve: self.opening.negotiation().terms().channel_reserve.clone(),
+        })
+        .await
+        .map_err(AsyncError::Execution)?;
+        self.opening.negotiation_mut().replace_ledger(state);
         self.phase = Phase::Open;
         Ok(())
     }

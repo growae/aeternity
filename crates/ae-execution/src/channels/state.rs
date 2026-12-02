@@ -9,7 +9,7 @@ use ae_state::{
     calls::{Call, Calls},
     transport,
 };
-use ae_trie::MemoryStore;
+use ae_trie::{MemoryStore, NodeWriter};
 use ae_tx::{
     ChannelTransaction, SignedTransaction, Transaction, TransactionKind, TransactionLeaf,
     TransactionLimits, Wrapper,
@@ -20,9 +20,11 @@ use ae_vm_fate::maps::MapOrder;
 use std::collections::{BTreeMap, BTreeSet};
 
 pub type Signed = SignedTransaction<Transaction>;
+pub type UpdateCandidate = (ChannelTransaction, Vec<Option<Call>>);
+type Applied<A, C> = (Trees<A, C>, Vec<Option<Call>>);
 
 #[derive(Debug)]
-pub enum Error {
+pub enum Error<A = MemoryStore, C = MemoryStore> {
     Rejected(&'static str),
     Native(&'static str),
     Account(ae_state::accounts::AccountError),
@@ -30,7 +32,7 @@ pub enum Error {
     Transaction(ae_tx::Error),
     Transport(transport::Error),
     Rlp(rlp::DecodeError),
-    Execution(Box<transactions::Error>),
+    Execution(Box<transactions::Error<A, C>>),
 }
 
 #[derive(Debug, Clone)]
@@ -43,9 +45,9 @@ pub struct Initial {
 }
 
 #[derive(Debug, Clone)]
-pub struct State {
-    trees: Trees,
-    calls: Calls,
+pub struct State<A = MemoryStore, C = MemoryStore> {
+    trees: Trees<A, C>,
+    calls: Calls<C>,
     signed: Option<Signed>,
     half_signed: Option<Signed>,
 }
@@ -85,17 +87,19 @@ impl State {
             half_signed: None,
         })
     }
+}
 
-    pub fn trees(&self) -> &Trees {
+impl<A: NodeWriter + Clone, C: NodeWriter + Clone> State<A, C> {
+    pub fn trees(&self) -> &Trees<A, C> {
         &self.trees
     }
-    pub fn calls(&self) -> &Calls {
+    pub fn calls(&self) -> &Calls<C> {
         &self.calls
     }
     pub fn hash(&self) -> Hash256 {
         self.trees.roots().hash()
     }
-    pub fn balance(&self, key: AccountPublicKey) -> Result<Option<Unsigned>, Error> {
+    pub fn balance(&self, key: AccountPublicKey) -> Result<Option<Unsigned>, Error<A, C>> {
         Ok(self
             .trees
             .accounts
@@ -103,11 +107,11 @@ impl State {
             .map_err(Error::Account)?
             .map(|a| a.balance().clone()))
     }
-    pub fn latest_signed(&self) -> Result<(Unsigned, &Signed), Error> {
+    pub fn latest_signed(&self) -> Result<(Unsigned, &Signed), Error<A, C>> {
         let signed = self.signed.as_ref().ok_or(Error::Native("no_tx"))?;
-        Ok((round(signed)?, signed))
+        Ok((round::<A, C>(signed)?, signed))
     }
-    pub fn latest_half_signed(&self) -> Result<&Signed, Error> {
+    pub fn latest_half_signed(&self) -> Result<&Signed, Error<A, C>> {
         self.half_signed.as_ref().ok_or(Error::Native("no_tx"))
     }
     pub fn set_half_signed(&mut self, signed: Signed) {
@@ -118,7 +122,7 @@ impl State {
             .as_ref()
             .is_some_and(|old| old.encode() == signed.encode())
     }
-    pub fn check_reestablish(&self, signed: &Signed) -> Result<(), Error> {
+    pub fn check_reestablish(&self, signed: &Signed) -> Result<(), Error<A, C>> {
         if !mutually_signed(signed) {
             return Err(Error::Rejected("not_mutually_signed"));
         }
@@ -127,12 +131,12 @@ impl State {
         }
         Ok(())
     }
-    pub fn fallback(&mut self) -> Result<Unsigned, Error> {
+    pub fn fallback(&mut self) -> Result<Unsigned, Error<A, C>> {
         let (round, _) = self.latest_signed()?;
         self.half_signed = None;
         Ok(round)
     }
-    pub fn fallback_to_stable(&mut self) -> Result<(), Error> {
+    pub fn fallback_to_stable(&mut self) -> Result<(), Error<A, C>> {
         if self.signed.is_none() {
             return Err(Error::Native("missing_signed_state"));
         }
@@ -147,7 +151,7 @@ impl State {
         contract: [u8; 32],
         caller: AccountPublicKey,
         round: &Unsigned,
-    ) -> Result<Option<Call>, Error> {
+    ) -> Result<Option<Call>, Error<A, C>> {
         self.calls
             .lookup(
                 &contract,
@@ -155,8 +159,8 @@ impl State {
             )
             .map_err(Error::Call)
     }
-    pub fn check_initial(&self, signed: &Signed) -> Result<(), Error> {
-        let tx = channel(signed).map_err(|_| Error::Rejected("not_create_tx"))?;
+    pub fn check_initial(&self, signed: &Signed) -> Result<(), Error<A, C>> {
+        let tx = channel::<A, C>(signed).map_err(|_| Error::Rejected("not_create_tx"))?;
         let Operation::Create { state_hash, .. } = tx.operation() else {
             return Err(Error::Rejected("not_create_tx"));
         };
@@ -170,7 +174,7 @@ impl State {
         &self,
         keys: &[ProofKey],
         limits: transport::Limits,
-    ) -> Result<transport::Proofs, Error> {
+    ) -> Result<transport::Proofs, Error<A, C>> {
         let mut proof = transport::Proofs::from_trees(&self.trees);
         for key in keys {
             match key {
@@ -185,7 +189,7 @@ impl State {
     pub fn serialize_for_client(
         &self,
         limits: transport::Limits,
-    ) -> Result<BTreeMap<&'static str, String>, Error> {
+    ) -> Result<BTreeMap<&'static str, String>, Error<A, C>> {
         let tx = |signed: &Option<Signed>| {
             signed
                 .as_ref()
@@ -215,8 +219,8 @@ impl State {
         updates: &[Update],
         channel: [u8; 32],
         protocol: Protocol,
-        execution: &Execution<'_, '_, O>,
-    ) -> Result<(ChannelTransaction, Vec<Option<Call>>), Error> {
+        execution: &Execution<'_, '_, O, A, C>,
+    ) -> Result<UpdateCandidate, Error<A, C>> {
         let round = self.latest_signed()?.0.add(&1.into());
         let (trees, results) = self.apply(updates, &round, execution)?;
         let tx = ChannelTransaction::new(
@@ -241,19 +245,19 @@ impl State {
         updates: &[Update],
         channel_key: [u8; 32],
         protocol: Protocol,
-        execution: &Execution<'_, '_, O>,
-    ) -> Result<(), Error> {
+        execution: &Execution<'_, '_, O, A, C>,
+    ) -> Result<(), Error<A, C>> {
         if self.signed.is_none() {
             return Err(Error::Native("missing_signed_state"));
         }
-        let tx = channel(signed)?;
+        let tx = channel::<A, C>(signed)?;
         if !tx.valid_at_protocol(protocol).map_err(Error::Transaction)? {
             return Err(Error::Rejected("invalid_at_protocol"));
         }
         if matches!(tx.operation(), Operation::CloseMutual { .. }) {
             return Ok(());
         }
-        let previous = round(signed)?
+        let previous = round::<A, C>(signed)?
             .checked_sub(&1.into())
             .map_err(|_| Error::Native("invalid_previous_round_assertion"))?;
         if previous == 0.into() {
@@ -264,7 +268,7 @@ impl State {
             return Err(Error::Rejected("invalid_previous_round"));
         }
         let (candidate, _) = self.make_update(updates, channel_key, protocol, execution)?;
-        if state_hash(&candidate)? != state_hash(tx)? {
+        if state_hash::<A, C>(&candidate)? != state_hash::<A, C>(tx)? {
             return Err(Error::Rejected("bad_state_hash"));
         }
         Ok(())
@@ -275,19 +279,19 @@ impl State {
         signed: Signed,
         updates: &[Update],
         check_authentication_count: bool,
-        execution: &Execution<'_, '_, O>,
-    ) -> Result<(), Error> {
+        execution: &Execution<'_, '_, O, A, C>,
+    ) -> Result<(), Error<A, C>> {
         if check_authentication_count && !mutually_signed(&signed) {
             return Err(Error::Native("not_mutually_signed_assertion"));
         }
-        let is_create =
-            channel(&signed).is_ok_and(|tx| matches!(tx.operation(), Operation::Create { .. }));
+        let is_create = channel::<A, C>(&signed)
+            .is_ok_and(|tx| matches!(tx.operation(), Operation::Create { .. }));
         if !is_create {
             let mut trees = self.trees.clone();
             trees.calls.prune();
             let mut calls = self.calls.clone();
             for update in updates {
-                let round = round(&signed)?;
+                let round = round::<A, C>(&signed)?;
                 execution
                     .config
                     .check()
@@ -336,8 +340,8 @@ impl State {
         &self,
         updates: &[Update],
         round: &Unsigned,
-        execution: &Execution<'_, '_, O>,
-    ) -> Result<(Trees, Vec<Option<Call>>), Error> {
+        execution: &Execution<'_, '_, O, A, C>,
+    ) -> Result<Applied<A, C>, Error<A, C>> {
         let mut trees = self.trees.clone();
         trees.calls.prune();
         let mut results = Vec::with_capacity(updates.len());
@@ -362,7 +366,17 @@ impl State {
         Ok((trees, results))
     }
 
-    pub fn serialize(&self, limits: transport::Limits) -> Result<Vec<u8>, Error> {
+    pub fn serialize(&self, limits: transport::Limits) -> Result<Vec<u8>, Error<A, C>> {
+        // Check retained transactions before allocating their encodings.
+        for signed in self.signed.iter().chain(self.half_signed.iter()) {
+            signed
+                .signatures()
+                .len()
+                .checked_mul(66)
+                .and_then(|n| n.checked_add(signed.transaction().view().wire_size()))
+                .filter(|n| *n <= limits.max_input_bytes)
+                .ok_or(Error::Transport(transport::Error::ResourceLimit))?;
+        }
         let trees = self
             .trees
             .serialize_to_binary(limits)
@@ -389,11 +403,13 @@ impl State {
         Ok(bytes)
     }
 
-    pub fn deserialize(
+    pub fn deserialize_with(
         bytes: &[u8],
+        accounts: A,
+        shared: C,
         config: transport::Config<'_>,
         tx_limits: TransactionLimits,
-    ) -> Result<Self, Error> {
+    ) -> Result<Self, Error<A, C>> {
         let limits = config.limits;
         let decoded = rlp::decode_with_limits(
             bytes,
@@ -416,15 +432,10 @@ impl State {
         else {
             return Err(Error::Native("deserialization_failed"));
         };
-        let trees = Trees::deserialize_from_binary(
-            trees,
-            MemoryStore::default(),
-            MemoryStore::default(),
-            config,
-        )
-        .map_err(Error::Transport)?;
-        let calls = Calls::deserialize_from_binary(calls, MemoryStore::default(), limits)
+        let trees = Trees::deserialize_from_binary(trees, accounts, shared.clone(), config)
             .map_err(Error::Transport)?;
+        let calls =
+            Calls::deserialize_from_binary(calls, shared, limits).map_err(Error::Transport)?;
         let decode = |b: &[u8]| {
             if b.is_empty() {
                 Ok(None)
@@ -443,20 +454,36 @@ impl State {
     }
 }
 
+impl State {
+    pub fn deserialize(
+        bytes: &[u8],
+        config: transport::Config<'_>,
+        tx_limits: TransactionLimits,
+    ) -> Result<Self, Error> {
+        Self::deserialize_with(
+            bytes,
+            MemoryStore::default(),
+            MemoryStore::default(),
+            config,
+            tx_limits,
+        )
+    }
+}
+
 #[derive(Debug, Clone, Copy)]
 pub enum ProofKey {
     Account(AccountPublicKey),
     Contract([u8; 32]),
 }
 
-pub struct Execution<'a, 'config, O> {
-    pub onchain: &'a Trees,
+pub struct Execution<'a, 'config, O, A = MemoryStore, C = MemoryStore> {
+    pub onchain: &'a Trees<A, C>,
     pub context: &'a Context,
     pub reserve: &'a Unsigned,
     pub config: &'a transactions::Config<'config, O>,
 }
 
-fn channel(signed: &Signed) -> Result<&ChannelTransaction, Error> {
+fn channel<A, C>(signed: &Signed) -> Result<&ChannelTransaction, Error<A, C>> {
     // Native innermost_tx unwraps GA metadata only, never paying-for.
     if signed
         .transaction()
@@ -472,8 +499,8 @@ fn channel(signed: &Signed) -> Result<&ChannelTransaction, Error> {
     }
 }
 
-fn round(signed: &Signed) -> Result<Unsigned, Error> {
-    let tx = channel(signed)?;
+fn round<A, C>(signed: &Signed) -> Result<Unsigned, Error<A, C>> {
+    let tx = channel::<A, C>(signed)?;
     match tx.operation() {
         Operation::Create { .. } => Ok(1.into()),
         Operation::Deposit { round, .. }
@@ -484,7 +511,7 @@ fn round(signed: &Signed) -> Result<Unsigned, Error> {
         _ => Err(Error::Native("round_undefined")),
     }
 }
-fn state_hash(tx: &ChannelTransaction) -> Result<&[u8], Error> {
+fn state_hash<A, C>(tx: &ChannelTransaction) -> Result<&[u8], Error<A, C>> {
     match tx.operation() {
         Operation::Create { state_hash, .. }
         | Operation::Deposit { state_hash, .. }

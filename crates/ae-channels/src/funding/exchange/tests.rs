@@ -639,6 +639,30 @@ async fn real_funding_exchange_orders_signatures_and_backend_acknowledgements() 
         reserve: &7.into(),
         config: &config,
     };
+    let before = responder.opening().negotiation().ledger_snapshot();
+    assert!(
+        tokio::time::timeout(
+            Duration::from_millis(10),
+            responder.receive_locked_with(temporary_channel_id, channel_id, |_| {
+                std::future::pending::<Result<channels::state::State, &str>>()
+            })
+        )
+        .await
+        .is_err()
+    );
+    assert!(matches!(
+        responder
+            .receive_locked_with(temporary_channel_id, channel_id, |_| async {
+                Err("pinned state unavailable")
+            })
+            .await,
+        Err(AsyncError::Execution("pinned state unavailable"))
+    ));
+    assert_eq!(responder.phase(), Phase::Signed);
+    assert!(std::sync::Arc::ptr_eq(
+        &before,
+        &responder.opening().negotiation().ledger_snapshot()
+    ));
     responder
         .receive_locked(temporary_channel_id, channel_id, &execution)
         .unwrap();
