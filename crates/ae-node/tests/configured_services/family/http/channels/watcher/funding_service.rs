@@ -65,6 +65,7 @@ enum Case {
     ChainEvents,
     ForceProgress,
     Closed,
+    ClosedZombie,
     ClientDrop,
     Timeout,
     KeepRunning,
@@ -91,6 +92,10 @@ async fn update_service_registers_close_confirmation_before_handoff() {
     run(Case::Closed).await;
 }
 #[tokio::test]
+async fn update_service_terminates_zombie_channel_after_real_rollback() {
+    run(Case::ClosedZombie).await;
+}
+#[tokio::test]
 async fn service_retires_on_client_loss_before_first_signature() {
     run(Case::ClientDrop).await;
 }
@@ -111,6 +116,7 @@ async fn run(case: Case) {
     let lab = Lab::new();
     lab.write("alloc.json",serde_json::to_vec(&json!({api::encode(ApiType::AccountPubkey,payer().public_key().as_ref()):1_000_000_000_000_000_000u64,api::encode(ApiType::AccountPubkey,responder().public_key().as_ref()):1_000_000_000_000_000_000u64})).unwrap());
     let prepared = prepare(lab.services("on_demand", json!({"dev_mode":true}), Default::default()));
+    let database = prepared.configured().chain().database().clone();
     let network = prepared.configured().chain().settings().profile().clone();
     let genesis = prepared.configured().chain().identity().genesis;
     let running = prepared
@@ -251,7 +257,8 @@ async fn run(case: Case) {
             | Case::UpdateTimeout
             | Case::ChainEvents
             | Case::ForceProgress
-            | Case::Closed => {
+            | Case::Closed
+            | Case::ClosedZombie => {
                 let invalid =
                     SignedTransaction::new(request.signed().transaction().clone(), vec![]);
                 assert!(matches!(
@@ -356,7 +363,8 @@ async fn run(case: Case) {
                 } else if matches!(case, Case::UpdateTimeout) {
                     update_service::timeout(&handle, &network, a, b, a_client, b_client).await;
                 } else {
-                    chain_events::run(case, &handle, &network, a, b, a_client, b_client).await;
+                    chain_events::run(case, &database, &handle, &network, a, b, a_client, b_client)
+                        .await;
                 }
                 // Owner retirement persists both recoverable states and starts
                 // the cache's independent close watch. That watch belongs to

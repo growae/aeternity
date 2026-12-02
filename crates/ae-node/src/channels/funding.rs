@@ -533,7 +533,11 @@ impl Funding {
         }
     }
 
-    pub(super) async fn next_open_event(&mut self, deadline: Instant) -> Result<Event, Error> {
+    pub(super) async fn next_open_event(
+        &mut self,
+        deadline: Instant,
+        peer_open: bool,
+    ) -> Result<Event, Error> {
         self.check(deadline)?;
         if self.exchange.phase() != Phase::Open {
             return Err(Error::Phase);
@@ -549,8 +553,9 @@ impl Funding {
         }
         let watcher = self.watcher.as_mut().ok_or(Error::Phase)?;
         tokio::select! {
+            biased;
             notification=watcher.recv(deadline)=>Ok(Event::Chain(notification.map_err(Error::Watcher)?)),
-            message=timeout_at(deadline,self.exchange.receive())=>Ok(Event::Peer(message.map_err(|_|Error::Timeout)?.ok_or(Error::Closed)?)),
+            message=timeout_at(deadline,self.exchange.receive()), if peer_open=>Ok(Event::Peer(message.map_err(|_|Error::Timeout)?.ok_or(Error::Closed)?)),
         }
     }
 

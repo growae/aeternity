@@ -18,7 +18,7 @@ use std::sync::{Arc, Weak};
 use tokio::time::Instant;
 
 mod chain;
-pub use chain::Transition as ChainTransition;
+pub use ae_channels::lifecycle::Stop;
 
 #[derive(Debug)]
 pub enum Error {
@@ -58,6 +58,9 @@ pub enum Phase {
     Committing,
     Recovering,
     HandlingChain,
+    Closing,
+    Closed,
+    Stopped,
 }
 #[derive(Debug)]
 pub struct Prepared {
@@ -97,7 +100,10 @@ pub struct Session {
     pending: Option<Pending>,
     recovery: Option<Recovery>,
     chain_pending: Option<chain::Pending>,
-    chain_transition: Option<ChainTransition>,
+    lifecycle: chain::Lifecycle,
+    channel_closing: bool,
+    peer_disconnected: bool,
+    chain_watch: Option<Hash256>,
 }
 impl Established {
     pub fn updates(self, parent: &runtime::Handle, mut config: Config) -> Result<Session, Error> {
@@ -155,11 +161,46 @@ impl Established {
             pending: None,
             recovery: None,
             chain_pending: None,
-            chain_transition: None,
+            lifecycle: chain::Lifecycle::Open,
+            channel_closing: false,
+            peer_disconnected: false,
+            chain_watch: None,
         })
     }
 }
 impl Session {
+    pub(super) fn check_parent(&self, parent: &runtime::Handle) -> Result<(), Error> {
+        watch::live(parent, &self.importer).map_err(Error::Node)?;
+        self.check(Instant::now() + std::time::Duration::from_secs(1))
+    }
+    pub(super) fn configuration(&self) -> Config {
+        self.config.clone()
+    }
+    pub(super) fn stopped(&self) -> Option<Stop> {
+        match self.lifecycle {
+            chain::Lifecycle::Stopped(reason) => Some(reason),
+            _ => None,
+        }
+    }
+    pub(super) fn peer_disconnected(
+        &mut self,
+        keep_running: bool,
+    ) -> ae_channels::lifecycle::Disconnect {
+        let result = ae_channels::lifecycle::disconnected(
+            self.channel_closing,
+            self.role(),
+            keep_running,
+            true,
+        );
+        if result == ae_channels::lifecycle::Disconnect::Keep {
+            self.peer_disconnected = true;
+        }
+        result
+    }
+    pub(super) fn disconnected_recovery(&mut self) -> Result<(), Error> {
+        self.lifecycle = chain::Lifecycle::Open;
+        self.discard_pending()
+    }
     pub(super) fn discard_pending(&mut self) -> Result<(), Error> {
         if self.phase() == Phase::Committing {
             return Err(Error::AlreadyAccepted);
@@ -180,6 +221,8 @@ impl Session {
         match self.phase() {
             Phase::Open => Some(State::Open),
             Phase::AwaitingAck => Some(State::AwaitingAck),
+            Phase::Closing => Some(State::Closing),
+            Phase::Closed => Some(State::Closed),
             Phase::AwaitingSignature => {
                 let pending = self.pending.as_ref().unwrap();
                 Some(if pending.request.tag == signing::Tag::UpdateAck {
@@ -296,6 +339,12 @@ impl Session {
     pub fn phase(&self) -> Phase {
         if self.chain_pending.is_some() {
             return Phase::HandlingChain;
+        }
+        match self.lifecycle {
+            chain::Lifecycle::Open => (),
+            chain::Lifecycle::Closing => return Phase::Closing,
+            chain::Lifecycle::Closed(_) => return Phase::Closed,
+            chain::Lifecycle::Stopped(_) => return Phase::Stopped,
         }
         if self.recovery.is_some() {
             return Phase::Recovering;
@@ -933,7 +982,7 @@ impl Session {
         }
         self.established
             .funding
-            .next_open_event(deadline)
+            .next_open_event(deadline, !self.peer_disconnected)
             .await
             .map_err(|e| Error::Funding(Box::new(e)))
     }

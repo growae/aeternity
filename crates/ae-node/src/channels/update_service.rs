@@ -1,5 +1,5 @@
-// Owned open/update dispatch. Unimplemented lifecycle events leave with their
-// exact live session and postponed inputs for the next lifecycle owner.
+// Owned updates and passive closing lifecycle. Unimplemented client protocols
+// leave with their exact live session and postponed inputs.
 use super::{
     client, execution, funding,
     funding_service::Established,
@@ -228,7 +228,6 @@ impl Handle {
 }
 pub enum Reason {
     Requested,
-    ChainTransition(round::ChainTransition),
     Event(funding::Event),
     Operational {
         error: round::Error,
@@ -239,18 +238,37 @@ pub enum Reason {
 pub struct Handoff {
     pub session: Session,
     pub reason: Reason,
-    pub postponed: VecDeque<Received>,
+    pub postponed: VecDeque<funding::Event>,
+}
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Stopped {
+    pub reason: round::Stop,
+    pub channel: [u8; 32],
+    pub round: Unsigned,
+    pub state_hash: ae_types::Hash256,
+}
+pub enum Outcome {
+    Handoff(Box<Handoff>),
+    Stopped(Stopped),
+}
+impl Outcome {
+    pub fn into_handoff(self) -> Option<Handoff> {
+        match self {
+            Self::Handoff(handoff) => Some(*handoff),
+            _ => None,
+        }
+    }
 }
 pub struct Running {
     pub handle: Handle,
     stop: signal::Sender<bool>,
-    task: Option<JoinHandle<Result<Handoff, Error>>>,
+    task: Option<JoinHandle<Result<Outcome, Error>>>,
 }
 impl Running {
     pub fn stop(&self) {
         self.stop.send_replace(true);
     }
-    pub async fn finish(&mut self, deadline: Instant) -> Result<Handoff, Error> {
+    pub async fn finish(&mut self, deadline: Instant) -> Result<Outcome, Error> {
         let task = self.task.as_mut().ok_or(Error::Completed)?;
         let result = timeout_at(deadline, task)
             .await
@@ -275,8 +293,45 @@ impl runtime::Handle {
         {
             return Err(Error::Configuration);
         }
-        let mut session = established
+        let session = established
             .updates(self, config.updates.clone())
+            .map_err(|e| Error::Round(Box::new(e)))?;
+        self.start_update_session(session, VecDeque::new(), config)
+    }
+    pub fn resume_channel_updates(
+        &self,
+        handoff: Handoff,
+        mut config: Config,
+    ) -> Result<Running, Error> {
+        let Handoff {
+            session,
+            reason,
+            mut postponed,
+        } = handoff;
+        if let Reason::Event(event)
+        | Reason::Operational {
+            event: Some(event), ..
+        } = reason
+        {
+            postponed.push_front(event);
+        }
+        config.updates = session.configuration();
+        self.start_update_session(session, postponed, config)
+    }
+    fn start_update_session(
+        &self,
+        mut session: Session,
+        queued: VecDeque<funding::Event>,
+        config: Config,
+    ) -> Result<Running, Error> {
+        if queued.len() > MAILBOX
+            || config.operation_timeout.is_zero()
+            || config.operation_timeout > Duration::from_secs(3600)
+        {
+            return Err(Error::Configuration);
+        }
+        session
+            .check_parent(self)
             .map_err(|e| Error::Round(Box::new(e)))?;
         let role = session.role();
         let keep_running = session.reports().policy().keep_running == Some(true);
@@ -306,6 +361,7 @@ impl runtime::Handle {
             clock: Default::default(),
             deferred: VecDeque::new(),
             rejection: None,
+            queued,
         };
         let task = tokio::spawn(async move {
             tokio::select! {
@@ -363,6 +419,7 @@ struct Driver {
     clock: timers::Clock,
     deferred: VecDeque<(State, Input)>,
     rejection: Option<Rejected>,
+    queued: VecDeque<funding::Event>,
 }
 impl Driver {
     fn deadline(&self) -> Instant {
@@ -401,22 +458,22 @@ impl Driver {
             .position(|(previous, _)| *previous != state)?;
         Some(self.deferred.remove(i).unwrap().1)
     }
-    fn handoff(mut self, reason: Reason) -> Handoff {
+    fn handoff(mut self, reason: Reason) -> Outcome {
         let mut postponed = VecDeque::new();
         for (_, input) in self.deferred.drain(..) {
             match input {
-                Input::Peer(frame) | Input::Event(funding::Event::Peer(frame)) => {
-                    postponed.push_back(frame)
-                }
+                Input::Peer(frame) => postponed.push_back(funding::Event::Peer(frame)),
+                Input::Event(event) => postponed.push_back(event),
                 Input::Command(command) => Self::answer(command, Err(CommandError::Closed)),
-                _ => unreachable!("only commands and peer frames are postponed"),
+                _ => unreachable!("only commands and received events are postponed"),
             }
         }
-        Handoff {
+        postponed.append(&mut self.queued);
+        Outcome::Handoff(Box::new(Handoff {
             session: self.session,
             reason,
             postponed,
-        }
+        }))
     }
     async fn signature(
         &mut self,
@@ -525,7 +582,11 @@ impl Driver {
                         .await
                         .map(|_| ())
                 }
-                Phase::Open | Phase::AwaitingAck => return Ok(None),
+                Phase::Open
+                | Phase::AwaitingAck
+                | Phase::Closing
+                | Phase::Closed
+                | Phase::Stopped => return Ok(None),
             };
             match result {
                 Ok(()) => {
@@ -541,13 +602,22 @@ impl Driver {
             }
         }
     }
-    async fn run(mut self) -> Result<Handoff, Error> {
+    async fn run(mut self) -> Result<Outcome, Error> {
         loop {
             if let Some(error) = self.settle_internal().await? {
                 return Ok(self.handoff(Reason::Operational { error, event: None }));
             }
-            if let Some(transition) = self.session.take_chain_transition() {
-                return Ok(self.handoff(Reason::ChainTransition(transition)));
+            if let Some(reason) = self.session.stopped() {
+                self.publish()?;
+                let state = self.session.state();
+                let stopped = Stopped {
+                    reason,
+                    channel: self.session.channel(),
+                    round: state.latest_signed().map_err(|_| Error::Configuration)?.0,
+                    state_hash: state.hash(),
+                };
+                self.session.shutdown().await;
+                return Ok(Outcome::Stopped(stopped));
             }
             self.publish()?;
             let state = self.session.flow().ok_or(Error::Configuration)?;
@@ -558,6 +628,11 @@ impl Driver {
             }
             let input = if let Some(input) = self.replay(state) {
                 input
+            } else if let Some(event) = self.queued.pop_front() {
+                match event {
+                    funding::Event::Peer(frame) => Input::Peer(frame),
+                    event => Input::Event(event),
+                }
             } else if let Some(state) = self.clock.zero() {
                 Input::Timeout(state.into())
             } else {
@@ -570,8 +645,10 @@ impl Driver {
                         Ok(event)=>Input::Event(event),
                         Err(e) if polling_timeout(&e)=>continue,
                         Err(round::Error::Funding(e)) if matches!(e.as_ref(),funding::Error::Closed)=>{
-                            if self.role==Role::Responder && self.keep_running{
-                                self.session.discard_pending().map_err(|e|Error::Round(Box::new(e)))?;
+                            let action = self.session.peer_disconnected(self.keep_running);
+                            if action == ae_channels::lifecycle::Disconnect::Keep { continue; }
+                            if action == ae_channels::lifecycle::Disconnect::Reestablish {
+                                self.session.disconnected_recovery().map_err(|e|Error::Round(Box::new(e)))?;
                                 self.report("info",client::Payload::Info("peer_disconnected".into())).await?;
                                 return Ok(self.handoff(Reason::PeerDisconnected));
                             }
@@ -629,7 +706,7 @@ impl Driver {
                             }
                         },
                         Kind::Signature { tag, signed } => {
-                            if state == State::Open {
+                            if matches!(state, State::Open | State::Closing | State::Closed) {
                                 Self::answer(command, Ok(Reply::Done));
                             } else if state.signing_tag() != Some(*tag) {
                                 self.postpone(state, Input::Command(command))?;
@@ -643,7 +720,7 @@ impl Driver {
                             }
                         }
                         Kind::Rejection { tag, code } => {
-                            if state == State::Open {
+                            if matches!(state, State::Open | State::Closing | State::Closed) {
                                 Self::answer(command, Ok(Reply::Done));
                             } else if state.signing_tag() != Some(*tag) {
                                 self.postpone(state, Input::Command(command))?;
@@ -676,7 +753,7 @@ impl Driver {
                             Self::answer(command, result);
                         }
                         Kind::Handoff => {
-                            if state == State::Open {
+                            if matches!(state, State::Open | State::Closing | State::Closed) {
                                 Self::answer(command, Ok(Reply::Done));
                                 return Ok(self.handoff(Reason::Requested));
                             }
@@ -685,6 +762,10 @@ impl Driver {
                     }
                 }
                 Input::Event(funding::Event::Chain(event)) => {
+                    if self.session.postpone_chain(&event) {
+                        self.postpone(state, Input::Event(funding::Event::Chain(event)))?;
+                        continue;
+                    }
                     match self.session.begin_chain(event.clone(), self.deadline()) {
                         Ok(true) => (),
                         Ok(false) => {
@@ -732,6 +813,7 @@ impl Driver {
                                 self.postpone(state, Input::Peer(frame))?;
                                 continue;
                             }
+                            flow::PeerUpdate::Discard => continue,
                             flow::PeerUpdate::Conflict => {
                                 self.session
                                     .stage_recovery(2, true, kind, self.deadline())
@@ -767,6 +849,16 @@ impl Driver {
                     }
                     if matches!(message,codec::Message::UpdateError(ref m)|codec::Message::DepositError(ref m)|codec::Message::WithdrawError(ref m) if m.channel_id==self.session.channel() && m.error_code==2.into())
                     {
+                        continue;
+                    }
+                    if state.passive() {
+                        if matches!(
+                            message,
+                            codec::Message::Shutdown(_) | codec::Message::ChannelReestablish(_)
+                        ) && state == State::Closing
+                        {
+                            return Ok(self.handoff(Reason::Event(funding::Event::Peer(frame))));
+                        }
                         continue;
                     }
                     if state != State::Open {

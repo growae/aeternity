@@ -2,10 +2,9 @@ use super::update_service::{finish, open, transfer, update};
 use super::*;
 use ae_execution::channels::state::{ProofKey, Signed, State};
 use ae_node::channels::{
-    funding::Event,
     funding_service::Established,
     update_service as service,
-    update_session::{ChainTransition, Phase},
+    update_session::{Phase, Stop},
     updates::Block,
 };
 use ae_tx::channels::{OffchainTrees, Update};
@@ -40,7 +39,10 @@ fn onchain(
     Arc::new(SignedTransaction::new(transaction, signatures))
 }
 async fn report(client: &mut Receiver, info: &str, signed: &Signed) {
-    let message = client.recv(deadline()).await.unwrap();
+    let message = client
+        .recv(deadline())
+        .await
+        .unwrap_or_else(|error| panic!("expected on_chain_tx {info}: {error:?}"));
     assert_eq!(message.message.tag, "on_chain_tx");
     assert_eq!(
         message.message.info,
@@ -103,7 +105,12 @@ async fn take(mut running: service::Running) -> service::Handoff {
         .wait(deadline())
         .await
         .unwrap();
-    let handoff = running.finish(deadline()).await.unwrap();
+    let handoff = running
+        .finish(deadline())
+        .await
+        .unwrap()
+        .into_handoff()
+        .unwrap();
     assert!(matches!(handoff.reason, service::Reason::Requested));
     assert!(handoff.postponed.is_empty());
     handoff
@@ -116,8 +123,10 @@ fn start(handle: &node::Handle, handoff: service::Handoff) -> service::Running {
         )
         .unwrap()
 }
+#[allow(clippy::too_many_arguments)]
 pub(super) async fn run(
     case: Case,
+    database: &Arc<ae_storage::Database>,
     handle: &node::Handle,
     network: &ae_protocol::NetworkProfile,
     a: Established,
@@ -141,7 +150,7 @@ pub(super) async fn run(
         Case::ForceProgress => {
             force(handle, network, channel, a, b, &mut a_client, &mut b_client).await
         }
-        Case::Closed => {
+        Case::Closed | Case::ClosedZombie => {
             closed(
                 handle,
                 network,
@@ -151,6 +160,8 @@ pub(super) async fn run(
                 b,
                 &mut a_client,
                 &mut b_client,
+                database,
+                matches!(case, Case::ClosedZombie),
             )
             .await
         }
@@ -162,7 +173,7 @@ async fn snapshot_close(
     network: &ae_protocol::NetworkProfile,
     channel: [u8; 32],
     a: service::Running,
-    mut b: service::Running,
+    b: service::Running,
     a_client: &mut Receiver,
     b_client: &mut Receiver,
 ) {
@@ -178,7 +189,7 @@ async fn snapshot_close(
     .await;
     let handoff = take(a).await;
     let state = handoff.session.state();
-    let mut a = start(handle, handoff);
+    let a = start(handle, handoff);
     a.handle
         .update(transfer(), Block::Hash(Hash256::ZERO), deadline())
         .unwrap()
@@ -251,30 +262,103 @@ async fn snapshot_close(
     );
     admit(handle, close.clone()).await;
     mine(handle, Kind::Micro).await;
-    for client in [a_client, b_client] {
+    for client in [&mut *a_client, &mut *b_client] {
         report(client, "can_slash", &latest).await;
         assert_eq!(
             client.recv(deadline()).await.unwrap().message.info,
             Payload::Info("closing".into())
         );
     }
-    for handoff in [
-        a.finish(deadline()).await.unwrap(),
-        b.finish(deadline()).await.unwrap(),
-    ] {
-        assert!(matches!(
-            handoff.reason,
-            service::Reason::ChainTransition(ChainTransition::Closing { .. })
-        ));
-        assert_eq!(handoff.session.state().latest_signed().unwrap().0, 3.into());
+    phase(&a.handle, Phase::Closing).await;
+    phase(&b.handle, Phase::Closing).await;
+    assert!(matches!(
+        a.handle
+            .update(transfer(), Block::Hash(Hash256::ZERO), deadline())
+            .unwrap()
+            .wait(deadline())
+            .await,
+        Err(service::CommandError::UnknownRequest)
+    ));
+    let a = take(a).await;
+    let b = take(b).await;
+    let state = a.session.state();
+    assert_eq!(state.hash(), b.session.state().hash());
+    for handoff in [&a, &b] {
+        assert_eq!(handoff.session.phase(), Phase::Closing);
         let cached = handoff.session.cache().fetch(deadline()).await.unwrap();
         assert_eq!(cached.state.latest_signed().unwrap().0, 3.into());
         assert_eq!(
             cached.options["last_channel_change"],
             [vec![1], snapshot.hash().0.to_vec()].concat()
         );
-        handoff.session.shutdown().await;
     }
+    let mut a = handle
+        .resume_channel_updates(a, Default::default())
+        .unwrap();
+    let mut b = handle
+        .resume_channel_updates(b, Default::default())
+        .unwrap();
+    a.stop();
+    assert!(matches!(
+        a.finish(deadline()).await,
+        Err(service::Error::Stopped)
+    ));
+    // Native watcher history orders equal-height microblocks by block hash.
+    // A new generation makes the slash the unambiguous latest transaction.
+    mine(handle, Kind::Key).await;
+    let slash = onchain(
+        network,
+        4,
+        Operation::Slash {
+            channel,
+            from: payer().public_key(),
+            payload: latest.encode(),
+            proof: state
+                .proof(
+                    &[
+                        ProofKey::Account(payer().public_key()),
+                        ProofKey::Account(responder().public_key()),
+                    ],
+                    Default::default(),
+                )
+                .unwrap(),
+        },
+        false,
+    );
+    admit(handle, slash.clone()).await;
+    mine(handle, Kind::Micro).await;
+    report(b_client, "solo_closing", &slash).await;
+    // No repeated closing entry report; a disconnected peer cannot interrupt
+    // the remaining participant's on-chain closing sequence.
+    for _ in 0..3 {
+        mine(handle, Kind::Key).await;
+    }
+    let settle = onchain(
+        network,
+        5,
+        Operation::Settle {
+            channel,
+            from: payer().public_key(),
+            initiator_amount: state.balance(payer().public_key()).unwrap().unwrap(),
+            responder_amount: state.balance(responder().public_key()).unwrap().unwrap(),
+        },
+        false,
+    );
+    admit(handle, settle.clone()).await;
+    mine(handle, Kind::Micro).await;
+    report(b_client, "channel_closed", &settle).await;
+    phase(&b.handle, Phase::Closed).await;
+    mine(handle, Kind::Key).await;
+    assert_eq!(
+        b_client.recv(deadline()).await.unwrap().message.info,
+        Payload::Info("closed_confirmed".into())
+    );
+    let service::Outcome::Stopped(stopped) = b.finish(deadline()).await.unwrap() else {
+        panic!("settled")
+    };
+    assert_eq!(stopped.reason, Stop::ClosedConfirmed);
+    assert_eq!(stopped.round, 3.into());
+    assert_eq!(stopped.state_hash, state.hash());
 }
 #[allow(clippy::too_many_arguments)]
 async fn closed(
@@ -286,7 +370,15 @@ async fn closed(
     mut b: service::Running,
     a_client: &mut Receiver,
     b_client: &mut Receiver,
+    database: &Arc<ae_storage::Database>,
+    zombie: bool,
 ) {
+    let created = database
+        .view()
+        .unwrap()
+        .location(state.latest_signed().unwrap().1.hash())
+        .unwrap()
+        .unwrap();
     let close = onchain(
         network,
         2,
@@ -307,27 +399,58 @@ async fn closed(
     mine(handle, Kind::Micro).await;
     report(a_client, "channel_closed", &close).await;
     report(b_client, "channel_closed", &close).await;
-    let a = a.finish(deadline()).await.unwrap();
-    let b = b.finish(deadline()).await.unwrap();
-    mine(handle, Kind::Key).await;
-    let mut handoffs = [a, b];
-    for handoff in &mut handoffs {
-        assert!(
-            matches!(handoff.reason, service::Reason::ChainTransition(ChainTransition::Closed{transaction,..}) if transaction==close.hash())
+    phase(&a.handle, Phase::Closed).await;
+    phase(&b.handle, Phase::Closed).await;
+    assert!(matches!(
+        a.finish(Instant::now() + Duration::from_millis(10)).await,
+        Err(service::Error::Timeout)
+    ));
+    a.handle
+        .message(
+            None,
+            Arc::from(responder().public_key().0),
+            Arc::from(b"closed connection".as_slice()),
+            deadline(),
+        )
+        .unwrap()
+        .wait(deadline())
+        .await
+        .unwrap();
+    assert!(
+        matches!(&b_client.recv(deadline()).await.unwrap().message.info,Payload::Message{info,..}if info.as_ref()==b"closed connection")
+    );
+    let reason = if zombie {
+        database
+            .rollback(
+                ae_chain::repository::rollback::Target::Micro(created),
+                Default::default(),
+            )
+            .unwrap();
+        Stop::ZombieChannel
+    } else {
+        mine(handle, Kind::Key).await;
+        Stop::ClosedConfirmed
+    };
+    for client in [a_client, b_client] {
+        assert_eq!(
+            client.recv(deadline()).await.unwrap().message.info,
+            Payload::Info(reason.report().into())
         );
-        let Event::Chain(Notification::MinimumDepth {
-            transaction: Some(hash),
-            tag,
-            ..
-        }) = handoff.session.next_event(deadline()).await.unwrap()
-        else {
-            panic!("closed confirmation watch")
-        };
-        assert_eq!(hash, close.hash());
-        assert_eq!(tag, "closed");
+        assert!(matches!(
+            client.recv(deadline()).await,
+            Err(ae_node::channels::client::Error::Closed)
+        ));
     }
-    for handoff in handoffs {
-        handoff.session.shutdown().await;
+    for outcome in [
+        a.finish(deadline()).await.unwrap(),
+        b.finish(deadline()).await.unwrap(),
+    ] {
+        let service::Outcome::Stopped(stopped) = outcome else {
+            panic!("owned termination")
+        };
+        assert_eq!(stopped.reason, reason);
+        assert_eq!(stopped.round, 1.into());
+        assert_eq!(stopped.state_hash, state.hash());
     }
 }
 async fn force(
@@ -463,4 +586,13 @@ async fn force(
     )
     .await;
     finish(a, b, 4).await;
+}
+
+async fn phase(handle: &service::Handle, expected: Phase) {
+    within(async {
+        while handle.status().phase != expected {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await;
 }

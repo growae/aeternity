@@ -49,8 +49,8 @@ pub(super) async fn finish(mut a: service::Running, mut b: service::Running, rou
         .await
         .unwrap();
     let (a, b) = tokio::join!(a.finish(deadline()), b.finish(deadline()));
-    let a = a.ok().unwrap();
-    let b = b.ok().unwrap();
+    let a = a.ok().unwrap().into_handoff().unwrap();
+    let b = b.ok().unwrap().into_handoff().unwrap();
     assert!(matches!(a.reason, service::Reason::Requested));
     assert!(matches!(b.reason, service::Reason::Requested));
     assert!(a.postponed.is_empty() && b.postponed.is_empty());
@@ -89,11 +89,11 @@ async fn backpressure_handoff(
         .await
         .unwrap();
     }
-    let handoff = b.finish(deadline()).await.unwrap();
+    let handoff = b.finish(deadline()).await.unwrap().into_handoff().unwrap();
     let service::Reason::Operational {
         error: ae_node::channels::update_session::Error::Client(error),
-        event: Some(ae_node::channels::funding::Event::Peer(frame)),
-    } = handoff.reason
+        event: Some(ae_node::channels::funding::Event::Peer(_)),
+    } = &handoff.reason
     else {
         panic!("retain undelivered peer message")
     };
@@ -110,10 +110,8 @@ async fn backpressure_handoff(
         };
         assert_eq!(info.as_ref(), &[index]);
     }
-    let mut established = handoff.session.into_established().ok().unwrap();
-    established.postponed.push_front(frame);
     let b = handle
-        .start_channel_updates(established, Default::default())
+        .resume_channel_updates(handoff, Default::default())
         .unwrap();
     let message = client.recv(deadline()).await.unwrap();
     let Payload::Message { info, .. } = &message.message.info else {

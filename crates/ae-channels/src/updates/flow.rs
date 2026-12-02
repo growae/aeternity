@@ -9,6 +9,8 @@ pub enum State {
     SigningContract,
     SigningAck,
     AwaitingAck,
+    Closing,
+    Closed,
 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Timeout {
@@ -21,6 +23,7 @@ pub enum PeerUpdate {
     Accept,
     Postpone,
     Conflict,
+    Discard,
 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LocalUpdate {
@@ -35,10 +38,15 @@ pub enum PeerKind {
     Withdraw,
 }
 impl State {
+    pub fn passive(self) -> bool {
+        matches!(self, Self::Closing | Self::Closed)
+    }
     pub fn name(self) -> &'static str {
         match self {
             Self::Open => "open",
             Self::AwaitingAck => "awaiting_update_ack",
+            Self::Closing => "channel_closing",
+            Self::Closed => "channel_closed",
             _ => "awaiting_signature",
         }
     }
@@ -63,6 +71,7 @@ impl State {
         match self {
             Self::Open => PeerUpdate::Accept,
             Self::SigningTransfer => PeerUpdate::Postpone,
+            Self::Closing | Self::Closed => PeerUpdate::Discard,
             _ => PeerUpdate::Conflict,
         }
     }

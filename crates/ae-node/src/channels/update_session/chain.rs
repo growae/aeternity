@@ -1,20 +1,17 @@
 use super::*;
 use crate::channels::{client, watcher};
 use ae_chain::channel::report::ChangeKind;
+use ae_channels::lifecycle::{self, ClosedEvent};
 use ae_channels::{chain_events as policy, funding::depth, opening::Strategy};
 use ae_storage::pool::worker;
 use ae_tx::{TransactionKind, TransactionLeaf, TransactionRef, Wrapper, channels::Operation};
 
-// The next lifecycle owner receives the live session after entry reports and
-// watch installation, together with the original watcher event.
-pub enum Transition {
-    Closing {
-        event: watcher::Notification,
-    },
-    Closed {
-        transaction: Hash256,
-        event: watcher::Notification,
-    },
+#[derive(Clone, Copy)]
+pub(super) enum Lifecycle {
+    Open,
+    Closing,
+    Closed(Hash256),
+    Stopped(Stop),
 }
 #[derive(Clone)]
 enum Plan {
@@ -40,7 +37,10 @@ enum Plan {
         transaction: Hash256,
     },
     Ignore,
+    Stop(Stop),
 }
+type ErrorSend =
+    std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), session::Error>> + Send>>;
 pub(super) struct Pending {
     event: watcher::Notification,
     mode: &'static str,
@@ -51,6 +51,8 @@ pub(super) struct Pending {
     watch: Option<watcher::RequestTicket>,
     watched: Option<Result<(), watcher::Error>>,
     next: Option<Arc<State>>,
+    error_send: Option<ErrorSend>,
+    error_sent: bool,
 }
 fn inner(signed: &Signed) -> TransactionRef<'_> {
     let mut view = signed.transaction().view();
@@ -63,6 +65,10 @@ fn watcher_error(e: watcher::Error) -> Error {
     Error::Funding(Box::new(funding::Error::Watcher(e)))
 }
 impl Session {
+    pub(in crate::channels) fn postpone_chain(&self, event: &watcher::Notification) -> bool {
+        matches!(self.lifecycle, Lifecycle::Closed(_))
+            && matches!(event, watcher::Notification::Change(c) if c.kind == ChangeKind::Closing && inner(&c.latest.transaction).kind() == TransactionKind::ChannelForceProgress)
+    }
     pub(in crate::channels) fn begin_chain(
         &mut self,
         event: watcher::Notification,
@@ -78,9 +84,19 @@ impl Session {
                 transaction: Some(_),
                 tag,
             } if tag == "snapshot_solo" => *channel,
+            watcher::Notification::MinimumDepth { channel, .. }
+                if matches!(self.lifecycle, Lifecycle::Closing | Lifecycle::Closed(_)) =>
+            {
+                *channel
+            }
+            watcher::Notification::Unlocked(_)
+                if matches!(self.lifecycle, Lifecycle::Closing | Lifecycle::Closed(_)) =>
+            {
+                self.channel
+            }
             _ => return Ok(false),
         };
-        if channel != self.channel {
+        if channel != self.channel && !matches!(self.lifecycle, Lifecycle::Closed(_)) {
             return Err(Error::Binding);
         }
         self.chain_pending = Some(Pending {
@@ -93,11 +109,10 @@ impl Session {
             watch: None,
             watched: None,
             next: None,
+            error_send: None,
+            error_sent: false,
         });
         Ok(true)
-    }
-    pub fn take_chain_transition(&mut self) -> Option<Transition> {
-        self.chain_transition.take()
     }
     async fn chain_plan(&mut self, deadline: Instant) -> Result<(), Error> {
         if self
@@ -111,6 +126,22 @@ impl Session {
         }
         let event = self.chain_pending.as_ref().unwrap().event.clone();
         let plan = match event {
+            watcher::Notification::Change(ref change)
+                if matches!(self.lifecycle, Lifecycle::Closed(_))
+                    && change.kind == ChangeKind::Changed =>
+            {
+                let Lifecycle::Closed(expected) = self.lifecycle else {
+                    unreachable!()
+                };
+                match lifecycle::closed_change(
+                    expected,
+                    change.transaction_hash(),
+                    change.channel_id == self.channel,
+                ) {
+                    ClosedEvent::Keep => Plan::Ignore,
+                    ClosedEvent::Stop(reason) => Plan::Stop(reason),
+                }
+            }
             watcher::Notification::Change(change) => {
                 let signed = change.latest.transaction;
                 let kind = inner(&signed).kind();
@@ -167,9 +198,15 @@ impl Session {
                         },
                     }
                 } else {
-                    let snapshot = kind == TransactionKind::ChannelSnapshotSolo
-                        && inner(&signed).origin().ok() == Some(self.me);
-                    Plan::Change { signed, snapshot }
+                    if let Some(reason) =
+                        lifecycle::ordinary_change(self.chain_watch, signed.hash())
+                    {
+                        Plan::Stop(reason)
+                    } else {
+                        let snapshot = kind == TransactionKind::ChannelSnapshotSolo
+                            && inner(&signed).origin().ok() == Some(self.me);
+                        Plan::Change { signed, snapshot }
+                    }
                 }
             }
             watcher::Notification::Closed { report, .. } => Plan::Closed {
@@ -177,9 +214,29 @@ impl Session {
             },
             watcher::Notification::MinimumDepth {
                 transaction: Some(transaction),
+                tag,
                 ..
-            } => Plan::Depth { transaction },
-            _ => return Err(Error::Phase),
+            } if tag == "snapshot_solo" => Plan::Depth { transaction },
+            watcher::Notification::MinimumDepth {
+                channel,
+                transaction,
+                tag,
+            } => {
+                if let Lifecycle::Closed(expected) = self.lifecycle {
+                    match lifecycle::closed_depth(
+                        expected,
+                        transaction,
+                        channel == self.channel,
+                        &tag,
+                    ) {
+                        ClosedEvent::Keep => Plan::Ignore,
+                        ClosedEvent::Stop(reason) => Plan::Stop(reason),
+                    }
+                } else {
+                    Plan::Ignore
+                }
+            }
+            watcher::Notification::Unlocked(_) => Plan::Ignore,
         };
         self.chain_pending.as_mut().unwrap().plan = Some(plan);
         Ok(())
@@ -314,7 +371,9 @@ impl Session {
                 }
                 _ => None,
             };
-            if let Some(hash) = hash {
+            if let Some(hash) = hash
+                && !matches!(plan, Plan::Stop(Stop::UnexpectedTransaction))
+            {
                 self.established.reports.last_change(Some(hash));
             }
             self.chain_pending.as_mut().unwrap().step = 1;
@@ -335,28 +394,14 @@ impl Session {
                     self.chain_report(&signed, info, false, deadline).await?;
                     self.chain_pending.as_mut().unwrap().step = 2;
                 }
-                self.established
-                    .reports
-                    .report(
-                        "info",
-                        client::Payload::Info("closing".into()),
-                        None,
-                        deadline,
-                    )
-                    .await
-                    .map_err(|e| Error::Client(Box::new(e)))?;
-                self.chain_transition = Some(Transition::Closing {
-                    event: self.chain_pending.as_ref().unwrap().event.clone(),
-                });
+                self.enter_lifecycle(true, deadline).await?;
             }
             Plan::Closed { signed } => {
                 self.chain_watch(&signed, "closed", deadline).await?;
+                self.chain_watch = Some(signed.hash());
                 self.chain_report(&signed, "channel_closed", false, deadline)
                     .await?;
-                self.chain_transition = Some(Transition::Closed {
-                    transaction: signed.hash(),
-                    event: self.chain_pending.as_ref().unwrap().event.clone(),
-                });
+                self.lifecycle = Lifecycle::Closed(signed.hash());
             }
             Plan::Force {
                 signed,
@@ -419,21 +464,7 @@ impl Session {
                             .await?;
                         self.chain_pending.as_mut().unwrap().step = 3;
                     }
-                    if closing {
-                        self.established
-                            .reports
-                            .report(
-                                "info",
-                                client::Payload::Info("closing".into()),
-                                None,
-                                deadline,
-                            )
-                            .await
-                            .map_err(|e| Error::Client(Box::new(e)))?;
-                        self.chain_transition = Some(Transition::Closing {
-                            event: self.chain_pending.as_ref().unwrap().event.clone(),
-                        });
-                    }
+                    self.enter_lifecycle(closing, deadline).await?;
                 }
                 policy::Force::Dispute { closing } => {
                     self.chain_report(
@@ -464,8 +495,90 @@ impl Session {
                     .map_err(|e| Error::Client(Box::new(e)))?;
             }
             Plan::Ignore => (),
+            Plan::Stop(reason) => {
+                if self.chain_pending.as_ref().unwrap().step == 1 {
+                    self.established
+                        .reports
+                        .report(
+                            if reason == Stop::UnexpectedTransaction {
+                                "error"
+                            } else {
+                                "info"
+                            },
+                            client::Payload::Info(reason.report().into()),
+                            None,
+                            deadline,
+                        )
+                        .await
+                        .map_err(|e| Error::Client(Box::new(e)))?;
+                    self.chain_pending.as_mut().unwrap().step = 2;
+                }
+                if reason == Stop::UnexpectedTransaction {
+                    self.send_chain_error(reason.report(), deadline).await?;
+                }
+                self.lifecycle = Lifecycle::Stopped(reason);
+            }
         }
         self.chain_pending = None;
+        Ok(())
+    }
+    async fn send_chain_error(&mut self, reason: &str, deadline: Instant) -> Result<(), Error> {
+        if self.chain_pending.as_ref().unwrap().error_sent {
+            return Ok(());
+        }
+        if self.chain_pending.as_ref().unwrap().error_send.is_none() {
+            match self
+                .established
+                .funding
+                .exchange()
+                .opening()
+                .sender()
+                .try_send(
+                    &codec::Message::Error(codec::Data {
+                        channel_id: &self.channel,
+                        data: reason.as_bytes(),
+                    }),
+                    deadline,
+                ) {
+                Ok(ticket) => {
+                    self.chain_pending.as_mut().unwrap().error_send = Some(Box::pin(ticket.wait()))
+                }
+                // Native close catches failure to send the generic error.
+                Err(_) => {
+                    self.chain_pending.as_mut().unwrap().error_sent = true;
+                    return Ok(());
+                }
+            }
+        }
+        let _ = tokio::time::timeout_at(
+            deadline,
+            self.chain_pending
+                .as_mut()
+                .unwrap()
+                .error_send
+                .as_mut()
+                .unwrap(),
+        )
+        .await
+        .map_err(|_| Error::Timeout)?;
+        self.chain_pending.as_mut().unwrap().error_send = None;
+        self.chain_pending.as_mut().unwrap().error_sent = true;
+        Ok(())
+    }
+    async fn enter_lifecycle(&mut self, closing: bool, deadline: Instant) -> Result<(), Error> {
+        if let Some(info) = lifecycle::entry_report(self.channel_closing, closing) {
+            self.established
+                .reports
+                .report("info", client::Payload::Info(info.into()), None, deadline)
+                .await
+                .map_err(|e| Error::Client(Box::new(e)))?;
+            self.channel_closing = closing;
+        }
+        self.lifecycle = if closing {
+            Lifecycle::Closing
+        } else {
+            Lifecycle::Open
+        };
         Ok(())
     }
 }
