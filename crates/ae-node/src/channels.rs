@@ -1,3 +1,4 @@
+pub mod authentication;
 pub mod closing;
 pub mod funding;
 pub mod history;

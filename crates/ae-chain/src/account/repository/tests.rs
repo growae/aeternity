@@ -23,6 +23,8 @@ use std::{
     sync::Arc,
 };
 
+mod channel_authentication;
+
 #[derive(Clone, Default)]
 struct Memory {
     data: Arc<BTreeMap<Vec<u8>, Vec<u8>>>,

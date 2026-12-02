@@ -391,6 +391,39 @@ async fn real_funding_exchange_orders_signatures_and_backend_acknowledgements() 
     ));
     assert_eq!(initiator.phase(), Phase::AwaitingSignature(SignTag::Create));
     initiator = initiator.with_transaction_limit(1 << 20);
+    // Cancelling a suspended node read must keep the request and session; no
+    // funding frame is posted until authentication has actually succeeded.
+    assert!(
+        timeout(
+            Duration::from_millis(10),
+            initiator.submit_signature_with(
+                SignTag::Create,
+                signed_by(&transaction, &[1]),
+                |_, _| std::future::pending::<Result<(), ()>>(),
+                deadline(),
+            )
+        )
+        .await
+        .is_err()
+    );
+    assert_eq!(initiator.phase(), Phase::AwaitingSignature(SignTag::Create));
+    assert!(
+        timeout(Duration::from_millis(10), responder.receive())
+            .await
+            .is_err()
+    );
+    assert!(matches!(
+        initiator
+            .submit_signature_with(
+                SignTag::Create,
+                signed_by(&transaction, &[1]),
+                |_, _| async { Err("read failed") },
+                deadline(),
+            )
+            .await,
+        Err(AsyncError::Authentication("read failed"))
+    ));
+    assert_eq!(initiator.phase(), Phase::AwaitingSignature(SignTag::Create));
     assert!(
         initiator
             .submit_signature(

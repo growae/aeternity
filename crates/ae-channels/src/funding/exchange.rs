@@ -19,6 +19,7 @@ use ae_trie::NodeWriter;
 use ae_tx::{SignedTransaction, TransactionLimits, channels::Update};
 use ae_types::{Hash256, Unsigned};
 use ae_vm_fate::maps::MapOrder;
+use std::{future::Future, sync::Arc};
 use tokio::time::Instant;
 
 #[derive(Debug)]
@@ -44,6 +45,17 @@ pub enum Error<A, C> {
     Authentication(CreateError<A, C>),
 }
 impl<A, C> From<Failure> for Error<A, C> {
+    fn from(error: Failure) -> Self {
+        Self::Protocol(error)
+    }
+}
+
+#[derive(Debug)]
+pub enum AsyncError<E> {
+    Protocol(Failure),
+    Authentication(E),
+}
+impl<E> From<Failure> for AsyncError<E> {
     fn from(error: Failure) -> Self {
         Self::Protocol(error)
     }
@@ -187,14 +199,21 @@ pub fn check_signed<A: NodeWriter + Clone, C: NodeWriter + Clone, O: MapOrder>(
     verify: &Verification<'_, '_, A, C, O>,
     decode: Decode<'_>,
 ) -> Result<Signed, Error<A, C>> {
-    if message.channel_id != temporary {
-        return Err(Failure::TemporaryId.into());
-    }
-    let signed = decode.signed(message.tx)?;
+    let signed = decode_signed(temporary, message, decode)?;
     // Native funding_signed is already co-authenticated. It neither checks the
     // reported block hash nor compares this transaction with the half-signed one.
     verify.authenticate(&signed, CreateSigners::Both)?;
     Ok(signed)
+}
+fn decode_signed(
+    temporary: &[u8; 32],
+    message: &codec::Signed<'_>,
+    decode: Decode<'_>,
+) -> Result<Signed, Failure> {
+    if message.channel_id != temporary {
+        return Err(Failure::TemporaryId);
+    }
+    decode.signed(message.tx)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -344,8 +363,35 @@ impl Exchange {
         verify: &Verification<'_, '_, A, C, O>,
         deadline: Instant,
     ) -> Result<(), Error<A, C>> {
+        let (who, encoded) = self.signature_input(tag, &signed)?;
+        verify.authenticate(&signed, who)?;
+        self.apply_signature(tag, signed, encoded, deadline)?;
+        Ok(())
+    }
+    // The asynchronous owner retains the exchange and all session guards. A
+    // cancelled/failed verification publishes neither a frame nor a new phase.
+    pub async fn submit_signature_with<E, F: Future<Output = Result<(), E>>>(
+        &mut self,
+        tag: SignTag,
+        signed: Signed,
+        authenticate: impl FnOnce(Arc<Signed>, CreateSigners) -> F,
+        deadline: Instant,
+    ) -> Result<(), AsyncError<E>> {
+        let (who, encoded) = self.signature_input(tag, &signed)?;
+        let signed = Arc::new(signed);
+        authenticate(signed.clone(), who)
+            .await
+            .map_err(AsyncError::Authentication)?;
+        self.apply_signature(tag, Arc::unwrap_or_clone(signed), encoded, deadline)?;
+        Ok(())
+    }
+    fn signature_input(
+        &self,
+        tag: SignTag,
+        signed: &Signed,
+    ) -> Result<(CreateSigners, Vec<u8>), Failure> {
         if self.phase != Phase::AwaitingSignature(tag) {
-            return Err(Failure::WrongPhase.into());
+            return Err(Failure::WrongPhase);
         }
         let size = signed
             .signatures()
@@ -354,17 +400,30 @@ impl Exchange {
             .and_then(|n| n.checked_add(signed.transaction().view().wire_size()))
             .ok_or(Failure::Capacity)?;
         if size > self.client_transaction_bytes {
-            return Err(Failure::Capacity.into());
+            return Err(Failure::Capacity);
         }
         let encoded = signed.encode();
         if encoded.len() > self.client_transaction_bytes {
-            return Err(Failure::Capacity.into());
+            return Err(Failure::Capacity);
         }
         let who = match tag {
             SignTag::Create => CreateSigners::Initiator,
             SignTag::FundingCreated => CreateSigners::Both,
         };
-        verify.client_signature(self.opening.negotiation().ledger(), &signed, who)?;
+        Ok((who, encoded))
+    }
+    fn apply_signature(
+        &mut self,
+        tag: SignTag,
+        signed: Signed,
+        encoded: Vec<u8>,
+        deadline: Instant,
+    ) -> Result<(), Failure> {
+        self.opening
+            .negotiation()
+            .ledger()
+            .check_initial(&signed)
+            .map_err(Failure::State)?;
         let channel = match self.channel {
             Some(key) => key,
             None => channels::channel_key(&signed).map_err(Failure::Channel)?,
@@ -403,6 +462,23 @@ impl Exchange {
         }
         let signed = check_signed(&self.temporary()?, message, verify, decode)?;
         self.pending.as_mut().expect("half-signed request").signed = signed;
+        self.phase = Phase::AwaitingBroadcast;
+        Ok(())
+    }
+    pub async fn receive_signed_with<E, F: Future<Output = Result<(), E>>>(
+        &mut self,
+        message: &codec::Signed<'_>,
+        authenticate: impl FnOnce(Arc<Signed>, CreateSigners) -> F,
+        decode: Decode<'_>,
+    ) -> Result<(), AsyncError<E>> {
+        if self.phase != Phase::HalfSigned {
+            return Err(Failure::WrongPhase.into());
+        }
+        let signed = Arc::new(decode_signed(&self.temporary()?, message, decode)?);
+        authenticate(signed.clone(), CreateSigners::Both)
+            .await
+            .map_err(AsyncError::Authentication)?;
+        self.pending.as_mut().expect("half-signed request").signed = Arc::unwrap_or_clone(signed);
         self.phase = Phase::AwaitingBroadcast;
         Ok(())
     }

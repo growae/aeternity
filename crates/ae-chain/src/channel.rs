@@ -6,6 +6,7 @@ pub use ae_state::channels::Channel;
 use ae_trie::{Nibbles, Trie, Value};
 use ae_types::Id;
 
+pub mod authentication;
 pub mod closing;
 pub mod confirmation;
 pub mod events;

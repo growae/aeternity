@@ -305,13 +305,94 @@ async fn run(reject: bool) {
     let transaction = request.transaction().transaction().clone();
     let mut initiator = Exchange::initiator(initiator, request).unwrap();
     let mut responder = Exchange::responder(responder).unwrap();
-    initiator
-        .submit_signature(
-            SignTag::Create,
-            sign(&transaction, &network, false),
-            &verification,
+    use ae_channels::funding::exchange::AsyncError;
+    use ae_execution::channels::authentication::CreateSigners;
+    use ae_node::channels::authentication::{Error as AuthError, Limits as AuthLimits};
+    assert!(matches!(
+        handle
+            .submit_channel_signature(
+                &mut initiator,
+                SignTag::Create,
+                sign(&transaction, &network, false),
+                Default::default(),
+                Instant::now()
+            )
+            .await,
+        Err(AsyncError::Authentication(AuthError::Timeout))
+    ));
+    let mut limits = AuthLimits::default();
+    limits.execution.reads.reads = 0;
+    assert!(matches!(
+        handle
+            .submit_channel_signature(
+                &mut initiator,
+                SignTag::Create,
+                sign(&transaction, &network, false),
+                limits,
+                deadline()
+            )
+            .await,
+        Err(AsyncError::Authentication(AuthError::Verification(_)))
+    ));
+    assert_eq!(initiator.phase(), Phase::AwaitingSignature(SignTag::Create));
+    assert!(
+        handle
+            .submit_channel_signature(
+                &mut initiator,
+                SignTag::Create,
+                SignedTransaction::new(transaction.clone(), vec![]),
+                Default::default(),
+                deadline()
+            )
+            .await
+            .is_err()
+    );
+    assert_eq!(initiator.phase(), Phase::AwaitingSignature(SignTag::Create));
+    let verified = handle
+        .verify_channel_create(
+            initiator.opening(),
+            Arc::new(sign(&transaction, &network, false)),
+            CreateSigners::Initiator,
+            Default::default(),
             deadline(),
         )
+        .await
+        .unwrap();
+    assert_eq!(verified.top, pinned);
+    // Admission pressure is awaited without capturing a DB snapshot. Dropping
+    // this future leaves no peer message or signature-phase mutation.
+    let importer = handle.importer().unwrap();
+    let held = importer.service_work_wait(128 << 20).await.unwrap();
+    assert!(
+        tokio::time::timeout(
+            Duration::from_millis(10),
+            handle.submit_channel_signature(
+                &mut initiator,
+                SignTag::Create,
+                sign(&transaction, &network, false),
+                Default::default(),
+                deadline()
+            )
+        )
+        .await
+        .is_err()
+    );
+    assert_eq!(initiator.phase(), Phase::AwaitingSignature(SignTag::Create));
+    assert!(
+        tokio::time::timeout(Duration::from_millis(10), responder.receive())
+            .await
+            .is_err()
+    );
+    drop(held);
+    handle
+        .submit_channel_signature(
+            &mut initiator,
+            SignTag::Create,
+            sign(&transaction, &network, false),
+            Default::default(),
+            deadline(),
+        )
+        .await
         .unwrap();
     let created = responder.receive().await.unwrap();
     let codec::Message::FundingCreated(created) = created.message().unwrap() else {
@@ -336,13 +417,15 @@ async fn run(reject: bool) {
             Decode::default(),
         )
         .unwrap();
-    responder
-        .submit_signature(
+    handle
+        .submit_channel_signature(
+            &mut responder,
             SignTag::FundingCreated,
             sign(&transaction, &network, true),
-            &verification,
+            Default::default(),
             deadline(),
         )
+        .await
         .unwrap();
     let signed = sign(&transaction, &network, true);
     let hash = signed.hash();
@@ -357,8 +440,15 @@ async fn run(reject: bool) {
     let codec::Message::FundingSigned(ack) = ack.message().unwrap() else {
         panic!("funding_signed");
     };
-    initiator
-        .receive_signed(&ack, &verification, Decode::default())
+    handle
+        .receive_channel_funding_signed(
+            &mut initiator,
+            &ack,
+            Decode::default(),
+            Default::default(),
+            deadline(),
+        )
+        .await
         .unwrap();
     let pool = handle
         .pow()

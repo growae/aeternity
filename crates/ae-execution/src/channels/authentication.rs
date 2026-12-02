@@ -39,22 +39,9 @@ pub fn verify_create<A: NodeWriter + Clone, C: NodeWriter + Clone, O: MapOrder>(
     context: &Context,
     config: &Config<'_, O>,
 ) -> Result<(), CreateError<A, C>> {
-    if signed
-        .transaction()
-        .layers()
-        .iter()
-        .any(|layer| !matches!(layer.wrapper(), Wrapper::GaMeta(_)))
-    {
-        return Err(CreateError::NotCreateTransaction);
-    }
-    let ae_tx::TransactionLeaf::Channel(tx) = signed.transaction().leaf() else {
-        return Err(CreateError::NotCreateTransaction);
-    };
-    let ae_tx::channels::Operation::Create { responder, .. } = tx.operation() else {
-        return Err(CreateError::NotCreateTransaction);
-    };
+    let responder = create_responder(signed).ok_or(CreateError::NotCreateTransaction)?;
     let skipped = match who {
-        CreateSigners::Initiator => std::slice::from_ref(responder),
+        CreateSigners::Initiator => std::slice::from_ref(&responder),
         CreateSigners::Both => &[],
     };
     verify(
@@ -66,6 +53,24 @@ pub fn verify_create<A: NodeWriter + Clone, C: NodeWriter + Clone, O: MapOrder>(
         config,
     )
     .map_err(|error| CreateError::Authentication(Box::new(error)))
+}
+// The FSM checks the transaction kind before requesting authentication_env.
+pub fn create_responder(signed: &SignedTransaction<Transaction>) -> Option<AccountPublicKey> {
+    if signed
+        .transaction()
+        .layers()
+        .iter()
+        .any(|layer| !matches!(layer.wrapper(), Wrapper::GaMeta(_)))
+    {
+        return None;
+    }
+    let ae_tx::TransactionLeaf::Channel(tx) = signed.transaction().leaf() else {
+        return None;
+    };
+    let ae_tx::channels::Operation::Create { responder, .. } = tx.operation() else {
+        return None;
+    };
+    Some(*responder)
 }
 #[derive(Clone, Copy)]
 pub enum Authorization<'a> {
