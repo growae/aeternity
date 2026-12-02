@@ -19,6 +19,7 @@ use tokio::time::Instant;
 
 pub(super) mod adjustment;
 mod chain;
+mod history;
 mod leave;
 pub(super) mod mutual;
 mod reconnect;
@@ -105,12 +106,15 @@ struct Pending {
     accepted: Option<Arc<Signed>>,
     next: Option<Arc<State>>,
     ack_sent: bool,
+    ack_history: Option<client::PeerMessage>,
     signature_finished: bool,
 }
 struct Recovery {
     kind: ae_channels::updates::flow::PeerKind,
     code: u16,
-    round: Unsigned,
+    round: num_bigint::BigInt,
+    log_tag: Option<&'static str>,
+    logged: bool,
     respond: bool,
     sent: bool,
     reported: bool,
@@ -138,6 +142,7 @@ pub struct Session {
     channel_closing: bool,
     peer_disconnected: bool,
     chain_watch: Option<Hash256>,
+    inband: Option<history::Inband>,
 }
 impl Established {
     pub fn updates(self, parent: &runtime::Handle, mut config: Config) -> Result<Session, Error> {
@@ -204,6 +209,7 @@ impl Established {
             channel_closing: false,
             peer_disconnected: false,
             chain_watch: None,
+            inband: None,
         })
     }
 }
@@ -340,95 +346,6 @@ impl Session {
     }
     pub(super) fn channel(&self) -> [u8; 32] {
         self.channel
-    }
-    pub(super) fn message(
-        &self,
-        from: Option<&[u8]>,
-        to: &[u8],
-        info: &[u8],
-        forwarding: bool,
-        deadline: Instant,
-    ) -> Result<(), Error> {
-        self.check(deadline)?;
-        if info.len() > codec::MAX_INBAND_MESSAGE
-            || from.is_some_and(|f| f.len() > 255)
-            || to.len() > 255
-        {
-            return Err(Error::Capacity);
-        }
-        let from = from.unwrap_or(&self.me.0);
-        ae_channels::inband::outgoing(&self.me.0, &self.other.0, from, to, forwarding)
-            .map_err(Error::Inband)?;
-        self.established
-            .funding
-            .exchange()
-            .opening()
-            .sender()
-            .post(
-                &codec::Message::Inband {
-                    channel_id: &self.channel,
-                    from,
-                    to,
-                    info,
-                },
-                deadline,
-            )
-            .map_err(Error::Peer)
-    }
-    pub(super) async fn incoming_message(
-        &mut self,
-        frame: &session::Received,
-        forwarding: bool,
-        deadline: Instant,
-    ) -> Result<(), Error> {
-        self.check(deadline)?;
-        if frame.generation()
-            != self
-                .established
-                .funding
-                .exchange()
-                .opening()
-                .sender()
-                .generation()
-        {
-            return Err(Error::Binding);
-        }
-        let codec::Message::Inband {
-            channel_id,
-            from,
-            to,
-            info,
-        } = frame.message().map_err(Error::Codec)?
-        else {
-            return Err(Error::Phase);
-        };
-        let Ok(notice) = ae_channels::inband::incoming(
-            self.established.reports.connected(),
-            &self.channel,
-            channel_id,
-            &self.me.0,
-            &self.other.0,
-            from,
-            to,
-            forwarding,
-        ) else {
-            return Ok(());
-        };
-        self.established
-            .reports
-            .report(
-                "message",
-                client::Payload::Message {
-                    from: Arc::from(from),
-                    to: Arc::from(to),
-                    info: Arc::from(info),
-                },
-                Some(notice.name().into()),
-                deadline,
-            )
-            .await
-            .map_err(|e| Error::Client(Box::new(e)))?;
-        Ok(())
     }
     pub fn phase(&self) -> Phase {
         if self.reconnect.is_some() {
@@ -586,6 +503,7 @@ impl Session {
             accepted: None,
             next: None,
             ack_sent: false,
+            ack_history: None,
             signature_finished: false,
         });
         self.solo = None;
@@ -727,6 +645,16 @@ impl Session {
                 tx: &bytes,
                 updates: encoded.iter().map(Vec::as_slice).collect(),
             });
+            let logged = self
+                .established
+                .reports
+                .prepare_signature(tag, &signed)
+                .map_err(|e| Error::Client(Box::new(e)))?;
+            let logged = self
+                .established
+                .reports
+                .prepare_peer_after(Some(logged), client::Direction::Sent, &message)
+                .map_err(|e| Error::Client(Box::new(e)))?;
             self.established
                 .funding
                 .exchange()
@@ -734,6 +662,7 @@ impl Session {
                 .sender()
                 .post(&message, deadline)
                 .map_err(Error::Peer)?;
+            self.established.reports.commit_history(logged);
             let p = self.pending.as_mut().unwrap();
             let mut half = (*p.input.state).clone();
             half.set_half_signed((*signed).clone());
@@ -745,6 +674,12 @@ impl Session {
             p.signature_finished = true;
             Ok(())
         } else {
+            let logged = self
+                .established
+                .reports
+                .prepare_signature(tag, &signed)
+                .map_err(|e| Error::Client(Box::new(e)))?;
+            self.established.reports.commit_history(logged);
             self.pending.as_mut().unwrap().accepted = Some(signed);
             self.resume_commit(deadline).await
         }
@@ -940,6 +875,10 @@ impl Session {
         let request =
             signing::Request::new(signing::Tag::UpdateAck, &signed, &input.updates, hash.0)
                 .map_err(|_| Error::Capacity)?;
+        self.log_peer(
+            client::Direction::Received,
+            &codec::Message::Update(message.clone()),
+        )?;
         self.pending = Some(Pending {
             request,
             input,
@@ -950,6 +889,7 @@ impl Session {
             accepted: None,
             next: None,
             ack_sent: false,
+            ack_history: None,
             signature_finished: false,
         });
         self.resume_preparation(deadline).await?;
@@ -993,7 +933,11 @@ impl Session {
             .await
             .map_err(|e| Error::Authentication(Box::new(e)))?;
         self.check(deadline)?;
-        self.pending.as_mut().unwrap().accepted = Some(signed);
+        let logged = client::PeerMessage::new(&codec::Message::UpdateAck(message.clone()))
+            .map_err(|e| Error::Client(Box::new(e)))?;
+        let pending = self.pending.as_mut().unwrap();
+        pending.ack_history = Some(logged);
+        pending.accepted = Some(signed);
         self.resume_commit(deadline).await
     }
     pub async fn resume_commit(&mut self, deadline: Instant) -> Result<(), Error> {
@@ -1007,19 +951,23 @@ impl Session {
         if p.request.tag == signing::Tag::UpdateAck && !p.ack_sent {
             // Native queues the acknowledgement before applying its local state.
             let bytes = signed.encode();
+            let message = codec::Message::UpdateAck(codec::Data {
+                channel_id: &self.channel,
+                data: &bytes,
+            });
+            let logged = self
+                .established
+                .reports
+                .prepare_peer(client::Direction::Sent, &message)
+                .map_err(|e| Error::Client(Box::new(e)))?;
             self.established
                 .funding
                 .exchange()
                 .opening()
                 .sender()
-                .post(
-                    &codec::Message::UpdateAck(codec::Data {
-                        channel_id: &self.channel,
-                        data: &bytes,
-                    }),
-                    deadline,
-                )
+                .post(&message, deadline)
                 .map_err(Error::Peer)?;
+            self.established.reports.commit_history(logged);
             p.ack_sent = true;
         }
         if !p.signature_finished {
@@ -1051,6 +999,18 @@ impl Session {
             self.pending.as_mut().unwrap().next = Some(Arc::from(state));
         }
         self.check(deadline)?;
+        if let Some(peer) = &self.pending.as_ref().unwrap().ack_history {
+            let logged = self
+                .established
+                .reports
+                .prepare_peer(
+                    client::Direction::Received,
+                    &peer.message().map_err(Error::Codec)?,
+                )
+                .map_err(|e| Error::Client(Box::new(e)))?;
+            self.established.reports.commit_history(logged);
+            self.pending.as_mut().unwrap().ack_history = None;
+        }
         let p = self.pending.as_ref().unwrap();
         let next = p.next.as_ref().unwrap().clone();
         self.cache()
@@ -1145,7 +1105,9 @@ impl Session {
             self.recovery = Some(Recovery {
                 kind,
                 code,
-                round,
+                round: num_bigint::BigInt::from_bytes_be(num_bigint::Sign::Plus, round.as_bytes()),
+                log_tag: Some(history::error_tag(kind)),
+                logged: false,
                 respond,
                 sent: false,
                 reported: false,
@@ -1158,8 +1120,7 @@ impl Session {
         self.check(deadline)?;
         let r = self.recovery.as_mut().ok_or(Error::Phase)?;
         if r.respond && !r.sent {
-            let round =
-                num_bigint::BigInt::from_bytes_be(num_bigint::Sign::Plus, r.round.as_bytes());
+            let round = r.round.clone();
             let message = codec::Rejected {
                 channel_id: &self.channel,
                 round,
@@ -1205,6 +1166,23 @@ impl Session {
                 .map_err(|e| Error::Client(Box::new(e)))?;
             self.recovery.as_mut().unwrap().reported = true;
         }
+        let r = self.recovery.as_ref().unwrap();
+        if !r.logged {
+            if let Some(tag) = r.log_tag {
+                let message = codec::Message::UpdateError(codec::Rejected {
+                    channel_id: &self.channel,
+                    round: r.round.clone(),
+                    error_code: r.code.into(),
+                });
+                let logged = self
+                    .established
+                    .reports
+                    .prepare_recovery(tag, &message)
+                    .map_err(|e| Error::Client(Box::new(e)))?;
+                self.established.reports.commit_history(logged);
+            }
+            self.recovery.as_mut().unwrap().logged = true;
+        }
         if let Some(closing) = self.recovery.as_ref().unwrap().closing {
             self.enter_lifecycle(closing, deadline).await?;
         }
@@ -1222,14 +1200,26 @@ impl Session {
         if self.phase() != Phase::AwaitingAck {
             return Err(Error::Phase);
         }
-        let round = self.state().latest_signed().map_err(|_| Error::Phase)?.0;
-        if message.round
-            != num_bigint::BigInt::from_bytes_be(num_bigint::Sign::Plus, round.as_bytes())
-        {
-            return Err(Error::ConflictRound);
-        }
         let code = u16::try_from(&message.error_code).map_err(|_| Error::Capacity)?;
-        self.recover(code, false, deadline).await
+        let logged = self
+            .established
+            .reports
+            .prepare_peer(
+                client::Direction::Received,
+                &codec::Message::UpdateError(message.clone()),
+            )
+            .map_err(|e| Error::Client(Box::new(e)))?;
+        self.stage_recovery(
+            code,
+            false,
+            ae_channels::updates::flow::PeerKind::Update,
+            deadline,
+        )?;
+        let r = self.recovery.as_mut().unwrap();
+        r.round = message.round.clone();
+        r.log_tag = None;
+        self.established.reports.commit_history(logged);
+        self.resume_recovery(deadline).await
     }
     // No funding timer may consume an open-state event. The enclosing channel
     // dispatcher owns the native per-state timers after this handoff.

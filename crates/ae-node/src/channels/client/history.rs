@@ -22,6 +22,15 @@ pub struct PeerMessage {
     raw: Arc<[u8]>,
 }
 impl PeerMessage {
+    pub(in crate::channels) fn new(message: &codec::Message<'_>) -> Result<Self, Error> {
+        let raw = message
+            .encode(codec::Limits {
+                message_bytes: MESSAGE - 256,
+                ..Default::default()
+            })
+            .map_err(Error::Codec)?;
+        Ok(Self { raw: raw.into() })
+    }
     pub fn encoded(&self) -> &[u8] {
         &self.raw
     }
@@ -31,6 +40,19 @@ impl PeerMessage {
 }
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum HistoryValue {
+    Rejection {
+        channel: [u8; 32],
+        round: num_bigint::BigInt,
+        code: u16,
+    },
+    Signature {
+        tag: signing::Tag,
+        transaction: Arc<[u8]>,
+    },
+    SignatureError {
+        tag: signing::Tag,
+        code: u16,
+    },
     Report(Arc<Report<Payload>>),
     Peer(PeerMessage),
     Event(Event),
@@ -54,23 +76,83 @@ impl Session {
         self.check_owner()?;
         // Own canonical bytes, never a Received frame with Noise byte credits.
         // History has its own bound and cannot stall peer intake by retention.
-        let raw = message
-            .encode(codec::Limits {
-                message_bytes: MESSAGE - 256,
-                ..Default::default()
-            })
-            .map_err(Error::Codec)?;
-        let weight = raw.len() + 256;
-        self.prepare_history(
+        self.prepare_peer_after(None, direction, message)
+    }
+    pub(in crate::channels) fn prepare_peer_after(
+        &self,
+        previous: Option<Prepared>,
+        direction: Direction,
+        message: &codec::Message<'_>,
+    ) -> Result<Prepared, Error> {
+        let peer = PeerMessage::new(message)?;
+        let weight = peer.raw.len() + 256;
+        self.prepare_history_after(
+            previous,
             match direction {
                 Direction::Sent => "snd",
                 Direction::Received => "rcv",
             },
             message.name(),
-            HistoryValue::Peer(PeerMessage { raw: raw.into() }),
+            HistoryValue::Peer(peer),
             weight,
         )
     }
+    pub(in crate::channels) fn prepare_signature(
+        &self,
+        tag: signing::Tag,
+        signed: &ae_execution::channels::state::Signed,
+    ) -> Result<Prepared, Error> {
+        signing::transaction_weight(signed).map_err(|_| Error::Capacity)?;
+        let raw = signed.encode();
+        let weight = raw.len() + 256;
+        self.prepare_history(
+            "rcv",
+            "signed",
+            HistoryValue::Signature {
+                tag,
+                transaction: raw.into(),
+            },
+            weight,
+        )
+    }
+    pub(in crate::channels) fn prepare_signature_error(
+        &self,
+        tag: signing::Tag,
+        code: u16,
+    ) -> Result<Prepared, Error> {
+        self.prepare_history(
+            "rcv",
+            "unknown",
+            HistoryValue::SignatureError { tag, code },
+            256,
+        )
+    }
+    pub(in crate::channels) fn prepare_recovery(
+        &self,
+        tag: &'static str,
+        message: &codec::Message<'_>,
+    ) -> Result<Prepared, Error> {
+        let codec::Message::UpdateError(message) = message else {
+            return Err(Error::Capacity);
+        };
+        let channel = message.channel_id.try_into().map_err(|_| Error::Capacity)?;
+        let code = u16::try_from(&message.error_code).map_err(|_| Error::Capacity)?;
+        let weight = 256 + message.round.bits().div_ceil(8).max(1) as usize;
+        if weight > MESSAGE {
+            return Err(Error::Capacity);
+        }
+        self.prepare_history(
+            "snd",
+            tag,
+            HistoryValue::Rejection {
+                channel,
+                round: message.round.clone(),
+                code,
+            },
+            weight,
+        )
+    }
+
     pub(in crate::channels) fn log_close_error(&mut self, reason: &str) -> Result<(), Error> {
         self.check_owner()?;
         if reason.len() > MESSAGE - 256 {
@@ -92,6 +174,17 @@ impl Session {
         value: HistoryValue,
         bytes: usize,
     ) -> Result<Prepared, Error> {
+        self.prepare_history_after(None, operation, tag, value, bytes)
+    }
+    fn prepare_history_after(
+        &self,
+        previous: Option<Prepared>,
+        operation: &str,
+        tag: &str,
+        value: HistoryValue,
+        bytes: usize,
+    ) -> Result<Prepared, Error> {
+        self.check_owner()?;
         let now = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .unwrap_or_default();
@@ -108,7 +201,7 @@ impl Session {
             },
             bytes,
         };
-        let mut next = self.log.clone();
+        let mut next = previous.map_or_else(|| self.log.clone(), |p| p.0);
         next.add_new(logged);
         if next.iter().map(|entry| entry.bytes).sum::<usize>() > BYTES {
             return Err(Error::Capacity);

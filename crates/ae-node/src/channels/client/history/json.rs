@@ -2,7 +2,6 @@
 // Copyright (c) Aeternity developers. ISC notice: repository LICENSE.
 use super::*;
 use ae_codec::api::{self, ApiType};
-use num_bigint::BigUint;
 use serde_json::{Map, Number, Value};
 const WORK: usize = 64 << 20;
 use std::{collections::BTreeMap, io::Write};
@@ -68,7 +67,7 @@ impl Term {
                             ("tx", Self::Signed(b)) | ("signed_tx", Self::Signed(b)) => {
                                 encoded(ApiType::Transaction, &b)
                             }
-                            ("signed_tx", _) => binary("encoding_error"),
+                            ("signed_tx", _) | ("tx", Self::Invalid) => binary("encoding_error"),
                             (key, Self::Binary(b)) => encoded(
                                 match key {
                                     "tx" => ApiType::Transaction,
@@ -258,11 +257,11 @@ fn report(message: &Report<Payload>, work: &mut usize) -> Result<Term, FormatErr
             round,
             code,
         } if message.tag == "conflict" => {
-            let cost = round.as_bytes().len().saturating_pow(2);
+            let cost = (round.bits().div_ceil(8).max(1) as usize).saturating_pow(2);
             *work = work.checked_sub(cost).ok_or(FormatError::Capacity)?;
             map([
                 ("channel_id", encoded(ApiType::Channel, channel)),
-                ("round", number(BigUint::from_bytes_be(round.as_bytes()))),
+                ("round", number(round)),
                 ("error_code", number(code)),
                 (
                     "error_msg",
@@ -384,6 +383,38 @@ fn timestamp((mega, seconds, micros): (u64, u32, u32)) -> Result<String, FormatE
 pub(super) fn entry(logged: &Logged, work: &mut usize) -> Result<Option<Value>, FormatError> {
     let (kind, info) = match (logged.entry.operation.as_str(), logged.entry.value.as_ref()) {
         ("rpt", HistoryValue::Report(message)) => ("report", report(message, work)?),
+        (
+            "snd",
+            HistoryValue::Rejection {
+                channel,
+                round,
+                code,
+            },
+        ) => {
+            let cost = (round.bits().div_ceil(8).max(1) as usize).saturating_pow(2);
+            *work = work.checked_sub(cost).ok_or(FormatError::Capacity)?;
+            (
+                "send",
+                map([
+                    ("channel_id", binary(channel)),
+                    ("round", number(round)),
+                    ("error_code", number(code)),
+                ])
+                .encode_info(),
+            )
+        }
+        ("rcv", HistoryValue::Signature { tag, transaction }) => (
+            "receive",
+            map([
+                ("tx_type", atom(tag.name())),
+                ("tx", Term::Signed(transaction.to_vec())),
+            ])
+            .encode_info(),
+        ),
+        ("rcv", HistoryValue::SignatureError { tag, .. }) => (
+            "receive",
+            map([("tx_type", atom(tag.name())), ("tx", Term::Invalid)]).encode_info(),
+        ),
         ("req", HistoryValue::Report(message)) => ("request", request(message)?.encode_info()),
         ("snd" | "rcv", HistoryValue::Peer(message)) => (
             if logged.entry.operation == "snd" {

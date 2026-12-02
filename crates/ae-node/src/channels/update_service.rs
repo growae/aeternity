@@ -862,7 +862,7 @@ impl Driver {
                     flow::Timeout::CloseSilent => return Err(Error::EventTimeout(name)),
                     flow::Timeout::Recover { respond } => self
                         .session
-                        .stage_recovery(3, respond, PeerKind::Update, self.deadline())
+                        .timeout_recovery(3, respond, PeerKind::Update, self.deadline())
                         .map_err(|e| Error::Round(Box::new(e)))?,
                     flow::Timeout::Keep => tokio::task::yield_now().await,
                     flow::Timeout::Close => {
@@ -1075,12 +1075,7 @@ impl Driver {
                             } else {
                                 let result = self
                                     .session
-                                    .stage_recovery(
-                                        *code,
-                                        flow::signing_error_respond(*tag, *code),
-                                        signing_kind(*tag),
-                                        deadline,
-                                    )
+                                    .reject_signature(*tag, *code, signing_kind(*tag), deadline)
                                     .map(|_| Reply::Done)
                                     .map_err(|e| CommandError::Round(Box::new(e)));
                                 Self::answer(command, result);

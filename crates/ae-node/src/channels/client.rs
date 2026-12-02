@@ -38,7 +38,7 @@ pub enum Payload {
     },
     Conflict {
         channel: [u8; 32],
-        round: Unsigned,
+        round: num_bigint::BigInt,
         code: u16,
     },
     Sign(Arc<signing::Request>),
@@ -115,7 +115,7 @@ impl Payload {
             Self::FsmUp(_) => 32,
             Self::Signed(raw) => raw.len(),
             Self::Message { from, to, info } => from.len() + to.len() + info.len(),
-            Self::Conflict { round, .. } => 64 + round.as_bytes().len(),
+            Self::Conflict { round, .. } => 64 + round.bits().div_ceil(8).max(1) as usize,
             Self::Sign(request) => request.weight(),
             Self::MinimumDepth {
                 event,

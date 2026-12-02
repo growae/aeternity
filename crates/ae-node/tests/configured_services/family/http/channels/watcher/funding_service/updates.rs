@@ -38,8 +38,13 @@ pub(super) async fn run(
     let channel = a.funding.exchange().channel().unwrap();
     let genesis = *a.funding.exchange().opening().negotiation().chain_hash();
     let sender = a.funding.exchange().opening().sender();
+    let other_sender = b.funding.exchange().opening().sender();
     let mut a = a.updates(handle, Default::default()).unwrap();
     let mut b = b.updates(handle, Default::default()).unwrap();
+    a.reports().change_log_keep(64).unwrap();
+    b.reports().change_log_keep(64).unwrap();
+    let initial_a_traffic = traffic(&mut a);
+    let initial_b_traffic = traffic(&mut b);
     let stable = a.state();
     let balance = stable.balance(payer().public_key()).unwrap().unwrap();
     let updates: Arc<[Update]> = vec![
@@ -82,6 +87,16 @@ pub(super) async fn run(
         .await
         .unwrap();
     assert_eq!(a.phase(), Phase::AwaitingAck);
+    assert_eq!(
+        traffic(&mut a),
+        [
+            ("snd".into(), "update".into()),
+            ("rcv".into(), "signed".into())
+        ]
+        .into_iter()
+        .chain(initial_a_traffic.clone())
+        .collect::<Vec<_>>()
+    );
     assert!(a.half_signed().is_some());
     assert!(Arc::ptr_eq(
         &a.cache().fetch(deadline()).await.unwrap().state,
@@ -173,6 +188,28 @@ pub(super) async fn run(
     assert_eq!(report(b_client, 2).await, signed.encode());
     assert_eq!(a.state().hash(), b.state().hash());
     assert_eq!(
+        traffic(&mut a),
+        [
+            ("rcv".into(), "update_ack".into()),
+            ("snd".into(), "update".into()),
+            ("rcv".into(), "signed".into())
+        ]
+        .into_iter()
+        .chain(initial_a_traffic)
+        .collect::<Vec<_>>()
+    );
+    assert_eq!(
+        traffic(&mut b),
+        [
+            ("snd".into(), "update_ack".into()),
+            ("rcv".into(), "signed".into()),
+            ("rcv".into(), "update".into())
+        ]
+        .into_iter()
+        .chain(initial_b_traffic)
+        .collect::<Vec<_>>()
+    );
+    assert_eq!(
         a.state().balance(payer().public_key()).unwrap().unwrap(),
         balance.checked_sub(&13.into()).unwrap()
     );
@@ -193,10 +230,12 @@ pub(super) async fn run(
         )
         .unwrap();
     let invalid = peer(&mut b).await;
+    let history_before = traffic(&mut b);
     assert!(
         matches!(b.receive(&invalid,deadline()).await,Err(UpdateError::Execution(ref e)) if matches!(e.as_ref(),ae_node::channels::updates::Error::Pin(ae_chain::channel::pin::Error::UnknownHash)))
     );
     assert_eq!(b.phase(), Phase::Open);
+    assert_eq!(traffic(&mut b), history_before);
     assert!(Arc::ptr_eq(&b.state(), &committed));
 
     // A later round is initiated by the other participant with a concrete
@@ -294,8 +333,97 @@ pub(super) async fn run(
         a.state().balance(payer().public_key()).unwrap().unwrap(),
         balance.checked_sub(&8.into()).unwrap()
     );
+    // Native update_error checks the channel/fallback state, not the peer's
+    // reported round. Preserve that round in the report and log no reply send.
+    let fixture: serde_json::Value = serde_json::from_str(include_str!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/fixtures/erlang_channel_traffic_history.json"
+    )))
+    .unwrap();
+    for row in fixture["received_errors"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .take(3)
+    {
+        let round: num_bigint::BigInt = row["round"].to_string().parse().unwrap();
+        a.prepare(updates.clone(), Block::Hash(Hash256::ZERO), deadline())
+            .await
+            .unwrap();
+        a.deliver_signature_request(deadline()).await.unwrap();
+        let request = signing(a_client, Tag::Update).await;
+        a.submit_signature(Tag::Update, sign(&request, network, false), deadline())
+            .await
+            .unwrap();
+        drop(peer(&mut b).await);
+        let stable = a.state();
+        other_sender
+            .post(
+                &ae_channels::codec::Message::UpdateError(ae_channels::codec::Rejected {
+                    channel_id: &channel,
+                    round: round.clone(),
+                    error_code: 1.into(),
+                }),
+                deadline(),
+            )
+            .unwrap();
+        let error = peer(&mut a).await;
+        if round == 0.into() {
+            for _ in 0..32 {
+                a.reports()
+                    .report("info", Payload::Info("hold".into()), None, deadline())
+                    .await
+                    .unwrap();
+            }
+            let result = a
+                .receive(&error, Instant::now() + Duration::from_millis(20))
+                .await;
+            assert!(
+                matches!(result, Err(UpdateError::Client(ref e)) if matches!(e.as_ref(), ae_node::channels::client::Error::Timeout))
+            );
+            assert_eq!(a.phase(), Phase::Recovering);
+            for _ in 0..32 {
+                drop(a_client.recv(deadline()).await.unwrap());
+            }
+            a.resume_recovery(deadline()).await.unwrap();
+        } else {
+            a.receive(&error, deadline()).await.unwrap();
+        }
+        assert_eq!(
+            a_client.recv(deadline()).await.unwrap().message.info,
+            Payload::Conflict {
+                channel,
+                round,
+                code: 1
+            }
+        );
+        assert_eq!(a.phase(), Phase::Open);
+        assert!(Arc::ptr_eq(&a.state(), &stable));
+        let actual: Vec<_> = a
+            .reports()
+            .history(2, None, None)
+            .iter()
+            .map(|e| (e.entry.operation.as_str(), e.entry.tag.as_str()))
+            .collect();
+        let expected: Vec<_> = row["history"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|e| (e["operation"].as_str().unwrap(), e["tag"].as_str().unwrap()))
+            .collect();
+        assert_eq!(actual, expected);
+    }
     (
         a.into_established().ok().unwrap(),
         b.into_established().ok().unwrap(),
     )
+}
+
+fn traffic(session: &mut Session) -> Vec<(String, String)> {
+    session
+        .reports()
+        .history(100, Some(&["snd".into(), "rcv".into()]), None)
+        .iter()
+        .map(|e| (e.entry.operation.clone(), e.entry.tag.clone()))
+        .collect()
 }

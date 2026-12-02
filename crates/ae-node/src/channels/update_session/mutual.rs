@@ -641,7 +641,10 @@ impl Session {
                                 "conflict",
                                 client::Payload::Conflict {
                                     channel: e.channel,
-                                    round: e.round.clone(),
+                                    round: num_bigint::BigInt::from_bytes_be(
+                                        num_bigint::Sign::Plus,
+                                        e.round.as_bytes(),
+                                    ),
                                     code: e.code,
                                 },
                                 e.notice.map(Into::into),

@@ -89,7 +89,7 @@ async fn backpressure_handoff(
         .await
         .unwrap();
     }
-    let handoff = b.finish(deadline()).await.unwrap().into_handoff().unwrap();
+    let mut handoff = b.finish(deadline()).await.unwrap().into_handoff().unwrap();
     let service::Reason::Operational {
         error: ae_node::channels::update_session::Error::Client(error),
         event: Some(ae_node::channels::funding::Event::Peer(_)),
@@ -103,6 +103,15 @@ async fn backpressure_handoff(
     ));
     assert_eq!(handoff.session.phase(), Phase::Open);
     assert!(handoff.postponed.is_empty());
+    let before = handoff
+        .session
+        .reports()
+        .history(100, Some(&["rcv".into()]), Some(&["inband_msg".into()]))
+        .iter()
+        .map(|e| e.entry.clone())
+        .collect::<Vec<_>>();
+    assert!(!before.is_empty());
+    let last = before[0].clone();
     for index in 0u8..32 {
         let message = client.recv(deadline()).await.unwrap();
         let Payload::Message { info, .. } = &message.message.info else {
@@ -119,6 +128,34 @@ async fn backpressure_handoff(
     };
     assert_eq!(info.as_ref(), &[32]);
     open(&b.handle, 3).await;
+    let service::Reply::History(history) = b
+        .handle
+        .history(
+            ae_node::channels::client::HistoryQuery::new(
+                100,
+                Some(vec!["rcv".into()]),
+                Some(vec!["inband_msg".into()]),
+            )
+            .unwrap(),
+            deadline(),
+        )
+        .unwrap()
+        .wait(deadline())
+        .await
+        .unwrap()
+    else {
+        panic!("history")
+    };
+    assert_eq!(
+        history
+            .entries()
+            .iter()
+            .filter(|entry| entry.entry.value == last.value)
+            .count(),
+        1
+    );
+    assert_eq!(history.entries()[0].entry, last);
+
     b
 }
 pub(super) async fn run(
@@ -337,6 +374,7 @@ pub(super) async fn timeout(
         }
     );
     open(&a.handle, 1).await;
+    native_recovery_history(&a.handle, "ack", "timeout", 0).await;
     assert_eq!(b.handle.status().phase, Phase::AwaitingSignature);
     b.handle
         .reject_signature(Tag::UpdateAck, 128, deadline())
@@ -353,6 +391,7 @@ pub(super) async fn timeout(
         }
     );
     open(&b.handle, 1).await;
+    native_recovery_history(&b.handle, "incoming", "signed_error", 42).await;
     // The late UpdateError is discarded in Open; the next common message is
     // still delivered, and neither stable state advances.
     b.handle
@@ -369,4 +408,48 @@ pub(super) async fn timeout(
     let message = a_client.recv(deadline()).await.unwrap();
     assert_eq!(message.message.tag, "message");
     finish(a, b, 1).await;
+}
+
+async fn native_recovery_history(handle: &service::Handle, kind: &str, event: &str, code: u16) {
+    let fixture: serde_json::Value = serde_json::from_str(include_str!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/fixtures/erlang_channel_traffic_history.json"
+    )))
+    .unwrap();
+    let row = fixture["flow"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| {
+            row["kind"] == kind
+                && row["event"] == event
+                && row["code"] == code
+                && row["role"] == "initiator"
+                && row["keep_running"] == false
+        })
+        .unwrap();
+    let expected: Vec<_> = row["history"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|e| (e["operation"].as_str().unwrap(), e["tag"].as_str().unwrap()))
+        .collect();
+    let query =
+        ae_node::channels::client::HistoryQuery::new(expected.len() as i64, None, None).unwrap();
+    let service::Reply::History(history) = handle
+        .history(query, deadline())
+        .unwrap()
+        .wait(deadline())
+        .await
+        .unwrap()
+    else {
+        panic!("history")
+    };
+    let actual: Vec<_> = history
+        .entries()
+        .iter()
+        .map(|e| (e.entry.operation.as_str(), e.entry.tag.as_str()))
+        .collect();
+    // Error codes have separate payload assertions; this checks native ordering.
+    assert_eq!(actual, expected);
 }

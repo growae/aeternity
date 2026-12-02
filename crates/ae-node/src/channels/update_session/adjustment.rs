@@ -413,13 +413,20 @@ impl Session {
             return self.fail_adjustment("chain_id_mismatch", deadline).await;
         }
         let code = u16::try_from(&message.error_code).map_err(|_| Error::Capacity)?;
-        let (sign, bytes) = message.round.to_bytes_be();
-        if sign == num_bigint::Sign::Minus {
-            return Err(Error::Capacity);
-        }
-        let round = Unsigned::from_field_bytes(&bytes).map_err(|_| Error::Capacity)?;
+        let peer = match kind {
+            Kind::Deposit => codec::Message::DepositError(message.clone()),
+            Kind::Withdraw => codec::Message::WithdrawError(message.clone()),
+        };
+        let logged = self
+            .established
+            .reports
+            .prepare_peer(client::Direction::Received, &peer)
+            .map_err(|e| Error::Client(Box::new(e)))?;
         self.stage_recovery(code, false, kind.peer_kind(), deadline)?;
-        self.recovery.as_mut().unwrap().round = round;
+        let recovery = self.recovery.as_mut().unwrap();
+        recovery.round = message.round.clone();
+        recovery.log_tag = None;
+        self.established.reports.commit_history(logged);
         self.resume_recovery(deadline).await
     }
     pub(super) async fn receive_adjustment_locked(

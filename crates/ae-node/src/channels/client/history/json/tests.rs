@@ -1,5 +1,5 @@
 use super::*;
-use ae_types::{AccountPublicKey, Hash256, Unsigned};
+use ae_types::{AccountPublicKey, Hash256};
 fn fixture() -> Value {
     serde_json::from_str(include_str!(concat!(
         env!("CARGO_MANIFEST_DIR"),
@@ -81,7 +81,7 @@ fn original_report_request_and_hidden_history_preserves_native_quirks() {
             },
             "conflict" => Payload::Conflict {
                 channel: key(9),
-                round: Unsigned::from_decimal("123456789012345678901234567890").unwrap(),
+                round: "123456789012345678901234567890".parse().unwrap(),
                 code: 1,
             },
             "depth" => Payload::MinimumDepth {
@@ -252,7 +252,7 @@ fn history_encoding_work_is_bounded_across_entries_before_conversion() {
         tag: "conflict".into(),
         info: Payload::Conflict {
             channel: [0; 32],
-            round: Unsigned::from_field_bytes(&vec![255; bytes]).unwrap(),
+            round: num_bigint::BigInt::from_bytes_be(num_bigint::Sign::Plus, &vec![255; bytes]),
             code: 1,
         },
         notice: None,
@@ -287,4 +287,54 @@ fn history_encoding_work_is_bounded_across_entries_before_conversion() {
         Err(FormatError::Capacity)
     ));
     assert_eq!(work, WORK);
+}
+
+#[tokio::test]
+async fn native_signature_and_untruncated_recovery_history_json_matches() {
+    let fixture: Value = serde_json::from_str(include_str!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/fixtures/erlang_channel_traffic_history.json"
+    )))
+    .unwrap();
+    for row in fixture["signatures"].as_array().unwrap() {
+        let (mut session, _rx) = Session::new(Policy::default(), None).unwrap();
+        let prepared = if row["kind"] == "valid" {
+            let signed = ae_execution::channels::state::Signed::decode(
+                &hex::decode(row["signed"].as_str().unwrap()).unwrap(),
+            )
+            .unwrap();
+            session
+                .prepare_signature(signing::Tag::Update, &signed)
+                .unwrap()
+        } else {
+            session
+                .prepare_signature_error(signing::Tag::Update, 42)
+                .unwrap()
+        };
+        session.commit_history(prepared);
+        let mut log = session.history(1, None, None)[0].clone();
+        log.entry.timestamp = (0, 0, 0);
+        let mut work = WORK;
+        assert_eq!(
+            serde_json::json!([entry(&log, &mut work).unwrap().unwrap()]),
+            row["result"]
+        );
+    }
+    for row in fixture["received_errors"].as_array().unwrap() {
+        let (mut session, _rx) = Session::new(Policy::default(), None).unwrap();
+        let message = codec::Message::UpdateError(codec::Rejected {
+            channel_id: &key(9),
+            round: row["round"].to_string().parse().unwrap(),
+            error_code: 1.into(),
+        });
+        let prepared = session.prepare_recovery("undefined", &message).unwrap();
+        session.commit_history(prepared);
+        let mut log = session.history(1, None, None)[0].clone();
+        log.entry.timestamp = (0, 0, 0);
+        let mut work = WORK;
+        assert_eq!(
+            serde_json::json!([entry(&log, &mut work).unwrap().unwrap()]),
+            row["formatted"]
+        );
+    }
 }
