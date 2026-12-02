@@ -19,6 +19,7 @@ use std::{
     sync::Arc,
 };
 
+mod closing_observations;
 mod history;
 
 #[derive(Clone, Default)]

@@ -5,6 +5,8 @@ use ae_tx::{
     channels::{CreateDelegates, Operation},
 };
 use ae_types::{Id, IdTag};
+#[path = "channels/closing.rs"]
+mod closing;
 #[path = "channels/history.rs"]
 mod history;
 fn responder() -> Ed25519SecretKey {

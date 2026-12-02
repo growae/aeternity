@@ -1,0 +1,7534 @@
+[
+  {
+    "cached": null,
+    "channel": null,
+    "minimum": "0",
+    "mode": "close",
+    "result": {
+      "check_at": "0",
+      "locked_until": "0",
+      "status": "waiting"
+    },
+    "top": "0"
+  },
+  {
+    "cached": "0",
+    "channel": null,
+    "minimum": "0",
+    "mode": "close",
+    "result": {
+      "status": "minimum_depth"
+    },
+    "top": "0"
+  },
+  {
+    "cached": "10",
+    "channel": null,
+    "minimum": "0",
+    "mode": "close",
+    "result": {
+      "check_at": "10",
+      "locked_until": "10",
+      "status": "waiting"
+    },
+    "top": "0"
+  },
+  {
+    "cached": null,
+    "channel": null,
+    "minimum": "1",
+    "mode": "close",
+    "result": {
+      "check_at": "1",
+      "locked_until": "0",
+      "status": "waiting"
+    },
+    "top": "0"
+  },
+  {
+    "cached": "0",
+    "channel": null,
+    "minimum": "1",
+    "mode": "close",
+    "result": {
+      "check_at": "1",
+      "locked_until": "0",
+      "status": "waiting"
+    },
+    "top": "0"
+  },
+  {
+    "cached": "10",
+    "channel": null,
+    "minimum": "1",
+    "mode": "close",
+    "result": {
+      "check_at": "11",
+      "locked_until": "10",
+      "status": "waiting"
+    },
+    "top": "0"
+  },
+  {
+    "cached": null,
+    "channel": null,
+    "minimum": "3",
+    "mode": "close",
+    "result": {
+      "check_at": "3",
+      "locked_until": "0",
+      "status": "waiting"
+    },
+    "top": "0"
+  },
+  {
+    "cached": "0",
+    "channel": null,
+    "minimum": "3",
+    "mode": "close",
+    "result": {
+      "check_at": "3",
+      "locked_until": "0",
+      "status": "waiting"
+    },
+    "top": "0"
+  },
+  {
+    "cached": "10",
+    "channel": null,
+    "minimum": "3",
+    "mode": "close",
+    "result": {
+      "check_at": "13",
+      "locked_until": "10",
+      "status": "waiting"
+    },
+    "top": "0"
+  },
+  {
+    "cached": null,
+    "channel": null,
+    "minimum": "1267650600228229401496703205376",
+    "mode": "close",
+    "result": {
+      "check_at": "1267650600228229401496703205376",
+      "locked_until": "0",
+      "status": "waiting"
+    },
+    "top": "0"
+  },
+  {
+    "cached": "0",
+    "channel": null,
+    "minimum": "1267650600228229401496703205376",
+    "mode": "close",
+    "result": {
+      "check_at": "1267650600228229401496703205376",
+      "locked_until": "0",
+      "status": "waiting"
+    },
+    "top": "0"
+  },
+  {
+    "cached": "10",
+    "channel": null,
+    "minimum": "1267650600228229401496703205376",
+    "mode": "close",
+    "result": {
+      "check_at": "1267650600228229401496703205386",
+      "locked_until": "10",
+      "status": "waiting"
+    },
+    "top": "0"
+  },
+  {
+    "cached": null,
+    "channel": {
+      "is_active": true
+    },
+    "minimum": "0",
+    "mode": "close",
+    "result": {
+      "status": "unchanged"
+    },
+    "top": "0"
+  },
+  {
+    "cached": "0",
+    "channel": {
+      "is_active": true
+    },
+    "minimum": "0",
+    "mode": "close",
+    "result": {
+      "status": "minimum_depth"
+    },
+    "top": "0"
+  },
+  {
+    "cached": "10",
+    "channel": {
+      "is_active": true
+    },
+    "minimum": "0",
+    "mode": "close",
+    "result": {
+      "check_at": "10",
+      "locked_until": "10",
+      "status": "waiting"
+    },
+    "top": "0"
+  },
+  {
+    "cached": null,
+    "channel": {
+      "is_active": true
+    },
+    "minimum": "1",
+    "mode": "close",
+    "result": {
+      "status": "unchanged"
+    },
+    "top": "0"
+  },
+  {
+    "cached": "0",
+    "channel": {
+      "is_active": true
+    },
+    "minimum": "1",
+    "mode": "close",
+    "result": {
+      "check_at": "1",
+      "locked_until": "0",
+      "status": "waiting"
+    },
+    "top": "0"
+  },
+  {
+    "cached": "10",
+    "channel": {
+      "is_active": true
+    },
+    "minimum": "1",
+    "mode": "close",
+    "result": {
+      "check_at": "11",
+      "locked_until": "10",
+      "status": "waiting"
+    },
+    "top": "0"
+  },
+  {
+    "cached": null,
+    "channel": {
+      "is_active": true
+    },
+    "minimum": "3",
+    "mode": "close",
+    "result": {
+      "status": "unchanged"
+    },
+    "top": "0"
+  },
+  {
+    "cached": "0",
+    "channel": {
+      "is_active": true
+    },
+    "minimum": "3",
+    "mode": "close",
+    "result": {
+      "check_at": "3",
+      "locked_until": "0",
+      "status": "waiting"
+    },
+    "top": "0"
+  },
+  {
+    "cached": "10",
+    "channel": {
+      "is_active": true
+    },
+    "minimum": "3",
+    "mode": "close",
+    "result": {
+      "check_at": "13",
+      "locked_until": "10",
+      "status": "waiting"
+    },
+    "top": "0"
+  },
+  {
+    "cached": null,
+    "channel": {
+      "is_active": true
+    },
+    "minimum": "1267650600228229401496703205376",
+    "mode": "close",
+    "result": {
+      "status": "unchanged"
+    },
+    "top": "0"
+  },
+  {
+    "cached": "0",
+    "channel": {
+      "is_active": true
+    },
+    "minimum": "1267650600228229401496703205376",
+    "mode": "close",
+    "result": {
+      "check_at": "1267650600228229401496703205376",
+      "locked_until": "0",
+      "status": "waiting"
+    },
+    "top": "0"
+  },
+  {
+    "cached": "10",
+    "channel": {
+      "is_active": true
+    },
+    "minimum": "1267650600228229401496703205376",
+    "mode": "close",
+    "result": {
+      "check_at": "1267650600228229401496703205386",
+      "locked_until": "10",
+      "status": "waiting"
+    },
+    "top": "0"
+  },
+  {
+    "cached": null,
+    "channel": {
+      "locked_until": "0"
+    },
+    "minimum": "0",
+    "mode": "close",
+    "result": {
+      "check_at": "0",
+      "locked_until": "0",
+      "status": "waiting"
+    },
+    "top": "0"
+  },
+  {
+    "cached": "0",
+    "channel": {
+      "locked_until": "0"
+    },
+    "minimum": "0",
+    "mode": "close",
+    "result": {
+      "status": "minimum_depth"
+    },
+    "top": "0"
+  },
+  {
+    "cached": "10",
+    "channel": {
+      "locked_until": "0"
+    },
+    "minimum": "0",
+    "mode": "close",
+    "result": {
+      "check_at": "10",
+      "locked_until": "10",
+      "status": "waiting"
+    },
+    "top": "0"
+  },
+  {
+    "cached": null,
+    "channel": {
+      "locked_until": "0"
+    },
+    "minimum": "1",
+    "mode": "close",
+    "result": {
+      "check_at": "1",
+      "locked_until": "0",
+      "status": "waiting"
+    },
+    "top": "0"
+  },
+  {
+    "cached": "0",
+    "channel": {
+      "locked_until": "0"
+    },
+    "minimum": "1",
+    "mode": "close",
+    "result": {
+      "check_at": "1",
+      "locked_until": "0",
+      "status": "waiting"
+    },
+    "top": "0"
+  },
+  {
+    "cached": "10",
+    "channel": {
+      "locked_until": "0"
+    },
+    "minimum": "1",
+    "mode": "close",
+    "result": {
+      "check_at": "11",
+      "locked_until": "10",
+      "status": "waiting"
+    },
+    "top": "0"
+  },
+  {
+    "cached": null,
+    "channel": {
+      "locked_until": "0"
+    },
+    "minimum": "3",
+    "mode": "close",
+    "result": {
+      "check_at": "3",
+      "locked_until": "0",
+      "status": "waiting"
+    },
+    "top": "0"
+  },
+  {
+    "cached": "0",
+    "channel": {
+      "locked_until": "0"
+    },
+    "minimum": "3",
+    "mode": "close",
+    "result": {
+      "check_at": "3",
+      "locked_until": "0",
+      "status": "waiting"
+    },
+    "top": "0"
+  },
+  {
+    "cached": "10",
+    "channel": {
+      "locked_until": "0"
+    },
+    "minimum": "3",
+    "mode": "close",
+    "result": {
+      "check_at": "13",
+      "locked_until": "10",
+      "status": "waiting"
+    },
+    "top": "0"
+  },
+  {
+    "cached": null,
+    "channel": {
+      "locked_until": "0"
+    },
+    "minimum": "1267650600228229401496703205376",
+    "mode": "close",
+    "result": {
+      "check_at": "1267650600228229401496703205376",
+      "locked_until": "0",
+      "status": "waiting"
+    },
+    "top": "0"
+  },
+  {
+    "cached": "0",
+    "channel": {
+      "locked_until": "0"
+    },
+    "minimum": "1267650600228229401496703205376",
+    "mode": "close",
+    "result": {
+      "check_at": "1267650600228229401496703205376",
+      "locked_until": "0",
+      "status": "waiting"
+    },
+    "top": "0"
+  },
+  {
+    "cached": "10",
+    "channel": {
+      "locked_until": "0"
+    },
+    "minimum": "1267650600228229401496703205376",
+    "mode": "close",
+    "result": {
+      "check_at": "1267650600228229401496703205386",
+      "locked_until": "10",
+      "status": "waiting"
+    },
+    "top": "0"
+  },
+  {
+    "cached": null,
+    "channel": {
+      "locked_until": "10"
+    },
+    "minimum": "0",
+    "mode": "close",
+    "result": {
+      "check_at": "10",
+      "locked_until": "10",
+      "status": "waiting"
+    },
+    "top": "0"
+  },
+  {
+    "cached": "0",
+    "channel": {
+      "locked_until": "10"
+    },
+    "minimum": "0",
+    "mode": "close",
+    "result": {
+      "status": "minimum_depth"
+    },
+    "top": "0"
+  },
+  {
+    "cached": "10",
+    "channel": {
+      "locked_until": "10"
+    },
+    "minimum": "0",
+    "mode": "close",
+    "result": {
+      "check_at": "10",
+      "locked_until": "10",
+      "status": "waiting"
+    },
+    "top": "0"
+  },
+  {
+    "cached": null,
+    "channel": {
+      "locked_until": "10"
+    },
+    "minimum": "1",
+    "mode": "close",
+    "result": {
+      "check_at": "11",
+      "locked_until": "10",
+      "status": "waiting"
+    },
+    "top": "0"
+  },
+  {
+    "cached": "0",
+    "channel": {
+      "locked_until": "10"
+    },
+    "minimum": "1",
+    "mode": "close",
+    "result": {
+      "check_at": "1",
+      "locked_until": "0",
+      "status": "waiting"
+    },
+    "top": "0"
+  },
+  {
+    "cached": "10",
+    "channel": {
+      "locked_until": "10"
+    },
+    "minimum": "1",
+    "mode": "close",
+    "result": {
+      "check_at": "11",
+      "locked_until": "10",
+      "status": "waiting"
+    },
+    "top": "0"
+  },
+  {
+    "cached": null,
+    "channel": {
+      "locked_until": "10"
+    },
+    "minimum": "3",
+    "mode": "close",
+    "result": {
+      "check_at": "13",
+      "locked_until": "10",
+      "status": "waiting"
+    },
+    "top": "0"
+  },
+  {
+    "cached": "0",
+    "channel": {
+      "locked_until": "10"
+    },
+    "minimum": "3",
+    "mode": "close",
+    "result": {
+      "check_at": "3",
+      "locked_until": "0",
+      "status": "waiting"
+    },
+    "top": "0"
+  },
+  {
+    "cached": "10",
+    "channel": {
+      "locked_until": "10"
+    },
+    "minimum": "3",
+    "mode": "close",
+    "result": {
+      "check_at": "13",
+      "locked_until": "10",
+      "status": "waiting"
+    },
+    "top": "0"
+  },
+  {
+    "cached": null,
+    "channel": {
+      "locked_until": "10"
+    },
+    "minimum": "1267650600228229401496703205376",
+    "mode": "close",
+    "result": {
+      "check_at": "1267650600228229401496703205386",
+      "locked_until": "10",
+      "status": "waiting"
+    },
+    "top": "0"
+  },
+  {
+    "cached": "0",
+    "channel": {
+      "locked_until": "10"
+    },
+    "minimum": "1267650600228229401496703205376",
+    "mode": "close",
+    "result": {
+      "check_at": "1267650600228229401496703205376",
+      "locked_until": "0",
+      "status": "waiting"
+    },
+    "top": "0"
+  },
+  {
+    "cached": "10",
+    "channel": {
+      "locked_until": "10"
+    },
+    "minimum": "1267650600228229401496703205376",
+    "mode": "close",
+    "result": {
+      "check_at": "1267650600228229401496703205386",
+      "locked_until": "10",
+      "status": "waiting"
+    },
+    "top": "0"
+  },
+  {
+    "cached": null,
+    "channel": {
+      "locked_until": "1208925819614629174706176"
+    },
+    "minimum": "0",
+    "mode": "close",
+    "result": {
+      "check_at": "1208925819614629174706176",
+      "locked_until": "1208925819614629174706176",
+      "status": "waiting"
+    },
+    "top": "0"
+  },
+  {
+    "cached": "0",
+    "channel": {
+      "locked_until": "1208925819614629174706176"
+    },
+    "minimum": "0",
+    "mode": "close",
+    "result": {
+      "status": "minimum_depth"
+    },
+    "top": "0"
+  },
+  {
+    "cached": "10",
+    "channel": {
+      "locked_until": "1208925819614629174706176"
+    },
+    "minimum": "0",
+    "mode": "close",
+    "result": {
+      "check_at": "10",
+      "locked_until": "10",
+      "status": "waiting"
+    },
+    "top": "0"
+  },
+  {
+    "cached": null,
+    "channel": {
+      "locked_until": "1208925819614629174706176"
+    },
+    "minimum": "1",
+    "mode": "close",
+    "result": {
+      "check_at": "1208925819614629174706177",
+      "locked_until": "1208925819614629174706176",
+      "status": "waiting"
+    },
+    "top": "0"
+  },
+  {
+    "cached": "0",
+    "channel": {
+      "locked_until": "1208925819614629174706176"
+    },
+    "minimum": "1",
+    "mode": "close",
+    "result": {
+      "check_at": "1",
+      "locked_until": "0",
+      "status": "waiting"
+    },
+    "top": "0"
+  },
+  {
+    "cached": "10",
+    "channel": {
+      "locked_until": "1208925819614629174706176"
+    },
+    "minimum": "1",
+    "mode": "close",
+    "result": {
+      "check_at": "11",
+      "locked_until": "10",
+      "status": "waiting"
+    },
+    "top": "0"
+  },
+  {
+    "cached": null,
+    "channel": {
+      "locked_until": "1208925819614629174706176"
+    },
+    "minimum": "3",
+    "mode": "close",
+    "result": {
+      "check_at": "1208925819614629174706179",
+      "locked_until": "1208925819614629174706176",
+      "status": "waiting"
+    },
+    "top": "0"
+  },
+  {
+    "cached": "0",
+    "channel": {
+      "locked_until": "1208925819614629174706176"
+    },
+    "minimum": "3",
+    "mode": "close",
+    "result": {
+      "check_at": "3",
+      "locked_until": "0",
+      "status": "waiting"
+    },
+    "top": "0"
+  },
+  {
+    "cached": "10",
+    "channel": {
+      "locked_until": "1208925819614629174706176"
+    },
+    "minimum": "3",
+    "mode": "close",
+    "result": {
+      "check_at": "13",
+      "locked_until": "10",
+      "status": "waiting"
+    },
+    "top": "0"
+  },
+  {
+    "cached": null,
+    "channel": {
+      "locked_until": "1208925819614629174706176"
+    },
+    "minimum": "1267650600228229401496703205376",
+    "mode": "close",
+    "result": {
+      "check_at": "1267651809154049016125877911552",
+      "locked_until": "1208925819614629174706176",
+      "status": "waiting"
+    },
+    "top": "0"
+  },
+  {
+    "cached": "0",
+    "channel": {
+      "locked_until": "1208925819614629174706176"
+    },
+    "minimum": "1267650600228229401496703205376",
+    "mode": "close",
+    "result": {
+      "check_at": "1267650600228229401496703205376",
+      "locked_until": "0",
+      "status": "waiting"
+    },
+    "top": "0"
+  },
+  {
+    "cached": "10",
+    "channel": {
+      "locked_until": "1208925819614629174706176"
+    },
+    "minimum": "1267650600228229401496703205376",
+    "mode": "close",
+    "result": {
+      "check_at": "1267650600228229401496703205386",
+      "locked_until": "10",
+      "status": "waiting"
+    },
+    "top": "0"
+  },
+  {
+    "cached": null,
+    "channel": null,
+    "minimum": "0",
+    "mode": "close",
+    "result": {
+      "check_at": "1",
+      "locked_until": "1",
+      "status": "waiting"
+    },
+    "top": "1"
+  },
+  {
+    "cached": "0",
+    "channel": null,
+    "minimum": "0",
+    "mode": "close",
+    "result": {
+      "status": "minimum_depth"
+    },
+    "top": "1"
+  },
+  {
+    "cached": "10",
+    "channel": null,
+    "minimum": "0",
+    "mode": "close",
+    "result": {
+      "check_at": "10",
+      "locked_until": "10",
+      "status": "waiting"
+    },
+    "top": "1"
+  },
+  {
+    "cached": null,
+    "channel": null,
+    "minimum": "1",
+    "mode": "close",
+    "result": {
+      "check_at": "2",
+      "locked_until": "1",
+      "status": "waiting"
+    },
+    "top": "1"
+  },
+  {
+    "cached": "0",
+    "channel": null,
+    "minimum": "1",
+    "mode": "close",
+    "result": {
+      "status": "minimum_depth"
+    },
+    "top": "1"
+  },
+  {
+    "cached": "10",
+    "channel": null,
+    "minimum": "1",
+    "mode": "close",
+    "result": {
+      "check_at": "11",
+      "locked_until": "10",
+      "status": "waiting"
+    },
+    "top": "1"
+  },
+  {
+    "cached": null,
+    "channel": null,
+    "minimum": "3",
+    "mode": "close",
+    "result": {
+      "check_at": "4",
+      "locked_until": "1",
+      "status": "waiting"
+    },
+    "top": "1"
+  },
+  {
+    "cached": "0",
+    "channel": null,
+    "minimum": "3",
+    "mode": "close",
+    "result": {
+      "check_at": "3",
+      "locked_until": "0",
+      "status": "waiting"
+    },
+    "top": "1"
+  },
+  {
+    "cached": "10",
+    "channel": null,
+    "minimum": "3",
+    "mode": "close",
+    "result": {
+      "check_at": "13",
+      "locked_until": "10",
+      "status": "waiting"
+    },
+    "top": "1"
+  },
+  {
+    "cached": null,
+    "channel": null,
+    "minimum": "1267650600228229401496703205376",
+    "mode": "close",
+    "result": {
+      "check_at": "1267650600228229401496703205377",
+      "locked_until": "1",
+      "status": "waiting"
+    },
+    "top": "1"
+  },
+  {
+    "cached": "0",
+    "channel": null,
+    "minimum": "1267650600228229401496703205376",
+    "mode": "close",
+    "result": {
+      "check_at": "1267650600228229401496703205376",
+      "locked_until": "0",
+      "status": "waiting"
+    },
+    "top": "1"
+  },
+  {
+    "cached": "10",
+    "channel": null,
+    "minimum": "1267650600228229401496703205376",
+    "mode": "close",
+    "result": {
+      "check_at": "1267650600228229401496703205386",
+      "locked_until": "10",
+      "status": "waiting"
+    },
+    "top": "1"
+  },
+  {
+    "cached": null,
+    "channel": {
+      "is_active": true
+    },
+    "minimum": "0",
+    "mode": "close",
+    "result": {
+      "status": "unchanged"
+    },
+    "top": "1"
+  },
+  {
+    "cached": "0",
+    "channel": {
+      "is_active": true
+    },
+    "minimum": "0",
+    "mode": "close",
+    "result": {
+      "status": "minimum_depth"
+    },
+    "top": "1"
+  },
+  {
+    "cached": "10",
+    "channel": {
+      "is_active": true
+    },
+    "minimum": "0",
+    "mode": "close",
+    "result": {
+      "check_at": "10",
+      "locked_until": "10",
+      "status": "waiting"
+    },
+    "top": "1"
+  },
+  {
+    "cached": null,
+    "channel": {
+      "is_active": true
+    },
+    "minimum": "1",
+    "mode": "close",
+    "result": {
+      "status": "unchanged"
+    },
+    "top": "1"
+  },
+  {
+    "cached": "0",
+    "channel": {
+      "is_active": true
+    },
+    "minimum": "1",
+    "mode": "close",
+    "result": {
+      "status": "minimum_depth"
+    },
+    "top": "1"
+  },
+  {
+    "cached": "10",
+    "channel": {
+      "is_active": true
+    },
+    "minimum": "1",
+    "mode": "close",
+    "result": {
+      "check_at": "11",
+      "locked_until": "10",
+      "status": "waiting"
+    },
+    "top": "1"
+  },
+  {
+    "cached": null,
+    "channel": {
+      "is_active": true
+    },
+    "minimum": "3",
+    "mode": "close",
+    "result": {
+      "status": "unchanged"
+    },
+    "top": "1"
+  },
+  {
+    "cached": "0",
+    "channel": {
+      "is_active": true
+    },
+    "minimum": "3",
+    "mode": "close",
+    "result": {
+      "check_at": "3",
+      "locked_until": "0",
+      "status": "waiting"
+    },
+    "top": "1"
+  },
+  {
+    "cached": "10",
+    "channel": {
+      "is_active": true
+    },
+    "minimum": "3",
+    "mode": "close",
+    "result": {
+      "check_at": "13",
+      "locked_until": "10",
+      "status": "waiting"
+    },
+    "top": "1"
+  },
+  {
+    "cached": null,
+    "channel": {
+      "is_active": true
+    },
+    "minimum": "1267650600228229401496703205376",
+    "mode": "close",
+    "result": {
+      "status": "unchanged"
+    },
+    "top": "1"
+  },
+  {
+    "cached": "0",
+    "channel": {
+      "is_active": true
+    },
+    "minimum": "1267650600228229401496703205376",
+    "mode": "close",
+    "result": {
+      "check_at": "1267650600228229401496703205376",
+      "locked_until": "0",
+      "status": "waiting"
+    },
+    "top": "1"
+  },
+  {
+    "cached": "10",
+    "channel": {
+      "is_active": true
+    },
+    "minimum": "1267650600228229401496703205376",
+    "mode": "close",
+    "result": {
+      "check_at": "1267650600228229401496703205386",
+      "locked_until": "10",
+      "status": "waiting"
+    },
+    "top": "1"
+  },
+  {
+    "cached": null,
+    "channel": {
+      "locked_until": "0"
+    },
+    "minimum": "0",
+    "mode": "close",
+    "result": {
+      "check_at": "0",
+      "locked_until": "0",
+      "status": "waiting"
+    },
+    "top": "1"
+  },
+  {
+    "cached": "0",
+    "channel": {
+      "locked_until": "0"
+    },
+    "minimum": "0",
+    "mode": "close",
+    "result": {
+      "status": "minimum_depth"
+    },
+    "top": "1"
+  },
+  {
+    "cached": "10",
+    "channel": {
+      "locked_until": "0"
+    },
+    "minimum": "0",
+    "mode": "close",
+    "result": {
+      "check_at": "10",
+      "locked_until": "10",
+      "status": "waiting"
+    },
+    "top": "1"
+  },
+  {
+    "cached": null,
+    "channel": {
+      "locked_until": "0"
+    },
+    "minimum": "1",
+    "mode": "close",
+    "result": {
+      "check_at": "1",
+      "locked_until": "0",
+      "status": "waiting"
+    },
+    "top": "1"
+  },
+  {
+    "cached": "0",
+    "channel": {
+      "locked_until": "0"
+    },
+    "minimum": "1",
+    "mode": "close",
+    "result": {
+      "status": "minimum_depth"
+    },
+    "top": "1"
+  },
+  {
+    "cached": "10",
+    "channel": {
+      "locked_until": "0"
+    },
+    "minimum": "1",
+    "mode": "close",
+    "result": {
+      "check_at": "11",
+      "locked_until": "10",
+      "status": "waiting"
+    },
+    "top": "1"
+  },
+  {
+    "cached": null,
+    "channel": {
+      "locked_until": "0"
+    },
+    "minimum": "3",
+    "mode": "close",
+    "result": {
+      "check_at": "3",
+      "locked_until": "0",
+      "status": "waiting"
+    },
+    "top": "1"
+  },
+  {
+    "cached": "0",
+    "channel": {
+      "locked_until": "0"
+    },
+    "minimum": "3",
+    "mode": "close",
+    "result": {
+      "check_at": "3",
+      "locked_until": "0",
+      "status": "waiting"
+    },
+    "top": "1"
+  },
+  {
+    "cached": "10",
+    "channel": {
+      "locked_until": "0"
+    },
+    "minimum": "3",
+    "mode": "close",
+    "result": {
+      "check_at": "13",
+      "locked_until": "10",
+      "status": "waiting"
+    },
+    "top": "1"
+  },
+  {
+    "cached": null,
+    "channel": {
+      "locked_until": "0"
+    },
+    "minimum": "1267650600228229401496703205376",
+    "mode": "close",
+    "result": {
+      "check_at": "1267650600228229401496703205376",
+      "locked_until": "0",
+      "status": "waiting"
+    },
+    "top": "1"
+  },
+  {
+    "cached": "0",
+    "channel": {
+      "locked_until": "0"
+    },
+    "minimum": "1267650600228229401496703205376",
+    "mode": "close",
+    "result": {
+      "check_at": "1267650600228229401496703205376",
+      "locked_until": "0",
+      "status": "waiting"
+    },
+    "top": "1"
+  },
+  {
+    "cached": "10",
+    "channel": {
+      "locked_until": "0"
+    },
+    "minimum": "1267650600228229401496703205376",
+    "mode": "close",
+    "result": {
+      "check_at": "1267650600228229401496703205386",
+      "locked_until": "10",
+      "status": "waiting"
+    },
+    "top": "1"
+  },
+  {
+    "cached": null,
+    "channel": {
+      "locked_until": "10"
+    },
+    "minimum": "0",
+    "mode": "close",
+    "result": {
+      "check_at": "10",
+      "locked_until": "10",
+      "status": "waiting"
+    },
+    "top": "1"
+  },
+  {
+    "cached": "0",
+    "channel": {
+      "locked_until": "10"
+    },
+    "minimum": "0",
+    "mode": "close",
+    "result": {
+      "status": "minimum_depth"
+    },
+    "top": "1"
+  },
+  {
+    "cached": "10",
+    "channel": {
+      "locked_until": "10"
+    },
+    "minimum": "0",
+    "mode": "close",
+    "result": {
+      "check_at": "10",
+      "locked_until": "10",
+      "status": "waiting"
+    },
+    "top": "1"
+  },
+  {
+    "cached": null,
+    "channel": {
+      "locked_until": "10"
+    },
+    "minimum": "1",
+    "mode": "close",
+    "result": {
+      "check_at": "11",
+      "locked_until": "10",
+      "status": "waiting"
+    },
+    "top": "1"
+  },
+  {
+    "cached": "0",
+    "channel": {
+      "locked_until": "10"
+    },
+    "minimum": "1",
+    "mode": "close",
+    "result": {
+      "status": "minimum_depth"
+    },
+    "top": "1"
+  },
+  {
+    "cached": "10",
+    "channel": {
+      "locked_until": "10"
+    },
+    "minimum": "1",
+    "mode": "close",
+    "result": {
+      "check_at": "11",
+      "locked_until": "10",
+      "status": "waiting"
+    },
+    "top": "1"
+  },
+  {
+    "cached": null,
+    "channel": {
+      "locked_until": "10"
+    },
+    "minimum": "3",
+    "mode": "close",
+    "result": {
+      "check_at": "13",
+      "locked_until": "10",
+      "status": "waiting"
+    },
+    "top": "1"
+  },
+  {
+    "cached": "0",
+    "channel": {
+      "locked_until": "10"
+    },
+    "minimum": "3",
+    "mode": "close",
+    "result": {
+      "check_at": "3",
+      "locked_until": "0",
+      "status": "waiting"
+    },
+    "top": "1"
+  },
+  {
+    "cached": "10",
+    "channel": {
+      "locked_until": "10"
+    },
+    "minimum": "3",
+    "mode": "close",
+    "result": {
+      "check_at": "13",
+      "locked_until": "10",
+      "status": "waiting"
+    },
+    "top": "1"
+  },
+  {
+    "cached": null,
+    "channel": {
+      "locked_until": "10"
+    },
+    "minimum": "1267650600228229401496703205376",
+    "mode": "close",
+    "result": {
+      "check_at": "1267650600228229401496703205386",
+      "locked_until": "10",
+      "status": "waiting"
+    },
+    "top": "1"
+  },
+  {
+    "cached": "0",
+    "channel": {
+      "locked_until": "10"
+    },
+    "minimum": "1267650600228229401496703205376",
+    "mode": "close",
+    "result": {
+      "check_at": "1267650600228229401496703205376",
+      "locked_until": "0",
+      "status": "waiting"
+    },
+    "top": "1"
+  },
+  {
+    "cached": "10",
+    "channel": {
+      "locked_until": "10"
+    },
+    "minimum": "1267650600228229401496703205376",
+    "mode": "close",
+    "result": {
+      "check_at": "1267650600228229401496703205386",
+      "locked_until": "10",
+      "status": "waiting"
+    },
+    "top": "1"
+  },
+  {
+    "cached": null,
+    "channel": {
+      "locked_until": "1208925819614629174706176"
+    },
+    "minimum": "0",
+    "mode": "close",
+    "result": {
+      "check_at": "1208925819614629174706176",
+      "locked_until": "1208925819614629174706176",
+      "status": "waiting"
+    },
+    "top": "1"
+  },
+  {
+    "cached": "0",
+    "channel": {
+      "locked_until": "1208925819614629174706176"
+    },
+    "minimum": "0",
+    "mode": "close",
+    "result": {
+      "status": "minimum_depth"
+    },
+    "top": "1"
+  },
+  {
+    "cached": "10",
+    "channel": {
+      "locked_until": "1208925819614629174706176"
+    },
+    "minimum": "0",
+    "mode": "close",
+    "result": {
+      "check_at": "10",
+      "locked_until": "10",
+      "status": "waiting"
+    },
+    "top": "1"
+  },
+  {
+    "cached": null,
+    "channel": {
+      "locked_until": "1208925819614629174706176"
+    },
+    "minimum": "1",
+    "mode": "close",
+    "result": {
+      "check_at": "1208925819614629174706177",
+      "locked_until": "1208925819614629174706176",
+      "status": "waiting"
+    },
+    "top": "1"
+  },
+  {
+    "cached": "0",
+    "channel": {
+      "locked_until": "1208925819614629174706176"
+    },
+    "minimum": "1",
+    "mode": "close",
+    "result": {
+      "status": "minimum_depth"
+    },
+    "top": "1"
+  },
+  {
+    "cached": "10",
+    "channel": {
+      "locked_until": "1208925819614629174706176"
+    },
+    "minimum": "1",
+    "mode": "close",
+    "result": {
+      "check_at": "11",
+      "locked_until": "10",
+      "status": "waiting"
+    },
+    "top": "1"
+  },
+  {
+    "cached": null,
+    "channel": {
+      "locked_until": "1208925819614629174706176"
+    },
+    "minimum": "3",
+    "mode": "close",
+    "result": {
+      "check_at": "1208925819614629174706179",
+      "locked_until": "1208925819614629174706176",
+      "status": "waiting"
+    },
+    "top": "1"
+  },
+  {
+    "cached": "0",
+    "channel": {
+      "locked_until": "1208925819614629174706176"
+    },
+    "minimum": "3",
+    "mode": "close",
+    "result": {
+      "check_at": "3",
+      "locked_until": "0",
+      "status": "waiting"
+    },
+    "top": "1"
+  },
+  {
+    "cached": "10",
+    "channel": {
+      "locked_until": "1208925819614629174706176"
+    },
+    "minimum": "3",
+    "mode": "close",
+    "result": {
+      "check_at": "13",
+      "locked_until": "10",
+      "status": "waiting"
+    },
+    "top": "1"
+  },
+  {
+    "cached": null,
+    "channel": {
+      "locked_until": "1208925819614629174706176"
+    },
+    "minimum": "1267650600228229401496703205376",
+    "mode": "close",
+    "result": {
+      "check_at": "1267651809154049016125877911552",
+      "locked_until": "1208925819614629174706176",
+      "status": "waiting"
+    },
+    "top": "1"
+  },
+  {
+    "cached": "0",
+    "channel": {
+      "locked_until": "1208925819614629174706176"
+    },
+    "minimum": "1267650600228229401496703205376",
+    "mode": "close",
+    "result": {
+      "check_at": "1267650600228229401496703205376",
+      "locked_until": "0",
+      "status": "waiting"
+    },
+    "top": "1"
+  },
+  {
+    "cached": "10",
+    "channel": {
+      "locked_until": "1208925819614629174706176"
+    },
+    "minimum": "1267650600228229401496703205376",
+    "mode": "close",
+    "result": {
+      "check_at": "1267650600228229401496703205386",
+      "locked_until": "10",
+      "status": "waiting"
+    },
+    "top": "1"
+  },
+  {
+    "cached": null,
+    "channel": null,
+    "minimum": "0",
+    "mode": "close",
+    "result": {
+      "check_at": "10",
+      "locked_until": "10",
+      "status": "waiting"
+    },
+    "top": "10"
+  },
+  {
+    "cached": "0",
+    "channel": null,
+    "minimum": "0",
+    "mode": "close",
+    "result": {
+      "status": "minimum_depth"
+    },
+    "top": "10"
+  },
+  {
+    "cached": "10",
+    "channel": null,
+    "minimum": "0",
+    "mode": "close",
+    "result": {
+      "status": "minimum_depth"
+    },
+    "top": "10"
+  },
+  {
+    "cached": null,
+    "channel": null,
+    "minimum": "1",
+    "mode": "close",
+    "result": {
+      "check_at": "11",
+      "locked_until": "10",
+      "status": "waiting"
+    },
+    "top": "10"
+  },
+  {
+    "cached": "0",
+    "channel": null,
+    "minimum": "1",
+    "mode": "close",
+    "result": {
+      "status": "minimum_depth"
+    },
+    "top": "10"
+  },
+  {
+    "cached": "10",
+    "channel": null,
+    "minimum": "1",
+    "mode": "close",
+    "result": {
+      "check_at": "11",
+      "locked_until": "10",
+      "status": "waiting"
+    },
+    "top": "10"
+  },
+  {
+    "cached": null,
+    "channel": null,
+    "minimum": "3",
+    "mode": "close",
+    "result": {
+      "check_at": "13",
+      "locked_until": "10",
+      "status": "waiting"
+    },
+    "top": "10"
+  },
+  {
+    "cached": "0",
+    "channel": null,
+    "minimum": "3",
+    "mode": "close",
+    "result": {
+      "status": "minimum_depth"
+    },
+    "top": "10"
+  },
+  {
+    "cached": "10",
+    "channel": null,
+    "minimum": "3",
+    "mode": "close",
+    "result": {
+      "check_at": "13",
+      "locked_until": "10",
+      "status": "waiting"
+    },
+    "top": "10"
+  },
+  {
+    "cached": null,
+    "channel": null,
+    "minimum": "1267650600228229401496703205376",
+    "mode": "close",
+    "result": {
+      "check_at": "1267650600228229401496703205386",
+      "locked_until": "10",
+      "status": "waiting"
+    },
+    "top": "10"
+  },
+  {
+    "cached": "0",
+    "channel": null,
+    "minimum": "1267650600228229401496703205376",
+    "mode": "close",
+    "result": {
+      "check_at": "1267650600228229401496703205376",
+      "locked_until": "0",
+      "status": "waiting"
+    },
+    "top": "10"
+  },
+  {
+    "cached": "10",
+    "channel": null,
+    "minimum": "1267650600228229401496703205376",
+    "mode": "close",
+    "result": {
+      "check_at": "1267650600228229401496703205386",
+      "locked_until": "10",
+      "status": "waiting"
+    },
+    "top": "10"
+  },
+  {
+    "cached": null,
+    "channel": {
+      "is_active": true
+    },
+    "minimum": "0",
+    "mode": "close",
+    "result": {
+      "status": "unchanged"
+    },
+    "top": "10"
+  },
+  {
+    "cached": "0",
+    "channel": {
+      "is_active": true
+    },
+    "minimum": "0",
+    "mode": "close",
+    "result": {
+      "status": "minimum_depth"
+    },
+    "top": "10"
+  },
+  {
+    "cached": "10",
+    "channel": {
+      "is_active": true
+    },
+    "minimum": "0",
+    "mode": "close",
+    "result": {
+      "status": "minimum_depth"
+    },
+    "top": "10"
+  },
+  {
+    "cached": null,
+    "channel": {
+      "is_active": true
+    },
+    "minimum": "1",
+    "mode": "close",
+    "result": {
+      "status": "unchanged"
+    },
+    "top": "10"
+  },
+  {
+    "cached": "0",
+    "channel": {
+      "is_active": true
+    },
+    "minimum": "1",
+    "mode": "close",
+    "result": {
+      "status": "minimum_depth"
+    },
+    "top": "10"
+  },
+  {
+    "cached": "10",
+    "channel": {
+      "is_active": true
+    },
+    "minimum": "1",
+    "mode": "close",
+    "result": {
+      "check_at": "11",
+      "locked_until": "10",
+      "status": "waiting"
+    },
+    "top": "10"
+  },
+  {
+    "cached": null,
+    "channel": {
+      "is_active": true
+    },
+    "minimum": "3",
+    "mode": "close",
+    "result": {
+      "status": "unchanged"
+    },
+    "top": "10"
+  },
+  {
+    "cached": "0",
+    "channel": {
+      "is_active": true
+    },
+    "minimum": "3",
+    "mode": "close",
+    "result": {
+      "status": "minimum_depth"
+    },
+    "top": "10"
+  },
+  {
+    "cached": "10",
+    "channel": {
+      "is_active": true
+    },
+    "minimum": "3",
+    "mode": "close",
+    "result": {
+      "check_at": "13",
+      "locked_until": "10",
+      "status": "waiting"
+    },
+    "top": "10"
+  },
+  {
+    "cached": null,
+    "channel": {
+      "is_active": true
+    },
+    "minimum": "1267650600228229401496703205376",
+    "mode": "close",
+    "result": {
+      "status": "unchanged"
+    },
+    "top": "10"
+  },
+  {
+    "cached": "0",
+    "channel": {
+      "is_active": true
+    },
+    "minimum": "1267650600228229401496703205376",
+    "mode": "close",
+    "result": {
+      "check_at": "1267650600228229401496703205376",
+      "locked_until": "0",
+      "status": "waiting"
+    },
+    "top": "10"
+  },
+  {
+    "cached": "10",
+    "channel": {
+      "is_active": true
+    },
+    "minimum": "1267650600228229401496703205376",
+    "mode": "close",
+    "result": {
+      "check_at": "1267650600228229401496703205386",
+      "locked_until": "10",
+      "status": "waiting"
+    },
+    "top": "10"
+  },
+  {
+    "cached": null,
+    "channel": {
+      "locked_until": "0"
+    },
+    "minimum": "0",
+    "mode": "close",
+    "result": {
+      "check_at": "0",
+      "locked_until": "0",
+      "status": "waiting"
+    },
+    "top": "10"
+  },
+  {
+    "cached": "0",
+    "channel": {
+      "locked_until": "0"
+    },
+    "minimum": "0",
+    "mode": "close",
+    "result": {
+      "status": "minimum_depth"
+    },
+    "top": "10"
+  },
+  {
+    "cached": "10",
+    "channel": {
+      "locked_until": "0"
+    },
+    "minimum": "0",
+    "mode": "close",
+    "result": {
+      "status": "minimum_depth"
+    },
+    "top": "10"
+  },
+  {
+    "cached": null,
+    "channel": {
+      "locked_until": "0"
+    },
+    "minimum": "1",
+    "mode": "close",
+    "result": {
+      "check_at": "1",
+      "locked_until": "0",
+      "status": "waiting"
+    },
+    "top": "10"
+  },
+  {
+    "cached": "0",
+    "channel": {
+      "locked_until": "0"
+    },
+    "minimum": "1",
+    "mode": "close",
+    "result": {
+      "status": "minimum_depth"
+    },
+    "top": "10"
+  },
+  {
+    "cached": "10",
+    "channel": {
+      "locked_until": "0"
+    },
+    "minimum": "1",
+    "mode": "close",
+    "result": {
+      "check_at": "11",
+      "locked_until": "10",
+      "status": "waiting"
+    },
+    "top": "10"
+  },
+  {
+    "cached": null,
+    "channel": {
+      "locked_until": "0"
+    },
+    "minimum": "3",
+    "mode": "close",
+    "result": {
+      "check_at": "3",
+      "locked_until": "0",
+      "status": "waiting"
+    },
+    "top": "10"
+  },
+  {
+    "cached": "0",
+    "channel": {
+      "locked_until": "0"
+    },
+    "minimum": "3",
+    "mode": "close",
+    "result": {
+      "status": "minimum_depth"
+    },
+    "top": "10"
+  },
+  {
+    "cached": "10",
+    "channel": {
+      "locked_until": "0"
+    },
+    "minimum": "3",
+    "mode": "close",
+    "result": {
+      "check_at": "13",
+      "locked_until": "10",
+      "status": "waiting"
+    },
+    "top": "10"
+  },
+  {
+    "cached": null,
+    "channel": {
+      "locked_until": "0"
+    },
+    "minimum": "1267650600228229401496703205376",
+    "mode": "close",
+    "result": {
+      "check_at": "1267650600228229401496703205376",
+      "locked_until": "0",
+      "status": "waiting"
+    },
+    "top": "10"
+  },
+  {
+    "cached": "0",
+    "channel": {
+      "locked_until": "0"
+    },
+    "minimum": "1267650600228229401496703205376",
+    "mode": "close",
+    "result": {
+      "check_at": "1267650600228229401496703205376",
+      "locked_until": "0",
+      "status": "waiting"
+    },
+    "top": "10"
+  },
+  {
+    "cached": "10",
+    "channel": {
+      "locked_until": "0"
+    },
+    "minimum": "1267650600228229401496703205376",
+    "mode": "close",
+    "result": {
+      "check_at": "1267650600228229401496703205386",
+      "locked_until": "10",
+      "status": "waiting"
+    },
+    "top": "10"
+  },
+  {
+    "cached": null,
+    "channel": {
+      "locked_until": "10"
+    },
+    "minimum": "0",
+    "mode": "close",
+    "result": {
+      "check_at": "10",
+      "locked_until": "10",
+      "status": "waiting"
+    },
+    "top": "10"
+  },
+  {
+    "cached": "0",
+    "channel": {
+      "locked_until": "10"
+    },
+    "minimum": "0",
+    "mode": "close",
+    "result": {
+      "status": "minimum_depth"
+    },
+    "top": "10"
+  },
+  {
+    "cached": "10",
+    "channel": {
+      "locked_until": "10"
+    },
+    "minimum": "0",
+    "mode": "close",
+    "result": {
+      "status": "minimum_depth"
+    },
+    "top": "10"
+  },
+  {
+    "cached": null,
+    "channel": {
+      "locked_until": "10"
+    },
+    "minimum": "1",
+    "mode": "close",
+    "result": {
+      "check_at": "11",
+      "locked_until": "10",
+      "status": "waiting"
+    },
+    "top": "10"
+  },
+  {
+    "cached": "0",
+    "channel": {
+      "locked_until": "10"
+    },
+    "minimum": "1",
+    "mode": "close",
+    "result": {
+      "status": "minimum_depth"
+    },
+    "top": "10"
+  },
+  {
+    "cached": "10",
+    "channel": {
+      "locked_until": "10"
+    },
+    "minimum": "1",
+    "mode": "close",
+    "result": {
+      "check_at": "11",
+      "locked_until": "10",
+      "status": "waiting"
+    },
+    "top": "10"
+  },
+  {
+    "cached": null,
+    "channel": {
+      "locked_until": "10"
+    },
+    "minimum": "3",
+    "mode": "close",
+    "result": {
+      "check_at": "13",
+      "locked_until": "10",
+      "status": "waiting"
+    },
+    "top": "10"
+  },
+  {
+    "cached": "0",
+    "channel": {
+      "locked_until": "10"
+    },
+    "minimum": "3",
+    "mode": "close",
+    "result": {
+      "status": "minimum_depth"
+    },
+    "top": "10"
+  },
+  {
+    "cached": "10",
+    "channel": {
+      "locked_until": "10"
+    },
+    "minimum": "3",
+    "mode": "close",
+    "result": {
+      "check_at": "13",
+      "locked_until": "10",
+      "status": "waiting"
+    },
+    "top": "10"
+  },
+  {
+    "cached": null,
+    "channel": {
+      "locked_until": "10"
+    },
+    "minimum": "1267650600228229401496703205376",
+    "mode": "close",
+    "result": {
+      "check_at": "1267650600228229401496703205386",
+      "locked_until": "10",
+      "status": "waiting"
+    },
+    "top": "10"
+  },
+  {
+    "cached": "0",
+    "channel": {
+      "locked_until": "10"
+    },
+    "minimum": "1267650600228229401496703205376",
+    "mode": "close",
+    "result": {
+      "check_at": "1267650600228229401496703205376",
+      "locked_until": "0",
+      "status": "waiting"
+    },
+    "top": "10"
+  },
+  {
+    "cached": "10",
+    "channel": {
+      "locked_until": "10"
+    },
+    "minimum": "1267650600228229401496703205376",
+    "mode": "close",
+    "result": {
+      "check_at": "1267650600228229401496703205386",
+      "locked_until": "10",
+      "status": "waiting"
+    },
+    "top": "10"
+  },
+  {
+    "cached": null,
+    "channel": {
+      "locked_until": "1208925819614629174706176"
+    },
+    "minimum": "0",
+    "mode": "close",
+    "result": {
+      "check_at": "1208925819614629174706176",
+      "locked_until": "1208925819614629174706176",
+      "status": "waiting"
+    },
+    "top": "10"
+  },
+  {
+    "cached": "0",
+    "channel": {
+      "locked_until": "1208925819614629174706176"
+    },
+    "minimum": "0",
+    "mode": "close",
+    "result": {
+      "status": "minimum_depth"
+    },
+    "top": "10"
+  },
+  {
+    "cached": "10",
+    "channel": {
+      "locked_until": "1208925819614629174706176"
+    },
+    "minimum": "0",
+    "mode": "close",
+    "result": {
+      "status": "minimum_depth"
+    },
+    "top": "10"
+  },
+  {
+    "cached": null,
+    "channel": {
+      "locked_until": "1208925819614629174706176"
+    },
+    "minimum": "1",
+    "mode": "close",
+    "result": {
+      "check_at": "1208925819614629174706177",
+      "locked_until": "1208925819614629174706176",
+      "status": "waiting"
+    },
+    "top": "10"
+  },
+  {
+    "cached": "0",
+    "channel": {
+      "locked_until": "1208925819614629174706176"
+    },
+    "minimum": "1",
+    "mode": "close",
+    "result": {
+      "status": "minimum_depth"
+    },
+    "top": "10"
+  },
+  {
+    "cached": "10",
+    "channel": {
+      "locked_until": "1208925819614629174706176"
+    },
+    "minimum": "1",
+    "mode": "close",
+    "result": {
+      "check_at": "11",
+      "locked_until": "10",
+      "status": "waiting"
+    },
+    "top": "10"
+  },
+  {
+    "cached": null,
+    "channel": {
+      "locked_until": "1208925819614629174706176"
+    },
+    "minimum": "3",
+    "mode": "close",
+    "result": {
+      "check_at": "1208925819614629174706179",
+      "locked_until": "1208925819614629174706176",
+      "status": "waiting"
+    },
+    "top": "10"
+  },
+  {
+    "cached": "0",
+    "channel": {
+      "locked_until": "1208925819614629174706176"
+    },
+    "minimum": "3",
+    "mode": "close",
+    "result": {
+      "status": "minimum_depth"
+    },
+    "top": "10"
+  },
+  {
+    "cached": "10",
+    "channel": {
+      "locked_until": "1208925819614629174706176"
+    },
+    "minimum": "3",
+    "mode": "close",
+    "result": {
+      "check_at": "13",
+      "locked_until": "10",
+      "status": "waiting"
+    },
+    "top": "10"
+  },
+  {
+    "cached": null,
+    "channel": {
+      "locked_until": "1208925819614629174706176"
+    },
+    "minimum": "1267650600228229401496703205376",
+    "mode": "close",
+    "result": {
+      "check_at": "1267651809154049016125877911552",
+      "locked_until": "1208925819614629174706176",
+      "status": "waiting"
+    },
+    "top": "10"
+  },
+  {
+    "cached": "0",
+    "channel": {
+      "locked_until": "1208925819614629174706176"
+    },
+    "minimum": "1267650600228229401496703205376",
+    "mode": "close",
+    "result": {
+      "check_at": "1267650600228229401496703205376",
+      "locked_until": "0",
+      "status": "waiting"
+    },
+    "top": "10"
+  },
+  {
+    "cached": "10",
+    "channel": {
+      "locked_until": "1208925819614629174706176"
+    },
+    "minimum": "1267650600228229401496703205376",
+    "mode": "close",
+    "result": {
+      "check_at": "1267650600228229401496703205386",
+      "locked_until": "10",
+      "status": "waiting"
+    },
+    "top": "10"
+  },
+  {
+    "cached": null,
+    "channel": null,
+    "minimum": "0",
+    "mode": "close",
+    "result": {
+      "check_at": "11",
+      "locked_until": "11",
+      "status": "waiting"
+    },
+    "top": "11"
+  },
+  {
+    "cached": "0",
+    "channel": null,
+    "minimum": "0",
+    "mode": "close",
+    "result": {
+      "status": "minimum_depth"
+    },
+    "top": "11"
+  },
+  {
+    "cached": "10",
+    "channel": null,
+    "minimum": "0",
+    "mode": "close",
+    "result": {
+      "status": "minimum_depth"
+    },
+    "top": "11"
+  },
+  {
+    "cached": null,
+    "channel": null,
+    "minimum": "1",
+    "mode": "close",
+    "result": {
+      "check_at": "12",
+      "locked_until": "11",
+      "status": "waiting"
+    },
+    "top": "11"
+  },
+  {
+    "cached": "0",
+    "channel": null,
+    "minimum": "1",
+    "mode": "close",
+    "result": {
+      "status": "minimum_depth"
+    },
+    "top": "11"
+  },
+  {
+    "cached": "10",
+    "channel": null,
+    "minimum": "1",
+    "mode": "close",
+    "result": {
+      "status": "minimum_depth"
+    },
+    "top": "11"
+  },
+  {
+    "cached": null,
+    "channel": null,
+    "minimum": "3",
+    "mode": "close",
+    "result": {
+      "check_at": "14",
+      "locked_until": "11",
+      "status": "waiting"
+    },
+    "top": "11"
+  },
+  {
+    "cached": "0",
+    "channel": null,
+    "minimum": "3",
+    "mode": "close",
+    "result": {
+      "status": "minimum_depth"
+    },
+    "top": "11"
+  },
+  {
+    "cached": "10",
+    "channel": null,
+    "minimum": "3",
+    "mode": "close",
+    "result": {
+      "check_at": "13",
+      "locked_until": "10",
+      "status": "waiting"
+    },
+    "top": "11"
+  },
+  {
+    "cached": null,
+    "channel": null,
+    "minimum": "1267650600228229401496703205376",
+    "mode": "close",
+    "result": {
+      "check_at": "1267650600228229401496703205387",
+      "locked_until": "11",
+      "status": "waiting"
+    },
+    "top": "11"
+  },
+  {
+    "cached": "0",
+    "channel": null,
+    "minimum": "1267650600228229401496703205376",
+    "mode": "close",
+    "result": {
+      "check_at": "1267650600228229401496703205376",
+      "locked_until": "0",
+      "status": "waiting"
+    },
+    "top": "11"
+  },
+  {
+    "cached": "10",
+    "channel": null,
+    "minimum": "1267650600228229401496703205376",
+    "mode": "close",
+    "result": {
+      "check_at": "1267650600228229401496703205386",
+      "locked_until": "10",
+      "status": "waiting"
+    },
+    "top": "11"
+  },
+  {
+    "cached": null,
+    "channel": {
+      "is_active": true
+    },
+    "minimum": "0",
+    "mode": "close",
+    "result": {
+      "status": "unchanged"
+    },
+    "top": "11"
+  },
+  {
+    "cached": "0",
+    "channel": {
+      "is_active": true
+    },
+    "minimum": "0",
+    "mode": "close",
+    "result": {
+      "status": "minimum_depth"
+    },
+    "top": "11"
+  },
+  {
+    "cached": "10",
+    "channel": {
+      "is_active": true
+    },
+    "minimum": "0",
+    "mode": "close",
+    "result": {
+      "status": "minimum_depth"
+    },
+    "top": "11"
+  },
+  {
+    "cached": null,
+    "channel": {
+      "is_active": true
+    },
+    "minimum": "1",
+    "mode": "close",
+    "result": {
+      "status": "unchanged"
+    },
+    "top": "11"
+  },
+  {
+    "cached": "0",
+    "channel": {
+      "is_active": true
+    },
+    "minimum": "1",
+    "mode": "close",
+    "result": {
+      "status": "minimum_depth"
+    },
+    "top": "11"
+  },
+  {
+    "cached": "10",
+    "channel": {
+      "is_active": true
+    },
+    "minimum": "1",
+    "mode": "close",
+    "result": {
+      "status": "minimum_depth"
+    },
+    "top": "11"
+  },
+  {
+    "cached": null,
+    "channel": {
+      "is_active": true
+    },
+    "minimum": "3",
+    "mode": "close",
+    "result": {
+      "status": "unchanged"
+    },
+    "top": "11"
+  },
+  {
+    "cached": "0",
+    "channel": {
+      "is_active": true
+    },
+    "minimum": "3",
+    "mode": "close",
+    "result": {
+      "status": "minimum_depth"
+    },
+    "top": "11"
+  },
+  {
+    "cached": "10",
+    "channel": {
+      "is_active": true
+    },
+    "minimum": "3",
+    "mode": "close",
+    "result": {
+      "check_at": "13",
+      "locked_until": "10",
+      "status": "waiting"
+    },
+    "top": "11"
+  },
+  {
+    "cached": null,
+    "channel": {
+      "is_active": true
+    },
+    "minimum": "1267650600228229401496703205376",
+    "mode": "close",
+    "result": {
+      "status": "unchanged"
+    },
+    "top": "11"
+  },
+  {
+    "cached": "0",
+    "channel": {
+      "is_active": true
+    },
+    "minimum": "1267650600228229401496703205376",
+    "mode": "close",
+    "result": {
+      "check_at": "1267650600228229401496703205376",
+      "locked_until": "0",
+      "status": "waiting"
+    },
+    "top": "11"
+  },
+  {
+    "cached": "10",
+    "channel": {
+      "is_active": true
+    },
+    "minimum": "1267650600228229401496703205376",
+    "mode": "close",
+    "result": {
+      "check_at": "1267650600228229401496703205386",
+      "locked_until": "10",
+      "status": "waiting"
+    },
+    "top": "11"
+  },
+  {
+    "cached": null,
+    "channel": {
+      "locked_until": "0"
+    },
+    "minimum": "0",
+    "mode": "close",
+    "result": {
+      "check_at": "0",
+      "locked_until": "0",
+      "status": "waiting"
+    },
+    "top": "11"
+  },
+  {
+    "cached": "0",
+    "channel": {
+      "locked_until": "0"
+    },
+    "minimum": "0",
+    "mode": "close",
+    "result": {
+      "status": "minimum_depth"
+    },
+    "top": "11"
+  },
+  {
+    "cached": "10",
+    "channel": {
+      "locked_until": "0"
+    },
+    "minimum": "0",
+    "mode": "close",
+    "result": {
+      "status": "minimum_depth"
+    },
+    "top": "11"
+  },
+  {
+    "cached": null,
+    "channel": {
+      "locked_until": "0"
+    },
+    "minimum": "1",
+    "mode": "close",
+    "result": {
+      "check_at": "1",
+      "locked_until": "0",
+      "status": "waiting"
+    },
+    "top": "11"
+  },
+  {
+    "cached": "0",
+    "channel": {
+      "locked_until": "0"
+    },
+    "minimum": "1",
+    "mode": "close",
+    "result": {
+      "status": "minimum_depth"
+    },
+    "top": "11"
+  },
+  {
+    "cached": "10",
+    "channel": {
+      "locked_until": "0"
+    },
+    "minimum": "1",
+    "mode": "close",
+    "result": {
+      "status": "minimum_depth"
+    },
+    "top": "11"
+  },
+  {
+    "cached": null,
+    "channel": {
+      "locked_until": "0"
+    },
+    "minimum": "3",
+    "mode": "close",
+    "result": {
+      "check_at": "3",
+      "locked_until": "0",
+      "status": "waiting"
+    },
+    "top": "11"
+  },
+  {
+    "cached": "0",
+    "channel": {
+      "locked_until": "0"
+    },
+    "minimum": "3",
+    "mode": "close",
+    "result": {
+      "status": "minimum_depth"
+    },
+    "top": "11"
+  },
+  {
+    "cached": "10",
+    "channel": {
+      "locked_until": "0"
+    },
+    "minimum": "3",
+    "mode": "close",
+    "result": {
+      "check_at": "13",
+      "locked_until": "10",
+      "status": "waiting"
+    },
+    "top": "11"
+  },
+  {
+    "cached": null,
+    "channel": {
+      "locked_until": "0"
+    },
+    "minimum": "1267650600228229401496703205376",
+    "mode": "close",
+    "result": {
+      "check_at": "1267650600228229401496703205376",
+      "locked_until": "0",
+      "status": "waiting"
+    },
+    "top": "11"
+  },
+  {
+    "cached": "0",
+    "channel": {
+      "locked_until": "0"
+    },
+    "minimum": "1267650600228229401496703205376",
+    "mode": "close",
+    "result": {
+      "check_at": "1267650600228229401496703205376",
+      "locked_until": "0",
+      "status": "waiting"
+    },
+    "top": "11"
+  },
+  {
+    "cached": "10",
+    "channel": {
+      "locked_until": "0"
+    },
+    "minimum": "1267650600228229401496703205376",
+    "mode": "close",
+    "result": {
+      "check_at": "1267650600228229401496703205386",
+      "locked_until": "10",
+      "status": "waiting"
+    },
+    "top": "11"
+  },
+  {
+    "cached": null,
+    "channel": {
+      "locked_until": "10"
+    },
+    "minimum": "0",
+    "mode": "close",
+    "result": {
+      "check_at": "10",
+      "locked_until": "10",
+      "status": "waiting"
+    },
+    "top": "11"
+  },
+  {
+    "cached": "0",
+    "channel": {
+      "locked_until": "10"
+    },
+    "minimum": "0",
+    "mode": "close",
+    "result": {
+      "status": "minimum_depth"
+    },
+    "top": "11"
+  },
+  {
+    "cached": "10",
+    "channel": {
+      "locked_until": "10"
+    },
+    "minimum": "0",
+    "mode": "close",
+    "result": {
+      "status": "minimum_depth"
+    },
+    "top": "11"
+  },
+  {
+    "cached": null,
+    "channel": {
+      "locked_until": "10"
+    },
+    "minimum": "1",
+    "mode": "close",
+    "result": {
+      "check_at": "11",
+      "locked_until": "10",
+      "status": "waiting"
+    },
+    "top": "11"
+  },
+  {
+    "cached": "0",
+    "channel": {
+      "locked_until": "10"
+    },
+    "minimum": "1",
+    "mode": "close",
+    "result": {
+      "status": "minimum_depth"
+    },
+    "top": "11"
+  },
+  {
+    "cached": "10",
+    "channel": {
+      "locked_until": "10"
+    },
+    "minimum": "1",
+    "mode": "close",
+    "result": {
+      "status": "minimum_depth"
+    },
+    "top": "11"
+  },
+  {
+    "cached": null,
+    "channel": {
+      "locked_until": "10"
+    },
+    "minimum": "3",
+    "mode": "close",
+    "result": {
+      "check_at": "13",
+      "locked_until": "10",
+      "status": "waiting"
+    },
+    "top": "11"
+  },
+  {
+    "cached": "0",
+    "channel": {
+      "locked_until": "10"
+    },
+    "minimum": "3",
+    "mode": "close",
+    "result": {
+      "status": "minimum_depth"
+    },
+    "top": "11"
+  },
+  {
+    "cached": "10",
+    "channel": {
+      "locked_until": "10"
+    },
+    "minimum": "3",
+    "mode": "close",
+    "result": {
+      "check_at": "13",
+      "locked_until": "10",
+      "status": "waiting"
+    },
+    "top": "11"
+  },
+  {
+    "cached": null,
+    "channel": {
+      "locked_until": "10"
+    },
+    "minimum": "1267650600228229401496703205376",
+    "mode": "close",
+    "result": {
+      "check_at": "1267650600228229401496703205386",
+      "locked_until": "10",
+      "status": "waiting"
+    },
+    "top": "11"
+  },
+  {
+    "cached": "0",
+    "channel": {
+      "locked_until": "10"
+    },
+    "minimum": "1267650600228229401496703205376",
+    "mode": "close",
+    "result": {
+      "check_at": "1267650600228229401496703205376",
+      "locked_until": "0",
+      "status": "waiting"
+    },
+    "top": "11"
+  },
+  {
+    "cached": "10",
+    "channel": {
+      "locked_until": "10"
+    },
+    "minimum": "1267650600228229401496703205376",
+    "mode": "close",
+    "result": {
+      "check_at": "1267650600228229401496703205386",
+      "locked_until": "10",
+      "status": "waiting"
+    },
+    "top": "11"
+  },
+  {
+    "cached": null,
+    "channel": {
+      "locked_until": "1208925819614629174706176"
+    },
+    "minimum": "0",
+    "mode": "close",
+    "result": {
+      "check_at": "1208925819614629174706176",
+      "locked_until": "1208925819614629174706176",
+      "status": "waiting"
+    },
+    "top": "11"
+  },
+  {
+    "cached": "0",
+    "channel": {
+      "locked_until": "1208925819614629174706176"
+    },
+    "minimum": "0",
+    "mode": "close",
+    "result": {
+      "status": "minimum_depth"
+    },
+    "top": "11"
+  },
+  {
+    "cached": "10",
+    "channel": {
+      "locked_until": "1208925819614629174706176"
+    },
+    "minimum": "0",
+    "mode": "close",
+    "result": {
+      "status": "minimum_depth"
+    },
+    "top": "11"
+  },
+  {
+    "cached": null,
+    "channel": {
+      "locked_until": "1208925819614629174706176"
+    },
+    "minimum": "1",
+    "mode": "close",
+    "result": {
+      "check_at": "1208925819614629174706177",
+      "locked_until": "1208925819614629174706176",
+      "status": "waiting"
+    },
+    "top": "11"
+  },
+  {
+    "cached": "0",
+    "channel": {
+      "locked_until": "1208925819614629174706176"
+    },
+    "minimum": "1",
+    "mode": "close",
+    "result": {
+      "status": "minimum_depth"
+    },
+    "top": "11"
+  },
+  {
+    "cached": "10",
+    "channel": {
+      "locked_until": "1208925819614629174706176"
+    },
+    "minimum": "1",
+    "mode": "close",
+    "result": {
+      "status": "minimum_depth"
+    },
+    "top": "11"
+  },
+  {
+    "cached": null,
+    "channel": {
+      "locked_until": "1208925819614629174706176"
+    },
+    "minimum": "3",
+    "mode": "close",
+    "result": {
+      "check_at": "1208925819614629174706179",
+      "locked_until": "1208925819614629174706176",
+      "status": "waiting"
+    },
+    "top": "11"
+  },
+  {
+    "cached": "0",
+    "channel": {
+      "locked_until": "1208925819614629174706176"
+    },
+    "minimum": "3",
+    "mode": "close",
+    "result": {
+      "status": "minimum_depth"
+    },
+    "top": "11"
+  },
+  {
+    "cached": "10",
+    "channel": {
+      "locked_until": "1208925819614629174706176"
+    },
+    "minimum": "3",
+    "mode": "close",
+    "result": {
+      "check_at": "13",
+      "locked_until": "10",
+      "status": "waiting"
+    },
+    "top": "11"
+  },
+  {
+    "cached": null,
+    "channel": {
+      "locked_until": "1208925819614629174706176"
+    },
+    "minimum": "1267650600228229401496703205376",
+    "mode": "close",
+    "result": {
+      "check_at": "1267651809154049016125877911552",
+      "locked_until": "1208925819614629174706176",
+      "status": "waiting"
+    },
+    "top": "11"
+  },
+  {
+    "cached": "0",
+    "channel": {
+      "locked_until": "1208925819614629174706176"
+    },
+    "minimum": "1267650600228229401496703205376",
+    "mode": "close",
+    "result": {
+      "check_at": "1267650600228229401496703205376",
+      "locked_until": "0",
+      "status": "waiting"
+    },
+    "top": "11"
+  },
+  {
+    "cached": "10",
+    "channel": {
+      "locked_until": "1208925819614629174706176"
+    },
+    "minimum": "1267650600228229401496703205376",
+    "mode": "close",
+    "result": {
+      "check_at": "1267650600228229401496703205386",
+      "locked_until": "10",
+      "status": "waiting"
+    },
+    "top": "11"
+  },
+  {
+    "cached": null,
+    "channel": null,
+    "minimum": "0",
+    "mode": "close",
+    "result": {
+      "check_at": "1208925819614629174706176",
+      "locked_until": "1208925819614629174706176",
+      "status": "waiting"
+    },
+    "top": "1208925819614629174706176"
+  },
+  {
+    "cached": "0",
+    "channel": null,
+    "minimum": "0",
+    "mode": "close",
+    "result": {
+      "status": "minimum_depth"
+    },
+    "top": "1208925819614629174706176"
+  },
+  {
+    "cached": "10",
+    "channel": null,
+    "minimum": "0",
+    "mode": "close",
+    "result": {
+      "status": "minimum_depth"
+    },
+    "top": "1208925819614629174706176"
+  },
+  {
+    "cached": null,
+    "channel": null,
+    "minimum": "1",
+    "mode": "close",
+    "result": {
+      "check_at": "1208925819614629174706177",
+      "locked_until": "1208925819614629174706176",
+      "status": "waiting"
+    },
+    "top": "1208925819614629174706176"
+  },
+  {
+    "cached": "0",
+    "channel": null,
+    "minimum": "1",
+    "mode": "close",
+    "result": {
+      "status": "minimum_depth"
+    },
+    "top": "1208925819614629174706176"
+  },
+  {
+    "cached": "10",
+    "channel": null,
+    "minimum": "1",
+    "mode": "close",
+    "result": {
+      "status": "minimum_depth"
+    },
+    "top": "1208925819614629174706176"
+  },
+  {
+    "cached": null,
+    "channel": null,
+    "minimum": "3",
+    "mode": "close",
+    "result": {
+      "check_at": "1208925819614629174706179",
+      "locked_until": "1208925819614629174706176",
+      "status": "waiting"
+    },
+    "top": "1208925819614629174706176"
+  },
+  {
+    "cached": "0",
+    "channel": null,
+    "minimum": "3",
+    "mode": "close",
+    "result": {
+      "status": "minimum_depth"
+    },
+    "top": "1208925819614629174706176"
+  },
+  {
+    "cached": "10",
+    "channel": null,
+    "minimum": "3",
+    "mode": "close",
+    "result": {
+      "status": "minimum_depth"
+    },
+    "top": "1208925819614629174706176"
+  },
+  {
+    "cached": null,
+    "channel": null,
+    "minimum": "1267650600228229401496703205376",
+    "mode": "close",
+    "result": {
+      "check_at": "1267651809154049016125877911552",
+      "locked_until": "1208925819614629174706176",
+      "status": "waiting"
+    },
+    "top": "1208925819614629174706176"
+  },
+  {
+    "cached": "0",
+    "channel": null,
+    "minimum": "1267650600228229401496703205376",
+    "mode": "close",
+    "result": {
+      "check_at": "1267650600228229401496703205376",
+      "locked_until": "0",
+      "status": "waiting"
+    },
+    "top": "1208925819614629174706176"
+  },
+  {
+    "cached": "10",
+    "channel": null,
+    "minimum": "1267650600228229401496703205376",
+    "mode": "close",
+    "result": {
+      "check_at": "1267650600228229401496703205386",
+      "locked_until": "10",
+      "status": "waiting"
+    },
+    "top": "1208925819614629174706176"
+  },
+  {
+    "cached": null,
+    "channel": {
+      "is_active": true
+    },
+    "minimum": "0",
+    "mode": "close",
+    "result": {
+      "status": "unchanged"
+    },
+    "top": "1208925819614629174706176"
+  },
+  {
+    "cached": "0",
+    "channel": {
+      "is_active": true
+    },
+    "minimum": "0",
+    "mode": "close",
+    "result": {
+      "status": "minimum_depth"
+    },
+    "top": "1208925819614629174706176"
+  },
+  {
+    "cached": "10",
+    "channel": {
+      "is_active": true
+    },
+    "minimum": "0",
+    "mode": "close",
+    "result": {
+      "status": "minimum_depth"
+    },
+    "top": "1208925819614629174706176"
+  },
+  {
+    "cached": null,
+    "channel": {
+      "is_active": true
+    },
+    "minimum": "1",
+    "mode": "close",
+    "result": {
+      "status": "unchanged"
+    },
+    "top": "1208925819614629174706176"
+  },
+  {
+    "cached": "0",
+    "channel": {
+      "is_active": true
+    },
+    "minimum": "1",
+    "mode": "close",
+    "result": {
+      "status": "minimum_depth"
+    },
+    "top": "1208925819614629174706176"
+  },
+  {
+    "cached": "10",
+    "channel": {
+      "is_active": true
+    },
+    "minimum": "1",
+    "mode": "close",
+    "result": {
+      "status": "minimum_depth"
+    },
+    "top": "1208925819614629174706176"
+  },
+  {
+    "cached": null,
+    "channel": {
+      "is_active": true
+    },
+    "minimum": "3",
+    "mode": "close",
+    "result": {
+      "status": "unchanged"
+    },
+    "top": "1208925819614629174706176"
+  },
+  {
+    "cached": "0",
+    "channel": {
+      "is_active": true
+    },
+    "minimum": "3",
+    "mode": "close",
+    "result": {
+      "status": "minimum_depth"
+    },
+    "top": "1208925819614629174706176"
+  },
+  {
+    "cached": "10",
+    "channel": {
+      "is_active": true
+    },
+    "minimum": "3",
+    "mode": "close",
+    "result": {
+      "status": "minimum_depth"
+    },
+    "top": "1208925819614629174706176"
+  },
+  {
+    "cached": null,
+    "channel": {
+      "is_active": true
+    },
+    "minimum": "1267650600228229401496703205376",
+    "mode": "close",
+    "result": {
+      "status": "unchanged"
+    },
+    "top": "1208925819614629174706176"
+  },
+  {
+    "cached": "0",
+    "channel": {
+      "is_active": true
+    },
+    "minimum": "1267650600228229401496703205376",
+    "mode": "close",
+    "result": {
+      "check_at": "1267650600228229401496703205376",
+      "locked_until": "0",
+      "status": "waiting"
+    },
+    "top": "1208925819614629174706176"
+  },
+  {
+    "cached": "10",
+    "channel": {
+      "is_active": true
+    },
+    "minimum": "1267650600228229401496703205376",
+    "mode": "close",
+    "result": {
+      "check_at": "1267650600228229401496703205386",
+      "locked_until": "10",
+      "status": "waiting"
+    },
+    "top": "1208925819614629174706176"
+  },
+  {
+    "cached": null,
+    "channel": {
+      "locked_until": "0"
+    },
+    "minimum": "0",
+    "mode": "close",
+    "result": {
+      "check_at": "0",
+      "locked_until": "0",
+      "status": "waiting"
+    },
+    "top": "1208925819614629174706176"
+  },
+  {
+    "cached": "0",
+    "channel": {
+      "locked_until": "0"
+    },
+    "minimum": "0",
+    "mode": "close",
+    "result": {
+      "status": "minimum_depth"
+    },
+    "top": "1208925819614629174706176"
+  },
+  {
+    "cached": "10",
+    "channel": {
+      "locked_until": "0"
+    },
+    "minimum": "0",
+    "mode": "close",
+    "result": {
+      "status": "minimum_depth"
+    },
+    "top": "1208925819614629174706176"
+  },
+  {
+    "cached": null,
+    "channel": {
+      "locked_until": "0"
+    },
+    "minimum": "1",
+    "mode": "close",
+    "result": {
+      "check_at": "1",
+      "locked_until": "0",
+      "status": "waiting"
+    },
+    "top": "1208925819614629174706176"
+  },
+  {
+    "cached": "0",
+    "channel": {
+      "locked_until": "0"
+    },
+    "minimum": "1",
+    "mode": "close",
+    "result": {
+      "status": "minimum_depth"
+    },
+    "top": "1208925819614629174706176"
+  },
+  {
+    "cached": "10",
+    "channel": {
+      "locked_until": "0"
+    },
+    "minimum": "1",
+    "mode": "close",
+    "result": {
+      "status": "minimum_depth"
+    },
+    "top": "1208925819614629174706176"
+  },
+  {
+    "cached": null,
+    "channel": {
+      "locked_until": "0"
+    },
+    "minimum": "3",
+    "mode": "close",
+    "result": {
+      "check_at": "3",
+      "locked_until": "0",
+      "status": "waiting"
+    },
+    "top": "1208925819614629174706176"
+  },
+  {
+    "cached": "0",
+    "channel": {
+      "locked_until": "0"
+    },
+    "minimum": "3",
+    "mode": "close",
+    "result": {
+      "status": "minimum_depth"
+    },
+    "top": "1208925819614629174706176"
+  },
+  {
+    "cached": "10",
+    "channel": {
+      "locked_until": "0"
+    },
+    "minimum": "3",
+    "mode": "close",
+    "result": {
+      "status": "minimum_depth"
+    },
+    "top": "1208925819614629174706176"
+  },
+  {
+    "cached": null,
+    "channel": {
+      "locked_until": "0"
+    },
+    "minimum": "1267650600228229401496703205376",
+    "mode": "close",
+    "result": {
+      "check_at": "1267650600228229401496703205376",
+      "locked_until": "0",
+      "status": "waiting"
+    },
+    "top": "1208925819614629174706176"
+  },
+  {
+    "cached": "0",
+    "channel": {
+      "locked_until": "0"
+    },
+    "minimum": "1267650600228229401496703205376",
+    "mode": "close",
+    "result": {
+      "check_at": "1267650600228229401496703205376",
+      "locked_until": "0",
+      "status": "waiting"
+    },
+    "top": "1208925819614629174706176"
+  },
+  {
+    "cached": "10",
+    "channel": {
+      "locked_until": "0"
+    },
+    "minimum": "1267650600228229401496703205376",
+    "mode": "close",
+    "result": {
+      "check_at": "1267650600228229401496703205386",
+      "locked_until": "10",
+      "status": "waiting"
+    },
+    "top": "1208925819614629174706176"
+  },
+  {
+    "cached": null,
+    "channel": {
+      "locked_until": "10"
+    },
+    "minimum": "0",
+    "mode": "close",
+    "result": {
+      "check_at": "10",
+      "locked_until": "10",
+      "status": "waiting"
+    },
+    "top": "1208925819614629174706176"
+  },
+  {
+    "cached": "0",
+    "channel": {
+      "locked_until": "10"
+    },
+    "minimum": "0",
+    "mode": "close",
+    "result": {
+      "status": "minimum_depth"
+    },
+    "top": "1208925819614629174706176"
+  },
+  {
+    "cached": "10",
+    "channel": {
+      "locked_until": "10"
+    },
+    "minimum": "0",
+    "mode": "close",
+    "result": {
+      "status": "minimum_depth"
+    },
+    "top": "1208925819614629174706176"
+  },
+  {
+    "cached": null,
+    "channel": {
+      "locked_until": "10"
+    },
+    "minimum": "1",
+    "mode": "close",
+    "result": {
+      "check_at": "11",
+      "locked_until": "10",
+      "status": "waiting"
+    },
+    "top": "1208925819614629174706176"
+  },
+  {
+    "cached": "0",
+    "channel": {
+      "locked_until": "10"
+    },
+    "minimum": "1",
+    "mode": "close",
+    "result": {
+      "status": "minimum_depth"
+    },
+    "top": "1208925819614629174706176"
+  },
+  {
+    "cached": "10",
+    "channel": {
+      "locked_until": "10"
+    },
+    "minimum": "1",
+    "mode": "close",
+    "result": {
+      "status": "minimum_depth"
+    },
+    "top": "1208925819614629174706176"
+  },
+  {
+    "cached": null,
+    "channel": {
+      "locked_until": "10"
+    },
+    "minimum": "3",
+    "mode": "close",
+    "result": {
+      "check_at": "13",
+      "locked_until": "10",
+      "status": "waiting"
+    },
+    "top": "1208925819614629174706176"
+  },
+  {
+    "cached": "0",
+    "channel": {
+      "locked_until": "10"
+    },
+    "minimum": "3",
+    "mode": "close",
+    "result": {
+      "status": "minimum_depth"
+    },
+    "top": "1208925819614629174706176"
+  },
+  {
+    "cached": "10",
+    "channel": {
+      "locked_until": "10"
+    },
+    "minimum": "3",
+    "mode": "close",
+    "result": {
+      "status": "minimum_depth"
+    },
+    "top": "1208925819614629174706176"
+  },
+  {
+    "cached": null,
+    "channel": {
+      "locked_until": "10"
+    },
+    "minimum": "1267650600228229401496703205376",
+    "mode": "close",
+    "result": {
+      "check_at": "1267650600228229401496703205386",
+      "locked_until": "10",
+      "status": "waiting"
+    },
+    "top": "1208925819614629174706176"
+  },
+  {
+    "cached": "0",
+    "channel": {
+      "locked_until": "10"
+    },
+    "minimum": "1267650600228229401496703205376",
+    "mode": "close",
+    "result": {
+      "check_at": "1267650600228229401496703205376",
+      "locked_until": "0",
+      "status": "waiting"
+    },
+    "top": "1208925819614629174706176"
+  },
+  {
+    "cached": "10",
+    "channel": {
+      "locked_until": "10"
+    },
+    "minimum": "1267650600228229401496703205376",
+    "mode": "close",
+    "result": {
+      "check_at": "1267650600228229401496703205386",
+      "locked_until": "10",
+      "status": "waiting"
+    },
+    "top": "1208925819614629174706176"
+  },
+  {
+    "cached": null,
+    "channel": {
+      "locked_until": "1208925819614629174706176"
+    },
+    "minimum": "0",
+    "mode": "close",
+    "result": {
+      "check_at": "1208925819614629174706176",
+      "locked_until": "1208925819614629174706176",
+      "status": "waiting"
+    },
+    "top": "1208925819614629174706176"
+  },
+  {
+    "cached": "0",
+    "channel": {
+      "locked_until": "1208925819614629174706176"
+    },
+    "minimum": "0",
+    "mode": "close",
+    "result": {
+      "status": "minimum_depth"
+    },
+    "top": "1208925819614629174706176"
+  },
+  {
+    "cached": "10",
+    "channel": {
+      "locked_until": "1208925819614629174706176"
+    },
+    "minimum": "0",
+    "mode": "close",
+    "result": {
+      "status": "minimum_depth"
+    },
+    "top": "1208925819614629174706176"
+  },
+  {
+    "cached": null,
+    "channel": {
+      "locked_until": "1208925819614629174706176"
+    },
+    "minimum": "1",
+    "mode": "close",
+    "result": {
+      "check_at": "1208925819614629174706177",
+      "locked_until": "1208925819614629174706176",
+      "status": "waiting"
+    },
+    "top": "1208925819614629174706176"
+  },
+  {
+    "cached": "0",
+    "channel": {
+      "locked_until": "1208925819614629174706176"
+    },
+    "minimum": "1",
+    "mode": "close",
+    "result": {
+      "status": "minimum_depth"
+    },
+    "top": "1208925819614629174706176"
+  },
+  {
+    "cached": "10",
+    "channel": {
+      "locked_until": "1208925819614629174706176"
+    },
+    "minimum": "1",
+    "mode": "close",
+    "result": {
+      "status": "minimum_depth"
+    },
+    "top": "1208925819614629174706176"
+  },
+  {
+    "cached": null,
+    "channel": {
+      "locked_until": "1208925819614629174706176"
+    },
+    "minimum": "3",
+    "mode": "close",
+    "result": {
+      "check_at": "1208925819614629174706179",
+      "locked_until": "1208925819614629174706176",
+      "status": "waiting"
+    },
+    "top": "1208925819614629174706176"
+  },
+  {
+    "cached": "0",
+    "channel": {
+      "locked_until": "1208925819614629174706176"
+    },
+    "minimum": "3",
+    "mode": "close",
+    "result": {
+      "status": "minimum_depth"
+    },
+    "top": "1208925819614629174706176"
+  },
+  {
+    "cached": "10",
+    "channel": {
+      "locked_until": "1208925819614629174706176"
+    },
+    "minimum": "3",
+    "mode": "close",
+    "result": {
+      "status": "minimum_depth"
+    },
+    "top": "1208925819614629174706176"
+  },
+  {
+    "cached": null,
+    "channel": {
+      "locked_until": "1208925819614629174706176"
+    },
+    "minimum": "1267650600228229401496703205376",
+    "mode": "close",
+    "result": {
+      "check_at": "1267651809154049016125877911552",
+      "locked_until": "1208925819614629174706176",
+      "status": "waiting"
+    },
+    "top": "1208925819614629174706176"
+  },
+  {
+    "cached": "0",
+    "channel": {
+      "locked_until": "1208925819614629174706176"
+    },
+    "minimum": "1267650600228229401496703205376",
+    "mode": "close",
+    "result": {
+      "check_at": "1267650600228229401496703205376",
+      "locked_until": "0",
+      "status": "waiting"
+    },
+    "top": "1208925819614629174706176"
+  },
+  {
+    "cached": "10",
+    "channel": {
+      "locked_until": "1208925819614629174706176"
+    },
+    "minimum": "1267650600228229401496703205376",
+    "mode": "close",
+    "result": {
+      "check_at": "1267650600228229401496703205386",
+      "locked_until": "10",
+      "status": "waiting"
+    },
+    "top": "1208925819614629174706176"
+  },
+  {
+    "cached": null,
+    "channel": null,
+    "minimum": "0",
+    "mode": "unlock",
+    "result": {
+      "status": "native:case_clause"
+    },
+    "top": "0"
+  },
+  {
+    "cached": "0",
+    "channel": null,
+    "minimum": "0",
+    "mode": "unlock",
+    "result": {
+      "status": "native:case_clause"
+    },
+    "top": "0"
+  },
+  {
+    "cached": "10",
+    "channel": null,
+    "minimum": "0",
+    "mode": "unlock",
+    "result": {
+      "status": "native:case_clause"
+    },
+    "top": "0"
+  },
+  {
+    "cached": null,
+    "channel": null,
+    "minimum": "1",
+    "mode": "unlock",
+    "result": {
+      "status": "native:case_clause"
+    },
+    "top": "0"
+  },
+  {
+    "cached": "0",
+    "channel": null,
+    "minimum": "1",
+    "mode": "unlock",
+    "result": {
+      "status": "native:case_clause"
+    },
+    "top": "0"
+  },
+  {
+    "cached": "10",
+    "channel": null,
+    "minimum": "1",
+    "mode": "unlock",
+    "result": {
+      "status": "native:case_clause"
+    },
+    "top": "0"
+  },
+  {
+    "cached": null,
+    "channel": null,
+    "minimum": "3",
+    "mode": "unlock",
+    "result": {
+      "status": "native:case_clause"
+    },
+    "top": "0"
+  },
+  {
+    "cached": "0",
+    "channel": null,
+    "minimum": "3",
+    "mode": "unlock",
+    "result": {
+      "status": "native:case_clause"
+    },
+    "top": "0"
+  },
+  {
+    "cached": "10",
+    "channel": null,
+    "minimum": "3",
+    "mode": "unlock",
+    "result": {
+      "status": "native:case_clause"
+    },
+    "top": "0"
+  },
+  {
+    "cached": null,
+    "channel": null,
+    "minimum": "1267650600228229401496703205376",
+    "mode": "unlock",
+    "result": {
+      "status": "native:case_clause"
+    },
+    "top": "0"
+  },
+  {
+    "cached": "0",
+    "channel": null,
+    "minimum": "1267650600228229401496703205376",
+    "mode": "unlock",
+    "result": {
+      "status": "native:case_clause"
+    },
+    "top": "0"
+  },
+  {
+    "cached": "10",
+    "channel": null,
+    "minimum": "1267650600228229401496703205376",
+    "mode": "unlock",
+    "result": {
+      "status": "native:case_clause"
+    },
+    "top": "0"
+  },
+  {
+    "cached": null,
+    "channel": {
+      "is_active": true
+    },
+    "minimum": "0",
+    "mode": "unlock",
+    "result": {
+      "status": "native:case_clause"
+    },
+    "top": "0"
+  },
+  {
+    "cached": "0",
+    "channel": {
+      "is_active": true
+    },
+    "minimum": "0",
+    "mode": "unlock",
+    "result": {
+      "status": "native:case_clause"
+    },
+    "top": "0"
+  },
+  {
+    "cached": "10",
+    "channel": {
+      "is_active": true
+    },
+    "minimum": "0",
+    "mode": "unlock",
+    "result": {
+      "status": "native:case_clause"
+    },
+    "top": "0"
+  },
+  {
+    "cached": null,
+    "channel": {
+      "is_active": true
+    },
+    "minimum": "1",
+    "mode": "unlock",
+    "result": {
+      "status": "native:case_clause"
+    },
+    "top": "0"
+  },
+  {
+    "cached": "0",
+    "channel": {
+      "is_active": true
+    },
+    "minimum": "1",
+    "mode": "unlock",
+    "result": {
+      "status": "native:case_clause"
+    },
+    "top": "0"
+  },
+  {
+    "cached": "10",
+    "channel": {
+      "is_active": true
+    },
+    "minimum": "1",
+    "mode": "unlock",
+    "result": {
+      "status": "native:case_clause"
+    },
+    "top": "0"
+  },
+  {
+    "cached": null,
+    "channel": {
+      "is_active": true
+    },
+    "minimum": "3",
+    "mode": "unlock",
+    "result": {
+      "status": "native:case_clause"
+    },
+    "top": "0"
+  },
+  {
+    "cached": "0",
+    "channel": {
+      "is_active": true
+    },
+    "minimum": "3",
+    "mode": "unlock",
+    "result": {
+      "status": "native:case_clause"
+    },
+    "top": "0"
+  },
+  {
+    "cached": "10",
+    "channel": {
+      "is_active": true
+    },
+    "minimum": "3",
+    "mode": "unlock",
+    "result": {
+      "status": "native:case_clause"
+    },
+    "top": "0"
+  },
+  {
+    "cached": null,
+    "channel": {
+      "is_active": true
+    },
+    "minimum": "1267650600228229401496703205376",
+    "mode": "unlock",
+    "result": {
+      "status": "native:case_clause"
+    },
+    "top": "0"
+  },
+  {
+    "cached": "0",
+    "channel": {
+      "is_active": true
+    },
+    "minimum": "1267650600228229401496703205376",
+    "mode": "unlock",
+    "result": {
+      "status": "native:case_clause"
+    },
+    "top": "0"
+  },
+  {
+    "cached": "10",
+    "channel": {
+      "is_active": true
+    },
+    "minimum": "1267650600228229401496703205376",
+    "mode": "unlock",
+    "result": {
+      "status": "native:case_clause"
+    },
+    "top": "0"
+  },
+  {
+    "cached": null,
+    "channel": {
+      "locked_until": "0"
+    },
+    "minimum": "0",
+    "mode": "unlock",
+    "result": {
+      "status": "unlocked"
+    },
+    "top": "0"
+  },
+  {
+    "cached": "0",
+    "channel": {
+      "locked_until": "0"
+    },
+    "minimum": "0",
+    "mode": "unlock",
+    "result": {
+      "status": "unlocked"
+    },
+    "top": "0"
+  },
+  {
+    "cached": "10",
+    "channel": {
+      "locked_until": "0"
+    },
+    "minimum": "0",
+    "mode": "unlock",
+    "result": {
+      "status": "unlocked"
+    },
+    "top": "0"
+  },
+  {
+    "cached": null,
+    "channel": {
+      "locked_until": "0"
+    },
+    "minimum": "1",
+    "mode": "unlock",
+    "result": {
+      "status": "unlocked"
+    },
+    "top": "0"
+  },
+  {
+    "cached": "0",
+    "channel": {
+      "locked_until": "0"
+    },
+    "minimum": "1",
+    "mode": "unlock",
+    "result": {
+      "status": "unlocked"
+    },
+    "top": "0"
+  },
+  {
+    "cached": "10",
+    "channel": {
+      "locked_until": "0"
+    },
+    "minimum": "1",
+    "mode": "unlock",
+    "result": {
+      "status": "unlocked"
+    },
+    "top": "0"
+  },
+  {
+    "cached": null,
+    "channel": {
+      "locked_until": "0"
+    },
+    "minimum": "3",
+    "mode": "unlock",
+    "result": {
+      "status": "unlocked"
+    },
+    "top": "0"
+  },
+  {
+    "cached": "0",
+    "channel": {
+      "locked_until": "0"
+    },
+    "minimum": "3",
+    "mode": "unlock",
+    "result": {
+      "status": "unlocked"
+    },
+    "top": "0"
+  },
+  {
+    "cached": "10",
+    "channel": {
+      "locked_until": "0"
+    },
+    "minimum": "3",
+    "mode": "unlock",
+    "result": {
+      "status": "unlocked"
+    },
+    "top": "0"
+  },
+  {
+    "cached": null,
+    "channel": {
+      "locked_until": "0"
+    },
+    "minimum": "1267650600228229401496703205376",
+    "mode": "unlock",
+    "result": {
+      "status": "unlocked"
+    },
+    "top": "0"
+  },
+  {
+    "cached": "0",
+    "channel": {
+      "locked_until": "0"
+    },
+    "minimum": "1267650600228229401496703205376",
+    "mode": "unlock",
+    "result": {
+      "status": "unlocked"
+    },
+    "top": "0"
+  },
+  {
+    "cached": "10",
+    "channel": {
+      "locked_until": "0"
+    },
+    "minimum": "1267650600228229401496703205376",
+    "mode": "unlock",
+    "result": {
+      "status": "unlocked"
+    },
+    "top": "0"
+  },
+  {
+    "cached": null,
+    "channel": {
+      "locked_until": "10"
+    },
+    "minimum": "0",
+    "mode": "unlock",
+    "result": {
+      "check_at": "11",
+      "locked_until": null,
+      "status": "waiting"
+    },
+    "top": "0"
+  },
+  {
+    "cached": "0",
+    "channel": {
+      "locked_until": "10"
+    },
+    "minimum": "0",
+    "mode": "unlock",
+    "result": {
+      "check_at": "11",
+      "locked_until": "0",
+      "status": "waiting"
+    },
+    "top": "0"
+  },
+  {
+    "cached": "10",
+    "channel": {
+      "locked_until": "10"
+    },
+    "minimum": "0",
+    "mode": "unlock",
+    "result": {
+      "check_at": "11",
+      "locked_until": "10",
+      "status": "waiting"
+    },
+    "top": "0"
+  },
+  {
+    "cached": null,
+    "channel": {
+      "locked_until": "10"
+    },
+    "minimum": "1",
+    "mode": "unlock",
+    "result": {
+      "check_at": "11",
+      "locked_until": null,
+      "status": "waiting"
+    },
+    "top": "0"
+  },
+  {
+    "cached": "0",
+    "channel": {
+      "locked_until": "10"
+    },
+    "minimum": "1",
+    "mode": "unlock",
+    "result": {
+      "check_at": "11",
+      "locked_until": "0",
+      "status": "waiting"
+    },
+    "top": "0"
+  },
+  {
+    "cached": "10",
+    "channel": {
+      "locked_until": "10"
+    },
+    "minimum": "1",
+    "mode": "unlock",
+    "result": {
+      "check_at": "11",
+      "locked_until": "10",
+      "status": "waiting"
+    },
+    "top": "0"
+  },
+  {
+    "cached": null,
+    "channel": {
+      "locked_until": "10"
+    },
+    "minimum": "3",
+    "mode": "unlock",
+    "result": {
+      "check_at": "11",
+      "locked_until": null,
+      "status": "waiting"
+    },
+    "top": "0"
+  },
+  {
+    "cached": "0",
+    "channel": {
+      "locked_until": "10"
+    },
+    "minimum": "3",
+    "mode": "unlock",
+    "result": {
+      "check_at": "11",
+      "locked_until": "0",
+      "status": "waiting"
+    },
+    "top": "0"
+  },
+  {
+    "cached": "10",
+    "channel": {
+      "locked_until": "10"
+    },
+    "minimum": "3",
+    "mode": "unlock",
+    "result": {
+      "check_at": "11",
+      "locked_until": "10",
+      "status": "waiting"
+    },
+    "top": "0"
+  },
+  {
+    "cached": null,
+    "channel": {
+      "locked_until": "10"
+    },
+    "minimum": "1267650600228229401496703205376",
+    "mode": "unlock",
+    "result": {
+      "check_at": "11",
+      "locked_until": null,
+      "status": "waiting"
+    },
+    "top": "0"
+  },
+  {
+    "cached": "0",
+    "channel": {
+      "locked_until": "10"
+    },
+    "minimum": "1267650600228229401496703205376",
+    "mode": "unlock",
+    "result": {
+      "check_at": "11",
+      "locked_until": "0",
+      "status": "waiting"
+    },
+    "top": "0"
+  },
+  {
+    "cached": "10",
+    "channel": {
+      "locked_until": "10"
+    },
+    "minimum": "1267650600228229401496703205376",
+    "mode": "unlock",
+    "result": {
+      "check_at": "11",
+      "locked_until": "10",
+      "status": "waiting"
+    },
+    "top": "0"
+  },
+  {
+    "cached": null,
+    "channel": {
+      "locked_until": "1208925819614629174706176"
+    },
+    "minimum": "0",
+    "mode": "unlock",
+    "result": {
+      "check_at": "1208925819614629174706177",
+      "locked_until": null,
+      "status": "waiting"
+    },
+    "top": "0"
+  },
+  {
+    "cached": "0",
+    "channel": {
+      "locked_until": "1208925819614629174706176"
+    },
+    "minimum": "0",
+    "mode": "unlock",
+    "result": {
+      "check_at": "1208925819614629174706177",
+      "locked_until": "0",
+      "status": "waiting"
+    },
+    "top": "0"
+  },
+  {
+    "cached": "10",
+    "channel": {
+      "locked_until": "1208925819614629174706176"
+    },
+    "minimum": "0",
+    "mode": "unlock",
+    "result": {
+      "check_at": "1208925819614629174706177",
+      "locked_until": "10",
+      "status": "waiting"
+    },
+    "top": "0"
+  },
+  {
+    "cached": null,
+    "channel": {
+      "locked_until": "1208925819614629174706176"
+    },
+    "minimum": "1",
+    "mode": "unlock",
+    "result": {
+      "check_at": "1208925819614629174706177",
+      "locked_until": null,
+      "status": "waiting"
+    },
+    "top": "0"
+  },
+  {
+    "cached": "0",
+    "channel": {
+      "locked_until": "1208925819614629174706176"
+    },
+    "minimum": "1",
+    "mode": "unlock",
+    "result": {
+      "check_at": "1208925819614629174706177",
+      "locked_until": "0",
+      "status": "waiting"
+    },
+    "top": "0"
+  },
+  {
+    "cached": "10",
+    "channel": {
+      "locked_until": "1208925819614629174706176"
+    },
+    "minimum": "1",
+    "mode": "unlock",
+    "result": {
+      "check_at": "1208925819614629174706177",
+      "locked_until": "10",
+      "status": "waiting"
+    },
+    "top": "0"
+  },
+  {
+    "cached": null,
+    "channel": {
+      "locked_until": "1208925819614629174706176"
+    },
+    "minimum": "3",
+    "mode": "unlock",
+    "result": {
+      "check_at": "1208925819614629174706177",
+      "locked_until": null,
+      "status": "waiting"
+    },
+    "top": "0"
+  },
+  {
+    "cached": "0",
+    "channel": {
+      "locked_until": "1208925819614629174706176"
+    },
+    "minimum": "3",
+    "mode": "unlock",
+    "result": {
+      "check_at": "1208925819614629174706177",
+      "locked_until": "0",
+      "status": "waiting"
+    },
+    "top": "0"
+  },
+  {
+    "cached": "10",
+    "channel": {
+      "locked_until": "1208925819614629174706176"
+    },
+    "minimum": "3",
+    "mode": "unlock",
+    "result": {
+      "check_at": "1208925819614629174706177",
+      "locked_until": "10",
+      "status": "waiting"
+    },
+    "top": "0"
+  },
+  {
+    "cached": null,
+    "channel": {
+      "locked_until": "1208925819614629174706176"
+    },
+    "minimum": "1267650600228229401496703205376",
+    "mode": "unlock",
+    "result": {
+      "check_at": "1208925819614629174706177",
+      "locked_until": null,
+      "status": "waiting"
+    },
+    "top": "0"
+  },
+  {
+    "cached": "0",
+    "channel": {
+      "locked_until": "1208925819614629174706176"
+    },
+    "minimum": "1267650600228229401496703205376",
+    "mode": "unlock",
+    "result": {
+      "check_at": "1208925819614629174706177",
+      "locked_until": "0",
+      "status": "waiting"
+    },
+    "top": "0"
+  },
+  {
+    "cached": "10",
+    "channel": {
+      "locked_until": "1208925819614629174706176"
+    },
+    "minimum": "1267650600228229401496703205376",
+    "mode": "unlock",
+    "result": {
+      "check_at": "1208925819614629174706177",
+      "locked_until": "10",
+      "status": "waiting"
+    },
+    "top": "0"
+  },
+  {
+    "cached": null,
+    "channel": null,
+    "minimum": "0",
+    "mode": "unlock",
+    "result": {
+      "status": "native:case_clause"
+    },
+    "top": "1"
+  },
+  {
+    "cached": "0",
+    "channel": null,
+    "minimum": "0",
+    "mode": "unlock",
+    "result": {
+      "status": "native:case_clause"
+    },
+    "top": "1"
+  },
+  {
+    "cached": "10",
+    "channel": null,
+    "minimum": "0",
+    "mode": "unlock",
+    "result": {
+      "status": "native:case_clause"
+    },
+    "top": "1"
+  },
+  {
+    "cached": null,
+    "channel": null,
+    "minimum": "1",
+    "mode": "unlock",
+    "result": {
+      "status": "native:case_clause"
+    },
+    "top": "1"
+  },
+  {
+    "cached": "0",
+    "channel": null,
+    "minimum": "1",
+    "mode": "unlock",
+    "result": {
+      "status": "native:case_clause"
+    },
+    "top": "1"
+  },
+  {
+    "cached": "10",
+    "channel": null,
+    "minimum": "1",
+    "mode": "unlock",
+    "result": {
+      "status": "native:case_clause"
+    },
+    "top": "1"
+  },
+  {
+    "cached": null,
+    "channel": null,
+    "minimum": "3",
+    "mode": "unlock",
+    "result": {
+      "status": "native:case_clause"
+    },
+    "top": "1"
+  },
+  {
+    "cached": "0",
+    "channel": null,
+    "minimum": "3",
+    "mode": "unlock",
+    "result": {
+      "status": "native:case_clause"
+    },
+    "top": "1"
+  },
+  {
+    "cached": "10",
+    "channel": null,
+    "minimum": "3",
+    "mode": "unlock",
+    "result": {
+      "status": "native:case_clause"
+    },
+    "top": "1"
+  },
+  {
+    "cached": null,
+    "channel": null,
+    "minimum": "1267650600228229401496703205376",
+    "mode": "unlock",
+    "result": {
+      "status": "native:case_clause"
+    },
+    "top": "1"
+  },
+  {
+    "cached": "0",
+    "channel": null,
+    "minimum": "1267650600228229401496703205376",
+    "mode": "unlock",
+    "result": {
+      "status": "native:case_clause"
+    },
+    "top": "1"
+  },
+  {
+    "cached": "10",
+    "channel": null,
+    "minimum": "1267650600228229401496703205376",
+    "mode": "unlock",
+    "result": {
+      "status": "native:case_clause"
+    },
+    "top": "1"
+  },
+  {
+    "cached": null,
+    "channel": {
+      "is_active": true
+    },
+    "minimum": "0",
+    "mode": "unlock",
+    "result": {
+      "status": "native:case_clause"
+    },
+    "top": "1"
+  },
+  {
+    "cached": "0",
+    "channel": {
+      "is_active": true
+    },
+    "minimum": "0",
+    "mode": "unlock",
+    "result": {
+      "status": "native:case_clause"
+    },
+    "top": "1"
+  },
+  {
+    "cached": "10",
+    "channel": {
+      "is_active": true
+    },
+    "minimum": "0",
+    "mode": "unlock",
+    "result": {
+      "status": "native:case_clause"
+    },
+    "top": "1"
+  },
+  {
+    "cached": null,
+    "channel": {
+      "is_active": true
+    },
+    "minimum": "1",
+    "mode": "unlock",
+    "result": {
+      "status": "native:case_clause"
+    },
+    "top": "1"
+  },
+  {
+    "cached": "0",
+    "channel": {
+      "is_active": true
+    },
+    "minimum": "1",
+    "mode": "unlock",
+    "result": {
+      "status": "native:case_clause"
+    },
+    "top": "1"
+  },
+  {
+    "cached": "10",
+    "channel": {
+      "is_active": true
+    },
+    "minimum": "1",
+    "mode": "unlock",
+    "result": {
+      "status": "native:case_clause"
+    },
+    "top": "1"
+  },
+  {
+    "cached": null,
+    "channel": {
+      "is_active": true
+    },
+    "minimum": "3",
+    "mode": "unlock",
+    "result": {
+      "status": "native:case_clause"
+    },
+    "top": "1"
+  },
+  {
+    "cached": "0",
+    "channel": {
+      "is_active": true
+    },
+    "minimum": "3",
+    "mode": "unlock",
+    "result": {
+      "status": "native:case_clause"
+    },
+    "top": "1"
+  },
+  {
+    "cached": "10",
+    "channel": {
+      "is_active": true
+    },
+    "minimum": "3",
+    "mode": "unlock",
+    "result": {
+      "status": "native:case_clause"
+    },
+    "top": "1"
+  },
+  {
+    "cached": null,
+    "channel": {
+      "is_active": true
+    },
+    "minimum": "1267650600228229401496703205376",
+    "mode": "unlock",
+    "result": {
+      "status": "native:case_clause"
+    },
+    "top": "1"
+  },
+  {
+    "cached": "0",
+    "channel": {
+      "is_active": true
+    },
+    "minimum": "1267650600228229401496703205376",
+    "mode": "unlock",
+    "result": {
+      "status": "native:case_clause"
+    },
+    "top": "1"
+  },
+  {
+    "cached": "10",
+    "channel": {
+      "is_active": true
+    },
+    "minimum": "1267650600228229401496703205376",
+    "mode": "unlock",
+    "result": {
+      "status": "native:case_clause"
+    },
+    "top": "1"
+  },
+  {
+    "cached": null,
+    "channel": {
+      "locked_until": "0"
+    },
+    "minimum": "0",
+    "mode": "unlock",
+    "result": {
+      "status": "unlocked"
+    },
+    "top": "1"
+  },
+  {
+    "cached": "0",
+    "channel": {
+      "locked_until": "0"
+    },
+    "minimum": "0",
+    "mode": "unlock",
+    "result": {
+      "status": "unlocked"
+    },
+    "top": "1"
+  },
+  {
+    "cached": "10",
+    "channel": {
+      "locked_until": "0"
+    },
+    "minimum": "0",
+    "mode": "unlock",
+    "result": {
+      "status": "unlocked"
+    },
+    "top": "1"
+  },
+  {
+    "cached": null,
+    "channel": {
+      "locked_until": "0"
+    },
+    "minimum": "1",
+    "mode": "unlock",
+    "result": {
+      "status": "unlocked"
+    },
+    "top": "1"
+  },
+  {
+    "cached": "0",
+    "channel": {
+      "locked_until": "0"
+    },
+    "minimum": "1",
+    "mode": "unlock",
+    "result": {
+      "status": "unlocked"
+    },
+    "top": "1"
+  },
+  {
+    "cached": "10",
+    "channel": {
+      "locked_until": "0"
+    },
+    "minimum": "1",
+    "mode": "unlock",
+    "result": {
+      "status": "unlocked"
+    },
+    "top": "1"
+  },
+  {
+    "cached": null,
+    "channel": {
+      "locked_until": "0"
+    },
+    "minimum": "3",
+    "mode": "unlock",
+    "result": {
+      "status": "unlocked"
+    },
+    "top": "1"
+  },
+  {
+    "cached": "0",
+    "channel": {
+      "locked_until": "0"
+    },
+    "minimum": "3",
+    "mode": "unlock",
+    "result": {
+      "status": "unlocked"
+    },
+    "top": "1"
+  },
+  {
+    "cached": "10",
+    "channel": {
+      "locked_until": "0"
+    },
+    "minimum": "3",
+    "mode": "unlock",
+    "result": {
+      "status": "unlocked"
+    },
+    "top": "1"
+  },
+  {
+    "cached": null,
+    "channel": {
+      "locked_until": "0"
+    },
+    "minimum": "1267650600228229401496703205376",
+    "mode": "unlock",
+    "result": {
+      "status": "unlocked"
+    },
+    "top": "1"
+  },
+  {
+    "cached": "0",
+    "channel": {
+      "locked_until": "0"
+    },
+    "minimum": "1267650600228229401496703205376",
+    "mode": "unlock",
+    "result": {
+      "status": "unlocked"
+    },
+    "top": "1"
+  },
+  {
+    "cached": "10",
+    "channel": {
+      "locked_until": "0"
+    },
+    "minimum": "1267650600228229401496703205376",
+    "mode": "unlock",
+    "result": {
+      "status": "unlocked"
+    },
+    "top": "1"
+  },
+  {
+    "cached": null,
+    "channel": {
+      "locked_until": "10"
+    },
+    "minimum": "0",
+    "mode": "unlock",
+    "result": {
+      "check_at": "11",
+      "locked_until": null,
+      "status": "waiting"
+    },
+    "top": "1"
+  },
+  {
+    "cached": "0",
+    "channel": {
+      "locked_until": "10"
+    },
+    "minimum": "0",
+    "mode": "unlock",
+    "result": {
+      "check_at": "11",
+      "locked_until": "0",
+      "status": "waiting"
+    },
+    "top": "1"
+  },
+  {
+    "cached": "10",
+    "channel": {
+      "locked_until": "10"
+    },
+    "minimum": "0",
+    "mode": "unlock",
+    "result": {
+      "check_at": "11",
+      "locked_until": "10",
+      "status": "waiting"
+    },
+    "top": "1"
+  },
+  {
+    "cached": null,
+    "channel": {
+      "locked_until": "10"
+    },
+    "minimum": "1",
+    "mode": "unlock",
+    "result": {
+      "check_at": "11",
+      "locked_until": null,
+      "status": "waiting"
+    },
+    "top": "1"
+  },
+  {
+    "cached": "0",
+    "channel": {
+      "locked_until": "10"
+    },
+    "minimum": "1",
+    "mode": "unlock",
+    "result": {
+      "check_at": "11",
+      "locked_until": "0",
+      "status": "waiting"
+    },
+    "top": "1"
+  },
+  {
+    "cached": "10",
+    "channel": {
+      "locked_until": "10"
+    },
+    "minimum": "1",
+    "mode": "unlock",
+    "result": {
+      "check_at": "11",
+      "locked_until": "10",
+      "status": "waiting"
+    },
+    "top": "1"
+  },
+  {
+    "cached": null,
+    "channel": {
+      "locked_until": "10"
+    },
+    "minimum": "3",
+    "mode": "unlock",
+    "result": {
+      "check_at": "11",
+      "locked_until": null,
+      "status": "waiting"
+    },
+    "top": "1"
+  },
+  {
+    "cached": "0",
+    "channel": {
+      "locked_until": "10"
+    },
+    "minimum": "3",
+    "mode": "unlock",
+    "result": {
+      "check_at": "11",
+      "locked_until": "0",
+      "status": "waiting"
+    },
+    "top": "1"
+  },
+  {
+    "cached": "10",
+    "channel": {
+      "locked_until": "10"
+    },
+    "minimum": "3",
+    "mode": "unlock",
+    "result": {
+      "check_at": "11",
+      "locked_until": "10",
+      "status": "waiting"
+    },
+    "top": "1"
+  },
+  {
+    "cached": null,
+    "channel": {
+      "locked_until": "10"
+    },
+    "minimum": "1267650600228229401496703205376",
+    "mode": "unlock",
+    "result": {
+      "check_at": "11",
+      "locked_until": null,
+      "status": "waiting"
+    },
+    "top": "1"
+  },
+  {
+    "cached": "0",
+    "channel": {
+      "locked_until": "10"
+    },
+    "minimum": "1267650600228229401496703205376",
+    "mode": "unlock",
+    "result": {
+      "check_at": "11",
+      "locked_until": "0",
+      "status": "waiting"
+    },
+    "top": "1"
+  },
+  {
+    "cached": "10",
+    "channel": {
+      "locked_until": "10"
+    },
+    "minimum": "1267650600228229401496703205376",
+    "mode": "unlock",
+    "result": {
+      "check_at": "11",
+      "locked_until": "10",
+      "status": "waiting"
+    },
+    "top": "1"
+  },
+  {
+    "cached": null,
+    "channel": {
+      "locked_until": "1208925819614629174706176"
+    },
+    "minimum": "0",
+    "mode": "unlock",
+    "result": {
+      "check_at": "1208925819614629174706177",
+      "locked_until": null,
+      "status": "waiting"
+    },
+    "top": "1"
+  },
+  {
+    "cached": "0",
+    "channel": {
+      "locked_until": "1208925819614629174706176"
+    },
+    "minimum": "0",
+    "mode": "unlock",
+    "result": {
+      "check_at": "1208925819614629174706177",
+      "locked_until": "0",
+      "status": "waiting"
+    },
+    "top": "1"
+  },
+  {
+    "cached": "10",
+    "channel": {
+      "locked_until": "1208925819614629174706176"
+    },
+    "minimum": "0",
+    "mode": "unlock",
+    "result": {
+      "check_at": "1208925819614629174706177",
+      "locked_until": "10",
+      "status": "waiting"
+    },
+    "top": "1"
+  },
+  {
+    "cached": null,
+    "channel": {
+      "locked_until": "1208925819614629174706176"
+    },
+    "minimum": "1",
+    "mode": "unlock",
+    "result": {
+      "check_at": "1208925819614629174706177",
+      "locked_until": null,
+      "status": "waiting"
+    },
+    "top": "1"
+  },
+  {
+    "cached": "0",
+    "channel": {
+      "locked_until": "1208925819614629174706176"
+    },
+    "minimum": "1",
+    "mode": "unlock",
+    "result": {
+      "check_at": "1208925819614629174706177",
+      "locked_until": "0",
+      "status": "waiting"
+    },
+    "top": "1"
+  },
+  {
+    "cached": "10",
+    "channel": {
+      "locked_until": "1208925819614629174706176"
+    },
+    "minimum": "1",
+    "mode": "unlock",
+    "result": {
+      "check_at": "1208925819614629174706177",
+      "locked_until": "10",
+      "status": "waiting"
+    },
+    "top": "1"
+  },
+  {
+    "cached": null,
+    "channel": {
+      "locked_until": "1208925819614629174706176"
+    },
+    "minimum": "3",
+    "mode": "unlock",
+    "result": {
+      "check_at": "1208925819614629174706177",
+      "locked_until": null,
+      "status": "waiting"
+    },
+    "top": "1"
+  },
+  {
+    "cached": "0",
+    "channel": {
+      "locked_until": "1208925819614629174706176"
+    },
+    "minimum": "3",
+    "mode": "unlock",
+    "result": {
+      "check_at": "1208925819614629174706177",
+      "locked_until": "0",
+      "status": "waiting"
+    },
+    "top": "1"
+  },
+  {
+    "cached": "10",
+    "channel": {
+      "locked_until": "1208925819614629174706176"
+    },
+    "minimum": "3",
+    "mode": "unlock",
+    "result": {
+      "check_at": "1208925819614629174706177",
+      "locked_until": "10",
+      "status": "waiting"
+    },
+    "top": "1"
+  },
+  {
+    "cached": null,
+    "channel": {
+      "locked_until": "1208925819614629174706176"
+    },
+    "minimum": "1267650600228229401496703205376",
+    "mode": "unlock",
+    "result": {
+      "check_at": "1208925819614629174706177",
+      "locked_until": null,
+      "status": "waiting"
+    },
+    "top": "1"
+  },
+  {
+    "cached": "0",
+    "channel": {
+      "locked_until": "1208925819614629174706176"
+    },
+    "minimum": "1267650600228229401496703205376",
+    "mode": "unlock",
+    "result": {
+      "check_at": "1208925819614629174706177",
+      "locked_until": "0",
+      "status": "waiting"
+    },
+    "top": "1"
+  },
+  {
+    "cached": "10",
+    "channel": {
+      "locked_until": "1208925819614629174706176"
+    },
+    "minimum": "1267650600228229401496703205376",
+    "mode": "unlock",
+    "result": {
+      "check_at": "1208925819614629174706177",
+      "locked_until": "10",
+      "status": "waiting"
+    },
+    "top": "1"
+  },
+  {
+    "cached": null,
+    "channel": null,
+    "minimum": "0",
+    "mode": "unlock",
+    "result": {
+      "status": "native:case_clause"
+    },
+    "top": "10"
+  },
+  {
+    "cached": "0",
+    "channel": null,
+    "minimum": "0",
+    "mode": "unlock",
+    "result": {
+      "status": "native:case_clause"
+    },
+    "top": "10"
+  },
+  {
+    "cached": "10",
+    "channel": null,
+    "minimum": "0",
+    "mode": "unlock",
+    "result": {
+      "status": "native:case_clause"
+    },
+    "top": "10"
+  },
+  {
+    "cached": null,
+    "channel": null,
+    "minimum": "1",
+    "mode": "unlock",
+    "result": {
+      "status": "native:case_clause"
+    },
+    "top": "10"
+  },
+  {
+    "cached": "0",
+    "channel": null,
+    "minimum": "1",
+    "mode": "unlock",
+    "result": {
+      "status": "native:case_clause"
+    },
+    "top": "10"
+  },
+  {
+    "cached": "10",
+    "channel": null,
+    "minimum": "1",
+    "mode": "unlock",
+    "result": {
+      "status": "native:case_clause"
+    },
+    "top": "10"
+  },
+  {
+    "cached": null,
+    "channel": null,
+    "minimum": "3",
+    "mode": "unlock",
+    "result": {
+      "status": "native:case_clause"
+    },
+    "top": "10"
+  },
+  {
+    "cached": "0",
+    "channel": null,
+    "minimum": "3",
+    "mode": "unlock",
+    "result": {
+      "status": "native:case_clause"
+    },
+    "top": "10"
+  },
+  {
+    "cached": "10",
+    "channel": null,
+    "minimum": "3",
+    "mode": "unlock",
+    "result": {
+      "status": "native:case_clause"
+    },
+    "top": "10"
+  },
+  {
+    "cached": null,
+    "channel": null,
+    "minimum": "1267650600228229401496703205376",
+    "mode": "unlock",
+    "result": {
+      "status": "native:case_clause"
+    },
+    "top": "10"
+  },
+  {
+    "cached": "0",
+    "channel": null,
+    "minimum": "1267650600228229401496703205376",
+    "mode": "unlock",
+    "result": {
+      "status": "native:case_clause"
+    },
+    "top": "10"
+  },
+  {
+    "cached": "10",
+    "channel": null,
+    "minimum": "1267650600228229401496703205376",
+    "mode": "unlock",
+    "result": {
+      "status": "native:case_clause"
+    },
+    "top": "10"
+  },
+  {
+    "cached": null,
+    "channel": {
+      "is_active": true
+    },
+    "minimum": "0",
+    "mode": "unlock",
+    "result": {
+      "status": "native:case_clause"
+    },
+    "top": "10"
+  },
+  {
+    "cached": "0",
+    "channel": {
+      "is_active": true
+    },
+    "minimum": "0",
+    "mode": "unlock",
+    "result": {
+      "status": "native:case_clause"
+    },
+    "top": "10"
+  },
+  {
+    "cached": "10",
+    "channel": {
+      "is_active": true
+    },
+    "minimum": "0",
+    "mode": "unlock",
+    "result": {
+      "status": "native:case_clause"
+    },
+    "top": "10"
+  },
+  {
+    "cached": null,
+    "channel": {
+      "is_active": true
+    },
+    "minimum": "1",
+    "mode": "unlock",
+    "result": {
+      "status": "native:case_clause"
+    },
+    "top": "10"
+  },
+  {
+    "cached": "0",
+    "channel": {
+      "is_active": true
+    },
+    "minimum": "1",
+    "mode": "unlock",
+    "result": {
+      "status": "native:case_clause"
+    },
+    "top": "10"
+  },
+  {
+    "cached": "10",
+    "channel": {
+      "is_active": true
+    },
+    "minimum": "1",
+    "mode": "unlock",
+    "result": {
+      "status": "native:case_clause"
+    },
+    "top": "10"
+  },
+  {
+    "cached": null,
+    "channel": {
+      "is_active": true
+    },
+    "minimum": "3",
+    "mode": "unlock",
+    "result": {
+      "status": "native:case_clause"
+    },
+    "top": "10"
+  },
+  {
+    "cached": "0",
+    "channel": {
+      "is_active": true
+    },
+    "minimum": "3",
+    "mode": "unlock",
+    "result": {
+      "status": "native:case_clause"
+    },
+    "top": "10"
+  },
+  {
+    "cached": "10",
+    "channel": {
+      "is_active": true
+    },
+    "minimum": "3",
+    "mode": "unlock",
+    "result": {
+      "status": "native:case_clause"
+    },
+    "top": "10"
+  },
+  {
+    "cached": null,
+    "channel": {
+      "is_active": true
+    },
+    "minimum": "1267650600228229401496703205376",
+    "mode": "unlock",
+    "result": {
+      "status": "native:case_clause"
+    },
+    "top": "10"
+  },
+  {
+    "cached": "0",
+    "channel": {
+      "is_active": true
+    },
+    "minimum": "1267650600228229401496703205376",
+    "mode": "unlock",
+    "result": {
+      "status": "native:case_clause"
+    },
+    "top": "10"
+  },
+  {
+    "cached": "10",
+    "channel": {
+      "is_active": true
+    },
+    "minimum": "1267650600228229401496703205376",
+    "mode": "unlock",
+    "result": {
+      "status": "native:case_clause"
+    },
+    "top": "10"
+  },
+  {
+    "cached": null,
+    "channel": {
+      "locked_until": "0"
+    },
+    "minimum": "0",
+    "mode": "unlock",
+    "result": {
+      "status": "unlocked"
+    },
+    "top": "10"
+  },
+  {
+    "cached": "0",
+    "channel": {
+      "locked_until": "0"
+    },
+    "minimum": "0",
+    "mode": "unlock",
+    "result": {
+      "status": "unlocked"
+    },
+    "top": "10"
+  },
+  {
+    "cached": "10",
+    "channel": {
+      "locked_until": "0"
+    },
+    "minimum": "0",
+    "mode": "unlock",
+    "result": {
+      "status": "unlocked"
+    },
+    "top": "10"
+  },
+  {
+    "cached": null,
+    "channel": {
+      "locked_until": "0"
+    },
+    "minimum": "1",
+    "mode": "unlock",
+    "result": {
+      "status": "unlocked"
+    },
+    "top": "10"
+  },
+  {
+    "cached": "0",
+    "channel": {
+      "locked_until": "0"
+    },
+    "minimum": "1",
+    "mode": "unlock",
+    "result": {
+      "status": "unlocked"
+    },
+    "top": "10"
+  },
+  {
+    "cached": "10",
+    "channel": {
+      "locked_until": "0"
+    },
+    "minimum": "1",
+    "mode": "unlock",
+    "result": {
+      "status": "unlocked"
+    },
+    "top": "10"
+  },
+  {
+    "cached": null,
+    "channel": {
+      "locked_until": "0"
+    },
+    "minimum": "3",
+    "mode": "unlock",
+    "result": {
+      "status": "unlocked"
+    },
+    "top": "10"
+  },
+  {
+    "cached": "0",
+    "channel": {
+      "locked_until": "0"
+    },
+    "minimum": "3",
+    "mode": "unlock",
+    "result": {
+      "status": "unlocked"
+    },
+    "top": "10"
+  },
+  {
+    "cached": "10",
+    "channel": {
+      "locked_until": "0"
+    },
+    "minimum": "3",
+    "mode": "unlock",
+    "result": {
+      "status": "unlocked"
+    },
+    "top": "10"
+  },
+  {
+    "cached": null,
+    "channel": {
+      "locked_until": "0"
+    },
+    "minimum": "1267650600228229401496703205376",
+    "mode": "unlock",
+    "result": {
+      "status": "unlocked"
+    },
+    "top": "10"
+  },
+  {
+    "cached": "0",
+    "channel": {
+      "locked_until": "0"
+    },
+    "minimum": "1267650600228229401496703205376",
+    "mode": "unlock",
+    "result": {
+      "status": "unlocked"
+    },
+    "top": "10"
+  },
+  {
+    "cached": "10",
+    "channel": {
+      "locked_until": "0"
+    },
+    "minimum": "1267650600228229401496703205376",
+    "mode": "unlock",
+    "result": {
+      "status": "unlocked"
+    },
+    "top": "10"
+  },
+  {
+    "cached": null,
+    "channel": {
+      "locked_until": "10"
+    },
+    "minimum": "0",
+    "mode": "unlock",
+    "result": {
+      "check_at": "11",
+      "locked_until": null,
+      "status": "waiting"
+    },
+    "top": "10"
+  },
+  {
+    "cached": "0",
+    "channel": {
+      "locked_until": "10"
+    },
+    "minimum": "0",
+    "mode": "unlock",
+    "result": {
+      "check_at": "11",
+      "locked_until": "0",
+      "status": "waiting"
+    },
+    "top": "10"
+  },
+  {
+    "cached": "10",
+    "channel": {
+      "locked_until": "10"
+    },
+    "minimum": "0",
+    "mode": "unlock",
+    "result": {
+      "check_at": "11",
+      "locked_until": "10",
+      "status": "waiting"
+    },
+    "top": "10"
+  },
+  {
+    "cached": null,
+    "channel": {
+      "locked_until": "10"
+    },
+    "minimum": "1",
+    "mode": "unlock",
+    "result": {
+      "check_at": "11",
+      "locked_until": null,
+      "status": "waiting"
+    },
+    "top": "10"
+  },
+  {
+    "cached": "0",
+    "channel": {
+      "locked_until": "10"
+    },
+    "minimum": "1",
+    "mode": "unlock",
+    "result": {
+      "check_at": "11",
+      "locked_until": "0",
+      "status": "waiting"
+    },
+    "top": "10"
+  },
+  {
+    "cached": "10",
+    "channel": {
+      "locked_until": "10"
+    },
+    "minimum": "1",
+    "mode": "unlock",
+    "result": {
+      "check_at": "11",
+      "locked_until": "10",
+      "status": "waiting"
+    },
+    "top": "10"
+  },
+  {
+    "cached": null,
+    "channel": {
+      "locked_until": "10"
+    },
+    "minimum": "3",
+    "mode": "unlock",
+    "result": {
+      "check_at": "11",
+      "locked_until": null,
+      "status": "waiting"
+    },
+    "top": "10"
+  },
+  {
+    "cached": "0",
+    "channel": {
+      "locked_until": "10"
+    },
+    "minimum": "3",
+    "mode": "unlock",
+    "result": {
+      "check_at": "11",
+      "locked_until": "0",
+      "status": "waiting"
+    },
+    "top": "10"
+  },
+  {
+    "cached": "10",
+    "channel": {
+      "locked_until": "10"
+    },
+    "minimum": "3",
+    "mode": "unlock",
+    "result": {
+      "check_at": "11",
+      "locked_until": "10",
+      "status": "waiting"
+    },
+    "top": "10"
+  },
+  {
+    "cached": null,
+    "channel": {
+      "locked_until": "10"
+    },
+    "minimum": "1267650600228229401496703205376",
+    "mode": "unlock",
+    "result": {
+      "check_at": "11",
+      "locked_until": null,
+      "status": "waiting"
+    },
+    "top": "10"
+  },
+  {
+    "cached": "0",
+    "channel": {
+      "locked_until": "10"
+    },
+    "minimum": "1267650600228229401496703205376",
+    "mode": "unlock",
+    "result": {
+      "check_at": "11",
+      "locked_until": "0",
+      "status": "waiting"
+    },
+    "top": "10"
+  },
+  {
+    "cached": "10",
+    "channel": {
+      "locked_until": "10"
+    },
+    "minimum": "1267650600228229401496703205376",
+    "mode": "unlock",
+    "result": {
+      "check_at": "11",
+      "locked_until": "10",
+      "status": "waiting"
+    },
+    "top": "10"
+  },
+  {
+    "cached": null,
+    "channel": {
+      "locked_until": "1208925819614629174706176"
+    },
+    "minimum": "0",
+    "mode": "unlock",
+    "result": {
+      "check_at": "1208925819614629174706177",
+      "locked_until": null,
+      "status": "waiting"
+    },
+    "top": "10"
+  },
+  {
+    "cached": "0",
+    "channel": {
+      "locked_until": "1208925819614629174706176"
+    },
+    "minimum": "0",
+    "mode": "unlock",
+    "result": {
+      "check_at": "1208925819614629174706177",
+      "locked_until": "0",
+      "status": "waiting"
+    },
+    "top": "10"
+  },
+  {
+    "cached": "10",
+    "channel": {
+      "locked_until": "1208925819614629174706176"
+    },
+    "minimum": "0",
+    "mode": "unlock",
+    "result": {
+      "check_at": "1208925819614629174706177",
+      "locked_until": "10",
+      "status": "waiting"
+    },
+    "top": "10"
+  },
+  {
+    "cached": null,
+    "channel": {
+      "locked_until": "1208925819614629174706176"
+    },
+    "minimum": "1",
+    "mode": "unlock",
+    "result": {
+      "check_at": "1208925819614629174706177",
+      "locked_until": null,
+      "status": "waiting"
+    },
+    "top": "10"
+  },
+  {
+    "cached": "0",
+    "channel": {
+      "locked_until": "1208925819614629174706176"
+    },
+    "minimum": "1",
+    "mode": "unlock",
+    "result": {
+      "check_at": "1208925819614629174706177",
+      "locked_until": "0",
+      "status": "waiting"
+    },
+    "top": "10"
+  },
+  {
+    "cached": "10",
+    "channel": {
+      "locked_until": "1208925819614629174706176"
+    },
+    "minimum": "1",
+    "mode": "unlock",
+    "result": {
+      "check_at": "1208925819614629174706177",
+      "locked_until": "10",
+      "status": "waiting"
+    },
+    "top": "10"
+  },
+  {
+    "cached": null,
+    "channel": {
+      "locked_until": "1208925819614629174706176"
+    },
+    "minimum": "3",
+    "mode": "unlock",
+    "result": {
+      "check_at": "1208925819614629174706177",
+      "locked_until": null,
+      "status": "waiting"
+    },
+    "top": "10"
+  },
+  {
+    "cached": "0",
+    "channel": {
+      "locked_until": "1208925819614629174706176"
+    },
+    "minimum": "3",
+    "mode": "unlock",
+    "result": {
+      "check_at": "1208925819614629174706177",
+      "locked_until": "0",
+      "status": "waiting"
+    },
+    "top": "10"
+  },
+  {
+    "cached": "10",
+    "channel": {
+      "locked_until": "1208925819614629174706176"
+    },
+    "minimum": "3",
+    "mode": "unlock",
+    "result": {
+      "check_at": "1208925819614629174706177",
+      "locked_until": "10",
+      "status": "waiting"
+    },
+    "top": "10"
+  },
+  {
+    "cached": null,
+    "channel": {
+      "locked_until": "1208925819614629174706176"
+    },
+    "minimum": "1267650600228229401496703205376",
+    "mode": "unlock",
+    "result": {
+      "check_at": "1208925819614629174706177",
+      "locked_until": null,
+      "status": "waiting"
+    },
+    "top": "10"
+  },
+  {
+    "cached": "0",
+    "channel": {
+      "locked_until": "1208925819614629174706176"
+    },
+    "minimum": "1267650600228229401496703205376",
+    "mode": "unlock",
+    "result": {
+      "check_at": "1208925819614629174706177",
+      "locked_until": "0",
+      "status": "waiting"
+    },
+    "top": "10"
+  },
+  {
+    "cached": "10",
+    "channel": {
+      "locked_until": "1208925819614629174706176"
+    },
+    "minimum": "1267650600228229401496703205376",
+    "mode": "unlock",
+    "result": {
+      "check_at": "1208925819614629174706177",
+      "locked_until": "10",
+      "status": "waiting"
+    },
+    "top": "10"
+  },
+  {
+    "cached": null,
+    "channel": null,
+    "minimum": "0",
+    "mode": "unlock",
+    "result": {
+      "status": "native:case_clause"
+    },
+    "top": "11"
+  },
+  {
+    "cached": "0",
+    "channel": null,
+    "minimum": "0",
+    "mode": "unlock",
+    "result": {
+      "status": "native:case_clause"
+    },
+    "top": "11"
+  },
+  {
+    "cached": "10",
+    "channel": null,
+    "minimum": "0",
+    "mode": "unlock",
+    "result": {
+      "status": "native:case_clause"
+    },
+    "top": "11"
+  },
+  {
+    "cached": null,
+    "channel": null,
+    "minimum": "1",
+    "mode": "unlock",
+    "result": {
+      "status": "native:case_clause"
+    },
+    "top": "11"
+  },
+  {
+    "cached": "0",
+    "channel": null,
+    "minimum": "1",
+    "mode": "unlock",
+    "result": {
+      "status": "native:case_clause"
+    },
+    "top": "11"
+  },
+  {
+    "cached": "10",
+    "channel": null,
+    "minimum": "1",
+    "mode": "unlock",
+    "result": {
+      "status": "native:case_clause"
+    },
+    "top": "11"
+  },
+  {
+    "cached": null,
+    "channel": null,
+    "minimum": "3",
+    "mode": "unlock",
+    "result": {
+      "status": "native:case_clause"
+    },
+    "top": "11"
+  },
+  {
+    "cached": "0",
+    "channel": null,
+    "minimum": "3",
+    "mode": "unlock",
+    "result": {
+      "status": "native:case_clause"
+    },
+    "top": "11"
+  },
+  {
+    "cached": "10",
+    "channel": null,
+    "minimum": "3",
+    "mode": "unlock",
+    "result": {
+      "status": "native:case_clause"
+    },
+    "top": "11"
+  },
+  {
+    "cached": null,
+    "channel": null,
+    "minimum": "1267650600228229401496703205376",
+    "mode": "unlock",
+    "result": {
+      "status": "native:case_clause"
+    },
+    "top": "11"
+  },
+  {
+    "cached": "0",
+    "channel": null,
+    "minimum": "1267650600228229401496703205376",
+    "mode": "unlock",
+    "result": {
+      "status": "native:case_clause"
+    },
+    "top": "11"
+  },
+  {
+    "cached": "10",
+    "channel": null,
+    "minimum": "1267650600228229401496703205376",
+    "mode": "unlock",
+    "result": {
+      "status": "native:case_clause"
+    },
+    "top": "11"
+  },
+  {
+    "cached": null,
+    "channel": {
+      "is_active": true
+    },
+    "minimum": "0",
+    "mode": "unlock",
+    "result": {
+      "status": "native:case_clause"
+    },
+    "top": "11"
+  },
+  {
+    "cached": "0",
+    "channel": {
+      "is_active": true
+    },
+    "minimum": "0",
+    "mode": "unlock",
+    "result": {
+      "status": "native:case_clause"
+    },
+    "top": "11"
+  },
+  {
+    "cached": "10",
+    "channel": {
+      "is_active": true
+    },
+    "minimum": "0",
+    "mode": "unlock",
+    "result": {
+      "status": "native:case_clause"
+    },
+    "top": "11"
+  },
+  {
+    "cached": null,
+    "channel": {
+      "is_active": true
+    },
+    "minimum": "1",
+    "mode": "unlock",
+    "result": {
+      "status": "native:case_clause"
+    },
+    "top": "11"
+  },
+  {
+    "cached": "0",
+    "channel": {
+      "is_active": true
+    },
+    "minimum": "1",
+    "mode": "unlock",
+    "result": {
+      "status": "native:case_clause"
+    },
+    "top": "11"
+  },
+  {
+    "cached": "10",
+    "channel": {
+      "is_active": true
+    },
+    "minimum": "1",
+    "mode": "unlock",
+    "result": {
+      "status": "native:case_clause"
+    },
+    "top": "11"
+  },
+  {
+    "cached": null,
+    "channel": {
+      "is_active": true
+    },
+    "minimum": "3",
+    "mode": "unlock",
+    "result": {
+      "status": "native:case_clause"
+    },
+    "top": "11"
+  },
+  {
+    "cached": "0",
+    "channel": {
+      "is_active": true
+    },
+    "minimum": "3",
+    "mode": "unlock",
+    "result": {
+      "status": "native:case_clause"
+    },
+    "top": "11"
+  },
+  {
+    "cached": "10",
+    "channel": {
+      "is_active": true
+    },
+    "minimum": "3",
+    "mode": "unlock",
+    "result": {
+      "status": "native:case_clause"
+    },
+    "top": "11"
+  },
+  {
+    "cached": null,
+    "channel": {
+      "is_active": true
+    },
+    "minimum": "1267650600228229401496703205376",
+    "mode": "unlock",
+    "result": {
+      "status": "native:case_clause"
+    },
+    "top": "11"
+  },
+  {
+    "cached": "0",
+    "channel": {
+      "is_active": true
+    },
+    "minimum": "1267650600228229401496703205376",
+    "mode": "unlock",
+    "result": {
+      "status": "native:case_clause"
+    },
+    "top": "11"
+  },
+  {
+    "cached": "10",
+    "channel": {
+      "is_active": true
+    },
+    "minimum": "1267650600228229401496703205376",
+    "mode": "unlock",
+    "result": {
+      "status": "native:case_clause"
+    },
+    "top": "11"
+  },
+  {
+    "cached": null,
+    "channel": {
+      "locked_until": "0"
+    },
+    "minimum": "0",
+    "mode": "unlock",
+    "result": {
+      "status": "unlocked"
+    },
+    "top": "11"
+  },
+  {
+    "cached": "0",
+    "channel": {
+      "locked_until": "0"
+    },
+    "minimum": "0",
+    "mode": "unlock",
+    "result": {
+      "status": "unlocked"
+    },
+    "top": "11"
+  },
+  {
+    "cached": "10",
+    "channel": {
+      "locked_until": "0"
+    },
+    "minimum": "0",
+    "mode": "unlock",
+    "result": {
+      "status": "unlocked"
+    },
+    "top": "11"
+  },
+  {
+    "cached": null,
+    "channel": {
+      "locked_until": "0"
+    },
+    "minimum": "1",
+    "mode": "unlock",
+    "result": {
+      "status": "unlocked"
+    },
+    "top": "11"
+  },
+  {
+    "cached": "0",
+    "channel": {
+      "locked_until": "0"
+    },
+    "minimum": "1",
+    "mode": "unlock",
+    "result": {
+      "status": "unlocked"
+    },
+    "top": "11"
+  },
+  {
+    "cached": "10",
+    "channel": {
+      "locked_until": "0"
+    },
+    "minimum": "1",
+    "mode": "unlock",
+    "result": {
+      "status": "unlocked"
+    },
+    "top": "11"
+  },
+  {
+    "cached": null,
+    "channel": {
+      "locked_until": "0"
+    },
+    "minimum": "3",
+    "mode": "unlock",
+    "result": {
+      "status": "unlocked"
+    },
+    "top": "11"
+  },
+  {
+    "cached": "0",
+    "channel": {
+      "locked_until": "0"
+    },
+    "minimum": "3",
+    "mode": "unlock",
+    "result": {
+      "status": "unlocked"
+    },
+    "top": "11"
+  },
+  {
+    "cached": "10",
+    "channel": {
+      "locked_until": "0"
+    },
+    "minimum": "3",
+    "mode": "unlock",
+    "result": {
+      "status": "unlocked"
+    },
+    "top": "11"
+  },
+  {
+    "cached": null,
+    "channel": {
+      "locked_until": "0"
+    },
+    "minimum": "1267650600228229401496703205376",
+    "mode": "unlock",
+    "result": {
+      "status": "unlocked"
+    },
+    "top": "11"
+  },
+  {
+    "cached": "0",
+    "channel": {
+      "locked_until": "0"
+    },
+    "minimum": "1267650600228229401496703205376",
+    "mode": "unlock",
+    "result": {
+      "status": "unlocked"
+    },
+    "top": "11"
+  },
+  {
+    "cached": "10",
+    "channel": {
+      "locked_until": "0"
+    },
+    "minimum": "1267650600228229401496703205376",
+    "mode": "unlock",
+    "result": {
+      "status": "unlocked"
+    },
+    "top": "11"
+  },
+  {
+    "cached": null,
+    "channel": {
+      "locked_until": "10"
+    },
+    "minimum": "0",
+    "mode": "unlock",
+    "result": {
+      "status": "unlocked"
+    },
+    "top": "11"
+  },
+  {
+    "cached": "0",
+    "channel": {
+      "locked_until": "10"
+    },
+    "minimum": "0",
+    "mode": "unlock",
+    "result": {
+      "status": "unlocked"
+    },
+    "top": "11"
+  },
+  {
+    "cached": "10",
+    "channel": {
+      "locked_until": "10"
+    },
+    "minimum": "0",
+    "mode": "unlock",
+    "result": {
+      "status": "unlocked"
+    },
+    "top": "11"
+  },
+  {
+    "cached": null,
+    "channel": {
+      "locked_until": "10"
+    },
+    "minimum": "1",
+    "mode": "unlock",
+    "result": {
+      "status": "unlocked"
+    },
+    "top": "11"
+  },
+  {
+    "cached": "0",
+    "channel": {
+      "locked_until": "10"
+    },
+    "minimum": "1",
+    "mode": "unlock",
+    "result": {
+      "status": "unlocked"
+    },
+    "top": "11"
+  },
+  {
+    "cached": "10",
+    "channel": {
+      "locked_until": "10"
+    },
+    "minimum": "1",
+    "mode": "unlock",
+    "result": {
+      "status": "unlocked"
+    },
+    "top": "11"
+  },
+  {
+    "cached": null,
+    "channel": {
+      "locked_until": "10"
+    },
+    "minimum": "3",
+    "mode": "unlock",
+    "result": {
+      "status": "unlocked"
+    },
+    "top": "11"
+  },
+  {
+    "cached": "0",
+    "channel": {
+      "locked_until": "10"
+    },
+    "minimum": "3",
+    "mode": "unlock",
+    "result": {
+      "status": "unlocked"
+    },
+    "top": "11"
+  },
+  {
+    "cached": "10",
+    "channel": {
+      "locked_until": "10"
+    },
+    "minimum": "3",
+    "mode": "unlock",
+    "result": {
+      "status": "unlocked"
+    },
+    "top": "11"
+  },
+  {
+    "cached": null,
+    "channel": {
+      "locked_until": "10"
+    },
+    "minimum": "1267650600228229401496703205376",
+    "mode": "unlock",
+    "result": {
+      "status": "unlocked"
+    },
+    "top": "11"
+  },
+  {
+    "cached": "0",
+    "channel": {
+      "locked_until": "10"
+    },
+    "minimum": "1267650600228229401496703205376",
+    "mode": "unlock",
+    "result": {
+      "status": "unlocked"
+    },
+    "top": "11"
+  },
+  {
+    "cached": "10",
+    "channel": {
+      "locked_until": "10"
+    },
+    "minimum": "1267650600228229401496703205376",
+    "mode": "unlock",
+    "result": {
+      "status": "unlocked"
+    },
+    "top": "11"
+  },
+  {
+    "cached": null,
+    "channel": {
+      "locked_until": "1208925819614629174706176"
+    },
+    "minimum": "0",
+    "mode": "unlock",
+    "result": {
+      "check_at": "1208925819614629174706177",
+      "locked_until": null,
+      "status": "waiting"
+    },
+    "top": "11"
+  },
+  {
+    "cached": "0",
+    "channel": {
+      "locked_until": "1208925819614629174706176"
+    },
+    "minimum": "0",
+    "mode": "unlock",
+    "result": {
+      "check_at": "1208925819614629174706177",
+      "locked_until": "0",
+      "status": "waiting"
+    },
+    "top": "11"
+  },
+  {
+    "cached": "10",
+    "channel": {
+      "locked_until": "1208925819614629174706176"
+    },
+    "minimum": "0",
+    "mode": "unlock",
+    "result": {
+      "check_at": "1208925819614629174706177",
+      "locked_until": "10",
+      "status": "waiting"
+    },
+    "top": "11"
+  },
+  {
+    "cached": null,
+    "channel": {
+      "locked_until": "1208925819614629174706176"
+    },
+    "minimum": "1",
+    "mode": "unlock",
+    "result": {
+      "check_at": "1208925819614629174706177",
+      "locked_until": null,
+      "status": "waiting"
+    },
+    "top": "11"
+  },
+  {
+    "cached": "0",
+    "channel": {
+      "locked_until": "1208925819614629174706176"
+    },
+    "minimum": "1",
+    "mode": "unlock",
+    "result": {
+      "check_at": "1208925819614629174706177",
+      "locked_until": "0",
+      "status": "waiting"
+    },
+    "top": "11"
+  },
+  {
+    "cached": "10",
+    "channel": {
+      "locked_until": "1208925819614629174706176"
+    },
+    "minimum": "1",
+    "mode": "unlock",
+    "result": {
+      "check_at": "1208925819614629174706177",
+      "locked_until": "10",
+      "status": "waiting"
+    },
+    "top": "11"
+  },
+  {
+    "cached": null,
+    "channel": {
+      "locked_until": "1208925819614629174706176"
+    },
+    "minimum": "3",
+    "mode": "unlock",
+    "result": {
+      "check_at": "1208925819614629174706177",
+      "locked_until": null,
+      "status": "waiting"
+    },
+    "top": "11"
+  },
+  {
+    "cached": "0",
+    "channel": {
+      "locked_until": "1208925819614629174706176"
+    },
+    "minimum": "3",
+    "mode": "unlock",
+    "result": {
+      "check_at": "1208925819614629174706177",
+      "locked_until": "0",
+      "status": "waiting"
+    },
+    "top": "11"
+  },
+  {
+    "cached": "10",
+    "channel": {
+      "locked_until": "1208925819614629174706176"
+    },
+    "minimum": "3",
+    "mode": "unlock",
+    "result": {
+      "check_at": "1208925819614629174706177",
+      "locked_until": "10",
+      "status": "waiting"
+    },
+    "top": "11"
+  },
+  {
+    "cached": null,
+    "channel": {
+      "locked_until": "1208925819614629174706176"
+    },
+    "minimum": "1267650600228229401496703205376",
+    "mode": "unlock",
+    "result": {
+      "check_at": "1208925819614629174706177",
+      "locked_until": null,
+      "status": "waiting"
+    },
+    "top": "11"
+  },
+  {
+    "cached": "0",
+    "channel": {
+      "locked_until": "1208925819614629174706176"
+    },
+    "minimum": "1267650600228229401496703205376",
+    "mode": "unlock",
+    "result": {
+      "check_at": "1208925819614629174706177",
+      "locked_until": "0",
+      "status": "waiting"
+    },
+    "top": "11"
+  },
+  {
+    "cached": "10",
+    "channel": {
+      "locked_until": "1208925819614629174706176"
+    },
+    "minimum": "1267650600228229401496703205376",
+    "mode": "unlock",
+    "result": {
+      "check_at": "1208925819614629174706177",
+      "locked_until": "10",
+      "status": "waiting"
+    },
+    "top": "11"
+  },
+  {
+    "cached": null,
+    "channel": null,
+    "minimum": "0",
+    "mode": "unlock",
+    "result": {
+      "status": "native:case_clause"
+    },
+    "top": "1208925819614629174706176"
+  },
+  {
+    "cached": "0",
+    "channel": null,
+    "minimum": "0",
+    "mode": "unlock",
+    "result": {
+      "status": "native:case_clause"
+    },
+    "top": "1208925819614629174706176"
+  },
+  {
+    "cached": "10",
+    "channel": null,
+    "minimum": "0",
+    "mode": "unlock",
+    "result": {
+      "status": "native:case_clause"
+    },
+    "top": "1208925819614629174706176"
+  },
+  {
+    "cached": null,
+    "channel": null,
+    "minimum": "1",
+    "mode": "unlock",
+    "result": {
+      "status": "native:case_clause"
+    },
+    "top": "1208925819614629174706176"
+  },
+  {
+    "cached": "0",
+    "channel": null,
+    "minimum": "1",
+    "mode": "unlock",
+    "result": {
+      "status": "native:case_clause"
+    },
+    "top": "1208925819614629174706176"
+  },
+  {
+    "cached": "10",
+    "channel": null,
+    "minimum": "1",
+    "mode": "unlock",
+    "result": {
+      "status": "native:case_clause"
+    },
+    "top": "1208925819614629174706176"
+  },
+  {
+    "cached": null,
+    "channel": null,
+    "minimum": "3",
+    "mode": "unlock",
+    "result": {
+      "status": "native:case_clause"
+    },
+    "top": "1208925819614629174706176"
+  },
+  {
+    "cached": "0",
+    "channel": null,
+    "minimum": "3",
+    "mode": "unlock",
+    "result": {
+      "status": "native:case_clause"
+    },
+    "top": "1208925819614629174706176"
+  },
+  {
+    "cached": "10",
+    "channel": null,
+    "minimum": "3",
+    "mode": "unlock",
+    "result": {
+      "status": "native:case_clause"
+    },
+    "top": "1208925819614629174706176"
+  },
+  {
+    "cached": null,
+    "channel": null,
+    "minimum": "1267650600228229401496703205376",
+    "mode": "unlock",
+    "result": {
+      "status": "native:case_clause"
+    },
+    "top": "1208925819614629174706176"
+  },
+  {
+    "cached": "0",
+    "channel": null,
+    "minimum": "1267650600228229401496703205376",
+    "mode": "unlock",
+    "result": {
+      "status": "native:case_clause"
+    },
+    "top": "1208925819614629174706176"
+  },
+  {
+    "cached": "10",
+    "channel": null,
+    "minimum": "1267650600228229401496703205376",
+    "mode": "unlock",
+    "result": {
+      "status": "native:case_clause"
+    },
+    "top": "1208925819614629174706176"
+  },
+  {
+    "cached": null,
+    "channel": {
+      "is_active": true
+    },
+    "minimum": "0",
+    "mode": "unlock",
+    "result": {
+      "status": "native:case_clause"
+    },
+    "top": "1208925819614629174706176"
+  },
+  {
+    "cached": "0",
+    "channel": {
+      "is_active": true
+    },
+    "minimum": "0",
+    "mode": "unlock",
+    "result": {
+      "status": "native:case_clause"
+    },
+    "top": "1208925819614629174706176"
+  },
+  {
+    "cached": "10",
+    "channel": {
+      "is_active": true
+    },
+    "minimum": "0",
+    "mode": "unlock",
+    "result": {
+      "status": "native:case_clause"
+    },
+    "top": "1208925819614629174706176"
+  },
+  {
+    "cached": null,
+    "channel": {
+      "is_active": true
+    },
+    "minimum": "1",
+    "mode": "unlock",
+    "result": {
+      "status": "native:case_clause"
+    },
+    "top": "1208925819614629174706176"
+  },
+  {
+    "cached": "0",
+    "channel": {
+      "is_active": true
+    },
+    "minimum": "1",
+    "mode": "unlock",
+    "result": {
+      "status": "native:case_clause"
+    },
+    "top": "1208925819614629174706176"
+  },
+  {
+    "cached": "10",
+    "channel": {
+      "is_active": true
+    },
+    "minimum": "1",
+    "mode": "unlock",
+    "result": {
+      "status": "native:case_clause"
+    },
+    "top": "1208925819614629174706176"
+  },
+  {
+    "cached": null,
+    "channel": {
+      "is_active": true
+    },
+    "minimum": "3",
+    "mode": "unlock",
+    "result": {
+      "status": "native:case_clause"
+    },
+    "top": "1208925819614629174706176"
+  },
+  {
+    "cached": "0",
+    "channel": {
+      "is_active": true
+    },
+    "minimum": "3",
+    "mode": "unlock",
+    "result": {
+      "status": "native:case_clause"
+    },
+    "top": "1208925819614629174706176"
+  },
+  {
+    "cached": "10",
+    "channel": {
+      "is_active": true
+    },
+    "minimum": "3",
+    "mode": "unlock",
+    "result": {
+      "status": "native:case_clause"
+    },
+    "top": "1208925819614629174706176"
+  },
+  {
+    "cached": null,
+    "channel": {
+      "is_active": true
+    },
+    "minimum": "1267650600228229401496703205376",
+    "mode": "unlock",
+    "result": {
+      "status": "native:case_clause"
+    },
+    "top": "1208925819614629174706176"
+  },
+  {
+    "cached": "0",
+    "channel": {
+      "is_active": true
+    },
+    "minimum": "1267650600228229401496703205376",
+    "mode": "unlock",
+    "result": {
+      "status": "native:case_clause"
+    },
+    "top": "1208925819614629174706176"
+  },
+  {
+    "cached": "10",
+    "channel": {
+      "is_active": true
+    },
+    "minimum": "1267650600228229401496703205376",
+    "mode": "unlock",
+    "result": {
+      "status": "native:case_clause"
+    },
+    "top": "1208925819614629174706176"
+  },
+  {
+    "cached": null,
+    "channel": {
+      "locked_until": "0"
+    },
+    "minimum": "0",
+    "mode": "unlock",
+    "result": {
+      "status": "unlocked"
+    },
+    "top": "1208925819614629174706176"
+  },
+  {
+    "cached": "0",
+    "channel": {
+      "locked_until": "0"
+    },
+    "minimum": "0",
+    "mode": "unlock",
+    "result": {
+      "status": "unlocked"
+    },
+    "top": "1208925819614629174706176"
+  },
+  {
+    "cached": "10",
+    "channel": {
+      "locked_until": "0"
+    },
+    "minimum": "0",
+    "mode": "unlock",
+    "result": {
+      "status": "unlocked"
+    },
+    "top": "1208925819614629174706176"
+  },
+  {
+    "cached": null,
+    "channel": {
+      "locked_until": "0"
+    },
+    "minimum": "1",
+    "mode": "unlock",
+    "result": {
+      "status": "unlocked"
+    },
+    "top": "1208925819614629174706176"
+  },
+  {
+    "cached": "0",
+    "channel": {
+      "locked_until": "0"
+    },
+    "minimum": "1",
+    "mode": "unlock",
+    "result": {
+      "status": "unlocked"
+    },
+    "top": "1208925819614629174706176"
+  },
+  {
+    "cached": "10",
+    "channel": {
+      "locked_until": "0"
+    },
+    "minimum": "1",
+    "mode": "unlock",
+    "result": {
+      "status": "unlocked"
+    },
+    "top": "1208925819614629174706176"
+  },
+  {
+    "cached": null,
+    "channel": {
+      "locked_until": "0"
+    },
+    "minimum": "3",
+    "mode": "unlock",
+    "result": {
+      "status": "unlocked"
+    },
+    "top": "1208925819614629174706176"
+  },
+  {
+    "cached": "0",
+    "channel": {
+      "locked_until": "0"
+    },
+    "minimum": "3",
+    "mode": "unlock",
+    "result": {
+      "status": "unlocked"
+    },
+    "top": "1208925819614629174706176"
+  },
+  {
+    "cached": "10",
+    "channel": {
+      "locked_until": "0"
+    },
+    "minimum": "3",
+    "mode": "unlock",
+    "result": {
+      "status": "unlocked"
+    },
+    "top": "1208925819614629174706176"
+  },
+  {
+    "cached": null,
+    "channel": {
+      "locked_until": "0"
+    },
+    "minimum": "1267650600228229401496703205376",
+    "mode": "unlock",
+    "result": {
+      "status": "unlocked"
+    },
+    "top": "1208925819614629174706176"
+  },
+  {
+    "cached": "0",
+    "channel": {
+      "locked_until": "0"
+    },
+    "minimum": "1267650600228229401496703205376",
+    "mode": "unlock",
+    "result": {
+      "status": "unlocked"
+    },
+    "top": "1208925819614629174706176"
+  },
+  {
+    "cached": "10",
+    "channel": {
+      "locked_until": "0"
+    },
+    "minimum": "1267650600228229401496703205376",
+    "mode": "unlock",
+    "result": {
+      "status": "unlocked"
+    },
+    "top": "1208925819614629174706176"
+  },
+  {
+    "cached": null,
+    "channel": {
+      "locked_until": "10"
+    },
+    "minimum": "0",
+    "mode": "unlock",
+    "result": {
+      "status": "unlocked"
+    },
+    "top": "1208925819614629174706176"
+  },
+  {
+    "cached": "0",
+    "channel": {
+      "locked_until": "10"
+    },
+    "minimum": "0",
+    "mode": "unlock",
+    "result": {
+      "status": "unlocked"
+    },
+    "top": "1208925819614629174706176"
+  },
+  {
+    "cached": "10",
+    "channel": {
+      "locked_until": "10"
+    },
+    "minimum": "0",
+    "mode": "unlock",
+    "result": {
+      "status": "unlocked"
+    },
+    "top": "1208925819614629174706176"
+  },
+  {
+    "cached": null,
+    "channel": {
+      "locked_until": "10"
+    },
+    "minimum": "1",
+    "mode": "unlock",
+    "result": {
+      "status": "unlocked"
+    },
+    "top": "1208925819614629174706176"
+  },
+  {
+    "cached": "0",
+    "channel": {
+      "locked_until": "10"
+    },
+    "minimum": "1",
+    "mode": "unlock",
+    "result": {
+      "status": "unlocked"
+    },
+    "top": "1208925819614629174706176"
+  },
+  {
+    "cached": "10",
+    "channel": {
+      "locked_until": "10"
+    },
+    "minimum": "1",
+    "mode": "unlock",
+    "result": {
+      "status": "unlocked"
+    },
+    "top": "1208925819614629174706176"
+  },
+  {
+    "cached": null,
+    "channel": {
+      "locked_until": "10"
+    },
+    "minimum": "3",
+    "mode": "unlock",
+    "result": {
+      "status": "unlocked"
+    },
+    "top": "1208925819614629174706176"
+  },
+  {
+    "cached": "0",
+    "channel": {
+      "locked_until": "10"
+    },
+    "minimum": "3",
+    "mode": "unlock",
+    "result": {
+      "status": "unlocked"
+    },
+    "top": "1208925819614629174706176"
+  },
+  {
+    "cached": "10",
+    "channel": {
+      "locked_until": "10"
+    },
+    "minimum": "3",
+    "mode": "unlock",
+    "result": {
+      "status": "unlocked"
+    },
+    "top": "1208925819614629174706176"
+  },
+  {
+    "cached": null,
+    "channel": {
+      "locked_until": "10"
+    },
+    "minimum": "1267650600228229401496703205376",
+    "mode": "unlock",
+    "result": {
+      "status": "unlocked"
+    },
+    "top": "1208925819614629174706176"
+  },
+  {
+    "cached": "0",
+    "channel": {
+      "locked_until": "10"
+    },
+    "minimum": "1267650600228229401496703205376",
+    "mode": "unlock",
+    "result": {
+      "status": "unlocked"
+    },
+    "top": "1208925819614629174706176"
+  },
+  {
+    "cached": "10",
+    "channel": {
+      "locked_until": "10"
+    },
+    "minimum": "1267650600228229401496703205376",
+    "mode": "unlock",
+    "result": {
+      "status": "unlocked"
+    },
+    "top": "1208925819614629174706176"
+  },
+  {
+    "cached": null,
+    "channel": {
+      "locked_until": "1208925819614629174706176"
+    },
+    "minimum": "0",
+    "mode": "unlock",
+    "result": {
+      "check_at": "1208925819614629174706177",
+      "locked_until": null,
+      "status": "waiting"
+    },
+    "top": "1208925819614629174706176"
+  },
+  {
+    "cached": "0",
+    "channel": {
+      "locked_until": "1208925819614629174706176"
+    },
+    "minimum": "0",
+    "mode": "unlock",
+    "result": {
+      "check_at": "1208925819614629174706177",
+      "locked_until": "0",
+      "status": "waiting"
+    },
+    "top": "1208925819614629174706176"
+  },
+  {
+    "cached": "10",
+    "channel": {
+      "locked_until": "1208925819614629174706176"
+    },
+    "minimum": "0",
+    "mode": "unlock",
+    "result": {
+      "check_at": "1208925819614629174706177",
+      "locked_until": "10",
+      "status": "waiting"
+    },
+    "top": "1208925819614629174706176"
+  },
+  {
+    "cached": null,
+    "channel": {
+      "locked_until": "1208925819614629174706176"
+    },
+    "minimum": "1",
+    "mode": "unlock",
+    "result": {
+      "check_at": "1208925819614629174706177",
+      "locked_until": null,
+      "status": "waiting"
+    },
+    "top": "1208925819614629174706176"
+  },
+  {
+    "cached": "0",
+    "channel": {
+      "locked_until": "1208925819614629174706176"
+    },
+    "minimum": "1",
+    "mode": "unlock",
+    "result": {
+      "check_at": "1208925819614629174706177",
+      "locked_until": "0",
+      "status": "waiting"
+    },
+    "top": "1208925819614629174706176"
+  },
+  {
+    "cached": "10",
+    "channel": {
+      "locked_until": "1208925819614629174706176"
+    },
+    "minimum": "1",
+    "mode": "unlock",
+    "result": {
+      "check_at": "1208925819614629174706177",
+      "locked_until": "10",
+      "status": "waiting"
+    },
+    "top": "1208925819614629174706176"
+  },
+  {
+    "cached": null,
+    "channel": {
+      "locked_until": "1208925819614629174706176"
+    },
+    "minimum": "3",
+    "mode": "unlock",
+    "result": {
+      "check_at": "1208925819614629174706177",
+      "locked_until": null,
+      "status": "waiting"
+    },
+    "top": "1208925819614629174706176"
+  },
+  {
+    "cached": "0",
+    "channel": {
+      "locked_until": "1208925819614629174706176"
+    },
+    "minimum": "3",
+    "mode": "unlock",
+    "result": {
+      "check_at": "1208925819614629174706177",
+      "locked_until": "0",
+      "status": "waiting"
+    },
+    "top": "1208925819614629174706176"
+  },
+  {
+    "cached": "10",
+    "channel": {
+      "locked_until": "1208925819614629174706176"
+    },
+    "minimum": "3",
+    "mode": "unlock",
+    "result": {
+      "check_at": "1208925819614629174706177",
+      "locked_until": "10",
+      "status": "waiting"
+    },
+    "top": "1208925819614629174706176"
+  },
+  {
+    "cached": null,
+    "channel": {
+      "locked_until": "1208925819614629174706176"
+    },
+    "minimum": "1267650600228229401496703205376",
+    "mode": "unlock",
+    "result": {
+      "check_at": "1208925819614629174706177",
+      "locked_until": null,
+      "status": "waiting"
+    },
+    "top": "1208925819614629174706176"
+  },
+  {
+    "cached": "0",
+    "channel": {
+      "locked_until": "1208925819614629174706176"
+    },
+    "minimum": "1267650600228229401496703205376",
+    "mode": "unlock",
+    "result": {
+      "check_at": "1208925819614629174706177",
+      "locked_until": "0",
+      "status": "waiting"
+    },
+    "top": "1208925819614629174706176"
+  },
+  {
+    "cached": "10",
+    "channel": {
+      "locked_until": "1208925819614629174706176"
+    },
+    "minimum": "1267650600228229401496703205376",
+    "mode": "unlock",
+    "result": {
+      "check_at": "1208925819614629174706177",
+      "locked_until": "10",
+      "status": "waiting"
+    },
+    "top": "1208925819614629174706176"
+  }
+]
