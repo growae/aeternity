@@ -428,6 +428,30 @@ impl Lease {
         })
         .await
     }
+    pub(super) async fn replace_state_if_current(
+        &self,
+        previous: Arc<State>,
+        next: Arc<State>,
+        dynamic: Options,
+        deadline: Instant,
+    ) -> Result<(), Error> {
+        bounded_options(&dynamic)?;
+        self.operation(STATE_JOB, deadline, move |cache, id| {
+            let current = cache.fetch(id).ok_or(Error::Closed)?;
+            if Arc::ptr_eq(&current.state, &next) {
+                return Ok(());
+            }
+            if !Arc::ptr_eq(&current.state, &previous) {
+                return Err(Error::StateChanged);
+            }
+            if cache.update(id, next, dynamic)? {
+                Ok(())
+            } else {
+                Err(Error::Closed)
+            }
+        })
+        .await
+    }
     pub async fn authenticate(&self, token: Token, deadline: Instant) -> Result<bool, Error> {
         self.operation(1, deadline, move |cache, id| {
             Ok(cache.authenticate(id, &token))

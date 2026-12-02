@@ -122,6 +122,12 @@ impl runtime::Handle {
 }
 
 impl Funding {
+    pub(super) fn belongs_to(&self, parent: &runtime::Handle) -> bool {
+        match (self.importer.upgrade(), parent.importer()) {
+            (Some(a), Some(b)) => Arc::ptr_eq(&a, &b),
+            _ => false,
+        }
+    }
     pub fn cache(&self) -> Option<&cache::Lease> {
         self.cache.as_ref()
     }
@@ -514,6 +520,27 @@ impl Funding {
                     }
                 }
             }
+        }
+    }
+
+    pub(super) async fn next_open_event(&mut self, deadline: Instant) -> Result<Event, Error> {
+        self.check(deadline)?;
+        if self.exchange.phase() != Phase::Open {
+            return Err(Error::Phase);
+        }
+        if let Some(frame) = self.early_locks.pop_front() {
+            return Ok(Event::Peer(frame));
+        }
+        if let Some(notification) = self.pending_chain.take() {
+            return Ok(Event::Chain(notification));
+        }
+        if let Some(frame) = self.exchange.take_postponed() {
+            return Ok(Event::Peer(frame));
+        }
+        let watcher = self.watcher.as_mut().ok_or(Error::Phase)?;
+        tokio::select! {
+            notification=watcher.recv(deadline)=>Ok(Event::Chain(notification.map_err(Error::Watcher)?)),
+            message=timeout_at(deadline,self.exchange.receive())=>Ok(Event::Peer(message.map_err(|_|Error::Timeout)?.ok_or(Error::Closed)?)),
         }
     }
 

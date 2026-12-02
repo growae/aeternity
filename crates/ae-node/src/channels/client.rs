@@ -26,6 +26,11 @@ pub enum Payload {
     Info(String),
     FsmUp(cache::Token),
     Signed(Arc<[u8]>),
+    Conflict {
+        channel: [u8; 32],
+        round: Unsigned,
+        code: u16,
+    },
     Sign(Arc<signing::Request>),
     OnChain {
         transaction: Arc<[u8]>,
@@ -39,6 +44,18 @@ impl PartialEq for Payload {
             (Self::Info(a), Self::Info(b)) => a == b,
             (Self::FsmUp(a), Self::FsmUp(b)) => a.matches(b),
             (Self::Signed(a), Self::Signed(b)) => a == b,
+            (
+                Self::Conflict {
+                    channel: a,
+                    round: ar,
+                    code: ac,
+                },
+                Self::Conflict {
+                    channel: b,
+                    round: br,
+                    code: bc,
+                },
+            ) => a == b && ar == br && ac == bc,
             (Self::Sign(a), Self::Sign(b)) => a == b,
             (
                 Self::OnChain {
@@ -63,6 +80,7 @@ impl Payload {
             Self::Info(s) => s.len(),
             Self::FsmUp(_) => 32,
             Self::Signed(raw) => raw.len(),
+            Self::Conflict { round, .. } => 64 + round.as_bytes().len(),
             Self::Sign(request) => request.weight(),
             Self::OnChain {
                 transaction,

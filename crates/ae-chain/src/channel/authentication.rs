@@ -22,6 +22,10 @@ pub enum Error {
     Repository(repo::Error),
     Selection(dry_run::Error<LookupError>),
     NotCreateTransaction,
+    NotOffchainTransaction,
+    ChannelUnavailable,
+    NotParticipant,
+    ChannelState(ae_state::channels::Error),
     Rejected(Option<transactions::reasons::Reason>),
     NativeException,
     Pin(pin::Error),
@@ -36,11 +40,24 @@ impl Error {
         }
         matches!(
             self,
-            Self::Repository(_) | Self::Selection(_) | Self::Operational
+            Self::Repository(_) | Self::Selection(_) | Self::ChannelState(_) | Self::Operational
         )
     }
 }
 pub use super::environment::Limits;
+#[derive(Debug, Clone, Copy)]
+pub enum UpdateSigners {
+    One(ae_types::AccountPublicKey),
+    Both,
+}
+#[derive(Clone, Copy)]
+enum Mode {
+    Create(CreateSigners),
+    Offchain {
+        channel: [u8; 32],
+        who: UpdateSigners,
+    },
+}
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Verified {
     pub top: Hash256,
@@ -61,7 +78,7 @@ impl<O: MapOrder> Verifier<'_, O> {
         signed: &Signed,
         who: CreateSigners,
     ) -> Result<Verified, Error> {
-        self.verify_with_pin(view, signed, who, None)
+        self.verify_with_pin(view, signed, Mode::Create(who), None)
     }
     pub fn verify_created<S: Read>(
         &self,
@@ -70,16 +87,48 @@ impl<O: MapOrder> Verifier<'_, O> {
         hash: &[u8],
         bounds: &pin::Bounds,
     ) -> Result<Verified, Error> {
-        self.verify_with_pin(view, signed, CreateSigners::Initiator, Some((hash, bounds)))
+        self.verify_with_pin(
+            view,
+            signed,
+            Mode::Create(CreateSigners::Initiator),
+            Some((hash, bounds)),
+        )
+    }
+    pub fn verify_offchain<S: Read>(
+        &self,
+        view: &View<S>,
+        signed: &Signed,
+        channel: [u8; 32],
+        who: UpdateSigners,
+    ) -> Result<Verified, Error> {
+        self.verify_with_pin(view, signed, Mode::Offchain { channel, who }, None)
     }
     fn verify_with_pin<S: Read>(
         &self,
         view: &View<S>,
         signed: &Signed,
-        who: CreateSigners,
+        mode: Mode,
         pin: Option<(&[u8], &pin::Bounds)>,
     ) -> Result<Verified, Error> {
-        authentication::create_responder(signed).ok_or(Error::NotCreateTransaction)?;
+        match mode {
+            Mode::Create(_) => {
+                authentication::create_responder(signed).ok_or(Error::NotCreateTransaction)?;
+            }
+            Mode::Offchain { channel, .. } => {
+                if signed
+                    .transaction()
+                    .layers()
+                    .iter()
+                    .any(|layer| matches!(layer.wrapper(), ae_tx::Wrapper::PayingFor(_)))
+                {
+                    return Err(Error::NotOffchainTransaction);
+                }
+                if !matches!(signed.transaction().leaf(),ae_tx::TransactionLeaf::Channel(tx) if matches!(tx.operation(),ae_tx::channels::Operation::Offchain{channel:id,..} if *id==channel))
+                {
+                    return Err(Error::NotOffchainTransaction);
+                }
+            }
+        }
         self.execution.with_config(|base| {
             let control = Control::combine(base.control, self.control);
             if control.as_ref().is_some_and(|c| c.check().is_err()) {
@@ -107,13 +156,56 @@ impl<O: MapOrder> Verifier<'_, O> {
                 .map_err(Error::Selection)?;
             let mut context = current.context.clone();
             context.origin = ae_execution::Origin::Contract;
+            let channel = match mode {
+                Mode::Create(_) => None,
+                Mode::Offchain { channel, who } => {
+                    let value = current
+                        .trees
+                        .channels
+                        .lookup(channel)
+                        .map_err(Error::ChannelState)?
+                        .ok_or(Error::ChannelUnavailable)?;
+                    if let UpdateSigners::One(account) = who
+                        && !value.peers().contains(&account)
+                    {
+                        return Err(Error::NotParticipant);
+                    }
+                    Some(value)
+                }
+            };
             super::environment::configured(
                 base,
                 &current,
                 &self.limits,
                 control.as_ref(),
-                |config| {
-                    authentication::verify_create(signed, who, &current.trees, &context, config)
+                |config| match mode {
+                    Mode::Create(who) => {
+                        authentication::verify_create(signed, who, &current.trees, &context, config)
+                    }
+                    Mode::Offchain { who, .. } => {
+                        let channel = channel.as_ref().expect("loaded offchain channel");
+                        let skipped: Vec<_> = match who {
+                            UpdateSigners::One(account)
+                                if authentication::authentication_count(signed) < 2 =>
+                            {
+                                channel
+                                    .peers()
+                                    .into_iter()
+                                    .filter(|peer| *peer != account)
+                                    .collect()
+                            }
+                            _ => vec![],
+                        };
+                        authentication::verify(
+                            signed,
+                            authentication::Authorization::Offchain(channel),
+                            &current.trees,
+                            &context,
+                            &skipped,
+                            config,
+                        )
+                        .map_err(|e| CreateError::Authentication(Box::new(e)))
+                    }
                 },
             )
             .map_err(|error| match error {

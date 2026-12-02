@@ -104,6 +104,10 @@ impl Limits {
 struct Cancel(Control);
 enum Check {
     Signatures(CreateSigners),
+    Offchain {
+        channel: [u8; 32],
+        who: chain::UpdateSigners,
+    },
     Created {
         hash: Option<[u8; 32]>,
         bounds: pin::Bounds,
@@ -116,6 +120,25 @@ impl Drop for Cancel {
 }
 
 impl runtime::Handle {
+    #[allow(clippy::too_many_arguments)]
+    pub async fn verify_channel_update(
+        &self,
+        genesis: [u8; 32],
+        channel: [u8; 32],
+        signed: Arc<Signed>,
+        who: chain::UpdateSigners,
+        limits: Limits,
+        deadline: Instant,
+    ) -> Result<Verified, Error> {
+        self.authenticate_channel_create(
+            genesis,
+            signed,
+            Check::Offchain { channel, who },
+            limits,
+            deadline,
+        )
+        .await
+    }
     pub async fn verify_channel_create(
         &self,
         opening: &Accepted,
@@ -190,6 +213,9 @@ impl runtime::Handle {
                 };
                 match check {
                     Check::Signatures(who) => verifier.verify(&view, &signed, who),
+                    Check::Offchain { channel, who } => {
+                        verifier.verify_offchain(&view, &signed, channel, who)
+                    }
                     Check::Created { hash, bounds } => verifier.verify_created(
                         &view,
                         &signed,

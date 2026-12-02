@@ -329,6 +329,15 @@ impl Exchange {
     pub fn opening(&self) -> &Accepted {
         &self.opening
     }
+    // The enclosing open-channel owner authenticates and persists the update
+    // before replacing the ledger. This setter is not authorization.
+    pub fn replace_open_ledger(&mut self, state: Arc<State>) -> Result<(), Failure> {
+        if self.phase != Phase::Open {
+            return Err(Failure::WrongPhase);
+        }
+        self.opening.negotiation_mut().replace_ledger(state);
+        Ok(())
+    }
     pub fn pending(&self) -> Option<&Pending> {
         self.pending.as_ref()
     }

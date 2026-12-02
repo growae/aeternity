@@ -11,3 +11,4 @@ pub mod options;
 pub mod routing;
 pub mod signing;
 pub mod timers;
+pub mod updates;

@@ -80,6 +80,78 @@ fn signed(step: &J) -> Signed {
 }
 
 #[test]
+fn pinned_prepare_and_check_reproduce_native_contract_updates_without_committing() {
+    use crate::channel::execution::{Action, Outcome, Request};
+    let configured = configured_profile(&SESSION["profile"]);
+    for row in SESSION["vms"].as_array().unwrap() {
+        let protocol = row["protocol"].as_u64().unwrap() as u32;
+        let (db, pin) = fixture(protocol);
+        let view = View::load(db.clone()).unwrap();
+        let runner = Runner {
+            identity: view.identity(),
+            execution: &configured,
+            block_gas_limit: &6_000_000.into(),
+            limits: Default::default(),
+            control: None,
+        };
+        let mut state = restore(&row["initial"]);
+        for step in row["steps"].as_array().unwrap() {
+            let before = state.serialize(Default::default()).unwrap();
+            let updates = updates(step);
+            let signed = signed(step);
+            let TransactionLeaf::Channel(tx) = signed.transaction().leaf() else {
+                panic!()
+            };
+            let Operation::Offchain { channel, .. } = tx.operation() else {
+                panic!()
+            };
+            let result = runner
+                .execute(
+                    &view,
+                    Request {
+                        state: &state,
+                        updates: &updates,
+                        block_hash: pin,
+                        reserve: &7.into(),
+                        action: Action::Prepare { channel: *channel },
+                    },
+                )
+                .unwrap();
+            let Outcome::Prepared {
+                signed: prepared,
+                calls,
+            } = result.outcome
+            else {
+                panic!()
+            };
+            assert_eq!(
+                hex::encode(prepared.transaction().encode()),
+                step["candidate"]
+            );
+            assert_eq!(calls.len() as u64, step["result_count"].as_u64().unwrap());
+            let checked = runner
+                .execute(
+                    &view,
+                    Request {
+                        state: &state,
+                        updates: &updates,
+                        block_hash: pin,
+                        reserve: &7.into(),
+                        action: Action::Check {
+                            signed: &signed,
+                            channel: *channel,
+                        },
+                    },
+                )
+                .unwrap();
+            assert!(matches!(checked.outcome, Outcome::Checked));
+            assert_eq!(state.serialize(Default::default()).unwrap(), before);
+            state = restore(&step["state"]);
+        }
+    }
+}
+
+#[test]
 fn pinned_ledger_preserves_original_aevm_fate_state_and_call_history() {
     let configured = configured_profile(&SESSION["profile"]);
     assert_eq!(SESSION["vms"].as_array().unwrap().len(), 7);

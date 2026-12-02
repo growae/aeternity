@@ -1,4 +1,6 @@
 use super::*;
+#[path = "funding_service/updates.rs"]
+mod updates;
 use ae_channels::{
     admission::Admission,
     funding::exchange::SignTag,
@@ -310,7 +312,7 @@ async fn run(case: Case) {
                     }
                     assert_eq!(infos, vec!["own_funding_locked", "funding_locked", "open"]);
                 }
-                tokio::join!(a.shutdown(), b.shutdown());
+                updates::run(&handle, &network, a, b, &mut a_client, &mut b_client).await;
                 assert_eq!(handle.channel_watch_count(), 0);
             }
             _ => unreachable!(),

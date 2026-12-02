@@ -3,6 +3,24 @@ use ae_channels::funding::exchange::{Exchange, SignTag};
 use ae_types::AccountPublicKey;
 
 impl Session {
+    pub(in crate::channels) fn finish_signing(
+        &mut self,
+        request: &Arc<signing::Request>,
+    ) -> Result<(), Error> {
+        self.check_owner()?;
+        if !self
+            .signing
+            .as_ref()
+            .is_some_and(|pending| Arc::ptr_eq(&pending.request, request))
+        {
+            return Err(Error::Binding);
+        }
+        self.signing = None;
+        Ok(())
+    }
+    pub(in crate::channels) fn abort_signing(&mut self) {
+        self.signing = None;
+    }
     pub fn signing_request(&self) -> Option<&Arc<signing::Request>> {
         self.signing.as_ref().map(|pending| &pending.request)
     }

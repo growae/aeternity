@@ -10,5 +10,7 @@ pub mod inputs;
 pub mod report;
 pub mod restore;
 pub mod signing;
+pub mod update_session;
+pub mod updates;
 pub mod watch;
 pub mod watcher;

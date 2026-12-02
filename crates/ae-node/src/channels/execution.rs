@@ -19,7 +19,7 @@ pub enum Error {
     Node(watch::Error),
     Execution(chain::Error),
 }
-fn weight(limits: Limits) -> Result<usize, Error> {
+pub(super) fn weight(limits: Limits) -> Result<usize, Error> {
     let s = limits.state;
     let tx = limits.transaction;
     if s.max_input_bytes > 16 << 20
@@ -56,7 +56,11 @@ impl Drop for Cancel {
     }
 }
 // Bound allocations before cloning the peer's updates into an owned worker.
-fn bounded_updates(updates: &[Update], reserve: &ae_types::Unsigned, maximum: usize) -> bool {
+pub(super) fn bounded_updates(
+    updates: &[Update],
+    reserve: &ae_types::Unsigned,
+    maximum: usize,
+) -> bool {
     if updates.len() > 1024 || reserve.as_bytes().len() > 4096 {
         return false;
     }

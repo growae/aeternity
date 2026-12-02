@@ -96,6 +96,40 @@ pub struct Applied {
     pub height: u64,
     pub protocol: Protocol,
 }
+#[derive(Clone, Copy)]
+pub enum Action<'a> {
+    Apply(&'a Signed),
+    Prepare {
+        channel: [u8; 32],
+    },
+    Check {
+        signed: &'a Signed,
+        channel: [u8; 32],
+    },
+}
+pub struct Request<'a> {
+    pub state: &'a State,
+    pub updates: &'a [Update],
+    pub block_hash: Hash256,
+    pub reserve: &'a Unsigned,
+    pub action: Action<'a>,
+}
+#[derive(Debug)]
+pub enum Outcome {
+    Applied(Box<State>),
+    Prepared {
+        signed: Box<Signed>,
+        calls: Vec<Option<ae_state::calls::Call>>,
+    },
+    Checked,
+}
+#[derive(Debug)]
+pub struct Executed {
+    pub outcome: Outcome,
+    pub block: Hash256,
+    pub height: u64,
+    pub protocol: Protocol,
+}
 pub struct Runner<'a, O> {
     pub identity: &'a repo::Identity,
     pub execution: &'a Owned<O>,
@@ -109,6 +143,31 @@ impl<O: MapOrder> Runner<'_, O> {
         view: &View<S>,
         request: Transition<'_>,
     ) -> Result<Applied, Error> {
+        let result = self.execute(
+            view,
+            Request {
+                state: request.state,
+                updates: request.updates,
+                block_hash: request.block_hash,
+                reserve: request.reserve,
+                action: Action::Apply(request.signed),
+            },
+        )?;
+        let Outcome::Applied(state) = result.outcome else {
+            unreachable!("apply operation");
+        };
+        Ok(Applied {
+            state: *state,
+            block: result.block,
+            height: result.height,
+            protocol: result.protocol,
+        })
+    }
+    pub fn execute<S: Read>(
+        &self,
+        view: &View<S>,
+        request: Request<'_>,
+    ) -> Result<Executed, Error> {
         self.execution.with_config(|base| {
             let control = Control::combine(base.control, self.control);
             if control.as_ref().is_some_and(|c| c.check().is_err()) {
@@ -171,27 +230,66 @@ impl<O: MapOrder> Runner<'_, O> {
                         self.limits.transaction,
                     )
                     .map_err(failure)?;
-                    state
-                        .set_signed(
-                            request.signed.clone(),
-                            request.updates,
-                            false,
-                            &state::Execution {
-                                onchain: &selected.trees,
-                                context: &context,
-                                reserve: request.reserve,
-                                config,
-                            },
-                        )
-                        .map_err(failure)?;
-                    let bytes = state.serialize(self.limits.state).map_err(failure)?;
-                    let state = State::deserialize(&bytes, transport, self.limits.transaction)
-                        .map_err(failure)?;
+                    let execution = state::Execution {
+                        onchain: &selected.trees,
+                        context: &context,
+                        reserve: request.reserve,
+                        config,
+                    };
+                    let outcome = match request.action {
+                        Action::Apply(signed) => {
+                            state
+                                .set_signed(signed.clone(), request.updates, false, &execution)
+                                .map_err(failure)?;
+                            let bytes = state.serialize(self.limits.state).map_err(failure)?;
+                            Outcome::Applied(Box::new(
+                                State::deserialize(&bytes, transport, self.limits.transaction)
+                                    .map_err(failure)?,
+                            ))
+                        }
+                        Action::Prepare { channel } => {
+                            let (transaction, calls) = state
+                                .make_update(request.updates, channel, context.protocol, &execution)
+                                .map_err(failure)?;
+                            let mut retained = 0usize;
+                            for call in calls.iter().flatten() {
+                                let bytes = call
+                                    .serialize()
+                                    .map_err(|e| Error::State(Box::new(state::Error::Call(e))))?;
+                                retained = retained
+                                    .checked_add(bytes.len())
+                                    .filter(|n| *n <= self.limits.state.max_input_bytes)
+                                    .ok_or(Error::Operational)?;
+                            }
+                            let signed = Signed::new(
+                                ae_tx::Transaction::new(ae_tx::TransactionLeaf::Channel(Box::new(
+                                    transaction,
+                                ))),
+                                vec![],
+                            );
+                            Outcome::Prepared {
+                                signed: Box::new(signed),
+                                calls,
+                            }
+                        }
+                        Action::Check { signed, channel } => {
+                            state
+                                .check_update(
+                                    signed,
+                                    request.updates,
+                                    channel,
+                                    context.protocol,
+                                    &execution,
+                                )
+                                .map_err(failure)?;
+                            Outcome::Checked
+                        }
+                    };
                     if control.as_ref().is_some_and(|c| c.check().is_err()) {
                         return Err(Error::Operational);
                     }
-                    Ok(Applied {
-                        state,
+                    Ok(Executed {
+                        outcome,
                         block,
                         height: context.height,
                         protocol: context.protocol,

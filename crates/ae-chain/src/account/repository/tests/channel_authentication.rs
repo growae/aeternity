@@ -300,6 +300,132 @@ fn fixture(protocol: u32, abi: u64) -> (Memory, Hash256, Hash256, Signed) {
 }
 
 #[test]
+fn current_top_offchain_authorization_uses_channel_authentication_and_saved_stores() {
+    use crate::channel::authentication::UpdateSigners;
+    let configured = configured();
+    let mut cases = 0;
+    for row in NATIVE["runs"].as_array().unwrap().iter().filter(|r| {
+        r["type"] == "offchain"
+            && matches!(
+                r["mode"].as_str(),
+                Some("normal" | "basic_after_attach" | "saved_store" | "current_store")
+            )
+    }) {
+        let protocol = row["protocol"].as_u64().unwrap() as u32;
+        let signed = Signed::decode(&bytes(&row["signed"])).unwrap();
+        let channel: [u8; 32] = bytes(&row["channel_key"]).try_into().unwrap();
+        let a = tree(field(&row["before"], "accounts"));
+        let c = tree(field(&row["before"], "contracts"));
+        let ch = tree(field(&row["before"], "channels"));
+        let trees = Trees {
+            accounts: Accounts::from_root(a.root_hash(), a.store().clone()).unwrap(),
+            contracts: Contracts::from_root(c.root_hash(), c.store().clone()).unwrap(),
+            channels: ae_state::channels::Channels::from_root(ch.root_hash(), ch.store().clone())
+                .unwrap(),
+            calls: Default::default(),
+            names: Default::default(),
+            oracles: Default::default(),
+        };
+        let mut older = trees.clone();
+        older.channels = Default::default();
+        let mut db = Memory::default();
+        let common = CommonHeader {
+            version: protocol,
+            height: 0,
+            previous_hash: [0; 32],
+            previous_key_hash: [0; 32],
+            state_hash: [0; 32],
+        };
+        let genesis = publish(
+            &mut db,
+            Block::Key(KeyHeader {
+                common: common.clone(),
+                miner: [0; 32],
+                beneficiary: [5; 32],
+                target: 0x2100ffff,
+                seal: [0; 42],
+                nonce: 0,
+                time: 12300,
+                info: None,
+                hole: false,
+                end_of_epoch: false,
+            }),
+            &older,
+        );
+        let top = publish(
+            &mut db,
+            Block::Micro(MicroBlock {
+                header: MicroHeader {
+                    common: CommonHeader {
+                        version: 1,
+                        previous_hash: genesis.0,
+                        previous_key_hash: genesis.0,
+                        ..common
+                    },
+                    transactions_hash: [0; 32],
+                    time: 12345,
+                    proof_of_fraud: None,
+                    signature: [0; 64],
+                },
+                transactions: vec![],
+                proof: None,
+            }),
+            &trees,
+        );
+        initialize(&mut db, genesis, top);
+        db.put(
+            repo::key(repo::KEYS, 0u64.to_be_bytes()),
+            genesis.0.to_vec(),
+        );
+        let view = View::load(db.clone()).unwrap();
+        let before = db.data.clone();
+        let verifier = Verifier {
+            identity: view.identity(),
+            execution: &configured,
+            block_gas_limit: &6_000_000.into(),
+            limits: Default::default(),
+            control: None,
+        };
+        let result = verifier.verify_offchain(&view, &signed, channel, UpdateSigners::Both);
+        let native_ok = row["result"]["value"] == serde_json::json!(["atom", "ok"]);
+        assert_eq!(
+            result.is_ok(),
+            native_ok,
+            "protocol {protocol}, ABI {}, mode {}, native {}, Rust {result:?}",
+            row["abi"],
+            row["mode"],
+            row["result"]
+        );
+        if let Ok(verified) = result {
+            assert_eq!(verified.top, top);
+            assert_eq!(verified.protocol, Protocol::try_from(protocol).unwrap());
+        }
+        assert_eq!(db.data, before);
+        assert!(matches!(
+            verifier.verify_offchain(
+                &view,
+                &signed,
+                channel,
+                UpdateSigners::One(AccountPublicKey([99; 32]))
+            ),
+            Err(AuthError::NotParticipant)
+        ));
+        db.top(genesis);
+        assert!(matches!(
+            verifier.verify_offchain(
+                &View::load(db.clone()).unwrap(),
+                &signed,
+                channel,
+                UpdateSigners::Both
+            ),
+            Err(AuthError::ChannelUnavailable)
+        ));
+        cases += 1;
+    }
+    assert_eq!(cases, 64);
+}
+
+#[test]
 fn current_micro_ga_authorization_uses_both_historical_interpreters_without_writes() {
     let configured = configured();
     for (protocol, abi) in [(3, 1), (4, 1), (5, 1), (6, 1), (4, 3), (5, 3), (6, 3)] {

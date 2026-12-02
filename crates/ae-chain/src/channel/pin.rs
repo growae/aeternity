@@ -26,7 +26,7 @@ impl Error {
 // The caller supplies its already-metered authentication snapshot. Preserve
 // ordering: zero sentinel; header presence; range; canonical membership. A
 // retained header may be valid even when its old state trees were pruned.
-pub(crate) fn check<S: Read>(
+pub fn check<S: Read>(
     view: &View<S>,
     current_height: u64,
     hash: &[u8],

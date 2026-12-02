@@ -24,6 +24,22 @@ pub enum CreateSigners {
     Initiator,
     Both,
 }
+// aesc_utils count_authentications: count distinct leading GA owners, then
+// signatures at the first non-GA transaction, including a paying-for boundary.
+pub fn authentication_count(signed: &SignedTransaction<Transaction>) -> usize {
+    let mut owners = std::collections::BTreeSet::new();
+    let mut view = signed.transaction().view();
+    let mut signatures = signed.signatures();
+    while let Some(layer) = view.layer() {
+        let Wrapper::GaMeta(meta) = layer.wrapper() else {
+            break;
+        };
+        owners.insert(meta.account);
+        signatures = layer.inner_signatures();
+        view = view.inner().expect("layer has inner transaction");
+    }
+    owners.len() + signatures.len()
+}
 #[derive(Debug)]
 pub enum CreateError<A, C> {
     NotCreateTransaction,

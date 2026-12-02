@@ -29,7 +29,7 @@ impl Default for Limits {
     }
 }
 #[derive(Clone)]
-pub(crate) struct Meter<S> {
+pub struct Meter<S> {
     source: S,
     bytes: Rc<Cell<usize>>,
     reads: Rc<Cell<usize>>,
@@ -99,7 +99,7 @@ impl<S: Read> Read for Meter<S> {
         Err(repo::Error::ResourceLimit)
     }
 }
-pub(crate) fn view<S: Read>(view: &View<S>, limits: Limits) -> Result<View<Meter<S>>, repo::Error> {
+pub fn view<S: Read>(view: &View<S>, limits: Limits) -> Result<View<Meter<S>>, repo::Error> {
     view_with_config(view, limits, view.config().clone())
 }
 pub(crate) fn view_with_config<S: Read>(
