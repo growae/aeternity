@@ -9,6 +9,7 @@ use ae_types::Id;
 pub mod closing;
 pub mod confirmation;
 pub mod history;
+pub mod report;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Error {

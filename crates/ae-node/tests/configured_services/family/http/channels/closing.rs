@@ -1,6 +1,8 @@
 use super::*;
 use ae_chain::channel::closing::{Mode, Progress, Request, Status};
+use ae_chain::channel::report::{ChangeKind, Key, Log, Previous};
 use ae_execution::channels::state::{Initial, ProofKey, State};
+use ae_node::channels::report as reports;
 use ae_node::channels::{
     closing::{Error, Limits, Observation},
     watch,
@@ -13,6 +15,16 @@ fn deadline() -> Instant {
 async fn observe(handle: &node::Handle, channel: [u8; 32]) -> Observation {
     handle
         .channel_closing_observation(channel, Limits::default(), deadline())
+        .await
+        .unwrap()
+}
+async fn audit(
+    handle: &node::Handle,
+    channel: [u8; 32],
+    previous: Previous,
+) -> reports::Observation {
+    handle
+        .channel_change_observation(channel, previous, Default::default(), deadline())
         .await
         .unwrap()
 }
@@ -93,11 +105,69 @@ async fn closing_observations_follow_real_solo_close_unlock_height_rollback_and_
     let mut h = running.handle();
     ready(&mut h).await;
     assert_eq!(observe(&h, channel).await.status(), Status::Absent);
+    assert!(audit(&h, channel, Previous::Unknown).await.status.is_none());
     info::mine(&h, 1, Kind::Key).await;
     admit(&h, create.clone()).await;
+    assert!(audit(&h, channel, Previous::Unknown).await.status.is_none());
     info::mine(&h, 1, Kind::Micro).await;
     let active = observe(&h, channel).await;
     assert_eq!(active.status(), Status::Active);
+    let opened = audit(&h, channel, Previous::Unknown).await.status.unwrap();
+    let change = opened.change(channel).unwrap().unwrap();
+    let mut oversized_previous = opened.version.clone();
+    // Retained capacity, even with a short logical hash, belongs to the queued
+    // job's input allowance. Reject it before reserving an executor job.
+    oversized_previous.state_hash = Vec::with_capacity(8192);
+    let mut small = reports::Limits::default();
+    small.state.reads.read_bytes = 4096;
+    let capacity = h.importer().unwrap().available();
+    assert!(matches!(
+        h.channel_change_observation(
+            channel,
+            Previous::Version(oversized_previous),
+            small,
+            deadline()
+        )
+        .await,
+        Err(reports::Error::Runtime(watch::Error::Configuration))
+    ));
+    assert_eq!(h.importer().unwrap().available(), capacity);
+    assert_eq!(change.kind, ChangeKind::Changed);
+    assert_eq!(change.transaction_hash(), create.hash());
+    assert_eq!(change.latest.transaction.encode(), create.encode());
+    assert_eq!(change.latest.block, active.tip);
+    let mut reports = Log::default();
+    let report_key = Key { channel, client: 1 };
+    assert!(
+        reports
+            .deliver(
+                report_key.clone(),
+                change.transaction_hash(),
+                || Ok::<_, ()>(())
+            )
+            .unwrap()
+    );
+    let repeated = audit(&h, channel, Previous::Stored).await.status.unwrap();
+    assert!(repeated.changed);
+    assert!(
+        !reports
+            .deliver(
+                report_key.clone(),
+                repeated
+                    .change(channel)
+                    .unwrap()
+                    .unwrap()
+                    .transaction_hash(),
+                || -> Result<(), ()> { panic!("duplicate") }
+            )
+            .unwrap()
+    );
+    let unchanged = audit(&h, channel, Previous::Version(opened.version))
+        .await
+        .status
+        .unwrap();
+    assert!(!unchanged.changed);
+    assert!(unchanged.latest.is_none());
     assert_eq!(
         active.tip,
         db.view().unwrap().location(create.hash()).unwrap().unwrap()
@@ -119,6 +189,25 @@ async fn closing_observations_follow_real_solo_close_unlock_height_rollback_and_
         db.view().unwrap().location(close.hash()).unwrap().unwrap()
     );
     assert!(closed.revision > active.revision);
+    let closing = audit(&h, channel, Previous::Stored)
+        .await
+        .status
+        .unwrap()
+        .change(channel)
+        .unwrap()
+        .unwrap();
+    assert_eq!(closing.kind, ChangeKind::Closing);
+    assert_eq!(closing.transaction_hash(), close.hash());
+    assert_eq!(closing.latest.block, closed.tip);
+    assert!(
+        reports
+            .deliver(
+                report_key.clone(),
+                closing.transaction_hash(),
+                || Ok::<_, ()>(())
+            )
+            .unwrap()
+    );
     let until = closed.height + 2;
     assert_eq!(
         closed.status(),
@@ -139,6 +228,24 @@ async fn closing_observations_follow_real_solo_close_unlock_height_rollback_and_
     info::mine(&h, 2, Kind::Key).await;
     let boundary = observe(&h, channel).await;
     assert_eq!(boundary.height, until);
+    let bounded = reports::Limits {
+        blocks: 1,
+        ..Default::default()
+    };
+    assert!(matches!(
+        h.channel_change_observation(channel, Previous::Stored, bounded, deadline())
+            .await,
+        Err(reports::Error::Observation(
+            ae_chain::channel::report::observation::Error::ResourceLimit
+        ))
+    ));
+    let still_closing = audit(&h, channel, Previous::Stored).await;
+    assert_eq!(still_closing.tip, boundary.tip);
+    assert_ne!(still_closing.tip, closed.tip);
+    assert_eq!(
+        still_closing.status.unwrap().latest.unwrap().block,
+        closed.tip
+    );
     assert_eq!(
         unlock_request.check(&boundary.height.into(), &boundary.status()),
         Ok(Progress::Waiting {
@@ -193,6 +300,34 @@ async fn closing_observations_follow_real_solo_close_unlock_height_rollback_and_
     assert_eq!(restored.tip, active.tip);
     assert!(restored.revision > unlocked.revision);
     assert_eq!(restored.status(), Status::Active);
+    let restored_report = audit(&h, channel, Previous::Stored)
+        .await
+        .status
+        .unwrap()
+        .change(channel)
+        .unwrap()
+        .unwrap();
+    assert_eq!(restored_report.transaction_hash(), create.hash());
+    assert_eq!(restored_report.kind, ChangeKind::Changed);
+    assert!(
+        reports
+            .deliver(
+                report_key,
+                restored_report.transaction_hash(),
+                || Ok::<_, ()>(())
+            )
+            .unwrap()
+    );
+    assert!(matches!(
+        h.channel_change_observation(
+            channel,
+            Previous::Unknown,
+            Default::default(),
+            Instant::now()
+        )
+        .await,
+        Err(reports::Error::Runtime(watch::Error::Timeout))
+    ));
     assert_eq!(
         closed.status(),
         Status::Locked {
@@ -200,6 +335,11 @@ async fn closing_observations_follow_real_solo_close_unlock_height_rollback_and_
         }
     );
     assert!(running.shutdown().await.unwrap().status().joined);
+    assert!(matches!(
+        h.channel_change_observation(channel, Previous::Unknown, Default::default(), deadline())
+            .await,
+        Err(reports::Error::Runtime(watch::Error::Unavailable))
+    ));
     assert!(matches!(
         h.channel_closing_observation(channel, Limits::default(), deadline())
             .await,

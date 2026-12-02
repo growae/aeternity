@@ -4,6 +4,7 @@ use ae_codec::headers::MicroHeader;
 use ae_tx::{SignedTransaction, Transaction};
 
 mod pagination;
+mod reports;
 
 fn fixture() -> Json {
     serde_json::from_str(include_str!(
