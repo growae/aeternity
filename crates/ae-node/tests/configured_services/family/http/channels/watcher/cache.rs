@@ -204,13 +204,126 @@ async fn cache_owns_fsm_exit_restore_close_depth_and_shutdown_persistence() {
         )
         .await
         .unwrap();
+    use ae_node::channels::client::{Error as ClientError, Payload, Session};
+    let (mut reports, mut receiver) = Session::new(Default::default(), None).unwrap();
+    for _ in 0..32 {
+        reports
+            .report("info", Payload::Info("queued".into()), None, deadline())
+            .await
+            .unwrap();
+    }
+    let rotated = Token::from_bytes([11; 32]);
+    assert!(matches!(
+        reports
+            .up(
+                rotated.clone(),
+                Some(&live),
+                Instant::now() + Duration::from_millis(5)
+            )
+            .await,
+        Err(ClientError::Timeout)
+    ));
+    assert!(live.authenticate(token.clone(), deadline()).await.unwrap());
+    assert!(
+        !live
+            .authenticate(rotated.clone(), deadline())
+            .await
+            .unwrap()
+    );
+    assert!(matches!(
+        reports
+            .up(Token::from_bytes([12; 32]), Some(&live), deadline())
+            .await,
+        Err(ClientError::Pending)
+    ));
+    drop(receiver.recv(deadline()).await.unwrap());
+    reports
+        .up(rotated.clone(), Some(&live), deadline())
+        .await
+        .unwrap();
+    for _ in 0..31 {
+        drop(receiver.recv(deadline()).await.unwrap());
+    }
+    let up = receiver.recv(deadline()).await.unwrap();
+    let Payload::FsmUp(got) = &up.report.info else {
+        panic!("FSM token")
+    };
+    assert!(got.matches(&rotated));
+    assert_eq!(up.report.channel, Some(saved.channel));
+    assert!(!live.authenticate(token.clone(), deadline()).await.unwrap());
+    reports.disconnect();
+    assert!(matches!(
+        reports.reconnect(&live, token.clone(), deadline()).await,
+        Err(ClientError::Authentication)
+    ));
+    let mut reconnected = reports
+        .reconnect(&live, rotated.clone(), deadline())
+        .await
+        .unwrap();
+    reports
+        .report(
+            "info",
+            Payload::Info("reconnected".into()),
+            None,
+            deadline(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        reconnected.recv(deadline()).await.unwrap().report.info,
+        Payload::Info("reconnected".into())
+    );
+    let replacement = Arc::new((*state).clone());
+    live.update(replacement.clone(), Options::new(), deadline())
+        .await
+        .unwrap();
+    assert!(matches!(
+        live.update_options_if_current(state.clone(), Options::new(), deadline())
+            .await,
+        Err(CacheError::StateChanged)
+    ));
+    assert!(Arc::ptr_eq(
+        &live.fetch(deadline()).await.unwrap().state,
+        &replacement
+    ));
+    drop(reports);
+    drop(receiver);
+    drop(reconnected);
+    let mut quiet_policy = ae_channels::client::Policy::default();
+    quiet_policy.flags.set("info", false).unwrap();
+    let (mut quiet, mut no_report) = Session::new(quiet_policy, None).unwrap();
+    let quiet_token = Token::from_bytes([13; 32]);
+    quiet
+        .up(quiet_token.clone(), Some(&live), deadline())
+        .await
+        .unwrap();
+    assert!(
+        live.authenticate(quiet_token.clone(), deadline())
+            .await
+            .unwrap()
+    );
+    assert!(matches!(
+        no_report
+            .recv(Instant::now() + Duration::from_millis(5))
+            .await,
+        Err(ClientError::Timeout)
+    ));
+    assert!(quiet.history(10, None, None).is_empty());
     h.request_shutdown();
     running.wait().await.unwrap();
     assert!(live.fetch(deadline()).await.is_err());
+    assert!(matches!(
+        quiet
+            .report("info", Payload::Info("retired".into()), None, deadline())
+            .await,
+        Err(ClientError::Cache(_))
+    ));
     let writer = ae_storage::channel_cache::Writer::start(db.clone(), Default::default()).unwrap();
     assert!(writer.load(saved, Default::default()).unwrap().is_some());
     let mut recovered = core::Cache::new(writer, Default::default());
-    let restored = recovered.reestablish(saved, token).unwrap();
+    assert!(recovered.reestablish(saved, token).is_err());
+    assert!(recovered.reestablish(saved, rotated).is_err());
+    let restored = recovered.reestablish(saved, quiet_token).unwrap();
     assert_eq!(
         restored.state.serialize(Default::default()).unwrap(),
         state.serialize(Default::default()).unwrap()

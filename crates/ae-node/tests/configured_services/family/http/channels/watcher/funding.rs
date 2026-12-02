@@ -681,17 +681,76 @@ async fn run(reject: bool) {
             &before,
             &funding.exchange().opening().negotiation().ledger_snapshot()
         ));
-        funding
-            .complete_locked(
+        use ae_node::channels::client::{Payload, Session};
+        let token = cache::Token::from_bytes([5; 32]);
+        let (mut reports, mut client) =
+            Session::new(Default::default(), Some(token.clone())).unwrap();
+        reports.up(token, None, deadline()).await.unwrap();
+        let up = client.recv(deadline()).await.unwrap();
+        assert!(matches!(up.report.info, Payload::FsmUp(_)));
+        assert!(up.report.channel.is_none());
+        reports
+            .complete_funding(
+                funding,
                 temporary_channel_id,
                 channel_id,
-                cache::Token::from_bytes([5; 32]),
                 cache::Options::new(),
                 Default::default(),
                 deadline(),
             )
             .await
             .unwrap();
+        let open = client.recv(deadline()).await.unwrap();
+        assert_eq!(open.report.info, Payload::Info("open".into()));
+        assert_eq!(open.report.channel, Some(channel_id.try_into().unwrap()));
+        assert!(open.report.fsm_id.is_none());
+        let update = client.recv(deadline()).await.unwrap();
+        let Payload::Signed(raw) = &update.report.info else {
+            panic!("signed update")
+        };
+        assert_eq!(
+            raw.as_ref(),
+            funding
+                .exchange()
+                .opening()
+                .negotiation()
+                .ledger()
+                .latest_signed()
+                .unwrap()
+                .1
+                .encode()
+        );
+        reports
+            .complete_funding(
+                funding,
+                temporary_channel_id,
+                channel_id,
+                cache::Options::new(),
+                Default::default(),
+                deadline(),
+            )
+            .await
+            .unwrap();
+        assert!(matches!(
+            client.recv(Instant::now() + Duration::from_millis(5)).await,
+            Err(ae_node::channels::client::Error::Timeout)
+        ));
+        let saved_options = funding
+            .cache()
+            .unwrap()
+            .fetch(deadline())
+            .await
+            .unwrap()
+            .options;
+        assert_eq!(saved_options["last_channel_change"], vec![0]);
+        assert_eq!(
+            ae_channels::client::Policy::from_cache(
+                &saved_options,
+                funding.exchange().opening().role()
+            )
+            .unwrap(),
+            *reports.policy()
+        );
         let cached = funding.cache().unwrap().fetch(deadline()).await.unwrap();
         assert!(std::sync::Arc::ptr_eq(
             &cached.state,

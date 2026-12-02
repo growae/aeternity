@@ -38,6 +38,7 @@ pub enum Error {
     Timeout,
     Capacity,
     AlreadyOwned,
+    StateChanged,
     Node(watch::Error),
     Storage(ae_storage::channel_cache::Failure),
     Watcher(super::watcher::Error),
@@ -185,6 +186,25 @@ pub struct Lease {
     importer: Weak<ae_sync::chain::Importer>,
     id: Id,
     active: Arc<Active>,
+}
+// Observers fence report delivery without retaining an FSM ownership permit.
+pub(super) struct Observer {
+    parent: runtime::Handle,
+    importer: Weak<ae_sync::chain::Importer>,
+    active: Weak<Active>,
+}
+impl Observer {
+    pub fn check(&self) -> Result<(), Error> {
+        let active = self.active.upgrade().ok_or(Error::Closed)?;
+        if !active.live.load(Ordering::Acquire) {
+            return Err(Error::Closed);
+        }
+        watch::live(&self.parent, &self.importer).map_err(Error::Node)?;
+        Ok(())
+    }
+    pub fn matches(&self, owner: &Lease) -> bool {
+        Weak::ptr_eq(&self.active, &Arc::downgrade(&owner.active))
+    }
 }
 impl Drop for Lease {
     fn drop(&mut self) {
@@ -346,6 +366,13 @@ impl runtime::Handle {
     }
 }
 impl Lease {
+    pub(super) fn observe(&self) -> Observer {
+        Observer {
+            parent: self.parent.clone(),
+            importer: self.importer.clone(),
+            active: Arc::downgrade(&self.active),
+        }
+    }
     pub fn id(&self) -> Id {
         self.id
     }
@@ -404,6 +431,23 @@ impl Lease {
     pub async fn authenticate(&self, token: Token, deadline: Instant) -> Result<bool, Error> {
         self.operation(1, deadline, move |cache, id| {
             Ok(cache.authenticate(id, &token))
+        })
+        .await
+    }
+    pub async fn update_options_if_current(
+        &self,
+        state: Arc<State>,
+        dynamic: Options,
+        deadline: Instant,
+    ) -> Result<(), Error> {
+        bounded_options(&dynamic)?;
+        self.operation(STATE_JOB, deadline, move |cache, id| {
+            let current = cache.fetch(id).ok_or(Error::Closed)?;
+            if !Arc::ptr_eq(&current.state, &state) {
+                return Err(Error::StateChanged);
+            }
+            cache.update(id, state, dynamic)?;
+            Ok(())
         })
         .await
     }

@@ -1,0 +1,501 @@
+// Owned local client-report delivery. The transport handler owns Receiver;
+// queue acceptance corresponds to the native process send, not a network ACK.
+use super::{cache, execution, funding};
+use ae_channels::{
+    client::{self as core, Entry, Policy, Report, window::Window},
+    funding::exchange::{AsyncError, Phase},
+};
+use ae_execution::channels::state::State;
+use ae_tx::{SignedTransaction, Transaction};
+use ae_types::Unsigned;
+use std::{
+    sync::Arc,
+    time::{SystemTime, UNIX_EPOCH},
+};
+use tokio::{
+    sync::{OwnedSemaphorePermit, Semaphore, mpsc},
+    time::{Instant, timeout_at},
+};
+
+const MAILBOX: usize = 32;
+const BYTES: usize = 16 << 20;
+const MESSAGE: usize = 1 << 20;
+#[derive(Debug, Clone)]
+pub enum Payload {
+    Info(String),
+    FsmUp(cache::Token),
+    Signed(Arc<[u8]>),
+}
+impl PartialEq for Payload {
+    fn eq(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Info(a), Self::Info(b)) => a == b,
+            (Self::FsmUp(a), Self::FsmUp(b)) => a.matches(b),
+            (Self::Signed(a), Self::Signed(b)) => a == b,
+            _ => false,
+        }
+    }
+}
+impl Eq for Payload {}
+impl Payload {
+    fn bytes(&self) -> usize {
+        match self {
+            Self::Info(s) => s.len(),
+            Self::FsmUp(_) => 32,
+            Self::Signed(raw) => raw.len(),
+        }
+    }
+    fn funding_notice(&self) -> bool {
+        matches!(self,Self::Info(s) if s=="funding_created" || s=="funding_signed")
+    }
+}
+#[derive(Debug)]
+pub enum Error {
+    Timeout,
+    Capacity,
+    Closed,
+    Pending,
+    Binding,
+    AlreadyConnected,
+    Authentication,
+    Policy(core::Error),
+    Cache(cache::Error),
+    State(Box<ae_execution::channels::state::Error>),
+    Funding(Box<AsyncError<funding::CompletionError>>),
+}
+impl From<core::Error> for Error {
+    fn from(e: core::Error) -> Self {
+        Self::Policy(e)
+    }
+}
+impl From<cache::Error> for Error {
+    fn from(e: cache::Error) -> Self {
+        Self::Cache(e)
+    }
+}
+pub struct Received {
+    pub report: Arc<Report<Payload>>,
+    _bytes: OwnedSemaphorePermit,
+}
+pub struct Receiver(mpsc::Receiver<Received>);
+impl Receiver {
+    pub async fn recv(&mut self, deadline: Instant) -> Result<Received, Error> {
+        timeout_at(deadline, self.0.recv())
+            .await
+            .map_err(|_| Error::Timeout)?
+            .ok_or(Error::Closed)
+    }
+}
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Logged {
+    pub entry: Entry<Arc<Report<Payload>>>,
+    bytes: usize,
+}
+struct Up {
+    token: cache::Token,
+    cache: Option<cache::Id>,
+    attempted: bool,
+}
+struct Update {
+    round: Unsigned,
+    state: Arc<State>,
+    payload: Payload,
+    attempted: bool,
+}
+pub struct Session {
+    policy: Policy,
+    sender: mpsc::Sender<Received>,
+    connected: bool,
+    bytes: Arc<Semaphore>,
+    log: Window<Logged>,
+    channel: Option<[u8; 32]>,
+    owner: Option<cache::Id>,
+    observer: Option<cache::Observer>,
+    token: Option<cache::Token>,
+    up: Option<Up>,
+    update: Option<Update>,
+    last_round: Option<Unsigned>,
+    last_change: Option<[u8; 32]>,
+    open_reported: bool,
+    funding_ids: Option<([u8; 32], [u8; 32])>,
+}
+impl Session {
+    pub fn new(
+        policy: Policy,
+        initial_token: Option<cache::Token>,
+    ) -> Result<(Self, Receiver), Error> {
+        let log = Window::new(policy.log_keep)?;
+        let (sender, receiver) = mpsc::channel(MAILBOX);
+        Ok((
+            Self {
+                policy,
+                sender,
+                connected: true,
+                bytes: Arc::new(Semaphore::new(BYTES)),
+                log,
+                channel: None,
+                owner: None,
+                observer: None,
+                token: initial_token,
+                up: None,
+                update: None,
+                last_round: None,
+                last_change: None,
+                open_reported: false,
+                funding_ids: None,
+            },
+            Receiver(receiver),
+        ))
+    }
+    pub fn policy(&self) -> &Policy {
+        &self.policy
+    }
+    pub fn connected(&self) -> bool {
+        self.connected && !self.sender.is_closed()
+    }
+    pub fn disconnect(&mut self) {
+        self.connected = false;
+    }
+    pub fn set_channel(&mut self, channel: [u8; 32]) -> Result<(), Error> {
+        if self.channel.is_some_and(|old| old != channel) {
+            return Err(Error::Binding);
+        }
+        self.channel = Some(channel);
+        Ok(())
+    }
+    fn bind(&mut self, owner: &cache::Lease) -> Result<(), Error> {
+        let id = owner.id();
+        if self.owner.is_some_and(|old| old != id)
+            || self.observer.as_ref().is_some_and(|o| !o.matches(owner))
+        {
+            return Err(Error::Binding);
+        }
+        let observer = owner.observe();
+        observer.check()?;
+        self.set_channel(id.channel)?;
+        self.owner = Some(id);
+        self.observer = Some(observer);
+        Ok(())
+    }
+    fn check_owner(&self) -> Result<(), Error> {
+        if let Some(observer) = &self.observer {
+            observer.check()?;
+        }
+        Ok(())
+    }
+    pub fn change_log_keep(&mut self, keep: usize) -> Result<(), Error> {
+        Ok(self.log.change_keep(keep)?)
+    }
+    pub fn history(
+        &self,
+        n: i64,
+        operations: Option<&[String]>,
+        tags: Option<&[String]>,
+    ) -> Vec<&Logged> {
+        self.log
+            .iter()
+            .filter(|logged| {
+                operations.is_none_or(|v| v.contains(&logged.entry.operation))
+                    && tags.is_none_or(|v| v.contains(&logged.entry.tag))
+            })
+            .take(usize::try_from(n).unwrap_or(1).max(1))
+            .collect()
+    }
+    pub fn restore_last_change(&mut self, options: &cache::Options) -> Result<(), Error> {
+        self.last_change = match options.get("last_channel_change").map(Vec::as_slice) {
+            None | Some([0]) => None,
+            Some(raw) if raw.len() == 33 && raw[0] == 1 => {
+                Some(raw[1..].try_into().expect("checked hash"))
+            }
+            _ => return Err(Error::Policy(core::Error::Malformed)),
+        };
+        Ok(())
+    }
+    pub fn last_change(&mut self, hash: Option<[u8; 32]>) {
+        self.last_change = hash;
+    }
+    fn dynamic(&self) -> cache::Options {
+        let mut raw = vec![u8::from(self.last_change.is_some())];
+        if let Some(hash) = self.last_change {
+            raw.extend_from_slice(&hash);
+        }
+        cache::Options::from([("last_channel_change".into(), raw)])
+    }
+    pub async fn report(
+        &mut self,
+        tag: &str,
+        info: Payload,
+        notice: Option<String>,
+        deadline: Instant,
+    ) -> Result<bool, Error> {
+        self.check_owner()?;
+        if deadline <= Instant::now() {
+            return Err(Error::Timeout);
+        }
+        if tag.len() > 64
+            || notice.as_ref().is_some_and(|s| s.len() > 1024)
+            || info.bytes() > MESSAGE
+        {
+            return Err(Error::Capacity);
+        }
+        let message = Report::decorate(
+            tag.into(),
+            info.clone(),
+            notice,
+            self.channel,
+            info.funding_notice(),
+            self.token.as_ref(),
+        );
+        let prepared = core::prepare(self.policy.flags.enabled(tag), self.connected(), message);
+        let Some(report) = prepared.report else {
+            return Ok(false);
+        };
+        let weight = report.info.bytes()
+            + report.tag.len()
+            + report.notice.as_ref().map_or(0, String::len)
+            + 256;
+        if weight > MESSAGE {
+            return Err(Error::Capacity);
+        }
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default();
+        let logged = Logged {
+            entry: Entry {
+                operation: "rpt".into(),
+                tag: tag.into(),
+                timestamp: (
+                    now.as_secs() / 1_000_000,
+                    (now.as_secs() % 1_000_000) as u32,
+                    now.subsec_micros(),
+                ),
+                value: Arc::new(report),
+            },
+            bytes: weight,
+        };
+        // Prepare history before any delivery. A failed reservation leaves both
+        // history and pending FSM stages unchanged, so a retry cannot duplicate.
+        let mut next = self.log.clone();
+        next.add_new(logged.clone());
+        if next.iter().map(|e| e.bytes).sum::<usize>() > BYTES {
+            return Err(Error::Capacity);
+        }
+        let mut sent = false;
+        if prepared.send {
+            let bytes = timeout_at(
+                deadline,
+                self.bytes.clone().acquire_many_owned(weight as u32),
+            )
+            .await
+            .map_err(|_| Error::Timeout)?
+            .map_err(|_| Error::Closed)?;
+            let reserved = timeout_at(deadline, self.sender.clone().reserve_owned())
+                .await
+                .map_err(|_| Error::Timeout)?;
+            self.check_owner()?;
+            match reserved {
+                Ok(slot) => {
+                    slot.send(Received {
+                        report: logged.entry.value,
+                        _bytes: bytes,
+                    });
+                    sent = true;
+                }
+                Err(_) => {
+                    self.connected = false;
+                }
+            }
+        }
+        self.log = next;
+        Ok(sent)
+    }
+    pub async fn up(
+        &mut self,
+        token: cache::Token,
+        owner: Option<&cache::Lease>,
+        deadline: Instant,
+    ) -> Result<(), Error> {
+        if self.update.is_some() {
+            return Err(Error::Pending);
+        }
+        let id = owner.map(cache::Lease::id);
+        if id.is_none() && self.owner.is_some() {
+            return Err(Error::Binding);
+        }
+        if let Some(up) = &self.up
+            && (up.cache != id || !up.token.matches(&token))
+        {
+            return Err(Error::Pending);
+        }
+        if let Some(owner) = owner {
+            self.bind(owner)?;
+        }
+        if self.up.is_none() {
+            self.up = Some(Up {
+                token,
+                cache: id,
+                attempted: false,
+            });
+        }
+        if !self.up.as_ref().expect("owned token stage").attempted {
+            self.report(
+                "info",
+                Payload::FsmUp(self.up.as_ref().unwrap().token.clone()),
+                None,
+                deadline,
+            )
+            .await?;
+            self.up.as_mut().unwrap().attempted = true;
+        }
+        let token = self.up.as_ref().unwrap().token.clone();
+        if let Some(owner) = owner {
+            owner.change_token(token, deadline).await?;
+            self.token = None;
+        } else {
+            self.token = Some(token);
+        }
+        self.up = None;
+        Ok(())
+    }
+    pub async fn reconnect(
+        &mut self,
+        owner: &cache::Lease,
+        token: cache::Token,
+        deadline: Instant,
+    ) -> Result<Receiver, Error> {
+        if self.connected() {
+            return Err(Error::AlreadyConnected);
+        }
+        if self.owner != Some(owner.id()) {
+            return Err(Error::Binding);
+        }
+        self.bind(owner)?;
+        if !owner.authenticate(token, deadline).await? {
+            return Err(Error::Authentication);
+        }
+        let (sender, receiver) = mpsc::channel(MAILBOX);
+        self.sender = sender;
+        self.connected = true;
+        Ok(Receiver(receiver))
+    }
+    pub async fn open(&mut self, owner: &cache::Lease, deadline: Instant) -> Result<(), Error> {
+        if self.up.is_some() {
+            return Err(Error::Pending);
+        }
+        self.bind(owner)?;
+        self.token = None; // initialize_cache clears the initial FSM token.
+        if !self.open_reported {
+            self.report("info", Payload::Info("open".into()), None, deadline)
+                .await?;
+            self.open_reported = true;
+        }
+        self.report_update(owner, deadline).await
+    }
+    pub async fn report_update(
+        &mut self,
+        owner: &cache::Lease,
+        deadline: Instant,
+    ) -> Result<(), Error> {
+        if self.up.is_some() {
+            return Err(Error::Pending);
+        }
+        if self.owner != Some(owner.id()) {
+            return Err(Error::Binding);
+        }
+        if self.update.is_none() {
+            let fetched = owner.fetch(deadline).await?;
+            let (round, signed) = fetched
+                .state
+                .latest_signed()
+                .map_err(|e| Error::State(Box::new(e)))?;
+            if self.last_round.as_ref() == Some(&round) {
+                return Ok(());
+            }
+            let payload = signed_payload(signed)?;
+            self.update = Some(Update {
+                round,
+                state: fetched.state,
+                payload,
+                attempted: false,
+            });
+        }
+        if !self.update.as_ref().unwrap().attempted {
+            self.report(
+                "update",
+                self.update.as_ref().unwrap().payload.clone(),
+                None,
+                deadline,
+            )
+            .await?;
+            self.update.as_mut().unwrap().attempted = true;
+        }
+        match owner
+            .update_options_if_current(
+                self.update.as_ref().unwrap().state.clone(),
+                self.dynamic(),
+                deadline,
+            )
+            .await
+        {
+            Ok(()) => (),
+            Err(cache::Error::StateChanged) => {
+                self.last_round = Some(self.update.take().unwrap().round);
+                return Err(Error::Cache(cache::Error::StateChanged));
+            }
+            Err(e) => return Err(e.into()),
+        }
+        self.last_round = Some(self.update.take().unwrap().round);
+        Ok(())
+    }
+    pub fn force_update_report(&mut self) {
+        self.last_round = None;
+    }
+    pub async fn complete_funding(
+        &mut self,
+        funding: &mut funding::Funding,
+        temporary: &[u8],
+        channel: &[u8],
+        mut options: cache::Options,
+        limits: execution::Limits,
+        deadline: Instant,
+    ) -> Result<(), Error> {
+        if self.up.is_some() {
+            return Err(Error::Pending);
+        }
+        if let Some((t, c)) = self.funding_ids {
+            if temporary != t || channel != c || funding.exchange().phase() != Phase::Open {
+                return Err(Error::Binding);
+            }
+        } else {
+            self.policy.write_cache(&mut options)?;
+            let token = self.token.clone().ok_or(Error::Binding)?;
+            funding
+                .complete_locked(temporary, channel, token, options, limits, deadline)
+                .await
+                .map_err(|e| Error::Funding(Box::new(e)))?;
+            self.funding_ids = Some((
+                temporary.try_into().expect("validated temporary id"),
+                channel.try_into().expect("validated channel id"),
+            ));
+        }
+        self.open(funding.cache().ok_or(Error::Binding)?, deadline)
+            .await
+    }
+}
+fn signed_payload(signed: &SignedTransaction<Transaction>) -> Result<Payload, Error> {
+    signed
+        .signatures()
+        .len()
+        .checked_mul(66)
+        .and_then(|n| n.checked_add(signed.transaction().view().wire_size()))
+        .filter(|n| *n <= MESSAGE - 512)
+        .ok_or(Error::Capacity)?;
+    let raw = signed.encode();
+    if raw.len() > MESSAGE - 256 {
+        return Err(Error::Capacity);
+    }
+    Ok(Payload::Signed(raw.into()))
+}
+
+#[cfg(test)]
+mod tests;
