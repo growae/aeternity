@@ -25,12 +25,18 @@ pub(in super::super) fn check(session: &mut Session, case: &str, binding: Bindin
     );
     let peer = history
         .iter()
+        .filter(|e| {
+            matches!(
+                e.entry.tag.as_str(),
+                "channel_reestablish" | "channel_reest_ack"
+            )
+        })
         .filter(|e| matches!(e.entry.value.as_ref(), HistoryValue::Peer(_)))
         .collect::<Vec<_>>();
     assert_eq!(
         peer.len(),
         2,
-        "exactly one send and one receive, including after backpressure"
+        "exactly one reconnect send and receive, including after backpressure"
     );
     let initiator = case == "restart_initiator";
     for (index, entry) in peer.iter().enumerate() {

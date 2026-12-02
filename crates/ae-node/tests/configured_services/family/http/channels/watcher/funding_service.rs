@@ -5,6 +5,8 @@ mod adjustment;
 mod adjustment_flow;
 #[path = "funding_service/chain_events.rs"]
 mod chain_events;
+#[path = "funding_service/history.rs"]
+mod history;
 #[path = "funding_service/leave.rs"]
 mod leave;
 #[path = "funding_service/mutual.rs"]
@@ -77,6 +79,7 @@ fn sign(
 #[derive(Clone, Copy)]
 enum Case {
     Complete,
+    FundingHistoryBackpressure,
     UpdateTimeout,
     ChainEvents,
     ForceProgress,
@@ -102,6 +105,10 @@ enum Case {
     Timeout,
     KeepRunning,
     Shutdown,
+}
+#[tokio::test]
+async fn funding_history_survives_full_report_mailbox_and_abandoned_signature_receipt() {
+    run(Case::FundingHistoryBackpressure).await;
 }
 #[tokio::test]
 async fn reestablish_checks_bind_real_chain_pool_and_offchain_signatures() {
@@ -396,6 +403,9 @@ async fn run(case: Case) {
     let responder = responder.unwrap();
     let mut config = Config::default();
     config.create.fee = Some(100_000_000_000_000u64.into());
+    if matches!(case, Case::Complete | Case::FundingHistoryBackpressure) {
+        config.reports.log_keep = 64;
+    }
     if matches!(
         case,
         Case::Leave(leave::Case::KeepResponder | leave::Case::Pair(false))
@@ -493,6 +503,7 @@ async fn run(case: Case) {
                 let _ = responder.finish(deadline()).await;
             }
             Case::Complete
+            | Case::FundingHistoryBackpressure
             | Case::UpdateTimeout
             | Case::ChainEvents
             | Case::ForceProgress
@@ -528,11 +539,28 @@ async fn run(case: Case) {
                 let error = a_client.recv(deadline()).await.unwrap();
                 assert_eq!(error.message.tag, "error");
                 assert_eq!(error.message.info, Payload::Info("bad_signature".into()));
+                if matches!(case, Case::FundingHistoryBackpressure) {
+                    for _ in 0..32 {
+                        let invalid =
+                            SignedTransaction::new(request.signed().transaction().clone(), vec![]);
+                        assert!(matches!(
+                            initiator
+                                .handle
+                                .submit_signature(SignTag::Create, invalid, deadline())
+                                .unwrap()
+                                .wait(deadline())
+                                .await,
+                            Err(CommandError::Signature(_))
+                        ));
+                    }
+                }
+                let one_signed = sign(&request, &network, false);
+                let block_hash = *request.block_hash();
                 let importer = handle.importer().unwrap();
                 let held = importer.service_work_wait(128 << 20).await.unwrap();
                 let mut ticket = initiator
                     .handle
-                    .submit_signature(SignTag::Create, sign(&request, &network, false), deadline())
+                    .submit_signature(SignTag::Create, one_signed.clone(), deadline())
                     .unwrap();
                 assert!(matches!(
                     ticket
@@ -576,6 +604,10 @@ async fn run(case: Case) {
                     tokio::join!(initiator.finish(deadline()), responder.finish(deadline()));
                 let a = a.unwrap();
                 let b = b.unwrap();
+                if matches!(case, Case::Complete | Case::FundingHistoryBackpressure) {
+                    history::check(&a, "initiator", &one_signed, &signed, block_hash);
+                    history::check(&b, "responder", &one_signed, &signed, block_hash);
+                }
                 for established in [&a, &b] {
                     assert_eq!(
                         established.funding.exchange().phase(),
@@ -615,6 +647,9 @@ async fn run(case: Case) {
                     let (a, b) =
                         updates::run(&handle, &network, a, b, &mut a_client, &mut b_client).await;
                     update_service::run(&handle, &network, a, b, a_client, b_client).await;
+                } else if matches!(case, Case::FundingHistoryBackpressure) {
+                    a.shutdown().await;
+                    b.shutdown().await;
                 } else if matches!(case, Case::AdjustmentPreparation) {
                     adjustment::run(&handle, &database, &network, a, b).await;
                 } else if matches!(case, Case::ReestablishChecks) {

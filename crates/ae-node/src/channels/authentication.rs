@@ -7,7 +7,7 @@ use ae_chain::channel::{
 };
 use ae_channels::{
     codec,
-    funding::exchange::{AsyncError, Decode, Exchange, SignTag},
+    funding::exchange::{AsyncError, Decode, Exchange, PreparedSignature, SignTag},
     opening::Accepted,
 };
 use ae_execution::{
@@ -278,24 +278,32 @@ impl runtime::Handle {
         limits: Limits,
         deadline: Instant,
     ) -> Result<(), AsyncError<Error>> {
+        self.prepare_channel_signature(exchange, tag, signed, limits, deadline)
+            .await?
+            .commit(deadline)?;
+        Ok(())
+    }
+    pub(super) async fn prepare_channel_signature<'a>(
+        &self,
+        exchange: &'a mut Exchange,
+        tag: SignTag,
+        signed: Signed,
+        limits: Limits,
+        deadline: Instant,
+    ) -> Result<PreparedSignature<'a>, AsyncError<Error>> {
         let genesis = *exchange.opening().negotiation().chain_hash();
         exchange
-            .submit_signature_with(
-                tag,
-                signed,
-                |signed, who| async move {
-                    self.authenticate_channel_create(
-                        genesis,
-                        signed,
-                        Check::Signatures(who),
-                        limits,
-                        deadline,
-                    )
-                    .await
-                    .map(|_| ())
-                },
-                deadline,
-            )
+            .prepare_signature_with(tag, signed, |signed, who| async move {
+                self.authenticate_channel_create(
+                    genesis,
+                    signed,
+                    Check::Signatures(who),
+                    limits,
+                    deadline,
+                )
+                .await
+                .map(|_| ())
+            })
             .await
     }
     pub async fn receive_channel_funding_signed(

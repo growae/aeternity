@@ -397,6 +397,12 @@ impl Funding {
         Ok(())
     }
     pub async fn advance(&mut self, deadline: Instant) -> Result<(), Error> {
+        self.prepare_watch(deadline).await?;
+        self.complete_watch(deadline)
+    }
+    // Keep watcher acknowledgement separate from synchronous publication so
+    // the client owner can reserve native signature/send history in between.
+    pub(super) async fn prepare_watch(&mut self, deadline: Instant) -> Result<(), Error> {
         self.broadcast(deadline).await?;
         if self.exchange.phase() != Phase::AwaitingWatch {
             return if matches!(
@@ -478,12 +484,16 @@ impl Funding {
                 .map_err(Error::Watcher)?;
             self.registered = true;
         }
-        self.check(deadline)?;
-        // Responder funding_signed is queued only after the atomic registration
-        // acknowledgment. A failed post retries without registering twice.
-        self.exchange
-            .watch_installed(deadline)
-            .map_err(Error::Exchange)?;
+        Ok(())
+    }
+    pub(super) fn complete_watch(&mut self, deadline: Instant) -> Result<(), Error> {
+        if self.exchange.phase() == Phase::AwaitingWatch {
+            self.check(deadline)?;
+            // A failed post retries without registering twice.
+            self.exchange
+                .watch_installed(deadline)
+                .map_err(Error::Exchange)?;
+        }
         self.arm_timer()
     }
 

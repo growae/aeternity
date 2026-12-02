@@ -287,6 +287,53 @@ pub struct Exchange {
     channel: Option<[u8; 32]>,
     client_transaction_bytes: usize,
 }
+
+// Authentication and initial-state checks have succeeded, but no peer frame
+// or phase change is published until commit. The borrow prevents stale reuse.
+pub struct PreparedSignature<'a> {
+    exchange: &'a mut Exchange,
+    tag: SignTag,
+    signed: Signed,
+    encoded: Vec<u8>,
+    temporary: [u8; 32],
+    channel: [u8; 32],
+}
+impl PreparedSignature<'_> {
+    pub fn signed(&self) -> &Signed {
+        &self.signed
+    }
+    pub fn message(&self) -> Option<codec::Message<'_>> {
+        (self.tag == SignTag::Create).then(|| {
+            codec::Message::FundingCreated(codec::Created {
+                channel_id: &self.temporary,
+                block_hash: &self
+                    .exchange
+                    .pending
+                    .as_ref()
+                    .expect("sign request")
+                    .block_hash,
+                tx: &self.encoded,
+                updates: vec![],
+            })
+        })
+    }
+    pub fn commit(self, deadline: Instant) -> Result<(), Failure> {
+        if let Some(message) = self.message() {
+            self.exchange
+                .opening
+                .sender()
+                .post(&message, deadline)
+                .map_err(Failure::Session)?;
+        }
+        self.exchange.pending.as_mut().expect("sign request").signed = self.signed;
+        self.exchange.channel = Some(self.channel);
+        self.exchange.phase = match self.tag {
+            SignTag::Create => Phase::HalfSigned,
+            SignTag::FundingCreated => Phase::AwaitingWatch,
+        };
+        Ok(())
+    }
+}
 impl Exchange {
     // The enclosing node owns authentication, reporting and watch registration.
     // A reconnected transport carries no fictitious funding request or lock.
@@ -467,7 +514,8 @@ impl Exchange {
     ) -> Result<(), Error<A, C>> {
         let (who, encoded) = self.signature_input(tag, &signed)?;
         verify.authenticate(&signed, who)?;
-        self.apply_signature(tag, signed, encoded, deadline)?;
+        self.prepare_signature(tag, signed, encoded)?
+            .commit(deadline)?;
         Ok(())
     }
     // The asynchronous owner retains the exchange and all session guards. A
@@ -479,13 +527,23 @@ impl Exchange {
         authenticate: impl FnOnce(Arc<Signed>, CreateSigners) -> F,
         deadline: Instant,
     ) -> Result<(), AsyncError<E>> {
+        self.prepare_signature_with(tag, signed, authenticate)
+            .await?
+            .commit(deadline)?;
+        Ok(())
+    }
+    pub async fn prepare_signature_with<E, F: Future<Output = Result<(), E>>>(
+        &mut self,
+        tag: SignTag,
+        signed: Signed,
+        authenticate: impl FnOnce(Arc<Signed>, CreateSigners) -> F,
+    ) -> Result<PreparedSignature<'_>, AsyncError<E>> {
         let (who, encoded) = self.signature_input(tag, &signed)?;
         let signed = Arc::new(signed);
         authenticate(signed.clone(), who)
             .await
             .map_err(AsyncError::Authentication)?;
-        self.apply_signature(tag, Arc::unwrap_or_clone(signed), encoded, deadline)?;
-        Ok(())
+        Ok(self.prepare_signature(tag, Arc::unwrap_or_clone(signed), encoded)?)
     }
     fn signature_input(
         &self,
@@ -514,13 +572,12 @@ impl Exchange {
         };
         Ok((who, encoded))
     }
-    fn apply_signature(
+    fn prepare_signature(
         &mut self,
         tag: SignTag,
         signed: Signed,
         encoded: Vec<u8>,
-        deadline: Instant,
-    ) -> Result<(), Failure> {
+    ) -> Result<PreparedSignature<'_>, Failure> {
         self.opening
             .negotiation()
             .ledger()
@@ -530,28 +587,15 @@ impl Exchange {
             Some(key) => key,
             None => channels::channel_key(&signed).map_err(Failure::Channel)?,
         };
-        if tag == SignTag::Create {
-            let pending = self.pending.as_ref().expect("phase has request");
-            self.opening
-                .sender()
-                .post(
-                    &codec::Message::FundingCreated(codec::Created {
-                        channel_id: &self.temporary()?,
-                        block_hash: &pending.block_hash,
-                        tx: &encoded,
-                        updates: vec![],
-                    }),
-                    deadline,
-                )
-                .map_err(Failure::Session)?;
-        }
-        self.pending.as_mut().expect("phase has request").signed = signed;
-        self.channel = Some(channel);
-        self.phase = match tag {
-            SignTag::Create => Phase::HalfSigned,
-            SignTag::FundingCreated => Phase::AwaitingWatch,
-        };
-        Ok(())
+        let temporary = self.temporary()?;
+        Ok(PreparedSignature {
+            exchange: self,
+            tag,
+            signed,
+            encoded,
+            temporary,
+            channel,
+        })
     }
     pub fn receive_signed<A: NodeWriter + Clone, C: NodeWriter + Clone, O: MapOrder>(
         &mut self,

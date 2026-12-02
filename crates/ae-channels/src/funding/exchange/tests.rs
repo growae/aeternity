@@ -435,6 +435,29 @@ async fn real_funding_exchange_orders_signatures_and_backend_acknowledgements() 
             .is_err()
     );
     assert_eq!(initiator.sign_request().unwrap().0, SignTag::Create);
+    let prepared = initiator
+        .prepare_signature_with(
+            SignTag::Create,
+            signed_by(&transaction, &[1]),
+            |signed, who| {
+                let verify = &verify;
+                async move { verify.authenticate(&signed, who).map_err(|_| ()) }
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(prepared.signed(), &signed_by(&transaction, &[1]));
+    assert!(matches!(
+        prepared.message(),
+        Some(codec::Message::FundingCreated(_))
+    ));
+    drop(prepared);
+    assert_eq!(initiator.phase(), Phase::AwaitingSignature(SignTag::Create));
+    assert!(
+        timeout(Duration::from_millis(10), responder.receive())
+            .await
+            .is_err()
+    );
     assert!(
         initiator
             .submit_signature(

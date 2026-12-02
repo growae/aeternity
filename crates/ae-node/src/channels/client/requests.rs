@@ -243,10 +243,26 @@ impl Session {
         {
             return Err(Error::Binding);
         }
-        parent
-            .submit_channel_signature(exchange, tag, signed, limits, deadline)
+        let prepared = parent
+            .prepare_channel_signature(exchange, tag, signed, limits, deadline)
             .await
             .map_err(|e| Error::Signature(Box::new(e)))?;
+        let logged = if let Some(message) = prepared.message() {
+            let logged = self.prepare_signature(expected_tag, prepared.signed())?;
+            Some(self.prepare_peer_after(Some(logged), Direction::Sent, &message)?)
+        } else {
+            // The responder logs its accepted signature only after the funding
+            // watcher is installed, immediately before sending funding_signed.
+            None
+        };
+        prepared.commit(deadline).map_err(|e| {
+            Error::Signature(Box::new(
+                ae_channels::funding::exchange::AsyncError::Protocol(e),
+            ))
+        })?;
+        if let Some(logged) = logged {
+            self.commit_history(logged);
+        }
         self.signing = None;
         Ok(())
     }

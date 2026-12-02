@@ -451,19 +451,36 @@ impl Driver {
                         self.reports
                             .set_channel(exchange.channel().ok_or(Error::Configuration)?)
                             .map_err(|e| Error::Client(Box::new(e)))?;
+                        let logged = self
+                            .reports
+                            .prepare_peer(
+                                client::Direction::Received,
+                                &codec::Message::FundingCreated(message),
+                            )
+                            .map_err(|e| Error::Client(Box::new(e)))?;
+                        self.reports.commit_history(logged);
                         self.info("funding_created").await?;
                     }
-                    (Phase::HalfSigned, codec::Message::FundingSigned(message)) => self
-                        .parent
-                        .receive_channel_funding_signed(
-                            &mut exchange,
-                            &message,
-                            Decode::default(),
-                            self.config.authentication,
-                            self.deadline(),
-                        )
-                        .await
-                        .map_err(|e| Error::Authentication(Box::new(e)))?,
+                    (Phase::HalfSigned, codec::Message::FundingSigned(message)) => {
+                        self.parent
+                            .receive_channel_funding_signed(
+                                &mut exchange,
+                                &message,
+                                Decode::default(),
+                                self.config.authentication,
+                                self.deadline(),
+                            )
+                            .await
+                            .map_err(|e| Error::Authentication(Box::new(e)))?;
+                        let logged = self
+                            .reports
+                            .prepare_peer(
+                                client::Direction::Received,
+                                &codec::Message::FundingSigned(message),
+                            )
+                            .map_err(|e| Error::Client(Box::new(e)))?;
+                        self.reports.commit_history(logged);
+                    }
                     _ => self.postpone(phase, frame)?,
                 },
                 Input::Funding(_) => unreachable!(),
@@ -480,10 +497,46 @@ impl Driver {
                 .map_err(|e| Error::Funding(Box::new(e)))?;
             self.info("funding_signed").await?;
         }
+        let watch_deadline = self.deadline();
         funding
-            .advance(self.deadline())
+            .prepare_watch(watch_deadline)
             .await
             .map_err(|e| Error::Funding(Box::new(e)))?;
+        let logged = if self.role == Role::Responder {
+            let exchange = funding.exchange();
+            let pending = exchange.pending().ok_or(Error::Configuration)?;
+            let temporary = exchange
+                .opening()
+                .negotiation()
+                .temporary_id()
+                .ok_or(Error::Configuration)?;
+            let raw = pending.signed().encode();
+            let logged = self
+                .reports
+                .prepare_signature(signing::Tag::FundingCreated, pending.signed())
+                .map_err(|e| Error::Client(Box::new(e)))?;
+            Some(
+                self.reports
+                    .prepare_peer_after(
+                        Some(logged),
+                        client::Direction::Sent,
+                        &codec::Message::FundingSigned(codec::Signed {
+                            channel_id: &temporary,
+                            block_hash: pending.block_hash(),
+                            tx: &raw,
+                        }),
+                    )
+                    .map_err(|e| Error::Client(Box::new(e)))?,
+            )
+        } else {
+            None
+        };
+        funding
+            .complete_watch(watch_deadline)
+            .map_err(|e| Error::Funding(Box::new(e)))?;
+        if let Some(logged) = logged {
+            self.reports.commit_history(logged);
+        }
         funding.defer_own_locked();
         let report = if self.role == Role::Initiator {
             "funding_signed"
@@ -537,11 +590,28 @@ impl Driver {
                         .client_event()
                         .map_err(|e| Error::Funding(Box::new(e)))?;
                 }
-                Input::Funding(funding::Event::OwnLocked { .. }) => {
+                Input::Funding(funding::Event::OwnLocked { channel, .. }) => {
                     self.info("own_funding_locked").await?;
+                    let temporary = funding
+                        .exchange()
+                        .opening()
+                        .negotiation()
+                        .temporary_id()
+                        .ok_or(Error::Configuration)?;
+                    let logged = self
+                        .reports
+                        .prepare_peer(
+                            client::Direction::Sent,
+                            &codec::Message::FundingLocked {
+                                temporary_channel_id: &temporary,
+                                channel_id: &channel,
+                            },
+                        )
+                        .map_err(|e| Error::Client(Box::new(e)))?;
                     funding
                         .complete_own_locked(self.deadline())
                         .map_err(|e| Error::Funding(Box::new(e)))?;
+                    self.reports.commit_history(logged);
                 }
                 Input::Funding(funding::Event::Chain(watcher::Notification::Change(change))) => {
                     let signed = funding
@@ -578,6 +648,17 @@ impl Driver {
                             .exchange()
                             .check_locked(temporary_channel_id, channel_id)
                             .map_err(Error::Exchange)?;
+                        let logged = self
+                            .reports
+                            .prepare_peer(
+                                client::Direction::Received,
+                                &codec::Message::FundingLocked {
+                                    temporary_channel_id,
+                                    channel_id,
+                                },
+                            )
+                            .map_err(|e| Error::Client(Box::new(e)))?;
+                        self.reports.commit_history(logged);
                         self.info("funding_locked").await?;
                         self.reports
                             .complete_funding(
