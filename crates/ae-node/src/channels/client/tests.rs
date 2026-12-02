@@ -1,5 +1,135 @@
 use super::*;
+use ae_channels::signing::{Action, Request, Source, Tag};
+use ae_types::AccountPublicKey;
 use std::time::Duration;
+
+fn signing_request() -> Arc<Request> {
+    let native: serde_json::Value = serde_json::from_str(include_str!(
+        "../../../../ae-channels/tests/fixtures/erlang_channel_client_signing.json"
+    ))
+    .unwrap();
+    let raw = hex::decode(native["cases"][0]["signed"].as_str().unwrap()).unwrap();
+    let signed = ae_execution::channels::state::Signed::decode(&raw).unwrap();
+    Request::new(Tag::Create, &signed, &[], [4; 32]).unwrap()
+}
+fn stage(session: &mut Session, source: Source, present: bool) -> Result<(), Error> {
+    session.stage_signing(
+        signing_request(),
+        source,
+        [1; 32],
+        AccountPublicKey([2; 32]),
+        present,
+    )
+}
+
+#[tokio::test]
+async fn signing_bypasses_report_flags_and_defers_delivery_without_relogging() {
+    let mut policy = Policy::default();
+    for tag in core::TAGS {
+        policy.flags.set(tag, false).unwrap();
+    }
+    let (mut session, mut receiver) = Session::new(policy, None).unwrap();
+    session.set_channel([3; 32]).unwrap();
+    stage(&mut session, Source::Unsigned, false).unwrap();
+    assert!(receiver.0.try_recv().is_err());
+    let log = session.history(10, Some(&["req".into()]), Some(&["sign".into()]));
+    assert_eq!(log.len(), 1);
+    assert_eq!(log[0].entry.value.kind, core::Kind::Sign);
+    assert_eq!(log[0].entry.value.channel, Some([3; 32]));
+    assert!(log[0].entry.value.fsm_id.is_none());
+    assert!(matches!(
+        stage(&mut session, Source::Unsigned, false),
+        Err(Error::Pending)
+    ));
+    assert!(session.deliver_signature_request(deadline()).await.unwrap());
+    let received = receiver.recv(deadline()).await.unwrap();
+    assert_eq!(received.message.tag, "create_tx");
+    assert_eq!(received.message.info, Payload::Sign(signing_request()));
+    assert!(!session.deliver_signature_request(deadline()).await.unwrap());
+    assert_eq!(session.history(10, None, None).len(), 1);
+    assert!(receiver.0.try_recv().is_err());
+}
+
+#[tokio::test]
+async fn signing_backpressure_cancellation_preserves_request_and_fifo_order() {
+    let (mut session, mut receiver) = Session::new(Policy::default(), None).unwrap();
+    for n in 0..MAILBOX {
+        session
+            .report("info", Payload::Info(n.to_string()), None, deadline())
+            .await
+            .unwrap();
+    }
+    stage(&mut session, Source::Unsigned, false).unwrap();
+    let request = session.signing_request().unwrap().clone();
+    assert!(
+        tokio::time::timeout(
+            Duration::from_millis(5),
+            session.deliver_signature_request(deadline())
+        )
+        .await
+        .is_err()
+    );
+    assert!(Arc::ptr_eq(session.signing_request().unwrap(), &request));
+    assert!(!session.signing.as_ref().unwrap().dispatched);
+    assert_eq!(session.history(100, Some(&["req".into()]), None).len(), 1);
+    assert_eq!(
+        receiver.recv(deadline()).await.unwrap().message.info,
+        Payload::Info("0".into())
+    );
+    assert!(session.deliver_signature_request(deadline()).await.unwrap());
+    for n in 1..MAILBOX {
+        assert_eq!(
+            receiver.recv(deadline()).await.unwrap().message.info,
+            Payload::Info(n.to_string())
+        );
+    }
+    assert_eq!(
+        receiver.recv(deadline()).await.unwrap().message.kind,
+        core::Kind::Sign
+    );
+    assert!(!session.deliver_signature_request(deadline()).await.unwrap());
+}
+
+#[tokio::test]
+async fn deferred_signing_keeps_original_recipient_across_attachment_change() {
+    let (mut session, mut original) = Session::new(Policy::default(), None).unwrap();
+    stage(&mut session, Source::Unsigned, false).unwrap();
+    session.disconnect();
+    let (sender, mut replacement) = mpsc::channel(MAILBOX);
+    session.sender = sender;
+    session.connected = true;
+    assert!(session.deliver_signature_request(deadline()).await.unwrap());
+    assert_eq!(
+        original.recv(deadline()).await.unwrap().message.kind,
+        core::Kind::Sign
+    );
+    assert!(replacement.try_recv().is_err());
+    let (mut dead, receiver) = Session::new(Policy::default(), None).unwrap();
+    stage(&mut dead, Source::Unsigned, false).unwrap();
+    drop(receiver);
+    assert!(!dead.deliver_signature_request(deadline()).await.unwrap());
+    assert_eq!(dead.signing.as_ref().unwrap().action, Action::Deliver);
+    assert!(dead.signing.as_ref().unwrap().dispatched);
+}
+
+#[tokio::test]
+async fn disconnected_signing_requires_presence_and_unsigned_requests_fail_first() {
+    let (mut session, mut receiver) = Session::new(Policy::default(), None).unwrap();
+    session.disconnect();
+    for (source, present) in [(Source::Unsigned, true), (Source::Signed, false)] {
+        assert!(matches!(
+            stage(&mut session, source, present),
+            Err(Error::Signing(signing::Error::ClientDisconnected))
+        ));
+        assert!(session.history(10, None, None).is_empty());
+        assert!(session.signing_request().is_none());
+    }
+    stage(&mut session, Source::Signed, true).unwrap();
+    assert_eq!(session.signing.as_ref().unwrap().action, Action::Automatic);
+    assert!(!session.deliver_signature_request(deadline()).await.unwrap());
+    assert!(receiver.0.try_recv().is_err());
+    assert_eq!(session.history(10, None, None).len(), 1);
+}
 fn deadline() -> Instant {
     Instant::now() + Duration::from_secs(5)
 }
@@ -25,7 +155,7 @@ async fn report_delivery_bounds_cancellation_and_disconnected_history() {
         .await
         .unwrap();
     let received = receiver.recv(deadline()).await.unwrap();
-    assert!(received.report.fsm_id.as_ref().unwrap().matches(&token));
+    assert!(received.message.fsm_id.as_ref().unwrap().matches(&token));
     drop(received);
     session.disconnect();
     assert!(
@@ -67,7 +197,7 @@ async fn report_delivery_bounds_cancellation_and_disconnected_history() {
         drop(receiver.recv(deadline()).await.unwrap());
     }
     assert_eq!(
-        receiver.recv(deadline()).await.unwrap().report.info,
+        receiver.recv(deadline()).await.unwrap().message.info,
         Payload::Info("retry".into())
     );
     let before = session.history(100, None, None).len();

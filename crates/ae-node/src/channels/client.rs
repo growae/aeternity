@@ -4,6 +4,7 @@ use super::{cache, execution, funding};
 use ae_channels::{
     client::{self as core, Entry, Policy, Report, window::Window},
     funding::exchange::{AsyncError, Phase},
+    signing,
 };
 use ae_execution::channels::state::State;
 use ae_tx::{SignedTransaction, Transaction};
@@ -25,6 +26,7 @@ pub enum Payload {
     Info(String),
     FsmUp(cache::Token),
     Signed(Arc<[u8]>),
+    Sign(Arc<signing::Request>),
 }
 impl PartialEq for Payload {
     fn eq(&self, other: &Self) -> bool {
@@ -32,6 +34,7 @@ impl PartialEq for Payload {
             (Self::Info(a), Self::Info(b)) => a == b,
             (Self::FsmUp(a), Self::FsmUp(b)) => a.matches(b),
             (Self::Signed(a), Self::Signed(b)) => a == b,
+            (Self::Sign(a), Self::Sign(b)) => a == b,
             _ => false,
         }
     }
@@ -43,6 +46,7 @@ impl Payload {
             Self::Info(s) => s.len(),
             Self::FsmUp(_) => 32,
             Self::Signed(raw) => raw.len(),
+            Self::Sign(request) => request.weight(),
         }
     }
     fn funding_notice(&self) -> bool {
@@ -62,6 +66,9 @@ pub enum Error {
     Cache(cache::Error),
     State(Box<ae_execution::channels::state::Error>),
     Funding(Box<AsyncError<funding::CompletionError>>),
+    Signing(signing::Error),
+    Presence(super::signing::Error),
+    Signature(Box<AsyncError<super::authentication::Error>>),
 }
 impl From<core::Error> for Error {
     fn from(e: core::Error) -> Self {
@@ -74,7 +81,7 @@ impl From<cache::Error> for Error {
     }
 }
 pub struct Received {
-    pub report: Arc<Report<Payload>>,
+    pub message: Arc<Report<Payload>>,
     _bytes: OwnedSemaphorePermit,
 }
 pub struct Receiver(mpsc::Receiver<Received>);
@@ -102,6 +109,16 @@ struct Update {
     payload: Payload,
     attempted: bool,
 }
+struct Signing {
+    request: Arc<signing::Request>,
+    source: signing::Source,
+    genesis: [u8; 32],
+    account: ae_types::AccountPublicKey,
+    action: signing::Action,
+    sender: Option<mpsc::Sender<Received>>,
+    envelope: Arc<Report<Payload>>,
+    dispatched: bool,
+}
 pub struct Session {
     policy: Policy,
     sender: mpsc::Sender<Received>,
@@ -118,6 +135,7 @@ pub struct Session {
     last_change: Option<[u8; 32]>,
     open_reported: bool,
     funding_ids: Option<([u8; 32], [u8; 32])>,
+    signing: Option<Signing>,
 }
 impl Session {
     pub(super) fn restored(
@@ -153,6 +171,7 @@ impl Session {
                 last_change: None,
                 open_reported: false,
                 funding_ids: None,
+                signing: None,
             },
             Receiver(receiver),
         ))
@@ -306,7 +325,7 @@ impl Session {
             match reserved {
                 Ok(slot) => {
                     slot.send(Received {
-                        report: logged.entry.value,
+                        message: logged.entry.value,
                         _bytes: bytes,
                     });
                     sent = true;
@@ -507,5 +526,6 @@ fn signed_payload(signed: &SignedTransaction<Transaction>) -> Result<Payload, Er
     Ok(Payload::Signed(raw.into()))
 }
 
+mod requests;
 #[cfg(test)]
 mod tests;

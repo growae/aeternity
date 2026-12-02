@@ -8,5 +8,6 @@ pub mod history;
 pub mod inputs;
 pub mod report;
 pub mod restore;
+pub mod signing;
 pub mod watch;
 pub mod watcher;

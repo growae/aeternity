@@ -158,30 +158,31 @@ impl<T: CanonicalTransaction> SignedTransaction<T> {
         network: &NetworkProfile,
         protocol: Protocol,
     ) -> Result<(), Error> {
-        let (plain, hashed) = self.payloads(network, protocol, false);
-        if self.signatures.iter().any(|s| {
-            verify_ed25519(signer, &plain, s)
-                || hashed
-                    .as_ref()
-                    .is_some_and(|p| verify_ed25519(signer, p, s))
-        }) {
+        let payload = SignaturePayload::new(&self.transaction.encode(), network, protocol);
+        if self.signatures.iter().any(|s| payload.verify(signer, s)) {
             Ok(())
         } else {
             Err(Error::SignatureVerificationFailed)
         }
     }
-    fn payloads(
-        &self,
-        network: &NetworkProfile,
-        protocol: Protocol,
-        sponsored_inner: bool,
-    ) -> (Vec<u8>, Option<Vec<u8>>) {
-        payloads(
-            &self.transaction.encode(),
-            network,
-            protocol,
-            sponsored_inner,
-        )
+}
+// Reuse the exact verify_one_pubkey payloads while allowing bounded callers to
+// check cancellation between signatures without serializing the tx repeatedly.
+pub struct SignaturePayload {
+    plain: Vec<u8>,
+    hashed: Option<Vec<u8>>,
+}
+impl SignaturePayload {
+    pub fn new(bytes: &[u8], network: &NetworkProfile, protocol: Protocol) -> Self {
+        let (plain, hashed) = payloads(bytes, network, protocol, false);
+        Self { plain, hashed }
+    }
+    pub fn verify(&self, signer: &AccountPublicKey, signature: &Signature) -> bool {
+        verify_ed25519(signer, &self.plain, signature)
+            || self
+                .hashed
+                .as_ref()
+                .is_some_and(|p| verify_ed25519(signer, p, signature))
     }
 }
 // `bytes` must be the callback-normalized unsigned transaction encoding.

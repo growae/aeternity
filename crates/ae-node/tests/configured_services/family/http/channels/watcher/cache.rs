@@ -267,11 +267,11 @@ async fn cache_owns_fsm_exit_restore_close_depth_and_shutdown_persistence() {
         drop(receiver.recv(deadline()).await.unwrap());
     }
     let up = receiver.recv(deadline()).await.unwrap();
-    let Payload::FsmUp(got) = &up.report.info else {
+    let Payload::FsmUp(got) = &up.message.info else {
         panic!("FSM token")
     };
     assert!(got.matches(&rotated));
-    assert_eq!(up.report.channel, Some(saved.channel));
+    assert_eq!(up.message.channel, Some(saved.channel));
     assert!(!live.authenticate(token.clone(), deadline()).await.unwrap());
     reports.disconnect();
     assert!(matches!(
@@ -292,7 +292,7 @@ async fn cache_owns_fsm_exit_restore_close_depth_and_shutdown_persistence() {
         .await
         .unwrap();
     assert_eq!(
-        reconnected.recv(deadline()).await.unwrap().report.info,
+        reconnected.recv(deadline()).await.unwrap().message.info,
         Payload::Info("reconnected".into())
     );
     let replacement = Arc::new((*state).clone());

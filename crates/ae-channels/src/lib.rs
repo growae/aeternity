@@ -9,4 +9,5 @@ pub mod noise;
 pub mod opening;
 pub mod options;
 pub mod routing;
+pub mod signing;
 pub mod timers;

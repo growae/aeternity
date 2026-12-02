@@ -300,6 +300,122 @@ async fn run(reject: bool, expire: bool) {
     let transaction = request.transaction().transaction().clone();
     let mut initiator = Exchange::initiator(initiator, request).unwrap();
     let mut responder = Exchange::responder(responder).unwrap();
+    use ae_channels::{
+        client::Kind as ClientKind,
+        signing::{Action, Mode, Tag},
+    };
+    use ae_node::channels::client::{Payload, Session};
+    let token = ae_channels::cache::Token::from_bytes([5; 32]);
+    let (mut initiator_reports, mut initiator_client) =
+        Session::new(Default::default(), Some(token.clone())).unwrap();
+    let (mut responder_reports, mut responder_client) =
+        Session::new(Default::default(), Some(token.clone())).unwrap();
+    for (reports, client) in [
+        (&mut initiator_reports, &mut initiator_client),
+        (&mut responder_reports, &mut responder_client),
+    ] {
+        reports.up(token.clone(), None, deadline()).await.unwrap();
+        let up = client.recv(deadline()).await.unwrap();
+        assert!(matches!(up.message.info, Payload::FsmUp(_)));
+        assert!(up.message.channel.is_none());
+    }
+    assert_eq!(
+        initiator_reports
+            .request_funding_signature(&handle, &initiator, Mode::Defer, deadline())
+            .await
+            .unwrap(),
+        Action::Deliver
+    );
+    assert!(matches!(
+        initiator_client
+            .recv(Instant::now() + Duration::from_millis(5))
+            .await,
+        Err(ae_node::channels::client::Error::Timeout)
+    ));
+    assert!(
+        initiator_reports
+            .deliver_signature_request(deadline())
+            .await
+            .unwrap()
+    );
+    let message = initiator_client.recv(deadline()).await.unwrap();
+    let Payload::Sign(request) = &message.message.info else {
+        panic!("create signing request")
+    };
+    assert_eq!(message.message.kind, ClientKind::Sign);
+    assert!(message.message.fsm_id.is_none());
+    assert_eq!(request.tag, Tag::Create);
+    assert_eq!(
+        request.signed().as_ref(),
+        initiator.sign_request().unwrap().1.signed()
+    );
+    assert_eq!(
+        request.updates(),
+        initiator.sign_request().unwrap().1.updates()
+    );
+    assert_eq!(
+        request.block_hash(),
+        initiator.sign_request().unwrap().1.block_hash()
+    );
+    assert!(
+        initiator_reports
+            .accept_funding_signature(
+                &handle,
+                &mut initiator,
+                SignTag::Create,
+                SignedTransaction::new(transaction.clone(), vec![]),
+                Default::default(),
+                deadline()
+            )
+            .await
+            .is_err()
+    );
+    assert!(initiator_reports.signing_request().is_some());
+    let signed_presence = Arc::new(sign(&transaction, &network, false));
+    assert!(
+        handle
+            .channel_signature_present(
+                genesis.0,
+                payer().public_key(),
+                signed_presence.clone(),
+                deadline()
+            )
+            .await
+            .unwrap()
+    );
+    assert!(
+        !handle
+            .channel_signature_present(
+                genesis.0,
+                self::responder().public_key(),
+                signed_presence.clone(),
+                deadline()
+            )
+            .await
+            .unwrap()
+    );
+    assert!(matches!(
+        handle
+            .channel_signature_present(
+                [99; 32],
+                payer().public_key(),
+                signed_presence.clone(),
+                deadline()
+            )
+            .await,
+        Err(ae_node::channels::signing::Error::Genesis)
+    ));
+    assert!(matches!(
+        handle
+            .channel_signature_present(
+                genesis.0,
+                payer().public_key(),
+                signed_presence.clone(),
+                Instant::now()
+            )
+            .await,
+        Err(ae_node::channels::signing::Error::Timeout)
+    ));
     use ae_channels::funding::exchange::AsyncError;
     use ae_execution::channels::authentication::CreateSigners;
     use ae_node::channels::authentication::{Error as AuthError, Limits as AuthLimits};
@@ -378,9 +494,23 @@ async fn run(reject: bool, expire: bool) {
             .await
             .is_err()
     );
+    assert!(
+        tokio::time::timeout(
+            Duration::from_millis(10),
+            handle.channel_signature_present(
+                genesis.0,
+                payer().public_key(),
+                signed_presence.clone(),
+                deadline()
+            )
+        )
+        .await
+        .is_err()
+    );
     drop(held);
-    handle
-        .submit_channel_signature(
+    initiator_reports
+        .accept_funding_signature(
+            &handle,
             &mut initiator,
             SignTag::Create,
             sign(&transaction, &network, false),
@@ -389,6 +519,7 @@ async fn run(reject: bool, expire: bool) {
         )
         .await
         .unwrap();
+    assert!(initiator_reports.signing_request().is_none());
     let created = responder.receive().await.unwrap();
     let codec::Message::FundingCreated(created) = created.message().unwrap() else {
         panic!("funding_created");
@@ -479,8 +610,34 @@ async fn run(reject: bool, expire: bool) {
         )
         .await
         .unwrap();
-    handle
-        .submit_channel_signature(
+    assert_eq!(
+        responder_reports
+            .request_funding_signature(&handle, &responder, Mode::Send, deadline())
+            .await
+            .unwrap(),
+        Action::Deliver
+    );
+    let message = responder_client.recv(deadline()).await.unwrap();
+    let Payload::Sign(request) = &message.message.info else {
+        panic!("responder signing request")
+    };
+    assert_eq!(message.message.kind, ClientKind::Sign);
+    assert_eq!(request.tag, Tag::FundingCreated);
+    assert_eq!(
+        request.signed().as_ref(),
+        responder.sign_request().unwrap().1.signed()
+    );
+    assert_eq!(
+        request.updates(),
+        responder.sign_request().unwrap().1.updates()
+    );
+    assert_eq!(
+        request.block_hash(),
+        responder.sign_request().unwrap().1.block_hash()
+    );
+    responder_reports
+        .accept_funding_signature(
+            &handle,
             &mut responder,
             SignTag::FundingCreated,
             sign(&transaction, &network, true),
@@ -489,6 +646,7 @@ async fn run(reject: bool, expire: bool) {
         )
         .await
         .unwrap();
+    assert!(responder_reports.signing_request().is_none());
     let signed = sign(&transaction, &network, true);
     let hash = signed.hash();
     let channel = initiator.channel().unwrap();
@@ -644,7 +802,18 @@ async fn run(reject: bool, expire: bool) {
         mine(&handle, Kind::Key).await;
     }
     own_locked(&mut initiator, hash, channel).await;
-    for funding in [&mut initiator, &mut responder] {
+    for (funding, reports, client) in [
+        (
+            &mut initiator,
+            &mut initiator_reports,
+            &mut initiator_client,
+        ),
+        (
+            &mut responder,
+            &mut responder_reports,
+            &mut responder_client,
+        ),
+    ] {
         let Event::Peer(frame) = funding.next(deadline()).await.unwrap() else {
             panic!("peer funding_locked");
         };
@@ -739,14 +908,6 @@ async fn run(reject: bool, expire: bool) {
             &before,
             &funding.exchange().opening().negotiation().ledger_snapshot()
         ));
-        use ae_node::channels::client::{Payload, Session};
-        let token = cache::Token::from_bytes([5; 32]);
-        let (mut reports, mut client) =
-            Session::new(Default::default(), Some(token.clone())).unwrap();
-        reports.up(token, None, deadline()).await.unwrap();
-        let up = client.recv(deadline()).await.unwrap();
-        assert!(matches!(up.report.info, Payload::FsmUp(_)));
-        assert!(up.report.channel.is_none());
         reports
             .complete_funding(
                 funding,
@@ -759,11 +920,11 @@ async fn run(reject: bool, expire: bool) {
             .await
             .unwrap();
         let open = client.recv(deadline()).await.unwrap();
-        assert_eq!(open.report.info, Payload::Info("open".into()));
-        assert_eq!(open.report.channel, Some(channel_id.try_into().unwrap()));
-        assert!(open.report.fsm_id.is_none());
+        assert_eq!(open.message.info, Payload::Info("open".into()));
+        assert_eq!(open.message.channel, Some(channel_id.try_into().unwrap()));
+        assert!(open.message.fsm_id.is_none());
         let update = client.recv(deadline()).await.unwrap();
-        let Payload::Signed(raw) = &update.report.info else {
+        let Payload::Signed(raw) = &update.message.info else {
             panic!("signed update")
         };
         assert_eq!(
@@ -895,11 +1056,11 @@ async fn run(reject: bool, expire: bool) {
             .await
             .unwrap();
         let message = receiver.recv(deadline()).await.unwrap();
-        let client::Payload::FsmUp(actual) = &message.report.info else {
+        let client::Payload::FsmUp(actual) = &message.message.info else {
             panic!("restored FSM token");
         };
         assert!(actual.matches(&token));
-        assert_eq!(message.report.channel, Some(channel));
+        assert_eq!(message.message.channel, Some(channel));
         assert!(
             restored
                 .owner
@@ -920,7 +1081,7 @@ async fn run(reject: bool, expire: bool) {
             .await
             .unwrap();
         let message = receiver.recv(deadline()).await.unwrap();
-        let client::Payload::Signed(actual) = &message.report.info else {
+        let client::Payload::Signed(actual) = &message.message.info else {
             panic!("restored signed state");
         };
         assert_eq!(
@@ -933,6 +1094,12 @@ async fn run(reject: bool, expire: bool) {
     handle.request_shutdown();
     let stopped = running.wait().await.unwrap().status();
     assert!(stopped.joined && stopped.failure.is_none(), "{stopped:?}");
+    assert!(
+        handle
+            .channel_signature_present(genesis.0, payer().public_key(), signed_presence, deadline())
+            .await
+            .is_err()
+    );
     for (restored, _, _) in &mut recovered {
         assert!(restored.owner.fetch(deadline()).await.is_err());
         assert!(matches!(

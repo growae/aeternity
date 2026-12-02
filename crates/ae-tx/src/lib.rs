@@ -21,7 +21,7 @@ pub use hc_vote::HcVote;
 pub use names::{NameOperation, NameTransaction};
 pub use oracles::{OracleOperation, OracleTransaction};
 pub use schema::TransactionKind;
-pub use signed::{SignedTransaction, verify_signatures};
+pub use signed::{SignaturePayload, SignedTransaction, verify_signatures};
 pub use spend::Spend;
 pub use transaction::storage;
 pub use transaction::{

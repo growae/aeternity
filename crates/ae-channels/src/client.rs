@@ -181,17 +181,25 @@ impl Policy {
         )
     }
 }
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Kind {
+    Report,
+    Sign,
+}
 #[derive(Debug, Clone)]
-pub struct Report<T> {
+pub struct Message<T> {
+    pub kind: Kind,
     pub tag: String,
     pub info: T,
     pub notice: Option<String>,
     pub channel: Option<[u8; 32]>,
     pub fsm_id: Option<cache::Token>,
 }
+pub type Report<T> = Message<T>;
 impl<T: PartialEq> PartialEq for Report<T> {
     fn eq(&self, other: &Self) -> bool {
-        self.tag == other.tag
+        self.kind == other.kind
+            && self.tag == other.tag
             && self.info == other.info
             && self.notice == other.notice
             && self.channel == other.channel
@@ -204,6 +212,16 @@ impl<T: PartialEq> PartialEq for Report<T> {
 }
 impl<T: Eq> Eq for Report<T> {}
 impl<T> Report<T> {
+    pub fn signing(tag: String, info: T, channel: Option<[u8; 32]>) -> Self {
+        Self {
+            kind: Kind::Sign,
+            tag,
+            info,
+            notice: None,
+            channel,
+            fsm_id: None,
+        }
+    }
     pub fn decorate(
         tag: String,
         info: T,
@@ -213,6 +231,7 @@ impl<T> Report<T> {
         token: Option<&cache::Token>,
     ) -> Self {
         Self {
+            kind: Kind::Report,
             tag,
             info,
             notice,
