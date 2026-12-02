@@ -184,6 +184,95 @@ fn initialize(db: &mut Memory, genesis: Hash256, top: Hash256) {
 fn account(balance: u64) -> Account {
     Account::new(AccountPublicKey([1; 32]), balance.into())
 }
+
+#[test]
+fn channel_preparation_keeps_current_accounts_distinct_from_pinned_roots() {
+    use crate::channel::preparation;
+    let mut db = Memory::default();
+    let mut accounts = vec![account(100)];
+    accounts.extend((2..=128).map(|n| Account::new(AccountPublicKey([n; 32]), 100.into())));
+    let pinned = state(&mut db, 7, false, &accounts, &[]);
+    let mut ga = account(80);
+    // Missing contract code must not prevent the native GA nonce-zero branch.
+    ga.attach_authorization(Id::new(IdTag::Contract, [3; 32]), [4; 32])
+        .unwrap();
+    let top = state(&mut db, 8, true, std::slice::from_ref(&ga), &[]);
+    initialize(&mut db, pinned, top);
+    db.put(repo::key(repo::KEYS, 7u64.to_be_bytes()), pinned.0.to_vec());
+    let view = View::load(db.clone()).unwrap();
+    let root = view
+        .require_record(pinned)
+        .unwrap()
+        .roots
+        .state
+        .accounts
+        .unwrap();
+    let reader = preparation::Reader::new(&view, Default::default()).unwrap();
+    db.trace.borrow_mut().clear();
+    assert_eq!(reader.current().unwrap().hash, top);
+    assert_eq!(reader.pinned(7).unwrap().hash, pinned);
+    // Root loading authenticates the one nonempty root, not its 128 accounts.
+    assert_eq!(
+        db.trace
+            .borrow()
+            .iter()
+            .filter(|key| key.first() == Some(&repo::NODES))
+            .cloned()
+            .collect::<Vec<_>>(),
+        vec![repo::key(repo::NODES, root.0)]
+    );
+    assert_eq!(reader.account(ga.public_key()).unwrap(), ga);
+    db.top(pinned);
+    assert_eq!(reader.current().unwrap().hash, top);
+    assert!(matches!(
+        reader.pinned(9),
+        Err(preparation::Error::MissingHeight(9))
+    ));
+}
+
+#[test]
+fn channel_preparation_checks_shared_credit_and_retained_root_binding() {
+    use crate::channel::preparation;
+    let mut db = Memory::default();
+    let key = state(&mut db, 7, false, &[account(100)], &[]);
+    initialize(&mut db, key, key);
+    db.put(repo::key(repo::KEYS, 7u64.to_be_bytes()), key.0.to_vec());
+    let view = View::load(db.clone()).unwrap();
+    let limits = point::Limits {
+        read_bytes: 8,
+        ..Default::default()
+    };
+    db.copied.set(0);
+    assert!(matches!(
+        preparation::Reader::new(&view, limits),
+        Err(preparation::Error::Repository(repo::Error::ResourceLimit))
+    ));
+    assert!(db.copied.get() <= 8);
+    let mut record = view.require_record(key).unwrap();
+    record.roots.state.accounts = None;
+    db.put(repo::key(repo::RECORDS, key.0), record.encode());
+    let view = View::load(db.clone()).unwrap();
+    let reader = preparation::Reader::new(&view, Default::default()).unwrap();
+    assert!(matches!(
+        reader.pinned(7),
+        Err(preparation::Error::Repository(repo::Error::Corrupt(
+            "state binding"
+        )))
+    ));
+    db.put(
+        repo::GC_STATE.to_vec(),
+        retention::State::default()
+            .start(8, Default::default())
+            .unwrap()
+            .encode(),
+    );
+    let view = View::load(db).unwrap();
+    let reader = preparation::Reader::new(&view, Default::default()).unwrap();
+    assert!(matches!(
+        reader.pinned(7),
+        Err(preparation::Error::Repository(repo::Error::Pruned { .. }))
+    ));
+}
 fn contract(key: [u8; 32], code: Code, abi: u16) -> Contract {
     let mut contract = Contract::new(
         AccountPublicKey([2; 32]),

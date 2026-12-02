@@ -83,7 +83,11 @@ async fn run(reject: bool) {
         Default::default(),
     )
     .unwrap();
-    let context = ae_execution::Context::transaction(1, Protocol::Iris);
+    let header = view.require_header(pinned).unwrap();
+    let context = ae_execution::Context::transaction(
+        header.common().height,
+        Protocol::try_from(header.common().version).unwrap(),
+    );
     let config = transactions::Config::primitives(&network);
     let verification = Verification {
         trees: &trees,
@@ -145,27 +149,162 @@ async fn run(reject: bool) {
         )
     );
     let initiator = initiator.unwrap();
-    let request = initiator
-        .create_request(
-            &funding::Options {
-                fee: Some(100_000_000_000_000u64.into()),
-                ..Default::default()
-            },
-            &funding::Context {
-                current_height: 1.into(),
-                current_protocol: Protocol::Iris,
-                pinned_height: 1.into(),
-                pinned_protocol: Protocol::Iris,
-                block_hash: pinned.0,
-                minimum_miner_gas_price: 1_000_000_000u64.into(),
-            },
-            |_| Ok(funding::NextNonce::Basic(1.into())),
+    let responder = responder.unwrap();
+    let options = funding::Options {
+        fee: Some(100_000_000_000_000u64.into()),
+        ..Default::default()
+    };
+    let policy = funding::pin::Policy::default();
+    use ae_node::channels::inputs::{Error as InputError, Limits as InputLimits};
+    assert!(matches!(
+        handle
+            .prepare_channel_create(
+                &initiator,
+                &options,
+                &policy,
+                Default::default(),
+                Instant::now()
+            )
+            .await,
+        Err(InputError::Timeout)
+    ));
+    assert!(matches!(
+        handle
+            .prepare_channel_create(
+                &responder,
+                &options,
+                &policy,
+                Default::default(),
+                deadline()
+            )
+            .await,
+        Err(InputError::Create(funding::Error::WrongRole))
+    ));
+    let request = handle
+        .prepare_channel_create(
+            &initiator,
+            &options,
+            &policy,
             Default::default(),
+            deadline(),
         )
+        .await
         .unwrap();
+    assert_eq!(request.transaction().transaction().view().nonce(), 1.into());
+    assert_eq!(request.block_hash(), &pinned.0);
+    let older = funding::pin::Policy {
+        not_newer_than: 1.into(),
+        ..Default::default()
+    };
+    let historic = handle
+        .prepare_channel_create(&initiator, &options, &older, Default::default(), deadline())
+        .await
+        .unwrap();
+    assert_eq!(historic.block_hash(), &genesis.0);
+    assert_eq!(
+        historic.transaction().transaction().encode(),
+        request.transaction().transaction().encode()
+    );
+    let future = funding::pin::Policy {
+        pick: (-5).into(),
+        ..Default::default()
+    };
+    assert!(matches!(
+        handle
+            .prepare_channel_create(
+                &initiator,
+                &options,
+                &future,
+                Default::default(),
+                deadline()
+            )
+            .await,
+        Err(InputError::Read(
+            ae_chain::channel::preparation::Error::MissingHeight(6)
+        ))
+    ));
+    let mut limited = InputLimits::default();
+    limited.reads.reads = 0;
+    assert!(matches!(
+        handle
+            .prepare_channel_create(&initiator, &options, &policy, limited, deadline())
+            .await,
+        Err(InputError::Read(
+            ae_chain::channel::preparation::Error::Repository(
+                ae_chain::repository::Error::ResourceLimit
+            )
+        ))
+    ));
+    let zero = funding::Options {
+        nonce: Some(1.into()),
+        fee: Some(0.into()),
+        ..Default::default()
+    };
+    assert!(matches!(
+        handle
+            .prepare_channel_create(&initiator, &zero, &policy, Default::default(), deadline())
+            .await,
+        Err(InputError::Create(funding::Error::TooLowFee))
+    ));
+    let mut explicit = options.clone();
+    explicit.nonce = Some(2.into());
+    let pending = handle
+        .prepare_channel_create(
+            &initiator,
+            &explicit,
+            &policy,
+            Default::default(),
+            deadline(),
+        )
+        .await
+        .unwrap();
+    let pool = handle
+        .pow()
+        .unwrap()
+        .workers()
+        .unwrap()
+        .bindings()
+        .admission
+        .current()
+        .unwrap()
+        .client;
+    pool.push(
+        Arc::new(sign(pending.transaction().transaction(), &network, true)),
+        ae_mempool::pool::Event::Created,
+        false,
+    )
+    .unwrap()
+    .await
+    .unwrap();
+    let automatic = handle
+        .prepare_channel_create(
+            &initiator,
+            &options,
+            &policy,
+            Default::default(),
+            deadline(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        automatic.transaction().transaction().view().nonce(),
+        3.into()
+    );
+    explicit.nonce = Some(1.into());
+    let request = handle
+        .prepare_channel_create(
+            &initiator,
+            &explicit,
+            &policy,
+            Default::default(),
+            deadline(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(request.transaction().transaction().view().nonce(), 1.into());
     let transaction = request.transaction().transaction().clone();
     let mut initiator = Exchange::initiator(initiator, request).unwrap();
-    let mut responder = Exchange::responder(responder.unwrap()).unwrap();
+    let mut responder = Exchange::responder(responder).unwrap();
     initiator
         .submit_signature(
             SignTag::Create,

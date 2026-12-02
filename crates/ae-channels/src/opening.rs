@@ -163,6 +163,9 @@ impl Negotiation {
     pub fn ledger(&self) -> &State {
         &self.ledger
     }
+    pub fn chain_hash(&self) -> &[u8; 32] {
+        &self.chain
+    }
     pub fn ledger_mut(&mut self) -> &mut State {
         &mut self.ledger
     }

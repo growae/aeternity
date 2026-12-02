@@ -11,6 +11,7 @@ use num_bigint::{BigInt, Sign};
 
 pub mod depth;
 pub mod exchange;
+pub mod pin;
 
 #[derive(Debug)]
 pub enum Error {

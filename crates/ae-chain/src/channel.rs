@@ -10,6 +10,7 @@ pub mod closing;
 pub mod confirmation;
 pub mod events;
 pub mod history;
+pub mod preparation;
 pub mod report;
 pub mod schedule;
 
