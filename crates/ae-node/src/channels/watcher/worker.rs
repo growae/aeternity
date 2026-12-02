@@ -7,6 +7,7 @@ use ae_execution::transactions;
 use ae_sync::chain;
 use ae_types::Hash256;
 use std::{collections::BTreeSet, sync::Weak, time::Duration};
+mod scheduling;
 
 struct Subscription {
     active: Arc<AtomicBool>,
@@ -32,6 +33,9 @@ pub(super) struct Worker {
     heights: BTreeMap<[u8; 32], u64>,
     last_top: Option<Hash256>,
     bytes: Arc<Semaphore>,
+    requests: schedule::Table,
+    locations: schedule::Cache<Option<read::Location>>,
+    cached_states: BTreeSet<[u8; 32]>,
 }
 impl Worker {
     pub fn new(
@@ -54,6 +58,9 @@ impl Worker {
             heights: BTreeMap::new(),
             last_top: None,
             bytes: Arc::new(Semaphore::new(CALLBACK_BYTES)),
+            requests: Default::default(),
+            locations: Default::default(),
+            cached_states: Default::default(),
         }
     }
     pub async fn run(
@@ -99,15 +106,18 @@ impl Worker {
     }
     fn cleanup(&mut self) {
         let mut removed = BTreeSet::new();
-        self.clients.retain(|_, slot| {
+        let mut registrations = vec![];
+        self.clients.retain(|id, slot| {
             if slot.sender.is_closed() {
                 removed.extend(slot.subscriptions.keys().copied());
+                registrations.extend(slot.subscriptions.keys().map(|channel| (*id, *channel)));
                 return false;
             }
             slot.subscriptions.retain(|channel, subscription| {
                 let live = subscription.active.load(Ordering::Acquire);
                 if !live {
                     removed.insert(*channel);
+                    registrations.push((*id, *channel));
                 }
                 live
             });
@@ -115,7 +125,11 @@ impl Worker {
         });
         // Native delete_pid clears shared history/state-height entries even if
         // another registered client watches the same channel.
+        for (id, channel) in registrations {
+            self.requests.remove_registration(channel, id);
+        }
         for channel in removed {
+            self.cached_states.remove(&channel);
             self.index.remove_channel(channel);
             self.heights.remove(&channel);
         }
@@ -158,6 +172,8 @@ impl Worker {
                 channel,
                 permit,
                 reply,
+                requests,
+                _input,
             } => {
                 if reply.is_closed() {
                     return Ok(());
@@ -168,6 +184,10 @@ impl Worker {
                 };
                 if slot.subscriptions.contains_key(&channel) {
                     let _ = reply.send(Err(Error::AlreadyRegistered));
+                    return Ok(());
+                }
+                if let Err(error) = self.requests.store_many(channel, id, requests) {
+                    let _ = reply.send(Err(error.into()));
                     return Ok(());
                 }
                 let active = Active {
@@ -188,6 +208,42 @@ impl Worker {
                 );
                 // An unreceived reply drops Active, undoing the registration.
                 let _ = reply.send(Ok((fence, active)));
+            }
+            Command::Request {
+                id,
+                channel,
+                request,
+                _input,
+                reply,
+            } => {
+                if reply.is_closed() {
+                    return Ok(());
+                }
+                let Some(slot) = self
+                    .clients
+                    .get_mut(&id)
+                    .filter(|s| s.subscriptions.contains_key(&channel))
+                else {
+                    let _ = reply.send(Err(Error::UnknownChannel));
+                    return Ok(());
+                };
+                let watch = matches!(request, Request::Watch);
+                let result = self
+                    .requests
+                    .store(channel, id, request)
+                    .map(|_| fence)
+                    .map_err(Error::from);
+                if result.is_ok() && watch {
+                    slot.subscriptions
+                        .get_mut(&channel)
+                        .expect("registered")
+                        .closed = report::CloseInfo {
+                        extra: None,
+                        fields: None,
+                        closed_at: None,
+                    };
+                }
+                let _ = reply.send(result);
             }
             Command::Barrier { reply } => {
                 let _ = reply.send(fence);
@@ -242,134 +298,5 @@ impl Worker {
             }
         }
         Ok(())
-    }
-    async fn top(&mut self, top: BlockInfo, payload: &Payload) -> Result<(), Error> {
-        self.cleanup();
-        if self.clients.values().all(|s| s.subscriptions.is_empty()) {
-            self.last_top = None;
-            return Ok(());
-        }
-        let fork = self.last_top.is_some_and(|last| last != top.previous);
-        let events = if fork {
-            vec![]
-        } else {
-            self.log.for_block(top.hash).unwrap_or(&[]).to_vec()
-        };
-        let channels: BTreeSet<_> = if fork {
-            // Change.ancestor is relative to the actual previous selected tip.
-            // When it does not describe our last observed tip, audit all states.
-            let ancestor = (self.last_top == payload.change().old_tip)
-                .then_some(payload.change().ancestor)
-                .flatten();
-            if let Some(ancestor) = ancestor {
-                let height = read::job(&self.parent, &self.importer, 1 << 20, move |view| {
-                    Ok(read::metadata(view, ancestor)?.height)
-                })
-                .await?;
-                let channels: Vec<_> = self
-                    .heights
-                    .iter()
-                    .filter_map(|(ch, at)| (*at >= height).then_some(*ch))
-                    .collect();
-                self.index.trim_after(&channels, &height.into());
-                channels.into_iter().collect()
-            } else if self.heights.is_empty() {
-                BTreeSet::new()
-            } else {
-                self.clients
-                    .values()
-                    .flat_map(|slot| slot.subscriptions.keys().copied())
-                    .collect()
-            }
-        } else {
-            events
-                .iter()
-                .filter(|e| self.registered(&e.channel))
-                .map(|e| e.channel)
-                .collect()
-        };
-        for channel in channels {
-            if !self.registered(&channel) {
-                continue;
-            }
-            let index = self.index.clone();
-            let selected = events
-                .iter()
-                .filter(|e| e.channel == channel)
-                .copied()
-                .collect();
-            let revision = payload.change().revision;
-            let resolved = read::job(&self.parent, &self.importer, 64 << 20, move |view| {
-                read::query(view, revision, top, channel, index, selected)
-            })
-            .await?;
-            self.index = resolved.index;
-            self.cleanup();
-            if !self.registered(&channel) {
-                continue;
-            }
-            if !resolved.notifications.is_empty() {
-                self.heights.insert(channel, top.height);
-            }
-            for (notification, bytes) in resolved.notifications {
-                self.deliver(channel, notification, bytes);
-            }
-        }
-        self.last_top = Some(top.hash);
-        Ok(())
-    }
-    fn deliver(&mut self, channel: [u8; 32], notification: Notification, bytes: usize) {
-        let mut failed = vec![];
-        for (&id, slot) in &mut self.clients {
-            let Some(subscription) = slot.subscriptions.get_mut(&channel) else {
-                continue;
-            };
-            if !subscription.active.load(Ordering::Acquire) || slot.sender.is_closed() {
-                continue;
-            }
-            let key = report::Key {
-                channel,
-                client: id,
-            };
-            let send = |notification| {
-                let permit = self
-                    .bytes
-                    .clone()
-                    .try_acquire_many_owned(bytes as u32)
-                    .map_err(|_| Error::Capacity)?;
-                slot.sender
-                    .try_send(Delivery {
-                        notification,
-                        _bytes: permit,
-                    })
-                    .map_err(|_| Error::Capacity)
-            };
-            let result = match &notification {
-                Notification::Change(change) => {
-                    self.reports.deliver(key, change.transaction_hash(), || {
-                        send(notification.clone())
-                    })
-                }
-                Notification::Closed { report, .. } => self.reports.closed(
-                    key,
-                    &mut subscription.closed,
-                    report.fields.clone(),
-                    report.transaction.clone(),
-                    |report| send(Notification::Closed { channel, report }),
-                ),
-            };
-            if let Err(error) = result {
-                slot.failure.send_replace(Some(error));
-                failed.push(id);
-            }
-        }
-        for id in failed {
-            if let Some(slot) = self.clients.remove(&id) {
-                for channel in slot.subscriptions.keys() {
-                    self.index.remove_channel(*channel);
-                    self.heights.remove(channel);
-                }
-            }
-        }
     }
 }

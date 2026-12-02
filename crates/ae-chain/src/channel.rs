@@ -11,6 +11,7 @@ pub mod confirmation;
 pub mod events;
 pub mod history;
 pub mod report;
+pub mod schedule;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Error {

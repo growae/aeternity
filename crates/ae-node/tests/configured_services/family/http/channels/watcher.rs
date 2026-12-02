@@ -1,6 +1,8 @@
 use super::*;
 use ae_node::channels::watcher::{Client, Error, Notification};
 use tokio::time::Instant;
+#[path = "watcher/scheduling.rs"]
+mod scheduling;
 
 fn deadline() -> Instant {
     Instant::now() + Duration::from_secs(20)

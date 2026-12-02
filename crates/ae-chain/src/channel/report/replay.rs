@@ -36,6 +36,12 @@ pub enum Notification {
         channel: [u8; 32],
         report: report::Closed<()>,
     },
+    MinimumDepth {
+        channel: [u8; 32],
+        transaction: Option<Hash256>,
+        tag: String,
+    },
+    Unlocked(Box<report::Unlocked>),
 }
 pub fn metadata<S: Read>(view: &View<S>, hash: Hash256) -> Result<BlockInfo, Error> {
     let view = point::view(
@@ -60,6 +66,8 @@ pub fn metadata<S: Read>(view: &View<S>, hash: Hash256) -> Result<BlockInfo, Err
 pub struct Resolved {
     pub index: Index,
     pub notifications: Vec<(Notification, usize)>,
+    pub status: Option<report::Status>,
+    pub status_credit: usize,
 }
 fn credit(bytes: usize) -> Result<usize, Error> {
     bytes
@@ -95,6 +103,8 @@ pub fn query<S: Read>(
         Err(error) => return Err(Error::Channel(error)),
     };
     let mut notifications = vec![];
+    let mut observed = None;
+    let mut status_credit = 0;
     if let Some(state) = state {
         // The native st.last_block field is never assigned by check_done.
         // Its fallback consequently walks to creation on each uncached top.
@@ -152,7 +162,9 @@ pub fn query<S: Read>(
             .change(channel)
             .map_err(|_| Error::MissingLatest)?
             .ok_or(Error::MissingLatest)?;
-        notifications.push((Notification::Change(change), credit(size)?));
+        status_credit = credit(size)?;
+        notifications.push((Notification::Change(change), status_credit));
+        observed = Some(status);
     } else {
         let mut total = 0usize;
         for event in events {
@@ -193,5 +205,47 @@ pub fn query<S: Read>(
     Ok(Resolved {
         index,
         notifications,
+        status: observed,
+        status_credit,
     })
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct Location {
+    pub inclusion: super::super::confirmation::Inclusion,
+    pub kind: TransactionKind,
+}
+// Native tx_location reads the currently selected database chain. Its caller
+// then compares that location with the event top height, which can be older.
+pub fn location<S: Read>(view: &View<S>, transaction: Hash256) -> Result<Option<Location>, Error> {
+    let view = point::view(
+        view,
+        point::Limits {
+            read_bytes: 16 << 20,
+            ..Default::default()
+        },
+    )?;
+    let observed = super::super::confirmation::observe(
+        &view,
+        transaction,
+        point::Limits {
+            read_bytes: 16 << 20,
+            ..Default::default()
+        },
+    )?;
+    let Some(inclusion) = observed.inclusion else {
+        return Ok(None);
+    };
+    let signed = view.transaction(transaction)?.ok_or(Error::MissingLatest)?;
+    let mut tx = signed.transaction().view();
+    while matches!(
+        tx.layer().map(|l| l.wrapper()),
+        Some(ae_tx::Wrapper::GaMeta(_))
+    ) {
+        tx = tx.inner().expect("GA inner transaction");
+    }
+    Ok(Some(Location {
+        inclusion,
+        kind: tx.kind(),
+    }))
 }

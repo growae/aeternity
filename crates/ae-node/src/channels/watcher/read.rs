@@ -1,7 +1,7 @@
 use super::watch;
 use crate::runtime;
 pub use ae_chain::channel::report::replay::Error;
-pub(super) use ae_chain::channel::report::replay::{metadata, query};
+pub(super) use ae_chain::channel::report::replay::{Location, Resolved, location, metadata, query};
 use ae_chain::repository::View;
 use ae_storage::Snapshot;
 use ae_sync::chain;

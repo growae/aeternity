@@ -3,6 +3,8 @@
 use super::watch;
 use crate::runtime;
 use ae_chain::channel::report;
+use ae_chain::channel::schedule;
+pub use ae_chain::channel::schedule::Request;
 use ae_storage::events;
 use std::{
     collections::BTreeMap,
@@ -30,9 +32,20 @@ pub enum Error {
     Timeout,
     Capacity,
     AlreadyRegistered,
+    UnknownChannel,
+    Configuration,
+    Request(ae_chain::channel::closing::Error),
     Source(events::Error),
     Runtime(Arc<watch::Error>),
     Data(Arc<read::Error>),
+}
+impl From<schedule::Error> for Error {
+    fn from(error: schedule::Error) -> Self {
+        match error {
+            schedule::Error::Capacity => Self::Capacity,
+            schedule::Error::Configuration => Self::Configuration,
+        }
+    }
 }
 impl From<watch::Error> for Error {
     fn from(error: watch::Error) -> Self {
@@ -64,6 +77,7 @@ pub(crate) struct Hub {
     closed: AtomicBool,
     next: AtomicU64,
     clients: Arc<Semaphore>,
+    request_bytes: Arc<Semaphore>,
     wake: Arc<Notify>,
 }
 impl Default for Hub {
@@ -73,6 +87,7 @@ impl Default for Hub {
             closed: AtomicBool::new(false),
             next: AtomicU64::new(1),
             clients: Arc::new(Semaphore::new(CLIENTS)),
+            request_bytes: Arc::new(Semaphore::new(16 << 20)),
             wake: Arc::new(Notify::new()),
         }
     }
@@ -176,6 +191,15 @@ enum Command {
         channel: [u8; 32],
         permit: OwnedSemaphorePermit,
         reply: oneshot::Sender<Result<(u64, Active), Error>>,
+        requests: Vec<Request>,
+        _input: OwnedSemaphorePermit,
+    },
+    Request {
+        id: u64,
+        channel: [u8; 32],
+        request: Request,
+        _input: OwnedSemaphorePermit,
+        reply: oneshot::Sender<Result<u64, Error>>,
     },
     Barrier {
         reply: oneshot::Sender<u64>,
@@ -220,6 +244,45 @@ impl Client {
     // Registration is ordered after the committed-event fence sampled by the
     // worker. It performs no initial audit, as in the native register call.
     pub async fn register(&mut self, channel: [u8; 32], deadline: Instant) -> Result<u64, Error> {
+        self.register_requests(channel, vec![Request::Watch], deadline)
+            .await
+    }
+    fn prepare_requests(
+        &self,
+        requests: Vec<Request>,
+    ) -> Result<(Vec<Request>, OwnedSemaphorePermit), Error> {
+        if requests.len() > 4096 {
+            return Err(Error::Capacity);
+        }
+        // Allocate explicitly: in-place iterator collection can retain a
+        // caller's large spare capacity even when only one request is queued.
+        let mut bounded = Vec::with_capacity(requests.len());
+        for request in requests {
+            bounded.push(request.normalized()?);
+        }
+        let requests = bounded;
+        let bytes = requests
+            .iter()
+            .try_fold(1024usize, |n, r| n.checked_add(r.credit()))
+            .filter(|n| *n <= 16 << 20)
+            .ok_or(Error::Capacity)?;
+        let input = self
+            .parent
+            .information
+            .channel_watches
+            .hub
+            .request_bytes
+            .clone()
+            .try_acquire_many_owned(bytes as u32)
+            .map_err(|_| Error::Capacity)?;
+        Ok((requests, input))
+    }
+    pub async fn register_requests(
+        &mut self,
+        channel: [u8; 32],
+        requests: Vec<Request>,
+        deadline: Instant,
+    ) -> Result<u64, Error> {
         if deadline <= Instant::now() {
             return Err(Error::Timeout);
         }
@@ -227,6 +290,7 @@ impl Client {
         if self.registrations.contains_key(&channel) {
             return Err(Error::AlreadyRegistered);
         }
+        let (requests, input) = self.prepare_requests(requests)?;
         let permit = self
             .parent
             .information
@@ -243,6 +307,8 @@ impl Client {
                 channel,
                 permit,
                 reply,
+                requests,
+                _input: input,
             }),
         )
         .await
@@ -254,6 +320,42 @@ impl Client {
             .map_err(|_| Error::Unavailable)??;
         self.registrations.insert(channel, active);
         Ok(revision)
+    }
+    // Same mode/hash replaces its pending request. As with a native server
+    // call, a replacement accepted by the worker may survive caller timeout.
+    pub async fn request(
+        &self,
+        channel: [u8; 32],
+        request: Request,
+        deadline: Instant,
+    ) -> Result<u64, Error> {
+        if deadline <= Instant::now() {
+            return Err(Error::Timeout);
+        }
+        self.check()?;
+        if !self.registrations.contains_key(&channel) {
+            return Err(Error::UnknownChannel);
+        }
+        let (mut requests, input) = self.prepare_requests(vec![request])?;
+        let request = requests.pop().expect("one request");
+        let (reply, receive) = oneshot::channel();
+        timeout_at(
+            deadline,
+            self.commands.send(Command::Request {
+                id: self.id,
+                channel,
+                request,
+                _input: input,
+                reply,
+            }),
+        )
+        .await
+        .map_err(|_| Error::Timeout)?
+        .map_err(|_| Error::Unavailable)?;
+        timeout_at(deadline, receive)
+            .await
+            .map_err(|_| Error::Timeout)?
+            .map_err(|_| Error::Unavailable)?
     }
     pub async fn barrier(&self, deadline: Instant) -> Result<u64, Error> {
         if deadline <= Instant::now() {
