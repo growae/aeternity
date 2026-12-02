@@ -7,6 +7,8 @@ pub mod flow;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Error {
     NotOffchain,
+    NotDeposit,
+    NotWithdraw,
     NotSettle,
     NotCloseMutual,
     ChannelId,
@@ -145,6 +147,8 @@ pub fn acknowledgement(signed: &Signed, half_signed: &Signed) -> Result<(), Erro
 impl Error {
     pub fn native(self) -> &'static str {
         match self {
+            Self::NotDeposit => "not_deposit_tx",
+            Self::NotWithdraw => "not_withdraw_tx",
             Self::NotSettle => "not_settle_tx",
             Self::NotCloseMutual => "not_close_mutual_tx",
             Self::NotOffchain => "not_offchain_tx",

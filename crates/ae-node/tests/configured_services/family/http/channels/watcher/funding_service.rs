@@ -1,4 +1,6 @@
 use super::*;
+#[path = "funding_service/adjustment.rs"]
+mod adjustment;
 #[path = "funding_service/chain_events.rs"]
 mod chain_events;
 #[path = "funding_service/mutual.rs"]
@@ -70,6 +72,7 @@ enum Case {
     Closed,
     ClosedZombie,
     UnilateralPreparation,
+    AdjustmentPreparation,
     ImmediateSettlement,
     CancelledSettlement,
     SoloRejections,
@@ -80,6 +83,10 @@ enum Case {
     Timeout,
     KeepRunning,
     Shutdown,
+}
+#[tokio::test]
+async fn adjustment_preparation_uses_pinned_ledger_pending_nonce_and_real_chain_admission() {
+    run(Case::AdjustmentPreparation).await;
 }
 #[tokio::test]
 async fn mutual_close_owns_signing_rejection_peer_errors_pool_and_confirmation() {
@@ -302,6 +309,7 @@ async fn run(case: Case) {
             | Case::ForceProgressClosing
             | Case::Closed
             | Case::ClosedZombie
+            | Case::AdjustmentPreparation
             | Case::UnilateralPreparation
             | Case::ImmediateSettlement
             | Case::CancelledSettlement
@@ -410,6 +418,8 @@ async fn run(case: Case) {
                     let (a, b) =
                         updates::run(&handle, &network, a, b, &mut a_client, &mut b_client).await;
                     update_service::run(&handle, &network, a, b, a_client, b_client).await;
+                } else if matches!(case, Case::AdjustmentPreparation) {
+                    adjustment::run(&handle, &database, &network, a, b).await;
                 } else if matches!(case, Case::MutualWrongChannel) {
                     mutual::wrong_channel(&handle, a, b).await;
                 } else if matches!(case, Case::MutualClose | Case::MutualClosing) {

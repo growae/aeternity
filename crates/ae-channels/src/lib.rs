@@ -1,4 +1,5 @@
 #![forbid(unsafe_code)]
+pub mod adjustment;
 pub mod admission;
 pub mod cache;
 pub mod chain_events;
