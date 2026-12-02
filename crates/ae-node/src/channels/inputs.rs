@@ -1,12 +1,12 @@
 // Real node inputs for aesc_fsm create_tx_for_signing, aeternity fa2a6d7.
 // Copyright (c) 2018, Aeternity Anstalt. ISC notice: LICENSE.
-use super::watch;
+use super::{updates, watch};
 use crate::runtime;
 use ae_chain::{channel::preparation, repository::point};
 use ae_channels::{funding, noise::Role, opening::Accepted};
 use ae_mempool::pool::accounts::{Limits as PoolLimits, Strategy};
 use ae_storage::pool::worker;
-use ae_types::{AccountPublicKey, Unsigned};
+use ae_types::{AccountPublicKey, Hash256, Unsigned};
 use std::sync::Arc;
 use tokio::time::{Instant, timeout_at};
 
@@ -71,6 +71,21 @@ struct Captured {
     current: preparation::Block,
     pinned: preparation::Block,
     nonce: Option<funding::NextNonce>,
+    onchain_round: Option<Unsigned>,
+    hash: Hash256,
+}
+pub(super) struct Capture {
+    pub genesis: [u8; 32],
+    pub owner: AccountPublicKey,
+    pub need_nonce: bool,
+    pub need_price: bool,
+    pub block: updates::Block,
+    pub channel: Option<[u8; 32]>,
+}
+pub(super) struct Inputs {
+    pub context: funding::Context,
+    pub nonce: Option<funding::NextNonce>,
+    pub onchain_round: Option<Unsigned>,
 }
 
 impl runtime::Handle {
@@ -88,11 +103,46 @@ impl runtime::Handle {
         if opening.role() != Role::Initiator {
             return Err(Error::Create(funding::Error::WrongRole));
         }
+        let captured = self
+            .capture_channel_inputs(
+                Capture {
+                    genesis: *opening.negotiation().chain_hash(),
+                    owner: AccountPublicKey(opening.negotiation().terms().initiator),
+                    need_nonce: options.nonce.is_none(),
+                    need_price: options.gas_price.is_none()
+                        && options.fee.as_ref().is_none_or(|fee| *fee != 0.into()),
+                    block: updates::Block::Policy(policy.clone()),
+                    channel: None,
+                },
+                limits,
+                deadline,
+            )
+            .await?;
+        opening
+            .create_request(
+                options,
+                &captured.context,
+                |_| captured.nonce.ok_or(funding::Error::NonceUnavailable),
+                limits.create,
+            )
+            .map_err(Error::Create)
+    }
+    pub(super) async fn capture_channel_inputs(
+        &self,
+        input: Capture,
+        limits: Limits,
+        deadline: Instant,
+    ) -> Result<Inputs, Error> {
+        if deadline <= Instant::now() {
+            return Err(Error::Timeout);
+        }
         let weight = limits.weight()?;
-        let policy = policy.normalize().map_err(Error::Pin)?;
+        if let updates::Block::Policy(policy) = &input.block {
+            policy.normalize().map_err(Error::Pin)?;
+        }
         let parent = self.clone().without_http();
         let bound = parent.information.channel_watches.clone();
-        if opening.negotiation().chain_hash() != &bound.identity.genesis.0 {
+        if input.genesis != bound.identity.genesis.0 {
             return Err(Error::Genesis);
         }
         let importer = parent
@@ -104,8 +154,9 @@ impl runtime::Handle {
             .database
             .upgrade()
             .ok_or(Error::Node(watch::Error::Unavailable))?;
-        let owner = AccountPublicKey(opening.negotiation().terms().initiator);
-        let need_nonce = options.nonce.is_none();
+        let owner = input.owner;
+        let need_nonce = input.need_nonce;
+        let need_price = input.need_price;
         let work = timeout_at(deadline, importer.service_work_wait(weight))
             .await
             .map_err(|_| Error::Timeout)?
@@ -120,12 +171,34 @@ impl runtime::Handle {
                 }
                 let reader = preparation::Reader::new(&view, limits.reads).map_err(Error::Read)?;
                 let current = reader.current().map_err(Error::Read)?;
-                let selected = policy
-                    .height(&current.height.into())
-                    .map_err(Error::Pin)?
-                    .to_u64()
-                    .map_err(|_| Error::UnavailableHeight)?;
-                let pinned = reader.pinned(selected).map_err(Error::Read)?;
+                let (pinned, hash) = match input.block {
+                    updates::Block::Policy(policy) => {
+                        let selected = policy
+                            .height(&current.height.into())
+                            .map_err(Error::Pin)?
+                            .to_u64()
+                            .map_err(|_| Error::UnavailableHeight)?;
+                        let pinned = reader.pinned(selected).map_err(Error::Read)?;
+                        (pinned, pinned.hash)
+                    }
+                    updates::Block::Hash(hash) => (
+                        reader
+                            .at(if hash == Hash256::ZERO {
+                                current.hash
+                            } else {
+                                hash
+                            })
+                            .map_err(Error::Read)?,
+                        hash,
+                    ),
+                };
+                let onchain_round = match input.channel {
+                    Some(channel) => reader
+                        .channel(channel)
+                        .map_err(Error::Read)?
+                        .map(|c| c.round),
+                    None => None,
+                };
                 let nonce = if need_nonce {
                     let account = reader.account(owner).map_err(Error::Read)?;
                     Some(if account.authorization().is_some() {
@@ -140,6 +213,8 @@ impl runtime::Handle {
                     current,
                     pinned,
                     nonce,
+                    onchain_round,
+                    hash,
                 })
             })
             .map_err(|e| Error::Node(watch::Error::Importer(e)))?;
@@ -149,8 +224,6 @@ impl runtime::Handle {
             .map_err(|e| Error::Node(watch::Error::Importer(e)))??;
         watch::live(&parent, &expected).map_err(Error::Node)?;
 
-        let need_price =
-            options.gas_price.is_none() && options.fee.as_ref().is_none_or(|fee| *fee != 0.into());
         let need_pool_nonce = matches!(&captured.nonce, Some(funding::NextNonce::Basic(_)));
         let mut nonce = captured.nonce;
         let mut price: Unsigned = 0.into();
@@ -201,20 +274,17 @@ impl runtime::Handle {
         if deadline <= Instant::now() {
             return Err(Error::Timeout);
         }
-        opening
-            .create_request(
-                options,
-                &funding::Context {
-                    current_height: captured.current.height.into(),
-                    current_protocol: captured.current.protocol,
-                    pinned_height: captured.pinned.height.into(),
-                    pinned_protocol: captured.pinned.protocol,
-                    block_hash: captured.pinned.hash.0,
-                    minimum_miner_gas_price: price,
-                },
-                |_| nonce.ok_or(funding::Error::NonceUnavailable),
-                limits.create,
-            )
-            .map_err(Error::Create)
+        Ok(Inputs {
+            context: funding::Context {
+                current_height: captured.current.height.into(),
+                current_protocol: captured.current.protocol,
+                pinned_height: captured.pinned.height.into(),
+                pinned_protocol: captured.pinned.protocol,
+                block_hash: captured.hash.0,
+                minimum_miner_gas_price: price,
+            },
+            nonce,
+            onchain_round: captured.onchain_round,
+        })
     }
 }

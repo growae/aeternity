@@ -15,6 +15,7 @@ pub enum Error {
     NoTop,
     MissingHeight(u64),
     Protocol,
+    Channel(super::Error),
 }
 impl From<repo::Error> for Error {
     fn from(error: repo::Error) -> Self {
@@ -54,6 +55,9 @@ impl<S: repo::Read> Reader<S> {
             .view
             .canonical_key(height)?
             .ok_or(Error::MissingHeight(height))?;
+        self.at(hash)
+    }
+    pub fn at(&self, hash: Hash256) -> Result<Block, Error> {
         let block = self.block(hash)?;
         // Authenticate the retained root binding without exporting or walking
         // the chain trees. The create callback itself does not read those trees.
@@ -71,5 +75,20 @@ impl<S: repo::Read> Reader<S> {
         )
         .and_then(|reader| reader.account(owner, account::Selection::Current))
         .map_err(Error::Account)
+    }
+    pub fn channel(&self, channel: [u8; 32]) -> Result<Option<super::Channel>, Error> {
+        match super::Reader::new(
+            &self.view,
+            super::Limits {
+                reads: self.limits,
+                ..Default::default()
+            },
+        )
+        .and_then(|r| r.query(channel))
+        {
+            Ok(channel) => Ok(Some(channel)),
+            Err(super::Error::NotPresent) => Ok(None),
+            Err(error) => Err(Error::Channel(error)),
+        }
     }
 }

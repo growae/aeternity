@@ -67,7 +67,7 @@ impl Default for Limits {
     }
 }
 impl Limits {
-    fn check(self, n: &Unsigned) -> Result<(), Error> {
+    pub(crate) fn check(self, n: &Unsigned) -> Result<(), Error> {
         if n.as_bytes().len() > self.integer_bytes {
             Err(Error::Capacity)
         } else {
@@ -157,6 +157,23 @@ pub fn create(
         }
         Ok(Transaction::new(TransactionLeaf::Channel(Box::new(tx))))
     };
+    let transaction = priced(options, context, limits, build)?;
+    let transaction = SignedTransaction::new(transaction, vec![]);
+    if transaction.encode().len() > limits.transaction_bytes {
+        return Err(Error::Capacity);
+    }
+    Ok(CreateRequest {
+        transaction,
+        block_hash: context.block_hash,
+    })
+}
+
+pub(crate) fn priced(
+    options: &Options,
+    context: &Context,
+    limits: Limits,
+    build: impl Fn(Unsigned) -> Result<Transaction, Error>,
+) -> Result<Transaction, Error> {
     let preset = options
         .fee
         .as_ref()
@@ -189,7 +206,7 @@ pub fn create(
                     minimum = Some(tx);
                     break;
                 }
-                // Channel-create fee gas is nonnegative; preserve wide integers.
+                // These channel fee-gas values are nonnegative; preserve wide integers.
                 let (sign, bytes) = min_fee.to_bytes_be();
                 if sign == Sign::Minus {
                     return Err(Error::CouldNotComputeFee);
@@ -210,14 +227,7 @@ pub fn create(
     if minimum > number(transaction.view().fee()) {
         return Err(Error::TooLowFee);
     }
-    let transaction = SignedTransaction::new(transaction, vec![]);
-    if transaction.encode().len() > limits.transaction_bytes {
-        return Err(Error::Capacity);
-    }
-    Ok(CreateRequest {
-        transaction,
-        block_hash: context.block_hash,
-    })
+    Ok(transaction)
 }
 
 impl opening::Accepted {

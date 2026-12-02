@@ -1,6 +1,6 @@
 use super::update_service::{finish, open, transfer, update};
 use super::*;
-use ae_execution::channels::state::{ProofKey, Signed, State};
+use ae_execution::channels::state::{Signed, State};
 use ae_node::channels::{
     funding_service::Established,
     update_service as service,
@@ -144,8 +144,23 @@ pub(super) async fn run(
     let a = handle.start_channel_updates(a, Default::default()).unwrap();
     let b = handle.start_channel_updates(b, Default::default()).unwrap();
     match case {
+        Case::UnilateralPreparation => {
+            preparation(handle, database, network, channel, initial).await;
+            take(a).await.session.shutdown().await;
+            take(b).await.session.shutdown().await;
+        }
         Case::ChainEvents => {
-            snapshot_close(handle, network, channel, a, b, &mut a_client, &mut b_client).await
+            snapshot_close(
+                handle,
+                network,
+                database.view().unwrap().identity().genesis.0,
+                channel,
+                a,
+                b,
+                &mut a_client,
+                &mut b_client,
+            )
+            .await
         }
         Case::ForceProgress => {
             force(handle, network, channel, a, b, &mut a_client, &mut b_client).await
@@ -168,9 +183,143 @@ pub(super) async fn run(
         _ => unreachable!(),
     }
 }
+async fn preparation(
+    handle: &node::Handle,
+    database: &ae_storage::Database,
+    network: &ae_protocol::NetworkProfile,
+    channel: [u8; 32],
+    state: Arc<State>,
+) {
+    use ae_node::channels::{
+        inputs,
+        unilateral::{self, Input, Options, Ttl},
+    };
+    let view = database.view().unwrap();
+    let genesis = view.identity().genesis.0;
+    let pinned = view.canonical_key(1).unwrap().unwrap();
+    let height = view
+        .require_header(view.status().tip.unwrap())
+        .unwrap()
+        .common()
+        .height;
+    drop(view);
+    let input = Input {
+        kind: unilateral::Kind::CloseSolo,
+        channel,
+        account: payer().public_key(),
+        participants: [payer().public_key(), responder().public_key()],
+        state,
+        options: Options {
+            ttl: Ttl::Undefined,
+            ..Default::default()
+        },
+        block: Block::Hash(pinned),
+    };
+    assert!(matches!(
+        handle
+            .prepare_channel_unilateral([0xff; 32], input.clone(), Default::default(), deadline())
+            .await,
+        Err(unilateral::Error::Inputs(inputs::Error::Genesis))
+    ));
+    let held = handle
+        .importer()
+        .unwrap()
+        .service_work_wait(128 << 20)
+        .await
+        .unwrap();
+    assert!(matches!(
+        handle
+            .prepare_channel_unilateral(
+                genesis,
+                input.clone(),
+                Default::default(),
+                Instant::now() + Duration::from_millis(10)
+            )
+            .await,
+        Err(unilateral::Error::Inputs(inputs::Error::Timeout))
+    ));
+    drop(held);
+    let request = handle
+        .prepare_channel_unilateral(genesis, input.clone(), Default::default(), deadline())
+        .await
+        .unwrap();
+    assert_eq!(*request.block_hash(), pinned.0);
+    assert_eq!(request.signed().transaction().view().nonce(), 2.into());
+    assert_eq!(
+        request.signed().transaction().view().ttl(),
+        Some(&(height + 100).into())
+    );
+    assert!(
+        matches!(request.signed().transaction().leaf(), TransactionLeaf::Channel(tx) if matches!(tx.operation(), Operation::CloseSolo {payload,..} if payload.is_empty()))
+    );
+    admit(handle, Arc::new(sign(&request, network, false))).await;
+    let next = handle
+        .prepare_channel_unilateral(genesis, input.clone(), Default::default(), deadline())
+        .await
+        .unwrap();
+    assert_eq!(next.signed().transaction().view().nonce(), 3.into());
+    let mut invalid = input.clone();
+    invalid.block = Block::Hash(Hash256([0xff; 32]));
+    assert!(matches!(
+        handle
+            .prepare_channel_unilateral(genesis, invalid, Default::default(), deadline())
+            .await,
+        Err(unilateral::Error::Inputs(inputs::Error::Read(_)))
+    ));
+    let mut oversized = input;
+    oversized.options.pricing.nonce =
+        Some(ae_types::Unsigned::from_field_bytes(&vec![1; 4097]).unwrap());
+    assert!(matches!(
+        handle
+            .prepare_channel_unilateral(genesis, oversized, Default::default(), deadline())
+            .await,
+        Err(unilateral::Error::Capacity)
+    ));
+}
+async fn prepared_unilateral(
+    handle: &node::Handle,
+    network: &ae_protocol::NetworkProfile,
+    genesis: [u8; 32],
+    channel: [u8; 32],
+    state: Arc<State>,
+    kind: ae_node::channels::unilateral::Kind,
+    nonce: u64,
+) -> Arc<Signed> {
+    use ae_node::channels::unilateral::{Input, Options};
+    let request = handle
+        .prepare_channel_unilateral(
+            genesis,
+            Input {
+                kind,
+                channel,
+                account: payer().public_key(),
+                participants: [payer().public_key(), responder().public_key()],
+                state,
+                options: Options {
+                    pricing: ae_channels::funding::Options {
+                        fee: Some(100_000_000_000_000u64.into()),
+                        ..Default::default()
+                    },
+                    ..Default::default()
+                },
+                block: Block::Hash(Hash256::ZERO),
+            },
+            Default::default(),
+            deadline(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(request.tag, kind.tag());
+    assert_eq!(request.block_hash(), &[0; 32]);
+    assert_eq!(request.signed().transaction().view().nonce(), nonce.into());
+    assert!(request.updates().is_empty());
+    Arc::new(sign(&request, network, false))
+}
+#[allow(clippy::too_many_arguments)]
 async fn snapshot_close(
     handle: &node::Handle,
     network: &ae_protocol::NetworkProfile,
+    genesis: [u8; 32],
     channel: [u8; 32],
     a: service::Running,
     b: service::Running,
@@ -197,15 +346,19 @@ async fn snapshot_close(
         .await
         .unwrap();
     let request = signing(a_client, Tag::Update).await;
-    let snapshot = onchain(
+    let snapshot = prepared_unilateral(
+        handle,
         network,
+        genesis,
+        channel,
+        state.clone(),
+        ae_node::channels::unilateral::Kind::SnapshotSolo,
         2,
-        Operation::SnapshotSolo {
-            channel,
-            from: payer().public_key(),
-            payload: signed.encode(),
-        },
-        false,
+    )
+    .await;
+    assert!(
+        matches!(snapshot.transaction().leaf(), TransactionLeaf::Channel(tx)
+        if matches!(tx.operation(), Operation::SnapshotSolo { payload, .. } if payload == &signed.encode()))
     );
     admit(handle, snapshot.clone()).await;
     mine(handle, Kind::Micro).await;
@@ -241,25 +394,16 @@ async fn snapshot_close(
         network, &a.handle, &b.handle, a_client, b_client, &request, 3,
     )
     .await;
-    let close = onchain(
+    let close = prepared_unilateral(
+        handle,
         network,
+        genesis,
+        channel,
+        state.clone(),
+        ae_node::channels::unilateral::Kind::CloseSolo,
         3,
-        Operation::CloseSolo {
-            channel,
-            from: payer().public_key(),
-            payload: vec![],
-            proof: state
-                .proof(
-                    &[
-                        ProofKey::Account(payer().public_key()),
-                        ProofKey::Account(responder().public_key()),
-                    ],
-                    Default::default(),
-                )
-                .unwrap(),
-        },
-        false,
-    );
+    )
+    .await;
     admit(handle, close.clone()).await;
     mine(handle, Kind::Micro).await;
     for client in [&mut *a_client, &mut *b_client] {
@@ -306,25 +450,16 @@ async fn snapshot_close(
     // Native watcher history orders equal-height microblocks by block hash.
     // A new generation makes the slash the unambiguous latest transaction.
     mine(handle, Kind::Key).await;
-    let slash = onchain(
+    let slash = prepared_unilateral(
+        handle,
         network,
+        genesis,
+        channel,
+        state.clone(),
+        ae_node::channels::unilateral::Kind::Slash,
         4,
-        Operation::Slash {
-            channel,
-            from: payer().public_key(),
-            payload: latest.encode(),
-            proof: state
-                .proof(
-                    &[
-                        ProofKey::Account(payer().public_key()),
-                        ProofKey::Account(responder().public_key()),
-                    ],
-                    Default::default(),
-                )
-                .unwrap(),
-        },
-        false,
-    );
+    )
+    .await;
     admit(handle, slash.clone()).await;
     mine(handle, Kind::Micro).await;
     report(b_client, "solo_closing", &slash).await;
@@ -333,17 +468,16 @@ async fn snapshot_close(
     for _ in 0..3 {
         mine(handle, Kind::Key).await;
     }
-    let settle = onchain(
+    let settle = prepared_unilateral(
+        handle,
         network,
+        genesis,
+        channel,
+        state.clone(),
+        ae_node::channels::unilateral::Kind::Settle,
         5,
-        Operation::Settle {
-            channel,
-            from: payer().public_key(),
-            initiator_amount: state.balance(payer().public_key()).unwrap().unwrap(),
-            responder_amount: state.balance(responder().public_key()).unwrap().unwrap(),
-        },
-        false,
-    );
+    )
+    .await;
     admit(handle, settle.clone()).await;
     mine(handle, Kind::Micro).await;
     report(b_client, "channel_closed", &settle).await;

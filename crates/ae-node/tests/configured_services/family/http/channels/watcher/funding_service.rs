@@ -66,6 +66,7 @@ enum Case {
     ForceProgress,
     Closed,
     ClosedZombie,
+    UnilateralPreparation,
     ClientDrop,
     Timeout,
     KeepRunning,
@@ -94,6 +95,10 @@ async fn update_service_registers_close_confirmation_before_handoff() {
 #[tokio::test]
 async fn update_service_terminates_zombie_channel_after_real_rollback() {
     run(Case::ClosedZombie).await;
+}
+#[tokio::test]
+async fn unilateral_preparation_uses_real_nonce_pool_pin_and_bounded_reads() {
+    run(Case::UnilateralPreparation).await;
 }
 #[tokio::test]
 async fn service_retires_on_client_loss_before_first_signature() {
@@ -258,7 +263,8 @@ async fn run(case: Case) {
             | Case::ChainEvents
             | Case::ForceProgress
             | Case::Closed
-            | Case::ClosedZombie => {
+            | Case::ClosedZombie
+            | Case::UnilateralPreparation => {
                 let invalid =
                     SignedTransaction::new(request.signed().transaction().clone(), vec![]);
                 assert!(matches!(
