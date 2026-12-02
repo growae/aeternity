@@ -25,6 +25,22 @@ async fn mine(h: &node::Handle, kind: Kind) {
             }) {
                 Ok(ticket) => {
                     let done = ticket.wait().await.unwrap();
+                    let report = done.result.as_ref().unwrap();
+                    if matches!(
+                        &report.command.result,
+                        Err(ae_sync::chain::on_demand::control::Error::Host(
+                            ae_sync::chain::on_demand::runtime::Error::AdmissionStart(
+                                ae_sync::chain::Error::Busy
+                            )
+                        ))
+                    ) {
+                        // A completed ticket can precede the importer's release
+                        // of its previous admission. Retry only before any block
+                        // was produced, inside the existing bounded wait.
+                        assert!(report.command.produced.is_empty());
+                        tokio::task::yield_now().await;
+                        continue;
+                    }
                     assert!(
                         done.result.as_ref().unwrap().command.result.is_ok(),
                         "{done:?}"

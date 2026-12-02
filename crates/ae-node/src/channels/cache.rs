@@ -366,6 +366,12 @@ impl runtime::Handle {
     }
 }
 impl Lease {
+    pub(super) fn belongs_to(&self, parent: &runtime::Handle) -> bool {
+        match (self.importer.upgrade(), parent.importer()) {
+            (Some(a), Some(b)) => Arc::ptr_eq(&a, &b),
+            _ => false,
+        }
+    }
     pub(super) fn observe(&self) -> Observer {
         Observer {
             parent: self.parent.clone(),

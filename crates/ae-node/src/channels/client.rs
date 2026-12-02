@@ -225,6 +225,13 @@ pub struct Session {
     signing: Option<Signing>,
 }
 impl Session {
+    pub(super) fn bound_to(&self, owner: &cache::Lease) -> bool {
+        self.owner == Some(owner.id())
+            && self
+                .observer
+                .as_ref()
+                .is_some_and(|observer| observer.matches(owner))
+    }
     pub(super) fn force_progress_reported(&mut self, round: Unsigned) -> Result<(), Error> {
         if self.update.is_some() {
             return Err(Error::Pending);
@@ -377,6 +384,9 @@ impl Session {
     }
     pub fn last_change(&mut self, hash: Option<[u8; 32]>) {
         self.last_change = hash;
+    }
+    pub(super) fn recovery_marker(&self) -> Option<[u8; 32]> {
+        self.last_change
     }
     pub(super) fn dynamic(&self) -> cache::Options {
         let mut raw = vec![u8::from(self.last_change.is_some())];

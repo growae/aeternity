@@ -14,6 +14,51 @@ fn signing_request() -> Arc<Request> {
 }
 
 #[tokio::test]
+async fn recovery_reports_preserve_native_log_round_and_saved_marker() {
+    let native: serde_json::Value = serde_json::from_str(include_str!(
+        "../../../../ae-execution/tests/fixtures/erlang_channel_recovery.json"
+    ))
+    .unwrap();
+    let mut cases = 0;
+    for group in ["plain", "vms"] {
+        for row in native[group].as_array().unwrap() {
+            let (mut session, mut receiver) = Session::new(Policy::default(), None).unwrap();
+            let marker: [u8; 32] = hex::decode(row["result"]["last_change"].as_str().unwrap())
+                .unwrap()
+                .try_into()
+                .unwrap();
+            session.last_round = Some(1.into());
+            session.last_change(Some(marker));
+            for message in row["result"]["reports"].as_array().unwrap() {
+                let info = &message["report"]["info"];
+                let signed = SignedTransaction::<Transaction>::decode(
+                    &hex::decode(info["tx"].as_str().unwrap()).unwrap(),
+                )
+                .unwrap();
+                let payload = onchain_payload(&signed, info["info"].as_str().unwrap()).unwrap();
+                session
+                    .transient_report("on_chain_tx", payload.clone(), deadline())
+                    .await
+                    .unwrap();
+                assert_eq!(
+                    receiver.recv(deadline()).await.unwrap().message.info,
+                    payload
+                );
+            }
+            assert!(session.history(100, None, None).is_empty());
+            assert!(row["result"]["log_tags"].as_array().unwrap().is_empty());
+            assert_eq!(
+                session.last_round,
+                Some(row["result"]["last_reported"].as_u64().unwrap().into())
+            );
+            assert_eq!(session.recovery_marker(), Some(marker));
+            cases += 1;
+        }
+    }
+    assert_eq!(cases, 51);
+}
+
+#[tokio::test]
 async fn native_chain_reports_and_transient_force_disputes_preserve_history() {
     let native: serde_json::Value = serde_json::from_str(include_str!(
         "../../../../ae-channels/tests/fixtures/erlang_channel_chain_events.json"

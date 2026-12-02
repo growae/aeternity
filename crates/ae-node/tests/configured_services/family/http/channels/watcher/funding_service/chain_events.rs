@@ -99,7 +99,7 @@ async fn pooled(handle: &node::Handle, hash: Hash256) -> bool {
         .any(|signed| signed.hash() == hash)
 }
 
-fn onchain(
+pub(super) fn onchain(
     network: &ae_protocol::NetworkProfile,
     nonce: u64,
     operation: Operation,
@@ -1342,8 +1342,7 @@ async fn force(
     }
     assert_eq!(a.session.state().hash(), b.session.state().hash());
     if closing {
-        a.session.shutdown().await;
-        b.session.shutdown().await;
+        super::recovery::forced(handle, a.session, b.session).await;
         return;
     }
     let a = start(handle, a);

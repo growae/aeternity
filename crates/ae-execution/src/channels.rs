@@ -21,6 +21,7 @@ use std::collections::BTreeMap;
 pub mod authentication;
 pub mod force_progress;
 pub mod offchain;
+pub mod recovery;
 pub mod state;
 pub mod unilateral;
 

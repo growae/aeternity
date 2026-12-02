@@ -7,7 +7,7 @@ use crate::{
 };
 use ae_execution::channels::state::{self, Signed, State};
 use ae_tx::{TransactionKind, Wrapper};
-use ae_types::{Hash256, Unsigned};
+use ae_types::Hash256;
 
 #[derive(Debug)]
 pub enum Error<E> {
@@ -132,17 +132,7 @@ pub fn acknowledgement<C: Context>(
 }
 // Restart history differs from live force-progress event handling. The native
 // restart check rejects stale rounds, but does not reject every future round.
-pub fn malicious(
-    kind: TransactionKind,
-    observed_round: &Unsigned,
-    latest_round: &Unsigned,
-) -> bool {
-    match kind {
-        TransactionKind::ChannelCloseSolo => observed_round < latest_round,
-        TransactionKind::ChannelForceProgress => observed_round < &latest_round.add(&1.into()),
-        _ => false,
-    }
-}
+pub use ae_execution::channels::recovery::malicious;
 #[cfg(test)]
 #[path = "reestablish/tests.rs"]
 mod tests;
