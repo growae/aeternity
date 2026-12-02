@@ -29,7 +29,8 @@ enum Stage {
 pub(super) struct Pending {
     pub request: Arc<signing::Request>,
     pub action: signing::Action,
-    pub kind: Kind,
+    pub tag: signing::Tag,
+    closing: bool,
     pub active: bool,
     pub signed: Option<Arc<Signed>>,
     stage: Stage,
@@ -66,6 +67,37 @@ fn rejected(error: &authentication::Error) -> bool {
     )
 }
 impl Session {
+    pub async fn prepare_force_progress(
+        &mut self,
+        update: ae_tx::channels::Update,
+        options: crate::channels::force_progress::Options,
+        block: updates::Block,
+        deadline: Instant,
+    ) -> Result<Prepared, Error> {
+        self.check(deadline)?;
+        if !matches!(self.phase(), Phase::Open | Phase::Closing) {
+            return Err(Error::Phase);
+        }
+        let request = self
+            .parent
+            .prepare_channel_force_progress(
+                self.genesis,
+                crate::channels::force_progress::Input {
+                    channel: self.channel,
+                    account: self.me,
+                    state: self.state(),
+                    reserve: self.reserve.clone(),
+                    update,
+                    options,
+                    block,
+                },
+                self.config.execution,
+                deadline,
+            )
+            .await
+            .map_err(|e| Error::ForceProgress(Box::new(e)))?;
+        self.stage_solo(request, deadline)
+    }
     fn participants(&self) -> [AccountPublicKey; 2] {
         let terms = self
             .established
@@ -117,6 +149,13 @@ impl Session {
             )
             .await
             .map_err(|e| Error::Unilateral(Box::new(e)))?;
+        self.stage_solo(request, deadline)
+    }
+    fn stage_solo(
+        &mut self,
+        request: Arc<signing::Request>,
+        deadline: Instant,
+    ) -> Result<Prepared, Error> {
         self.check(deadline)?;
         // Atomically replace the client signing request only after preparation
         // succeeds. A disconnected/full client preserves the earlier operation.
@@ -130,7 +169,8 @@ impl Session {
         self.solo = Some(Pending {
             request: request.clone(),
             action,
-            kind,
+            tag: request.tag,
+            closing: matches!(request.tag, signing::Tag::Slash | signing::Tag::Settle),
             active: true,
             signed: None,
             stage: Stage::Signing,
@@ -159,7 +199,7 @@ impl Session {
     ) -> Result<(), Error> {
         signing::transaction_weight(&signed).map_err(|_| Error::Capacity)?;
         let p = self.solo.as_ref().ok_or(Error::Phase)?;
-        if p.kind.tag() != tag {
+        if p.tag != tag {
             return Err(Error::Binding);
         }
         if let Some(accepted) = &p.signed {
@@ -342,16 +382,22 @@ impl Session {
                 .as_ref()
                 .filter(|p| p.active)
                 .ok_or(Error::Phase)?;
-            let kind = p.kind;
-            let closing = matches!(kind, Kind::Slash | Kind::Settle);
+            let tag = p.tag;
+            let closing = p.closing;
+            let failure_closing = matches!(tag, signing::Tag::Slash | signing::Tag::Settle);
             let signed = p.signed.clone().ok_or(Error::Phase)?;
             match p.stage {
                 Stage::Signing | Stage::WaitingUnlock => return Err(Error::Phase),
                 Stage::Precheck => {
-                    if kind == Kind::Settle {
+                    if tag == signing::Tag::Settle {
                         flow::expected_settle(&signed, self.channel).map_err(Error::Validation)?;
                     }
-                    if matches!(kind, Kind::Settle | Kind::SnapshotSolo) {
+                    if matches!(
+                        tag,
+                        signing::Tag::Settle
+                            | signing::Tag::SnapshotSolo
+                            | signing::Tag::ForceProgress
+                    ) {
                         let keys = if authentication_count(&signed) < 2 {
                             ClientSigners::One(self.me)
                         } else {
@@ -364,21 +410,26 @@ impl Session {
                                 self.channel,
                                 signed.clone(),
                                 keys,
-                                kind == Kind::SnapshotSolo,
+                                tag != signing::Tag::Settle,
                                 self.config.authentication,
                                 deadline,
                             )
                             .await
                         {
                             Ok(_) => (),
-                            Err(e) if kind == Kind::SnapshotSolo && rejected(&e) => {
+                            Err(e)
+                                if matches!(
+                                    tag,
+                                    signing::Tag::SnapshotSolo | signing::Tag::ForceProgress
+                                ) && rejected(&e) =>
+                            {
                                 self.solo.as_mut().unwrap().stage = Stage::Finish(false);
                                 continue;
                             }
                             Err(e) => return Err(Error::Authentication(Box::new(e))),
                         }
                     }
-                    self.solo.as_mut().unwrap().stage = if kind == Kind::Slash {
+                    self.solo.as_mut().unwrap().stage = if tag == signing::Tag::Slash {
                         Stage::Authenticate
                     } else {
                         Stage::Observe
@@ -395,12 +446,15 @@ impl Session {
                         self.solo.as_mut().unwrap().stage = Stage::Missing;
                         continue;
                     };
+                    if tag == signing::Tag::ForceProgress {
+                        self.solo.as_mut().unwrap().closing = channel.is_solo_closing();
+                    }
                     let locked = channel.locked_until != 0.into()
                         && channel.locked_until >= observed.height.into();
-                    self.solo.as_mut().unwrap().stage = match kind {
-                        Kind::SnapshotSolo if !channel.is_active() => Stage::Finish(false),
-                        Kind::CloseSolo if locked => Stage::Finish(false),
-                        Kind::Settle if locked => Stage::Watch(true),
+                    self.solo.as_mut().unwrap().stage = match tag {
+                        signing::Tag::SnapshotSolo if !channel.is_active() => Stage::Finish(false),
+                        signing::Tag::CloseSolo if locked => Stage::Finish(false),
+                        signing::Tag::Settle if locked => Stage::Watch(true),
                         _ => Stage::Authenticate,
                     };
                 }
@@ -425,21 +479,21 @@ impl Session {
                     {
                         Ok(_) => self.solo.as_mut().unwrap().stage = Stage::Submit,
                         Err(e) if rejected(&e) => {
-                            return self.solo_rejected(closing, &signed, deadline);
+                            return self.solo_rejected(failure_closing, &signed, deadline);
                         }
                         Err(e) => return Err(Error::Authentication(Box::new(e))),
                     }
                 }
                 Stage::Submit => match self.solo_push(signed.clone(), deadline).await? {
                     Ok(_) => {
-                        self.solo.as_mut().unwrap().stage = if kind == Kind::Settle {
+                        self.solo.as_mut().unwrap().stage = if tag == signing::Tag::Settle {
                             Stage::Watch(false)
                         } else {
                             Stage::Finish(closing)
                         }
                     }
                     Err(e) if !e.is_operational() => {
-                        return self.solo_rejected(closing, &signed, deadline);
+                        return self.solo_rejected(failure_closing, &signed, deadline);
                     }
                     Err(e) => return Err(pool_error(e)),
                 },

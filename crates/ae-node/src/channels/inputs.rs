@@ -83,6 +83,7 @@ pub(super) struct Capture {
     pub channel: Option<[u8; 32]>,
 }
 pub(super) struct Inputs {
+    pub current_hash: Hash256,
     pub context: funding::Context,
     pub nonce: Option<funding::NextNonce>,
     pub onchain_round: Option<Unsigned>,
@@ -275,6 +276,7 @@ impl runtime::Handle {
             return Err(Error::Timeout);
         }
         Ok(Inputs {
+            current_hash: captured.current.hash,
             context: funding::Context {
                 current_height: captured.current.height.into(),
                 current_protocol: captured.current.protocol,

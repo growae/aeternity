@@ -64,6 +64,7 @@ enum Case {
     UpdateTimeout,
     ChainEvents,
     ForceProgress,
+    ForceProgressClosing,
     Closed,
     ClosedZombie,
     UnilateralPreparation,
@@ -90,6 +91,10 @@ async fn update_service_handles_snapshot_during_signing_and_solo_close() {
 #[tokio::test]
 async fn update_service_consumes_real_force_progress_and_preserves_native_cache_timing() {
     run(Case::ForceProgress).await;
+}
+#[tokio::test]
+async fn force_progress_command_preserves_closing_and_native_rejection_recovery() {
+    run(Case::ForceProgressClosing).await;
 }
 #[tokio::test]
 async fn update_service_registers_close_confirmation_before_handoff() {
@@ -277,6 +282,7 @@ async fn run(case: Case) {
             | Case::UpdateTimeout
             | Case::ChainEvents
             | Case::ForceProgress
+            | Case::ForceProgressClosing
             | Case::Closed
             | Case::ClosedZombie
             | Case::UnilateralPreparation

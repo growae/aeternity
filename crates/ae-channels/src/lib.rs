@@ -4,6 +4,7 @@ pub mod cache;
 pub mod chain_events;
 pub mod client;
 pub mod codec;
+pub mod force_progress;
 pub mod funding;
 pub mod inband;
 pub mod lifecycle;

@@ -8,7 +8,7 @@ use ae_node::channels::{
     update_session::{Phase, Stop},
     updates::Block,
 };
-use ae_tx::channels::{OffchainTrees, Update};
+use ae_tx::channels::Update;
 
 async fn command_request(
     handle: &service::Handle,
@@ -256,8 +256,18 @@ pub(super) async fn run(
             )
             .await
         }
-        Case::ForceProgress => {
-            force(handle, network, channel, a, b, &mut a_client, &mut b_client).await
+        Case::ForceProgress | Case::ForceProgressClosing => {
+            force(
+                handle,
+                network,
+                database.view().unwrap().identity().genesis,
+                a,
+                b,
+                &mut a_client,
+                &mut b_client,
+                matches!(case, Case::ForceProgressClosing),
+            )
+            .await
         }
         Case::Closed | Case::ClosedZombie => {
             closed(
@@ -1011,14 +1021,16 @@ async fn closed(
         assert_eq!(stopped.state_hash, state.hash());
     }
 }
+#[allow(clippy::too_many_arguments)]
 async fn force(
     handle: &node::Handle,
     network: &ae_protocol::NetworkProfile,
-    channel: [u8; 32],
+    pin: Hash256,
     a: service::Running,
     b: service::Running,
     a_client: &mut Receiver,
     b_client: &mut Receiver,
+    closing: bool,
 ) {
     let fixture: serde_json::Value = serde_json::from_str(include_str!(concat!(
         env!("CARGO_MANIFEST_DIR"),
@@ -1052,11 +1064,24 @@ async fn force(
     .await;
     let a = take(a).await;
     let b = take(b).await;
-    let state = a.session.state();
     let old_a = a.session.cache().fetch(deadline()).await.unwrap().state;
     let old_b = b.session.cache().fetch(deadline()).await.unwrap().state;
     let a = start(handle, a);
     let b = start(handle, b);
+    if closing {
+        let close = owned_unilateral(&a.handle, a_client, network, Solo::CloseSolo, false, 2).await;
+        mine(handle, Kind::Micro).await;
+        for client in [&mut *a_client, &mut *b_client] {
+            report(client, "solo_closing", &close).await;
+            assert_eq!(
+                client.recv(deadline()).await.unwrap().message.info,
+                Payload::Info("closing".into())
+            );
+        }
+        phase(&a.handle, Phase::Closing).await;
+        phase(&b.handle, Phase::Closing).await;
+        mine(handle, Kind::Key).await;
+    }
     let mut call = decode(1);
     let Update::CallContract {
         caller,
@@ -1074,50 +1099,98 @@ async fn force(
     )
     .0;
     *gas_price = 1_000_000_000u64.into();
+    let mut wrong = call.clone();
+    let Update::CallContract { caller, .. } = &mut wrong else {
+        panic!()
+    };
+    *caller = responder().public_key();
+    assert!(
+        matches!(a.handle.force_progress(wrong,Default::default(),Block::Hash(Hash256::ZERO),deadline()).unwrap().wait(deadline()).await,Err(service::CommandError::Round(e)) if matches!(e.as_ref(),ae_node::channels::update_session::Error::ForceProgress(e) if matches!(e.as_ref(),ae_node::channels::force_progress::Error::Prepare(ae_channels::force_progress::Error::ConflictingAccounts))))
+    );
+    // The historical signing pin is retained, while the actual contract call
+    // executes at the current top, where this channel and contract exist.
+    let request = force_request(&a.handle, a_client, call.clone(), pin).await;
+    assert_eq!(request.block_hash(), &pin.0);
     a.handle
-        .update(
-            vec![call.clone()].into(),
-            Block::Hash(Hash256::ZERO),
+        .submit_signature(
+            Tag::ForceProgress,
+            request.signed().as_ref().clone(),
             deadline(),
         )
         .unwrap()
         .wait(deadline())
         .await
         .unwrap();
-    let request = signing(a_client, Tag::Update).await;
+    open(&a.handle, 2).await;
+    if closing {
+        assert_eq!(
+            a_client.recv(deadline()).await.unwrap().message.info,
+            Payload::Info("open".into())
+        );
+    }
+    assert!(matches!(
+        a_client
+            .recv(Instant::now() + Duration::from_millis(10))
+            .await,
+        Err(ae_node::channels::client::Error::Timeout)
+    ));
+    let request = force_request(&a.handle, a_client, call.clone(), pin).await;
     let TransactionLeaf::Channel(tx) = request.signed().transaction().leaf() else {
-        panic!("offchain")
+        panic!()
     };
-    let Operation::Offchain { state_hash, .. } = tx.operation() else {
-        panic!("offchain")
-    };
-    let forced = onchain(
-        network,
-        2,
-        Operation::ForceProgress {
-            channel,
-            from: payer().public_key(),
-            payload: signed.encode(),
-            round: 3.into(),
-            update: call,
-            state_hash: state_hash.clone(),
-            trees: OffchainTrees::decode(
-                &state
-                    .trees()
-                    .serialize_to_binary(Default::default())
-                    .unwrap(),
-                Default::default(),
-            )
-            .unwrap(),
-        },
-        false,
+    let rejected = onchain(network, 0, tx.operation().clone(), false);
+    a.handle
+        .submit_signature(Tag::ForceProgress, rejected.as_ref().clone(), deadline())
+        .unwrap()
+        .wait(deadline())
+        .await
+        .unwrap();
+    conflict(a_client, 5, 2).await;
+    open(&a.handle, 2).await;
+    let request = force_request(&a.handle, a_client, call.clone(), pin).await;
+    let forced = Arc::new(sign(&request, network, false));
+    assert!(
+        matches!(forced.transaction().leaf(),TransactionLeaf::Channel(tx) if matches!(tx.operation(),Operation::ForceProgress {payload,..} if if closing {payload.is_empty()} else {*payload == signed.encode()}))
     );
-    admit(handle, forced.clone()).await;
+    a.handle
+        .submit_signature(Tag::ForceProgress, forced.as_ref().clone(), deadline())
+        .unwrap()
+        .wait(deadline())
+        .await
+        .unwrap();
+    if closing {
+        phase(&a.handle, Phase::Closing).await;
+        assert_eq!(
+            a_client.recv(deadline()).await.unwrap().message.info,
+            Payload::Info("closing".into())
+        );
+    } else {
+        open(&a.handle, 2).await;
+        a.handle
+            .update(
+                vec![call.clone()].into(),
+                Block::Hash(Hash256::ZERO),
+                deadline(),
+            )
+            .unwrap()
+            .wait(deadline())
+            .await
+            .unwrap();
+        let _interrupted = signing(a_client, Tag::Update).await;
+        assert!(
+            matches!(a.handle.force_progress(call.clone(),Default::default(),Block::Hash(Hash256::ZERO),deadline()).unwrap().wait(deadline()).await,Err(service::CommandError::Round(e)) if matches!(e.as_ref(),ae_node::channels::update_session::Error::Phase))
+        );
+    }
     mine(handle, Kind::Micro).await;
     report(a_client, "consumed_forced_progress", &forced).await;
     report(b_client, "consumed_forced_progress", &forced).await;
-    open(&a.handle, 3).await;
-    open(&b.handle, 3).await;
+    if closing {
+        phase(&a.handle, Phase::Closing).await;
+        phase(&b.handle, Phase::Closing).await;
+    } else {
+        open(&a.handle, 3).await;
+        open(&b.handle, 3).await;
+    }
     let a = take(a).await;
     let b = take(b).await;
     for (handoff, old) in [(&a, &old_a), (&b, &old_b)] {
@@ -1129,10 +1202,31 @@ async fn force(
         assert_eq!(cached.state.latest_signed().unwrap().0, 2.into());
     }
     assert_eq!(a.session.state().hash(), b.session.state().hash());
+    if closing {
+        a.session.shutdown().await;
+        b.session.shutdown().await;
+        return;
+    }
     let a = start(handle, a);
     let b = start(handle, b);
-    // No round-three update report was emitted. A regular co-signed update
-    // persists against the old cache snapshot while advancing the live state.
+    mine(handle, Kind::Key).await;
+    let request = force_request(&a.handle, a_client, call, Hash256::ZERO).await;
+    let second = Arc::new(sign(&request, network, false));
+    assert!(
+        matches!(second.transaction().leaf(),TransactionLeaf::Channel(tx) if matches!(tx.operation(),Operation::ForceProgress {payload,round,..} if payload.is_empty() && *round==4.into()))
+    );
+    a.handle
+        .submit_signature(Tag::ForceProgress, second.as_ref().clone(), deadline())
+        .unwrap()
+        .wait(deadline())
+        .await
+        .unwrap();
+    mine(handle, Kind::Micro).await;
+    report(a_client, "consumed_forced_progress", &second).await;
+    report(b_client, "consumed_forced_progress", &second).await;
+    open(&a.handle, 4).await;
+    open(&b.handle, 4).await;
+    // A subsequent ordinary co-signed update persists the new live ledger.
     cosign(
         network,
         &a.handle,
@@ -1140,10 +1234,39 @@ async fn force(
         a_client,
         b_client,
         transfer(),
-        4,
+        5,
     )
     .await;
-    finish(a, b, 4).await;
+    finish(a, b, 5).await;
+}
+async fn force_request(
+    handle: &service::Handle,
+    client: &mut Receiver,
+    update: Update,
+    pin: Hash256,
+) -> Arc<ae_channels::signing::Request> {
+    let reply = handle
+        .force_progress(
+            update,
+            ae_node::channels::force_progress::Options {
+                fee: Some(1_000_000_000_000_000u64.into()),
+                ttl: ae_channels::unilateral::Ttl::Absolute(1.into()),
+                ..Default::default()
+            },
+            Block::Hash(pin),
+            deadline(),
+        )
+        .unwrap()
+        .wait(deadline())
+        .await
+        .unwrap();
+    let service::Reply::Prepared(prepared) = reply else {
+        panic!("force preparation")
+    };
+    let request = signing(client, Tag::ForceProgress).await;
+    assert_eq!(request.signed(), prepared.request.signed());
+    assert_eq!(request.updates().len(), 1);
+    request
 }
 
 async fn phase(handle: &service::Handle, expected: Phase) {

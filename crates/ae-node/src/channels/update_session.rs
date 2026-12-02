@@ -46,6 +46,7 @@ pub enum Error {
     Observation(Box<super::closing::Error>),
     UnilateralState(ae_channels::unilateral::flow::CommandError),
     Unilateral(Box<super::unilateral::Error>),
+    ForceProgress(Box<super::force_progress::Error>),
 }
 #[derive(Clone, Default)]
 pub struct Config {
@@ -234,7 +235,7 @@ impl Session {
             Phase::Closed => Some(State::Closed),
             Phase::AwaitingSignature => {
                 if let Some(p) = self.solo.as_ref().filter(|p| p.active) {
-                    return Some(State::SigningSolo(p.kind.tag()));
+                    return Some(State::SigningSolo(p.tag));
                 }
                 let pending = self.pending.as_ref().unwrap();
                 Some(if pending.request.tag == signing::Tag::UpdateAck {

@@ -3,6 +3,7 @@ pub mod cache;
 pub mod client;
 pub mod closing;
 pub mod execution;
+pub mod force_progress;
 pub mod funding;
 pub mod funding_service;
 pub mod history;

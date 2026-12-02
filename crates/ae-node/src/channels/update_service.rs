@@ -86,6 +86,11 @@ impl Ticket {
     }
 }
 enum Kind {
+    ForceProgress {
+        update: Box<Update>,
+        options: super::force_progress::Options,
+        block: updates::Block,
+    },
     Unilateral {
         kind: ae_channels::unilateral::Kind,
         options: ae_channels::unilateral::Options,
@@ -130,6 +135,35 @@ pub struct Handle {
     call_bytes: usize,
 }
 impl Handle {
+    pub fn force_progress(
+        &self,
+        update: Update,
+        options: super::force_progress::Options,
+        block: updates::Block,
+        deadline: Instant,
+    ) -> Result<Ticket, CommandError> {
+        if !super::force_progress::bounded(&options)
+            || !execution::bounded_updates(
+                std::slice::from_ref(&update),
+                &0.into(),
+                self.call_bytes,
+            )
+        {
+            return Err(CommandError::Capacity);
+        }
+        if let updates::Block::Policy(policy) = &block {
+            policy.normalize().map_err(|_| CommandError::Capacity)?;
+        }
+        self.command(
+            Kind::ForceProgress {
+                update: Box::new(update),
+                options,
+                block,
+            },
+            self.call_bytes.saturating_add(32768),
+            deadline,
+        )
+    }
     pub fn unilateral(
         &self,
         kind: ae_channels::unilateral::Kind,
@@ -726,6 +760,24 @@ impl Driver {
                     }
                     let deadline = command.deadline.min(self.deadline());
                     match &command.kind {
+                        Kind::ForceProgress {
+                            update,
+                            options,
+                            block,
+                        } => {
+                            let result = self
+                                .session
+                                .prepare_force_progress(
+                                    update.as_ref().clone(),
+                                    options.clone(),
+                                    block.clone(),
+                                    deadline,
+                                )
+                                .await
+                                .map(Reply::Prepared)
+                                .map_err(|e| CommandError::Round(Box::new(e)));
+                            Self::answer(command, result);
+                        }
                         Kind::Unilateral {
                             kind,
                             options,
