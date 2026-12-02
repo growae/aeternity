@@ -252,7 +252,92 @@ async fn preparation(
     assert!(
         matches!(request.signed().transaction().leaf(), TransactionLeaf::Channel(tx) if matches!(tx.operation(), Operation::CloseSolo {payload,..} if payload.is_empty()))
     );
-    admit(handle, Arc::new(sign(&request, network, false))).await;
+    use ae_chain::channel::authentication::ClientSigners;
+    use ae_node::channels::authentication::{Error as AuthError, Limits as AuthLimits};
+    let signed = Arc::new(sign(&request, network, false));
+    let keys = ClientSigners::One(payer().public_key());
+    assert!(matches!(
+        handle
+            .verify_channel_client_transaction(
+                [0xff; 32],
+                channel,
+                signed.clone(),
+                keys,
+                true,
+                Default::default(),
+                deadline()
+            )
+            .await,
+        Err(AuthError::Genesis)
+    ));
+    assert!(matches!(
+        handle
+            .verify_channel_client_transaction(
+                genesis,
+                channel,
+                signed.clone(),
+                keys,
+                true,
+                AuthLimits {
+                    transaction_bytes: 1,
+                    ..Default::default()
+                },
+                deadline()
+            )
+            .await,
+        Err(AuthError::Capacity)
+    ));
+    let held = handle
+        .importer()
+        .unwrap()
+        .service_work_wait(128 << 20)
+        .await
+        .unwrap();
+    assert!(matches!(
+        handle
+            .verify_channel_client_transaction(
+                genesis,
+                channel,
+                signed.clone(),
+                keys,
+                true,
+                Default::default(),
+                Instant::now() + Duration::from_millis(10)
+            )
+            .await,
+        Err(AuthError::Timeout)
+    ));
+    drop(held);
+    let verified = handle
+        .verify_channel_client_transaction(
+            genesis,
+            [0xff; 32],
+            signed.clone(),
+            keys,
+            true,
+            Default::default(),
+            deadline(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(verified.height, height);
+    assert!(matches!(
+        handle
+            .verify_channel_client_transaction(
+                genesis,
+                channel,
+                request.signed().clone(),
+                keys,
+                true,
+                Default::default(),
+                deadline()
+            )
+            .await,
+        Err(AuthError::Verification(
+            ae_chain::channel::authentication::Error::Rejected(_)
+        ))
+    ));
+    admit(handle, signed).await;
     let next = handle
         .prepare_channel_unilateral(genesis, input.clone(), Default::default(), deadline())
         .await
@@ -313,7 +398,22 @@ async fn prepared_unilateral(
     assert_eq!(request.block_hash(), &[0; 32]);
     assert_eq!(request.signed().transaction().view().nonce(), nonce.into());
     assert!(request.updates().is_empty());
-    Arc::new(sign(&request, network, false))
+    let signed = Arc::new(sign(&request, network, false));
+    for onchain in [false, true] {
+        handle
+            .verify_channel_client_transaction(
+                genesis,
+                channel,
+                signed.clone(),
+                ae_chain::channel::authentication::ClientSigners::One(payer().public_key()),
+                onchain,
+                Default::default(),
+                deadline(),
+            )
+            .await
+            .unwrap();
+    }
+    signed
 }
 #[allow(clippy::too_many_arguments)]
 async fn snapshot_close(

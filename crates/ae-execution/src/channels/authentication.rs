@@ -93,6 +93,40 @@ pub enum Authorization<'a> {
     Onchain,
     Offchain(&'a Channel),
 }
+// aesc_fsm verify_signatures_onchain_check: subtract the requested identities
+// from the transaction callback's signers before verifying the remaining proof.
+pub fn verify_checked<A: NodeWriter + Clone, C: NodeWriter + Clone, O: MapOrder>(
+    signed: &SignedTransaction<Transaction>,
+    mode: Authorization<'_>,
+    trees: &Trees<A, C>,
+    context: &Context,
+    pubkeys: &[AccountPublicKey],
+    config: &Config<'_, O>,
+) -> Result<(), Error<A, C>> {
+    if signed.transaction().layers().len() > config.signature_limits.max_layers {
+        return Err(SignatureError::ResourceLimit.into());
+    }
+    let mut inner = signed.transaction().view();
+    while matches!(inner.layer().map(|l| l.wrapper()), Some(Wrapper::GaMeta(_))) {
+        inner = inner.inner().expect("GA inner transaction");
+    }
+    let mut skipped = match mode {
+        Authorization::Onchain => transactions::signer_keys(
+            inner,
+            config.network,
+            config.signature_limits,
+            &trees.channels,
+        )
+        .map_err(signer_failure)?,
+        Authorization::Offchain(channel) => channel.peers().to_vec(),
+    };
+    for key in pubkeys {
+        if let Some(index) = skipped.iter().position(|k| k == key) {
+            skipped.remove(index);
+        }
+    }
+    verify(signed, mode, trees, context, &skipped, config)
+}
 fn authorization<A: NodeReader, C: NodeReader>(
     mode: Authorization<'_>,
     key: AccountPublicKey,
@@ -231,22 +265,7 @@ pub fn verify<A: NodeWriter + Clone, C: NodeWriter + Clone, O: MapOrder>(
         config.signature_limits,
         &trees.channels,
     )
-    .map_err(|e| {
-        if e.is_operational() {
-            return Error::Signature(e);
-        }
-        let reason = match e {
-            SignatureError::ChannelNotFound => "channel_not_found",
-            SignatureError::ChannelDoesNotExist => "channel_does_not_exist",
-            SignatureError::InnerIncorrectlySigned => "inner_tx_incorrectly_signed",
-            SignatureError::VerificationFailed => "signature_verification_failed",
-            _ => "signature_check_failed",
-        };
-        native(Term::tagged(
-            "badmatch",
-            vec![Term::tagged("error", vec![Term::Atom(reason)])],
-        ))
-    })?;
+    .map_err(signer_failure)?;
     for key in authenticated {
         if let Some(i) = signers.iter().position(|k| *k == key) {
             signers.remove(i);
@@ -281,6 +300,23 @@ pub fn verify<A: NodeWriter + Clone, C: NodeWriter + Clone, O: MapOrder>(
         false,
     )
     .map_err(|_| reject("signature_check_failed"))
+}
+
+fn signer_failure<A, C>(e: SignatureError) -> Error<A, C> {
+    if e.is_operational() {
+        return Error::Signature(e);
+    }
+    let reason = match e {
+        SignatureError::ChannelNotFound => "channel_not_found",
+        SignatureError::ChannelDoesNotExist => "channel_does_not_exist",
+        SignatureError::InnerIncorrectlySigned => "inner_tx_incorrectly_signed",
+        SignatureError::VerificationFailed => "signature_verification_failed",
+        _ => "signature_check_failed",
+    };
+    native(Term::tagged(
+        "badmatch",
+        vec![Term::tagged("error", vec![Term::Atom(reason)])],
+    ))
 }
 
 fn id_term(id: Id) -> Term {

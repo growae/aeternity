@@ -5,6 +5,8 @@ use ae_vm_fate::{machine, maps::listing::Overrides};
 use std::sync::Arc;
 static AUTH: LazyLock<J> =
     LazyLock::new(|| unpack(include_str!("../fixtures/erlang_channel_payload_auth.json")));
+static CLIENT: LazyLock<J> =
+    LazyLock::new(|| unpack(include_str!("../fixtures/erlang_channel_client_auth.json")));
 fn execute<A: ae_trie::NodeWriter + Clone, C: ae_trie::NodeWriter + Clone>(
     row: &J,
     t: &Trees<A, C>,
@@ -27,11 +29,33 @@ fn execute_limits<A: ae_trie::NodeWriter + Clone, C: ae_trie::NodeWriter + Clone
     aevm_limits: ae_vm_aevm::execution::Limits,
     fate_limits: ae_vm_fate::Limits,
 ) -> Result<(), Error<A, C>> {
+    execute_profile(
+        row,
+        t,
+        signature_limits,
+        maximum_fate_steps,
+        aevm_limits,
+        fate_limits,
+        &AUTH["profile"],
+        None,
+    )
+}
+#[allow(clippy::too_many_arguments)]
+fn execute_profile<A: ae_trie::NodeWriter + Clone, C: ae_trie::NodeWriter + Clone>(
+    row: &J,
+    t: &Trees<A, C>,
+    signature_limits: SignatureLimits,
+    maximum_fate_steps: usize,
+    aevm_limits: ae_vm_aevm::execution::Limits,
+    fate_limits: ae_vm_fate::Limits,
+    profile: &J,
+    requested: Option<&[AccountPublicKey]>,
+) -> Result<(), Error<A, C>> {
     use ae_execution::channels::authentication::{self, Authorization};
     let network = NetworkProfile::mainnet();
     let vm = vm();
     let env = environment();
-    let order = otp_order::profile(&AUTH["profile"]);
+    let order = otp_order::profile(profile);
     let overrides = Overrides::default();
     let f = fate::Config {
         control: None,
@@ -75,6 +99,9 @@ fn execute_limits<A: ae_trie::NodeWriter + Clone, C: ae_trie::NodeWriter + Clone
         50,
         Protocol::try_from(row["protocol"].as_u64().unwrap() as u32).unwrap(),
     );
+    if let Some(keys) = requested {
+        return authentication::verify_checked(&signed, mode, t, &c, keys, &config);
+    }
     let checked: Vec<_> = row["checked"][1]
         .as_array()
         .unwrap()
@@ -82,6 +109,85 @@ fn execute_limits<A: ae_trie::NodeWriter + Clone, C: ae_trie::NodeWriter + Clone
         .map(|k| AccountPublicKey(bytes(k).try_into().unwrap()))
         .collect();
     authentication::verify(&signed, mode, t, &c, &checked, &config)
+}
+
+#[test]
+fn client_checked_identities_match_original_fsm_for_solo_offchain_ga_and_payer_transactions() {
+    let rows = CLIENT["runs"].as_array().unwrap();
+    assert_eq!(rows.len(), 1232);
+    let mut comparisons = 0;
+    let mut rejected_encodings = 0;
+    for (index, row) in rows.iter().enumerate() {
+        if let Err(error) = SignedTransaction::<Transaction>::decode(&bytes(&row["signed"])) {
+            assert!(matches!(
+                error,
+                ae_tx::Error::NotAllowedToPayFor(TransactionKind::ChannelOffchain)
+            ));
+            assert_eq!(row["decode"]["kind"], "native");
+            assert_eq!(
+                row["decode"]["reason"],
+                tuple(vec![
+                    atom("badmatch"),
+                    tuple(vec![
+                        atom("error"),
+                        tuple(vec![
+                            atom("not_allowed_to_pay_for"),
+                            atom("channel_offchain_tx")
+                        ])
+                    ])
+                ])
+            );
+            rejected_encodings += 1;
+            continue;
+        }
+        assert_eq!(row["decode"]["value"], atom("ok"));
+        let trees = initial(row);
+        let roots = trees.roots();
+        for check in row["checks"].as_array().unwrap() {
+            let keys = check["keys"][1]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|key| AccountPublicKey(bytes(key).try_into().unwrap()))
+                .collect::<Vec<_>>();
+            let result = execute_profile(
+                row,
+                &trees,
+                Default::default(),
+                1_000_000,
+                Default::default(),
+                Default::default(),
+                &CLIENT["profile"],
+                Some(&keys),
+            );
+            let actual = match result {
+                Ok(()) => json!({"kind":"ok","value":atom("ok")}),
+                Err(ref error) => {
+                    let original = failure(error);
+                    if original["kind"] == "native" {
+                        original
+                    } else {
+                        json!({"kind":"ok","value":tuple(vec![atom("error"),atom("bad_signature")])})
+                    }
+                }
+            };
+            assert_eq!(
+                normalize(&actual),
+                normalize(&check["result"]),
+                "row {index}: protocol {}, ABI {}, type {}, kind {}, mode {}, keys {}",
+                row["protocol"],
+                row["abi"],
+                row["type"],
+                row["kind"],
+                row["mode"],
+                check["keys"]
+            );
+            assert_eq!(trees.roots(), roots);
+            comparisons += 1;
+        }
+    }
+    assert_eq!(comparisons, 7008);
+    assert_eq!(rejected_encodings, 64);
 }
 fn native(reason: J) -> J {
     json!({"kind":"native","class":"error","reason":reason})

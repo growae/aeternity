@@ -103,6 +103,11 @@ impl Limits {
 }
 struct Cancel(Control);
 enum Check {
+    Client {
+        channel: [u8; 32],
+        keys: chain::ClientSigners,
+        onchain: bool,
+    },
     Signatures(CreateSigners),
     Offchain {
         channel: [u8; 32],
@@ -120,6 +125,30 @@ impl Drop for Cancel {
 }
 
 impl runtime::Handle {
+    #[allow(clippy::too_many_arguments)]
+    pub async fn verify_channel_client_transaction(
+        &self,
+        genesis: [u8; 32],
+        channel: [u8; 32],
+        signed: Arc<Signed>,
+        keys: chain::ClientSigners,
+        onchain: bool,
+        limits: Limits,
+        deadline: Instant,
+    ) -> Result<Verified, Error> {
+        self.authenticate_channel_create(
+            genesis,
+            signed,
+            Check::Client {
+                channel,
+                keys,
+                onchain,
+            },
+            limits,
+            deadline,
+        )
+        .await
+    }
     #[allow(clippy::too_many_arguments)]
     pub async fn verify_channel_update(
         &self,
@@ -212,6 +241,11 @@ impl runtime::Handle {
                     control: Some(&control),
                 };
                 match check {
+                    Check::Client {
+                        channel,
+                        keys,
+                        onchain,
+                    } => verifier.verify_client(&view, &signed, channel, keys, onchain),
                     Check::Signatures(who) => verifier.verify(&view, &signed, who),
                     Check::Offchain { channel, who } => {
                         verifier.verify_offchain(&view, &signed, channel, who)

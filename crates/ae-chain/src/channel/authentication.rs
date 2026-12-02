@@ -50,9 +50,37 @@ pub enum UpdateSigners {
     One(ae_types::AccountPublicKey),
     Both,
 }
+#[derive(Debug, Clone, Copy)]
+pub enum ClientSigners {
+    One(ae_types::AccountPublicKey),
+    Both([ae_types::AccountPublicKey; 2]),
+}
+impl ClientSigners {
+    fn as_slice(&self) -> &[ae_types::AccountPublicKey] {
+        match self {
+            Self::One(key) => std::slice::from_ref(key),
+            Self::Both(keys) => keys,
+        }
+    }
+}
+fn offchain(signed: &Signed) -> bool {
+    let mut inner = signed.transaction().view();
+    while matches!(
+        inner.layer().map(|l| l.wrapper()),
+        Some(ae_tx::Wrapper::GaMeta(_))
+    ) {
+        inner = inner.inner().expect("GA inner");
+    }
+    inner.kind() == ae_tx::TransactionKind::ChannelOffchain
+}
 #[derive(Clone, Copy)]
 enum Mode {
     Create(CreateSigners),
+    Client {
+        channel: [u8; 32],
+        keys: ClientSigners,
+        onchain: bool,
+    },
     Offchain {
         channel: [u8; 32],
         who: UpdateSigners,
@@ -79,6 +107,25 @@ impl<O: MapOrder> Verifier<'_, O> {
         who: CreateSigners,
     ) -> Result<Verified, Error> {
         self.verify_with_pin(view, signed, Mode::Create(who), None)
+    }
+    pub fn verify_client<S: Read>(
+        &self,
+        view: &View<S>,
+        signed: &Signed,
+        channel: [u8; 32],
+        keys: ClientSigners,
+        onchain: bool,
+    ) -> Result<Verified, Error> {
+        self.verify_with_pin(
+            view,
+            signed,
+            Mode::Client {
+                channel,
+                keys,
+                onchain,
+            },
+            None,
+        )
     }
     pub fn verify_created<S: Read>(
         &self,
@@ -111,6 +158,7 @@ impl<O: MapOrder> Verifier<'_, O> {
         pin: Option<(&[u8], &pin::Bounds)>,
     ) -> Result<Verified, Error> {
         match mode {
+            Mode::Client { .. } => (),
             Mode::Create(_) => {
                 authentication::create_responder(signed).ok_or(Error::NotCreateTransaction)?;
             }
@@ -158,6 +206,22 @@ impl<O: MapOrder> Verifier<'_, O> {
             context.origin = ae_execution::Origin::Contract;
             let channel = match mode {
                 Mode::Create(_) => None,
+                Mode::Client {
+                    channel, onchain, ..
+                } => {
+                    if !onchain && offchain(signed) {
+                        Some(
+                            current
+                                .trees
+                                .channels
+                                .lookup(channel)
+                                .map_err(Error::ChannelState)?
+                                .ok_or(Error::ChannelUnavailable)?,
+                        )
+                    } else {
+                        None
+                    }
+                }
                 Mode::Offchain { channel, who } => {
                     let value = current
                         .trees
@@ -179,6 +243,18 @@ impl<O: MapOrder> Verifier<'_, O> {
                 &self.limits,
                 control.as_ref(),
                 |config| match mode {
+                    Mode::Client { keys, .. } => authentication::verify_checked(
+                        signed,
+                        channel.as_ref().map_or(
+                            authentication::Authorization::Onchain,
+                            authentication::Authorization::Offchain,
+                        ),
+                        &current.trees,
+                        &context,
+                        keys.as_slice(),
+                        config,
+                    )
+                    .map_err(|e| CreateError::Authentication(Box::new(e))),
                     Mode::Create(who) => {
                         authentication::verify_create(signed, who, &current.trees, &context, config)
                     }

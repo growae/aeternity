@@ -387,6 +387,14 @@ fn current_top_offchain_authorization_uses_channel_authentication_and_saved_stor
             control: None,
         };
         let result = verifier.verify_offchain(&view, &signed, channel, UpdateSigners::Both);
+        let participants = trees.channels.lookup(channel).unwrap().unwrap().peers();
+        let client_result = verifier.verify_client(
+            &view,
+            &signed,
+            channel,
+            crate::channel::authentication::ClientSigners::Both(participants),
+            false,
+        );
         let native_ok = row["result"]["value"] == serde_json::json!(["atom", "ok"]);
         assert_eq!(
             result.is_ok(),
@@ -395,6 +403,13 @@ fn current_top_offchain_authorization_uses_channel_authentication_and_saved_stor
             row["abi"],
             row["mode"],
             row["result"]
+        );
+        assert_eq!(
+            client_result.is_ok(),
+            native_ok,
+            "client saved authorization {protocol} {} {}: {client_result:?}",
+            row["abi"],
+            row["mode"]
         );
         if let Ok(verified) = result {
             assert_eq!(verified.top, top);
@@ -423,6 +438,112 @@ fn current_top_offchain_authorization_uses_channel_authentication_and_saved_stor
         cases += 1;
     }
     assert_eq!(cases, 64);
+}
+
+#[test]
+fn client_current_authentication_preserves_snapshot_read_limits_and_backend_failures() {
+    use crate::channel::authentication::ClientSigners;
+    let configured = configured();
+    for (protocol, abi) in [(3, 1), (4, 1), (5, 1), (6, 1), (4, 3), (5, 3), (6, 3)] {
+        let (mut db, genesis, top, signed) = fixture(protocol, abi);
+        let TransactionLeaf::Channel(tx) = signed.transaction().leaf() else {
+            panic!()
+        };
+        let Operation::Create {
+            initiator,
+            responder,
+            ..
+        } = tx.operation()
+        else {
+            panic!()
+        };
+        let keys = ClientSigners::Both([*initiator, *responder]);
+        let view = View::load(db.clone()).unwrap();
+        let before = db.data.clone();
+        let mut verifier = Verifier {
+            identity: view.identity(),
+            execution: &configured,
+            block_gas_limit: &6_000_000.into(),
+            limits: Default::default(),
+            control: None,
+        };
+        // A non-offchain transaction uses its own callback signers, regardless
+        // of the session channel. GA authorization is still executed fully.
+        for onchain in [false, true] {
+            assert_eq!(
+                verifier
+                    .verify_client(&view, &signed, [99; 32], keys, onchain)
+                    .unwrap()
+                    .top,
+                top
+            );
+        }
+        db.trace.borrow_mut().clear();
+        db.copied.set(0);
+        verifier
+            .verify_client(&view, &signed, [99; 32], keys, false)
+            .unwrap();
+        let reads = db.trace.borrow().len();
+        let bytes = db.copied.get();
+        let touched = db.trace.borrow().clone();
+        assert!(reads > 10 && bytes > 1000);
+        for permitted in 0..reads {
+            verifier.limits.reads.reads = permitted;
+            assert!(
+                verifier
+                    .verify_client(&view, &signed, [99; 32], keys, false)
+                    .unwrap_err()
+                    .is_operational()
+            );
+        }
+        verifier.limits = Default::default();
+        verifier.limits.reads.read_bytes = bytes - 1;
+        assert!(
+            verifier
+                .verify_client(&view, &signed, [99; 32], keys, false)
+                .unwrap_err()
+                .is_operational()
+        );
+        verifier.limits = Default::default();
+        for key in touched {
+            let mut broken = db.clone();
+            broken.fault = Some(key);
+            let result = View::load(broken)
+                .map_err(AuthError::Repository)
+                .and_then(|v| verifier.verify_client(&v, &signed, [99; 32], keys, true));
+            assert!(result.unwrap_err().is_operational());
+        }
+        verifier.limits.vm_steps = 0;
+        assert!(
+            verifier
+                .verify_client(&view, &signed, [99; 32], keys, false)
+                .unwrap_err()
+                .is_operational()
+        );
+        verifier.limits = Default::default();
+        let control = ae_types::work::Control::new(|| true);
+        verifier.control = Some(&control);
+        assert!(matches!(
+            verifier.verify_client(&view, &signed, [99; 32], keys, false),
+            Err(AuthError::Operational)
+        ));
+        verifier.control = None;
+        assert_eq!(db.data, before);
+        db.top(genesis);
+        verifier
+            .verify_client(&view, &signed, [99; 32], keys, true)
+            .unwrap();
+        assert!(matches!(
+            verifier.verify_client(
+                &View::load(db.clone()).unwrap(),
+                &signed,
+                [99; 32],
+                keys,
+                true
+            ),
+            Err(AuthError::Rejected(_))
+        ));
+    }
 }
 
 #[test]
