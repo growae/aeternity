@@ -20,7 +20,8 @@ const MAXIMUM_WATCHES: usize = 1024;
 pub(crate) struct Bound {
     pub(super) database: Weak<Database>,
     pub(super) identity: repo::Identity,
-    slots: Arc<Semaphore>,
+    pub(super) slots: Arc<Semaphore>,
+    pub(crate) hub: Arc<super::watcher::Hub>,
 }
 impl Bound {
     pub fn capture(prepared: &runtime::Prepared) -> Self {
@@ -29,6 +30,7 @@ impl Bound {
             database: Arc::downgrade(chain.database()),
             identity: chain.identity().clone(),
             slots: Arc::new(Semaphore::new(MAXIMUM_WATCHES)),
+            hub: Arc::new(super::watcher::Hub::default()),
         }
     }
 }

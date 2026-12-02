@@ -8,6 +8,7 @@ use ae_types::Id;
 
 pub mod closing;
 pub mod confirmation;
+pub mod events;
 pub mod history;
 pub mod report;
 
@@ -88,6 +89,11 @@ impl<S: Read> Reader<S> {
     }
     pub fn query(&self, key: [u8; 32]) -> Result<Channel, Error> {
         let top = self.view.status().tip.ok_or(Error::NoStateTrees)?;
+        self.query_at(key, top)
+    }
+    // Explicit immutable block state, including retained side-branch state.
+    // The caller establishes event/branch relevance; roots remain authenticated.
+    pub fn query_at(&self, key: [u8; 32], top: ae_types::Hash256) -> Result<Channel, Error> {
         let raw = self
             .view
             .source()

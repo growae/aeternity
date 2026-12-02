@@ -1,0 +1,197 @@
+// Historical committed-event resolution for aesc_chain_watcher, aeternity fa2a6d7.
+// Copyright (c) Aeternity developers. ISC: repository LICENSE.
+use super::{self as report};
+use crate::{
+    channel::{
+        self,
+        events::Event,
+        history::{self, index::Index},
+    },
+    publication::{BlockInfo, Kind},
+    repository::{self as repo, Read, View, point},
+};
+use ae_tx::TransactionKind;
+use ae_types::Hash256;
+use std::sync::Arc;
+const CALLBACK_BYTES: usize = 64 << 20;
+#[derive(Debug)]
+pub enum Error {
+    Repository(repo::Error),
+    Channel(channel::Error),
+    History(history::Error),
+    Index(history::index::Error),
+    MissingLatest,
+    Capacity,
+}
+impl From<repo::Error> for Error {
+    fn from(error: repo::Error) -> Self {
+        Self::Repository(error)
+    }
+}
+
+#[derive(Debug, Clone)]
+pub enum Notification {
+    Change(report::Change),
+    Closed {
+        channel: [u8; 32],
+        report: report::Closed<()>,
+    },
+}
+pub fn metadata<S: Read>(view: &View<S>, hash: Hash256) -> Result<BlockInfo, Error> {
+    let view = point::view(
+        view,
+        point::Limits {
+            read_bytes: 1 << 20,
+            reads: 8,
+            ..Default::default()
+        },
+    )?;
+    let header = view.require_header(hash)?;
+    Ok(BlockInfo {
+        hash,
+        height: header.common().height,
+        previous: Hash256(header.common().previous_hash),
+        kind: match header {
+            ae_codec::headers::Header::Key(_) => Kind::Key,
+            _ => Kind::Micro,
+        },
+    })
+}
+pub struct Resolved {
+    pub index: Index,
+    pub notifications: Vec<(Notification, usize)>,
+}
+fn credit(bytes: usize) -> Result<usize, Error> {
+    bytes
+        .checked_mul(16)
+        .and_then(|n| n.checked_add(4096))
+        .filter(|n| *n <= CALLBACK_BYTES)
+        .ok_or(Error::Capacity)
+}
+pub fn query<S: Read>(
+    view: &View<S>,
+    revision: u64,
+    top: BlockInfo,
+    channel: [u8; 32],
+    mut index: Index,
+    events: Vec<Event>,
+) -> Result<Resolved, Error> {
+    let limits = channel::Limits::default();
+    let view = point::view(view, limits.reads)?;
+    if view.status().revision < revision || metadata(&view, top.hash)? != top {
+        return Err(repo::Error::Corrupt("watcher event state binding").into());
+    }
+    for event in &events {
+        index
+            .record(channel, top.height.into(), top.hash, &[event.transaction])
+            .map_err(Error::Index)?;
+    }
+    let state = match channel::Reader::new(&view, limits)
+        .map_err(Error::Channel)?
+        .query_at(channel, top.hash)
+    {
+        Ok(state) => Some(state),
+        Err(channel::Error::NotPresent) => None,
+        Err(error) => return Err(Error::Channel(error)),
+    };
+    let mut notifications = vec![];
+    if let Some(state) = state {
+        // The native st.last_block field is never assigned by check_done.
+        // Its fallback consequently walks to creation on each uncached top.
+        let found = history::read_from_block(
+            &view,
+            top.hash,
+            channel,
+            None,
+            history::Limits {
+                reads: limits.reads,
+                ..Default::default()
+            },
+        )
+        .map_err(Error::History)?;
+        let mut height = None;
+        for entry in found.entries {
+            if height.is_none_or(|(block, _)| block != entry.block) {
+                height = Some((
+                    entry.block,
+                    view.require_header(entry.block)?.common().height,
+                ));
+            }
+            index
+                .record(
+                    channel,
+                    height.expect("entry height").1.into(),
+                    entry.block,
+                    &[entry.transaction],
+                )
+                .map_err(Error::Index)?;
+        }
+        let entry = index
+            .latest(channel)
+            .map_err(Error::Index)?
+            .ok_or(Error::MissingLatest)?
+            .entry;
+        // Native cached history can select a retained, detached equal-height
+        // entry. Authenticity is required; current canonical location is not.
+        let transaction = Arc::new(
+            view.transaction(entry.transaction)?
+                .ok_or(Error::MissingLatest)?,
+        );
+        let size = state
+            .serialize()
+            .map_err(|_| Error::Channel(channel::Error::InvalidObject))?
+            .len()
+            .checked_add(transaction.encode().len())
+            .ok_or(Error::Capacity)?;
+        let mut status = report::Status::basic(Arc::new(state), &report::Previous::Stored);
+        status.latest = Some(report::Latest {
+            block: entry.block,
+            transaction,
+        });
+        let change = status
+            .change(channel)
+            .map_err(|_| Error::MissingLatest)?
+            .ok_or(Error::MissingLatest)?;
+        notifications.push((Notification::Change(change), credit(size)?));
+    } else {
+        let mut total = 0usize;
+        for event in events {
+            if !matches!(
+                event.kind,
+                TransactionKind::ChannelCloseMutual | TransactionKind::ChannelSettle
+            ) {
+                continue;
+            }
+            let transaction = Arc::new(
+                view.transaction(event.transaction)?
+                    .ok_or(Error::MissingLatest)?,
+            );
+            let bytes = credit(transaction.encode().len())?;
+            total = total
+                .checked_add(bytes)
+                .filter(|n| *n <= CALLBACK_BYTES)
+                .ok_or(Error::Capacity)?;
+            notifications.push((
+                Notification::Closed {
+                    channel,
+                    report: report::Closed {
+                        extra: None,
+                        closed_at: None,
+                        transaction,
+                        fields: report::ClosedFields {
+                            transaction_type: event.kind,
+                            transaction_hash: event.transaction,
+                            block: top.hash,
+                            height: top.height.into(),
+                        },
+                    },
+                },
+                bytes,
+            ));
+        }
+    }
+    Ok(Resolved {
+        index,
+        notifications,
+    })
+}

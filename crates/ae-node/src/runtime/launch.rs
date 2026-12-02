@@ -245,6 +245,9 @@ impl Prepared {
         let mut running = Running {
             http_handle: tokio::sync::watch::channel(None).0,
             gas_cache_owner: http::gas::Owner(information.gas_cache.clone()),
+            channel_watcher_owner: crate::channels::watcher::Owner(
+                information.channel_watches.hub.clone(),
+            ),
             mode,
             information,
             inner: running,

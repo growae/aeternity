@@ -348,7 +348,31 @@ pub fn read<S: Read>(
 ) -> Result<History, Error> {
     let view = point::view(view, limits.reads)?;
     let cursor = Cursor::begin(&view, channel, stop)?;
-    let mut current = cursor.tip;
+    read_in(&view, cursor.tip, channel, stop, limits)
+}
+
+// Read an explicitly anchored block suffix for committed event replay. This
+// does not assert present-day canonical membership: the event's historical
+// branch may now be a retained side branch. Every stored block is authenticated.
+pub fn read_from_block<S: Read>(
+    view: &View<S>,
+    tip: Hash256,
+    channel: [u8; 32],
+    after: Option<Hash256>,
+    limits: Limits,
+) -> Result<History, Error> {
+    let view = point::view(view, limits.reads)?;
+    read_in(&view, tip, channel, Stop::Block(after), limits)
+}
+
+fn read_in<S: Read>(
+    view: &View<S>,
+    tip: Hash256,
+    channel: [u8; 32],
+    stop: Stop,
+    limits: Limits,
+) -> Result<History, Error> {
+    let mut current = tip;
     let mut groups = vec![];
     let mut blocks = 0usize;
     let mut transactions = 0usize;
@@ -362,7 +386,7 @@ pub fn read<S: Read>(
             .filter(|n| *n <= limits.blocks)
             .ok_or(Error::ResourceLimit)?;
         let chunk = chunk(
-            &view,
+            view,
             current,
             channel,
             stop,
@@ -385,8 +409,8 @@ pub fn read<S: Read>(
         current = chunk.previous;
     }
     Ok(History {
-        revision: cursor.revision,
-        tip: cursor.tip,
+        revision: view.status().revision,
+        tip,
         entries: groups.into_iter().rev().flatten().collect(),
     })
 }

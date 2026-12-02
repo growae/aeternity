@@ -28,6 +28,7 @@ pub enum Error {
     EmptyEntry,
 }
 type History = BTreeMap<(Unsigned, Hash256), Option<Hash256>>;
+#[derive(Clone)]
 pub struct Index {
     channels: BTreeMap<[u8; 32], History>,
     entries: usize,

@@ -9,6 +9,8 @@ use ae_types::{Id, IdTag};
 mod closing;
 #[path = "channels/history.rs"]
 mod history;
+#[path = "channels/watcher.rs"]
+mod watcher;
 fn responder() -> Ed25519SecretKey {
     Ed25519SecretKey::from_seed(&[44; 32])
 }

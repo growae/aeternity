@@ -6,6 +6,7 @@ use ae_types::{Hash256, Unsigned};
 use std::sync::Arc;
 
 pub mod observation;
+pub mod replay;
 
 pub type Signed = SignedTransaction<Transaction>;
 

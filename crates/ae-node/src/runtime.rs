@@ -397,6 +397,7 @@ impl Handle {
         Ok(self.status())
     }
     pub fn request_shutdown(&self) {
+        self.information.channel_watches.hub.close();
         self.information.gas_cache.close();
         if let Some(http) = self.http() {
             http.request_shutdown();
@@ -523,6 +524,7 @@ enum RunningInner {
 pub struct Running {
     http_handle: tokio::sync::watch::Sender<Option<http::Handle>>,
     gas_cache_owner: http::gas::Owner,
+    channel_watcher_owner: crate::channels::watcher::Owner,
     inner: RunningInner,
     mode: ApplicationMode,
     metrics: Option<metrics::Owner>,
@@ -591,6 +593,7 @@ impl Running {
     pub async fn wait(self) -> Result<Exit, Error> {
         // This guard also closes the cache if the waiting future is dropped.
         let _gas_cache_owner = self.gas_cache_owner;
+        let _channel_watcher_owner = self.channel_watcher_owner;
         let mut metrics = self.metrics;
         let http = self.http;
         let exit = match self.inner {
@@ -611,6 +614,7 @@ impl Running {
                 .map_err(|error| Error::Hyperchain(Box::new(error))),
         };
         self.information.gas_cache.close();
+        self.information.channel_watches.hub.finish().await;
         if let Some(metrics) = &mut metrics {
             metrics.finish().await;
         }
