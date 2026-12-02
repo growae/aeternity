@@ -87,6 +87,7 @@ impl Ticket {
     }
 }
 enum Kind {
+    Attach(Option<Box<(ae_channels::opening::reconnect::Transport, Received)>>),
     Leave,
     Adjustment(Box<super::adjustment::Command>),
     Mutual {
@@ -133,6 +134,7 @@ pub struct Status {
     pub phase: Phase,
     pub round: Unsigned,
     pub connected: bool,
+    pub peer_connected: bool,
 }
 #[derive(Clone)]
 pub struct Handle {
@@ -142,6 +144,18 @@ pub struct Handle {
     call_bytes: usize,
 }
 impl Handle {
+    pub fn attach_responder(
+        &self,
+        transport: ae_channels::opening::reconnect::Transport,
+        first: Received,
+        deadline: Instant,
+    ) -> Result<Ticket, CommandError> {
+        self.command(
+            Kind::Attach(Some(Box::new((transport, first)))),
+            1024,
+            deadline,
+        )
+    }
     pub fn leave(&self, deadline: Instant) -> Result<Ticket, CommandError> {
         self.command(Kind::Leave, 512, deadline)
     }
@@ -508,6 +522,7 @@ fn status_of(session: &mut Session) -> Result<Status, Error> {
             .map_err(|_| Error::Configuration)?
             .0,
         connected: session.reports().connected(),
+        peer_connected: session.peer_connected(),
     })
 }
 enum Input {
@@ -665,6 +680,7 @@ impl Driver {
                 Phase::HandlingChain => self.session.resume_chain(self.deadline()).await,
                 Phase::Submitting => self.session.resume_solo(self.deadline()).await,
                 Phase::LeaveWork => self.session.resume_leave(self.deadline()).await,
+                Phase::Reconnecting => self.session.resume_reconnect(self.deadline()).await,
                 Phase::MutualWork => self.session.resume_mutual(self.deadline()).await,
                 Phase::AdjustmentWork => self.session.resume_adjustment(self.deadline()).await,
                 Phase::Committing => self.session.resume_commit(self.deadline()).await,
@@ -729,6 +745,7 @@ impl Driver {
                             | Phase::MutualWork
                             | Phase::AdjustmentWork
                             | Phase::LeaveWork
+                            | Phase::Reconnecting
                     ) {
                         continue;
                     }
@@ -759,6 +776,7 @@ impl Driver {
                     round::Error::AdjustmentOuter
                         | round::Error::AdjustmentFatal
                         | round::Error::LeaveChannel
+                        | round::Error::ReestablishChannel
                 ) {
                     return Err(Error::ProtocolError);
                 }
@@ -807,7 +825,7 @@ impl Driver {
                             if action == ae_channels::lifecycle::Disconnect::Reestablish {
                                 self.session.disconnected_recovery().map_err(|e|Error::Round(Box::new(e)))?;
                                 self.report("info",client::Payload::Info("peer_disconnected".into())).await?;
-                                return Ok(self.handoff(Reason::PeerDisconnected));
+                                continue;
                             }
                             return Err(Error::PeerClosed);
                         },
@@ -844,12 +862,22 @@ impl Driver {
                         return Err(Error::EventTimeout(name));
                     }
                 },
-                Input::Command(command) => {
+                Input::Command(mut command) => {
                     if command.deadline <= Instant::now() {
                         Self::answer(command, Err(CommandError::Timeout));
                         continue;
                     }
                     let deadline = command.deadline.min(self.deadline());
+                    if let Kind::Attach(peer) = &mut command.kind {
+                        let (transport, first) = *peer.take().expect("owned attachment");
+                        let result = self
+                            .session
+                            .attach_responder(transport, first, deadline)
+                            .map(|_| Reply::Done)
+                            .map_err(|e| CommandError::Round(Box::new(e)));
+                        Self::answer(command, result);
+                        continue;
+                    }
                     if state == State::AwaitingLeaveAck
                         && matches!(
                             command.kind,
@@ -860,6 +888,9 @@ impl Driver {
                         continue;
                     }
                     match &command.kind {
+                        Kind::Attach(_) => {
+                            unreachable!("attachment handled before borrowed commands")
+                        }
                         Kind::Leave => match ae_channels::leave::command(state) {
                             flow::LocalUpdate::Begin => {
                                 let result = self
@@ -1085,6 +1116,9 @@ impl Driver {
                 }
                 Input::Event(event) => return Ok(self.handoff(Reason::Event(event))),
                 Input::Peer(frame) => {
+                    if !self.session.current_frame(&frame) {
+                        continue;
+                    }
                     let message = frame
                         .message()
                         .map_err(|e| Error::Round(Box::new(round::Error::Codec(e))))?;
@@ -1352,6 +1386,7 @@ fn polling_timeout(error: &round::Error) -> bool {
 fn retryable(error: &round::Error) -> bool {
     match error {
         round::Error::Timeout => true,
+        round::Error::Reestablish(e) => matches!(e.as_ref(), super::reestablish::Error::Timeout),
         round::Error::Adjustment(e) => match e.as_ref() {
             super::adjustment::Error::Timeout
             | super::adjustment::Error::Inputs(super::inputs::Error::Timeout) => true,

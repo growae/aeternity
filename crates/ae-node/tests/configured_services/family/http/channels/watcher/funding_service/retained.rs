@@ -1,0 +1,372 @@
+use super::*;
+use ae_channels::{
+    codec,
+    opening::reconnect::{self as transport, Binding, Listener},
+};
+use ae_node::channels::{
+    cache::Token, funding_service::Established, reconnect as restart, update_service as service,
+    update_session::Phase, updates::Block,
+};
+
+#[derive(Clone, Copy)]
+pub(super) enum Case {
+    Pair,
+    Slow,
+    Closing,
+    Watch,
+    Invalid,
+}
+async fn disconnected(handle: &service::Handle) {
+    within(async {
+        while handle.status().peer_connected {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await;
+}
+async fn info(client: &mut Receiver, name: &str) {
+    assert_eq!(
+        client.recv(deadline()).await.unwrap().message.info,
+        Payload::Info(name.into())
+    );
+}
+async fn take(mut running: service::Running) -> ae_node::channels::update_session::Session {
+    running
+        .handle
+        .handoff(deadline())
+        .unwrap()
+        .wait(deadline())
+        .await
+        .unwrap();
+    running
+        .finish(deadline())
+        .await
+        .unwrap()
+        .into_handoff()
+        .unwrap()
+        .session
+}
+async fn deposit(
+    handle: &node::Handle,
+    network: &ae_protocol::NetworkProfile,
+    channel: [u8; 32],
+    n: u64,
+    client: &mut Receiver,
+) -> ae_types::Hash256 {
+    let tx = chain_events::onchain(
+        network,
+        n,
+        Operation::Deposit {
+            channel,
+            from: payer().public_key(),
+            amount: 1.into(),
+            state_hash: [n as u8; 32],
+            round: n.into(),
+        },
+        true,
+    );
+    mine(handle, Kind::Key).await;
+    admit(handle, tx.clone()).await;
+    mine(handle, Kind::Micro).await;
+    assert_eq!(
+        client.recv(deadline()).await.unwrap().message.info,
+        Payload::OnChain {
+            transaction: tx.encode().into(),
+            transaction_type: "channel_deposit_tx".into(),
+            info: "channel_changed".into()
+        }
+    );
+    tx.hash()
+}
+pub(super) async fn run(
+    case: Case,
+    handle: &node::Handle,
+    network: &ae_protocol::NetworkProfile,
+    a: Established,
+    mut b: Established,
+    mut bc: Receiver,
+) {
+    let binding = Binding {
+        chain: *a.funding.exchange().opening().negotiation().chain_hash(),
+        channel: a.funding.exchange().channel().unwrap(),
+    };
+    let aid = a.funding.cache().unwrap().id();
+    let bid = b.funding.cache().unwrap().id();
+    let initial = b
+        .funding
+        .cache()
+        .unwrap()
+        .fetch(deadline())
+        .await
+        .unwrap()
+        .state;
+    let raw = initial.latest_signed().unwrap().1.encode();
+    let at = Token::from_bytes([44; 32]);
+    let bt = Token::from_bytes([43; 32]);
+    a.funding
+        .cache()
+        .unwrap()
+        .change_token(at.clone(), deadline())
+        .await
+        .unwrap();
+    b.funding
+        .cache()
+        .unwrap()
+        .change_token(bt.clone(), deadline())
+        .await
+        .unwrap();
+    if matches!(case, Case::Slow) {
+        for _ in 0..31 {
+            b.reports
+                .report("info", Payload::Info("hold".into()), None, deadline())
+                .await
+                .unwrap();
+        }
+    }
+    let mut b = handle.start_channel_updates(b, Default::default()).unwrap();
+    if matches!(case, Case::Closing) {
+        use ae_node::channels::unilateral::{Input, Kind, Options};
+        let request = handle
+            .prepare_channel_unilateral(
+                binding.chain,
+                Input {
+                    kind: Kind::CloseSolo,
+                    channel: binding.channel,
+                    account: payer().public_key(),
+                    participants: [payer().public_key(), responder().public_key()],
+                    state: initial.clone(),
+                    options: Options {
+                        pricing: ae_channels::funding::Options {
+                            fee: Some(100_000_000_000_000u64.into()),
+                            ..Default::default()
+                        },
+                        ..Default::default()
+                    },
+                    block: Block::Hash(Hash256::ZERO),
+                },
+                Default::default(),
+                deadline(),
+            )
+            .await
+            .unwrap();
+        let close = Arc::new(sign(&request, network, false));
+        admit(handle, close.clone()).await;
+        mine(handle, super::Kind::Micro).await;
+        assert_eq!(
+            bc.recv(deadline()).await.unwrap().message.info,
+            Payload::OnChain {
+                transaction: close.encode().into(),
+                transaction_type: "channel_close_solo_tx".into(),
+                info: "solo_closing".into()
+            }
+        );
+        info(&mut bc, "closing").await;
+        within(async {
+            while b.handle.status().phase != Phase::Closing {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await;
+    }
+    a.shutdown().await;
+    disconnected(&b.handle).await;
+    if !matches!(case, Case::Closing | Case::Slow) {
+        info(&mut bc, "peer_disconnected").await;
+    }
+    let marker = if matches!(case, Case::Watch) {
+        Some(deposit(handle, network, binding.channel, 2, &mut bc).await)
+    } else {
+        None
+    };
+    let admission = Admission::new(8, 8);
+    let router = Router::new(Default::default()).unwrap();
+    let budget = Budget::new(8 << 20, 8 << 20).unwrap();
+    let manager = Manager::new(
+        router.clone(),
+        budget.clone(),
+        Intake::new(8).unwrap(),
+        Default::default(),
+        Default::default(),
+    )
+    .unwrap();
+    let listener = Listener::listen(
+        "127.0.0.1:0".parse().unwrap(),
+        binding,
+        &admission,
+        &manager.handle(),
+        &router,
+    )
+    .unwrap();
+    if matches!(case, Case::Pair | Case::Slow) {
+        let (recovered, mut ac) = reconnect::recovered(handle, aid, at).await;
+        let new = Token::from_bytes([45; 32]);
+        let mut ar = handle
+            .start_channel_reconnect(
+                recovered,
+                restart::Peer::Connect {
+                    address: listener.local_addr(),
+                    admission: admission.clone(),
+                    budget: budget.clone(),
+                    config: Default::default(),
+                },
+                new.clone(),
+                Default::default(),
+                deadline(),
+            )
+            .unwrap();
+        reconnect::up(&mut ac, &new).await;
+        let (transport, first) = listener.wait(deadline()).await.unwrap();
+        let mut receipt = b
+            .handle
+            .attach_responder(transport, first, deadline())
+            .unwrap();
+        receipt.wait(deadline()).await.unwrap();
+        if matches!(case, Case::Slow) {
+            assert!(matches!(
+                ac.recv(Instant::now() + Duration::from_millis(10)).await,
+                Err(ae_node::channels::client::Error::Timeout)
+            ));
+            assert!(matches!(
+                ar.finish(Instant::now() + Duration::from_millis(10)).await,
+                Err(restart::Error::Timeout)
+            ));
+            for _ in 0..31 {
+                info(&mut bc, "hold").await;
+            }
+            info(&mut bc, "peer_disconnected").await;
+        }
+        reconnect::reports(&mut ac, &raw).await;
+        reconnect::reports(&mut bc, &raw).await;
+        let a = reconnect::connected(&mut ar).await;
+        update_service::open(&b.handle, 1).await;
+        assert!(b.handle.status().peer_connected && b.handle.status().connected);
+        let b = take(b).await;
+        assert!(b.cache().authenticate(bt, deadline()).await.unwrap());
+        assert!(Arc::ptr_eq(&b.state(), &initial));
+        let (a, b) = updates::run(
+            handle,
+            network,
+            a.into_established().ok().unwrap(),
+            b.into_established().ok().unwrap(),
+            &mut ac,
+            &mut bc,
+        )
+        .await;
+        tokio::join!(a.shutdown(), b.shutdown());
+    } else {
+        let mut peer = transport::connect(
+            listener.local_addr(),
+            binding,
+            &admission,
+            budget.clone(),
+            Default::default(),
+            deadline(),
+        )
+        .await
+        .unwrap();
+        let request = if matches!(case, Case::Invalid) {
+            b"not a transaction".as_slice()
+        } else {
+            raw.as_slice()
+        };
+        peer.sender()
+            .try_send(
+                &codec::Message::ChannelReestablish(codec::Reestablish {
+                    chain_hash: &binding.chain,
+                    channel_id: &binding.channel,
+                    tx: request,
+                }),
+                deadline(),
+            )
+            .unwrap()
+            .wait()
+            .await
+            .unwrap();
+        let (transport, first) = listener.wait(deadline()).await.unwrap();
+        // Retiring the initiator starts an independent asynchronous cache close
+        // watch. Fence that registration before measuring the retained watch.
+        within(async {
+            loop {
+                let status = handle
+                    .channel_cache_status(binding.channel, deadline())
+                    .await
+                    .unwrap();
+                assert!(status.close_watch_pending);
+                if status.close_watch_registered {
+                    break;
+                }
+                tokio::task::yield_now().await;
+            }
+        })
+        .await;
+        let watched = handle.channel_watch_count();
+        drop(
+            b.handle
+                .attach_responder(transport, first, deadline())
+                .unwrap(),
+        );
+        if matches!(case, Case::Invalid) {
+            let msg = bc.recv(deadline()).await.unwrap();
+            assert_eq!(msg.message.tag, "error");
+            assert_eq!(
+                msg.message.info,
+                Payload::Info("invalid_reestablish".into())
+            );
+            let frame = peer.receive(deadline()).await.unwrap();
+            assert!(
+                matches!(frame.message().unwrap(),codec::Message::Error(m) if m.channel_id==binding.channel && m.data==b"invalid_reestablish")
+            );
+            assert!(matches!(
+                b.finish(deadline()).await,
+                Err(service::Error::ProtocolError)
+            ));
+            let (restored, _) = handle
+                .restore_channel_session(bid, bt, deadline())
+                .await
+                .unwrap();
+            assert_eq!(restored.state.latest_signed().unwrap().1.encode(), raw);
+        } else {
+            info(&mut bc, "channel_reestablished").await;
+            let frame = peer.receive(deadline()).await.unwrap();
+            assert!(
+                matches!(frame.message().unwrap(),codec::Message::ChannelReestablishAck(m) if m.tx==raw)
+            );
+            if matches!(case, Case::Watch) {
+                info(&mut bc, "open").await;
+                assert_eq!(update_service::update(&mut bc, 1).await, raw);
+                deposit(handle, network, binding.channel, 3, &mut bc).await;
+            }
+            assert_eq!(handle.channel_watch_count(), watched);
+            assert!(matches!(
+                bc.recv(Instant::now() + Duration::from_millis(10)).await,
+                Err(ae_node::channels::client::Error::Timeout)
+            ));
+            let b = take(b).await;
+            assert_eq!(
+                b.phase(),
+                if matches!(case, Case::Closing) {
+                    Phase::Closing
+                } else {
+                    Phase::Open
+                }
+            );
+            assert!(b.cache().authenticate(bt, deadline()).await.unwrap());
+            assert!(Arc::ptr_eq(&b.state(), &initial));
+            if let Some(marker) = marker {
+                assert_eq!(
+                    b.cache().fetch(deadline()).await.unwrap().options["last_channel_change"],
+                    [vec![1], marker.0.to_vec()].concat()
+                );
+            }
+            b.shutdown().await;
+        }
+        peer.shutdown().await;
+    }
+    manager.shutdown().await;
+    within(async {
+        while admission.admitted().unwrap() != 0 {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await;
+}

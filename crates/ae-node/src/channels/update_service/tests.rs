@@ -2,6 +2,7 @@ use super::*;
 fn mailbox(bytes: usize) -> (Handle, mpsc::Receiver<Command>) {
     let (sender, commands) = mpsc::channel(MAILBOX);
     let (_, status) = signal::channel(Status {
+        peer_connected: true,
         phase: Phase::Open,
         round: 1.into(),
         connected: true,

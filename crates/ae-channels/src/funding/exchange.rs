@@ -350,6 +350,17 @@ impl Exchange {
     pub fn opening(&self) -> &Accepted {
         &self.opening
     }
+    pub fn replace_open_transport(
+        &mut self,
+        transport: crate::opening::reconnect::Transport,
+    ) -> Result<crate::opening::reconnect::Transport, Failure> {
+        if self.phase != Phase::Open {
+            return Err(Failure::WrongPhase);
+        }
+        transport
+            .replace(&mut self.opening, self.channel.ok_or(Failure::ChannelId)?)
+            .map_err(|_| Failure::ChannelId)
+    }
     // The enclosing open-channel owner authenticates and persists the update
     // before replacing the ledger. This setter is not authorization.
     pub fn replace_open_ledger(&mut self, state: Arc<State>) -> Result<(), Failure> {

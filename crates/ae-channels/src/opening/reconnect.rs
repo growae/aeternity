@@ -18,6 +18,25 @@ pub struct Transport {
     admission: admission::Owner,
 }
 impl Transport {
+    pub(crate) fn replace(
+        mut self,
+        accepted: &mut Accepted,
+        channel: [u8; 32],
+    ) -> Result<Self, Error> {
+        if self.binding.channel != channel
+            || self.binding.chain != *accepted.negotiation().chain_hash()
+            || self.role != accepted.role()
+        {
+            return Err(Error::Protocol);
+        }
+        std::mem::swap(&mut self.session, &mut accepted.session);
+        std::mem::swap(&mut self.listener, &mut accepted._listener);
+        std::mem::swap(&mut self.admission, &mut accepted._admission);
+        accepted.postponed.clear();
+        // Preserve the live negotiation, ledger and connection configuration.
+        // The returned old transport owns its final shutdown and admission.
+        Ok(self)
+    }
     pub fn binding(&self) -> Binding {
         self.binding
     }

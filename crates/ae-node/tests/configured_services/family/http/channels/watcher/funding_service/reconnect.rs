@@ -19,7 +19,7 @@ pub(super) enum Case {
     Rollback,
 }
 
-async fn recovered(
+pub(super) async fn recovered(
     handle: &node::Handle,
     id: ae_node::channels::cache::Id,
     token: Token,
@@ -36,7 +36,7 @@ async fn recovered(
         replay::Outcome::Interrupted { error, .. } => panic!("recovery: {error:?}"),
     }
 }
-async fn connected(
+pub(super) async fn connected(
     running: &mut owner::Running,
 ) -> Box<ae_node::channels::update_session::Session> {
     match running.finish(deadline()).await.unwrap() {
@@ -46,13 +46,13 @@ async fn connected(
         }
     }
 }
-async fn up(receiver: &mut Receiver, token: &Token) {
+pub(super) async fn up(receiver: &mut Receiver, token: &Token) {
     assert_eq!(
         receiver.recv(deadline()).await.unwrap().message.info,
         Payload::FsmUp(token.clone())
     );
 }
-async fn reports(receiver: &mut Receiver, raw: &[u8]) {
+pub(super) async fn reports(receiver: &mut Receiver, raw: &[u8]) {
     for info in ["channel_reestablished", "open"] {
         assert_eq!(
             receiver.recv(deadline()).await.unwrap().message.info,

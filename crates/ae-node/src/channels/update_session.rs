@@ -21,6 +21,7 @@ pub(super) mod adjustment;
 mod chain;
 mod leave;
 pub(super) mod mutual;
+mod reconnect;
 mod solo;
 pub use ae_channels::lifecycle::Stop;
 
@@ -55,6 +56,8 @@ pub enum Error {
     AdjustmentOuter,
     AdjustmentFatal,
     LeaveChannel,
+    Reestablish(Box<super::reestablish::Error>),
+    ReestablishChannel,
 }
 #[derive(Clone, Default)]
 pub struct Config {
@@ -84,6 +87,7 @@ pub enum Phase {
     AdjustmentWork,
     AwaitingLeaveAck,
     LeaveWork,
+    Reconnecting,
 }
 #[derive(Debug)]
 pub struct Prepared {
@@ -127,6 +131,7 @@ pub struct Session {
     mutual: Option<mutual::Pending>,
     adjustment: Option<adjustment::Pending>,
     leave: Option<leave::Pending>,
+    reconnect: Option<reconnect::Pending>,
     recovery: Option<Recovery>,
     chain_pending: Option<chain::Pending>,
     lifecycle: chain::Lifecycle,
@@ -192,6 +197,7 @@ impl Established {
             mutual: None,
             adjustment: None,
             leave: None,
+            reconnect: None,
             recovery: None,
             chain_pending: None,
             lifecycle: chain::Lifecycle::Open,
@@ -233,7 +239,7 @@ impl Session {
             keep_running,
             true,
         );
-        if result == ae_channels::lifecycle::Disconnect::Keep {
+        if result != ae_channels::lifecycle::Disconnect::Stop {
             self.peer_disconnected = true;
         }
         result
@@ -250,6 +256,7 @@ impl Session {
                 | Phase::MutualWork
                 | Phase::AdjustmentWork
                 | Phase::LeaveWork
+                | Phase::Reconnecting
         ) {
             return Err(Error::AlreadyAccepted);
         }
@@ -264,6 +271,19 @@ impl Session {
     }
     pub(super) fn role(&self) -> Role {
         self.established.funding.exchange().opening().role()
+    }
+    pub fn peer_connected(&self) -> bool {
+        !self.peer_disconnected
+    }
+    pub(super) fn current_frame(&self, frame: &session::Received) -> bool {
+        frame.generation()
+            == self
+                .established
+                .funding
+                .exchange()
+                .opening()
+                .sender()
+                .generation()
     }
     pub(super) fn closing_status(&self) -> bool {
         self.channel_closing
@@ -411,6 +431,9 @@ impl Session {
         Ok(())
     }
     pub fn phase(&self) -> Phase {
+        if self.reconnect.is_some() {
+            return Phase::Reconnecting;
+        }
         if self.chain_pending.is_some() {
             return Phase::HandlingChain;
         }

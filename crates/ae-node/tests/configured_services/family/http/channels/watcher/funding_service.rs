@@ -15,6 +15,8 @@ mod reconnect;
 mod recovery;
 #[path = "funding_service/reestablish.rs"]
 mod reestablish;
+#[path = "funding_service/retained.rs"]
+mod retained;
 #[path = "funding_service/update_service.rs"]
 mod update_service;
 #[path = "funding_service/updates.rs"]
@@ -86,6 +88,7 @@ enum Case {
     ReestablishChecks,
     RecoveryReplay,
     Reconnect(reconnect::Case),
+    Retained(retained::Case),
     AdjustmentFlow,
     Leave(leave::Case),
     AdjustmentFailure(adjustment_flow::Failure),
@@ -127,6 +130,26 @@ async fn reconnect_rejected_ack_preserves_recoverable_cache_ownership() {
 #[tokio::test]
 async fn reconnect_rejects_rolled_back_recovery_before_token_rotation() {
     run(Case::Reconnect(reconnect::Case::Rollback)).await;
+}
+#[tokio::test]
+async fn retained_reconnect_reuses_live_owner_and_resumes_signed_updates() {
+    run(Case::Retained(retained::Case::Pair)).await;
+}
+#[tokio::test]
+async fn retained_reconnect_keeps_accepted_attachment_under_client_backpressure() {
+    run(Case::Retained(retained::Case::Slow)).await;
+}
+#[tokio::test]
+async fn retained_reconnect_closing_preserves_reports_and_cache_token() {
+    run(Case::Retained(retained::Case::Closing)).await;
+}
+#[tokio::test]
+async fn retained_reconnect_watcher_survives_disconnect_and_attachment() {
+    run(Case::Retained(retained::Case::Watch)).await;
+}
+#[tokio::test]
+async fn retained_reconnect_invalid_request_reports_error_then_closes_peer() {
+    run(Case::Retained(retained::Case::Invalid)).await;
 }
 #[tokio::test]
 async fn leave_postpones_mutual_close_and_force_progress() {
@@ -352,6 +375,12 @@ async fn run(case: Case) {
     if matches!(
         case,
         Case::Leave(leave::Case::KeepResponder | leave::Case::Pair(false))
+            | Case::Retained(
+                retained::Case::Pair
+                    | retained::Case::Slow
+                    | retained::Case::Watch
+                    | retained::Case::Invalid
+            )
     ) {
         config.reports.keep_running = Some(true);
     }
@@ -448,6 +477,7 @@ async fn run(case: Case) {
             | Case::ReestablishChecks
             | Case::RecoveryReplay
             | Case::Reconnect(_)
+            | Case::Retained(_)
             | Case::AdjustmentPreparation
             | Case::Leave(_)
             | Case::AdjustmentFlow
@@ -568,6 +598,8 @@ async fn run(case: Case) {
                     recovery::run(&handle, &database, &network, a, b).await;
                 } else if let Case::Reconnect(which) = case {
                     reconnect::run(which, &handle, &database, &network, a, b).await;
+                } else if let Case::Retained(which) = case {
+                    retained::run(which, &handle, &network, a, b, b_client).await;
                 } else if let Case::Leave(which) = case {
                     leave::run(which, &handle, &network, a, b, a_client, b_client).await;
                 } else if matches!(case, Case::AdjustmentFlow) {
