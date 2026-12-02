@@ -15,6 +15,216 @@ fn state() -> Arc<State> {
         .unwrap(),
     )
 }
+
+fn recovered_states() -> (Arc<State>, Arc<State>, CacheId) {
+    let native: serde_json::Value = serde_json::from_str(include_str!(
+        "../../../../../../../ae-execution/tests/fixtures/erlang_channel_recovery.json"
+    ))
+    .unwrap();
+    let row = &native["vms"][0];
+    let decode = |value: &serde_json::Value| {
+        Arc::new(
+            State::deserialize(
+                &hex::decode(value.as_str().unwrap()).unwrap(),
+                Default::default(),
+                Default::default(),
+            )
+            .unwrap(),
+        )
+    };
+    let saved = decode(&row["before"]);
+    let live = decode(&row["result"]["state"]);
+    assert_ne!(
+        saved.latest_signed().unwrap().0,
+        live.latest_signed().unwrap().0
+    );
+    let channel = ae_execution::channels::channel_key(live.latest_signed().unwrap().1).unwrap();
+    (
+        saved,
+        live,
+        CacheId {
+            channel,
+            account: payer().public_key(),
+        },
+    )
+}
+
+#[tokio::test]
+async fn recovered_live_update_reports_before_cache_publication_and_retains_exact_retry() {
+    use ae_node::channels::client::{Error as ClientError, Payload, Session};
+    let lab = Lab::new();
+    let prepared = prepare(lab.services("on_demand", json!({"dev_mode":true}), Default::default()));
+    let running = prepared
+        .launch(commands(&lab), || Ok(Default::default()))
+        .unwrap();
+    let mut h = running.handle();
+    ready(&mut h).await;
+    let (saved, live, id) = recovered_states();
+    let token = Token::from_bytes([61; 32]);
+    let owner = h
+        .cache_channel(id, saved.clone(), Options::new(), token.clone(), deadline())
+        .await
+        .unwrap();
+    let (mut reports, mut receiver) = Session::new(Default::default(), None).unwrap();
+    reports.up(token, Some(&owner), deadline()).await.unwrap();
+    drop(receiver.recv(deadline()).await.unwrap());
+    reports.last_change(Some([17; 32]));
+    for n in 0..32 {
+        reports
+            .report("info", Payload::Info(n.to_string()), None, deadline())
+            .await
+            .unwrap();
+    }
+    assert!(
+        tokio::time::timeout(
+            Duration::from_millis(5),
+            reports.report_live_update(&owner, saved.clone(), live.clone(), deadline())
+        )
+        .await
+        .is_err()
+    );
+    assert!(matches!(
+        reports
+            .report_live_update(
+                &owner,
+                saved.clone(),
+                live.clone(),
+                Instant::now() + Duration::from_millis(5)
+            )
+            .await,
+        Err(ClientError::Timeout)
+    ));
+    assert!(Arc::ptr_eq(
+        &owner.fetch(deadline()).await.unwrap().state,
+        &saved
+    ));
+    assert!(matches!(
+        reports
+            .report_live_update(&owner, saved.clone(), Arc::new((*live).clone()), deadline())
+            .await,
+        Err(ClientError::Pending)
+    ));
+    assert!(matches!(
+        reports.report_update(&owner, deadline()).await,
+        Err(ClientError::Pending)
+    ));
+    drop(receiver.recv(deadline()).await.unwrap());
+    reports
+        .report_live_update(&owner, saved.clone(), live.clone(), deadline())
+        .await
+        .unwrap();
+    for n in 1..32 {
+        assert_eq!(
+            receiver.recv(deadline()).await.unwrap().message.info,
+            Payload::Info(n.to_string())
+        );
+    }
+    let report = receiver.recv(deadline()).await.unwrap();
+    assert_eq!(report.message.tag, "update");
+    assert_eq!(
+        report.message.info,
+        Payload::Signed(live.latest_signed().unwrap().1.encode().into())
+    );
+    let fetched = owner.fetch(deadline()).await.unwrap();
+    assert!(Arc::ptr_eq(&fetched.state, &live));
+    assert_eq!(
+        fetched.options["last_channel_change"],
+        [vec![1], vec![17; 32]].concat()
+    );
+    reports
+        .report_live_update(&owner, saved, live, deadline())
+        .await
+        .unwrap();
+    assert!(matches!(
+        receiver
+            .recv(Instant::now() + Duration::from_millis(5))
+            .await,
+        Err(ClientError::Timeout)
+    ));
+    h.request_shutdown();
+    running.wait().await.unwrap();
+}
+
+#[tokio::test]
+async fn recovered_live_update_honors_disabled_reports_disconnects_and_cache_conflicts() {
+    use ae_node::channels::client::{Error as ClientError, Session};
+    let lab = Lab::new();
+    let prepared = prepare(lab.services("on_demand", json!({"dev_mode":true}), Default::default()));
+    let running = prepared
+        .launch(commands(&lab), || Ok(Default::default()))
+        .unwrap();
+    let mut h = running.handle();
+    ready(&mut h).await;
+    for mode in 0..3 {
+        let (saved, live, mut id) = recovered_states();
+        id.account = AccountPublicKey([70 + mode; 32]);
+        let token = Token::from_bytes([71; 32]);
+        let owner = h
+            .cache_channel(id, saved.clone(), Options::new(), token.clone(), deadline())
+            .await
+            .unwrap();
+        let mut policy = ae_channels::client::Policy::default();
+        policy.flags.set("info", false).unwrap();
+        policy.flags.set("update", mode != 0).unwrap();
+        let (mut reports, mut receiver) = Session::new(policy, None).unwrap();
+        assert!(matches!(
+            reports
+                .report_live_update(&owner, saved.clone(), live.clone(), deadline())
+                .await,
+            Err(ClientError::Binding)
+        ));
+        reports.up(token, Some(&owner), deadline()).await.unwrap();
+        reports.last_change(Some([18; 32]));
+        if mode == 1 {
+            reports.disconnect();
+        }
+        let concurrent = Arc::new((*saved).clone());
+        if mode == 2 {
+            owner
+                .update(concurrent.clone(), Options::new(), deadline())
+                .await
+                .unwrap();
+        }
+        let result = reports
+            .report_live_update(&owner, saved.clone(), live.clone(), deadline())
+            .await;
+        if mode == 2 {
+            assert!(matches!(
+                result,
+                Err(ClientError::Cache(CacheError::StateChanged))
+            ));
+            assert_eq!(
+                receiver.recv(deadline()).await.unwrap().message.tag,
+                "update"
+            );
+            assert!(Arc::ptr_eq(
+                &owner.fetch(deadline()).await.unwrap().state,
+                &concurrent
+            ));
+            // An already delivered update is never duplicated after a conflict.
+            reports
+                .report_live_update(&owner, saved, live, deadline())
+                .await
+                .unwrap();
+        } else {
+            result.unwrap();
+            let fetched = owner.fetch(deadline()).await.unwrap();
+            assert!(Arc::ptr_eq(&fetched.state, &live));
+            assert_eq!(
+                fetched.options["last_channel_change"],
+                [vec![1], vec![18; 32]].concat()
+            );
+        }
+        assert!(matches!(
+            receiver
+                .recv(Instant::now() + Duration::from_millis(5))
+                .await,
+            Err(ClientError::Timeout)
+        ));
+    }
+    h.request_shutdown();
+    running.wait().await.unwrap();
+}
 #[tokio::test]
 async fn cache_owns_fsm_exit_restore_close_depth_and_shutdown_persistence() {
     let lab = Lab::new();

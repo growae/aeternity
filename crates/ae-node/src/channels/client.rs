@@ -192,6 +192,7 @@ struct Up {
 }
 struct Update {
     round: Unsigned,
+    previous: Option<Arc<State>>,
     state: Arc<State>,
     payload: Payload,
     attempted: bool,
@@ -576,6 +577,13 @@ impl Session {
         if self.owner != Some(owner.id()) {
             return Err(Error::Binding);
         }
+        if self
+            .update
+            .as_ref()
+            .is_some_and(|update| update.previous.is_some())
+        {
+            return Err(Error::Pending);
+        }
         if self.update.is_none() {
             let fetched = owner.fetch(deadline).await?;
             let (round, signed) = fetched
@@ -588,11 +596,76 @@ impl Session {
             let payload = signed_payload(signed)?;
             self.update = Some(Update {
                 round,
+                previous: None,
                 state: fetched.state,
                 payload,
                 attempted: false,
             });
         }
+        self.publish_update(owner, deadline).await
+    }
+    // Recovery can advance the live ledger while leaving the saved cache at
+    // its original state. Native report_update sends the live signed state
+    // before cache_state publishes it. Keep that exact pair across retries.
+    pub async fn report_live_update(
+        &mut self,
+        owner: &cache::Lease,
+        previous: Arc<State>,
+        state: Arc<State>,
+        deadline: Instant,
+    ) -> Result<(), Error> {
+        if self.up.is_some() {
+            return Err(Error::Pending);
+        }
+        if !self.bound_to(owner) {
+            return Err(Error::Binding);
+        }
+        self.check_owner()?;
+        if deadline <= Instant::now() {
+            return Err(Error::Timeout);
+        }
+        if let Some(update) = &self.update {
+            if !Arc::ptr_eq(&update.state, &state)
+                || !update
+                    .previous
+                    .as_ref()
+                    .is_some_and(|base| Arc::ptr_eq(base, &previous))
+            {
+                return Err(Error::Pending);
+            }
+        } else {
+            let (round, signed) = state
+                .latest_signed()
+                .map_err(|e| Error::State(Box::new(e)))?;
+            let (_, saved) = previous
+                .latest_signed()
+                .map_err(|e| Error::State(Box::new(e)))?;
+            for transaction in [signed, saved] {
+                if ae_execution::channels::channel_key(transaction).map_err(|_| Error::Binding)?
+                    != owner.id().channel
+                {
+                    return Err(Error::Binding);
+                }
+            }
+            if self.last_round.as_ref() == Some(&round) {
+                return Ok(());
+            }
+            let payload = signed_payload(signed)?;
+            self.update = Some(Update {
+                round,
+                previous: Some(previous),
+                state,
+                payload,
+                attempted: false,
+            });
+        }
+        self.publish_update(owner, deadline).await
+    }
+    async fn publish_update(
+        &mut self,
+        owner: &cache::Lease,
+        deadline: Instant,
+    ) -> Result<(), Error> {
         if !self.update.as_ref().unwrap().attempted {
             self.report(
                 "update",
@@ -603,14 +676,24 @@ impl Session {
             .await?;
             self.update.as_mut().unwrap().attempted = true;
         }
-        match owner
-            .update_options_if_current(
-                self.update.as_ref().unwrap().state.clone(),
-                self.dynamic(),
-                deadline,
-            )
-            .await
-        {
+        let result = async {
+            let update = self.update.as_ref().unwrap();
+            if let Some(previous) = &update.previous {
+                owner
+                    .replace_state_if_current(
+                        previous.clone(),
+                        update.state.clone(),
+                        self.dynamic(),
+                        deadline,
+                    )
+                    .await?;
+            }
+            owner
+                .update_options_if_current(update.state.clone(), self.dynamic(), deadline)
+                .await
+        }
+        .await;
+        match result {
             Ok(()) => (),
             Err(cache::Error::StateChanged) => {
                 self.last_round = Some(self.update.take().unwrap().round);

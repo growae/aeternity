@@ -1,0 +1,368 @@
+use super::*;
+use crate::funding::exchange::{Exchange, Failure, Phase};
+use crate::opening::reconnect::{self, Binding, Listener, Transport};
+
+fn restored() -> (Binding, Arc<State>, Vec<u8>) {
+    let data: J = serde_json::from_str(include_str!(
+        "../../../tests/fixtures/erlang_channel_reestablish.json"
+    ))
+    .unwrap();
+    let state = Arc::new(
+        State::deserialize(
+            &hex::decode(data["state"].as_str().unwrap()).unwrap(),
+            Default::default(),
+            Default::default(),
+        )
+        .unwrap(),
+    );
+    let signed = state.latest_signed().unwrap().1;
+    let binding = Binding {
+        chain: key(7),
+        channel: ae_execution::channels::channel_key(signed).unwrap(),
+    };
+    let raw = signed.encode();
+    (binding, state, raw)
+}
+fn request<'a>(binding: &'a Binding, raw: &'a [u8]) -> Message<'a> {
+    Message::ChannelReestablish(codec::Reestablish {
+        chain_hash: &binding.chain,
+        channel_id: &binding.channel,
+        tx: raw,
+    })
+}
+async fn pair(
+    a: &admission::Admission,
+    r: &routing::Router,
+    m: &Manager,
+    b: &Budget,
+    binding: Binding,
+    raw: &[u8],
+) -> (Transport, Transport) {
+    let listener = Listener::listen(address(), binding, a, &m.handle(), r).unwrap();
+    let client = reconnect::connect(
+        listener.local_addr(),
+        binding,
+        a,
+        b.clone(),
+        Config::default(),
+        deadline(),
+    )
+    .await
+    .unwrap();
+    client
+        .sender()
+        .try_send(&request(&binding, raw), deadline())
+        .unwrap()
+        .wait()
+        .await
+        .unwrap();
+    let (server, first) = listener.wait(deadline()).await.unwrap();
+    assert!(matches!(first.message().unwrap(), Message::ChannelReestablish(m) if m.tx == raw));
+    (client, server)
+}
+
+#[tokio::test]
+async fn restored_noise_transport_hands_off_without_opening_or_funding() {
+    let (a, r, m, b) = resources();
+    let (binding, state, raw) = restored();
+    let listener = Listener::listen(address(), binding, &a, &m.handle(), &r).unwrap();
+    let mut client = reconnect::connect(
+        listener.local_addr(),
+        binding,
+        &a,
+        b.clone(),
+        Config::default(),
+        deadline(),
+    )
+    .await
+    .unwrap();
+    let waiting = tokio::spawn(listener.wait(deadline()));
+    // Connecting alone must not emit a frame or invent an acknowledgement.
+    assert!(matches!(
+        client
+            .receive(Instant::now() + Duration::from_millis(5))
+            .await,
+        Err(Error::Timeout)
+    ));
+    assert!(!waiting.is_finished());
+    client
+        .sender()
+        .try_send(&request(&binding, &raw), deadline())
+        .unwrap()
+        .wait()
+        .await
+        .unwrap();
+    let (server, first) = waiting.await.unwrap().unwrap();
+    assert!(
+        matches!(first.message().unwrap(), Message::ChannelReestablish(msg) if msg.tx == raw && msg.channel_id == binding.channel)
+    );
+    drop(first);
+    server
+        .sender()
+        .try_send(
+            &Message::ChannelReestablishAck(codec::Reestablish {
+                chain_hash: &binding.chain,
+                channel_id: &binding.channel,
+                tx: &raw,
+            }),
+            deadline(),
+        )
+        .unwrap()
+        .wait()
+        .await
+        .unwrap();
+    let ack = client.receive(deadline()).await.unwrap();
+    assert!(matches!(ack.message().unwrap(), Message::ChannelReestablishAck(msg) if msg.tx == raw));
+    drop(ack);
+    server
+        .sender()
+        .try_send(
+            &Message::Leave {
+                channel_id: &binding.channel,
+            },
+            deadline(),
+        )
+        .unwrap()
+        .wait()
+        .await
+        .unwrap();
+    let postponed = client.receive(deadline()).await.unwrap();
+    assert_eq!(client.binding(), binding);
+    assert_eq!(client.role(), noise::Role::Initiator);
+    assert_eq!(server.role(), noise::Role::Responder);
+    let parameters = Parameters::from(&setup().terms);
+    let mut client = client
+        .into_accepted(
+            parameters.clone(),
+            None,
+            state.clone(),
+            VecDeque::from([postponed]),
+        )
+        .unwrap();
+    let server = server
+        .into_accepted(
+            parameters.clone(),
+            Some(Depth::default_for(Strategy::Plain)),
+            state.clone(),
+            VecDeque::new(),
+        )
+        .unwrap();
+    assert_eq!(client.handshake_hash(), server.handshake_hash());
+    assert!(client.negotiation().terms().is_none());
+    assert!(client.negotiation().temporary_id().is_none());
+    assert_eq!(client.negotiation().parameters(), &parameters);
+    assert!(Arc::ptr_eq(&client.negotiation().ledger_snapshot(), &state));
+    assert!(matches!(
+        client.negotiation_mut().open(key(9)),
+        Err(Error::Protocol)
+    ));
+    assert!(matches!(
+        client.negotiation().accept(),
+        Err(Error::Protocol)
+    ));
+    let mut client = Exchange::reestablished(client).unwrap();
+    let server = Exchange::reestablished(server).unwrap();
+    for exchange in [&client, &server] {
+        assert_eq!(exchange.phase(), Phase::Open);
+        assert_eq!(exchange.channel(), Some(binding.channel));
+        assert!(exchange.pending().is_none());
+        assert!(exchange.sign_request().is_none());
+    }
+    assert!(
+        matches!(client.receive().await.unwrap().message().unwrap(), Message::Leave { channel_id } if channel_id == binding.channel)
+    );
+    m.shutdown().await;
+    // Retiring the listening root does not invalidate an established session.
+    server
+        .opening()
+        .sender()
+        .try_send(
+            &Message::LeaveAck {
+                channel_id: &binding.channel,
+            },
+            deadline(),
+        )
+        .unwrap()
+        .wait()
+        .await
+        .unwrap();
+    assert!(matches!(
+        client.receive().await.unwrap().message().unwrap(),
+        Message::LeaveAck { .. }
+    ));
+    client.shutdown().await;
+    server.shutdown().await;
+    assert_eq!(a.admitted().unwrap(), 0);
+    eventually(|| b.available() == (MEMORY, MEMORY)).await;
+}
+
+#[tokio::test]
+async fn reestablish_routes_are_bound_to_chain_channel_and_live_owner() {
+    let (a, r, m, b) = resources();
+    let (binding, _, raw) = restored();
+    let listener = Listener::listen(address(), binding, &a, &m.handle(), &r).unwrap();
+    let addr = listener.local_addr();
+    let waiting = tokio::spawn(listener.wait(deadline()));
+    for wrong in [
+        Binding {
+            chain: key(88),
+            ..binding
+        },
+        Binding {
+            channel: key(89),
+            ..binding
+        },
+    ] {
+        let client = reconnect::connect(addr, wrong, &a, b.clone(), Config::default(), deadline())
+            .await
+            .unwrap();
+        client
+            .sender()
+            .try_send(&request(&wrong, &raw), deadline())
+            .unwrap()
+            .wait()
+            .await
+            .unwrap();
+        client.shutdown().await;
+        assert!(!waiting.is_finished());
+    }
+    let client = reconnect::connect(addr, binding, &a, b.clone(), Config::default(), deadline())
+        .await
+        .unwrap();
+    client
+        .sender()
+        .try_send(&request(&binding, &raw), deadline())
+        .unwrap()
+        .wait()
+        .await
+        .unwrap();
+    let (server, first) = waiting.await.unwrap().unwrap();
+    drop(first);
+    client.shutdown().await;
+    server.shutdown().await;
+    m.shutdown().await;
+    assert_eq!(a.admitted().unwrap(), 0);
+    eventually(|| b.available() == (MEMORY, MEMORY)).await;
+}
+
+#[tokio::test]
+async fn restored_handoff_rejects_wrong_ledger_and_new_funding() {
+    let (a, r, m, b) = resources();
+    let (binding, state, raw) = restored();
+    for kind in 0..3 {
+        let (client, server) = pair(
+            &a,
+            &r,
+            &m,
+            &b,
+            Binding {
+                channel: if kind == 0 { key(99) } else { binding.channel },
+                ..binding
+            },
+            &raw,
+        )
+        .await;
+        let mut parameters = Parameters::from(&setup().terms);
+        if kind == 1 {
+            parameters.lock_period = Unsigned::from_field_bytes(&vec![1; 4097]).unwrap();
+        }
+        let result = client.into_accepted(parameters, None, state.clone(), VecDeque::new());
+        match kind {
+            0 => assert!(matches!(result, Err(Error::Protocol))),
+            1 => assert!(matches!(result, Err(Error::Capacity))),
+            _ => {
+                let restored = result.unwrap();
+                let context = crate::funding::Context {
+                    current_height: 1.into(),
+                    current_protocol: ae_protocol::Protocol::Ceres,
+                    pinned_height: 1.into(),
+                    pinned_protocol: ae_protocol::Protocol::Ceres,
+                    block_hash: key(1),
+                    minimum_miner_gas_price: 1.into(),
+                };
+                assert!(matches!(
+                    crate::funding::create(
+                        restored.negotiation(),
+                        &Default::default(),
+                        &context,
+                        |_| panic!("restored channels must not request a new nonce"),
+                        Default::default()
+                    ),
+                    Err(crate::funding::Error::WrongPhase)
+                ));
+                assert!(matches!(
+                    Exchange::responder(restored),
+                    Err(Failure::WrongPhase)
+                ));
+            }
+        }
+        server.shutdown().await;
+    }
+    m.shutdown().await;
+    assert_eq!(a.admitted().unwrap(), 0);
+    eventually(|| b.available() == (MEMORY, MEMORY)).await;
+}
+
+#[tokio::test]
+async fn cancelling_reestablish_wait_releases_registration_listener_and_admission() {
+    let (a, r, m, b) = resources();
+    let (binding, _, _) = restored();
+    let listener = Listener::listen(address(), binding, &a, &m.handle(), &r).unwrap();
+    let task = tokio::spawn(listener.wait(deadline()));
+    assert_eq!(a.admitted().unwrap(), 1);
+    task.abort();
+    assert!(matches!(task.await, Err(error) if error.is_cancelled()));
+    assert_eq!(a.admitted().unwrap(), 0);
+    eventually(|| m.snapshot().unwrap().bindings.is_empty()).await;
+    let listener = Listener::listen(address(), binding, &a, &m.handle(), &r).unwrap();
+    assert!(matches!(
+        listener.wait(Instant::now()).await,
+        Err(Error::Timeout)
+    ));
+    assert_eq!(a.admitted().unwrap(), 0);
+    let listener = Listener::listen(address(), binding, &a, &m.handle(), &r).unwrap();
+    let waiting = tokio::spawn(listener.wait(deadline()));
+    m.close();
+    assert!(matches!(waiting.await.unwrap(), Err(Error::Closed)));
+    m.shutdown().await;
+    assert_eq!(a.admitted().unwrap(), 0);
+    eventually(|| b.available() == (MEMORY, MEMORY)).await;
+}
+
+#[tokio::test]
+async fn cancelled_reconnect_handshake_releases_socket_and_admission() {
+    use tokio::io::AsyncReadExt;
+    let a = admission::Admission::new(1, 1);
+    let b = Budget::new(MEMORY, MEMORY).unwrap();
+    let listener = TcpListener::bind(address()).await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let admission = a.clone();
+    let budget = b.clone();
+    let (binding, _, _) = restored();
+    let task = tokio::spawn(async move {
+        reconnect::connect(
+            addr,
+            binding,
+            &admission,
+            budget,
+            Config::default(),
+            deadline(),
+        )
+        .await
+    });
+    let (mut socket, _) = listener.accept().await.unwrap();
+    assert_eq!(a.admitted().unwrap(), 1);
+    assert!(matches!(
+        reconnect::connect(addr, binding, &a, b.clone(), Config::default(), deadline()).await,
+        Err(Error::Admission(_))
+    ));
+    task.abort();
+    assert!(matches!(task.await, Err(error) if error.is_cancelled()));
+    let mut bytes = vec![];
+    timeout(Duration::from_secs(5), socket.read_to_end(&mut bytes))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(a.admitted().unwrap(), 0);
+    assert_eq!(b.available(), (MEMORY, MEMORY));
+}

@@ -288,7 +288,25 @@ pub struct Exchange {
     client_transaction_bytes: usize,
 }
 impl Exchange {
+    // The enclosing node owns authentication, reporting and watch registration.
+    // A reconnected transport carries no fictitious funding request or lock.
+    pub fn reestablished(opening: Accepted) -> Result<Self, Failure> {
+        let channel = opening
+            .negotiation()
+            .restored_channel()
+            .ok_or(Failure::WrongPhase)?;
+        Ok(Self {
+            opening,
+            phase: Phase::Open,
+            pending: None,
+            channel: Some(channel),
+            client_transaction_bytes: 1 << 20,
+        })
+    }
     pub fn initiator(opening: Accepted, request: CreateRequest) -> Result<Self, Failure> {
+        if opening.negotiation().restored_channel().is_some() {
+            return Err(Failure::WrongPhase);
+        }
         if opening.role() != Role::Initiator {
             return Err(Failure::WrongRole);
         }
@@ -305,6 +323,9 @@ impl Exchange {
         })
     }
     pub fn responder(opening: Accepted) -> Result<Self, Failure> {
+        if opening.negotiation().restored_channel().is_some() {
+            return Err(Failure::WrongPhase);
+        }
         if opening.role() != Role::Responder {
             return Err(Failure::WrongRole);
         }
@@ -668,7 +689,12 @@ impl Exchange {
             signed: pending.signed.clone(),
             updates: pending.updates.clone(),
             block_hash: Hash256(pending.block_hash),
-            reserve: self.opening.negotiation().terms().channel_reserve.clone(),
+            reserve: self
+                .opening
+                .negotiation()
+                .parameters()
+                .channel_reserve
+                .clone(),
         })
         .await
         .map_err(AsyncError::Execution)?;

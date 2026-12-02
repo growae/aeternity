@@ -105,7 +105,7 @@ impl Session {
             .exchange()
             .opening()
             .negotiation()
-            .terms();
+            .parameters();
         [
             AccountPublicKey(terms.initiator),
             AccountPublicKey(terms.responder),

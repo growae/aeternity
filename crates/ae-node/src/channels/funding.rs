@@ -165,7 +165,7 @@ impl Funding {
             AsyncError::Execution(CompletionError::Execution(execution::Error::Node(e)))
         })?;
         let opening = self.exchange.opening();
-        let terms = opening.negotiation().terms();
+        let terms = opening.negotiation().parameters();
         let account = match opening.role() {
             ae_channels::noise::Role::Initiator => terms.initiator,
             ae_channels::noise::Role::Responder => terms.responder,

@@ -987,7 +987,7 @@ async fn run(reject: bool, expire: bool) {
                 .exchange()
                 .opening()
                 .negotiation()
-                .terms()
+                .parameters()
                 .lock_period
         );
         assert!(!cached.options.contains_key("minimum_depth_strategy"));

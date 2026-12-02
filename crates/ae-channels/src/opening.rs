@@ -19,6 +19,7 @@ use tokio::{
     net::TcpStream,
     time::{Instant, timeout_at},
 };
+pub mod reconnect;
 
 #[derive(Debug)]
 pub enum Error {
@@ -122,6 +123,23 @@ pub struct Terms {
     pub channel_reserve: Unsigned,
     pub lock_period: Unsigned,
 }
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Parameters {
+    pub initiator: [u8; 32],
+    pub responder: [u8; 32],
+    pub channel_reserve: Unsigned,
+    pub lock_period: Unsigned,
+}
+impl From<&Terms> for Parameters {
+    fn from(terms: &Terms) -> Self {
+        Self {
+            initiator: terms.initiator,
+            responder: terms.responder,
+            channel_reserve: terms.channel_reserve.clone(),
+            lock_period: terms.lock_period.clone(),
+        }
+    }
+}
 impl Terms {
     fn initial(&self) -> Initial {
         Initial {
@@ -145,7 +163,9 @@ pub struct Setup {
 pub struct Negotiation {
     chain: [u8; 32],
     temporary: Option<[u8; 32]>,
-    terms: Terms,
+    terms: Option<Terms>,
+    parameters: Parameters,
+    restored_channel: Option<[u8; 32]>,
     depth: Option<Depth>,
     ledger: Arc<State>,
 }
@@ -155,7 +175,9 @@ impl Negotiation {
         Ok(Self {
             chain: setup.chain_hash,
             temporary: None,
-            terms: setup.terms,
+            parameters: Parameters::from(&setup.terms),
+            terms: Some(setup.terms),
+            restored_channel: None,
             depth: setup.minimum_depth.normalize(role),
             ledger: Arc::new(ledger),
         })
@@ -175,8 +197,14 @@ impl Negotiation {
     pub(crate) fn replace_ledger(&mut self, state: Arc<State>) {
         self.ledger = state;
     }
-    pub fn terms(&self) -> &Terms {
-        &self.terms
+    pub fn terms(&self) -> Option<&Terms> {
+        self.terms.as_ref()
+    }
+    pub fn parameters(&self) -> &Parameters {
+        &self.parameters
+    }
+    pub fn restored_channel(&self) -> Option<[u8; 32]> {
+        self.restored_channel
     }
     pub fn depth(&self) -> Option<&Depth> {
         self.depth.as_ref()
@@ -184,21 +212,25 @@ impl Negotiation {
     pub fn temporary_id(&self) -> Option<[u8; 32]> {
         self.temporary
     }
-    pub fn open(&mut self, temporary: [u8; 32]) -> Message<'_> {
+    pub fn open(&mut self, temporary: [u8; 32]) -> Result<Message<'_>, Error> {
+        let terms = self.terms.as_ref().ok_or(Error::Protocol)?;
         self.temporary = Some(temporary);
-        Message::ChannelOpen(codec::Open {
+        Ok(Message::ChannelOpen(codec::Open {
             chain_hash: &self.chain,
             temporary_channel_id: self.temporary.as_ref().expect("set above"),
-            lock_period: number(&self.terms.lock_period),
-            push_amount: number(&self.terms.push_amount),
-            initiator_amount: number(&self.terms.initiator_amount),
-            responder_amount: number(&self.terms.responder_amount),
-            channel_reserve: number(&self.terms.channel_reserve),
-            initiator: &self.terms.initiator,
-            responder: &self.terms.responder,
-        })
+            lock_period: number(&terms.lock_period),
+            push_amount: number(&terms.push_amount),
+            initiator_amount: number(&terms.initiator_amount),
+            responder_amount: number(&terms.responder_amount),
+            channel_reserve: number(&terms.channel_reserve),
+            initiator: &terms.initiator,
+            responder: &terms.responder,
+        }))
     }
     pub fn receive_open(&mut self, message: &codec::Open<'_>) -> Result<(), Error> {
+        if self.restored_channel.is_some() {
+            return Err(Error::Protocol);
+        }
         if message.chain_hash != self.chain {
             return Err(Error::ChainHashMismatch);
         }
@@ -214,11 +246,13 @@ impl Negotiation {
         let temporary = id(message.temporary_channel_id)?;
         // Native check_open_msg replaces the options, but keeps the ledger
         // initialized before receipt (including wildcard initialization).
-        self.terms = terms;
+        self.parameters = Parameters::from(&terms);
+        self.terms = Some(terms);
         self.temporary = Some(temporary);
         Ok(())
     }
     pub fn accept(&self) -> Result<Message<'_>, Error> {
+        let terms = self.terms.as_ref().ok_or(Error::Protocol)?;
         let depth = self.depth.as_ref().ok_or(Error::Protocol)?;
         Ok(Message::ChannelAccept(codec::Accept {
             chain_hash: &self.chain,
@@ -228,14 +262,17 @@ impl Negotiation {
                 Strategy::Plain => codec::MinimumDepthStrategy::Undefined,
                 Strategy::TxFee => codec::MinimumDepthStrategy::TxFee,
             }),
-            initiator_amount: number(&self.terms.initiator_amount),
-            responder_amount: number(&self.terms.responder_amount),
-            channel_reserve: number(&self.terms.channel_reserve),
-            initiator: &self.terms.initiator,
-            responder: &self.terms.responder,
+            initiator_amount: number(&terms.initiator_amount),
+            responder_amount: number(&terms.responder_amount),
+            channel_reserve: number(&terms.channel_reserve),
+            initiator: &terms.initiator,
+            responder: &terms.responder,
         }))
     }
     pub fn receive_accept(&mut self, message: &codec::Accept<'_>) -> Result<(), Error> {
+        if self.restored_channel.is_some() {
+            return Err(Error::Protocol);
+        }
         if self.temporary.as_ref().map(|v| v.as_slice()) != Some(message.temporary_channel_id) {
             return Err(Error::WrongTemporaryId);
         }
@@ -402,7 +439,7 @@ pub async fn connect(
     let mut event_deadline = until(config.accept_timeout, deadline);
     session
         .sender()
-        .try_send(&data.open(temporary), event_deadline)
+        .try_send(&data.open(temporary)?, event_deadline)
         .map_err(Error::Session)?
         .wait()
         .await

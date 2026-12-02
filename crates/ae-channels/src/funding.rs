@@ -21,6 +21,7 @@ pub enum Error {
     CouldNotComputeFee,
     Capacity,
     WrongRole,
+    WrongPhase,
     Transaction(ae_tx::Error),
 }
 
@@ -103,7 +104,7 @@ pub fn create(
     next_nonce: impl FnOnce(AccountPublicKey) -> Result<NextNonce, Error>,
     limits: Limits,
 ) -> Result<CreateRequest, Error> {
-    let terms = negotiation.terms();
+    let terms = negotiation.terms().ok_or(Error::WrongPhase)?;
     let nonce = match &options.nonce {
         Some(n) => {
             limits.check(n)?;

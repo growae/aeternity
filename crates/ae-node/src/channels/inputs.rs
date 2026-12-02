@@ -108,7 +108,7 @@ impl runtime::Handle {
             .capture_channel_inputs(
                 Capture {
                     genesis: *opening.negotiation().chain_hash(),
-                    owner: AccountPublicKey(opening.negotiation().terms().initiator),
+                    owner: AccountPublicKey(opening.negotiation().parameters().initiator),
                     need_nonce: options.nonce.is_none(),
                     need_price: options.gas_price.is_none()
                         && options.fee.as_ref().is_none_or(|fee| *fee != 0.into()),

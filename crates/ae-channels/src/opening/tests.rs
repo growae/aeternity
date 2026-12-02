@@ -10,6 +10,7 @@ use tokio::{
     sync::{Notify, oneshot},
     time::timeout,
 };
+mod reconnect;
 
 static NATIVE: LazyLock<J> = LazyLock::new(|| {
     serde_json::from_str(include_str!(
@@ -62,7 +63,7 @@ fn depth(d: Option<&Depth>) -> J {
     }
 }
 fn snapshot(n: &Negotiation, connected: bool) -> J {
-    let t = n.terms();
+    let t = n.terms().unwrap();
     json!({"depth":depth(n.depth()),"initiator":hex::encode(t.initiator),"responder":hex::encode(t.responder),"initiator_amount":decimal(&t.initiator_amount),"responder_amount":decimal(&t.responder_amount),"push":decimal(&t.push_amount),"reserve":decimal(&t.channel_reserve),"lock":decimal(&t.lock_period),"temporary":hex::encode(n.temporary_id().unwrap()),"peer_connected":connected,"state_hash":hex::encode(n.ledger().hash().0)})
 }
 fn result(r: Result<(), Error>) -> &'static str {
@@ -107,7 +108,7 @@ fn native_minimum_depth_preferences_and_wire_opening_checks() {
                 },
             )
             .unwrap();
-            let _ = n.open(key(9));
+            n.open(key(9)).unwrap();
             assert_eq!(snapshot(&n, false), r["before"]);
             let bytes = hex::decode(r["wire"].as_str().unwrap()).unwrap();
             let response = match codec::decode(&bytes, Default::default()).unwrap() {
@@ -537,7 +538,7 @@ async fn early_messages_are_retained_in_order_and_inband_is_ignored_until_onchai
     .await
     .unwrap();
     assert_eq!(opened.negotiation().depth().unwrap().value, 23.into());
-    assert_eq!(opened.negotiation().terms(), &setup().terms);
+    assert_eq!(opened.negotiation().terms(), Some(&setup().terms));
     let first = opened.receive().await.unwrap();
     assert!(matches!(first.message().unwrap(),Message::Error(m) if m.data==b"first"));
     drop(first);
@@ -698,7 +699,9 @@ async fn cancelling_wildcard_account_lookup_releases_the_routed_connection() {
     .await
     .unwrap();
     let mut data = Negotiation::new(setup(), noise::Role::Initiator).unwrap();
-    peer.send(&data.open(key(9)), deadline()).await.unwrap();
+    peer.send(&data.open(key(9)).unwrap(), deadline())
+        .await
+        .unwrap();
     timeout(Duration::from_secs(5), entered.notified())
         .await
         .unwrap();

@@ -154,7 +154,7 @@ impl Established {
             return Err(Error::Binding);
         }
         let channel = self.funding.exchange().channel().ok_or(Error::Binding)?;
-        let terms = opening.negotiation().terms();
+        let terms = opening.negotiation().parameters();
         let (me, other) = match opening.role() {
             Role::Initiator => (terms.initiator, terms.responder),
             Role::Responder => (terms.responder, terms.initiator),

@@ -198,11 +198,11 @@ impl Cached {
         let data = opening.negotiation();
         Self {
             role: opening.role(),
-            initiator: routing::Initiator::Exact(data.terms().initiator),
-            responder: data.terms().responder,
+            initiator: routing::Initiator::Exact(data.parameters().initiator),
+            responder: data.parameters().responder,
             connection: opening.connection_options().clone(),
             minimum_depth: data.depth().map(|d| d.value.clone()),
-            lock_period: data.terms().lock_period.clone(),
+            lock_period: data.parameters().lock_period.clone(),
             timeouts,
             report,
         }

@@ -196,7 +196,7 @@ impl Session {
             SignTag::FundingCreated => (signing::Tag::FundingCreated, signing::Source::Signed),
         };
         let opening = exchange.opening();
-        let terms = opening.negotiation().terms();
+        let terms = opening.negotiation().parameters();
         let account = match opening.role() {
             ae_channels::noise::Role::Initiator => terms.initiator,
             ae_channels::noise::Role::Responder => terms.responder,

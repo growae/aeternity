@@ -124,7 +124,11 @@ pub(super) fn preflight(
     if let Some(pending) = exchange.pending() {
         if !bounded_updates(
             pending.updates(),
-            &exchange.opening().negotiation().terms().channel_reserve,
+            &exchange
+                .opening()
+                .negotiation()
+                .parameters()
+                .channel_reserve,
             limits.transaction.rlp.max_input_bytes,
         ) {
             return Err(AsyncError::Execution(Error::Capacity));
