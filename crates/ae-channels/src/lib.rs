@@ -9,6 +9,7 @@ pub mod funding;
 pub mod inband;
 pub mod lifecycle;
 pub mod listener;
+pub mod mutual;
 pub mod noise;
 pub mod opening;
 pub mod options;

@@ -287,6 +287,144 @@ pub(super) async fn run(
         _ => unreachable!(),
     }
 }
+async fn mutual_preparation(
+    handle: &node::Handle,
+    database: &ae_storage::Database,
+    network: &ae_protocol::NetworkProfile,
+    channel: [u8; 32],
+    state: Arc<State>,
+) {
+    use ae_chain::channel::authentication::ClientSigners;
+    use ae_channels::{funding, mutual as core};
+    use ae_node::channels::{
+        inputs,
+        mutual::{self, Error, Input},
+    };
+    let view = database.view().unwrap();
+    let genesis = view.identity().genesis.0;
+    let pinned = view.canonical_key(1).unwrap().unwrap();
+    let height = view
+        .require_header(view.status().tip.unwrap())
+        .unwrap()
+        .common()
+        .height;
+    drop(view);
+    let before = state.serialize(Default::default()).unwrap();
+    let participants = [payer().public_key(), responder().public_key()];
+    let input = Input {
+        channel,
+        account: participants[0],
+        participants,
+        state: state.clone(),
+        options: mutual::Options {
+            ttl: core::Ttl::Undefined,
+            ..Default::default()
+        },
+        block: Block::Hash(pinned),
+    };
+    assert!(matches!(
+        handle
+            .prepare_channel_mutual_close([0xff; 32], input.clone(), Default::default(), deadline())
+            .await,
+        Err(Error::Inputs(inputs::Error::Genesis))
+    ));
+    let held = handle
+        .importer()
+        .unwrap()
+        .service_work_wait(128 << 20)
+        .await
+        .unwrap();
+    assert!(matches!(
+        handle
+            .prepare_channel_mutual_close(
+                genesis,
+                input.clone(),
+                Default::default(),
+                Instant::now() + Duration::from_millis(10)
+            )
+            .await,
+        Err(Error::Inputs(inputs::Error::Timeout))
+    ));
+    drop(held);
+    let request = handle
+        .prepare_channel_mutual_close(genesis, input.clone(), Default::default(), deadline())
+        .await
+        .unwrap();
+    assert_eq!(request.tag, Tag::Shutdown);
+    assert_eq!(request.block_hash(), &pinned.0);
+    assert!(request.updates().is_empty());
+    assert_eq!(request.signed().transaction().view().nonce(), 2.into());
+    assert_eq!(
+        request.signed().transaction().view().ttl(),
+        Some(&(height + 100).into())
+    );
+    let TransactionLeaf::Channel(tx) = request.signed().transaction().leaf() else {
+        panic!("channel close")
+    };
+    let Operation::CloseMutual {
+        channel: actual,
+        from,
+        initiator_amount,
+        responder_amount,
+    } = tx.operation()
+    else {
+        panic!("mutual close")
+    };
+    assert_eq!(actual, &channel);
+    assert_eq!(from.value, participants[0].0);
+    let total = state
+        .balance(participants[0])
+        .unwrap()
+        .unwrap()
+        .add(&state.balance(participants[1]).unwrap().unwrap());
+    assert_eq!(initiator_amount.add(responder_amount).add(tx.fee()), total);
+    handle
+        .verify_channel_client_transaction(
+            genesis,
+            channel,
+            Arc::new(sign(&request, network, true)),
+            ClientSigners::Both(participants),
+            true,
+            Default::default(),
+            deadline(),
+        )
+        .await
+        .unwrap();
+    let mut oversized = input.clone();
+    oversized.options.pricing.fee =
+        Some(ae_types::Unsigned::from_field_bytes(&vec![1; 4097]).unwrap());
+    assert!(matches!(
+        handle
+            .prepare_channel_mutual_close(genesis, oversized, Default::default(), deadline())
+            .await,
+        Err(Error::Capacity)
+    ));
+    let limits = inputs::Limits {
+        create: funding::Limits {
+            transaction_bytes: 1,
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    assert!(matches!(
+        handle
+            .prepare_channel_mutual_close(genesis, input.clone(), limits, deadline())
+            .await,
+        Err(Error::Prepare(core::Error::Funding(
+            funding::Error::Capacity
+        )))
+    ));
+    let mut unavailable = input;
+    unavailable.participants[1] = ae_types::AccountPublicKey([0xff; 32]);
+    assert!(matches!(
+        handle
+            .prepare_channel_mutual_close(genesis, unavailable, Default::default(), deadline())
+            .await,
+        Err(Error::Prepare(core::Error::AccountUnavailable))
+    ));
+    assert_eq!(state.serialize(Default::default()).unwrap(), before);
+}
+
 async fn preparation(
     handle: &node::Handle,
     database: &ae_storage::Database,
@@ -307,6 +445,7 @@ async fn preparation(
         .common()
         .height;
     drop(view);
+    mutual_preparation(handle, database, network, channel, state.clone()).await;
     let input = Input {
         kind: unilateral::Kind::CloseSolo,
         channel,

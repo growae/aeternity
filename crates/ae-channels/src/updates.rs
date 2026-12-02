@@ -8,6 +8,7 @@ pub mod flow;
 pub enum Error {
     NotOffchain,
     NotSettle,
+    NotCloseMutual,
     ChannelId,
     WrongRound,
     StateHash,
@@ -145,6 +146,7 @@ impl Error {
     pub fn native(self) -> &'static str {
         match self {
             Self::NotSettle => "not_settle_tx",
+            Self::NotCloseMutual => "not_close_mutual_tx",
             Self::NotOffchain => "not_offchain_tx",
             Self::ChannelId => "different_channel_id",
             Self::WrongRound => "wrong_round",

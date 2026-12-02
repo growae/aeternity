@@ -174,6 +174,19 @@ pub(crate) fn priced(
     limits: Limits,
     build: impl Fn(Unsigned) -> Result<Transaction, Error>,
 ) -> Result<Transaction, Error> {
+    let transaction = price(options, context, limits, build)?;
+    check_fee(&transaction, context)?;
+    Ok(transaction)
+}
+
+// Mutual close prices the original balances, deducts the resulting fee, then
+// checks the minimum against the smaller final transaction.
+pub(crate) fn price(
+    options: &Options,
+    context: &Context,
+    limits: Limits,
+    build: impl Fn(Unsigned) -> Result<Transaction, Error>,
+) -> Result<Transaction, Error> {
     let preset = options
         .fee
         .as_ref()
@@ -220,6 +233,10 @@ pub(crate) fn priced(
             }
         }
     };
+    Ok(transaction)
+}
+
+pub(crate) fn check_fee(transaction: &Transaction, context: &Context) -> Result<(), Error> {
     let minimum = transaction
         .view()
         .pricing(&context.pinned_height, context.pinned_protocol)
@@ -227,7 +244,7 @@ pub(crate) fn priced(
     if minimum > number(transaction.view().fee()) {
         return Err(Error::TooLowFee);
     }
-    Ok(transaction)
+    Ok(())
 }
 
 impl opening::Accepted {

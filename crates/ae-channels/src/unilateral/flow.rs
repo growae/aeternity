@@ -48,6 +48,20 @@ pub fn is_solo(signed: &Signed) -> bool {
 // Native settlement comparison has no round/hash, and deliberately does not
 // compare fees, nonce, TTL or final balances. The pool checks transaction validity.
 pub fn expected_settle(signed: &Signed, channel: [u8; 32]) -> Result<(), Error> {
+    expected_close(
+        signed,
+        channel,
+        TransactionKind::ChannelSettle,
+        Error::NotSettle,
+    )
+}
+
+pub(crate) fn expected_close(
+    signed: &Signed,
+    channel: [u8; 32],
+    kind: TransactionKind,
+    wrong_kind: Error,
+) -> Result<(), Error> {
     if inner(signed).layer().is_some() {
         return Err(Error::UndefinedCallback);
     }
@@ -82,8 +96,13 @@ pub fn expected_settle(signed: &Signed, channel: [u8; 32]) -> Result<(), Error> 
         return Err(Error::ChannelId);
     }
     match tx.operation() {
-        Operation::Settle { .. } => Ok(()),
-        Operation::CloseMutual { .. } => Err(Error::NotSettle),
+        Operation::Settle { .. } | Operation::CloseMutual { .. } => {
+            if inner(signed).kind() == kind {
+                Ok(())
+            } else {
+                Err(wrong_kind)
+            }
+        }
         Operation::CloseSolo { .. } | Operation::Slash { .. } | Operation::SnapshotSolo { .. } => {
             Err(Error::UndefinedCallback)
         }
