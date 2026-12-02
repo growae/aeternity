@@ -148,6 +148,7 @@ pub enum Error {
     Funding(Box<AsyncError<funding::CompletionError>>),
     Signing(signing::Error),
     Presence(super::signing::Error),
+    Codec(ae_channels::codec::Error),
     Signature(Box<AsyncError<super::authentication::Error>>),
 }
 impl From<core::Error> for Error {
@@ -182,7 +183,7 @@ impl Receiver {
 }
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Logged {
-    pub entry: Entry<Arc<Report<Payload>>>,
+    pub entry: Entry<Arc<HistoryValue>>,
     bytes: usize,
 }
 struct Up {
@@ -453,6 +454,7 @@ impl Session {
         if weight > MESSAGE {
             return Err(Error::Capacity);
         }
+        let report = Arc::new(report);
         let now = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .unwrap_or_default();
@@ -465,7 +467,7 @@ impl Session {
                     (now.as_secs() % 1_000_000) as u32,
                     now.subsec_micros(),
                 ),
-                value: Arc::new(report),
+                value: Arc::new(HistoryValue::Report(report.clone())),
             },
             bytes: weight,
         };
@@ -492,7 +494,7 @@ impl Session {
             match reserved {
                 Ok(slot) => {
                     slot.send(Received {
-                        message: logged.entry.value,
+                        message: report,
                         _bytes: bytes,
                     });
                     sent = true;
@@ -813,6 +815,8 @@ pub(super) fn signed_payload(signed: &SignedTransaction<Transaction>) -> Result<
     Ok(Payload::Signed(raw.into()))
 }
 
+mod history;
+pub use history::{Direction, Event, HistoryValue, PeerMessage};
 mod requests;
 #[cfg(test)]
 mod tests;

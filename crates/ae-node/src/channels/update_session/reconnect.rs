@@ -15,6 +15,7 @@ enum Stage {
     Publish,
     Cache,
     Complete,
+    ErrorLog,
     ErrorReport,
     ErrorSend,
     Failed,
@@ -141,6 +142,23 @@ impl Session {
                             {
                                 return Err(Error::Binding);
                             }
+                            let logged = self
+                                .established
+                                .reports
+                                .prepare_peer(
+                                    client::Direction::Received,
+                                    &self
+                                        .reconnect
+                                        .as_ref()
+                                        .unwrap()
+                                        .first
+                                        .as_ref()
+                                        .unwrap()
+                                        .message()
+                                        .map_err(Error::Codec)?,
+                                )
+                                .map_err(|e| Error::Client(Box::new(e)))?;
+                            self.established.reports.commit_history(logged);
                             let p = self.reconnect.as_mut().unwrap();
                             p.first = None;
                             p.stage = Stage::Report;
@@ -149,7 +167,7 @@ impl Session {
                             let p = self.reconnect.as_mut().unwrap();
                             p.failure = Some(reason);
                             p.first = None;
-                            p.stage = Stage::ErrorReport;
+                            p.stage = Stage::ErrorLog;
                         }
                         Err(error) => return Err(Error::Reestablish(Box::new(error))),
                     }
@@ -178,21 +196,25 @@ impl Session {
                             .map_err(|_| Error::Binding)?
                             .1
                             .encode();
+                        let message = codec::Message::ChannelReestablishAck(codec::Reestablish {
+                            chain_hash: &self.genesis,
+                            channel_id: &self.channel,
+                            tx: &raw,
+                        });
+                        let logged = self
+                            .established
+                            .reports
+                            .prepare_peer(client::Direction::Sent, &message)
+                            .map_err(|e| Error::Client(Box::new(e)))?;
                         let ticket = self
                             .established
                             .funding
                             .exchange()
                             .opening()
                             .sender()
-                            .try_send(
-                                &codec::Message::ChannelReestablishAck(codec::Reestablish {
-                                    chain_hash: &self.genesis,
-                                    channel_id: &self.channel,
-                                    tx: &raw,
-                                }),
-                                deadline,
-                            )
+                            .try_send(&message, deadline)
                             .map_err(Error::Peer)?;
+                        self.established.reports.commit_history(logged);
                         self.reconnect.as_mut().unwrap().sending = Some(Box::pin(ticket.wait()));
                     }
                     let result = tokio::time::timeout_at(
@@ -248,6 +270,14 @@ impl Session {
                 Stage::Complete => {
                     self.reconnect = None;
                     return Ok(());
+                }
+                Stage::ErrorLog => {
+                    let reason = self.reconnect.as_ref().unwrap().failure.unwrap();
+                    self.established
+                        .reports
+                        .log_close_error(reason)
+                        .map_err(|e| Error::Client(Box::new(e)))?;
+                    self.reconnect.as_mut().unwrap().stage = Stage::ErrorReport;
                 }
                 Stage::ErrorReport => {
                     let reason = self.reconnect.as_ref().unwrap().failure.unwrap();

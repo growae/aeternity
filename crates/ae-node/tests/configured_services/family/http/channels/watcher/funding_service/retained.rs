@@ -237,10 +237,12 @@ pub(super) async fn run(
         }
         reconnect::reports(&mut ac, &raw).await;
         reconnect::reports(&mut bc, &raw).await;
-        let a = reconnect::connected(&mut ar).await;
+        let mut a = reconnect::connected(&mut ar).await;
         update_service::open(&b.handle, 1).await;
         assert!(b.handle.status().peer_connected && b.handle.status().connected);
-        let b = take(b).await;
+        let mut b = take(b).await;
+        reconnect::history::check(&mut a, "restart_initiator", binding, &raw);
+        reconnect::history::check(&mut b, "retained_open", binding, &raw);
         assert!(b.cache().authenticate(bt, deadline()).await.unwrap());
         assert!(Arc::ptr_eq(&b.state(), &initial));
         let (a, b) = updates::run(
@@ -341,7 +343,10 @@ pub(super) async fn run(
                 bc.recv(Instant::now() + Duration::from_millis(10)).await,
                 Err(ae_node::channels::client::Error::Timeout)
             ));
-            let b = take(b).await;
+            let mut b = take(b).await;
+            if matches!(case, Case::Closing) {
+                reconnect::history::check(&mut b, "retained_closing", binding, &raw);
+            }
             assert_eq!(
                 b.phase(),
                 if matches!(case, Case::Closing) {

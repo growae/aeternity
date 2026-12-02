@@ -140,6 +140,36 @@ pub enum Message<'a> {
 }
 
 impl Message<'_> {
+    pub fn name(&self) -> &'static str {
+        match self {
+            Self::ChannelOpen(_) => "channel_open",
+            Self::ChannelAccept(_) => "channel_accept",
+            Self::ChannelReestablish(_) => "channel_reestablish",
+            Self::ChannelReestablishAck(_) => "channel_reest_ack",
+            Self::FundingCreated(_) => "funding_created",
+            Self::FundingSigned(_) => "funding_signed",
+            Self::FundingLocked { .. } => "funding_locked",
+            Self::Update(_) => "update",
+            Self::UpdateAck(_) => "update_ack",
+            Self::UpdateError(_) => "update_error",
+            Self::DepositCreated(_) => "deposit_created",
+            Self::DepositSigned(_) => "deposit_signed",
+            Self::DepositLocked(_) => "deposit_locked",
+            Self::DepositError(_) => "deposit_error",
+            Self::WithdrawCreated(_) => "withdraw_created",
+            Self::WithdrawSigned(_) => "withdraw_signed",
+            Self::WithdrawLocked(_) => "withdraw_locked",
+            Self::WithdrawError(_) => "withdraw_error",
+            Self::Leave { .. } => "leave",
+            Self::LeaveAck { .. } => "leave_ack",
+            Self::Inband { .. } => "inband_msg",
+            Self::Error(_) => "error",
+            Self::Shutdown(_) => "shutdown",
+            Self::ShutdownAck(_) => "shutdown_ack",
+            Self::ShutdownError(_) => "shutdown_error",
+        }
+    }
+
     pub fn tag(&self) -> u8 {
         match self {
             Self::ChannelOpen(_) => 1,

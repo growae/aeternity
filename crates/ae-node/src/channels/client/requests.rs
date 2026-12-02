@@ -118,7 +118,7 @@ impl Session {
                     (now.as_secs() % 1_000_000) as u32,
                     now.subsec_micros(),
                 ),
-                value: envelope.clone(),
+                value: Arc::new(HistoryValue::Report(envelope.clone())),
             },
             bytes: weight,
         };

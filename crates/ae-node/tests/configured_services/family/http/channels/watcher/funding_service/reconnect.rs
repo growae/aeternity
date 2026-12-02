@@ -9,6 +9,8 @@ use ae_node::channels::{
     reconnect::{self as owner, Peer},
     recovery as replay,
 };
+#[path = "reconnect/history.rs"]
+pub(super) mod history;
 
 #[derive(Clone, Copy)]
 pub(super) enum Case {
@@ -293,7 +295,11 @@ pub(super) async fn run(
                 );
             }
         }
-        let (a, b) = tokio::join!(connected(&mut ar), connected(&mut br));
+        let (mut a, mut b) = tokio::join!(connected(&mut ar), connected(&mut br));
+        if !matches!(case, Case::Gap) {
+            history::check(&mut a, "restart_initiator", binding, &raw);
+            history::check(&mut b, "restart_responder", binding, &raw);
+        }
         for (session, token) in [(&a, at), (&b, bt)] {
             assert_eq!(
                 session.phase(),

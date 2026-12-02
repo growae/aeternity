@@ -255,6 +255,7 @@ fn all_native_peer_messages_encoding_decoding_and_canonicalization() {
     for (i, (row, result)) in enc.iter().zip(results).enumerate() {
         let body = Body::new(&row["message"]);
         let m = body.message(row["kind"].as_str().unwrap());
+        assert_eq!(m.name(), row["kind"].as_str().unwrap());
         let label = format!("encoding {i} {}", row["kind"]);
         check_encode(&m, result, &label);
         if let Some(bytes) = result.get("ok") {

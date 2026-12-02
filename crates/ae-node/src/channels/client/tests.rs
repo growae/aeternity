@@ -144,9 +144,10 @@ async fn signing_bypasses_report_flags_and_defers_delivery_without_relogging() {
     assert!(receiver.0.try_recv().is_err());
     let log = session.history(10, Some(&["req".into()]), Some(&["sign".into()]));
     assert_eq!(log.len(), 1);
-    assert_eq!(log[0].entry.value.kind, core::Kind::Sign);
-    assert_eq!(log[0].entry.value.channel, Some([3; 32]));
-    assert!(log[0].entry.value.fsm_id.is_none());
+    let report = log[0].entry.value.as_report().unwrap();
+    assert_eq!(report.kind, core::Kind::Sign);
+    assert_eq!(report.channel, Some([3; 32]));
+    assert!(report.fsm_id.is_none());
     assert!(matches!(
         stage(&mut session, Source::Unsigned, false),
         Err(Error::Pending)

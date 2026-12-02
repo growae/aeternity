@@ -549,6 +549,25 @@ impl Session {
                     {
                         return Err(Error::Binding);
                     }
+                    let logged = recovered
+                        .restored
+                        .reports
+                        .prepare_peer(
+                            client::Direction::Received,
+                            &self
+                                .frame
+                                .as_ref()
+                                .unwrap()
+                                .message()
+                                .map_err(Error::Codec)?,
+                        )
+                        .map_err(|e| Error::Client(Box::new(e)))?;
+                    self.recovered
+                        .as_mut()
+                        .unwrap()
+                        .restored
+                        .reports
+                        .commit_history(logged);
                     self.validated = Some(checked);
                     self.frame = None;
                     self.stage = Stage::Report;
@@ -706,6 +725,11 @@ impl Session {
             } else {
                 codec::Message::ChannelReestablishAck(body)
             };
+            let logged = recovered
+                .restored
+                .reports
+                .prepare_peer(client::Direction::Sent, &message)
+                .map_err(|e| Error::Client(Box::new(e)))?;
             let ticket = self
                 .transport
                 .as_ref()
@@ -713,6 +737,12 @@ impl Session {
                 .sender()
                 .try_send(&message, deadline)
                 .map_err(Error::Peer)?;
+            self.recovered
+                .as_mut()
+                .unwrap()
+                .restored
+                .reports
+                .commit_history(logged);
             self.sending = Some(Box::pin(ticket.wait()));
         }
         let result = timeout_at(deadline, self.sending.as_mut().unwrap())

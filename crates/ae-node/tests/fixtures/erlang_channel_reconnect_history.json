@@ -1,0 +1,55 @@
+{
+  "restart_initiator": {
+    "from": "reestablish_init",
+    "mode": "restart",
+    "last": "undefined",
+    "closing": false,
+    "update_reports": true,
+    "log_tags": [
+      "update",
+      "info",
+      "info",
+      "channel_reest_ack"
+    ]
+  },
+  "restart_responder": {
+    "from": "awaiting_reestablish",
+    "mode": "restart",
+    "last": "undefined",
+    "closing": false,
+    "update_reports": true,
+    "log_tags": [
+      "update",
+      "info",
+      "channel_reest_ack",
+      "info",
+      "channel_reestablish"
+    ]
+  },
+  "retained_open": {
+    "from": "awaiting_reestablish",
+    "mode": "remain",
+    "last": 1,
+    "closing": false,
+    "update_reports": true,
+    "log_tags": [
+      "update",
+      "info",
+      "channel_reest_ack",
+      "info",
+      "channel_reestablish"
+    ]
+  },
+  "retained_closing": {
+    "from": "channel_closing",
+    "mode": "remain",
+    "last": 1,
+    "closing": true,
+    "update_reports": true,
+    "log_tags": [
+      "channel_reest_ack",
+      "info",
+      "channel_reestablish"
+    ]
+  }
+}

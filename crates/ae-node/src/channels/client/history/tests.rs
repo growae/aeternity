@@ -1,0 +1,146 @@
+use super::*;
+
+#[tokio::test]
+async fn peer_and_event_history_remains_distinct_from_client_reports() {
+    let (mut session, mut receiver) = Session::new(Policy::default(), None).unwrap();
+    session.policy.flags.set("info", false).unwrap();
+    let deadline = Instant::now() + std::time::Duration::from_secs(1);
+    assert!(
+        !session
+            .report("info", Payload::Info("disabled".into()), None, deadline)
+            .await
+            .unwrap()
+    );
+    let raw = vec![7; 512];
+    let message = codec::Message::ChannelReestablishAck(codec::Reestablish {
+        chain_hash: &[1; 32],
+        channel_id: &[2; 32],
+        tx: &raw,
+    });
+    let encoded = message.encode(Default::default()).unwrap();
+    let prepared = session.prepare_peer(Direction::Sent, &message).unwrap();
+    assert!(session.history(100, None, None).is_empty());
+    session.commit_history(prepared);
+    let prepared = session.prepare_peer(Direction::Received, &message).unwrap();
+    session.commit_history(prepared);
+    drop(raw);
+    session.log_close_error("chain_hash_mismatch").unwrap();
+    session
+        .report(
+            "error",
+            Payload::Info("chain_hash_mismatch".into()),
+            None,
+            deadline,
+        )
+        .await
+        .unwrap();
+    let delivered = receiver.recv(deadline).await.unwrap();
+    assert_eq!(delivered.message.tag, "error");
+    assert!(receiver.0.try_recv().is_err());
+    let log = session.history(100, None, None);
+    assert_eq!(
+        log.iter()
+            .map(|l| (l.entry.operation.as_str(), l.entry.tag.as_str()))
+            .collect::<Vec<_>>(),
+        [
+            ("rpt", "error"),
+            ("evt", "close"),
+            ("rcv", "channel_reest_ack"),
+            ("snd", "channel_reest_ack")
+        ]
+    );
+    assert!(Arc::ptr_eq(
+        log[0].entry.value.as_report().unwrap(),
+        &delivered.message
+    ));
+    assert_eq!(
+        *log[1].entry.value,
+        HistoryValue::Event(Event::CloseError("chain_hash_mismatch".into()))
+    );
+    for entry in &log[2..] {
+        let HistoryValue::Peer(peer) = entry.entry.value.as_ref() else {
+            panic!("peer history");
+        };
+        assert_eq!(peer.encoded(), encoded);
+        assert!(
+            matches!(peer.message().unwrap(), codec::Message::ChannelReestablishAck(m) if m.tx == vec![7;512])
+        );
+        assert!(entry.entry.value.as_report().is_none());
+    }
+    assert_eq!(
+        session
+            .history(
+                -1,
+                Some(&["snd".into(), "rcv".into()]),
+                Some(&["channel_reest_ack".into()])
+            )
+            .len(),
+        1
+    );
+    assert!(
+        session
+            .history(
+                100,
+                Some(&["rpt".into()]),
+                Some(&["channel_reest_ack".into()])
+            )
+            .is_empty()
+    );
+}
+
+#[tokio::test]
+async fn rejected_or_abandoned_history_preparation_has_no_side_effects() {
+    let (mut session, mut receiver) = Session::new(
+        Policy {
+            log_keep: 64,
+            ..Default::default()
+        },
+        None,
+    )
+    .unwrap();
+    let message = codec::Message::Leave {
+        channel_id: &[3; 32],
+    };
+    drop(session.prepare_peer(Direction::Sent, &message).unwrap());
+    assert!(session.history(100, None, None).is_empty());
+    let huge = vec![0; MESSAGE];
+    let oversized = codec::Message::ChannelReestablish(codec::Reestablish {
+        chain_hash: &[1; 32],
+        channel_id: &[2; 32],
+        tx: &huge,
+    });
+    assert!(matches!(
+        session.prepare_peer(Direction::Received, &oversized),
+        Err(Error::Codec(codec::Error::ResourceLimit))
+    ));
+    assert!(session.history(100, None, None).is_empty());
+    for i in 0..BYTES / MESSAGE {
+        let reason = char::from(b'a' + i as u8).to_string().repeat(MESSAGE - 256);
+        session.log_close_error(&reason).unwrap();
+    }
+    let before = session
+        .history(100, None, None)
+        .into_iter()
+        .cloned()
+        .collect::<Vec<_>>();
+    assert!(matches!(
+        session.prepare_peer(Direction::Sent, &message),
+        Err(Error::Capacity)
+    ));
+    assert!(matches!(
+        session.log_close_error("overflow"),
+        Err(Error::Capacity)
+    ));
+    let deadline = Instant::now() + std::time::Duration::from_secs(1);
+    assert!(matches!(
+        session
+            .report("info", Payload::Info("overflow".into()), None, deadline)
+            .await,
+        Err(Error::Capacity)
+    ));
+    assert_eq!(
+        session.history(100, None, None),
+        before.iter().collect::<Vec<_>>()
+    );
+    assert!(receiver.0.try_recv().is_err());
+}
