@@ -1,0 +1,114 @@
+use super::*;
+
+// A live transport whose opening messages have not yet been validated. This
+// lets an enclosing owner report/log each original callback before handoff.
+pub struct Pending {
+    pub(super) channel: Accepted,
+    pub(super) first: Option<Received>,
+    pub(super) checked: bool,
+    pub(super) deadline: Instant,
+    pub(super) maximum: usize,
+}
+impl Pending {
+    pub fn sender(&self) -> session::Sender {
+        self.channel.sender()
+    }
+    pub fn temporary_id(&self) -> Option<[u8; 32]> {
+        self.channel.data.temporary_id()
+    }
+    pub fn open(&mut self, temporary: [u8; 32]) -> Result<Message<'_>, Error> {
+        if self.channel.role != noise::Role::Initiator || self.checked {
+            return Err(Error::Protocol);
+        }
+        self.channel.data.open(temporary)
+    }
+    pub fn accept(&self) -> Result<Message<'_>, Error> {
+        if self.channel.role != noise::Role::Responder || !self.checked {
+            return Err(Error::Protocol);
+        }
+        self.channel.data.accept()
+    }
+    pub fn check_open(&mut self, message: &codec::Open<'_>) -> Result<(), Error> {
+        if self.channel.role != noise::Role::Responder || self.checked {
+            return Err(Error::Protocol);
+        }
+        self.channel.data.receive_open(message)?;
+        self.checked = true;
+        Ok(())
+    }
+    pub fn check_accept(&mut self, message: &codec::Accept<'_>) -> Result<(), Error> {
+        if self.channel.role != noise::Role::Initiator || self.checked {
+            return Err(Error::Protocol);
+        }
+        self.channel.data.receive_accept(message)?;
+        self.checked = true;
+        Ok(())
+    }
+    pub async fn receive(&mut self) -> Option<Received> {
+        if let Some(first) = self.first.take() {
+            Some(first)
+        } else {
+            self.channel.session.receive().await
+        }
+    }
+    pub fn postpone(&mut self, frame: Received) -> Result<(), Error> {
+        if self.channel.postponed.len() >= self.maximum {
+            return Err(Error::Capacity);
+        }
+        self.channel.postponed.push_back(frame);
+        Ok(())
+    }
+    pub fn finish(self) -> Result<Accepted, Error> {
+        if !self.checked {
+            return Err(Error::Protocol);
+        }
+        Ok(self.channel)
+    }
+}
+
+pub async fn connect(
+    address: SocketAddr,
+    setup: Setup,
+    admission: &admission::Admission,
+    budget: Budget,
+    config: Config,
+    deadline: Instant,
+) -> Result<Pending, Error> {
+    let owner = admit(admission)?;
+    config.validate()?;
+    let data = Negotiation::new(setup, noise::Role::Initiator)?;
+    let connect_deadline = until(config.connect_timeout, deadline);
+    let socket = timeout_at(connect_deadline, TcpStream::connect(address))
+        .await
+        .map_err(|_| Error::Timeout)?
+        .map_err(Error::Io)?;
+    let connection = Connection::handshake(
+        socket,
+        noise::Role::Initiator,
+        &config.prologue,
+        config.codec,
+        connect_deadline,
+    )
+    .await
+    .map_err(Error::Connection)?;
+    let session = Session::spawn(connection, budget, config.session).map_err(Error::Session)?;
+    Ok(Pending {
+        first: None,
+        checked: false,
+        deadline,
+        maximum: config.postponed_messages,
+        channel: Accepted {
+            session,
+            data,
+            postponed: VecDeque::new(),
+            role: noise::Role::Initiator,
+            connection_options: crate::options::Connection::for_socket(
+                address,
+                noise::Role::Initiator,
+                &config.prologue,
+            ),
+            _listener: None,
+            _admission: owner,
+        },
+    })
+}

@@ -19,6 +19,8 @@ use tokio::{
     net::TcpStream,
     time::{Instant, timeout_at},
 };
+mod pending;
+pub use pending::{Pending, connect as connect_pending};
 pub mod reconnect;
 
 #[derive(Debug)]
@@ -422,75 +424,43 @@ pub async fn connect(
     config: Config,
     deadline: Instant,
 ) -> Result<Accepted, Error> {
-    let owner = admit(admission)?;
-    config.validate()?;
-    let mut data = Negotiation::new(setup, noise::Role::Initiator)?;
-    let connect_deadline = until(config.connect_timeout, deadline);
-    let socket = timeout_at(connect_deadline, TcpStream::connect(address))
-        .await
-        .map_err(|_| Error::Timeout)?
-        .map_err(Error::Io)?;
-    let connection = Connection::handshake(
-        socket,
-        noise::Role::Initiator,
-        &config.prologue,
-        config.codec,
-        connect_deadline,
-    )
-    .await
-    .map_err(Error::Connection)?;
-    let mut session = Session::spawn(connection, budget, config.session).map_err(Error::Session)?;
+    let mut pending =
+        connect_pending(address, setup, admission, budget, config.clone(), deadline).await?;
     let mut event_deadline = until(config.accept_timeout, deadline);
-    session
+    pending
         .sender()
-        .try_send(&data.open(temporary)?, event_deadline)
+        .try_send(&pending.open(temporary)?, event_deadline)
         .map_err(Error::Session)?
         .wait()
         .await
         .map_err(Error::Session)?;
-    let mut postponed = VecDeque::new();
     loop {
-        let frame = timeout_at(event_deadline, session.receive())
+        let frame = timeout_at(event_deadline, pending.receive())
             .await
             .map_err(|_| Error::Timeout)?
             .ok_or(Error::Closed)?;
         match frame.message().map_err(Error::Codec)? {
             Message::ChannelAccept(message) => {
-                if let Err(error) = data.receive_accept(&message) {
+                if let Err(error) = pending.check_accept(&message) {
                     if matches!(error, Error::ChainHashMismatch) {
                         let message = Message::Error(codec::Data {
                             channel_id: &temporary,
                             data: b"chain_hash_mismatch",
                         });
-                        if let Ok(ticket) = session.sender().try_send(&message, event_deadline) {
+                        if let Ok(ticket) = pending.sender().try_send(&message, event_deadline) {
                             let _ = ticket.wait().await;
                         }
                     }
                     return Err(error);
                 }
                 drop(frame);
-                return Ok(Accepted {
-                    session,
-                    data,
-                    postponed,
-                    role: noise::Role::Initiator,
-                    connection_options: crate::options::Connection::for_socket(
-                        address,
-                        noise::Role::Initiator,
-                        &config.prologue,
-                    ),
-                    _listener: None,
-                    _admission: owner,
-                });
+                return pending.finish();
             }
             // on_chain_id is undefined during opening, so every wire in-band
             // message fails the native channel-ID check and is ignored.
             Message::Inband { .. } => {}
             _ => {
-                if postponed.len() >= config.postponed_messages {
-                    return Err(Error::Capacity);
-                }
-                postponed.push_back(frame);
+                pending.postpone(frame)?;
             }
         }
         event_deadline = until(config.accept_timeout, deadline);
@@ -546,26 +516,66 @@ impl Responder {
     pub fn local_addr(&self) -> SocketAddr {
         self.lease.local_addr()
     }
-    pub async fn wait<F, Fut>(
+    pub fn chain_hash(&self) -> [u8; 32] {
+        self.setup.chain_hash
+    }
+    // The caller owns idle/event timers; each attachment attempt still has a
+    // bounded lookup/handoff budget and retains all listener/admission guards.
+    pub async fn attach<F, Fut>(self, account_exists: F) -> Result<Pending, Error>
+    where
+        F: FnMut([u8; 32]) -> Fut,
+        Fut: Future<Output = Result<bool, Error>>,
+    {
+        self.wait_pending(account_exists, None).await
+    }
+    pub async fn wait<F, Fut>(self, account_exists: F, deadline: Instant) -> Result<Accepted, Error>
+    where
+        F: FnMut([u8; 32]) -> Fut,
+        Fut: Future<Output = Result<bool, Error>>,
+    {
+        let mut pending = self.wait_pending(account_exists, Some(deadline)).await?;
+        let frame = pending.receive().await.ok_or(Error::Closed)?;
+        let Message::ChannelOpen(open) = frame.message().map_err(Error::Codec)? else {
+            return Err(Error::Protocol);
+        };
+        pending.check_open(&open)?;
+        drop(frame);
+        pending
+            .sender()
+            .try_send(&pending.accept()?, pending.deadline)
+            .map_err(Error::Session)?
+            .wait()
+            .await
+            .map_err(Error::Session)?;
+        pending.finish()
+    }
+    async fn wait_pending<F, Fut>(
         mut self,
         mut account_exists: F,
-        deadline: Instant,
-    ) -> Result<Accepted, Error>
+        deadline: Option<Instant>,
+    ) -> Result<Pending, Error>
     where
         F: FnMut([u8; 32]) -> Fut,
         Fut: Future<Output = Result<bool, Error>>,
     {
         loop {
-            let event_deadline = until(self.config.idle_timeout, deadline);
+            let idle_deadline = deadline.map(|until_at| until(self.config.idle_timeout, until_at));
             let request = tokio::select! {
                 _=self.lease.closed()=>return Err(Error::Closed),
-                request=timeout_at(event_deadline,self.registration.receive())=>match request {
+                request=async {
+                    match idle_deadline {
+                        Some(end) => timeout_at(end,self.registration.receive()).await,
+                        None => Ok(self.registration.receive().await),
+                    }
+                }=>match request {
                     Ok(Some(request))=>request,
                     Ok(None)=>return Err(Error::Closed),
-                    Err(_) if self.config.keep_running && Instant::now()<deadline=>continue,
+                    Err(_) if self.config.keep_running && deadline.is_some_and(|d| Instant::now()<d)=>continue,
                     Err(_)=>return Err(Error::Timeout),
                 }
             };
+            let event_deadline =
+                idle_deadline.unwrap_or_else(|| Instant::now() + self.config.connect_timeout);
             let attachment =
                 match check_attachment(self.initiator, self.setup.terms.responder, request.query())
                 {
@@ -595,35 +605,28 @@ impl Responder {
             .await
             .map_err(|_| Error::Timeout)?
             .map_err(Error::Routing)?;
-            let mut data = match self.data.take() {
+            let data = match self.data.take() {
                 Some(data) => data,
                 None => Negotiation::new(self.setup, noise::Role::Responder)?,
             };
-            let Message::ChannelOpen(open) = attached.first.message().map_err(Error::Codec)? else {
-                return Err(Error::Protocol);
-            };
-            data.receive_open(&open)?;
-            drop(attached.first);
-            attached
-                .session
-                .sender()
-                .try_send(&data.accept()?, event_deadline)
-                .map_err(Error::Session)?
-                .wait()
-                .await
-                .map_err(Error::Session)?;
-            return Ok(Accepted {
-                session: attached.session,
-                data,
-                postponed: VecDeque::new(),
-                role: noise::Role::Responder,
-                connection_options: crate::options::Connection::for_socket(
-                    self.lease.local_addr(),
-                    noise::Role::Responder,
-                    self.lease.prologue(),
-                ),
-                _listener: Some(self.lease),
-                _admission: self.owner,
+            return Ok(Pending {
+                first: Some(attached.first),
+                checked: false,
+                deadline: event_deadline,
+                maximum: self.config.postponed_messages,
+                channel: Accepted {
+                    session: attached.session,
+                    data,
+                    postponed: VecDeque::new(),
+                    role: noise::Role::Responder,
+                    connection_options: crate::options::Connection::for_socket(
+                        self.lease.local_addr(),
+                        noise::Role::Responder,
+                        self.lease.prologue(),
+                    ),
+                    _listener: Some(self.lease),
+                    _admission: self.owner,
+                },
             });
         }
     }

@@ -11,6 +11,8 @@ mod history;
 mod leave;
 #[path = "funding_service/mutual.rs"]
 mod mutual;
+#[path = "funding_service/opening_service.rs"]
+mod opening_service;
 #[path = "funding_service/reconnect.rs"]
 mod reconnect;
 #[path = "funding_service/recovery.rs"]
@@ -83,6 +85,7 @@ enum Case {
     Complete,
     FundingHistoryBackpressure,
     FundingTimer(timers::Case),
+    Opening(opening_service::Case),
     UpdateTimeout,
     ChainEvents,
     ForceProgress,
@@ -382,7 +385,11 @@ async fn run(case: Case) {
     .unwrap();
     let listener = opening::Responder::listen(
         "127.0.0.1:0".parse().unwrap(),
-        Initiator::Exact(payer().public_key().0),
+        if matches!(case, Case::Opening(opening_service::Case::Wildcard)) {
+            Initiator::Any
+        } else {
+            Initiator::Exact(payer().public_key().0)
+        },
         setup.clone(),
         &admission,
         &manager.handle(),
@@ -390,6 +397,32 @@ async fn run(case: Case) {
         Default::default(),
     )
     .unwrap();
+    if let Case::Opening(which) = case {
+        opening_service::run(
+            which,
+            &handle,
+            &network,
+            opening_service::Input {
+                listener,
+                setup,
+                admission: admission.clone(),
+                budget,
+            },
+        )
+        .await;
+        manager.shutdown().await;
+        within(async {
+            while admission.admitted().unwrap() != 0 {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await;
+        handle.request_shutdown();
+        let stopped = running.wait().await.unwrap().status();
+        assert!(stopped.joined && stopped.failure.is_none(), "{stopped:?}");
+        assert_eq!(handle.channel_watch_count(), 0);
+        return;
+    }
     let (initiator, responder) = tokio::join!(
         opening::connect(
             listener.local_addr(),

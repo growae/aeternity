@@ -90,6 +90,65 @@ pub(super) struct Inputs {
 }
 
 impl runtime::Handle {
+    pub(super) async fn channel_account_exists(
+        &self,
+        genesis: [u8; 32],
+        account: AccountPublicKey,
+        limits: Limits,
+        deadline: Instant,
+    ) -> Result<bool, Error> {
+        if deadline <= Instant::now() {
+            return Err(Error::Timeout);
+        }
+        let weight = limits.weight()?;
+        let parent = self.clone().without_http();
+        let bound = parent.information.channel_watches.clone();
+        if genesis != bound.identity.genesis.0 {
+            return Err(Error::Genesis);
+        }
+        let importer = parent
+            .importer()
+            .ok_or(Error::Node(watch::Error::Unavailable))?;
+        let expected = Arc::downgrade(&importer);
+        watch::live(&parent, &expected).map_err(Error::Node)?;
+        let database = bound
+            .database
+            .upgrade()
+            .ok_or(Error::Node(watch::Error::Unavailable))?;
+        let work = timeout_at(deadline, importer.service_work_wait(weight))
+            .await
+            .map_err(|_| Error::Timeout)?
+            .map_err(|e| Error::Node(watch::Error::Importer(e)))?;
+        let pending = work
+            .submit(move || {
+                let view = database
+                    .view()
+                    .map_err(|e| Error::Node(watch::Error::Storage(e)))?;
+                if view.identity() != &bound.identity {
+                    return Err(Error::Node(watch::Error::Unavailable));
+                }
+                match preparation::Reader::new(&view, limits.reads)
+                    .map_err(Error::Read)?
+                    .account(account)
+                {
+                    Ok(_) => Ok(true),
+                    Err(preparation::Error::Account(ae_chain::account::Error::AccountNotFound)) => {
+                        Ok(false)
+                    }
+                    Err(error) => Err(Error::Read(error)),
+                }
+            })
+            .map_err(|e| Error::Node(watch::Error::Importer(e)))?;
+        let exists = timeout_at(deadline, pending.wait())
+            .await
+            .map_err(|_| Error::Timeout)?
+            .map_err(|e| Error::Node(watch::Error::Importer(e)))??;
+        watch::live(&parent, &expected).map_err(Error::Node)?;
+        if deadline <= Instant::now() {
+            return Err(Error::Timeout);
+        }
+        Ok(exists)
+    }
     pub async fn prepare_channel_create(
         &self,
         opening: &Accepted,

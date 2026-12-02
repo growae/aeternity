@@ -1,4 +1,4 @@
-// Owned accepted-to-open service. Later channel phases receive every live
+// Owned opening/funding service. Later channel phases receive every live
 // resource in Established; dropping a pending wait does not stop this task.
 use super::{authentication, cache, client, execution, funding, inputs, watch, watcher};
 use crate::runtime;
@@ -26,6 +26,8 @@ const COMMAND_BYTES: usize = 16 << 20;
 #[cfg(test)]
 mod tests;
 
+pub mod opening;
+
 #[derive(Debug)]
 pub enum Error {
     Configuration,
@@ -47,6 +49,7 @@ pub enum Error {
     Funding(Box<funding::Error>),
     Timer(timers::Error),
     Codec(codec::Error),
+    Opening(ae_channels::opening::Error),
 }
 #[derive(Debug)]
 pub enum CommandError {
@@ -179,6 +182,20 @@ impl runtime::Handle {
     pub fn start_channel_funding(
         &self,
         opening: Accepted,
+        config: Config,
+    ) -> Result<(Running, client::Receiver), Error> {
+        self.start_channel(opening::Start::Accepted(Box::new(opening)), config)
+    }
+    pub fn start_channel_opening(
+        &self,
+        opening: opening::Request,
+        config: Config,
+    ) -> Result<(Running, client::Receiver), Error> {
+        self.start_channel(opening::Start::Opening(opening), config)
+    }
+    fn start_channel(
+        &self,
+        opening: opening::Start,
         mut config: Config,
     ) -> Result<(Running, client::Receiver), Error> {
         if config.operation_timeout.is_zero()
@@ -189,9 +206,7 @@ impl runtime::Handle {
         let parent = self.clone().without_http();
         let expected = Arc::downgrade(&parent.importer().ok_or(Error::Closed)?);
         watch::live(&parent, &expected).map_err(Error::Runtime)?;
-        if opening.negotiation().chain_hash()
-            != &parent.information.channel_watches.identity.genesis.0
-        {
+        if opening.genesis() != parent.information.channel_watches.identity.genesis.0 {
             return Err(Error::Configuration);
         }
         let role = opening.role();
@@ -361,14 +376,36 @@ impl Driver {
         let _ = command.reply.send(result);
         Ok(())
     }
-    async fn run(mut self, opening: Accepted, token: cache::Token) -> Result<Established, Error> {
+    async fn run(
+        mut self,
+        opening: opening::Start,
+        token: cache::Token,
+    ) -> Result<Established, Error> {
+        let initial = opening
+            .initial_state()
+            .map(|state| self.config.timeouts.action(state))
+            .transpose()
+            .map_err(Error::Timer)?;
         self.reports
             .up(token, None, self.deadline())
             .await
             .map_err(|e| Error::Client(Box::new(e)))?;
+        let opening = match opening {
+            opening::Start::Accepted(opening) => {
+                if self.role == Role::Initiator {
+                    self.info("channel_accept").await?;
+                }
+                *opening
+            }
+            opening::Start::Opening(request) => {
+                self.clock
+                    .arm(initial.expect("opening timer"))
+                    .map_err(Error::Timer)?;
+                self.open_channel(request).await?
+            }
+        };
         let mut exchange = match self.role {
             Role::Initiator => {
-                self.info("channel_accept").await?;
                 let request = self
                     .parent
                     .prepare_channel_create(
