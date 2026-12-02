@@ -1,0 +1,629 @@
+// Owned accepted-to-open service. Later channel phases receive every live
+// resource in Established; dropping a pending wait does not stop this task.
+use super::{authentication, cache, client, execution, funding, inputs, watch, watcher};
+use crate::runtime;
+use ae_channels::{
+    codec,
+    funding::{
+        self as core,
+        exchange::{AsyncError, Decode, Exchange, Phase, SignTag},
+    },
+    noise::{Role, session::Received},
+    opening::Accepted,
+    signing, timers,
+};
+use ae_execution::channels::state::Signed;
+use std::{collections::VecDeque, sync::Arc, time::Duration};
+use tokio::{
+    sync::{OwnedSemaphorePermit, Semaphore, mpsc, oneshot, watch as status},
+    task::JoinHandle,
+    time::{Instant, timeout_at},
+};
+
+const MAILBOX: usize = 32;
+const COMMAND_BYTES: usize = 16 << 20;
+
+#[cfg(test)]
+mod tests;
+
+#[derive(Debug)]
+pub enum Error {
+    Configuration,
+    Capacity,
+    Closed,
+    Stopped,
+    Timeout,
+    Completed,
+    ClientDisconnected,
+    PeerClosed,
+    Task,
+    EventTimeout(String),
+    UnexpectedChainChange,
+    Runtime(watch::Error),
+    Input(inputs::Error),
+    Client(Box<client::Error>),
+    Authentication(Box<AsyncError<authentication::Error>>),
+    Exchange(core::exchange::Failure),
+    Funding(Box<funding::Error>),
+    Timer(timers::Error),
+    Codec(codec::Error),
+}
+#[derive(Debug)]
+pub enum CommandError {
+    Capacity,
+    Closed,
+    Timeout,
+    Completed,
+    Signature(Box<client::Error>),
+}
+
+#[derive(Clone)]
+pub struct Config {
+    pub create: core::Options,
+    pub pin: core::pin::Policy,
+    pub reports: ae_channels::client::Policy,
+    pub timeouts: timers::Policy,
+    pub operation_timeout: Duration,
+    pub inputs: inputs::Limits,
+    pub authentication: authentication::Limits,
+    pub execution: execution::Limits,
+}
+impl Default for Config {
+    fn default() -> Self {
+        Self {
+            create: Default::default(),
+            pin: Default::default(),
+            reports: Default::default(),
+            timeouts: Default::default(),
+            operation_timeout: Duration::from_secs(30),
+            inputs: Default::default(),
+            authentication: Default::default(),
+            execution: Default::default(),
+        }
+    }
+}
+struct Command {
+    tag: SignTag,
+    signed: Box<Signed>,
+    deadline: Instant,
+    reply: oneshot::Sender<Result<(), CommandError>>,
+    _bytes: OwnedSemaphorePermit,
+}
+#[derive(Clone)]
+pub struct Handle {
+    sender: mpsc::Sender<Command>,
+    bytes: Arc<Semaphore>,
+}
+pub struct Ticket(Option<oneshot::Receiver<Result<(), CommandError>>>);
+impl Ticket {
+    // Timeout only stops this wait. The accepted command belongs to the
+    // service until its own deadline, even if the caller drops this ticket.
+    pub async fn wait(&mut self, deadline: Instant) -> Result<(), CommandError> {
+        let reply = self.0.as_mut().ok_or(CommandError::Completed)?;
+        let result = timeout_at(deadline, reply)
+            .await
+            .map_err(|_| CommandError::Timeout)?;
+        self.0 = None;
+        result.map_err(|_| CommandError::Closed)?
+    }
+}
+impl Handle {
+    pub fn submit_signature(
+        &self,
+        tag: SignTag,
+        signed: Signed,
+        deadline: Instant,
+    ) -> Result<Ticket, CommandError> {
+        if deadline <= Instant::now() {
+            return Err(CommandError::Timeout);
+        }
+        let weight =
+            signing::transaction_weight(&signed).map_err(|_| CommandError::Capacity)? + 512;
+        let bytes = self
+            .bytes
+            .clone()
+            .try_acquire_many_owned(weight as u32)
+            .map_err(|_| CommandError::Capacity)?;
+        let (reply, rx) = oneshot::channel();
+        self.sender
+            .try_send(Command {
+                tag,
+                signed: Box::new(signed),
+                deadline,
+                reply,
+                _bytes: bytes,
+            })
+            .map_err(|e| match e {
+                mpsc::error::TrySendError::Full(_) => CommandError::Capacity,
+                mpsc::error::TrySendError::Closed(_) => CommandError::Closed,
+            })?;
+        Ok(Ticket(Some(rx)))
+    }
+}
+pub struct Established {
+    pub funding: funding::Funding,
+    pub reports: client::Session,
+    // Native postponed casts remain owned for replay by the next FSM phase.
+    pub postponed: VecDeque<Received>,
+}
+impl Established {
+    pub async fn shutdown(self) {
+        self.funding.shutdown().await;
+    }
+}
+pub struct Running {
+    pub handle: Handle,
+    stop: status::Sender<bool>,
+    task: Option<JoinHandle<Result<Established, Error>>>,
+}
+impl Running {
+    pub fn stop(&self) {
+        self.stop.send_replace(true);
+    }
+    pub async fn finish(&mut self, deadline: Instant) -> Result<Established, Error> {
+        let task = self.task.as_mut().ok_or(Error::Completed)?;
+        let result = timeout_at(deadline, task)
+            .await
+            .map_err(|_| Error::Timeout)?;
+        self.task = None;
+        result.map_err(|_| Error::Task)?
+    }
+}
+impl Drop for Running {
+    fn drop(&mut self) {
+        self.stop();
+    }
+}
+
+impl runtime::Handle {
+    pub fn start_channel_funding(
+        &self,
+        opening: Accepted,
+        mut config: Config,
+    ) -> Result<(Running, client::Receiver), Error> {
+        if config.operation_timeout.is_zero()
+            || config.operation_timeout > Duration::from_secs(3600)
+        {
+            return Err(Error::Configuration);
+        }
+        let parent = self.clone().without_http();
+        let expected = Arc::downgrade(&parent.importer().ok_or(Error::Closed)?);
+        watch::live(&parent, &expected).map_err(Error::Runtime)?;
+        if opening.negotiation().chain_hash()
+            != &parent.information.channel_watches.identity.genesis.0
+        {
+            return Err(Error::Configuration);
+        }
+        let role = opening.role();
+        config.reports = ae_channels::client::Policy::normalize(
+            role,
+            config.reports.flags,
+            Some(config.reports.log_keep),
+            config.reports.keep_running,
+        )
+        .map_err(|_| Error::Configuration)?;
+        let token = cache::Token::generate().map_err(|_| Error::Configuration)?;
+        let (reports, receiver) = client::Session::new(config.reports.clone(), Some(token.clone()))
+            .map_err(|e| Error::Client(Box::new(e)))?;
+        let (sender, commands) = mpsc::channel(MAILBOX);
+        let handle = Handle {
+            sender,
+            bytes: Arc::new(Semaphore::new(COMMAND_BYTES)),
+        };
+        let (stop, mut cancelled) = status::channel(false);
+        let mut monitor = parent.clone();
+        let driver = Driver {
+            parent,
+            config,
+            reports,
+            commands,
+            role,
+            may_disconnect: false,
+            client_down: false,
+            deferred: VecDeque::new(),
+            clock: Default::default(),
+        };
+        let task = tokio::spawn(async move {
+            tokio::select! {
+                           biased;
+                           _=async {if !*cancelled.borrow(){let _=cancelled.changed().await;}}=>Err(Error::Stopped),
+                           error=async {loop {if let Err(e)=watch::live(&monitor,&expected){break e;}
+            if monitor.changed().await.is_err(){break watch::Error::Unavailable;}}}=>Err(Error::Runtime(error)),
+                           result=driver.run(opening,token)=>result,
+                       }
+        });
+        Ok((
+            Running {
+                handle,
+                stop,
+                task: Some(task),
+            },
+            receiver,
+        ))
+    }
+}
+
+struct Driver {
+    parent: runtime::Handle,
+    config: Config,
+    reports: client::Session,
+    commands: mpsc::Receiver<Command>,
+    role: Role,
+    may_disconnect: bool,
+    client_down: bool,
+    deferred: VecDeque<(Phase, Received)>,
+    clock: timers::Clock,
+}
+enum Input {
+    Command(Command),
+    Peer(Received),
+    Funding(funding::Event),
+    Disconnected,
+    Timeout(String),
+}
+impl Driver {
+    fn deadline(&self) -> Instant {
+        Instant::now() + self.config.operation_timeout
+    }
+    fn keep_running(&self) -> bool {
+        self.role == Role::Responder && self.config.reports.keep_running == Some(true)
+    }
+    async fn info(&mut self, info: &str) -> Result<(), Error> {
+        self.reports
+            .report(
+                "info",
+                client::Payload::Info(info.into()),
+                None,
+                self.deadline(),
+            )
+            .await
+            .map_err(|e| Error::Client(Box::new(e)))?;
+        Ok(())
+    }
+    fn postpone(&mut self, phase: Phase, frame: Received) -> Result<(), Error> {
+        if self.deferred.len() == MAILBOX {
+            return Err(Error::Capacity);
+        }
+        self.deferred.push_back((phase, frame));
+        Ok(())
+    }
+    fn replay(&mut self, phase: Phase) -> Option<Received> {
+        let index = self.deferred.iter().position(|(old, _)| *old != phase)?;
+        Some(self.deferred.remove(index).expect("position").1)
+    }
+    async fn disconnect(&mut self) -> Result<(), Error> {
+        if !self.may_disconnect {
+            return Err(Error::ClientDisconnected);
+        }
+        self.reports.disconnect();
+        self.client_down = true;
+        Ok(())
+    }
+    async fn request(&mut self, exchange: &mut Exchange) -> Result<(), Error> {
+        if exchange.sign_request().is_none() || self.reports.signing_request().is_some() {
+            return Ok(());
+        }
+        let action = self
+            .reports
+            .request_funding_signature(&self.parent, exchange, signing::Mode::Send, self.deadline())
+            .await
+            .map_err(|e| Error::Client(Box::new(e)))?;
+        if action == signing::Action::Automatic {
+            let (tag, pending) = exchange.sign_request().expect("prepared request");
+            let signed = pending.signed().clone();
+            self.reports
+                .accept_funding_signature(
+                    &self.parent,
+                    exchange,
+                    tag,
+                    signed,
+                    self.config.authentication,
+                    self.deadline(),
+                )
+                .await
+                .map_err(|e| Error::Client(Box::new(e)))?;
+            self.may_disconnect = true;
+        }
+        Ok(())
+    }
+    async fn command(&mut self, exchange: &mut Exchange, command: Command) -> Result<(), Error> {
+        let result = if command.deadline <= Instant::now() {
+            Err(CommandError::Timeout)
+        } else {
+            self.reports
+                .accept_funding_signature(
+                    &self.parent,
+                    exchange,
+                    command.tag,
+                    *command.signed,
+                    self.config.authentication,
+                    command.deadline.min(self.deadline()),
+                )
+                .await
+                .map_err(|e| CommandError::Signature(Box::new(e)))
+        };
+        if result.is_ok() {
+            self.may_disconnect = true;
+        }
+        if let Err(CommandError::Signature(error)) = &result
+            && let Some(reason) = signature_rejection(error)
+        {
+            self.reports
+                .report(
+                    "error",
+                    client::Payload::Info(reason.into()),
+                    None,
+                    self.deadline(),
+                )
+                .await
+                .map_err(|e| Error::Client(Box::new(e)))?;
+        }
+        let _ = command.reply.send(result);
+        Ok(())
+    }
+    async fn run(mut self, opening: Accepted, token: cache::Token) -> Result<Established, Error> {
+        self.reports
+            .up(token, None, self.deadline())
+            .await
+            .map_err(|e| Error::Client(Box::new(e)))?;
+        let mut exchange = match self.role {
+            Role::Initiator => {
+                self.info("channel_accept").await?;
+                let request = self
+                    .parent
+                    .prepare_channel_create(
+                        &opening,
+                        &self.config.create,
+                        &self.config.pin,
+                        self.config.inputs,
+                        self.deadline(),
+                    )
+                    .await
+                    .map_err(Error::Input)?;
+                Exchange::initiator(opening, request).map_err(Error::Exchange)?
+            }
+            Role::Responder => Exchange::responder(opening).map_err(Error::Exchange)?,
+        };
+        loop {
+            if !self.client_down && !self.reports.connected() {
+                self.disconnect().await?;
+            }
+            self.request(&mut exchange).await?;
+            if let Some(channel) = exchange.channel() {
+                self.reports
+                    .set_channel(channel)
+                    .map_err(|e| Error::Client(Box::new(e)))?;
+            }
+            if matches!(
+                exchange.phase(),
+                Phase::AwaitingBroadcast | Phase::AwaitingWatch
+            ) {
+                break;
+            }
+            let phase = exchange.phase();
+            let state = match phase {
+                Phase::AwaitingCreated => "accepted",
+                Phase::AwaitingSignature(_) => "awaiting_signature",
+                Phase::HalfSigned => "half_signed",
+                _ => return Err(Error::Configuration),
+            };
+            self.clock
+                .arm(self.config.timeouts.action(state).map_err(Error::Timer)?)
+                .map_err(Error::Timer)?;
+            let input = if let Some(frame) = self.replay(phase) {
+                Input::Peer(frame)
+            } else if let Some(frame) = exchange.take_postponed() {
+                Input::Peer(frame)
+            } else if let Some(state) = self.clock.zero() {
+                Input::Timeout(state.into())
+            } else {
+                tokio::select! {
+                    command=self.commands.recv()=>Input::Command(command.ok_or(Error::Closed)?),
+                    _=self.reports.client_closed(),if !self.client_down=>Input::Disconnected,
+                    peer=exchange.receive()=>Input::Peer(peer.ok_or(Error::PeerClosed)?),
+                    state=self.clock.wait()=>Input::Timeout(state.into()),
+                }
+            };
+            self.clock.on_event();
+            match input {
+                Input::Command(command) => self.command(&mut exchange, command).await?,
+                Input::Disconnected => self.disconnect().await?,
+                Input::Timeout(state) => {
+                    if !self.keep_running() {
+                        self.info("timeout").await?;
+                        return Err(Error::EventTimeout(state));
+                    }
+                    tokio::task::yield_now().await;
+                }
+                Input::Peer(frame) => match (phase, frame.message().map_err(Error::Codec)?) {
+                    (Phase::AwaitingCreated, codec::Message::FundingCreated(message)) => {
+                        self.parent
+                            .receive_channel_funding_created(
+                                &mut exchange,
+                                &message,
+                                &self.config.pin,
+                                Decode::default(),
+                                self.config.authentication,
+                                self.deadline(),
+                            )
+                            .await
+                            .map_err(|e| Error::Authentication(Box::new(e)))?;
+                        self.reports
+                            .set_channel(exchange.channel().ok_or(Error::Configuration)?)
+                            .map_err(|e| Error::Client(Box::new(e)))?;
+                        self.info("funding_created").await?;
+                    }
+                    (Phase::HalfSigned, codec::Message::FundingSigned(message)) => self
+                        .parent
+                        .receive_channel_funding_signed(
+                            &mut exchange,
+                            &message,
+                            Decode::default(),
+                            self.config.authentication,
+                            self.deadline(),
+                        )
+                        .await
+                        .map_err(|e| Error::Authentication(Box::new(e)))?,
+                    _ => self.postpone(phase, frame)?,
+                },
+                Input::Funding(_) => unreachable!(),
+            }
+        }
+        let mut funding = self
+            .parent
+            .fund_channel_with_timeouts(exchange, self.config.timeouts.clone())
+            .map_err(|e| Error::Funding(Box::new(e)))?;
+        if self.role == Role::Initiator {
+            funding
+                .broadcast(self.deadline())
+                .await
+                .map_err(|e| Error::Funding(Box::new(e)))?;
+            self.info("funding_signed").await?;
+        }
+        funding
+            .advance(self.deadline())
+            .await
+            .map_err(|e| Error::Funding(Box::new(e)))?;
+        funding.defer_own_locked();
+        let report = if self.role == Role::Initiator {
+            "funding_signed"
+        } else {
+            "funding_created"
+        };
+        self.reports
+            .report_funding_transaction(
+                funding
+                    .exchange()
+                    .pending()
+                    .ok_or(Error::Configuration)?
+                    .signed(),
+                report,
+                self.deadline(),
+            )
+            .await
+            .map_err(|e| Error::Client(Box::new(e)))?;
+        loop {
+            if !self.client_down && !self.reports.connected() {
+                self.disconnect().await?;
+            }
+            let phase = funding.exchange().phase();
+            let deadline = self.deadline();
+            let input = if let Some(frame) = self.replay(phase) {
+                Input::Peer(frame)
+            } else {
+                tokio::select! {
+                    biased;
+                    event=funding.next(deadline)=>match event {
+                        Ok(event)=>Input::Funding(event),
+                        Err(funding::Error::Watcher(watcher::Error::Timeout))|Err(funding::Error::Timeout)=>continue,
+                        Err(funding::Error::EventTimeout{..}) if self.keep_running()=>{funding.keep_running_timeout().map_err(|e|Error::Funding(Box::new(e)))?;tokio::task::yield_now().await;continue;},
+                        Err(error @ funding::Error::EventTimeout{..})=>{self.info("timeout").await?;return Err(Error::Funding(Box::new(error)));},
+                        Err(error)=>return Err(Error::Funding(Box::new(error))),
+                    },
+                    command=self.commands.recv()=>Input::Command(command.ok_or(Error::Closed)?),
+                    _=self.reports.client_closed(),if !self.client_down=>Input::Disconnected,
+                }
+            };
+            match input {
+                Input::Command(command) => {
+                    self.command(funding.exchange_mut(), command).await?;
+                    funding
+                        .client_event()
+                        .map_err(|e| Error::Funding(Box::new(e)))?;
+                }
+                Input::Disconnected => {
+                    self.disconnect().await?;
+                    funding
+                        .client_event()
+                        .map_err(|e| Error::Funding(Box::new(e)))?;
+                }
+                Input::Funding(funding::Event::OwnLocked { .. }) => {
+                    self.info("own_funding_locked").await?;
+                    funding
+                        .complete_own_locked(self.deadline())
+                        .map_err(|e| Error::Funding(Box::new(e)))?;
+                }
+                Input::Funding(funding::Event::Chain(watcher::Notification::Change(change))) => {
+                    let signed = funding
+                        .exchange()
+                        .pending()
+                        .ok_or(Error::Configuration)?
+                        .signed();
+                    if change.transaction_hash() != signed.hash() {
+                        return Err(Error::UnexpectedChainChange);
+                    }
+                    self.reports.last_change(Some(change.transaction_hash().0));
+                    self.reports
+                        .report_funding_transaction(signed, "channel_changed", self.deadline())
+                        .await
+                        .map_err(|e| Error::Client(Box::new(e)))?;
+                }
+                Input::Funding(funding::Event::Chain(_)) => {
+                    return Err(Error::UnexpectedChainChange);
+                }
+                Input::Peer(frame) | Input::Funding(funding::Event::Peer(frame)) => {
+                    if let codec::Message::FundingLocked {
+                        temporary_channel_id,
+                        channel_id,
+                    } = frame.message().map_err(Error::Codec)?
+                    {
+                        if phase == Phase::AwaitingLocked {
+                            self.postpone(phase, frame)?;
+                            funding
+                                .client_event()
+                                .map_err(|e| Error::Funding(Box::new(e)))?;
+                            continue;
+                        }
+                        funding
+                            .exchange()
+                            .check_locked(temporary_channel_id, channel_id)
+                            .map_err(Error::Exchange)?;
+                        self.info("funding_locked").await?;
+                        self.reports
+                            .complete_funding(
+                                &mut funding,
+                                temporary_channel_id,
+                                channel_id,
+                                cache::Options::new(),
+                                self.config.execution,
+                                self.deadline(),
+                            )
+                            .await
+                            .map_err(|e| Error::Client(Box::new(e)))?;
+                        return Ok(Established {
+                            funding,
+                            reports: self.reports,
+                            postponed: self.deferred.into_iter().map(|(_, frame)| frame).collect(),
+                        });
+                    }
+                    self.postpone(phase, frame)?;
+                    funding
+                        .client_event()
+                        .map_err(|e| Error::Funding(Box::new(e)))?;
+                }
+                Input::Timeout(_) => unreachable!(),
+            }
+        }
+    }
+}
+
+// Native create verification collapses authentication rejections to
+// bad_signature. Operational failures and native exceptions retain their
+// structured error; they are never reclassified as a bad signature.
+fn signature_rejection(error: &client::Error) -> Option<&'static str> {
+    let client::Error::Signature(error) = error else {
+        return None;
+    };
+    match error.as_ref() {
+        AsyncError::Authentication(authentication::Error::Verification(
+            ae_chain::channel::authentication::Error::Rejected(_),
+        )) => Some("bad_signature"),
+        AsyncError::Authentication(authentication::Error::Verification(
+            ae_chain::channel::authentication::Error::NotCreateTransaction,
+        )) => Some("not_create_tx"),
+        AsyncError::Protocol(core::exchange::Failure::State(
+            ae_execution::channels::state::Error::Rejected(reason),
+        )) => Some(reason),
+        _ => None,
+    }
+}

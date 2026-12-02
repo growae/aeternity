@@ -27,6 +27,11 @@ pub enum Payload {
     FsmUp(cache::Token),
     Signed(Arc<[u8]>),
     Sign(Arc<signing::Request>),
+    OnChain {
+        transaction: Arc<[u8]>,
+        transaction_type: String,
+        info: String,
+    },
 }
 impl PartialEq for Payload {
     fn eq(&self, other: &Self) -> bool {
@@ -35,6 +40,18 @@ impl PartialEq for Payload {
             (Self::FsmUp(a), Self::FsmUp(b)) => a.matches(b),
             (Self::Signed(a), Self::Signed(b)) => a == b,
             (Self::Sign(a), Self::Sign(b)) => a == b,
+            (
+                Self::OnChain {
+                    transaction: a,
+                    transaction_type: at,
+                    info: ai,
+                },
+                Self::OnChain {
+                    transaction: b,
+                    transaction_type: bt,
+                    info: bi,
+                },
+            ) => a == b && at == bt && ai == bi,
             _ => false,
         }
     }
@@ -47,6 +64,11 @@ impl Payload {
             Self::FsmUp(_) => 32,
             Self::Signed(raw) => raw.len(),
             Self::Sign(request) => request.weight(),
+            Self::OnChain {
+                transaction,
+                transaction_type,
+                info,
+            } => transaction.len() + transaction_type.len() + info.len(),
         }
     }
     fn funding_notice(&self) -> bool {
@@ -138,6 +160,31 @@ pub struct Session {
     signing: Option<Signing>,
 }
 impl Session {
+    pub(super) async fn client_closed(&self) {
+        self.sender.closed().await;
+    }
+    pub(super) async fn report_funding_transaction(
+        &mut self,
+        signed: &SignedTransaction<Transaction>,
+        info: &str,
+        deadline: Instant,
+    ) -> Result<(), Error> {
+        let Payload::Signed(transaction) = signed_payload(signed)? else {
+            unreachable!()
+        };
+        self.report(
+            "on_chain_tx",
+            Payload::OnChain {
+                transaction,
+                transaction_type: "channel_create_tx".into(),
+                info: info.into(),
+            },
+            None,
+            deadline,
+        )
+        .await?;
+        Ok(())
+    }
     pub(super) fn restored(
         owner: &cache::Lease,
         policy: Policy,

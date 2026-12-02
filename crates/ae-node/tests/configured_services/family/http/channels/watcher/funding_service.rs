@@ -1,0 +1,329 @@
+use super::*;
+use ae_channels::{
+    admission::Admission,
+    funding::exchange::SignTag,
+    listener::{Intake, manager::Manager},
+    noise::session::Budget,
+    opening::{self, Preference, Setup, Strategy, Terms},
+    routing::{Initiator, Router},
+    signing::Tag,
+};
+use ae_node::channels::{
+    client::{Payload, Receiver},
+    funding_service::{CommandError, Config, Error},
+};
+
+async fn signing(receiver: &mut Receiver, tag: Tag) -> Arc<ae_channels::signing::Request> {
+    loop {
+        let message = receiver.recv(deadline()).await.unwrap();
+        if let Payload::Sign(request) = &message.message.info {
+            assert_eq!(request.tag, tag);
+            return request.clone();
+        }
+    }
+}
+async fn transaction_report(receiver: &mut Receiver, info: &str) -> Vec<u8> {
+    loop {
+        let message = receiver.recv(deadline()).await.unwrap();
+        if let Payload::OnChain {
+            transaction,
+            transaction_type,
+            info: actual,
+        } = &message.message.info
+        {
+            assert_eq!(transaction_type, "channel_create_tx");
+            if actual == info {
+                return transaction.to_vec();
+            }
+        }
+    }
+}
+fn sign(
+    request: &ae_channels::signing::Request,
+    network: &ae_protocol::NetworkProfile,
+    both: bool,
+) -> ae_execution::channels::state::Signed {
+    let transaction = request.signed().transaction().clone();
+    let mut bytes = network.signing_prefix(false);
+    bytes.extend(transaction.encode());
+    let mut signatures = vec![payer().sign(&bytes)];
+    if both {
+        signatures.push(responder().sign(&bytes));
+    }
+    SignedTransaction::new(transaction, signatures)
+}
+#[derive(Clone, Copy)]
+enum Case {
+    Complete,
+    ClientDrop,
+    Timeout,
+    KeepRunning,
+    Shutdown,
+}
+#[tokio::test]
+async fn service_drives_signatures_pool_watchers_and_persistent_open() {
+    run(Case::Complete).await;
+}
+#[tokio::test]
+async fn service_retires_on_client_loss_before_first_signature() {
+    run(Case::ClientDrop).await;
+}
+#[tokio::test]
+async fn service_expires_accepted_state_without_client_commands() {
+    run(Case::Timeout).await;
+}
+#[tokio::test]
+async fn service_responder_keep_running_timeout_remains_cancellable() {
+    run(Case::KeepRunning).await;
+}
+#[tokio::test]
+async fn service_retires_with_its_node_generation() {
+    run(Case::Shutdown).await;
+}
+
+async fn run(case: Case) {
+    let lab = Lab::new();
+    lab.write("alloc.json",serde_json::to_vec(&json!({api::encode(ApiType::AccountPubkey,payer().public_key().as_ref()):1_000_000_000_000_000_000u64,api::encode(ApiType::AccountPubkey,responder().public_key().as_ref()):1_000_000_000_000_000_000u64})).unwrap());
+    let prepared = prepare(lab.services("on_demand", json!({"dev_mode":true}), Default::default()));
+    let network = prepared.configured().chain().settings().profile().clone();
+    let genesis = prepared.configured().chain().identity().genesis;
+    let running = prepared
+        .launch(commands(&lab), || Ok(Default::default()))
+        .unwrap();
+    let mut handle = running.handle();
+    ready(&mut handle).await;
+    mine(&handle, Kind::Key).await;
+    let setup = Setup {
+        chain_hash: genesis.0,
+        minimum_depth: Preference {
+            strategy: Some(Strategy::Plain),
+            value: Some(1.into()),
+        },
+        terms: Terms {
+            initiator: payer().public_key().0,
+            responder: responder().public_key().0,
+            initiator_amount: 1_000_000_000_000_000u64.into(),
+            responder_amount: 2_000_000_000_000_000u64.into(),
+            push_amount: 0.into(),
+            channel_reserve: 10.into(),
+            lock_period: 2.into(),
+        },
+    };
+    let admission = Admission::new(4, 4);
+    let router = Router::new(Default::default()).unwrap();
+    let budget = Budget::new(8 << 20, 8 << 20).unwrap();
+    let manager = Manager::new(
+        router.clone(),
+        budget.clone(),
+        Intake::new(4).unwrap(),
+        Default::default(),
+        Default::default(),
+    )
+    .unwrap();
+    let listener = opening::Responder::listen(
+        "127.0.0.1:0".parse().unwrap(),
+        Initiator::Exact(payer().public_key().0),
+        setup.clone(),
+        &admission,
+        &manager.handle(),
+        &router,
+        Default::default(),
+    )
+    .unwrap();
+    let (initiator, responder) = tokio::join!(
+        opening::connect(
+            listener.local_addr(),
+            [9; 32],
+            setup,
+            &admission,
+            budget,
+            Default::default(),
+            deadline()
+        ),
+        listener.wait(|_| async { panic!("exact initiator") }, deadline())
+    );
+    let initiator = initiator.unwrap();
+    let responder = responder.unwrap();
+    let mut config = Config::default();
+    config.create.fee = Some(100_000_000_000_000u64.into());
+    if matches!(case, Case::Timeout | Case::KeepRunning) {
+        config.timeouts =
+            ae_channels::timers::Policy::normalize(std::collections::BTreeMap::from([(
+                "accepted".into(),
+                ae_channels::timers::Value::Milliseconds(0.into()),
+            )]))
+            .unwrap();
+        config.reports.keep_running = Some(matches!(case, Case::KeepRunning));
+        let (mut service, _client) = handle.start_channel_funding(responder, config).unwrap();
+        if matches!(case, Case::Timeout) {
+            assert!(
+                matches!(service.finish(deadline()).await,Err(Error::EventTimeout(state)) if state=="accepted")
+            );
+        } else {
+            assert!(matches!(
+                service
+                    .finish(Instant::now() + Duration::from_millis(20))
+                    .await,
+                Err(Error::Timeout)
+            ));
+            service.stop();
+            assert!(matches!(
+                service.finish(deadline()).await,
+                Err(Error::Stopped)
+            ));
+        }
+        drop(initiator);
+    } else {
+        let (mut initiator, mut a_client) = handle
+            .start_channel_funding(initiator, config.clone())
+            .unwrap();
+        let (mut responder, mut b_client) =
+            handle.start_channel_funding(responder, config).unwrap();
+        let request = signing(&mut a_client, Tag::Create).await;
+        match case {
+            Case::ClientDrop => {
+                let importer = handle.importer().unwrap();
+                let held = importer.service_work_wait(128 << 20).await.unwrap();
+                let invalid =
+                    SignedTransaction::new(request.signed().transaction().clone(), vec![]);
+                let mut ticket = initiator
+                    .handle
+                    .submit_signature(SignTag::Create, invalid, deadline())
+                    .unwrap();
+                assert!(matches!(
+                    ticket
+                        .wait(Instant::now() + Duration::from_millis(10))
+                        .await,
+                    Err(CommandError::Timeout)
+                ));
+                drop(a_client);
+                drop(held);
+                assert!(matches!(
+                    initiator.finish(deadline()).await,
+                    Err(Error::ClientDisconnected)
+                ));
+                responder.stop();
+                let _ = responder.finish(deadline()).await;
+            }
+            Case::Shutdown => {
+                handle.request_shutdown();
+                assert!(matches!(
+                    initiator.finish(deadline()).await,
+                    Err(Error::Runtime(_))
+                ));
+                let _ = responder.finish(deadline()).await;
+            }
+            Case::Complete => {
+                let invalid =
+                    SignedTransaction::new(request.signed().transaction().clone(), vec![]);
+                assert!(matches!(
+                    initiator
+                        .handle
+                        .submit_signature(SignTag::Create, invalid, deadline())
+                        .unwrap()
+                        .wait(deadline())
+                        .await,
+                    Err(CommandError::Signature(_))
+                ));
+                let error = a_client.recv(deadline()).await.unwrap();
+                assert_eq!(error.message.tag, "error");
+                assert_eq!(error.message.info, Payload::Info("bad_signature".into()));
+                let importer = handle.importer().unwrap();
+                let held = importer.service_work_wait(128 << 20).await.unwrap();
+                let mut ticket = initiator
+                    .handle
+                    .submit_signature(SignTag::Create, sign(&request, &network, false), deadline())
+                    .unwrap();
+                assert!(matches!(
+                    ticket
+                        .wait(Instant::now() + Duration::from_millis(10))
+                        .await,
+                    Err(CommandError::Timeout)
+                ));
+                drop(held);
+                ticket.wait(deadline()).await.unwrap();
+                assert!(matches!(
+                    ticket.wait(deadline()).await,
+                    Err(CommandError::Completed)
+                ));
+                assert!(matches!(
+                    initiator
+                        .finish(Instant::now() + Duration::from_millis(10))
+                        .await,
+                    Err(Error::Timeout)
+                ));
+                let request = signing(&mut b_client, Tag::FundingCreated).await;
+                let signed = sign(&request, &network, true);
+                let hash = signed.hash();
+                let held = importer.service_work_wait(128 << 20).await.unwrap();
+                let ticket = responder
+                    .handle
+                    .submit_signature(SignTag::FundingCreated, signed.clone(), deadline())
+                    .unwrap();
+                drop(ticket); // Accepted work survives a caller abandoning its receipt.
+                drop(held);
+                assert_eq!(
+                    transaction_report(&mut a_client, "funding_signed").await,
+                    signed.encode()
+                );
+                assert_eq!(
+                    transaction_report(&mut b_client, "funding_created").await,
+                    signed.encode()
+                );
+                mine(&handle, Kind::Micro).await;
+                mine(&handle, Kind::Key).await;
+                let (a, b) =
+                    tokio::join!(initiator.finish(deadline()), responder.finish(deadline()));
+                let a = a.unwrap();
+                let b = b.unwrap();
+                for established in [&a, &b] {
+                    assert_eq!(
+                        established.funding.exchange().phase(),
+                        ae_channels::funding::exchange::Phase::Open
+                    );
+                    assert!(established.postponed.is_empty());
+                    let cached = established
+                        .funding
+                        .cache()
+                        .unwrap()
+                        .fetch(deadline())
+                        .await
+                        .unwrap();
+                    assert_eq!(cached.state.latest_signed().unwrap().1.hash(), hash);
+                    assert_eq!(
+                        cached.options["last_channel_change"],
+                        [vec![1], hash.0.to_vec()].concat()
+                    );
+                }
+                for client in [&mut a_client, &mut b_client] {
+                    let mut infos = vec![];
+                    loop {
+                        let message = client.recv(deadline()).await.unwrap();
+                        match &message.message.info {
+                            Payload::Info(info) => infos.push(info.clone()),
+                            Payload::Signed(raw) => {
+                                assert_eq!(raw.as_ref(), signed.encode());
+                                break;
+                            }
+                            _ => (),
+                        }
+                    }
+                    assert_eq!(infos, vec!["own_funding_locked", "funding_locked", "open"]);
+                }
+                tokio::join!(a.shutdown(), b.shutdown());
+                assert_eq!(handle.channel_watch_count(), 0);
+            }
+            _ => unreachable!(),
+        }
+    }
+    manager.shutdown().await;
+    within(async {
+        while admission.admitted().unwrap() != 0 {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await;
+    handle.request_shutdown();
+    let stopped = running.wait().await.unwrap().status();
+    assert!(stopped.joined && stopped.failure.is_none(), "{stopped:?}");
+}

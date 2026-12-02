@@ -4,6 +4,7 @@ pub mod client;
 pub mod closing;
 pub mod execution;
 pub mod funding;
+pub mod funding_service;
 pub mod history;
 pub mod inputs;
 pub mod report;

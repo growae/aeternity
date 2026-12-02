@@ -74,6 +74,7 @@ pub struct Funding {
     timeouts: timers::Policy,
     clock: timers::Clock,
     expired: Option<String>,
+    defer_own_locked: bool,
 }
 
 impl runtime::Handle {
@@ -115,6 +116,7 @@ impl runtime::Handle {
             timeouts,
             clock: timers::Clock::default(),
             expired: None,
+            defer_own_locked: false,
         })
     }
 }
@@ -208,6 +210,38 @@ impl Funding {
     pub fn event_deadline(&self) -> Option<Instant> {
         self.clock.deadline()
     }
+    pub(super) fn client_event(&mut self) -> Result<(), Error> {
+        self.clock.on_event();
+        self.arm_timer()
+    }
+    pub(super) fn keep_running_timeout(&mut self) -> Result<(), Error> {
+        self.expired = None;
+        self.client_event()
+    }
+    pub(super) fn defer_own_locked(&mut self) {
+        self.defer_own_locked = true;
+    }
+    pub(super) fn complete_own_locked(&mut self, deadline: Instant) -> Result<(), Error> {
+        self.check(deadline)?;
+        let Some(watcher::Notification::MinimumDepth {
+            channel,
+            transaction: Some(transaction),
+            tag,
+        }) = self.pending_chain.as_ref()
+        else {
+            return Err(Error::Phase);
+        };
+        if tag != "funding"
+            || !self
+                .exchange
+                .minimum_depth(*channel, *transaction, deadline)
+                .map_err(Error::Exchange)?
+        {
+            return Err(Error::Phase);
+        }
+        self.pending_chain = None;
+        Ok(())
+    }
 
     fn arm_timer(&mut self) -> Result<(), Error> {
         let state = match self.exchange.phase() {
@@ -268,7 +302,7 @@ impl Funding {
             .ok_or(Error::Node(watch::Error::Unavailable))
     }
 
-    pub async fn advance(&mut self, deadline: Instant) -> Result<(), Error> {
+    pub(super) async fn broadcast(&mut self, deadline: Instant) -> Result<(), Error> {
         self.check(deadline)?;
         if self.exchange.phase() == Phase::AwaitingBroadcast {
             if let Some(error) = &self.broadcast_failure {
@@ -304,6 +338,10 @@ impl Funding {
                 .broadcast_accepted()
                 .map_err(Error::Exchange)?;
         }
+        Ok(())
+    }
+    pub async fn advance(&mut self, deadline: Instant) -> Result<(), Error> {
+        self.broadcast(deadline).await?;
         if self.exchange.phase() != Phase::AwaitingWatch {
             return if matches!(
                 self.exchange.phase(),
@@ -407,6 +445,24 @@ impl Funding {
                 self.clock.on_event();
             }
             if let Some(notification) = self.pending_chain.as_ref() {
+                if self.defer_own_locked
+                    && self.exchange.phase() == Phase::AwaitingLocked
+                    && let watcher::Notification::MinimumDepth {
+                        channel,
+                        transaction: Some(transaction),
+                        tag,
+                    } = notification
+                    && tag == "funding"
+                    && self
+                        .exchange
+                        .pending()
+                        .is_some_and(|p| p.signed().hash() == *transaction)
+                {
+                    return Ok(Event::OwnLocked {
+                        channel: *channel,
+                        transaction: *transaction,
+                    });
+                }
                 if let watcher::Notification::MinimumDepth {
                     channel,
                     transaction: Some(transaction),

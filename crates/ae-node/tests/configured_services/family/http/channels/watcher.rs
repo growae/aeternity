@@ -5,6 +5,8 @@ use tokio::time::Instant;
 mod cache;
 #[path = "watcher/funding.rs"]
 mod funding;
+#[path = "watcher/funding_service.rs"]
+mod funding_service;
 #[path = "watcher/scheduling.rs"]
 mod scheduling;
 
