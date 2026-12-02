@@ -17,7 +17,7 @@ use ae_execution::{
 use ae_state::{Trees, transport};
 use ae_trie::NodeWriter;
 use ae_tx::{SignedTransaction, TransactionLimits, channels::Update};
-use ae_types::Unsigned;
+use ae_types::{Hash256, Unsigned};
 use ae_vm_fate::maps::MapOrder;
 use tokio::time::Instant;
 
@@ -26,6 +26,7 @@ pub enum Failure {
     WrongPhase,
     WrongRole,
     TemporaryId,
+    ChannelId,
     BlockHash,
     UnknownBlockHash,
     BlockHashTooNew,
@@ -209,6 +210,8 @@ pub enum Phase {
     AwaitingBroadcast,
     AwaitingWatch,
     AwaitingLocked,
+    Signed,
+    Open,
 }
 pub struct Pending {
     signed: Signed,
@@ -430,6 +433,69 @@ impl Exchange {
                 .map_err(Failure::Session)?;
         }
         self.phase = Phase::AwaitingLocked;
+        Ok(())
+    }
+
+    // Only the matching funding notification advances this operation. The
+    // native callback supplies the on-chain id; the watcher binds its origin.
+    pub fn minimum_depth(
+        &mut self,
+        channel: [u8; 32],
+        transaction: Hash256,
+        deadline: Instant,
+    ) -> Result<bool, Failure> {
+        if self.phase != Phase::AwaitingLocked
+            || self
+                .pending
+                .as_ref()
+                .is_none_or(|p| p.signed.hash() != transaction)
+        {
+            return Ok(false);
+        }
+        self.opening
+            .sender()
+            .post(
+                &codec::Message::FundingLocked {
+                    temporary_channel_id: &self.temporary()?,
+                    channel_id: &channel,
+                },
+                deadline,
+            )
+            .map_err(Failure::Session)?;
+        self.channel = Some(channel);
+        self.phase = Phase::Signed;
+        Ok(true)
+    }
+
+    pub fn check_locked(&self, temporary: &[u8], channel: &[u8]) -> Result<(), Failure> {
+        if self.phase != Phase::Signed {
+            return Err(Failure::WrongPhase);
+        }
+        if temporary != self.temporary()? {
+            return Err(Failure::TemporaryId);
+        }
+        if self.channel.as_ref().is_none_or(|id| channel != id) {
+            return Err(Failure::ChannelId);
+        }
+        Ok(())
+    }
+
+    // The enclosing FSM supplies the pinned execution environment after the
+    // peer lock passes validation. Early locks must be postponed by its owner.
+    pub fn receive_locked<O: MapOrder>(
+        &mut self,
+        temporary: &[u8],
+        channel: &[u8],
+        execution: &channels::state::Execution<'_, '_, O>,
+    ) -> Result<(), Failure> {
+        self.check_locked(temporary, channel)?;
+        let pending = self.pending.as_ref().expect("funding operation");
+        self.opening
+            .negotiation_mut()
+            .ledger_mut()
+            .set_signed(pending.signed.clone(), &pending.updates, true, execution)
+            .map_err(Failure::State)?;
+        self.phase = Phase::Open;
         Ok(())
     }
 }

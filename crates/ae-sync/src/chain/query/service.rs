@@ -17,6 +17,25 @@ impl<O: MapOrder + Send + Sync + 'static> Importer<O> {
             timeout: self.context.config.timeout,
         })
     }
+    // Long-lived service owners may wait for the same bounded executor rather
+    // than treating transient contention as permanent subscription failure.
+    // Waiting captures no database snapshot and is cancellation-safe. Oversize
+    // requests still fail immediately; retirement is fenced again after waiting.
+    pub async fn service_work_wait(&self, retained_bytes: usize) -> Result<ServiceWork<O>, Error> {
+        self.check_open()?;
+        let reservation = tokio::time::timeout(
+            self.context.config.timeout,
+            self.jobs.reserve_wait(retained_bytes),
+        )
+        .await
+        .map_err(|_| Error::Timeout)??;
+        self.check_open()?;
+        Ok(ServiceWork {
+            context: self.context.clone(),
+            reservation,
+            timeout: self.context.config.timeout,
+        })
+    }
 }
 impl<O: MapOrder + Send + Sync + 'static> ServiceWork<O> {
     pub fn submit<T: Send + 'static>(

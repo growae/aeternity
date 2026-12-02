@@ -21,6 +21,7 @@ yaml-rust2.workspace = true
 jsonschema.workspace = true
 serde_json.workspace = true
 ae-chain.workspace = true
+ae-channels.workspace = true
 ae-consensus.workspace = true
 ae-mempool.workspace = true
 ae-types.workspace = true

@@ -16,7 +16,8 @@ pub(super) async fn job<T: Send + 'static>(
     let bound = parent.information.channel_watches.clone();
     let database = bound.database.upgrade().ok_or(super::Error::Unavailable)?;
     let pending = importer
-        .service_work(bytes)
+        .service_work_wait(bytes)
+        .await
         .map_err(watch::Error::Importer)?
         .submit(move || {
             let view = database.view().map_err(watch::Error::Storage)?;

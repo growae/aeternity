@@ -1,0 +1,315 @@
+// Owned funding backend, aesc_fsm safe_watched_action_report / watcher_request.
+// Copyright (c) 2018, Aeternity Anstalt. ISC notice: LICENSE.
+use super::{watch, watcher};
+use crate::runtime;
+use ae_channels::{
+    codec,
+    funding::{
+        depth,
+        exchange::{Exchange, Failure, Phase},
+    },
+    noise::session,
+    opening::Strategy,
+};
+use ae_storage::pool::{Submission, worker};
+use ae_sync::chain;
+use ae_types::Unsigned;
+use std::{
+    collections::VecDeque,
+    sync::{Arc, Weak},
+};
+use tokio::time::{Instant, timeout_at};
+
+#[derive(Debug)]
+pub enum Error {
+    Phase,
+    Timeout,
+    Configuration,
+    Capacity,
+    Closed,
+    Node(watch::Error),
+    Pool(worker::Error),
+    Watcher(watcher::Error),
+    Depth(depth::Error),
+    Exchange(Failure),
+}
+
+pub enum Event {
+    Peer(session::Received),
+    Chain(watcher::Notification),
+    OwnLocked {
+        channel: [u8; 32],
+        transaction: ae_types::Hash256,
+    },
+}
+
+// This owns backend work after client/peer signatures are authenticated by the
+// exchange. Client authentication and pinned execution remain FSM inputs. A
+// timeout or a dropped future retains an accepted pool ticket for the next call.
+// No accepted transaction is automatically re-submitted to a new generation.
+pub struct Funding {
+    parent: runtime::Handle,
+    importer: Weak<chain::Importer>,
+    exchange: Exchange,
+    broadcast: Option<worker::Ticket<Submission>>,
+    submission: Option<Submission>,
+    broadcast_failure: Option<worker::Error>,
+    price: Option<worker::Ticket<worker::accounts::Retained<Unsigned>>>,
+    minimum_depth: Option<Unsigned>,
+    watcher: Option<watcher::Client>,
+    registered: bool,
+    pending_chain: Option<watcher::Notification>,
+    early_locks: VecDeque<session::Received>,
+}
+
+impl runtime::Handle {
+    pub fn fund_channel(&self, exchange: Exchange) -> Result<Funding, Error> {
+        if !matches!(
+            exchange.phase(),
+            Phase::AwaitingBroadcast | Phase::AwaitingWatch
+        ) {
+            return Err(Error::Phase);
+        }
+        let parent = self.clone().without_http();
+        let importer = Arc::downgrade(
+            &parent
+                .importer()
+                .ok_or(Error::Node(watch::Error::Unavailable))?,
+        );
+        watch::live(&parent, &importer).map_err(Error::Node)?;
+        Ok(Funding {
+            parent,
+            importer,
+            exchange,
+            broadcast: None,
+            submission: None,
+            broadcast_failure: None,
+            price: None,
+            minimum_depth: None,
+            watcher: None,
+            registered: false,
+            pending_chain: None,
+            early_locks: VecDeque::new(),
+        })
+    }
+}
+
+impl Funding {
+    pub fn exchange(&self) -> &Exchange {
+        &self.exchange
+    }
+    pub fn exchange_mut(&mut self) -> &mut Exchange {
+        &mut self.exchange
+    }
+    pub fn submission(&self) -> Option<&Submission> {
+        self.submission.as_ref()
+    }
+    pub fn minimum_depth(&self) -> Option<&Unsigned> {
+        self.minimum_depth.as_ref()
+    }
+    pub fn watcher(&mut self) -> Option<&mut watcher::Client> {
+        self.watcher.as_mut()
+    }
+
+    fn check(&self, deadline: Instant) -> Result<(), Error> {
+        if deadline <= Instant::now() {
+            return Err(Error::Timeout);
+        }
+        watch::live(&self.parent, &self.importer).map_err(Error::Node)?;
+        Ok(())
+    }
+    fn pool(&self) -> Result<worker::Client, Error> {
+        self.parent
+            .worker_bindings()
+            .and_then(|b| b.admission.current())
+            .map(|p| p.client)
+            .ok_or(Error::Node(watch::Error::Unavailable))
+    }
+
+    pub async fn advance(&mut self, deadline: Instant) -> Result<(), Error> {
+        self.check(deadline)?;
+        if self.exchange.phase() == Phase::AwaitingBroadcast {
+            if let Some(error) = &self.broadcast_failure {
+                return Err(Error::Pool(error.clone()));
+            }
+            if self.broadcast.is_none() {
+                let signed = self
+                    .exchange
+                    .pending()
+                    .ok_or(Error::Phase)?
+                    .signed()
+                    .clone();
+                self.broadcast = Some(
+                    self.pool()?
+                        .push(Arc::new(signed), ae_mempool::pool::Event::Created, false)
+                        .map_err(Error::Pool)?,
+                );
+            }
+            let result = timeout_at(deadline, self.broadcast.as_mut().expect("retained ticket"))
+                .await
+                .map_err(|_| Error::Timeout)?;
+            self.broadcast = None;
+            match result {
+                Ok(result) => self.submission = Some(result),
+                Err(error) => {
+                    // A lost accepted reply is not evidence of non-commit.
+                    self.broadcast_failure = Some(error.clone());
+                    return Err(Error::Pool(error));
+                }
+            }
+            // A completed pool result is recorded before any further await.
+            self.exchange
+                .broadcast_accepted()
+                .map_err(Error::Exchange)?;
+        }
+        if self.exchange.phase() != Phase::AwaitingWatch {
+            return if matches!(
+                self.exchange.phase(),
+                Phase::AwaitingLocked | Phase::Signed | Phase::Open
+            ) {
+                Ok(())
+            } else {
+                Err(Error::Phase)
+            };
+        }
+        self.check(deadline)?;
+        if self.minimum_depth.is_none() {
+            let depth = self
+                .exchange
+                .opening()
+                .negotiation()
+                .depth()
+                .ok_or(Error::Configuration)?;
+            let price = if depth.strategy == Strategy::Plain {
+                0.into()
+            } else {
+                if self.price.is_none() {
+                    self.price = Some(
+                        self.pool()?
+                            .bounded_miner_gas_price(4096)
+                            .map_err(Error::Pool)?,
+                    );
+                }
+                let result =
+                    timeout_at(deadline, self.price.as_mut().expect("retained price query"))
+                        .await
+                        .map_err(|_| Error::Timeout)?;
+                self.price = None;
+                result.map_err(Error::Pool)?.value
+            };
+            let fee = self
+                .exchange
+                .pending()
+                .ok_or(Error::Phase)?
+                .signed()
+                .transaction()
+                .view()
+                .fee();
+            self.minimum_depth = Some(depth::minimum(depth, fee, &price).map_err(Error::Depth)?);
+        }
+        self.check(deadline)?;
+        if self.watcher.is_none() {
+            self.watcher = Some(
+                self.parent
+                    .watch_channels(deadline)
+                    .await
+                    .map_err(Error::Watcher)?,
+            );
+        }
+        if !self.registered {
+            let channel = self.exchange.channel().ok_or(Error::Phase)?;
+            let transaction = self.exchange.pending().ok_or(Error::Phase)?.signed().hash();
+            self.watcher
+                .as_mut()
+                .expect("owned watcher")
+                .register_requests(
+                    channel,
+                    vec![
+                        watcher::Request::Watch,
+                        watcher::Request::Transaction {
+                            transaction,
+                            minimum_depth: self
+                                .minimum_depth
+                                .as_ref()
+                                .expect("depth policy")
+                                .clone(),
+                            tag: "funding".into(),
+                        },
+                    ],
+                    deadline,
+                )
+                .await
+                .map_err(Error::Watcher)?;
+            self.registered = true;
+        }
+        self.check(deadline)?;
+        // Responder funding_signed is queued only after the atomic registration
+        // acknowledgment. A failed post retries without registering twice.
+        self.exchange
+            .watch_installed(deadline)
+            .map_err(Error::Exchange)
+    }
+
+    pub async fn next(&mut self, deadline: Instant) -> Result<Event, Error> {
+        self.advance(deadline).await?;
+        loop {
+            self.check(deadline)?;
+            if self.exchange.phase() != Phase::AwaitingLocked
+                && let Some(message) = self.early_locks.pop_front()
+            {
+                return Ok(Event::Peer(message));
+            }
+            if let Some(notification) = self.pending_chain.as_ref() {
+                if let watcher::Notification::MinimumDepth {
+                    channel,
+                    transaction: Some(transaction),
+                    tag,
+                } = notification
+                    && tag == "funding"
+                    && self
+                        .exchange
+                        .minimum_depth(*channel, *transaction, deadline)
+                        .map_err(Error::Exchange)?
+                {
+                    let event = Event::OwnLocked {
+                        channel: *channel,
+                        transaction: *transaction,
+                    };
+                    self.pending_chain = None;
+                    return Ok(event);
+                }
+                return Ok(Event::Chain(
+                    self.pending_chain.take().expect("retained callback"),
+                ));
+            }
+            let watcher = self.watcher.as_mut().ok_or(Error::Phase)?;
+            tokio::select! {
+                notification = watcher.recv(deadline) => {
+                    self.pending_chain = Some(notification.map_err(Error::Watcher)?);
+                }
+                message = self.exchange.receive() => {
+                    let message = message.ok_or(Error::Closed)?;
+                    if self.exchange.phase() == Phase::AwaitingLocked
+                        && matches!(message.message(), Ok(codec::Message::FundingLocked { .. }))
+                    {
+                        // Keep budgeted frames without validating them early.
+                        // Continue reading so peer closure stays observable.
+                        if self.early_locks.len() == 32 { return Err(Error::Capacity); }
+                        self.early_locks.push_back(message);
+                    } else {
+                        return Ok(Event::Peer(message));
+                    }
+                }
+            }
+        }
+    }
+
+    pub async fn shutdown(self) {
+        // Drop callback ownership before waiting for the Noise session to retire.
+        let Self {
+            exchange, watcher, ..
+        } = self;
+        drop(watcher);
+        exchange.shutdown().await;
+    }
+}

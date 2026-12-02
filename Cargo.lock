@@ -38,6 +38,7 @@ dependencies = [
  "ae-vm-fate",
  "hex",
  "num-bigint",
+ "num-traits",
  "serde_json",
  "snow",
  "tokio",
@@ -150,6 +151,7 @@ name = "ae-node"
 version = "0.1.0"
 dependencies = [
  "ae-chain",
+ "ae-channels",
  "ae-codec",
  "ae-consensus",
  "ae-crypto",

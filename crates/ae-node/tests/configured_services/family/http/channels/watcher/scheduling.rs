@@ -46,6 +46,78 @@ async fn minimum(client: &mut Client, channel: [u8; 32], transaction: Option<Has
 }
 
 #[tokio::test]
+async fn watcher_waits_for_shared_read_capacity_without_losing_committed_events() {
+    let lab = Lab::new();
+    allocate(&lab);
+    let prepared = prepare(lab.services("on_demand", json!({"dev_mode":true}), Default::default()));
+    let db = prepared.configured().chain().database().clone();
+    let create = create(prepared.configured(), 1, [8; 32]);
+    let channel = channel_id(
+        payer().public_key(),
+        Nonce::Number(&1.into()),
+        responder().public_key(),
+    )
+    .0;
+    let running = prepared
+        .launch(commands(&lab), || Ok(Default::default()))
+        .unwrap();
+    let mut h = running.handle();
+    ready(&mut h).await;
+    mine(&h, Kind::Key).await;
+    admit(&h, create.clone()).await;
+    mine(&h, Kind::Micro).await;
+    let created = db.view().unwrap().location(create.hash()).unwrap().unwrap();
+    mine(&h, Kind::Key).await;
+    let mut client = h.watch_channels(deadline()).await.unwrap();
+    client
+        .register_requests(
+            channel,
+            vec![Request::Transaction {
+                transaction: create.hash(),
+                minimum_depth: 0.into(),
+                tag: "funding".into(),
+            }],
+            deadline(),
+        )
+        .await
+        .unwrap();
+    let importer = h.importer().unwrap();
+    // Exhaust the configured executor's byte budget without starting a job.
+    // Rollback commits directly to the database, independently of that pool.
+    let held = importer.service_work_wait(128 << 20).await.unwrap();
+    db.rollback(
+        ae_chain::repository::rollback::Target::Micro(created),
+        Default::default(),
+    )
+    .unwrap();
+    assert!(matches!(
+        client
+            .barrier(Instant::now() + Duration::from_millis(20))
+            .await,
+        Err(Error::Timeout)
+    ));
+    assert!(matches!(
+        client
+            .recv(Instant::now() + Duration::from_millis(20))
+            .await,
+        Err(Error::Timeout)
+    ));
+    // Cancelling a separate waiter must release its reserved queue position.
+    assert!(
+        tokio::time::timeout(Duration::from_millis(10), importer.service_work_wait(1))
+            .await
+            .is_err()
+    );
+    drop(held);
+    client.barrier(deadline()).await.unwrap();
+    mine(&h, Kind::Key).await;
+    minimum(&mut client, channel, Some(create.hash()), "funding").await;
+    let exit = running.shutdown().await.unwrap();
+    assert!(exit.status().joined);
+    assert_eq!(h.channel_watch_count(), 0);
+}
+
+#[tokio::test]
 async fn combined_funding_close_unlock_and_replacement_follow_native_deadlines() {
     let lab = Lab::new();
     allocate(&lab);

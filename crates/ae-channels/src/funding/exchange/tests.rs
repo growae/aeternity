@@ -513,6 +513,89 @@ async fn real_funding_exchange_orders_signatures_and_backend_acknowledgements() 
             .latest_signed()
             .is_err()
     );
+    let channel = initiator.channel().unwrap();
+    let hash = initiator.pending().unwrap().signed().hash();
+    assert!(matches!(
+        initiator.check_locked(&key(9), &channel),
+        Err(Failure::WrongPhase)
+    ));
+    assert!(
+        !initiator
+            .minimum_depth(channel, Hash256([0; 32]), deadline())
+            .unwrap()
+    );
+    assert_eq!(initiator.phase(), Phase::AwaitingLocked);
+    assert!(initiator.minimum_depth(channel, hash, deadline()).unwrap());
+    assert_eq!(initiator.phase(), Phase::Signed);
+    assert!(!initiator.minimum_depth(channel, hash, deadline()).unwrap());
+    let native: Value = serde_json::from_str(include_str!(
+        "../../../tests/fixtures/erlang_channel_funding_runtime.json"
+    ))
+    .unwrap();
+    for row in native["locked"].as_array().unwrap() {
+        let temporary = key(row["temporary"].as_u64().unwrap() as u8);
+        let expected_channel = if row["channel"] == 8 {
+            channel
+        } else {
+            key(10)
+        };
+        let result = match initiator.check_locked(&temporary, &expected_channel) {
+            Ok(()) => "ok",
+            Err(Failure::TemporaryId) => "temporary_channel_id_mismatch",
+            Err(Failure::ChannelId) => "channel_id_mismatch",
+            Err(error) => panic!("{error:?}"),
+        };
+        assert_eq!(result, row["result"].as_str().unwrap());
+    }
+    let early = responder.receive().await.unwrap();
+    let codec::Message::FundingLocked {
+        temporary_channel_id,
+        channel_id,
+    } = early.message().unwrap()
+    else {
+        panic!("funding lock");
+    };
+    assert!(matches!(
+        responder.check_locked(temporary_channel_id, channel_id),
+        Err(Failure::WrongPhase)
+    ));
+    assert!(responder.minimum_depth(channel, hash, deadline()).unwrap());
+    let pinned = ae_execution::Context::transaction(48, Protocol::Ceres);
+    let execution = channels::state::Execution {
+        onchain: &t,
+        context: &pinned,
+        reserve: &7.into(),
+        config: &config,
+    };
+    responder
+        .receive_locked(temporary_channel_id, channel_id, &execution)
+        .unwrap();
+    let locked = initiator.receive().await.unwrap();
+    let codec::Message::FundingLocked {
+        temporary_channel_id,
+        channel_id,
+    } = locked.message().unwrap()
+    else {
+        panic!("funding lock");
+    };
+    initiator
+        .receive_locked(temporary_channel_id, channel_id, &execution)
+        .unwrap();
+    for exchange in [&initiator, &responder] {
+        assert_eq!(exchange.phase(), Phase::Open);
+        let (round, signed) = exchange
+            .opening()
+            .negotiation()
+            .ledger()
+            .latest_signed()
+            .unwrap();
+        assert_eq!(round, 1.into());
+        assert_eq!(signed.hash(), hash);
+    }
+    assert_eq!(
+        initiator.opening().negotiation().ledger().hash(),
+        responder.opening().negotiation().ledger().hash()
+    );
     initiator.shutdown().await;
     responder.shutdown().await;
     manager.shutdown().await;
