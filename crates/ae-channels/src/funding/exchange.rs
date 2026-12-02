@@ -343,6 +343,9 @@ impl Exchange {
     pub async fn receive(&mut self) -> Option<session::Received> {
         self.opening.receive().await
     }
+    pub fn take_postponed(&mut self) -> Option<session::Received> {
+        self.opening.take_postponed()
+    }
     pub async fn shutdown(self) {
         self.opening.shutdown().await;
     }

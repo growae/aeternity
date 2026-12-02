@@ -49,13 +49,17 @@ async fn own_locked(funding: &mut Funding, transaction: Hash256, channel: [u8; 3
 
 #[tokio::test]
 async fn funding_owns_real_admission_watcher_depth_and_postponed_peer_lock() {
-    run(false).await;
+    run(false, false).await;
 }
 #[tokio::test]
 async fn rejected_funding_stays_unbroadcast_and_does_not_install_initiator_watch() {
-    run(true).await;
+    run(true, false).await;
 }
-async fn run(reject: bool) {
+#[tokio::test]
+async fn funding_event_timeout_is_distinct_from_caller_deadline_and_cannot_restart() {
+    run(false, true).await;
+}
+async fn run(reject: bool, expire: bool) {
     let lab = Lab::new();
     lab.write("alloc.json", serde_json::to_vec(&json!({
         api::encode(ApiType::AccountPubkey,payer().public_key().as_ref()):1_000_000_000_000_000_000u64,
@@ -513,7 +517,20 @@ async fn run(reject: bool) {
     .unwrap()
     .await
     .unwrap();
-    let mut initiator = handle.fund_channel(initiator).unwrap();
+    let policy = ae_channels::timers::Policy::normalize(if expire {
+        [(
+            "awaiting_locked".into(),
+            ae_channels::timers::Value::Milliseconds(0.into()),
+        )]
+        .into_iter()
+        .collect()
+    } else {
+        Default::default()
+    })
+    .unwrap();
+    let mut initiator = handle
+        .fund_channel_with_timeouts(initiator, policy)
+        .unwrap();
     assert!(matches!(
         initiator.advance(Instant::now()).await,
         Err(FundingError::Timeout)
@@ -558,6 +575,25 @@ async fn run(reject: bool) {
     assert_eq!(initiator.submission().unwrap().revision, revision);
     assert_eq!(initiator.minimum_depth(), Some(&7.into()));
     assert_eq!(handle.channel_watch_count(), 2);
+    if expire {
+        assert!(initiator.event_deadline().unwrap() <= Instant::now());
+        for _ in 0..2 {
+            assert!(matches!(initiator.next(deadline()).await,
+                Err(FundingError::EventTimeout { state }) if state == "awaiting_locked"));
+        }
+        assert!(matches!(initiator.advance(deadline()).await,
+            Err(FundingError::EventTimeout { state }) if state == "awaiting_locked"));
+        assert_eq!(initiator.submission().unwrap().revision, revision);
+        assert_eq!(initiator.exchange().phase(), Phase::AwaitingLocked);
+        tokio::join!(initiator.shutdown(), responder.shutdown());
+        manager.shutdown().await;
+        assert_eq!(admission.admitted().unwrap(), 0);
+        assert_eq!(handle.channel_watch_count(), 0);
+        handle.request_shutdown();
+        let stopped = running.wait().await.unwrap().status();
+        assert!(stopped.joined && stopped.failure.is_none(), "{stopped:?}");
+        return;
+    }
     mine(&handle, Kind::Micro).await;
     chain_change(&mut initiator, hash).await;
     chain_change(&mut responder, hash).await;
@@ -573,6 +609,15 @@ async fn run(reject: bool) {
         Err(FundingError::Watcher(Error::Timeout))
     ));
     assert_eq!(initiator.exchange().phase(), Phase::AwaitingLocked);
+    let retained_deadline = initiator.event_deadline();
+    assert!(retained_deadline.unwrap() > Instant::now());
+    assert!(matches!(
+        initiator
+            .next(Instant::now() + Duration::from_millis(5))
+            .await,
+        Err(FundingError::Watcher(Error::Timeout))
+    ));
+    assert_eq!(initiator.event_deadline(), retained_deadline);
     assert!(
         initiator
             .exchange()
@@ -752,6 +797,10 @@ async fn run(reject: bool) {
             *reports.policy()
         );
         let cached = funding.cache().unwrap().fetch(deadline()).await.unwrap();
+        assert_eq!(
+            ae_channels::timers::Policy::from_cache(&cached.options).unwrap(),
+            ae_channels::timers::Policy::default()
+        );
         assert!(std::sync::Arc::ptr_eq(
             &cached.state,
             &funding.exchange().opening().negotiation().ledger_snapshot()

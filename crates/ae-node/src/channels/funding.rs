@@ -10,6 +10,7 @@ use ae_channels::{
     },
     noise::session,
     opening::Strategy,
+    timers,
 };
 use ae_storage::pool::{Submission, worker};
 use ae_sync::chain;
@@ -24,6 +25,8 @@ use tokio::time::{Instant, timeout_at};
 pub enum Error {
     Phase,
     Timeout,
+    EventTimeout { state: String },
+    Timer(timers::Error),
     Configuration,
     Capacity,
     Closed,
@@ -67,10 +70,20 @@ pub struct Funding {
     registered: bool,
     pending_chain: Option<watcher::Notification>,
     early_locks: VecDeque<session::Received>,
+    timeouts: timers::Policy,
+    clock: timers::Clock,
+    expired: Option<String>,
 }
 
 impl runtime::Handle {
     pub fn fund_channel(&self, exchange: Exchange) -> Result<Funding, Error> {
+        self.fund_channel_with_timeouts(exchange, timers::Policy::default())
+    }
+    pub fn fund_channel_with_timeouts(
+        &self,
+        exchange: Exchange,
+        timeouts: timers::Policy,
+    ) -> Result<Funding, Error> {
         if !matches!(
             exchange.phase(),
             Phase::AwaitingBroadcast | Phase::AwaitingWatch
@@ -98,6 +111,9 @@ impl runtime::Handle {
             registered: false,
             pending_chain: None,
             early_locks: VecDeque::new(),
+            timeouts,
+            clock: timers::Clock::default(),
+            expired: None,
         })
     }
 }
@@ -111,11 +127,14 @@ impl Funding {
         temporary: &[u8],
         channel: &[u8],
         token: cache::Token,
-        options: cache::Options,
+        mut options: cache::Options,
         limits: execution::Limits,
         deadline: Instant,
     ) -> Result<(), ae_channels::funding::exchange::AsyncError<CompletionError>> {
         use ae_channels::funding::exchange::AsyncError;
+        if self.expired.is_some() {
+            return Err(AsyncError::Protocol(Failure::WrongPhase));
+        }
         let weight = execution::preflight(&self.exchange, temporary, channel, limits).map_err(
             |e| match e {
                 AsyncError::Protocol(e) => AsyncError::Protocol(e),
@@ -140,6 +159,7 @@ impl Funding {
             account: ae_types::AccountPublicKey(account),
         };
         let genesis = *opening.negotiation().chain_hash();
+        self.timeouts.write_cache(&mut options);
         let mut lease = None;
         let parent = &self.parent;
         self.exchange
@@ -177,8 +197,55 @@ impl Funding {
     pub fn watcher(&mut self) -> Option<&mut watcher::Client> {
         self.watcher.as_mut()
     }
+    pub fn event_deadline(&self) -> Option<Instant> {
+        self.clock.deadline()
+    }
+
+    fn arm_timer(&mut self) -> Result<(), Error> {
+        let state = match self.exchange.phase() {
+            Phase::AwaitingLocked => "awaiting_locked",
+            Phase::Signed => "signed",
+            Phase::Open => "open",
+            _ => return Err(Error::Phase),
+        };
+        if self.clock.state() != Some(state) {
+            self.clock
+                .arm(self.timeouts.action(state).map_err(Error::Timer)?)
+                .map_err(Error::Timer)?;
+        }
+        Ok(())
+    }
+
+    fn expire(&mut self, state: String) -> Error {
+        self.expired = Some(state.clone());
+        Error::EventTimeout { state }
+    }
+
+    fn peer_event(&mut self, message: session::Received) -> Result<Option<Event>, Error> {
+        self.clock.on_event();
+        if self.exchange.phase() == Phase::AwaitingLocked
+            && matches!(message.message(), Ok(codec::Message::FundingLocked { .. }))
+        {
+            if self.early_locks.len() == 32 {
+                return Err(Error::Capacity);
+            }
+            self.early_locks.push_back(message);
+            // Native postpone returns keep_state with a freshly armed timer.
+            self.arm_timer()?;
+            Ok(None)
+        } else {
+            // The external callback may change the exchange phase. Rearm
+            // after it returns, on the next call, not during callback work.
+            Ok(Some(Event::Peer(message)))
+        }
+    }
 
     fn check(&self, deadline: Instant) -> Result<(), Error> {
+        if let Some(state) = &self.expired {
+            return Err(Error::EventTimeout {
+                state: state.clone(),
+            });
+        }
         if deadline <= Instant::now() {
             return Err(Error::Timeout);
         }
@@ -234,7 +301,7 @@ impl Funding {
                 self.exchange.phase(),
                 Phase::AwaitingLocked | Phase::Signed | Phase::Open
             ) {
-                Ok(())
+                self.arm_timer()
             } else {
                 Err(Error::Phase)
             };
@@ -314,7 +381,8 @@ impl Funding {
         // acknowledgment. A failed post retries without registering twice.
         self.exchange
             .watch_installed(deadline)
-            .map_err(Error::Exchange)
+            .map_err(Error::Exchange)?;
+        self.arm_timer()
     }
 
     pub async fn next(&mut self, deadline: Instant) -> Result<Event, Error> {
@@ -324,7 +392,11 @@ impl Funding {
             if self.exchange.phase() != Phase::AwaitingLocked
                 && let Some(message) = self.early_locks.pop_front()
             {
+                self.clock.on_event();
                 return Ok(Event::Peer(message));
+            }
+            if self.pending_chain.is_some() {
+                self.clock.on_event();
             }
             if let Some(notification) = self.pending_chain.as_ref() {
                 if let watcher::Notification::MinimumDepth {
@@ -349,22 +421,32 @@ impl Funding {
                     self.pending_chain.take().expect("retained callback"),
                 ));
             }
+            if let Some(message) = self.exchange.take_postponed() {
+                if let Some(event) = self.peer_event(message)? {
+                    return Ok(event);
+                }
+                continue;
+            }
+            // OTP runs queued internal/postponed events before a zero timer,
+            // and a zero timer before receiving an external mailbox message.
+            if let Some(state) = self.clock.zero() {
+                return Err(self.expire(state.into()));
+            }
             let watcher = self.watcher.as_mut().ok_or(Error::Phase)?;
             tokio::select! {
+                state = self.clock.wait() => {
+                    let state = state.to_owned();
+                    return Err(self.expire(state));
+                }
                 notification = watcher.recv(deadline) => {
+                    // A local wait deadline is not a consumed FSM event.
                     self.pending_chain = Some(notification.map_err(Error::Watcher)?);
+                    self.clock.on_event();
                 }
                 message = self.exchange.receive() => {
                     let message = message.ok_or(Error::Closed)?;
-                    if self.exchange.phase() == Phase::AwaitingLocked
-                        && matches!(message.message(), Ok(codec::Message::FundingLocked { .. }))
-                    {
-                        // Keep budgeted frames without validating them early.
-                        // Continue reading so peer closure stays observable.
-                        if self.early_locks.len() == 32 { return Err(Error::Capacity); }
-                        self.early_locks.push_back(message);
-                    } else {
-                        return Ok(Event::Peer(message));
+                    if let Some(event) = self.peer_event(message)? {
+                        return Ok(event);
                     }
                 }
             }

@@ -353,8 +353,11 @@ impl Accepted {
     pub fn sender(&self) -> session::Sender {
         self.session.sender()
     }
+    pub fn take_postponed(&mut self) -> Option<Received> {
+        self.postponed.pop_front()
+    }
     pub async fn receive(&mut self) -> Option<Received> {
-        if let Some(frame) = self.postponed.pop_front() {
+        if let Some(frame) = self.take_postponed() {
             Some(frame)
         } else {
             self.session.receive().await

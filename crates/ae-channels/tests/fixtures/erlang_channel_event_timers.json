@@ -1,0 +1,7941 @@
+{
+  "timers": [
+    {
+      "action": {
+        "ok": {
+          "tuple": [
+            {
+              "atom": "timeout"
+            },
+            {
+              "integer": "120000"
+            },
+            {
+              "atom": "accepted"
+            }
+          ]
+        }
+      },
+      "overrides": {
+        "map": []
+      },
+      "state": "accepted"
+    },
+    {
+      "action": {
+        "ok": {
+          "tuple": [
+            {
+              "atom": "timeout"
+            },
+            {
+              "integer": "120000"
+            },
+            {
+              "atom": "accepted"
+            }
+          ]
+        }
+      },
+      "overrides": {
+        "map": [
+          [
+            {
+              "atom": "accept"
+            },
+            {
+              "integer": "0"
+            }
+          ],
+          [
+            {
+              "atom": "idle"
+            },
+            {
+              "atom": "infinity"
+            }
+          ]
+        ]
+      },
+      "state": "accepted"
+    },
+    {
+      "action": {
+        "ok": {
+          "tuple": [
+            {
+              "atom": "timeout"
+            },
+            {
+              "integer": "120000"
+            },
+            {
+              "atom": "accepted"
+            }
+          ]
+        }
+      },
+      "overrides": {
+        "map": [
+          [
+            {
+              "atom": "funding_lock"
+            },
+            {
+              "integer": "7"
+            }
+          ],
+          [
+            {
+              "atom": "sign"
+            },
+            {
+              "integer": "9"
+            }
+          ]
+        ]
+      },
+      "state": "accepted"
+    },
+    {
+      "action": {
+        "ok": {
+          "tuple": [
+            {
+              "atom": "timeout"
+            },
+            {
+              "integer": "120000"
+            },
+            {
+              "atom": "accepted"
+            }
+          ]
+        }
+      },
+      "overrides": {
+        "map": [
+          [
+            {
+              "atom": "open"
+            },
+            {
+              "integer": "0"
+            }
+          ]
+        ]
+      },
+      "state": "accepted"
+    },
+    {
+      "action": {
+        "ok": {
+          "tuple": [
+            {
+              "atom": "timeout"
+            },
+            {
+              "integer": "120000"
+            },
+            {
+              "atom": "accepted"
+            }
+          ]
+        }
+      },
+      "overrides": {
+        "map": [
+          [
+            {
+              "atom": "idle"
+            },
+            {
+              "integer": "12"
+            }
+          ],
+          [
+            {
+              "atom": "open"
+            },
+            {
+              "atom": "infinity"
+            }
+          ]
+        ]
+      },
+      "state": "accepted"
+    },
+    {
+      "action": {
+        "ok": {
+          "tuple": [
+            {
+              "atom": "timeout"
+            },
+            {
+              "integer": "120000"
+            },
+            {
+              "atom": "accepted"
+            }
+          ]
+        }
+      },
+      "overrides": {
+        "map": [
+          [
+            {
+              "atom": "open"
+            },
+            {
+              "integer": "-1"
+            }
+          ]
+        ]
+      },
+      "state": "accepted"
+    },
+    {
+      "action": {
+        "ok": {
+          "tuple": [
+            {
+              "atom": "timeout"
+            },
+            {
+              "integer": "120000"
+            },
+            {
+              "atom": "accepted"
+            }
+          ]
+        }
+      },
+      "overrides": {
+        "map": [
+          [
+            {
+              "atom": "open"
+            },
+            {
+              "atom": "bad"
+            }
+          ]
+        ]
+      },
+      "state": "accepted"
+    },
+    {
+      "action": {
+        "ok": {
+          "tuple": [
+            {
+              "atom": "timeout"
+            },
+            {
+              "integer": "120000"
+            },
+            {
+              "atom": "accepted"
+            }
+          ]
+        }
+      },
+      "overrides": {
+        "map": [
+          [
+            {
+              "atom": "open"
+            },
+            {
+              "binary": "3130"
+            }
+          ]
+        ]
+      },
+      "state": "accepted"
+    },
+    {
+      "action": {
+        "ok": {
+          "tuple": [
+            {
+              "atom": "timeout"
+            },
+            {
+              "integer": "120000"
+            },
+            {
+              "atom": "accepted"
+            }
+          ]
+        }
+      },
+      "overrides": {
+        "map": [
+          [
+            {
+              "atom": "custom"
+            },
+            {
+              "integer": "13"
+            }
+          ]
+        ]
+      },
+      "state": "accepted"
+    },
+    {
+      "action": {
+        "ok": {
+          "tuple": [
+            {
+              "atom": "timeout"
+            },
+            {
+              "integer": "120000"
+            },
+            {
+              "atom": "accepted"
+            }
+          ]
+        }
+      },
+      "overrides": {
+        "map": [
+          [
+            {
+              "atom": "open"
+            },
+            {
+              "integer": "1267650600228229401496703205376"
+            }
+          ]
+        ]
+      },
+      "state": "accepted"
+    },
+    {
+      "action": {
+        "ok": {
+          "tuple": [
+            {
+              "atom": "timeout"
+            },
+            {
+              "integer": "120000"
+            },
+            {
+              "atom": "accepted"
+            }
+          ]
+        }
+      },
+      "overrides": {
+        "map": [
+          [
+            {
+              "atom": "unknown"
+            },
+            {
+              "atom": "true"
+            }
+          ]
+        ]
+      },
+      "state": "accepted"
+    },
+    {
+      "action": {
+        "ok": {
+          "tuple": [
+            {
+              "atom": "timeout"
+            },
+            {
+              "integer": "120000"
+            },
+            {
+              "atom": "awaiting_initial_state"
+            }
+          ]
+        }
+      },
+      "overrides": {
+        "map": []
+      },
+      "state": "awaiting_initial_state"
+    },
+    {
+      "action": {
+        "ok": {
+          "tuple": [
+            {
+              "atom": "timeout"
+            },
+            {
+              "integer": "0"
+            },
+            {
+              "atom": "awaiting_initial_state"
+            }
+          ]
+        }
+      },
+      "overrides": {
+        "map": [
+          [
+            {
+              "atom": "accept"
+            },
+            {
+              "integer": "0"
+            }
+          ],
+          [
+            {
+              "atom": "idle"
+            },
+            {
+              "atom": "infinity"
+            }
+          ]
+        ]
+      },
+      "state": "awaiting_initial_state"
+    },
+    {
+      "action": {
+        "ok": {
+          "tuple": [
+            {
+              "atom": "timeout"
+            },
+            {
+              "integer": "120000"
+            },
+            {
+              "atom": "awaiting_initial_state"
+            }
+          ]
+        }
+      },
+      "overrides": {
+        "map": [
+          [
+            {
+              "atom": "funding_lock"
+            },
+            {
+              "integer": "7"
+            }
+          ],
+          [
+            {
+              "atom": "sign"
+            },
+            {
+              "integer": "9"
+            }
+          ]
+        ]
+      },
+      "state": "awaiting_initial_state"
+    },
+    {
+      "action": {
+        "ok": {
+          "tuple": [
+            {
+              "atom": "timeout"
+            },
+            {
+              "integer": "120000"
+            },
+            {
+              "atom": "awaiting_initial_state"
+            }
+          ]
+        }
+      },
+      "overrides": {
+        "map": [
+          [
+            {
+              "atom": "open"
+            },
+            {
+              "integer": "0"
+            }
+          ]
+        ]
+      },
+      "state": "awaiting_initial_state"
+    },
+    {
+      "action": {
+        "ok": {
+          "tuple": [
+            {
+              "atom": "timeout"
+            },
+            {
+              "integer": "120000"
+            },
+            {
+              "atom": "awaiting_initial_state"
+            }
+          ]
+        }
+      },
+      "overrides": {
+        "map": [
+          [
+            {
+              "atom": "idle"
+            },
+            {
+              "integer": "12"
+            }
+          ],
+          [
+            {
+              "atom": "open"
+            },
+            {
+              "atom": "infinity"
+            }
+          ]
+        ]
+      },
+      "state": "awaiting_initial_state"
+    },
+    {
+      "action": {
+        "ok": {
+          "tuple": [
+            {
+              "atom": "timeout"
+            },
+            {
+              "integer": "120000"
+            },
+            {
+              "atom": "awaiting_initial_state"
+            }
+          ]
+        }
+      },
+      "overrides": {
+        "map": [
+          [
+            {
+              "atom": "open"
+            },
+            {
+              "integer": "-1"
+            }
+          ]
+        ]
+      },
+      "state": "awaiting_initial_state"
+    },
+    {
+      "action": {
+        "ok": {
+          "tuple": [
+            {
+              "atom": "timeout"
+            },
+            {
+              "integer": "120000"
+            },
+            {
+              "atom": "awaiting_initial_state"
+            }
+          ]
+        }
+      },
+      "overrides": {
+        "map": [
+          [
+            {
+              "atom": "open"
+            },
+            {
+              "atom": "bad"
+            }
+          ]
+        ]
+      },
+      "state": "awaiting_initial_state"
+    },
+    {
+      "action": {
+        "ok": {
+          "tuple": [
+            {
+              "atom": "timeout"
+            },
+            {
+              "integer": "120000"
+            },
+            {
+              "atom": "awaiting_initial_state"
+            }
+          ]
+        }
+      },
+      "overrides": {
+        "map": [
+          [
+            {
+              "atom": "open"
+            },
+            {
+              "binary": "3130"
+            }
+          ]
+        ]
+      },
+      "state": "awaiting_initial_state"
+    },
+    {
+      "action": {
+        "ok": {
+          "tuple": [
+            {
+              "atom": "timeout"
+            },
+            {
+              "integer": "120000"
+            },
+            {
+              "atom": "awaiting_initial_state"
+            }
+          ]
+        }
+      },
+      "overrides": {
+        "map": [
+          [
+            {
+              "atom": "custom"
+            },
+            {
+              "integer": "13"
+            }
+          ]
+        ]
+      },
+      "state": "awaiting_initial_state"
+    },
+    {
+      "action": {
+        "ok": {
+          "tuple": [
+            {
+              "atom": "timeout"
+            },
+            {
+              "integer": "120000"
+            },
+            {
+              "atom": "awaiting_initial_state"
+            }
+          ]
+        }
+      },
+      "overrides": {
+        "map": [
+          [
+            {
+              "atom": "open"
+            },
+            {
+              "integer": "1267650600228229401496703205376"
+            }
+          ]
+        ]
+      },
+      "state": "awaiting_initial_state"
+    },
+    {
+      "action": {
+        "ok": {
+          "tuple": [
+            {
+              "atom": "timeout"
+            },
+            {
+              "integer": "120000"
+            },
+            {
+              "atom": "awaiting_initial_state"
+            }
+          ]
+        }
+      },
+      "overrides": {
+        "map": [
+          [
+            {
+              "atom": "unknown"
+            },
+            {
+              "atom": "true"
+            }
+          ]
+        ]
+      },
+      "state": "awaiting_initial_state"
+    },
+    {
+      "action": {
+        "ok": {
+          "tuple": [
+            {
+              "atom": "timeout"
+            },
+            {
+              "integer": "120000"
+            },
+            {
+              "atom": "awaiting_leave_ack"
+            }
+          ]
+        }
+      },
+      "overrides": {
+        "map": []
+      },
+      "state": "awaiting_leave_ack"
+    },
+    {
+      "action": {
+        "ok": {
+          "tuple": [
+            {
+              "atom": "timeout"
+            },
+            {
+              "integer": "0"
+            },
+            {
+              "atom": "awaiting_leave_ack"
+            }
+          ]
+        }
+      },
+      "overrides": {
+        "map": [
+          [
+            {
+              "atom": "accept"
+            },
+            {
+              "integer": "0"
+            }
+          ],
+          [
+            {
+              "atom": "idle"
+            },
+            {
+              "atom": "infinity"
+            }
+          ]
+        ]
+      },
+      "state": "awaiting_leave_ack"
+    },
+    {
+      "action": {
+        "ok": {
+          "tuple": [
+            {
+              "atom": "timeout"
+            },
+            {
+              "integer": "120000"
+            },
+            {
+              "atom": "awaiting_leave_ack"
+            }
+          ]
+        }
+      },
+      "overrides": {
+        "map": [
+          [
+            {
+              "atom": "funding_lock"
+            },
+            {
+              "integer": "7"
+            }
+          ],
+          [
+            {
+              "atom": "sign"
+            },
+            {
+              "integer": "9"
+            }
+          ]
+        ]
+      },
+      "state": "awaiting_leave_ack"
+    },
+    {
+      "action": {
+        "ok": {
+          "tuple": [
+            {
+              "atom": "timeout"
+            },
+            {
+              "integer": "120000"
+            },
+            {
+              "atom": "awaiting_leave_ack"
+            }
+          ]
+        }
+      },
+      "overrides": {
+        "map": [
+          [
+            {
+              "atom": "open"
+            },
+            {
+              "integer": "0"
+            }
+          ]
+        ]
+      },
+      "state": "awaiting_leave_ack"
+    },
+    {
+      "action": {
+        "ok": {
+          "tuple": [
+            {
+              "atom": "timeout"
+            },
+            {
+              "integer": "120000"
+            },
+            {
+              "atom": "awaiting_leave_ack"
+            }
+          ]
+        }
+      },
+      "overrides": {
+        "map": [
+          [
+            {
+              "atom": "idle"
+            },
+            {
+              "integer": "12"
+            }
+          ],
+          [
+            {
+              "atom": "open"
+            },
+            {
+              "atom": "infinity"
+            }
+          ]
+        ]
+      },
+      "state": "awaiting_leave_ack"
+    },
+    {
+      "action": {
+        "ok": {
+          "tuple": [
+            {
+              "atom": "timeout"
+            },
+            {
+              "integer": "120000"
+            },
+            {
+              "atom": "awaiting_leave_ack"
+            }
+          ]
+        }
+      },
+      "overrides": {
+        "map": [
+          [
+            {
+              "atom": "open"
+            },
+            {
+              "integer": "-1"
+            }
+          ]
+        ]
+      },
+      "state": "awaiting_leave_ack"
+    },
+    {
+      "action": {
+        "ok": {
+          "tuple": [
+            {
+              "atom": "timeout"
+            },
+            {
+              "integer": "120000"
+            },
+            {
+              "atom": "awaiting_leave_ack"
+            }
+          ]
+        }
+      },
+      "overrides": {
+        "map": [
+          [
+            {
+              "atom": "open"
+            },
+            {
+              "atom": "bad"
+            }
+          ]
+        ]
+      },
+      "state": "awaiting_leave_ack"
+    },
+    {
+      "action": {
+        "ok": {
+          "tuple": [
+            {
+              "atom": "timeout"
+            },
+            {
+              "integer": "120000"
+            },
+            {
+              "atom": "awaiting_leave_ack"
+            }
+          ]
+        }
+      },
+      "overrides": {
+        "map": [
+          [
+            {
+              "atom": "open"
+            },
+            {
+              "binary": "3130"
+            }
+          ]
+        ]
+      },
+      "state": "awaiting_leave_ack"
+    },
+    {
+      "action": {
+        "ok": {
+          "tuple": [
+            {
+              "atom": "timeout"
+            },
+            {
+              "integer": "120000"
+            },
+            {
+              "atom": "awaiting_leave_ack"
+            }
+          ]
+        }
+      },
+      "overrides": {
+        "map": [
+          [
+            {
+              "atom": "custom"
+            },
+            {
+              "integer": "13"
+            }
+          ]
+        ]
+      },
+      "state": "awaiting_leave_ack"
+    },
+    {
+      "action": {
+        "ok": {
+          "tuple": [
+            {
+              "atom": "timeout"
+            },
+            {
+              "integer": "120000"
+            },
+            {
+              "atom": "awaiting_leave_ack"
+            }
+          ]
+        }
+      },
+      "overrides": {
+        "map": [
+          [
+            {
+              "atom": "open"
+            },
+            {
+              "integer": "1267650600228229401496703205376"
+            }
+          ]
+        ]
+      },
+      "state": "awaiting_leave_ack"
+    },
+    {
+      "action": {
+        "ok": {
+          "tuple": [
+            {
+              "atom": "timeout"
+            },
+            {
+              "integer": "120000"
+            },
+            {
+              "atom": "awaiting_leave_ack"
+            }
+          ]
+        }
+      },
+      "overrides": {
+        "map": [
+          [
+            {
+              "atom": "unknown"
+            },
+            {
+              "atom": "true"
+            }
+          ]
+        ]
+      },
+      "state": "awaiting_leave_ack"
+    },
+    {
+      "action": {
+        "ok": {
+          "tuple": [
+            {
+              "atom": "timeout"
+            },
+            {
+              "integer": "360000"
+            },
+            {
+              "atom": "awaiting_locked"
+            }
+          ]
+        }
+      },
+      "overrides": {
+        "map": []
+      },
+      "state": "awaiting_locked"
+    },
+    {
+      "action": {
+        "ok": {
+          "tuple": [
+            {
+              "atom": "timeout"
+            },
+            {
+              "integer": "360000"
+            },
+            {
+              "atom": "awaiting_locked"
+            }
+          ]
+        }
+      },
+      "overrides": {
+        "map": [
+          [
+            {
+              "atom": "accept"
+            },
+            {
+              "integer": "0"
+            }
+          ],
+          [
+            {
+              "atom": "idle"
+            },
+            {
+              "atom": "infinity"
+            }
+          ]
+        ]
+      },
+      "state": "awaiting_locked"
+    },
+    {
+      "action": {
+        "ok": {
+          "tuple": [
+            {
+              "atom": "timeout"
+            },
+            {
+              "integer": "7"
+            },
+            {
+              "atom": "awaiting_locked"
+            }
+          ]
+        }
+      },
+      "overrides": {
+        "map": [
+          [
+            {
+              "atom": "funding_lock"
+            },
+            {
+              "integer": "7"
+            }
+          ],
+          [
+            {
+              "atom": "sign"
+            },
+            {
+              "integer": "9"
+            }
+          ]
+        ]
+      },
+      "state": "awaiting_locked"
+    },
+    {
+      "action": {
+        "ok": {
+          "tuple": [
+            {
+              "atom": "timeout"
+            },
+            {
+              "integer": "360000"
+            },
+            {
+              "atom": "awaiting_locked"
+            }
+          ]
+        }
+      },
+      "overrides": {
+        "map": [
+          [
+            {
+              "atom": "open"
+            },
+            {
+              "integer": "0"
+            }
+          ]
+        ]
+      },
+      "state": "awaiting_locked"
+    },
+    {
+      "action": {
+        "ok": {
+          "tuple": [
+            {
+              "atom": "timeout"
+            },
+            {
+              "integer": "360000"
+            },
+            {
+              "atom": "awaiting_locked"
+            }
+          ]
+        }
+      },
+      "overrides": {
+        "map": [
+          [
+            {
+              "atom": "idle"
+            },
+            {
+              "integer": "12"
+            }
+          ],
+          [
+            {
+              "atom": "open"
+            },
+            {
+              "atom": "infinity"
+            }
+          ]
+        ]
+      },
+      "state": "awaiting_locked"
+    },
+    {
+      "action": {
+        "ok": {
+          "tuple": [
+            {
+              "atom": "timeout"
+            },
+            {
+              "integer": "360000"
+            },
+            {
+              "atom": "awaiting_locked"
+            }
+          ]
+        }
+      },
+      "overrides": {
+        "map": [
+          [
+            {
+              "atom": "open"
+            },
+            {
+              "integer": "-1"
+            }
+          ]
+        ]
+      },
+      "state": "awaiting_locked"
+    },
+    {
+      "action": {
+        "ok": {
+          "tuple": [
+            {
+              "atom": "timeout"
+            },
+            {
+              "integer": "360000"
+            },
+            {
+              "atom": "awaiting_locked"
+            }
+          ]
+        }
+      },
+      "overrides": {
+        "map": [
+          [
+            {
+              "atom": "open"
+            },
+            {
+              "atom": "bad"
+            }
+          ]
+        ]
+      },
+      "state": "awaiting_locked"
+    },
+    {
+      "action": {
+        "ok": {
+          "tuple": [
+            {
+              "atom": "timeout"
+            },
+            {
+              "integer": "360000"
+            },
+            {
+              "atom": "awaiting_locked"
+            }
+          ]
+        }
+      },
+      "overrides": {
+        "map": [
+          [
+            {
+              "atom": "open"
+            },
+            {
+              "binary": "3130"
+            }
+          ]
+        ]
+      },
+      "state": "awaiting_locked"
+    },
+    {
+      "action": {
+        "ok": {
+          "tuple": [
+            {
+              "atom": "timeout"
+            },
+            {
+              "integer": "360000"
+            },
+            {
+              "atom": "awaiting_locked"
+            }
+          ]
+        }
+      },
+      "overrides": {
+        "map": [
+          [
+            {
+              "atom": "custom"
+            },
+            {
+              "integer": "13"
+            }
+          ]
+        ]
+      },
+      "state": "awaiting_locked"
+    },
+    {
+      "action": {
+        "ok": {
+          "tuple": [
+            {
+              "atom": "timeout"
+            },
+            {
+              "integer": "360000"
+            },
+            {
+              "atom": "awaiting_locked"
+            }
+          ]
+        }
+      },
+      "overrides": {
+        "map": [
+          [
+            {
+              "atom": "open"
+            },
+            {
+              "integer": "1267650600228229401496703205376"
+            }
+          ]
+        ]
+      },
+      "state": "awaiting_locked"
+    },
+    {
+      "action": {
+        "ok": {
+          "tuple": [
+            {
+              "atom": "timeout"
+            },
+            {
+              "integer": "360000"
+            },
+            {
+              "atom": "awaiting_locked"
+            }
+          ]
+        }
+      },
+      "overrides": {
+        "map": [
+          [
+            {
+              "atom": "unknown"
+            },
+            {
+              "atom": "true"
+            }
+          ]
+        ]
+      },
+      "state": "awaiting_locked"
+    },
+    {
+      "action": {
+        "ok": {
+          "tuple": [
+            {
+              "atom": "timeout"
+            },
+            {
+              "integer": "120000"
+            },
+            {
+              "atom": "awaiting_connect"
+            }
+          ]
+        }
+      },
+      "overrides": {
+        "map": []
+      },
+      "state": "awaiting_connect"
+    },
+    {
+      "action": {
+        "ok": {
+          "tuple": [
+            {
+              "atom": "timeout"
+            },
+            {
+              "integer": "0"
+            },
+            {
+              "atom": "awaiting_connect"
+            }
+          ]
+        }
+      },
+      "overrides": {
+        "map": [
+          [
+            {
+              "atom": "accept"
+            },
+            {
+              "integer": "0"
+            }
+          ],
+          [
+            {
+              "atom": "idle"
+            },
+            {
+              "atom": "infinity"
+            }
+          ]
+        ]
+      },
+      "state": "awaiting_connect"
+    },
+    {
+      "action": {
+        "ok": {
+          "tuple": [
+            {
+              "atom": "timeout"
+            },
+            {
+              "integer": "120000"
+            },
+            {
+              "atom": "awaiting_connect"
+            }
+          ]
+        }
+      },
+      "overrides": {
+        "map": [
+          [
+            {
+              "atom": "funding_lock"
+            },
+            {
+              "integer": "7"
+            }
+          ],
+          [
+            {
+              "atom": "sign"
+            },
+            {
+              "integer": "9"
+            }
+          ]
+        ]
+      },
+      "state": "awaiting_connect"
+    },
+    {
+      "action": {
+        "ok": {
+          "tuple": [
+            {
+              "atom": "timeout"
+            },
+            {
+              "integer": "120000"
+            },
+            {
+              "atom": "awaiting_connect"
+            }
+          ]
+        }
+      },
+      "overrides": {
+        "map": [
+          [
+            {
+              "atom": "open"
+            },
+            {
+              "integer": "0"
+            }
+          ]
+        ]
+      },
+      "state": "awaiting_connect"
+    },
+    {
+      "action": {
+        "ok": {
+          "tuple": [
+            {
+              "atom": "timeout"
+            },
+            {
+              "integer": "120000"
+            },
+            {
+              "atom": "awaiting_connect"
+            }
+          ]
+        }
+      },
+      "overrides": {
+        "map": [
+          [
+            {
+              "atom": "idle"
+            },
+            {
+              "integer": "12"
+            }
+          ],
+          [
+            {
+              "atom": "open"
+            },
+            {
+              "atom": "infinity"
+            }
+          ]
+        ]
+      },
+      "state": "awaiting_connect"
+    },
+    {
+      "action": {
+        "ok": {
+          "tuple": [
+            {
+              "atom": "timeout"
+            },
+            {
+              "integer": "120000"
+            },
+            {
+              "atom": "awaiting_connect"
+            }
+          ]
+        }
+      },
+      "overrides": {
+        "map": [
+          [
+            {
+              "atom": "open"
+            },
+            {
+              "integer": "-1"
+            }
+          ]
+        ]
+      },
+      "state": "awaiting_connect"
+    },
+    {
+      "action": {
+        "ok": {
+          "tuple": [
+            {
+              "atom": "timeout"
+            },
+            {
+              "integer": "120000"
+            },
+            {
+              "atom": "awaiting_connect"
+            }
+          ]
+        }
+      },
+      "overrides": {
+        "map": [
+          [
+            {
+              "atom": "open"
+            },
+            {
+              "atom": "bad"
+            }
+          ]
+        ]
+      },
+      "state": "awaiting_connect"
+    },
+    {
+      "action": {
+        "ok": {
+          "tuple": [
+            {
+              "atom": "timeout"
+            },
+            {
+              "integer": "120000"
+            },
+            {
+              "atom": "awaiting_connect"
+            }
+          ]
+        }
+      },
+      "overrides": {
+        "map": [
+          [
+            {
+              "atom": "open"
+            },
+            {
+              "binary": "3130"
+            }
+          ]
+        ]
+      },
+      "state": "awaiting_connect"
+    },
+    {
+      "action": {
+        "ok": {
+          "tuple": [
+            {
+              "atom": "timeout"
+            },
+            {
+              "integer": "120000"
+            },
+            {
+              "atom": "awaiting_connect"
+            }
+          ]
+        }
+      },
+      "overrides": {
+        "map": [
+          [
+            {
+              "atom": "custom"
+            },
+            {
+              "integer": "13"
+            }
+          ]
+        ]
+      },
+      "state": "awaiting_connect"
+    },
+    {
+      "action": {
+        "ok": {
+          "tuple": [
+            {
+              "atom": "timeout"
+            },
+            {
+              "integer": "120000"
+            },
+            {
+              "atom": "awaiting_connect"
+            }
+          ]
+        }
+      },
+      "overrides": {
+        "map": [
+          [
+            {
+              "atom": "open"
+            },
+            {
+              "integer": "1267650600228229401496703205376"
+            }
+          ]
+        ]
+      },
+      "state": "awaiting_connect"
+    },
+    {
+      "action": {
+        "ok": {
+          "tuple": [
+            {
+              "atom": "timeout"
+            },
+            {
+              "integer": "120000"
+            },
+            {
+              "atom": "awaiting_connect"
+            }
+          ]
+        }
+      },
+      "overrides": {
+        "map": [
+          [
+            {
+              "atom": "unknown"
+            },
+            {
+              "atom": "true"
+            }
+          ]
+        ]
+      },
+      "state": "awaiting_connect"
+    },
+    {
+      "action": {
+        "ok": {
+          "tuple": [
+            {
+              "atom": "timeout"
+            },
+            {
+              "integer": "600000"
+            },
+            {
+              "atom": "awaiting_open"
+            }
+          ]
+        }
+      },
+      "overrides": {
+        "map": []
+      },
+      "state": "awaiting_open"
+    },
+    {
+      "action": {
+        "ok": {
+          "tuple": [
+            {
+              "atom": "timeout"
+            },
+            {
+              "atom": "infinity"
+            },
+            {
+              "atom": "awaiting_open"
+            }
+          ]
+        }
+      },
+      "overrides": {
+        "map": [
+          [
+            {
+              "atom": "accept"
+            },
+            {
+              "integer": "0"
+            }
+          ],
+          [
+            {
+              "atom": "idle"
+            },
+            {
+              "atom": "infinity"
+            }
+          ]
+        ]
+      },
+      "state": "awaiting_open"
+    },
+    {
+      "action": {
+        "ok": {
+          "tuple": [
+            {
+              "atom": "timeout"
+            },
+            {
+              "integer": "600000"
+            },
+            {
+              "atom": "awaiting_open"
+            }
+          ]
+        }
+      },
+      "overrides": {
+        "map": [
+          [
+            {
+              "atom": "funding_lock"
+            },
+            {
+              "integer": "7"
+            }
+          ],
+          [
+            {
+              "atom": "sign"
+            },
+            {
+              "integer": "9"
+            }
+          ]
+        ]
+      },
+      "state": "awaiting_open"
+    },
+    {
+      "action": {
+        "ok": {
+          "tuple": [
+            {
+              "atom": "timeout"
+            },
+            {
+              "integer": "600000"
+            },
+            {
+              "atom": "awaiting_open"
+            }
+          ]
+        }
+      },
+      "overrides": {
+        "map": [
+          [
+            {
+              "atom": "open"
+            },
+            {
+              "integer": "0"
+            }
+          ]
+        ]
+      },
+      "state": "awaiting_open"
+    },
+    {
+      "action": {
+        "ok": {
+          "tuple": [
+            {
+              "atom": "timeout"
+            },
+            {
+              "integer": "12"
+            },
+            {
+              "atom": "awaiting_open"
+            }
+          ]
+        }
+      },
+      "overrides": {
+        "map": [
+          [
+            {
+              "atom": "idle"
+            },
+            {
+              "integer": "12"
+            }
+          ],
+          [
+            {
+              "atom": "open"
+            },
+            {
+              "atom": "infinity"
+            }
+          ]
+        ]
+      },
+      "state": "awaiting_open"
+    },
+    {
+      "action": {
+        "ok": {
+          "tuple": [
+            {
+              "atom": "timeout"
+            },
+            {
+              "integer": "600000"
+            },
+            {
+              "atom": "awaiting_open"
+            }
+          ]
+        }
+      },
+      "overrides": {
+        "map": [
+          [
+            {
+              "atom": "open"
+            },
+            {
+              "integer": "-1"
+            }
+          ]
+        ]
+      },
+      "state": "awaiting_open"
+    },
+    {
+      "action": {
+        "ok": {
+          "tuple": [
+            {
+              "atom": "timeout"
+            },
+            {
+              "integer": "600000"
+            },
+            {
+              "atom": "awaiting_open"
+            }
+          ]
+        }
+      },
+      "overrides": {
+        "map": [
+          [
+            {
+              "atom": "open"
+            },
+            {
+              "atom": "bad"
+            }
+          ]
+        ]
+      },
+      "state": "awaiting_open"
+    },
+    {
+      "action": {
+        "ok": {
+          "tuple": [
+            {
+              "atom": "timeout"
+            },
+            {
+              "integer": "600000"
+            },
+            {
+              "atom": "awaiting_open"
+            }
+          ]
+        }
+      },
+      "overrides": {
+        "map": [
+          [
+            {
+              "atom": "open"
+            },
+            {
+              "binary": "3130"
+            }
+          ]
+        ]
+      },
+      "state": "awaiting_open"
+    },
+    {
+      "action": {
+        "ok": {
+          "tuple": [
+            {
+              "atom": "timeout"
+            },
+            {
+              "integer": "600000"
+            },
+            {
+              "atom": "awaiting_open"
+            }
+          ]
+        }
+      },
+      "overrides": {
+        "map": [
+          [
+            {
+              "atom": "custom"
+            },
+            {
+              "integer": "13"
+            }
+          ]
+        ]
+      },
+      "state": "awaiting_open"
+    },
+    {
+      "action": {
+        "ok": {
+          "tuple": [
+            {
+              "atom": "timeout"
+            },
+            {
+              "integer": "600000"
+            },
+            {
+              "atom": "awaiting_open"
+            }
+          ]
+        }
+      },
+      "overrides": {
+        "map": [
+          [
+            {
+              "atom": "open"
+            },
+            {
+              "integer": "1267650600228229401496703205376"
+            }
+          ]
+        ]
+      },
+      "state": "awaiting_open"
+    },
+    {
+      "action": {
+        "ok": {
+          "tuple": [
+            {
+              "atom": "timeout"
+            },
+            {
+              "integer": "600000"
+            },
+            {
+              "atom": "awaiting_open"
+            }
+          ]
+        }
+      },
+      "overrides": {
+        "map": [
+          [
+            {
+              "atom": "unknown"
+            },
+            {
+              "atom": "true"
+            }
+          ]
+        ]
+      },
+      "state": "awaiting_open"
+    },
+    {
+      "action": {
+        "ok": {
+          "tuple": [
+            {
+              "atom": "timeout"
+            },
+            {
+              "integer": "600000"
+            },
+            {
+              "atom": "awaiting_reestablish"
+            }
+          ]
+        }
+      },
+      "overrides": {
+        "map": []
+      },
+      "state": "awaiting_reestablish"
+    },
+    {
+      "action": {
+        "ok": {
+          "tuple": [
+            {
+              "atom": "timeout"
+            },
+            {
+              "atom": "infinity"
+            },
+            {
+              "atom": "awaiting_reestablish"
+            }
+          ]
+        }
+      },
+      "overrides": {
+        "map": [
+          [
+            {
+              "atom": "accept"
+            },
+            {
+              "integer": "0"
+            }
+          ],
+          [
+            {
+              "atom": "idle"
+            },
+            {
+              "atom": "infinity"
+            }
+          ]
+        ]
+      },
+      "state": "awaiting_reestablish"
+    },
+    {
+      "action": {
+        "ok": {
+          "tuple": [
+            {
+              "atom": "timeout"
+            },
+            {
+              "integer": "600000"
+            },
+            {
+              "atom": "awaiting_reestablish"
+            }
+          ]
+        }
+      },
+      "overrides": {
+        "map": [
+          [
+            {
+              "atom": "funding_lock"
+            },
+            {
+              "integer": "7"
+            }
+          ],
+          [
+            {
+              "atom": "sign"
+            },
+            {
+              "integer": "9"
+            }
+          ]
+        ]
+      },
+      "state": "awaiting_reestablish"
+    },
+    {
+      "action": {
+        "ok": {
+          "tuple": [
+            {
+              "atom": "timeout"
+            },
+            {
+              "integer": "600000"
+            },
+            {
+              "atom": "awaiting_reestablish"
+            }
+          ]
+        }
+      },
+      "overrides": {
+        "map": [
+          [
+            {
+              "atom": "open"
+            },
+            {
+              "integer": "0"
+            }
+          ]
+        ]
+      },
+      "state": "awaiting_reestablish"
+    },
+    {
+      "action": {
+        "ok": {
+          "tuple": [
+            {
+              "atom": "timeout"
+            },
+            {
+              "integer": "12"
+            },
+            {
+              "atom": "awaiting_reestablish"
+            }
+          ]
+        }
+      },
+      "overrides": {
+        "map": [
+          [
+            {
+              "atom": "idle"
+            },
+            {
+              "integer": "12"
+            }
+          ],
+          [
+            {
+              "atom": "open"
+            },
+            {
+              "atom": "infinity"
+            }
+          ]
+        ]
+      },
+      "state": "awaiting_reestablish"
+    },
+    {
+      "action": {
+        "ok": {
+          "tuple": [
+            {
+              "atom": "timeout"
+            },
+            {
+              "integer": "600000"
+            },
+            {
+              "atom": "awaiting_reestablish"
+            }
+          ]
+        }
+      },
+      "overrides": {
+        "map": [
+          [
+            {
+              "atom": "open"
+            },
+            {
+              "integer": "-1"
+            }
+          ]
+        ]
+      },
+      "state": "awaiting_reestablish"
+    },
+    {
+      "action": {
+        "ok": {
+          "tuple": [
+            {
+              "atom": "timeout"
+            },
+            {
+              "integer": "600000"
+            },
+            {
+              "atom": "awaiting_reestablish"
+            }
+          ]
+        }
+      },
+      "overrides": {
+        "map": [
+          [
+            {
+              "atom": "open"
+            },
+            {
+              "atom": "bad"
+            }
+          ]
+        ]
+      },
+      "state": "awaiting_reestablish"
+    },
+    {
+      "action": {
+        "ok": {
+          "tuple": [
+            {
+              "atom": "timeout"
+            },
+            {
+              "integer": "600000"
+            },
+            {
+              "atom": "awaiting_reestablish"
+            }
+          ]
+        }
+      },
+      "overrides": {
+        "map": [
+          [
+            {
+              "atom": "open"
+            },
+            {
+              "binary": "3130"
+            }
+          ]
+        ]
+      },
+      "state": "awaiting_reestablish"
+    },
+    {
+      "action": {
+        "ok": {
+          "tuple": [
+            {
+              "atom": "timeout"
+            },
+            {
+              "integer": "600000"
+            },
+            {
+              "atom": "awaiting_reestablish"
+            }
+          ]
+        }
+      },
+      "overrides": {
+        "map": [
+          [
+            {
+              "atom": "custom"
+            },
+            {
+              "integer": "13"
+            }
+          ]
+        ]
+      },
+      "state": "awaiting_reestablish"
+    },
+    {
+      "action": {
+        "ok": {
+          "tuple": [
+            {
+              "atom": "timeout"
+            },
+            {
+              "integer": "600000"
+            },
+            {
+              "atom": "awaiting_reestablish"
+            }
+          ]
+        }
+      },
+      "overrides": {
+        "map": [
+          [
+            {
+              "atom": "open"
+            },
+            {
+              "integer": "1267650600228229401496703205376"
+            }
+          ]
+        ]
+      },
+      "state": "awaiting_reestablish"
+    },
+    {
+      "action": {
+        "ok": {
+          "tuple": [
+            {
+              "atom": "timeout"
+            },
+            {
+              "integer": "600000"
+            },
+            {
+              "atom": "awaiting_reestablish"
+            }
+          ]
+        }
+      },
+      "overrides": {
+        "map": [
+          [
+            {
+              "atom": "unknown"
+            },
+            {
+              "atom": "true"
+            }
+          ]
+        ]
+      },
+      "state": "awaiting_reestablish"
+    },
+    {
+      "action": {
+        "ok": {
+          "tuple": [
+            {
+              "atom": "timeout"
+            },
+            {
+              "integer": "500000"
+            },
+            {
+              "atom": "awaiting_signature"
+            }
+          ]
+        }
+      },
+      "overrides": {
+        "map": []
+      },
+      "state": "awaiting_signature"
+    },
+    {
+      "action": {
+        "ok": {
+          "tuple": [
+            {
+              "atom": "timeout"
+            },
+            {
+              "integer": "500000"
+            },
+            {
+              "atom": "awaiting_signature"
+            }
+          ]
+        }
+      },
+      "overrides": {
+        "map": [
+          [
+            {
+              "atom": "accept"
+            },
+            {
+              "integer": "0"
+            }
+          ],
+          [
+            {
+              "atom": "idle"
+            },
+            {
+              "atom": "infinity"
+            }
+          ]
+        ]
+      },
+      "state": "awaiting_signature"
+    },
+    {
+      "action": {
+        "ok": {
+          "tuple": [
+            {
+              "atom": "timeout"
+            },
+            {
+              "integer": "9"
+            },
+            {
+              "atom": "awaiting_signature"
+            }
+          ]
+        }
+      },
+      "overrides": {
+        "map": [
+          [
+            {
+              "atom": "funding_lock"
+            },
+            {
+              "integer": "7"
+            }
+          ],
+          [
+            {
+              "atom": "sign"
+            },
+            {
+              "integer": "9"
+            }
+          ]
+        ]
+      },
+      "state": "awaiting_signature"
+    },
+    {
+      "action": {
+        "ok": {
+          "tuple": [
+            {
+              "atom": "timeout"
+            },
+            {
+              "integer": "500000"
+            },
+            {
+              "atom": "awaiting_signature"
+            }
+          ]
+        }
+      },
+      "overrides": {
+        "map": [
+          [
+            {
+              "atom": "open"
+            },
+            {
+              "integer": "0"
+            }
+          ]
+        ]
+      },
+      "state": "awaiting_signature"
+    },
+    {
+      "action": {
+        "ok": {
+          "tuple": [
+            {
+              "atom": "timeout"
+            },
+            {
+              "integer": "500000"
+            },
+            {
+              "atom": "awaiting_signature"
+            }
+          ]
+        }
+      },
+      "overrides": {
+        "map": [
+          [
+            {
+              "atom": "idle"
+            },
+            {
+              "integer": "12"
+            }
+          ],
+          [
+            {
+              "atom": "open"
+            },
+            {
+              "atom": "infinity"
+            }
+          ]
+        ]
+      },
+      "state": "awaiting_signature"
+    },
+    {
+      "action": {
+        "ok": {
+          "tuple": [
+            {
+              "atom": "timeout"
+            },
+            {
+              "integer": "500000"
+            },
+            {
+              "atom": "awaiting_signature"
+            }
+          ]
+        }
+      },
+      "overrides": {
+        "map": [
+          [
+            {
+              "atom": "open"
+            },
+            {
+              "integer": "-1"
+            }
+          ]
+        ]
+      },
+      "state": "awaiting_signature"
+    },
+    {
+      "action": {
+        "ok": {
+          "tuple": [
+            {
+              "atom": "timeout"
+            },
+            {
+              "integer": "500000"
+            },
+            {
+              "atom": "awaiting_signature"
+            }
+          ]
+        }
+      },
+      "overrides": {
+        "map": [
+          [
+            {
+              "atom": "open"
+            },
+            {
+              "atom": "bad"
+            }
+          ]
+        ]
+      },
+      "state": "awaiting_signature"
+    },
+    {
+      "action": {
+        "ok": {
+          "tuple": [
+            {
+              "atom": "timeout"
+            },
+            {
+              "integer": "500000"
+            },
+            {
+              "atom": "awaiting_signature"
+            }
+          ]
+        }
+      },
+      "overrides": {
+        "map": [
+          [
+            {
+              "atom": "open"
+            },
+            {
+              "binary": "3130"
+            }
+          ]
+        ]
+      },
+      "state": "awaiting_signature"
+    },
+    {
+      "action": {
+        "ok": {
+          "tuple": [
+            {
+              "atom": "timeout"
+            },
+            {
+              "integer": "500000"
+            },
+            {
+              "atom": "awaiting_signature"
+            }
+          ]
+        }
+      },
+      "overrides": {
+        "map": [
+          [
+            {
+              "atom": "custom"
+            },
+            {
+              "integer": "13"
+            }
+          ]
+        ]
+      },
+      "state": "awaiting_signature"
+    },
+    {
+      "action": {
+        "ok": {
+          "tuple": [
+            {
+              "atom": "timeout"
+            },
+            {
+              "integer": "500000"
+            },
+            {
+              "atom": "awaiting_signature"
+            }
+          ]
+        }
+      },
+      "overrides": {
+        "map": [
+          [
+            {
+              "atom": "open"
+            },
+            {
+              "integer": "1267650600228229401496703205376"
+            }
+          ]
+        ]
+      },
+      "state": "awaiting_signature"
+    },
+    {
+      "action": {
+        "ok": {
+          "tuple": [
+            {
+              "atom": "timeout"
+            },
+            {
+              "integer": "500000"
+            },
+            {
+              "atom": "awaiting_signature"
+            }
+          ]
+        }
+      },
+      "overrides": {
+        "map": [
+          [
+            {
+              "atom": "unknown"
+            },
+            {
+              "atom": "true"
+            }
+          ]
+        ]
+      },
+      "state": "awaiting_signature"
+    },
+    {
+      "action": {
+        "ok": {
+          "tuple": [
+            {
+              "atom": "timeout"
+            },
+            {
+              "integer": "120000"
+            },
+            {
+              "atom": "awaiting_update_ack"
+            }
+          ]
+        }
+      },
+      "overrides": {
+        "map": []
+      },
+      "state": "awaiting_update_ack"
+    },
+    {
+      "action": {
+        "ok": {
+          "tuple": [
+            {
+              "atom": "timeout"
+            },
+            {
+              "integer": "0"
+            },
+            {
+              "atom": "awaiting_update_ack"
+            }
+          ]
+        }
+      },
+      "overrides": {
+        "map": [
+          [
+            {
+              "atom": "accept"
+            },
+            {
+              "integer": "0"
+            }
+          ],
+          [
+            {
+              "atom": "idle"
+            },
+            {
+              "atom": "infinity"
+            }
+          ]
+        ]
+      },
+      "state": "awaiting_update_ack"
+    },
+    {
+      "action": {
+        "ok": {
+          "tuple": [
+            {
+              "atom": "timeout"
+            },
+            {
+              "integer": "120000"
+            },
+            {
+              "atom": "awaiting_update_ack"
+            }
+          ]
+        }
+      },
+      "overrides": {
+        "map": [
+          [
+            {
+              "atom": "funding_lock"
+            },
+            {
+              "integer": "7"
+            }
+          ],
+          [
+            {
+              "atom": "sign"
+            },
+            {
+              "integer": "9"
+            }
+          ]
+        ]
+      },
+      "state": "awaiting_update_ack"
+    },
+    {
+      "action": {
+        "ok": {
+          "tuple": [
+            {
+              "atom": "timeout"
+            },
+            {
+              "integer": "120000"
+            },
+            {
+              "atom": "awaiting_update_ack"
+            }
+          ]
+        }
+      },
+      "overrides": {
+        "map": [
+          [
+            {
+              "atom": "open"
+            },
+            {
+              "integer": "0"
+            }
+          ]
+        ]
+      },
+      "state": "awaiting_update_ack"
+    },
+    {
+      "action": {
+        "ok": {
+          "tuple": [
+            {
+              "atom": "timeout"
+            },
+            {
+              "integer": "120000"
+            },
+            {
+              "atom": "awaiting_update_ack"
+            }
+          ]
+        }
+      },
+      "overrides": {
+        "map": [
+          [
+            {
+              "atom": "idle"
+            },
+            {
+              "integer": "12"
+            }
+          ],
+          [
+            {
+              "atom": "open"
+            },
+            {
+              "atom": "infinity"
+            }
+          ]
+        ]
+      },
+      "state": "awaiting_update_ack"
+    },
+    {
+      "action": {
+        "ok": {
+          "tuple": [
+            {
+              "atom": "timeout"
+            },
+            {
+              "integer": "120000"
+            },
+            {
+              "atom": "awaiting_update_ack"
+            }
+          ]
+        }
+      },
+      "overrides": {
+        "map": [
+          [
+            {
+              "atom": "open"
+            },
+            {
+              "integer": "-1"
+            }
+          ]
+        ]
+      },
+      "state": "awaiting_update_ack"
+    },
+    {
+      "action": {
+        "ok": {
+          "tuple": [
+            {
+              "atom": "timeout"
+            },
+            {
+              "integer": "120000"
+            },
+            {
+              "atom": "awaiting_update_ack"
+            }
+          ]
+        }
+      },
+      "overrides": {
+        "map": [
+          [
+            {
+              "atom": "open"
+            },
+            {
+              "atom": "bad"
+            }
+          ]
+        ]
+      },
+      "state": "awaiting_update_ack"
+    },
+    {
+      "action": {
+        "ok": {
+          "tuple": [
+            {
+              "atom": "timeout"
+            },
+            {
+              "integer": "120000"
+            },
+            {
+              "atom": "awaiting_update_ack"
+            }
+          ]
+        }
+      },
+      "overrides": {
+        "map": [
+          [
+            {
+              "atom": "open"
+            },
+            {
+              "binary": "3130"
+            }
+          ]
+        ]
+      },
+      "state": "awaiting_update_ack"
+    },
+    {
+      "action": {
+        "ok": {
+          "tuple": [
+            {
+              "atom": "timeout"
+            },
+            {
+              "integer": "120000"
+            },
+            {
+              "atom": "awaiting_update_ack"
+            }
+          ]
+        }
+      },
+      "overrides": {
+        "map": [
+          [
+            {
+              "atom": "custom"
+            },
+            {
+              "integer": "13"
+            }
+          ]
+        ]
+      },
+      "state": "awaiting_update_ack"
+    },
+    {
+      "action": {
+        "ok": {
+          "tuple": [
+            {
+              "atom": "timeout"
+            },
+            {
+              "integer": "120000"
+            },
+            {
+              "atom": "awaiting_update_ack"
+            }
+          ]
+        }
+      },
+      "overrides": {
+        "map": [
+          [
+            {
+              "atom": "open"
+            },
+            {
+              "integer": "1267650600228229401496703205376"
+            }
+          ]
+        ]
+      },
+      "state": "awaiting_update_ack"
+    },
+    {
+      "action": {
+        "ok": {
+          "tuple": [
+            {
+              "atom": "timeout"
+            },
+            {
+              "integer": "120000"
+            },
+            {
+              "atom": "awaiting_update_ack"
+            }
+          ]
+        }
+      },
+      "overrides": {
+        "map": [
+          [
+            {
+              "atom": "unknown"
+            },
+            {
+              "atom": "true"
+            }
+          ]
+        ]
+      },
+      "state": "awaiting_update_ack"
+    },
+    {
+      "action": {
+        "ok": {
+          "tuple": [
+            {
+              "atom": "timeout"
+            },
+            {
+              "integer": "600000"
+            },
+            {
+              "atom": "channel_closed"
+            }
+          ]
+        }
+      },
+      "overrides": {
+        "map": []
+      },
+      "state": "channel_closed"
+    },
+    {
+      "action": {
+        "ok": {
+          "tuple": [
+            {
+              "atom": "timeout"
+            },
+            {
+              "atom": "infinity"
+            },
+            {
+              "atom": "channel_closed"
+            }
+          ]
+        }
+      },
+      "overrides": {
+        "map": [
+          [
+            {
+              "atom": "accept"
+            },
+            {
+              "integer": "0"
+            }
+          ],
+          [
+            {
+              "atom": "idle"
+            },
+            {
+              "atom": "infinity"
+            }
+          ]
+        ]
+      },
+      "state": "channel_closed"
+    },
+    {
+      "action": {
+        "ok": {
+          "tuple": [
+            {
+              "atom": "timeout"
+            },
+            {
+              "integer": "600000"
+            },
+            {
+              "atom": "channel_closed"
+            }
+          ]
+        }
+      },
+      "overrides": {
+        "map": [
+          [
+            {
+              "atom": "funding_lock"
+            },
+            {
+              "integer": "7"
+            }
+          ],
+          [
+            {
+              "atom": "sign"
+            },
+            {
+              "integer": "9"
+            }
+          ]
+        ]
+      },
+      "state": "channel_closed"
+    },
+    {
+      "action": {
+        "ok": {
+          "tuple": [
+            {
+              "atom": "timeout"
+            },
+            {
+              "integer": "600000"
+            },
+            {
+              "atom": "channel_closed"
+            }
+          ]
+        }
+      },
+      "overrides": {
+        "map": [
+          [
+            {
+              "atom": "open"
+            },
+            {
+              "integer": "0"
+            }
+          ]
+        ]
+      },
+      "state": "channel_closed"
+    },
+    {
+      "action": {
+        "ok": {
+          "tuple": [
+            {
+              "atom": "timeout"
+            },
+            {
+              "integer": "12"
+            },
+            {
+              "atom": "channel_closed"
+            }
+          ]
+        }
+      },
+      "overrides": {
+        "map": [
+          [
+            {
+              "atom": "idle"
+            },
+            {
+              "integer": "12"
+            }
+          ],
+          [
+            {
+              "atom": "open"
+            },
+            {
+              "atom": "infinity"
+            }
+          ]
+        ]
+      },
+      "state": "channel_closed"
+    },
+    {
+      "action": {
+        "ok": {
+          "tuple": [
+            {
+              "atom": "timeout"
+            },
+            {
+              "integer": "600000"
+            },
+            {
+              "atom": "channel_closed"
+            }
+          ]
+        }
+      },
+      "overrides": {
+        "map": [
+          [
+            {
+              "atom": "open"
+            },
+            {
+              "integer": "-1"
+            }
+          ]
+        ]
+      },
+      "state": "channel_closed"
+    },
+    {
+      "action": {
+        "ok": {
+          "tuple": [
+            {
+              "atom": "timeout"
+            },
+            {
+              "integer": "600000"
+            },
+            {
+              "atom": "channel_closed"
+            }
+          ]
+        }
+      },
+      "overrides": {
+        "map": [
+          [
+            {
+              "atom": "open"
+            },
+            {
+              "atom": "bad"
+            }
+          ]
+        ]
+      },
+      "state": "channel_closed"
+    },
+    {
+      "action": {
+        "ok": {
+          "tuple": [
+            {
+              "atom": "timeout"
+            },
+            {
+              "integer": "600000"
+            },
+            {
+              "atom": "channel_closed"
+            }
+          ]
+        }
+      },
+      "overrides": {
+        "map": [
+          [
+            {
+              "atom": "open"
+            },
+            {
+              "binary": "3130"
+            }
+          ]
+        ]
+      },
+      "state": "channel_closed"
+    },
+    {
+      "action": {
+        "ok": {
+          "tuple": [
+            {
+              "atom": "timeout"
+            },
+            {
+              "integer": "600000"
+            },
+            {
+              "atom": "channel_closed"
+            }
+          ]
+        }
+      },
+      "overrides": {
+        "map": [
+          [
+            {
+              "atom": "custom"
+            },
+            {
+              "integer": "13"
+            }
+          ]
+        ]
+      },
+      "state": "channel_closed"
+    },
+    {
+      "action": {
+        "ok": {
+          "tuple": [
+            {
+              "atom": "timeout"
+            },
+            {
+              "integer": "600000"
+            },
+            {
+              "atom": "channel_closed"
+            }
+          ]
+        }
+      },
+      "overrides": {
+        "map": [
+          [
+            {
+              "atom": "open"
+            },
+            {
+              "integer": "1267650600228229401496703205376"
+            }
+          ]
+        ]
+      },
+      "state": "channel_closed"
+    },
+    {
+      "action": {
+        "ok": {
+          "tuple": [
+            {
+              "atom": "timeout"
+            },
+            {
+              "integer": "600000"
+            },
+            {
+              "atom": "channel_closed"
+            }
+          ]
+        }
+      },
+      "overrides": {
+        "map": [
+          [
+            {
+              "atom": "unknown"
+            },
+            {
+              "atom": "true"
+            }
+          ]
+        ]
+      },
+      "state": "channel_closed"
+    },
+    {
+      "action": {
+        "ok": {
+          "tuple": [
+            {
+              "atom": "timeout"
+            },
+            {
+              "integer": "600000"
+            },
+            {
+              "atom": "channel_closing"
+            }
+          ]
+        }
+      },
+      "overrides": {
+        "map": []
+      },
+      "state": "channel_closing"
+    },
+    {
+      "action": {
+        "ok": {
+          "tuple": [
+            {
+              "atom": "timeout"
+            },
+            {
+              "atom": "infinity"
+            },
+            {
+              "atom": "channel_closing"
+            }
+          ]
+        }
+      },
+      "overrides": {
+        "map": [
+          [
+            {
+              "atom": "accept"
+            },
+            {
+              "integer": "0"
+            }
+          ],
+          [
+            {
+              "atom": "idle"
+            },
+            {
+              "atom": "infinity"
+            }
+          ]
+        ]
+      },
+      "state": "channel_closing"
+    },
+    {
+      "action": {
+        "ok": {
+          "tuple": [
+            {
+              "atom": "timeout"
+            },
+            {
+              "integer": "600000"
+            },
+            {
+              "atom": "channel_closing"
+            }
+          ]
+        }
+      },
+      "overrides": {
+        "map": [
+          [
+            {
+              "atom": "funding_lock"
+            },
+            {
+              "integer": "7"
+            }
+          ],
+          [
+            {
+              "atom": "sign"
+            },
+            {
+              "integer": "9"
+            }
+          ]
+        ]
+      },
+      "state": "channel_closing"
+    },
+    {
+      "action": {
+        "ok": {
+          "tuple": [
+            {
+              "atom": "timeout"
+            },
+            {
+              "integer": "600000"
+            },
+            {
+              "atom": "channel_closing"
+            }
+          ]
+        }
+      },
+      "overrides": {
+        "map": [
+          [
+            {
+              "atom": "open"
+            },
+            {
+              "integer": "0"
+            }
+          ]
+        ]
+      },
+      "state": "channel_closing"
+    },
+    {
+      "action": {
+        "ok": {
+          "tuple": [
+            {
+              "atom": "timeout"
+            },
+            {
+              "integer": "12"
+            },
+            {
+              "atom": "channel_closing"
+            }
+          ]
+        }
+      },
+      "overrides": {
+        "map": [
+          [
+            {
+              "atom": "idle"
+            },
+            {
+              "integer": "12"
+            }
+          ],
+          [
+            {
+              "atom": "open"
+            },
+            {
+              "atom": "infinity"
+            }
+          ]
+        ]
+      },
+      "state": "channel_closing"
+    },
+    {
+      "action": {
+        "ok": {
+          "tuple": [
+            {
+              "atom": "timeout"
+            },
+            {
+              "integer": "600000"
+            },
+            {
+              "atom": "channel_closing"
+            }
+          ]
+        }
+      },
+      "overrides": {
+        "map": [
+          [
+            {
+              "atom": "open"
+            },
+            {
+              "integer": "-1"
+            }
+          ]
+        ]
+      },
+      "state": "channel_closing"
+    },
+    {
+      "action": {
+        "ok": {
+          "tuple": [
+            {
+              "atom": "timeout"
+            },
+            {
+              "integer": "600000"
+            },
+            {
+              "atom": "channel_closing"
+            }
+          ]
+        }
+      },
+      "overrides": {
+        "map": [
+          [
+            {
+              "atom": "open"
+            },
+            {
+              "atom": "bad"
+            }
+          ]
+        ]
+      },
+      "state": "channel_closing"
+    },
+    {
+      "action": {
+        "ok": {
+          "tuple": [
+            {
+              "atom": "timeout"
+            },
+            {
+              "integer": "600000"
+            },
+            {
+              "atom": "channel_closing"
+            }
+          ]
+        }
+      },
+      "overrides": {
+        "map": [
+          [
+            {
+              "atom": "open"
+            },
+            {
+              "binary": "3130"
+            }
+          ]
+        ]
+      },
+      "state": "channel_closing"
+    },
+    {
+      "action": {
+        "ok": {
+          "tuple": [
+            {
+              "atom": "timeout"
+            },
+            {
+              "integer": "600000"
+            },
+            {
+              "atom": "channel_closing"
+            }
+          ]
+        }
+      },
+      "overrides": {
+        "map": [
+          [
+            {
+              "atom": "custom"
+            },
+            {
+              "integer": "13"
+            }
+          ]
+        ]
+      },
+      "state": "channel_closing"
+    },
+    {
+      "action": {
+        "ok": {
+          "tuple": [
+            {
+              "atom": "timeout"
+            },
+            {
+              "integer": "600000"
+            },
+            {
+              "atom": "channel_closing"
+            }
+          ]
+        }
+      },
+      "overrides": {
+        "map": [
+          [
+            {
+              "atom": "open"
+            },
+            {
+              "integer": "1267650600228229401496703205376"
+            }
+          ]
+        ]
+      },
+      "state": "channel_closing"
+    },
+    {
+      "action": {
+        "ok": {
+          "tuple": [
+            {
+              "atom": "timeout"
+            },
+            {
+              "integer": "600000"
+            },
+            {
+              "atom": "channel_closing"
+            }
+          ]
+        }
+      },
+      "overrides": {
+        "map": [
+          [
+            {
+              "atom": "unknown"
+            },
+            {
+              "atom": "true"
+            }
+          ]
+        ]
+      },
+      "state": "channel_closing"
+    },
+    {
+      "action": {
+        "ok": {
+          "tuple": [
+            {
+              "atom": "timeout"
+            },
+            {
+              "integer": "120000"
+            },
+            {
+              "atom": "dep_half_signed"
+            }
+          ]
+        }
+      },
+      "overrides": {
+        "map": []
+      },
+      "state": "dep_half_signed"
+    },
+    {
+      "action": {
+        "ok": {
+          "tuple": [
+            {
+              "atom": "timeout"
+            },
+            {
+              "integer": "120000"
+            },
+            {
+              "atom": "dep_half_signed"
+            }
+          ]
+        }
+      },
+      "overrides": {
+        "map": [
+          [
+            {
+              "atom": "accept"
+            },
+            {
+              "integer": "0"
+            }
+          ],
+          [
+            {
+              "atom": "idle"
+            },
+            {
+              "atom": "infinity"
+            }
+          ]
+        ]
+      },
+      "state": "dep_half_signed"
+    },
+    {
+      "action": {
+        "ok": {
+          "tuple": [
+            {
+              "atom": "timeout"
+            },
+            {
+              "integer": "120000"
+            },
+            {
+              "atom": "dep_half_signed"
+            }
+          ]
+        }
+      },
+      "overrides": {
+        "map": [
+          [
+            {
+              "atom": "funding_lock"
+            },
+            {
+              "integer": "7"
+            }
+          ],
+          [
+            {
+              "atom": "sign"
+            },
+            {
+              "integer": "9"
+            }
+          ]
+        ]
+      },
+      "state": "dep_half_signed"
+    },
+    {
+      "action": {
+        "ok": {
+          "tuple": [
+            {
+              "atom": "timeout"
+            },
+            {
+              "integer": "120000"
+            },
+            {
+              "atom": "dep_half_signed"
+            }
+          ]
+        }
+      },
+      "overrides": {
+        "map": [
+          [
+            {
+              "atom": "open"
+            },
+            {
+              "integer": "0"
+            }
+          ]
+        ]
+      },
+      "state": "dep_half_signed"
+    },
+    {
+      "action": {
+        "ok": {
+          "tuple": [
+            {
+              "atom": "timeout"
+            },
+            {
+              "integer": "120000"
+            },
+            {
+              "atom": "dep_half_signed"
+            }
+          ]
+        }
+      },
+      "overrides": {
+        "map": [
+          [
+            {
+              "atom": "idle"
+            },
+            {
+              "integer": "12"
+            }
+          ],
+          [
+            {
+              "atom": "open"
+            },
+            {
+              "atom": "infinity"
+            }
+          ]
+        ]
+      },
+      "state": "dep_half_signed"
+    },
+    {
+      "action": {
+        "ok": {
+          "tuple": [
+            {
+              "atom": "timeout"
+            },
+            {
+              "integer": "120000"
+            },
+            {
+              "atom": "dep_half_signed"
+            }
+          ]
+        }
+      },
+      "overrides": {
+        "map": [
+          [
+            {
+              "atom": "open"
+            },
+            {
+              "integer": "-1"
+            }
+          ]
+        ]
+      },
+      "state": "dep_half_signed"
+    },
+    {
+      "action": {
+        "ok": {
+          "tuple": [
+            {
+              "atom": "timeout"
+            },
+            {
+              "integer": "120000"
+            },
+            {
+              "atom": "dep_half_signed"
+            }
+          ]
+        }
+      },
+      "overrides": {
+        "map": [
+          [
+            {
+              "atom": "open"
+            },
+            {
+              "atom": "bad"
+            }
+          ]
+        ]
+      },
+      "state": "dep_half_signed"
+    },
+    {
+      "action": {
+        "ok": {
+          "tuple": [
+            {
+              "atom": "timeout"
+            },
+            {
+              "integer": "120000"
+            },
+            {
+              "atom": "dep_half_signed"
+            }
+          ]
+        }
+      },
+      "overrides": {
+        "map": [
+          [
+            {
+              "atom": "open"
+            },
+            {
+              "binary": "3130"
+            }
+          ]
+        ]
+      },
+      "state": "dep_half_signed"
+    },
+    {
+      "action": {
+        "ok": {
+          "tuple": [
+            {
+              "atom": "timeout"
+            },
+            {
+              "integer": "120000"
+            },
+            {
+              "atom": "dep_half_signed"
+            }
+          ]
+        }
+      },
+      "overrides": {
+        "map": [
+          [
+            {
+              "atom": "custom"
+            },
+            {
+              "integer": "13"
+            }
+          ]
+        ]
+      },
+      "state": "dep_half_signed"
+    },
+    {
+      "action": {
+        "ok": {
+          "tuple": [
+            {
+              "atom": "timeout"
+            },
+            {
+              "integer": "120000"
+            },
+            {
+              "atom": "dep_half_signed"
+            }
+          ]
+        }
+      },
+      "overrides": {
+        "map": [
+          [
+            {
+              "atom": "open"
+            },
+            {
+              "integer": "1267650600228229401496703205376"
+            }
+          ]
+        ]
+      },
+      "state": "dep_half_signed"
+    },
+    {
+      "action": {
+        "ok": {
+          "tuple": [
+            {
+              "atom": "timeout"
+            },
+            {
+              "integer": "120000"
+            },
+            {
+              "atom": "dep_half_signed"
+            }
+          ]
+        }
+      },
+      "overrides": {
+        "map": [
+          [
+            {
+              "atom": "unknown"
+            },
+            {
+              "atom": "true"
+            }
+          ]
+        ]
+      },
+      "state": "dep_half_signed"
+    },
+    {
+      "action": {
+        "ok": {
+          "tuple": [
+            {
+              "atom": "timeout"
+            },
+            {
+              "integer": "360000"
+            },
+            {
+              "atom": "dep_signed"
+            }
+          ]
+        }
+      },
+      "overrides": {
+        "map": []
+      },
+      "state": "dep_signed"
+    },
+    {
+      "action": {
+        "ok": {
+          "tuple": [
+            {
+              "atom": "timeout"
+            },
+            {
+              "integer": "360000"
+            },
+            {
+              "atom": "dep_signed"
+            }
+          ]
+        }
+      },
+      "overrides": {
+        "map": [
+          [
+            {
+              "atom": "accept"
+            },
+            {
+              "integer": "0"
+            }
+          ],
+          [
+            {
+              "atom": "idle"
+            },
+            {
+              "atom": "infinity"
+            }
+          ]
+        ]
+      },
+      "state": "dep_signed"
+    },
+    {
+      "action": {
+        "ok": {
+          "tuple": [
+            {
+              "atom": "timeout"
+            },
+            {
+              "integer": "7"
+            },
+            {
+              "atom": "dep_signed"
+            }
+          ]
+        }
+      },
+      "overrides": {
+        "map": [
+          [
+            {
+              "atom": "funding_lock"
+            },
+            {
+              "integer": "7"
+            }
+          ],
+          [
+            {
+              "atom": "sign"
+            },
+            {
+              "integer": "9"
+            }
+          ]
+        ]
+      },
+      "state": "dep_signed"
+    },
+    {
+      "action": {
+        "ok": {
+          "tuple": [
+            {
+              "atom": "timeout"
+            },
+            {
+              "integer": "360000"
+            },
+            {
+              "atom": "dep_signed"
+            }
+          ]
+        }
+      },
+      "overrides": {
+        "map": [
+          [
+            {
+              "atom": "open"
+            },
+            {
+              "integer": "0"
+            }
+          ]
+        ]
+      },
+      "state": "dep_signed"
+    },
+    {
+      "action": {
+        "ok": {
+          "tuple": [
+            {
+              "atom": "timeout"
+            },
+            {
+              "integer": "360000"
+            },
+            {
+              "atom": "dep_signed"
+            }
+          ]
+        }
+      },
+      "overrides": {
+        "map": [
+          [
+            {
+              "atom": "idle"
+            },
+            {
+              "integer": "12"
+            }
+          ],
+          [
+            {
+              "atom": "open"
+            },
+            {
+              "atom": "infinity"
+            }
+          ]
+        ]
+      },
+      "state": "dep_signed"
+    },
+    {
+      "action": {
+        "ok": {
+          "tuple": [
+            {
+              "atom": "timeout"
+            },
+            {
+              "integer": "360000"
+            },
+            {
+              "atom": "dep_signed"
+            }
+          ]
+        }
+      },
+      "overrides": {
+        "map": [
+          [
+            {
+              "atom": "open"
+            },
+            {
+              "integer": "-1"
+            }
+          ]
+        ]
+      },
+      "state": "dep_signed"
+    },
+    {
+      "action": {
+        "ok": {
+          "tuple": [
+            {
+              "atom": "timeout"
+            },
+            {
+              "integer": "360000"
+            },
+            {
+              "atom": "dep_signed"
+            }
+          ]
+        }
+      },
+      "overrides": {
+        "map": [
+          [
+            {
+              "atom": "open"
+            },
+            {
+              "atom": "bad"
+            }
+          ]
+        ]
+      },
+      "state": "dep_signed"
+    },
+    {
+      "action": {
+        "ok": {
+          "tuple": [
+            {
+              "atom": "timeout"
+            },
+            {
+              "integer": "360000"
+            },
+            {
+              "atom": "dep_signed"
+            }
+          ]
+        }
+      },
+      "overrides": {
+        "map": [
+          [
+            {
+              "atom": "open"
+            },
+            {
+              "binary": "3130"
+            }
+          ]
+        ]
+      },
+      "state": "dep_signed"
+    },
+    {
+      "action": {
+        "ok": {
+          "tuple": [
+            {
+              "atom": "timeout"
+            },
+            {
+              "integer": "360000"
+            },
+            {
+              "atom": "dep_signed"
+            }
+          ]
+        }
+      },
+      "overrides": {
+        "map": [
+          [
+            {
+              "atom": "custom"
+            },
+            {
+              "integer": "13"
+            }
+          ]
+        ]
+      },
+      "state": "dep_signed"
+    },
+    {
+      "action": {
+        "ok": {
+          "tuple": [
+            {
+              "atom": "timeout"
+            },
+            {
+              "integer": "360000"
+            },
+            {
+              "atom": "dep_signed"
+            }
+          ]
+        }
+      },
+      "overrides": {
+        "map": [
+          [
+            {
+              "atom": "open"
+            },
+            {
+              "integer": "1267650600228229401496703205376"
+            }
+          ]
+        ]
+      },
+      "state": "dep_signed"
+    },
+    {
+      "action": {
+        "ok": {
+          "tuple": [
+            {
+              "atom": "timeout"
+            },
+            {
+              "integer": "360000"
+            },
+            {
+              "atom": "dep_signed"
+            }
+          ]
+        }
+      },
+      "overrides": {
+        "map": [
+          [
+            {
+              "atom": "unknown"
+            },
+            {
+              "atom": "true"
+            }
+          ]
+        ]
+      },
+      "state": "dep_signed"
+    },
+    {
+      "action": {
+        "ok": {
+          "tuple": [
+            {
+              "atom": "timeout"
+            },
+            {
+              "integer": "120000"
+            },
+            {
+              "atom": "half_signed"
+            }
+          ]
+        }
+      },
+      "overrides": {
+        "map": []
+      },
+      "state": "half_signed"
+    },
+    {
+      "action": {
+        "ok": {
+          "tuple": [
+            {
+              "atom": "timeout"
+            },
+            {
+              "integer": "120000"
+            },
+            {
+              "atom": "half_signed"
+            }
+          ]
+        }
+      },
+      "overrides": {
+        "map": [
+          [
+            {
+              "atom": "accept"
+            },
+            {
+              "integer": "0"
+            }
+          ],
+          [
+            {
+              "atom": "idle"
+            },
+            {
+              "atom": "infinity"
+            }
+          ]
+        ]
+      },
+      "state": "half_signed"
+    },
+    {
+      "action": {
+        "ok": {
+          "tuple": [
+            {
+              "atom": "timeout"
+            },
+            {
+              "integer": "120000"
+            },
+            {
+              "atom": "half_signed"
+            }
+          ]
+        }
+      },
+      "overrides": {
+        "map": [
+          [
+            {
+              "atom": "funding_lock"
+            },
+            {
+              "integer": "7"
+            }
+          ],
+          [
+            {
+              "atom": "sign"
+            },
+            {
+              "integer": "9"
+            }
+          ]
+        ]
+      },
+      "state": "half_signed"
+    },
+    {
+      "action": {
+        "ok": {
+          "tuple": [
+            {
+              "atom": "timeout"
+            },
+            {
+              "integer": "120000"
+            },
+            {
+              "atom": "half_signed"
+            }
+          ]
+        }
+      },
+      "overrides": {
+        "map": [
+          [
+            {
+              "atom": "open"
+            },
+            {
+              "integer": "0"
+            }
+          ]
+        ]
+      },
+      "state": "half_signed"
+    },
+    {
+      "action": {
+        "ok": {
+          "tuple": [
+            {
+              "atom": "timeout"
+            },
+            {
+              "integer": "120000"
+            },
+            {
+              "atom": "half_signed"
+            }
+          ]
+        }
+      },
+      "overrides": {
+        "map": [
+          [
+            {
+              "atom": "idle"
+            },
+            {
+              "integer": "12"
+            }
+          ],
+          [
+            {
+              "atom": "open"
+            },
+            {
+              "atom": "infinity"
+            }
+          ]
+        ]
+      },
+      "state": "half_signed"
+    },
+    {
+      "action": {
+        "ok": {
+          "tuple": [
+            {
+              "atom": "timeout"
+            },
+            {
+              "integer": "120000"
+            },
+            {
+              "atom": "half_signed"
+            }
+          ]
+        }
+      },
+      "overrides": {
+        "map": [
+          [
+            {
+              "atom": "open"
+            },
+            {
+              "integer": "-1"
+            }
+          ]
+        ]
+      },
+      "state": "half_signed"
+    },
+    {
+      "action": {
+        "ok": {
+          "tuple": [
+            {
+              "atom": "timeout"
+            },
+            {
+              "integer": "120000"
+            },
+            {
+              "atom": "half_signed"
+            }
+          ]
+        }
+      },
+      "overrides": {
+        "map": [
+          [
+            {
+              "atom": "open"
+            },
+            {
+              "atom": "bad"
+            }
+          ]
+        ]
+      },
+      "state": "half_signed"
+    },
+    {
+      "action": {
+        "ok": {
+          "tuple": [
+            {
+              "atom": "timeout"
+            },
+            {
+              "integer": "120000"
+            },
+            {
+              "atom": "half_signed"
+            }
+          ]
+        }
+      },
+      "overrides": {
+        "map": [
+          [
+            {
+              "atom": "open"
+            },
+            {
+              "binary": "3130"
+            }
+          ]
+        ]
+      },
+      "state": "half_signed"
+    },
+    {
+      "action": {
+        "ok": {
+          "tuple": [
+            {
+              "atom": "timeout"
+            },
+            {
+              "integer": "120000"
+            },
+            {
+              "atom": "half_signed"
+            }
+          ]
+        }
+      },
+      "overrides": {
+        "map": [
+          [
+            {
+              "atom": "custom"
+            },
+            {
+              "integer": "13"
+            }
+          ]
+        ]
+      },
+      "state": "half_signed"
+    },
+    {
+      "action": {
+        "ok": {
+          "tuple": [
+            {
+              "atom": "timeout"
+            },
+            {
+              "integer": "120000"
+            },
+            {
+              "atom": "half_signed"
+            }
+          ]
+        }
+      },
+      "overrides": {
+        "map": [
+          [
+            {
+              "atom": "open"
+            },
+            {
+              "integer": "1267650600228229401496703205376"
+            }
+          ]
+        ]
+      },
+      "state": "half_signed"
+    },
+    {
+      "action": {
+        "ok": {
+          "tuple": [
+            {
+              "atom": "timeout"
+            },
+            {
+              "integer": "120000"
+            },
+            {
+              "atom": "half_signed"
+            }
+          ]
+        }
+      },
+      "overrides": {
+        "map": [
+          [
+            {
+              "atom": "unknown"
+            },
+            {
+              "atom": "true"
+            }
+          ]
+        ]
+      },
+      "state": "half_signed"
+    },
+    {
+      "action": {
+        "ok": {
+          "tuple": [
+            {
+              "atom": "timeout"
+            },
+            {
+              "integer": "120000"
+            },
+            {
+              "atom": "initialized"
+            }
+          ]
+        }
+      },
+      "overrides": {
+        "map": []
+      },
+      "state": "initialized"
+    },
+    {
+      "action": {
+        "ok": {
+          "tuple": [
+            {
+              "atom": "timeout"
+            },
+            {
+              "integer": "0"
+            },
+            {
+              "atom": "initialized"
+            }
+          ]
+        }
+      },
+      "overrides": {
+        "map": [
+          [
+            {
+              "atom": "accept"
+            },
+            {
+              "integer": "0"
+            }
+          ],
+          [
+            {
+              "atom": "idle"
+            },
+            {
+              "atom": "infinity"
+            }
+          ]
+        ]
+      },
+      "state": "initialized"
+    },
+    {
+      "action": {
+        "ok": {
+          "tuple": [
+            {
+              "atom": "timeout"
+            },
+            {
+              "integer": "120000"
+            },
+            {
+              "atom": "initialized"
+            }
+          ]
+        }
+      },
+      "overrides": {
+        "map": [
+          [
+            {
+              "atom": "funding_lock"
+            },
+            {
+              "integer": "7"
+            }
+          ],
+          [
+            {
+              "atom": "sign"
+            },
+            {
+              "integer": "9"
+            }
+          ]
+        ]
+      },
+      "state": "initialized"
+    },
+    {
+      "action": {
+        "ok": {
+          "tuple": [
+            {
+              "atom": "timeout"
+            },
+            {
+              "integer": "120000"
+            },
+            {
+              "atom": "initialized"
+            }
+          ]
+        }
+      },
+      "overrides": {
+        "map": [
+          [
+            {
+              "atom": "open"
+            },
+            {
+              "integer": "0"
+            }
+          ]
+        ]
+      },
+      "state": "initialized"
+    },
+    {
+      "action": {
+        "ok": {
+          "tuple": [
+            {
+              "atom": "timeout"
+            },
+            {
+              "integer": "120000"
+            },
+            {
+              "atom": "initialized"
+            }
+          ]
+        }
+      },
+      "overrides": {
+        "map": [
+          [
+            {
+              "atom": "idle"
+            },
+            {
+              "integer": "12"
+            }
+          ],
+          [
+            {
+              "atom": "open"
+            },
+            {
+              "atom": "infinity"
+            }
+          ]
+        ]
+      },
+      "state": "initialized"
+    },
+    {
+      "action": {
+        "ok": {
+          "tuple": [
+            {
+              "atom": "timeout"
+            },
+            {
+              "integer": "120000"
+            },
+            {
+              "atom": "initialized"
+            }
+          ]
+        }
+      },
+      "overrides": {
+        "map": [
+          [
+            {
+              "atom": "open"
+            },
+            {
+              "integer": "-1"
+            }
+          ]
+        ]
+      },
+      "state": "initialized"
+    },
+    {
+      "action": {
+        "ok": {
+          "tuple": [
+            {
+              "atom": "timeout"
+            },
+            {
+              "integer": "120000"
+            },
+            {
+              "atom": "initialized"
+            }
+          ]
+        }
+      },
+      "overrides": {
+        "map": [
+          [
+            {
+              "atom": "open"
+            },
+            {
+              "atom": "bad"
+            }
+          ]
+        ]
+      },
+      "state": "initialized"
+    },
+    {
+      "action": {
+        "ok": {
+          "tuple": [
+            {
+              "atom": "timeout"
+            },
+            {
+              "integer": "120000"
+            },
+            {
+              "atom": "initialized"
+            }
+          ]
+        }
+      },
+      "overrides": {
+        "map": [
+          [
+            {
+              "atom": "open"
+            },
+            {
+              "binary": "3130"
+            }
+          ]
+        ]
+      },
+      "state": "initialized"
+    },
+    {
+      "action": {
+        "ok": {
+          "tuple": [
+            {
+              "atom": "timeout"
+            },
+            {
+              "integer": "120000"
+            },
+            {
+              "atom": "initialized"
+            }
+          ]
+        }
+      },
+      "overrides": {
+        "map": [
+          [
+            {
+              "atom": "custom"
+            },
+            {
+              "integer": "13"
+            }
+          ]
+        ]
+      },
+      "state": "initialized"
+    },
+    {
+      "action": {
+        "ok": {
+          "tuple": [
+            {
+              "atom": "timeout"
+            },
+            {
+              "integer": "120000"
+            },
+            {
+              "atom": "initialized"
+            }
+          ]
+        }
+      },
+      "overrides": {
+        "map": [
+          [
+            {
+              "atom": "open"
+            },
+            {
+              "integer": "1267650600228229401496703205376"
+            }
+          ]
+        ]
+      },
+      "state": "initialized"
+    },
+    {
+      "action": {
+        "ok": {
+          "tuple": [
+            {
+              "atom": "timeout"
+            },
+            {
+              "integer": "120000"
+            },
+            {
+              "atom": "initialized"
+            }
+          ]
+        }
+      },
+      "overrides": {
+        "map": [
+          [
+            {
+              "atom": "unknown"
+            },
+            {
+              "atom": "true"
+            }
+          ]
+        ]
+      },
+      "state": "initialized"
+    },
+    {
+      "action": {
+        "ok": {
+          "tuple": [
+            {
+              "atom": "timeout"
+            },
+            {
+              "integer": "120000"
+            },
+            {
+              "atom": "mutual_closing"
+            }
+          ]
+        }
+      },
+      "overrides": {
+        "map": []
+      },
+      "state": "mutual_closing"
+    },
+    {
+      "action": {
+        "ok": {
+          "tuple": [
+            {
+              "atom": "timeout"
+            },
+            {
+              "integer": "0"
+            },
+            {
+              "atom": "mutual_closing"
+            }
+          ]
+        }
+      },
+      "overrides": {
+        "map": [
+          [
+            {
+              "atom": "accept"
+            },
+            {
+              "integer": "0"
+            }
+          ],
+          [
+            {
+              "atom": "idle"
+            },
+            {
+              "atom": "infinity"
+            }
+          ]
+        ]
+      },
+      "state": "mutual_closing"
+    },
+    {
+      "action": {
+        "ok": {
+          "tuple": [
+            {
+              "atom": "timeout"
+            },
+            {
+              "integer": "120000"
+            },
+            {
+              "atom": "mutual_closing"
+            }
+          ]
+        }
+      },
+      "overrides": {
+        "map": [
+          [
+            {
+              "atom": "funding_lock"
+            },
+            {
+              "integer": "7"
+            }
+          ],
+          [
+            {
+              "atom": "sign"
+            },
+            {
+              "integer": "9"
+            }
+          ]
+        ]
+      },
+      "state": "mutual_closing"
+    },
+    {
+      "action": {
+        "ok": {
+          "tuple": [
+            {
+              "atom": "timeout"
+            },
+            {
+              "integer": "120000"
+            },
+            {
+              "atom": "mutual_closing"
+            }
+          ]
+        }
+      },
+      "overrides": {
+        "map": [
+          [
+            {
+              "atom": "open"
+            },
+            {
+              "integer": "0"
+            }
+          ]
+        ]
+      },
+      "state": "mutual_closing"
+    },
+    {
+      "action": {
+        "ok": {
+          "tuple": [
+            {
+              "atom": "timeout"
+            },
+            {
+              "integer": "120000"
+            },
+            {
+              "atom": "mutual_closing"
+            }
+          ]
+        }
+      },
+      "overrides": {
+        "map": [
+          [
+            {
+              "atom": "idle"
+            },
+            {
+              "integer": "12"
+            }
+          ],
+          [
+            {
+              "atom": "open"
+            },
+            {
+              "atom": "infinity"
+            }
+          ]
+        ]
+      },
+      "state": "mutual_closing"
+    },
+    {
+      "action": {
+        "ok": {
+          "tuple": [
+            {
+              "atom": "timeout"
+            },
+            {
+              "integer": "120000"
+            },
+            {
+              "atom": "mutual_closing"
+            }
+          ]
+        }
+      },
+      "overrides": {
+        "map": [
+          [
+            {
+              "atom": "open"
+            },
+            {
+              "integer": "-1"
+            }
+          ]
+        ]
+      },
+      "state": "mutual_closing"
+    },
+    {
+      "action": {
+        "ok": {
+          "tuple": [
+            {
+              "atom": "timeout"
+            },
+            {
+              "integer": "120000"
+            },
+            {
+              "atom": "mutual_closing"
+            }
+          ]
+        }
+      },
+      "overrides": {
+        "map": [
+          [
+            {
+              "atom": "open"
+            },
+            {
+              "atom": "bad"
+            }
+          ]
+        ]
+      },
+      "state": "mutual_closing"
+    },
+    {
+      "action": {
+        "ok": {
+          "tuple": [
+            {
+              "atom": "timeout"
+            },
+            {
+              "integer": "120000"
+            },
+            {
+              "atom": "mutual_closing"
+            }
+          ]
+        }
+      },
+      "overrides": {
+        "map": [
+          [
+            {
+              "atom": "open"
+            },
+            {
+              "binary": "3130"
+            }
+          ]
+        ]
+      },
+      "state": "mutual_closing"
+    },
+    {
+      "action": {
+        "ok": {
+          "tuple": [
+            {
+              "atom": "timeout"
+            },
+            {
+              "integer": "120000"
+            },
+            {
+              "atom": "mutual_closing"
+            }
+          ]
+        }
+      },
+      "overrides": {
+        "map": [
+          [
+            {
+              "atom": "custom"
+            },
+            {
+              "integer": "13"
+            }
+          ]
+        ]
+      },
+      "state": "mutual_closing"
+    },
+    {
+      "action": {
+        "ok": {
+          "tuple": [
+            {
+              "atom": "timeout"
+            },
+            {
+              "integer": "120000"
+            },
+            {
+              "atom": "mutual_closing"
+            }
+          ]
+        }
+      },
+      "overrides": {
+        "map": [
+          [
+            {
+              "atom": "open"
+            },
+            {
+              "integer": "1267650600228229401496703205376"
+            }
+          ]
+        ]
+      },
+      "state": "mutual_closing"
+    },
+    {
+      "action": {
+        "ok": {
+          "tuple": [
+            {
+              "atom": "timeout"
+            },
+            {
+              "integer": "120000"
+            },
+            {
+              "atom": "mutual_closing"
+            }
+          ]
+        }
+      },
+      "overrides": {
+        "map": [
+          [
+            {
+              "atom": "unknown"
+            },
+            {
+              "atom": "true"
+            }
+          ]
+        ]
+      },
+      "state": "mutual_closing"
+    },
+    {
+      "action": {
+        "ok": {
+          "tuple": [
+            {
+              "atom": "timeout"
+            },
+            {
+              "integer": "600000"
+            },
+            {
+              "atom": "mutual_closed"
+            }
+          ]
+        }
+      },
+      "overrides": {
+        "map": []
+      },
+      "state": "mutual_closed"
+    },
+    {
+      "action": {
+        "ok": {
+          "tuple": [
+            {
+              "atom": "timeout"
+            },
+            {
+              "atom": "infinity"
+            },
+            {
+              "atom": "mutual_closed"
+            }
+          ]
+        }
+      },
+      "overrides": {
+        "map": [
+          [
+            {
+              "atom": "accept"
+            },
+            {
+              "integer": "0"
+            }
+          ],
+          [
+            {
+              "atom": "idle"
+            },
+            {
+              "atom": "infinity"
+            }
+          ]
+        ]
+      },
+      "state": "mutual_closed"
+    },
+    {
+      "action": {
+        "ok": {
+          "tuple": [
+            {
+              "atom": "timeout"
+            },
+            {
+              "integer": "600000"
+            },
+            {
+              "atom": "mutual_closed"
+            }
+          ]
+        }
+      },
+      "overrides": {
+        "map": [
+          [
+            {
+              "atom": "funding_lock"
+            },
+            {
+              "integer": "7"
+            }
+          ],
+          [
+            {
+              "atom": "sign"
+            },
+            {
+              "integer": "9"
+            }
+          ]
+        ]
+      },
+      "state": "mutual_closed"
+    },
+    {
+      "action": {
+        "ok": {
+          "tuple": [
+            {
+              "atom": "timeout"
+            },
+            {
+              "integer": "600000"
+            },
+            {
+              "atom": "mutual_closed"
+            }
+          ]
+        }
+      },
+      "overrides": {
+        "map": [
+          [
+            {
+              "atom": "open"
+            },
+            {
+              "integer": "0"
+            }
+          ]
+        ]
+      },
+      "state": "mutual_closed"
+    },
+    {
+      "action": {
+        "ok": {
+          "tuple": [
+            {
+              "atom": "timeout"
+            },
+            {
+              "integer": "12"
+            },
+            {
+              "atom": "mutual_closed"
+            }
+          ]
+        }
+      },
+      "overrides": {
+        "map": [
+          [
+            {
+              "atom": "idle"
+            },
+            {
+              "integer": "12"
+            }
+          ],
+          [
+            {
+              "atom": "open"
+            },
+            {
+              "atom": "infinity"
+            }
+          ]
+        ]
+      },
+      "state": "mutual_closed"
+    },
+    {
+      "action": {
+        "ok": {
+          "tuple": [
+            {
+              "atom": "timeout"
+            },
+            {
+              "integer": "600000"
+            },
+            {
+              "atom": "mutual_closed"
+            }
+          ]
+        }
+      },
+      "overrides": {
+        "map": [
+          [
+            {
+              "atom": "open"
+            },
+            {
+              "integer": "-1"
+            }
+          ]
+        ]
+      },
+      "state": "mutual_closed"
+    },
+    {
+      "action": {
+        "ok": {
+          "tuple": [
+            {
+              "atom": "timeout"
+            },
+            {
+              "integer": "600000"
+            },
+            {
+              "atom": "mutual_closed"
+            }
+          ]
+        }
+      },
+      "overrides": {
+        "map": [
+          [
+            {
+              "atom": "open"
+            },
+            {
+              "atom": "bad"
+            }
+          ]
+        ]
+      },
+      "state": "mutual_closed"
+    },
+    {
+      "action": {
+        "ok": {
+          "tuple": [
+            {
+              "atom": "timeout"
+            },
+            {
+              "integer": "600000"
+            },
+            {
+              "atom": "mutual_closed"
+            }
+          ]
+        }
+      },
+      "overrides": {
+        "map": [
+          [
+            {
+              "atom": "open"
+            },
+            {
+              "binary": "3130"
+            }
+          ]
+        ]
+      },
+      "state": "mutual_closed"
+    },
+    {
+      "action": {
+        "ok": {
+          "tuple": [
+            {
+              "atom": "timeout"
+            },
+            {
+              "integer": "600000"
+            },
+            {
+              "atom": "mutual_closed"
+            }
+          ]
+        }
+      },
+      "overrides": {
+        "map": [
+          [
+            {
+              "atom": "custom"
+            },
+            {
+              "integer": "13"
+            }
+          ]
+        ]
+      },
+      "state": "mutual_closed"
+    },
+    {
+      "action": {
+        "ok": {
+          "tuple": [
+            {
+              "atom": "timeout"
+            },
+            {
+              "integer": "600000"
+            },
+            {
+              "atom": "mutual_closed"
+            }
+          ]
+        }
+      },
+      "overrides": {
+        "map": [
+          [
+            {
+              "atom": "open"
+            },
+            {
+              "integer": "1267650600228229401496703205376"
+            }
+          ]
+        ]
+      },
+      "state": "mutual_closed"
+    },
+    {
+      "action": {
+        "ok": {
+          "tuple": [
+            {
+              "atom": "timeout"
+            },
+            {
+              "integer": "600000"
+            },
+            {
+              "atom": "mutual_closed"
+            }
+          ]
+        }
+      },
+      "overrides": {
+        "map": [
+          [
+            {
+              "atom": "unknown"
+            },
+            {
+              "atom": "true"
+            }
+          ]
+        ]
+      },
+      "state": "mutual_closed"
+    },
+    {
+      "action": {
+        "ok": {
+          "tuple": [
+            {
+              "atom": "timeout"
+            },
+            {
+              "integer": "600000"
+            },
+            {
+              "atom": "open"
+            }
+          ]
+        }
+      },
+      "overrides": {
+        "map": []
+      },
+      "state": "open"
+    },
+    {
+      "action": {
+        "ok": {
+          "tuple": [
+            {
+              "atom": "timeout"
+            },
+            {
+              "atom": "infinity"
+            },
+            {
+              "atom": "open"
+            }
+          ]
+        }
+      },
+      "overrides": {
+        "map": [
+          [
+            {
+              "atom": "accept"
+            },
+            {
+              "integer": "0"
+            }
+          ],
+          [
+            {
+              "atom": "idle"
+            },
+            {
+              "atom": "infinity"
+            }
+          ]
+        ]
+      },
+      "state": "open"
+    },
+    {
+      "action": {
+        "ok": {
+          "tuple": [
+            {
+              "atom": "timeout"
+            },
+            {
+              "integer": "600000"
+            },
+            {
+              "atom": "open"
+            }
+          ]
+        }
+      },
+      "overrides": {
+        "map": [
+          [
+            {
+              "atom": "funding_lock"
+            },
+            {
+              "integer": "7"
+            }
+          ],
+          [
+            {
+              "atom": "sign"
+            },
+            {
+              "integer": "9"
+            }
+          ]
+        ]
+      },
+      "state": "open"
+    },
+    {
+      "action": {
+        "ok": {
+          "tuple": [
+            {
+              "atom": "timeout"
+            },
+            {
+              "integer": "0"
+            },
+            {
+              "atom": "open"
+            }
+          ]
+        }
+      },
+      "overrides": {
+        "map": [
+          [
+            {
+              "atom": "open"
+            },
+            {
+              "integer": "0"
+            }
+          ]
+        ]
+      },
+      "state": "open"
+    },
+    {
+      "action": {
+        "ok": {
+          "tuple": [
+            {
+              "atom": "timeout"
+            },
+            {
+              "atom": "infinity"
+            },
+            {
+              "atom": "open"
+            }
+          ]
+        }
+      },
+      "overrides": {
+        "map": [
+          [
+            {
+              "atom": "idle"
+            },
+            {
+              "integer": "12"
+            }
+          ],
+          [
+            {
+              "atom": "open"
+            },
+            {
+              "atom": "infinity"
+            }
+          ]
+        ]
+      },
+      "state": "open"
+    },
+    {
+      "action": {
+        "ok": {
+          "tuple": [
+            {
+              "atom": "timeout"
+            },
+            {
+              "integer": "-1"
+            },
+            {
+              "atom": "open"
+            }
+          ]
+        }
+      },
+      "overrides": {
+        "map": [
+          [
+            {
+              "atom": "open"
+            },
+            {
+              "integer": "-1"
+            }
+          ]
+        ]
+      },
+      "state": "open"
+    },
+    {
+      "action": {
+        "error": "error",
+        "reason": {
+          "atom": "function_clause"
+        }
+      },
+      "overrides": {
+        "map": [
+          [
+            {
+              "atom": "open"
+            },
+            {
+              "atom": "bad"
+            }
+          ]
+        ]
+      },
+      "state": "open"
+    },
+    {
+      "action": {
+        "error": "error",
+        "reason": {
+          "atom": "function_clause"
+        }
+      },
+      "overrides": {
+        "map": [
+          [
+            {
+              "atom": "open"
+            },
+            {
+              "binary": "3130"
+            }
+          ]
+        ]
+      },
+      "state": "open"
+    },
+    {
+      "action": {
+        "ok": {
+          "tuple": [
+            {
+              "atom": "timeout"
+            },
+            {
+              "integer": "600000"
+            },
+            {
+              "atom": "open"
+            }
+          ]
+        }
+      },
+      "overrides": {
+        "map": [
+          [
+            {
+              "atom": "custom"
+            },
+            {
+              "integer": "13"
+            }
+          ]
+        ]
+      },
+      "state": "open"
+    },
+    {
+      "action": {
+        "ok": {
+          "tuple": [
+            {
+              "atom": "timeout"
+            },
+            {
+              "integer": "1267650600228229401496703205376"
+            },
+            {
+              "atom": "open"
+            }
+          ]
+        }
+      },
+      "overrides": {
+        "map": [
+          [
+            {
+              "atom": "open"
+            },
+            {
+              "integer": "1267650600228229401496703205376"
+            }
+          ]
+        ]
+      },
+      "state": "open"
+    },
+    {
+      "action": {
+        "ok": {
+          "tuple": [
+            {
+              "atom": "timeout"
+            },
+            {
+              "integer": "600000"
+            },
+            {
+              "atom": "open"
+            }
+          ]
+        }
+      },
+      "overrides": {
+        "map": [
+          [
+            {
+              "atom": "unknown"
+            },
+            {
+              "atom": "true"
+            }
+          ]
+        ]
+      },
+      "state": "open"
+    },
+    {
+      "action": {
+        "ok": {
+          "tuple": [
+            {
+              "atom": "timeout"
+            },
+            {
+              "integer": "120000"
+            },
+            {
+              "atom": "reestablish_init"
+            }
+          ]
+        }
+      },
+      "overrides": {
+        "map": []
+      },
+      "state": "reestablish_init"
+    },
+    {
+      "action": {
+        "ok": {
+          "tuple": [
+            {
+              "atom": "timeout"
+            },
+            {
+              "integer": "0"
+            },
+            {
+              "atom": "reestablish_init"
+            }
+          ]
+        }
+      },
+      "overrides": {
+        "map": [
+          [
+            {
+              "atom": "accept"
+            },
+            {
+              "integer": "0"
+            }
+          ],
+          [
+            {
+              "atom": "idle"
+            },
+            {
+              "atom": "infinity"
+            }
+          ]
+        ]
+      },
+      "state": "reestablish_init"
+    },
+    {
+      "action": {
+        "ok": {
+          "tuple": [
+            {
+              "atom": "timeout"
+            },
+            {
+              "integer": "120000"
+            },
+            {
+              "atom": "reestablish_init"
+            }
+          ]
+        }
+      },
+      "overrides": {
+        "map": [
+          [
+            {
+              "atom": "funding_lock"
+            },
+            {
+              "integer": "7"
+            }
+          ],
+          [
+            {
+              "atom": "sign"
+            },
+            {
+              "integer": "9"
+            }
+          ]
+        ]
+      },
+      "state": "reestablish_init"
+    },
+    {
+      "action": {
+        "ok": {
+          "tuple": [
+            {
+              "atom": "timeout"
+            },
+            {
+              "integer": "120000"
+            },
+            {
+              "atom": "reestablish_init"
+            }
+          ]
+        }
+      },
+      "overrides": {
+        "map": [
+          [
+            {
+              "atom": "open"
+            },
+            {
+              "integer": "0"
+            }
+          ]
+        ]
+      },
+      "state": "reestablish_init"
+    },
+    {
+      "action": {
+        "ok": {
+          "tuple": [
+            {
+              "atom": "timeout"
+            },
+            {
+              "integer": "120000"
+            },
+            {
+              "atom": "reestablish_init"
+            }
+          ]
+        }
+      },
+      "overrides": {
+        "map": [
+          [
+            {
+              "atom": "idle"
+            },
+            {
+              "integer": "12"
+            }
+          ],
+          [
+            {
+              "atom": "open"
+            },
+            {
+              "atom": "infinity"
+            }
+          ]
+        ]
+      },
+      "state": "reestablish_init"
+    },
+    {
+      "action": {
+        "ok": {
+          "tuple": [
+            {
+              "atom": "timeout"
+            },
+            {
+              "integer": "120000"
+            },
+            {
+              "atom": "reestablish_init"
+            }
+          ]
+        }
+      },
+      "overrides": {
+        "map": [
+          [
+            {
+              "atom": "open"
+            },
+            {
+              "integer": "-1"
+            }
+          ]
+        ]
+      },
+      "state": "reestablish_init"
+    },
+    {
+      "action": {
+        "ok": {
+          "tuple": [
+            {
+              "atom": "timeout"
+            },
+            {
+              "integer": "120000"
+            },
+            {
+              "atom": "reestablish_init"
+            }
+          ]
+        }
+      },
+      "overrides": {
+        "map": [
+          [
+            {
+              "atom": "open"
+            },
+            {
+              "atom": "bad"
+            }
+          ]
+        ]
+      },
+      "state": "reestablish_init"
+    },
+    {
+      "action": {
+        "ok": {
+          "tuple": [
+            {
+              "atom": "timeout"
+            },
+            {
+              "integer": "120000"
+            },
+            {
+              "atom": "reestablish_init"
+            }
+          ]
+        }
+      },
+      "overrides": {
+        "map": [
+          [
+            {
+              "atom": "open"
+            },
+            {
+              "binary": "3130"
+            }
+          ]
+        ]
+      },
+      "state": "reestablish_init"
+    },
+    {
+      "action": {
+        "ok": {
+          "tuple": [
+            {
+              "atom": "timeout"
+            },
+            {
+              "integer": "120000"
+            },
+            {
+              "atom": "reestablish_init"
+            }
+          ]
+        }
+      },
+      "overrides": {
+        "map": [
+          [
+            {
+              "atom": "custom"
+            },
+            {
+              "integer": "13"
+            }
+          ]
+        ]
+      },
+      "state": "reestablish_init"
+    },
+    {
+      "action": {
+        "ok": {
+          "tuple": [
+            {
+              "atom": "timeout"
+            },
+            {
+              "integer": "120000"
+            },
+            {
+              "atom": "reestablish_init"
+            }
+          ]
+        }
+      },
+      "overrides": {
+        "map": [
+          [
+            {
+              "atom": "open"
+            },
+            {
+              "integer": "1267650600228229401496703205376"
+            }
+          ]
+        ]
+      },
+      "state": "reestablish_init"
+    },
+    {
+      "action": {
+        "ok": {
+          "tuple": [
+            {
+              "atom": "timeout"
+            },
+            {
+              "integer": "120000"
+            },
+            {
+              "atom": "reestablish_init"
+            }
+          ]
+        }
+      },
+      "overrides": {
+        "map": [
+          [
+            {
+              "atom": "unknown"
+            },
+            {
+              "atom": "true"
+            }
+          ]
+        ]
+      },
+      "state": "reestablish_init"
+    },
+    {
+      "action": {
+        "ok": {
+          "tuple": [
+            {
+              "atom": "timeout"
+            },
+            {
+              "integer": "360000"
+            },
+            {
+              "atom": "signed"
+            }
+          ]
+        }
+      },
+      "overrides": {
+        "map": []
+      },
+      "state": "signed"
+    },
+    {
+      "action": {
+        "ok": {
+          "tuple": [
+            {
+              "atom": "timeout"
+            },
+            {
+              "integer": "360000"
+            },
+            {
+              "atom": "signed"
+            }
+          ]
+        }
+      },
+      "overrides": {
+        "map": [
+          [
+            {
+              "atom": "accept"
+            },
+            {
+              "integer": "0"
+            }
+          ],
+          [
+            {
+              "atom": "idle"
+            },
+            {
+              "atom": "infinity"
+            }
+          ]
+        ]
+      },
+      "state": "signed"
+    },
+    {
+      "action": {
+        "ok": {
+          "tuple": [
+            {
+              "atom": "timeout"
+            },
+            {
+              "integer": "7"
+            },
+            {
+              "atom": "signed"
+            }
+          ]
+        }
+      },
+      "overrides": {
+        "map": [
+          [
+            {
+              "atom": "funding_lock"
+            },
+            {
+              "integer": "7"
+            }
+          ],
+          [
+            {
+              "atom": "sign"
+            },
+            {
+              "integer": "9"
+            }
+          ]
+        ]
+      },
+      "state": "signed"
+    },
+    {
+      "action": {
+        "ok": {
+          "tuple": [
+            {
+              "atom": "timeout"
+            },
+            {
+              "integer": "360000"
+            },
+            {
+              "atom": "signed"
+            }
+          ]
+        }
+      },
+      "overrides": {
+        "map": [
+          [
+            {
+              "atom": "open"
+            },
+            {
+              "integer": "0"
+            }
+          ]
+        ]
+      },
+      "state": "signed"
+    },
+    {
+      "action": {
+        "ok": {
+          "tuple": [
+            {
+              "atom": "timeout"
+            },
+            {
+              "integer": "360000"
+            },
+            {
+              "atom": "signed"
+            }
+          ]
+        }
+      },
+      "overrides": {
+        "map": [
+          [
+            {
+              "atom": "idle"
+            },
+            {
+              "integer": "12"
+            }
+          ],
+          [
+            {
+              "atom": "open"
+            },
+            {
+              "atom": "infinity"
+            }
+          ]
+        ]
+      },
+      "state": "signed"
+    },
+    {
+      "action": {
+        "ok": {
+          "tuple": [
+            {
+              "atom": "timeout"
+            },
+            {
+              "integer": "360000"
+            },
+            {
+              "atom": "signed"
+            }
+          ]
+        }
+      },
+      "overrides": {
+        "map": [
+          [
+            {
+              "atom": "open"
+            },
+            {
+              "integer": "-1"
+            }
+          ]
+        ]
+      },
+      "state": "signed"
+    },
+    {
+      "action": {
+        "ok": {
+          "tuple": [
+            {
+              "atom": "timeout"
+            },
+            {
+              "integer": "360000"
+            },
+            {
+              "atom": "signed"
+            }
+          ]
+        }
+      },
+      "overrides": {
+        "map": [
+          [
+            {
+              "atom": "open"
+            },
+            {
+              "atom": "bad"
+            }
+          ]
+        ]
+      },
+      "state": "signed"
+    },
+    {
+      "action": {
+        "ok": {
+          "tuple": [
+            {
+              "atom": "timeout"
+            },
+            {
+              "integer": "360000"
+            },
+            {
+              "atom": "signed"
+            }
+          ]
+        }
+      },
+      "overrides": {
+        "map": [
+          [
+            {
+              "atom": "open"
+            },
+            {
+              "binary": "3130"
+            }
+          ]
+        ]
+      },
+      "state": "signed"
+    },
+    {
+      "action": {
+        "ok": {
+          "tuple": [
+            {
+              "atom": "timeout"
+            },
+            {
+              "integer": "360000"
+            },
+            {
+              "atom": "signed"
+            }
+          ]
+        }
+      },
+      "overrides": {
+        "map": [
+          [
+            {
+              "atom": "custom"
+            },
+            {
+              "integer": "13"
+            }
+          ]
+        ]
+      },
+      "state": "signed"
+    },
+    {
+      "action": {
+        "ok": {
+          "tuple": [
+            {
+              "atom": "timeout"
+            },
+            {
+              "integer": "360000"
+            },
+            {
+              "atom": "signed"
+            }
+          ]
+        }
+      },
+      "overrides": {
+        "map": [
+          [
+            {
+              "atom": "open"
+            },
+            {
+              "integer": "1267650600228229401496703205376"
+            }
+          ]
+        ]
+      },
+      "state": "signed"
+    },
+    {
+      "action": {
+        "ok": {
+          "tuple": [
+            {
+              "atom": "timeout"
+            },
+            {
+              "integer": "360000"
+            },
+            {
+              "atom": "signed"
+            }
+          ]
+        }
+      },
+      "overrides": {
+        "map": [
+          [
+            {
+              "atom": "unknown"
+            },
+            {
+              "atom": "true"
+            }
+          ]
+        ]
+      },
+      "state": "signed"
+    },
+    {
+      "action": {
+        "ok": {
+          "tuple": [
+            {
+              "atom": "timeout"
+            },
+            {
+              "integer": "120000"
+            },
+            {
+              "atom": "wdraw_half_signed"
+            }
+          ]
+        }
+      },
+      "overrides": {
+        "map": []
+      },
+      "state": "wdraw_half_signed"
+    },
+    {
+      "action": {
+        "ok": {
+          "tuple": [
+            {
+              "atom": "timeout"
+            },
+            {
+              "integer": "120000"
+            },
+            {
+              "atom": "wdraw_half_signed"
+            }
+          ]
+        }
+      },
+      "overrides": {
+        "map": [
+          [
+            {
+              "atom": "accept"
+            },
+            {
+              "integer": "0"
+            }
+          ],
+          [
+            {
+              "atom": "idle"
+            },
+            {
+              "atom": "infinity"
+            }
+          ]
+        ]
+      },
+      "state": "wdraw_half_signed"
+    },
+    {
+      "action": {
+        "ok": {
+          "tuple": [
+            {
+              "atom": "timeout"
+            },
+            {
+              "integer": "120000"
+            },
+            {
+              "atom": "wdraw_half_signed"
+            }
+          ]
+        }
+      },
+      "overrides": {
+        "map": [
+          [
+            {
+              "atom": "funding_lock"
+            },
+            {
+              "integer": "7"
+            }
+          ],
+          [
+            {
+              "atom": "sign"
+            },
+            {
+              "integer": "9"
+            }
+          ]
+        ]
+      },
+      "state": "wdraw_half_signed"
+    },
+    {
+      "action": {
+        "ok": {
+          "tuple": [
+            {
+              "atom": "timeout"
+            },
+            {
+              "integer": "120000"
+            },
+            {
+              "atom": "wdraw_half_signed"
+            }
+          ]
+        }
+      },
+      "overrides": {
+        "map": [
+          [
+            {
+              "atom": "open"
+            },
+            {
+              "integer": "0"
+            }
+          ]
+        ]
+      },
+      "state": "wdraw_half_signed"
+    },
+    {
+      "action": {
+        "ok": {
+          "tuple": [
+            {
+              "atom": "timeout"
+            },
+            {
+              "integer": "120000"
+            },
+            {
+              "atom": "wdraw_half_signed"
+            }
+          ]
+        }
+      },
+      "overrides": {
+        "map": [
+          [
+            {
+              "atom": "idle"
+            },
+            {
+              "integer": "12"
+            }
+          ],
+          [
+            {
+              "atom": "open"
+            },
+            {
+              "atom": "infinity"
+            }
+          ]
+        ]
+      },
+      "state": "wdraw_half_signed"
+    },
+    {
+      "action": {
+        "ok": {
+          "tuple": [
+            {
+              "atom": "timeout"
+            },
+            {
+              "integer": "120000"
+            },
+            {
+              "atom": "wdraw_half_signed"
+            }
+          ]
+        }
+      },
+      "overrides": {
+        "map": [
+          [
+            {
+              "atom": "open"
+            },
+            {
+              "integer": "-1"
+            }
+          ]
+        ]
+      },
+      "state": "wdraw_half_signed"
+    },
+    {
+      "action": {
+        "ok": {
+          "tuple": [
+            {
+              "atom": "timeout"
+            },
+            {
+              "integer": "120000"
+            },
+            {
+              "atom": "wdraw_half_signed"
+            }
+          ]
+        }
+      },
+      "overrides": {
+        "map": [
+          [
+            {
+              "atom": "open"
+            },
+            {
+              "atom": "bad"
+            }
+          ]
+        ]
+      },
+      "state": "wdraw_half_signed"
+    },
+    {
+      "action": {
+        "ok": {
+          "tuple": [
+            {
+              "atom": "timeout"
+            },
+            {
+              "integer": "120000"
+            },
+            {
+              "atom": "wdraw_half_signed"
+            }
+          ]
+        }
+      },
+      "overrides": {
+        "map": [
+          [
+            {
+              "atom": "open"
+            },
+            {
+              "binary": "3130"
+            }
+          ]
+        ]
+      },
+      "state": "wdraw_half_signed"
+    },
+    {
+      "action": {
+        "ok": {
+          "tuple": [
+            {
+              "atom": "timeout"
+            },
+            {
+              "integer": "120000"
+            },
+            {
+              "atom": "wdraw_half_signed"
+            }
+          ]
+        }
+      },
+      "overrides": {
+        "map": [
+          [
+            {
+              "atom": "custom"
+            },
+            {
+              "integer": "13"
+            }
+          ]
+        ]
+      },
+      "state": "wdraw_half_signed"
+    },
+    {
+      "action": {
+        "ok": {
+          "tuple": [
+            {
+              "atom": "timeout"
+            },
+            {
+              "integer": "120000"
+            },
+            {
+              "atom": "wdraw_half_signed"
+            }
+          ]
+        }
+      },
+      "overrides": {
+        "map": [
+          [
+            {
+              "atom": "open"
+            },
+            {
+              "integer": "1267650600228229401496703205376"
+            }
+          ]
+        ]
+      },
+      "state": "wdraw_half_signed"
+    },
+    {
+      "action": {
+        "ok": {
+          "tuple": [
+            {
+              "atom": "timeout"
+            },
+            {
+              "integer": "120000"
+            },
+            {
+              "atom": "wdraw_half_signed"
+            }
+          ]
+        }
+      },
+      "overrides": {
+        "map": [
+          [
+            {
+              "atom": "unknown"
+            },
+            {
+              "atom": "true"
+            }
+          ]
+        ]
+      },
+      "state": "wdraw_half_signed"
+    },
+    {
+      "action": {
+        "ok": {
+          "tuple": [
+            {
+              "atom": "timeout"
+            },
+            {
+              "integer": "360000"
+            },
+            {
+              "atom": "wdraw_signed"
+            }
+          ]
+        }
+      },
+      "overrides": {
+        "map": []
+      },
+      "state": "wdraw_signed"
+    },
+    {
+      "action": {
+        "ok": {
+          "tuple": [
+            {
+              "atom": "timeout"
+            },
+            {
+              "integer": "360000"
+            },
+            {
+              "atom": "wdraw_signed"
+            }
+          ]
+        }
+      },
+      "overrides": {
+        "map": [
+          [
+            {
+              "atom": "accept"
+            },
+            {
+              "integer": "0"
+            }
+          ],
+          [
+            {
+              "atom": "idle"
+            },
+            {
+              "atom": "infinity"
+            }
+          ]
+        ]
+      },
+      "state": "wdraw_signed"
+    },
+    {
+      "action": {
+        "ok": {
+          "tuple": [
+            {
+              "atom": "timeout"
+            },
+            {
+              "integer": "7"
+            },
+            {
+              "atom": "wdraw_signed"
+            }
+          ]
+        }
+      },
+      "overrides": {
+        "map": [
+          [
+            {
+              "atom": "funding_lock"
+            },
+            {
+              "integer": "7"
+            }
+          ],
+          [
+            {
+              "atom": "sign"
+            },
+            {
+              "integer": "9"
+            }
+          ]
+        ]
+      },
+      "state": "wdraw_signed"
+    },
+    {
+      "action": {
+        "ok": {
+          "tuple": [
+            {
+              "atom": "timeout"
+            },
+            {
+              "integer": "360000"
+            },
+            {
+              "atom": "wdraw_signed"
+            }
+          ]
+        }
+      },
+      "overrides": {
+        "map": [
+          [
+            {
+              "atom": "open"
+            },
+            {
+              "integer": "0"
+            }
+          ]
+        ]
+      },
+      "state": "wdraw_signed"
+    },
+    {
+      "action": {
+        "ok": {
+          "tuple": [
+            {
+              "atom": "timeout"
+            },
+            {
+              "integer": "360000"
+            },
+            {
+              "atom": "wdraw_signed"
+            }
+          ]
+        }
+      },
+      "overrides": {
+        "map": [
+          [
+            {
+              "atom": "idle"
+            },
+            {
+              "integer": "12"
+            }
+          ],
+          [
+            {
+              "atom": "open"
+            },
+            {
+              "atom": "infinity"
+            }
+          ]
+        ]
+      },
+      "state": "wdraw_signed"
+    },
+    {
+      "action": {
+        "ok": {
+          "tuple": [
+            {
+              "atom": "timeout"
+            },
+            {
+              "integer": "360000"
+            },
+            {
+              "atom": "wdraw_signed"
+            }
+          ]
+        }
+      },
+      "overrides": {
+        "map": [
+          [
+            {
+              "atom": "open"
+            },
+            {
+              "integer": "-1"
+            }
+          ]
+        ]
+      },
+      "state": "wdraw_signed"
+    },
+    {
+      "action": {
+        "ok": {
+          "tuple": [
+            {
+              "atom": "timeout"
+            },
+            {
+              "integer": "360000"
+            },
+            {
+              "atom": "wdraw_signed"
+            }
+          ]
+        }
+      },
+      "overrides": {
+        "map": [
+          [
+            {
+              "atom": "open"
+            },
+            {
+              "atom": "bad"
+            }
+          ]
+        ]
+      },
+      "state": "wdraw_signed"
+    },
+    {
+      "action": {
+        "ok": {
+          "tuple": [
+            {
+              "atom": "timeout"
+            },
+            {
+              "integer": "360000"
+            },
+            {
+              "atom": "wdraw_signed"
+            }
+          ]
+        }
+      },
+      "overrides": {
+        "map": [
+          [
+            {
+              "atom": "open"
+            },
+            {
+              "binary": "3130"
+            }
+          ]
+        ]
+      },
+      "state": "wdraw_signed"
+    },
+    {
+      "action": {
+        "ok": {
+          "tuple": [
+            {
+              "atom": "timeout"
+            },
+            {
+              "integer": "360000"
+            },
+            {
+              "atom": "wdraw_signed"
+            }
+          ]
+        }
+      },
+      "overrides": {
+        "map": [
+          [
+            {
+              "atom": "custom"
+            },
+            {
+              "integer": "13"
+            }
+          ]
+        ]
+      },
+      "state": "wdraw_signed"
+    },
+    {
+      "action": {
+        "ok": {
+          "tuple": [
+            {
+              "atom": "timeout"
+            },
+            {
+              "integer": "360000"
+            },
+            {
+              "atom": "wdraw_signed"
+            }
+          ]
+        }
+      },
+      "overrides": {
+        "map": [
+          [
+            {
+              "atom": "open"
+            },
+            {
+              "integer": "1267650600228229401496703205376"
+            }
+          ]
+        ]
+      },
+      "state": "wdraw_signed"
+    },
+    {
+      "action": {
+        "ok": {
+          "tuple": [
+            {
+              "atom": "timeout"
+            },
+            {
+              "integer": "360000"
+            },
+            {
+              "atom": "wdraw_signed"
+            }
+          ]
+        }
+      },
+      "overrides": {
+        "map": [
+          [
+            {
+              "atom": "unknown"
+            },
+            {
+              "atom": "true"
+            }
+          ]
+        ]
+      },
+      "state": "wdraw_signed"
+    },
+    {
+      "action": {
+        "error": "error",
+        "reason": {
+          "tuple": [
+            {
+              "atom": "case_clause"
+            },
+            {
+              "atom": "custom"
+            }
+          ]
+        }
+      },
+      "overrides": {
+        "map": []
+      },
+      "state": "custom"
+    },
+    {
+      "action": {
+        "error": "error",
+        "reason": {
+          "tuple": [
+            {
+              "atom": "case_clause"
+            },
+            {
+              "atom": "custom"
+            }
+          ]
+        }
+      },
+      "overrides": {
+        "map": [
+          [
+            {
+              "atom": "accept"
+            },
+            {
+              "integer": "0"
+            }
+          ],
+          [
+            {
+              "atom": "idle"
+            },
+            {
+              "atom": "infinity"
+            }
+          ]
+        ]
+      },
+      "state": "custom"
+    },
+    {
+      "action": {
+        "error": "error",
+        "reason": {
+          "tuple": [
+            {
+              "atom": "case_clause"
+            },
+            {
+              "atom": "custom"
+            }
+          ]
+        }
+      },
+      "overrides": {
+        "map": [
+          [
+            {
+              "atom": "funding_lock"
+            },
+            {
+              "integer": "7"
+            }
+          ],
+          [
+            {
+              "atom": "sign"
+            },
+            {
+              "integer": "9"
+            }
+          ]
+        ]
+      },
+      "state": "custom"
+    },
+    {
+      "action": {
+        "error": "error",
+        "reason": {
+          "tuple": [
+            {
+              "atom": "case_clause"
+            },
+            {
+              "atom": "custom"
+            }
+          ]
+        }
+      },
+      "overrides": {
+        "map": [
+          [
+            {
+              "atom": "open"
+            },
+            {
+              "integer": "0"
+            }
+          ]
+        ]
+      },
+      "state": "custom"
+    },
+    {
+      "action": {
+        "error": "error",
+        "reason": {
+          "tuple": [
+            {
+              "atom": "case_clause"
+            },
+            {
+              "atom": "custom"
+            }
+          ]
+        }
+      },
+      "overrides": {
+        "map": [
+          [
+            {
+              "atom": "idle"
+            },
+            {
+              "integer": "12"
+            }
+          ],
+          [
+            {
+              "atom": "open"
+            },
+            {
+              "atom": "infinity"
+            }
+          ]
+        ]
+      },
+      "state": "custom"
+    },
+    {
+      "action": {
+        "error": "error",
+        "reason": {
+          "tuple": [
+            {
+              "atom": "case_clause"
+            },
+            {
+              "atom": "custom"
+            }
+          ]
+        }
+      },
+      "overrides": {
+        "map": [
+          [
+            {
+              "atom": "open"
+            },
+            {
+              "integer": "-1"
+            }
+          ]
+        ]
+      },
+      "state": "custom"
+    },
+    {
+      "action": {
+        "error": "error",
+        "reason": {
+          "tuple": [
+            {
+              "atom": "case_clause"
+            },
+            {
+              "atom": "custom"
+            }
+          ]
+        }
+      },
+      "overrides": {
+        "map": [
+          [
+            {
+              "atom": "open"
+            },
+            {
+              "atom": "bad"
+            }
+          ]
+        ]
+      },
+      "state": "custom"
+    },
+    {
+      "action": {
+        "error": "error",
+        "reason": {
+          "tuple": [
+            {
+              "atom": "case_clause"
+            },
+            {
+              "atom": "custom"
+            }
+          ]
+        }
+      },
+      "overrides": {
+        "map": [
+          [
+            {
+              "atom": "open"
+            },
+            {
+              "binary": "3130"
+            }
+          ]
+        ]
+      },
+      "state": "custom"
+    },
+    {
+      "action": {
+        "ok": {
+          "tuple": [
+            {
+              "atom": "timeout"
+            },
+            {
+              "integer": "13"
+            },
+            {
+              "atom": "custom"
+            }
+          ]
+        }
+      },
+      "overrides": {
+        "map": [
+          [
+            {
+              "atom": "custom"
+            },
+            {
+              "integer": "13"
+            }
+          ]
+        ]
+      },
+      "state": "custom"
+    },
+    {
+      "action": {
+        "error": "error",
+        "reason": {
+          "tuple": [
+            {
+              "atom": "case_clause"
+            },
+            {
+              "atom": "custom"
+            }
+          ]
+        }
+      },
+      "overrides": {
+        "map": [
+          [
+            {
+              "atom": "open"
+            },
+            {
+              "integer": "1267650600228229401496703205376"
+            }
+          ]
+        ]
+      },
+      "state": "custom"
+    },
+    {
+      "action": {
+        "error": "error",
+        "reason": {
+          "tuple": [
+            {
+              "atom": "case_clause"
+            },
+            {
+              "atom": "custom"
+            }
+          ]
+        }
+      },
+      "overrides": {
+        "map": [
+          [
+            {
+              "atom": "unknown"
+            },
+            {
+              "atom": "true"
+            }
+          ]
+        ]
+      },
+      "state": "custom"
+    }
+  ],
+  "event_traces": [
+    {
+      "mode": "cancel",
+      "trace": [
+        "internal",
+        "external"
+      ]
+    },
+    {
+      "mode": "rearm",
+      "trace": [
+        "internal",
+        "timeout",
+        "external"
+      ]
+    },
+    {
+      "mode": "postpone",
+      "trace": [
+        "internal",
+        "postponed",
+        "timeout",
+        "external"
+      ]
+    },
+    {
+      "mode": "infinity",
+      "trace": [
+        "internal",
+        "external"
+      ]
+    },
+    {
+      "mode": "positive",
+      "trace": [
+        "internal",
+        "external"
+      ]
+    }
+  ]
+}
