@@ -1,0 +1,290 @@
+use super::*;
+use ae_types::{AccountPublicKey, Hash256, Unsigned};
+fn fixture() -> Value {
+    serde_json::from_str(include_str!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/fixtures/erlang_channel_history_json.json"
+    )))
+    .unwrap()
+}
+fn key(n: u8) -> [u8; 32] {
+    let mut b = [0; 32];
+    b[31] = n;
+    b
+}
+fn logged(row: &Value, value: HistoryValue) -> Logged {
+    Logged {
+        entry: Entry {
+            operation: row["operation"].as_str().unwrap().into(),
+            tag: row["tag"].as_str().unwrap().into(),
+            timestamp: (
+                row["time"][0].as_u64().unwrap(),
+                row["time"][1].as_u64().unwrap() as u32,
+                row["time"][2].as_u64().unwrap() as u32,
+            ),
+            value: Arc::new(value),
+        },
+        bytes: 1024,
+    }
+}
+fn compare(row: &Value, log: &Logged) {
+    let mut work = WORK;
+    let actual = entry(log, &mut work);
+    if row.get("exception").is_some() {
+        assert_eq!(row["exception"], "error");
+        assert!(
+            matches!(actual, Err(FormatError::NativeCase)),
+            "{}: {actual:?}",
+            row["name"]
+        );
+    } else {
+        let actual = actual.unwrap().into_iter().collect::<Vec<_>>();
+        assert_eq!(
+            Value::Array(actual),
+            row["result"],
+            "{} / {}",
+            row["name"],
+            row["operation"]
+        );
+    }
+}
+#[test]
+fn original_peer_history_formats_all_wire_messages_and_timestamps() {
+    let f = fixture();
+    let rows = f["peers"].as_array().unwrap();
+    assert_eq!(rows.len(), 150);
+    for row in rows {
+        let raw = hex::decode(row["wire"].as_str().unwrap()).unwrap();
+        compare(
+            row,
+            &logged(row, HistoryValue::Peer(PeerMessage { raw: raw.into() })),
+        );
+    }
+}
+#[test]
+fn original_report_request_and_hidden_history_preserves_native_quirks() {
+    let f = fixture();
+    let raw = hex::decode(f["signed"].as_str().unwrap()).unwrap();
+    for row in f["reports"].as_array().unwrap() {
+        let name = row["name"].as_str().unwrap();
+        let info = match name {
+            "info" => Payload::Info("open".into()),
+            "funding_info" => Payload::Info("funding_created".into()),
+            "fsm_up" => Payload::FsmUp(cache::Token::from_bytes(key(5))),
+            "error" => Payload::Info("invalid_reestablish".into()),
+            "debug" => Payload::Info("hello".into()),
+            "update" | "leave" => Payload::Signed(raw.clone().into()),
+            "on_chain_tx" => Payload::OnChain {
+                transaction: raw.clone().into(),
+                transaction_type: "channel_create_tx".into(),
+                info: "channel_changed".into(),
+            },
+            "conflict" => Payload::Conflict {
+                channel: key(9),
+                round: Unsigned::from_decimal("123456789012345678901234567890").unwrap(),
+                code: 1,
+            },
+            "depth" => Payload::MinimumDepth {
+                event: "minimum_depth_achieved".into(),
+                transaction_type: "channel_deposit_tx".into(),
+                transaction: Hash256(key(7)),
+            },
+            "message" | "message_binary" => Payload::Message {
+                from: key(1).into(),
+                to: key(2).into(),
+                info: if name == "message" {
+                    b"hello".to_vec()
+                } else {
+                    vec![255, 0, 128]
+                }
+                .into(),
+            },
+            _ => panic!("fixture report"),
+        };
+        let message = Report {
+            kind: core::Kind::Report,
+            tag: row["tag"].as_str().unwrap().into(),
+            info,
+            notice: (name == "depth").then(|| "already_assumed".into()),
+            channel: Some(key(9)),
+            fsm_id: (name == "funding_info").then(|| cache::Token::from_bytes(key(5))),
+        };
+        compare(row, &logged(row, HistoryValue::Report(Arc::new(message))));
+    }
+    let signed = ae_execution::channels::state::Signed::decode(&raw).unwrap();
+    for row in f["requests"].as_array().unwrap() {
+        let updates = if row["name"] == "sign_empty" {
+            vec![]
+        } else {
+            vec![ae_tx::channels::Update::Transfer {
+                from: AccountPublicKey(key(1)),
+                to: AccountPublicKey(key(2)),
+                amount: 1.into(),
+            }]
+        };
+        let request =
+            signing::Request::new(signing::Tag::Update, &signed, &updates, [0; 32]).unwrap();
+        compare(
+            row,
+            &logged(
+                row,
+                HistoryValue::Report(Arc::new(Report::signing(
+                    "update".into(),
+                    Payload::Sign(request),
+                    Some(key(9)),
+                ))),
+            ),
+        );
+    }
+    for row in f["hidden"].as_array().unwrap() {
+        compare(
+            row,
+            &logged(
+                row,
+                HistoryValue::Event(Event::CloseError("bad_signature".into())),
+            ),
+        );
+    }
+}
+#[test]
+fn original_history_parameter_types_enums_and_integer_coercions() {
+    let f = fixture();
+    let rows = f["params"].as_array().unwrap();
+    assert_eq!(rows.len(), 13);
+    for row in rows {
+        assert_eq!(
+            Query::from_params(&row["params"]).is_ok(),
+            row["accepted"].as_bool().unwrap(),
+            "{}",
+            row["params"]
+        );
+    }
+    for (value, n) in [
+        (serde_json::json!(0), 0),
+        (serde_json::json!(-100), 1),
+        (serde_json::json!("+0005"), 5),
+        (serde_json::json!("99999999999999999999999999"), i64::MAX),
+        (serde_json::json!(format!("{}1", "0".repeat(100))), 1),
+    ] {
+        assert_eq!(
+            Query::from_params(&serde_json::json!({"n":value}))
+                .unwrap()
+                .n,
+            n
+        );
+    }
+    assert!(matches!(
+        Query::from_params(&serde_json::json!({"n":"1".repeat(4097)})),
+        Err(QueryError::Capacity)
+    ));
+    assert!(matches!(
+        Query::from_params(&serde_json::json!({"type":vec!["rpt";65]})),
+        Err(QueryError::Capacity)
+    ));
+}
+#[tokio::test]
+async fn history_snapshots_retain_byte_credits_and_filter_before_formatting() {
+    let (mut session, mut receiver) = Session::new(Policy::default(), None).unwrap();
+    let deadline = Instant::now() + std::time::Duration::from_secs(1);
+    session
+        .report("info", Payload::Info("open".into()), None, deadline)
+        .await
+        .unwrap();
+    drop(receiver.recv(deadline).await.unwrap());
+    session.log_close_error("test").unwrap();
+    let query = Query::new(1, None, None).unwrap();
+    let snapshot = session.history_snapshot(&query).unwrap();
+    assert_eq!(snapshot.entries().len(), 1);
+    assert_eq!(snapshot.json(2).unwrap(), b"[]");
+    assert!(matches!(snapshot.json(1), Err(FormatError::Capacity)));
+    let credits = session.history_bytes.available_permits();
+    assert!(credits < BYTES);
+    drop(snapshot);
+    assert_eq!(session.history_bytes.available_permits(), BYTES);
+    let query = Query::from_params(&serde_json::json!({"n":"+1","type":["rpt"]})).unwrap();
+    let snapshot = session.history_snapshot(&query).unwrap();
+    let output = snapshot.json(4096).unwrap();
+    assert_eq!(
+        serde_json::from_slice::<Value>(&output).unwrap()[0]["info"]["event"],
+        api::encode(ApiType::Bytearray, b"open")
+    );
+    assert!(matches!(
+        snapshot.json(output.len() - 1),
+        Err(FormatError::Capacity)
+    ));
+    assert_eq!(snapshot.json(output.len()).unwrap(), output);
+    drop(session);
+    assert_eq!(snapshot.json(output.len()).unwrap(), output);
+}
+
+#[test]
+fn retained_history_replies_exhaust_and_return_credits_without_changing_the_log() {
+    let (mut session, _receiver) = Session::new(Policy::default(), None).unwrap();
+    session.log_close_error(&"x".repeat(MESSAGE - 256)).unwrap();
+    let query = Query::default();
+    let before = session.history(100, None, None)[0].clone();
+    let mut replies = (0..BYTES / MESSAGE)
+        .map(|_| session.history_snapshot(&query).unwrap())
+        .collect::<Vec<_>>();
+    assert_eq!(session.history_bytes.available_permits(), 0);
+    assert!(matches!(
+        session.history_snapshot(&query),
+        Err(Error::Capacity)
+    ));
+    assert_eq!(session.history(100, None, None), [&before]);
+    drop(replies.pop());
+    let recovered = session.history_snapshot(&query).unwrap();
+    assert_eq!(recovered.entries(), std::slice::from_ref(&before));
+    assert_eq!(recovered.json(2).unwrap(), b"[]");
+    drop((recovered, replies));
+    assert_eq!(session.history_bytes.available_permits(), BYTES);
+    let empty = Query::new(1, Some(vec![]), None).unwrap();
+    let reply = session.history_snapshot(&empty).unwrap();
+    assert_eq!(session.history_bytes.available_permits(), BYTES - 256);
+    drop(reply);
+    assert_eq!(session.history_bytes.available_permits(), BYTES);
+}
+
+#[test]
+fn history_encoding_work_is_bounded_across_entries_before_conversion() {
+    let report = |bytes: usize| Report {
+        kind: core::Kind::Report,
+        tag: "conflict".into(),
+        info: Payload::Conflict {
+            channel: [0; 32],
+            round: Unsigned::from_field_bytes(&vec![255; bytes]).unwrap(),
+            code: 1,
+        },
+        notice: None,
+        channel: None,
+        fsm_id: None,
+    };
+    let mut work = WORK;
+    assert!(matches!(
+        super::report(&report(8193), &mut work),
+        Err(FormatError::Capacity)
+    ));
+    assert_eq!(work, WORK);
+    let ordinary = report(64);
+    let mut work = 64 * 64;
+    assert!(super::report(&ordinary, &mut work).is_ok());
+    assert_eq!(work, 0);
+    assert!(matches!(
+        super::report(&ordinary, &mut work),
+        Err(FormatError::Capacity)
+    ));
+    let mut oversized = report(1);
+    oversized.tag = "message".into();
+    oversized.channel = Some([0; 32]);
+    oversized.info = Payload::Message {
+        from: vec![1; 8193].into(),
+        to: vec![2; 32].into(),
+        info: b"hello".as_slice().into(),
+    };
+    let mut work = WORK;
+    assert!(matches!(
+        super::report(&oversized, &mut work),
+        Err(FormatError::Capacity)
+    ));
+    assert_eq!(work, WORK);
+}

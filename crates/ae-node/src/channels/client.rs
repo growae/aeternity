@@ -213,6 +213,7 @@ pub struct Session {
     sender: mpsc::Sender<Received>,
     connected: bool,
     bytes: Arc<Semaphore>,
+    history_bytes: Arc<Semaphore>,
     log: Window<Logged>,
     channel: Option<[u8; 32]>,
     owner: Option<cache::Id>,
@@ -325,6 +326,7 @@ impl Session {
                 sender,
                 connected: true,
                 bytes: Arc::new(Semaphore::new(BYTES)),
+                history_bytes: Arc::new(Semaphore::new(BYTES)),
                 log,
                 channel: None,
                 owner: None,
@@ -816,7 +818,10 @@ pub(super) fn signed_payload(signed: &SignedTransaction<Transaction>) -> Result<
 }
 
 mod history;
-pub use history::{Direction, Event, HistoryValue, PeerMessage};
+pub use history::{
+    Direction, Event, FormatError as HistoryFormatError, HistoryValue, PeerMessage,
+    Query as HistoryQuery, QueryError as HistoryQueryError, Snapshot as HistorySnapshot,
+};
 mod peer_close;
 pub(in crate::channels) use peer_close::PeerClose;
 mod requests;

@@ -1,0 +1,445 @@
+// sc_ws_api_jsonrpc fold_history/encode_info and sc_ws_api event_to_payload.
+// Copyright (c) Aeternity developers. ISC notice: repository LICENSE.
+use super::*;
+use ae_codec::api::{self, ApiType};
+use num_bigint::BigUint;
+use serde_json::{Map, Number, Value};
+const WORK: usize = 64 << 20;
+use std::{collections::BTreeMap, io::Write};
+
+#[derive(Debug)]
+pub enum FormatError {
+    Capacity,
+    Timestamp,
+    NativeCase,
+    Codec(codec::Error),
+    Payload,
+}
+enum Term {
+    Map(BTreeMap<String, Term>),
+    Binary(Vec<u8>),
+    Atom(String),
+    Number(Number),
+    List(Vec<Term>),
+    Signed(Vec<u8>),
+    Invalid,
+}
+fn map<const N: usize>(entries: [(&str, Term); N]) -> Term {
+    Term::Map(entries.into_iter().map(|(k, v)| (k.into(), v)).collect())
+}
+fn binary(bytes: impl AsRef<[u8]>) -> Term {
+    Term::Binary(bytes.as_ref().to_vec())
+}
+fn atom(name: &str) -> Term {
+    Term::Atom(name.into())
+}
+fn number(value: impl std::fmt::Display) -> Term {
+    Term::Number(value.to_string().parse().expect("integer representation"))
+}
+fn encoded(kind: ApiType, bytes: &[u8]) -> Term {
+    binary(api::encode(kind, bytes))
+}
+impl Term {
+    fn json(&self) -> Result<Value, ()> {
+        Ok(match self {
+            Self::Map(m) => Value::Object(
+                m.iter()
+                    .map(|(k, v)| Ok((k.clone(), v.json()?)))
+                    .collect::<Result<Map<_, _>, ()>>()?,
+            ),
+            Self::Binary(b) => Value::String(String::from_utf8_lossy(b).into_owned()),
+            Self::Atom(s) => Value::String(s.clone()),
+            Self::Number(n) => Value::Number(n.clone()),
+            Self::List(items) => {
+                Value::Array(items.iter().map(Self::json).collect::<Result<_, _>>()?)
+            }
+            Self::Signed(_) | Self::Invalid => return Err(()),
+        })
+    }
+    fn encode_info(self) -> Self {
+        let value = match self {
+            Self::Map(m) => Self::Map(
+                m.into_iter()
+                    .map(|(k, v)| {
+                        let v = match (k.as_str(), v) {
+                            ("info", v) => v.encode_info(),
+                            ("data", v @ Self::Map(_)) => v.encode_info(),
+                            ("channel", v @ Self::Map(_)) => v,
+                            ("tx", Self::Signed(b)) | ("signed_tx", Self::Signed(b)) => {
+                                encoded(ApiType::Transaction, &b)
+                            }
+                            ("signed_tx", _) => binary("encoding_error"),
+                            (key, Self::Binary(b)) => encoded(
+                                match key {
+                                    "tx" => ApiType::Transaction,
+                                    "channel_id" | "chan_id" | "temporary_channel_id" => {
+                                        ApiType::Channel
+                                    }
+                                    "block_hash" => ApiType::MicroBlockHash,
+                                    "tx_hash" => ApiType::TxHash,
+                                    "initiator" | "responder" | "from" | "to" => {
+                                        ApiType::AccountPubkey
+                                    }
+                                    _ => ApiType::Bytearray,
+                                },
+                                &b,
+                            ),
+                            (_, v) => v,
+                        };
+                        (k, v)
+                    })
+                    .collect(),
+            ),
+            other => other,
+        };
+        if value.json().is_ok() {
+            value
+        } else {
+            binary("encode_error")
+        }
+    }
+}
+fn peer(message: codec::Message<'_>) -> Term {
+    use codec::Message::*;
+    match message {
+        ChannelOpen(m) => map([
+            ("chain_hash", binary(m.chain_hash)),
+            ("temporary_channel_id", binary(m.temporary_channel_id)),
+            ("lock_period", number(m.lock_period)),
+            ("push_amount", number(m.push_amount)),
+            ("initiator_amount", number(m.initiator_amount)),
+            ("responder_amount", number(m.responder_amount)),
+            ("channel_reserve", number(m.channel_reserve)),
+            ("initiator", binary(m.initiator)),
+            ("responder", binary(m.responder)),
+        ]),
+        ChannelAccept(m) => {
+            let Term::Map(mut fields) = map([
+                ("chain_hash", binary(m.chain_hash)),
+                ("temporary_channel_id", binary(m.temporary_channel_id)),
+                ("minimum_depth", number(m.minimum_depth)),
+                ("initiator_amount", number(m.initiator_amount)),
+                ("responder_amount", number(m.responder_amount)),
+                ("channel_reserve", number(m.channel_reserve)),
+                ("initiator", binary(m.initiator)),
+                ("responder", binary(m.responder)),
+            ]) else {
+                unreachable!()
+            };
+            if let Some(strategy) = m.minimum_depth_strategy {
+                fields.insert(
+                    "minimum_depth_strategy".into(),
+                    atom(match strategy {
+                        codec::MinimumDepthStrategy::Undefined => "undefined",
+                        codec::MinimumDepthStrategy::TxFee => "txfee",
+                    }),
+                );
+            }
+            Term::Map(fields)
+        }
+        ChannelReestablish(m) | ChannelReestablishAck(m) => map([
+            ("chain_hash", binary(m.chain_hash)),
+            ("channel_id", binary(m.channel_id)),
+            ("data", map([("tx", binary(m.tx))])),
+        ]),
+        FundingCreated(m) => created(m, true),
+        Update(m) | DepositCreated(m) | WithdrawCreated(m) => created(m, false),
+        FundingSigned(m) => signed(m, true),
+        DepositSigned(m) | WithdrawSigned(m) | Shutdown(m) | ShutdownAck(m) => signed(m, false),
+        FundingLocked {
+            temporary_channel_id,
+            channel_id,
+        } => map([
+            ("temporary_channel_id", binary(temporary_channel_id)),
+            ("channel_id", binary(channel_id)),
+        ]),
+        UpdateAck(m) => map([
+            ("channel_id", binary(m.channel_id)),
+            ("data", map([("tx", binary(m.data))])),
+        ]),
+        DepositLocked(m) | WithdrawLocked(m) => map([
+            ("channel_id", binary(m.channel_id)),
+            ("data", map([("tx_hash", binary(m.data))])),
+        ]),
+        UpdateError(m) | DepositError(m) | WithdrawError(m) | ShutdownError(m) => map([
+            ("channel_id", binary(m.channel_id)),
+            ("round", number(m.round)),
+            ("error_code", number(m.error_code)),
+        ]),
+        Leave { channel_id } | LeaveAck { channel_id } => map([("channel_id", binary(channel_id))]),
+        Inband {
+            channel_id,
+            from,
+            to,
+            info,
+        } => map([
+            ("channel_id", binary(channel_id)),
+            ("from", binary(from)),
+            ("to", binary(to)),
+            ("info", binary(info)),
+        ]),
+        Error(m) => map([
+            ("channel_id", binary(m.channel_id)),
+            ("data", binary(m.data)),
+        ]),
+    }
+}
+fn created(m: codec::Created<'_>, temporary: bool) -> Term {
+    map([
+        (
+            if temporary {
+                "temporary_channel_id"
+            } else {
+                "channel_id"
+            },
+            binary(m.channel_id),
+        ),
+        ("block_hash", binary(m.block_hash)),
+        (
+            "data",
+            map([
+                ("tx", binary(m.tx)),
+                (
+                    "updates",
+                    Term::List(m.updates.into_iter().map(binary).collect()),
+                ),
+            ]),
+        ),
+    ])
+}
+fn signed(m: codec::Signed<'_>, temporary: bool) -> Term {
+    map([
+        (
+            if temporary {
+                "temporary_channel_id"
+            } else {
+                "channel_id"
+            },
+            binary(m.channel_id),
+        ),
+        ("block_hash", binary(m.block_hash)),
+        ("data", map([("tx", binary(m.tx))])),
+    ])
+}
+fn report(message: &Report<Payload>, work: &mut usize) -> Result<Term, FormatError> {
+    if matches!(message.tag.as_str(), "error" | "debug") {
+        // The original case pattern reuses the already-bound Msg argument;
+        // an ordinary error/debug payload raises case_clause here.
+        return Err(FormatError::NativeCase);
+    }
+    Ok(match &message.info {
+        Payload::Info(event) if message.tag == "info" => {
+            let Term::Map(mut fields) = map([("event", binary(event))]) else {
+                unreachable!()
+            };
+            if let Some(token) = &message.fsm_id {
+                fields.insert("fsm_id".into(), binary(token.for_client()));
+            }
+            Term::Map(fields)
+        }
+        Payload::FsmUp(token) if message.tag == "info" => map([
+            ("event", binary("fsm_up")),
+            ("fsm_id", binary(token.for_client())),
+        ]),
+        Payload::Signed(raw) if matches!(message.tag.as_str(), "update" | "leave") => {
+            map([("state", encoded(ApiType::Transaction, raw))])
+        }
+        Payload::OnChain {
+            transaction,
+            transaction_type,
+            info,
+        } if message.tag == "on_chain_tx" => map([
+            ("tx", encoded(ApiType::Transaction, transaction)),
+            ("type", atom(transaction_type)),
+            ("info", atom(info)),
+        ]),
+        Payload::Conflict {
+            channel,
+            round,
+            code,
+        } if message.tag == "conflict" => {
+            let cost = round.as_bytes().len().saturating_pow(2);
+            *work = work.checked_sub(cost).ok_or(FormatError::Capacity)?;
+            map([
+                ("channel_id", encoded(ApiType::Channel, channel)),
+                ("round", number(BigUint::from_bytes_be(round.as_bytes()))),
+                ("error_code", number(code)),
+                (
+                    "error_msg",
+                    binary(match code {
+                        1 => "validation error",
+                        2 => "conflict",
+                        3 => "timeout",
+                        4 => "abort",
+                        5 => "rejected on-chain",
+                        128.. => "user-defined",
+                        _ => "unknown",
+                    }),
+                ),
+            ])
+        }
+        Payload::MinimumDepth {
+            event,
+            transaction_type,
+            transaction,
+        } if message.tag == "info" => {
+            let Term::Map(mut fields) = map([
+                ("event", binary(event)),
+                ("tx_hash", encoded(ApiType::TxHash, &transaction.0)),
+                ("tx_type", binary(transaction_type)),
+            ]) else {
+                unreachable!()
+            };
+            if let Some(notice) = &message.notice {
+                fields.insert("notice".into(), binary(notice));
+            }
+            Term::Map(fields)
+        }
+        Payload::Message { from, to, info } if message.tag == "message" => {
+            let cost = from
+                .len()
+                .saturating_add(4)
+                .saturating_pow(2)
+                .saturating_add(to.len().saturating_add(4).saturating_pow(2));
+            *work = work.checked_sub(cost).ok_or(FormatError::Capacity)?;
+            map([(
+                "message",
+                map([
+                    (
+                        "channel_id",
+                        encoded(
+                            ApiType::Channel,
+                            &message.channel.ok_or(FormatError::Payload)?,
+                        ),
+                    ),
+                    ("from", encoded(ApiType::AccountPubkey, from)),
+                    ("to", encoded(ApiType::AccountPubkey, to)),
+                    ("info", binary(info)),
+                ]),
+            )])
+        }
+        _ => return Err(FormatError::Payload),
+    })
+}
+fn request(message: &Report<Payload>) -> Result<Term, FormatError> {
+    let Payload::Sign(request) = &message.info else {
+        return Err(FormatError::Payload);
+    };
+    let Term::Map(mut fields) = map([
+        ("type", atom("sign")),
+        ("tag", atom(&message.tag)),
+        (
+            "info",
+            map([
+                ("signed_tx", Term::Signed(request.signed_bytes().to_vec())),
+                (
+                    "updates",
+                    Term::List(if request.updates().is_empty() {
+                        vec![]
+                    } else {
+                        vec![Term::Invalid]
+                    }),
+                ),
+            ]),
+        ),
+    ]) else {
+        unreachable!()
+    };
+    if let Some(channel) = message.channel {
+        fields.insert("channel_id".into(), binary(channel));
+    }
+    Ok(Term::Map(fields))
+}
+fn timestamp((mega, seconds, micros): (u64, u32, u32)) -> Result<String, FormatError> {
+    let seconds = mega
+        .checked_mul(1_000_000)
+        .and_then(|s| s.checked_add(seconds.into()))
+        .filter(|s| *s <= 253402300799)
+        .ok_or(FormatError::Timestamp)?;
+    if micros >= 1_000_000 {
+        return Err(FormatError::Timestamp);
+    }
+    let days = (seconds / 86400) as i64 + 719468;
+    let era = days / 146097;
+    let day = days - era * 146097;
+    let year = (day - day / 1460 + day / 36524 - day / 146096) / 365;
+    let ordinal = day - (365 * year + year / 4 - year / 100);
+    let month = (5 * ordinal + 2) / 153;
+    let date = ordinal - (153 * month + 2) / 5 + 1;
+    let month = month + if month < 10 { 3 } else { -9 };
+    let year = year + era * 400 + i64::from(month <= 2);
+    let daytime = seconds % 86400;
+    Ok(format!(
+        "{year:04}-{month:02}-{date:02}T{:02}:{:02}:{:02}{}Z",
+        daytime / 3600,
+        daytime % 3600 / 60,
+        daytime % 60,
+        if micros == 0 {
+            String::new()
+        } else {
+            format!(".{micros:06}")
+        }
+    ))
+}
+pub(super) fn entry(logged: &Logged, work: &mut usize) -> Result<Option<Value>, FormatError> {
+    let (kind, info) = match (logged.entry.operation.as_str(), logged.entry.value.as_ref()) {
+        ("rpt", HistoryValue::Report(message)) => ("report", report(message, work)?),
+        ("req", HistoryValue::Report(message)) => ("request", request(message)?.encode_info()),
+        ("snd" | "rcv", HistoryValue::Peer(message)) => (
+            if logged.entry.operation == "snd" {
+                "send"
+            } else {
+                "receive"
+            },
+            peer(message.message().map_err(FormatError::Codec)?).encode_info(),
+        ),
+        _ => return Ok(None),
+    };
+    Ok(Some(
+        serde_json::json!({"type":kind,"tag":logged.entry.tag,"time":timestamp(logged.entry.timestamp)?,"info":info.encode_info().json().map_err(|_|FormatError::Payload)?}),
+    ))
+}
+struct Output {
+    bytes: Vec<u8>,
+    limit: usize,
+}
+impl Write for Output {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        if bytes.len() > self.limit.saturating_sub(self.bytes.len()) {
+            return Err(std::io::Error::other("history response capacity"));
+        }
+        self.bytes.extend_from_slice(bytes);
+        Ok(bytes.len())
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+impl Snapshot {
+    pub fn json(&self, maximum_bytes: usize) -> Result<Vec<u8>, FormatError> {
+        if maximum_bytes > BYTES {
+            return Err(FormatError::Capacity);
+        }
+        let mut out = Output {
+            bytes: Vec::new(),
+            limit: maximum_bytes,
+        };
+        out.write_all(b"[").map_err(|_| FormatError::Capacity)?;
+        let mut first = true;
+        let mut work = WORK;
+        for logged in self.entries() {
+            if let Some(value) = entry(logged, &mut work)? {
+                if !first {
+                    out.write_all(b",").map_err(|_| FormatError::Capacity)?;
+                }
+                serde_json::to_writer(&mut out, &value).map_err(|_| FormatError::Capacity)?;
+                first = false;
+            }
+        }
+        out.write_all(b"]").map_err(|_| FormatError::Capacity)?;
+        Ok(out.bytes)
+    }
+}
+
+#[cfg(test)]
+mod tests;

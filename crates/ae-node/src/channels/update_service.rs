@@ -68,6 +68,7 @@ pub enum CommandError {
 #[derive(Debug)]
 pub enum Reply {
     Done,
+    History(client::HistorySnapshot),
     Prepared(round::Prepared),
     Conflict,
 }
@@ -87,6 +88,7 @@ impl Ticket {
     }
 }
 enum Kind {
+    History(client::HistoryQuery),
     Attach(Option<Box<(ae_channels::opening::reconnect::Transport, Received)>>),
     Leave,
     Adjustment(Box<super::adjustment::Command>),
@@ -144,6 +146,13 @@ pub struct Handle {
     call_bytes: usize,
 }
 impl Handle {
+    pub fn history(
+        &self,
+        query: client::HistoryQuery,
+        deadline: Instant,
+    ) -> Result<Ticket, CommandError> {
+        self.command(Kind::History(query), 16_384, deadline)
+    }
     pub fn attach_responder(
         &self,
         transport: ae_channels::opening::reconnect::Transport,
@@ -868,6 +877,18 @@ impl Driver {
                         continue;
                     }
                     let deadline = command.deadline.min(self.deadline());
+                    if let Kind::History(query) = &command.kind {
+                        let result = self
+                            .session
+                            .reports()
+                            .history_snapshot(query)
+                            .map(Reply::History)
+                            .map_err(|e| {
+                                CommandError::Round(Box::new(round::Error::Client(Box::new(e))))
+                            });
+                        Self::answer(command, result);
+                        continue;
+                    }
                     if let Kind::Attach(peer) = &mut command.kind {
                         let (transport, first) = *peer.take().expect("owned attachment");
                         let result = self
@@ -1085,6 +1106,9 @@ impl Driver {
                                 return Ok(self.handoff(Reason::Requested));
                             }
                             Self::answer(command, Err(CommandError::UnknownRequest));
+                        }
+                        Kind::History(_) => {
+                            unreachable!("history handled before state-specific commands")
                         }
                     }
                 }

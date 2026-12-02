@@ -2,6 +2,10 @@
 // Copyright (c) Aeternity developers. ISC notice: repository LICENSE.
 use super::*;
 use ae_channels::codec;
+mod query;
+pub use query::{Query, QueryError, Snapshot};
+mod json;
+pub use json::FormatError;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Direction {

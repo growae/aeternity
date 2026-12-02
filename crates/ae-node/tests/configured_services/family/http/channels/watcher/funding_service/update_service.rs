@@ -149,6 +149,26 @@ pub(super) async fn run(
         .unwrap();
     assert!(matches!(prepared, service::Reply::Prepared(_)));
     let request = signing(&mut a_client, Tag::Update).await;
+    let query = ae_node::channels::client::HistoryQuery::from_params(
+        &serde_json::json!({"n": 1, "type": ["req"]}),
+    )
+    .unwrap();
+    let service::Reply::History(history) = a
+        .handle
+        .history(query, deadline())
+        .unwrap()
+        .wait(deadline())
+        .await
+        .unwrap()
+    else {
+        panic!("owned history reply")
+    };
+    assert_eq!(a.handle.status().phase, Phase::AwaitingSignature);
+    let json: serde_json::Value = serde_json::from_slice(&history.json(4096).unwrap()).unwrap();
+    assert_eq!(json[0]["type"], "request");
+    assert_eq!(json[0]["tag"], "sign");
+    assert_eq!(json[0]["info"]["tag"], "update");
+    assert_eq!(json[0]["info"]["info"], "encode_error");
     let error = a
         .handle
         .submit_signature(Tag::Update, request.signed().as_ref().clone(), deadline())
@@ -169,6 +189,29 @@ pub(super) async fn run(
         }
     );
     open(&a.handle, 3).await;
+    // A held snapshot remains readable while the actor advances. A new query
+    // observes the latest reports without consuming a client notification.
+    assert_eq!(history.entries().len(), 1);
+    let service::Reply::History(current) = a
+        .handle
+        .history(
+            ae_node::channels::client::HistoryQuery::from_params(
+                &serde_json::json!({"n": 1, "type": ["rpt"], "tag": ["conflict"]}),
+            )
+            .unwrap(),
+            deadline(),
+        )
+        .unwrap()
+        .wait(deadline())
+        .await
+        .unwrap()
+    else {
+        panic!("open history reply")
+    };
+    let json: serde_json::Value = serde_json::from_slice(&current.json(4096).unwrap()).unwrap();
+    assert_eq!(json[0]["info"]["round"], 3);
+    assert_eq!(json[0]["info"]["error_code"], 1);
+    drop((history, current));
     // Common messages continue without changing the stable round.
     a.handle
         .message(
