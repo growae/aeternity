@@ -1,5 +1,6 @@
 // aesc_fsm:authentication_env uses current top, independently of the update pin.
 // aeternity fa2a6d7. Copyright (c) Aeternity developers. ISC: LICENSE.
+use super::pin;
 use crate::{
     dry_run,
     repository::{self as repo, Read, View, execution, point},
@@ -25,12 +26,16 @@ pub enum Error {
     NotCreateTransaction,
     Rejected(Option<transactions::reasons::Reason>),
     NativeException,
+    Pin(pin::Error),
     // Generic VM errors may retain backend snapshots. Keep their operational
     // classification, never transport a VM machine or relabel it bad_signature.
     Operational,
 }
 impl Error {
     pub fn is_operational(&self) -> bool {
+        if let Self::Pin(error) = self {
+            return error.is_operational();
+        }
         matches!(
             self,
             Self::Repository(_) | Self::Selection(_) | Self::Operational
@@ -93,6 +98,24 @@ impl<O: MapOrder> Verifier<'_, O> {
         view: &View<S>,
         signed: &Signed,
         who: CreateSigners,
+    ) -> Result<Verified, Error> {
+        self.verify_with_pin(view, signed, who, None)
+    }
+    pub fn verify_created<S: Read>(
+        &self,
+        view: &View<S>,
+        signed: &Signed,
+        hash: &[u8],
+        bounds: &pin::Bounds,
+    ) -> Result<Verified, Error> {
+        self.verify_with_pin(view, signed, CreateSigners::Initiator, Some((hash, bounds)))
+    }
+    fn verify_with_pin<S: Read>(
+        &self,
+        view: &View<S>,
+        signed: &Signed,
+        who: CreateSigners,
+        pin: Option<(&[u8], &pin::Bounds)>,
     ) -> Result<Verified, Error> {
         authentication::create_responder(signed).ok_or(Error::NotCreateTransaction)?;
         self.execution.with_config(|base| {
@@ -178,6 +201,10 @@ impl<O: MapOrder> Verifier<'_, O> {
             )?;
             if control.as_ref().is_some_and(|c| c.check().is_err()) {
                 return Err(Error::Operational);
+            }
+            if let Some((hash, bounds)) = pin {
+                pin::check(snapshot.repository(), current.context.height, hash, bounds)
+                    .map_err(Error::Pin)?;
             }
             Ok(Verified {
                 top: top.expect("selected top exists"),

@@ -4,7 +4,7 @@ use ae_channels::{
     codec,
     funding::{
         self,
-        exchange::{Block, Decode, Exchange, Phase, PinPolicy, SignTag, Verification},
+        exchange::{Decode, Exchange, Phase, SignTag},
     },
     listener::{Intake, manager::Manager},
     noise::session::Budget,
@@ -89,11 +89,6 @@ async fn run(reject: bool) {
         Protocol::try_from(header.common().version).unwrap(),
     );
     let config = transactions::Config::primitives(&network);
-    let verification = Verification {
-        trees: &trees,
-        current: &context,
-        config: &config,
-    };
     let setup = Setup {
         chain_hash: genesis.0,
         minimum_depth: Preference {
@@ -398,24 +393,91 @@ async fn run(reject: bool) {
     let codec::Message::FundingCreated(created) = created.message().unwrap() else {
         panic!("funding_created");
     };
-    responder
-        .receive_created(
-            &created,
-            &verification,
-            &PinPolicy {
-                current_height: 1.into(),
-                not_newer_than: 0.into(),
-                not_older_than: 10.into(),
-            },
-            |hash| {
-                assert_eq!(hash, &pinned.0);
-                Some(Block {
-                    height: 1.into(),
-                    in_main_chain: true,
-                })
-            },
-            Decode::default(),
+    use ae_chain::channel::{authentication::Error as ChainAuthError, pin::Error as PinError};
+    let mut invalid_pin = created.clone();
+    invalid_pin.block_hash = &[99; 32];
+    assert!(matches!(
+        handle
+            .receive_channel_funding_created(
+                &mut responder,
+                &invalid_pin,
+                &policy,
+                Decode::default(),
+                Default::default(),
+                deadline()
+            )
+            .await,
+        Err(AsyncError::Validation(AuthError::Verification(
+            ChainAuthError::Pin(PinError::UnknownHash)
+        )))
+    ));
+    let unsigned = SignedTransaction::new(transaction.clone(), vec![]).encode();
+    let unauthenticated = codec::Created {
+        tx: &unsigned,
+        ..invalid_pin.clone()
+    };
+    assert!(matches!(
+        handle
+            .receive_channel_funding_created(
+                &mut responder,
+                &unauthenticated,
+                &policy,
+                Decode::default(),
+                Default::default(),
+                deadline()
+            )
+            .await,
+        Err(AsyncError::Validation(AuthError::Verification(
+            ChainAuthError::Rejected(_)
+        )))
+    ));
+    invalid_pin.block_hash = &[1];
+    assert!(matches!(
+        handle
+            .receive_channel_funding_created(
+                &mut responder,
+                &invalid_pin,
+                &policy,
+                Decode::default(),
+                Default::default(),
+                deadline()
+            )
+            .await,
+        Err(AsyncError::Validation(AuthError::Verification(
+            ChainAuthError::Pin(PinError::MalformedHash)
+        )))
+    ));
+    assert_eq!(responder.phase(), Phase::AwaitingCreated);
+    assert!(responder.pending().is_none() && responder.channel().is_none());
+    let held = importer.service_work_wait(128 << 20).await.unwrap();
+    assert!(
+        tokio::time::timeout(
+            Duration::from_millis(10),
+            handle.receive_channel_funding_created(
+                &mut responder,
+                &created,
+                &policy,
+                Decode::default(),
+                Default::default(),
+                deadline()
+            )
         )
+        .await
+        .is_err()
+    );
+    assert_eq!(responder.phase(), Phase::AwaitingCreated);
+    assert!(responder.pending().is_none());
+    drop(held);
+    handle
+        .receive_channel_funding_created(
+            &mut responder,
+            &created,
+            &policy,
+            Decode::default(),
+            Default::default(),
+            deadline(),
+        )
+        .await
         .unwrap();
     handle
         .submit_channel_signature(

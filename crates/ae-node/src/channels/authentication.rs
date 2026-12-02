@@ -1,7 +1,10 @@
 // Current-top channel authentication bound to the launched node's execution.
 use super::watch;
 use crate::runtime;
-use ae_chain::channel::authentication::{self as chain, Verified};
+use ae_chain::channel::{
+    authentication::{self as chain, Verified},
+    pin,
+};
 use ae_channels::{
     codec,
     funding::exchange::{AsyncError, Decode, Exchange, SignTag},
@@ -36,6 +39,7 @@ pub enum Error {
     Capacity,
     Node(watch::Error),
     Verification(chain::Error),
+    PinPolicy(ae_channels::funding::pin::Error),
 }
 #[derive(Debug, Clone, Copy)]
 pub struct Limits {
@@ -51,6 +55,19 @@ impl Default for Limits {
     }
 }
 impl Limits {
+    fn decode(self, mut decode: Decode<'_>) -> Decode<'_> {
+        decode.transaction.rlp.max_input_bytes = decode
+            .transaction
+            .rlp
+            .max_input_bytes
+            .min(self.transaction_bytes);
+        decode.transaction.rlp.max_items = decode.transaction.rlp.max_items.min(8192);
+        decode.transaction.rlp.max_depth = decode.transaction.rlp.max_depth.min(64);
+        decode.transaction.max_layers = decode.transaction.max_layers.min(64);
+        decode.transaction.max_total_bytes = decode.transaction.max_total_bytes.min(16 << 20);
+        decode.updates = decode.updates.min(1024);
+        decode
+    }
     fn weight(self) -> Result<usize, Error> {
         let e = self.execution;
         if self.transaction_bytes > 1 << 20
@@ -85,6 +102,13 @@ impl Limits {
     }
 }
 struct Cancel(Control);
+enum Check {
+    Signatures(CreateSigners),
+    Created {
+        hash: Option<[u8; 32]>,
+        bounds: pin::Bounds,
+    },
+}
 impl Drop for Cancel {
     fn drop(&mut self) {
         self.0.cancel();
@@ -103,7 +127,7 @@ impl runtime::Handle {
         self.authenticate_channel_create(
             *opening.negotiation().chain_hash(),
             signed,
-            who,
+            Check::Signatures(who),
             limits,
             deadline,
         )
@@ -113,7 +137,7 @@ impl runtime::Handle {
         &self,
         genesis: [u8; 32],
         signed: Arc<Signed>,
-        who: CreateSigners,
+        check: Check,
         limits: Limits,
         deadline: Instant,
     ) -> Result<Verified, Error> {
@@ -157,14 +181,22 @@ impl runtime::Handle {
                 let view = database
                     .view()
                     .map_err(|e| Error::Node(watch::Error::Storage(e)))?;
-                chain::Verifier {
+                let verifier = chain::Verifier {
                     identity: &bound.identity,
                     execution: &execution.execution,
                     block_gas_limit: &execution.gas_limit,
                     limits: limits.execution,
                     control: Some(&control),
+                };
+                match check {
+                    Check::Signatures(who) => verifier.verify(&view, &signed, who),
+                    Check::Created { hash, bounds } => verifier.verify_created(
+                        &view,
+                        &signed,
+                        hash.as_ref().map_or(&[], |h| h.as_slice()),
+                        &bounds,
+                    ),
                 }
-                .verify(&view, &signed, who)
                 .map_err(Error::Verification)
             })
             .map_err(|e| Error::Node(watch::Error::Importer(e)))?;
@@ -192,9 +224,15 @@ impl runtime::Handle {
                 tag,
                 signed,
                 |signed, who| async move {
-                    self.authenticate_channel_create(genesis, signed, who, limits, deadline)
-                        .await
-                        .map(|_| ())
+                    self.authenticate_channel_create(
+                        genesis,
+                        signed,
+                        Check::Signatures(who),
+                        limits,
+                        deadline,
+                    )
+                    .await
+                    .map(|_| ())
                 },
                 deadline,
             )
@@ -204,30 +242,63 @@ impl runtime::Handle {
         &self,
         exchange: &mut Exchange,
         message: &codec::Signed<'_>,
-        mut decode: Decode<'_>,
+        decode: Decode<'_>,
         limits: Limits,
         deadline: Instant,
     ) -> Result<(), AsyncError<Error>> {
         limits.weight().map_err(AsyncError::Authentication)?;
-        decode.transaction.rlp.max_input_bytes = decode
-            .transaction
-            .rlp
-            .max_input_bytes
-            .min(limits.transaction_bytes);
-        decode.transaction.rlp.max_items = decode.transaction.rlp.max_items.min(8192);
-        decode.transaction.rlp.max_depth = decode.transaction.rlp.max_depth.min(64);
-        decode.transaction.max_layers = decode.transaction.max_layers.min(64);
-        decode.transaction.max_total_bytes = decode.transaction.max_total_bytes.min(16 << 20);
+        let decode = limits.decode(decode);
         let genesis = *exchange.opening().negotiation().chain_hash();
         exchange
             .receive_signed_with(
                 message,
                 |signed, who| async move {
-                    self.authenticate_channel_create(genesis, signed, who, limits, deadline)
+                    self.authenticate_channel_create(
+                        genesis,
+                        signed,
+                        Check::Signatures(who),
+                        limits,
+                        deadline,
+                    )
+                    .await
+                    .map(|_| ())
+                },
+                decode,
+            )
+            .await
+    }
+    pub async fn receive_channel_funding_created(
+        &self,
+        exchange: &mut Exchange,
+        message: &codec::Created<'_>,
+        policy: &ae_channels::funding::pin::Policy,
+        decode: Decode<'_>,
+        limits: Limits,
+        deadline: Instant,
+    ) -> Result<(), AsyncError<Error>> {
+        limits.weight().map_err(AsyncError::Validation)?;
+        let policy = policy
+            .normalize()
+            .map_err(|e| AsyncError::Validation(Error::PinPolicy(e)))?;
+        let check = Check::Created {
+            // Preserve bad-hash versus bad-signature precedence without copying
+            // an arbitrarily sized hash supplied through this typed entry point.
+            hash: message.block_hash.try_into().ok(),
+            bounds: pin::Bounds {
+                not_newer_than: policy.not_newer_than,
+                not_older_than: policy.not_older_than,
+            },
+        };
+        let genesis = *exchange.opening().negotiation().chain_hash();
+        exchange
+            .receive_created_with(
+                message,
+                |signed| async move {
+                    self.authenticate_channel_create(genesis, signed, check, limits, deadline)
                         .await
                         .map(|_| ())
                 },
-                decode,
+                limits.decode(decode),
             )
             .await
     }

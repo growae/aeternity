@@ -54,6 +54,7 @@ impl<A, C> From<Failure> for Error<A, C> {
 pub enum AsyncError<E> {
     Protocol(Failure),
     Authentication(E),
+    Validation(E),
 }
 impl<E> From<Failure> for AsyncError<E> {
     fn from(error: Failure) -> Self {
@@ -159,18 +160,32 @@ pub fn check_created<A: NodeWriter + Clone, C: NodeWriter + Clone, O: MapOrder>(
     lookup: impl FnOnce(&[u8; 32]) -> Option<Block>,
     decode: Decode<'_>,
 ) -> Result<Created, Error<A, C>> {
+    let (signed, updates) = decode_created(temporary, message, decode)?;
+    verify.authenticate(&signed, CreateSigners::Initiator)?;
+    let block_hash = message
+        .block_hash
+        .try_into()
+        .map_err(|_| Failure::BlockHash)?;
+    policy.check(&block_hash, lookup)?;
+    finish_created(state, signed, updates, block_hash).map_err(Into::into)
+}
+fn decode_created(
+    temporary: &[u8; 32],
+    message: &codec::Created<'_>,
+    decode: Decode<'_>,
+) -> Result<(Signed, Vec<Update>), Failure> {
     if message.channel_id != temporary {
-        return Err(Failure::TemporaryId.into());
+        return Err(Failure::TemporaryId);
     }
     if message.updates.len() > decode.updates {
-        return Err(Failure::Capacity.into());
+        return Err(Failure::Capacity);
     }
     let mut bytes = message.tx.len();
     let mut updates = Vec::with_capacity(message.updates.len());
     for update in &message.updates {
         bytes = bytes.checked_add(update.len()).ok_or(Failure::Capacity)?;
         if bytes > decode.transaction.rlp.max_input_bytes {
-            return Err(Failure::Capacity.into());
+            return Err(Failure::Capacity);
         }
         updates.push(
             Update::decode_with_limits(update, decode.transaction.rlp)
@@ -178,12 +193,14 @@ pub fn check_created<A: NodeWriter + Clone, C: NodeWriter + Clone, O: MapOrder>(
         );
     }
     let signed = decode.signed(message.tx)?;
-    verify.authenticate(&signed, CreateSigners::Initiator)?;
-    let block_hash = message
-        .block_hash
-        .try_into()
-        .map_err(|_| Failure::BlockHash)?;
-    policy.check(&block_hash, lookup)?;
+    Ok((signed, updates))
+}
+fn finish_created(
+    state: &State,
+    signed: Signed,
+    updates: Vec<Update>,
+    block_hash: [u8; 32],
+) -> Result<Created, Failure> {
     state.check_initial(&signed).map_err(Failure::State)?;
     let channel = channels::channel_key(&signed).map_err(Failure::Channel)?;
     Ok(Created {
@@ -347,6 +364,40 @@ impl Exchange {
             lookup,
             decode,
         )?;
+        self.apply_created(checked);
+        Ok(())
+    }
+    // The validator authenticates first, then checks the advertised pin. Both
+    // may share a bounded node snapshot; the FSM publishes only after the
+    // subsequent initial-state and channel-id checks have also succeeded.
+    pub async fn receive_created_with<E, F: Future<Output = Result<(), E>>>(
+        &mut self,
+        message: &codec::Created<'_>,
+        validate: impl FnOnce(Arc<Signed>) -> F,
+        decode: Decode<'_>,
+    ) -> Result<(), AsyncError<E>> {
+        if self.phase != Phase::AwaitingCreated {
+            return Err(Failure::WrongPhase.into());
+        }
+        let (signed, updates) = decode_created(&self.temporary()?, message, decode)?;
+        let signed = Arc::new(signed);
+        validate(signed.clone())
+            .await
+            .map_err(AsyncError::Validation)?;
+        let hash = message
+            .block_hash
+            .try_into()
+            .map_err(|_| Failure::BlockHash)?;
+        let checked = finish_created(
+            self.opening.negotiation().ledger(),
+            Arc::unwrap_or_clone(signed),
+            updates,
+            hash,
+        )?;
+        self.apply_created(checked);
+        Ok(())
+    }
+    fn apply_created(&mut self, checked: Created) {
         self.channel = Some(checked.channel);
         self.pending = Some(Pending {
             signed: checked.signed,
@@ -354,7 +405,6 @@ impl Exchange {
             updates: checked.updates,
         });
         self.phase = Phase::AwaitingSignature(SignTag::FundingCreated);
-        Ok(())
     }
     pub fn submit_signature<A: NodeWriter + Clone, C: NodeWriter + Clone, O: MapOrder>(
         &mut self,

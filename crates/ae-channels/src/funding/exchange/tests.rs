@@ -461,6 +461,45 @@ async fn real_funding_exchange_orders_signatures_and_backend_acknowledgements() 
     let codec::Message::FundingCreated(created) = received.message().unwrap() else {
         panic!("funding created")
     };
+    assert!(
+        timeout(
+            Duration::from_millis(10),
+            responder.receive_created_with(
+                &created,
+                |_| std::future::pending::<Result<(), ()>>(),
+                Decode::default()
+            )
+        )
+        .await
+        .is_err()
+    );
+    assert_eq!(responder.phase(), Phase::AwaitingCreated);
+    assert!(responder.pending().is_none() && responder.channel().is_none());
+    let malformed = codec::Created {
+        updates: vec![&[0xff]],
+        ..created.clone()
+    };
+    assert!(matches!(
+        responder
+            .receive_created_with(
+                &malformed,
+                |_| async { Err("unexpected validation") },
+                Decode::default()
+            )
+            .await,
+        Err(AsyncError::Protocol(Failure::Transaction(_)))
+    ));
+    assert!(matches!(
+        responder
+            .receive_created_with(
+                &created,
+                |_| async { Err("pin read failed") },
+                Decode::default()
+            )
+            .await,
+        Err(AsyncError::Validation("pin read failed"))
+    ));
+    assert_eq!(responder.phase(), Phase::AwaitingCreated);
     responder
         .receive_created(
             &created,

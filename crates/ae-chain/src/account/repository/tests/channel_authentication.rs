@@ -411,3 +411,160 @@ fn current_authentication_meters_all_reads_and_never_relabels_storage_faults() {
         ));
     }
 }
+
+#[test]
+fn original_pin_results_and_short_circuit_lookup_order_match() {
+    use crate::channel::pin::{self, Bounds, Error};
+    let native: J = serde_json::from_str(include_str!(
+        "../../../../tests/fixtures/erlang_channel_pin_validation.json"
+    ))
+    .unwrap();
+    let cases = native["cases"].as_array().unwrap();
+    assert_eq!(cases.len(), 784);
+    for (index, row) in cases.iter().enumerate() {
+        let mut db = Memory::default();
+        let block = state(&mut db, row["height"].as_u64().unwrap(), false, &[], &[]);
+        initialize(&mut db, block, block);
+        // Only header and membership are relevant; no retained state record.
+        db.remove(&repo::key(repo::RECORDS, block.0));
+        if row["kind"] == "valid" {
+            db.put(repo::key(repo::CANONICAL, block.0), vec![]);
+        }
+        let hash = if row["kind"] == "unset" {
+            Hash256::ZERO
+        } else if row["kind"] == "unknown" {
+            Hash256([99; 32])
+        } else {
+            block
+        };
+        let view = point::view(&View::load(db.clone()).unwrap(), Default::default()).unwrap();
+        db.trace.borrow_mut().clear();
+        let result = pin::check(
+            &view,
+            row["current"].as_u64().unwrap(),
+            &hash.0,
+            &Bounds {
+                not_newer_than: Unsigned::from_decimal(row["newer"].as_str().unwrap()).unwrap(),
+                not_older_than: Unsigned::from_decimal(row["older"].as_str().unwrap()).unwrap(),
+            },
+        );
+        let actual = match result {
+            Ok(()) => "ok",
+            Err(Error::UnknownHash) => "unknown_block_hash",
+            Err(Error::TooNew) => "block_hash_too_new",
+            Err(Error::TooOld) => "block_hash_too_old",
+            Err(Error::InFork) => "block_hash_in_fork",
+            Err(e) => panic!("{index}: {e:?}"),
+        };
+        assert_eq!(actual, row["result"], "case {index}");
+        // Current height was already captured by authentication. The native
+        // trace's other operations must match exactly and in the same order.
+        let expected = row["trace"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|v| **v != "top")
+            .map(|v| v.as_str().unwrap())
+            .collect::<Vec<_>>();
+        let actual = db
+            .trace
+            .borrow()
+            .iter()
+            .map(|key| match key[0] {
+                repo::BLOCKS => "header",
+                repo::CANONICAL => "canonical",
+                _ => panic!("unexpected pin read"),
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(actual, expected, "case {index}");
+    }
+}
+
+#[test]
+fn created_authentication_precedes_pin_and_shares_read_credit_with_it() {
+    use crate::channel::pin::{Bounds, Error as PinError};
+    let configured = configured();
+    for abi in [1, 3] {
+        let (mut db, genesis, top, signed) = fixture(6, abi);
+        // The first funding message has only the initiator's authorization.
+        let half = Signed::new(
+            Transaction::new(signed.transaction().leaf().clone())
+                .wrap(signed.transaction().layers()[0].wrapper().clone(), vec![]),
+            vec![],
+        );
+        for hash in [genesis, top] {
+            db.put(repo::key(repo::CANONICAL, hash.0), vec![]);
+        }
+        db.remove(&repo::key(repo::RECORDS, genesis.0));
+        let view = View::load(db.clone()).unwrap();
+        let bounds = Bounds {
+            not_newer_than: 0.into(),
+            not_older_than: 10.into(),
+        };
+        let mut verifier = Verifier {
+            identity: view.identity(),
+            execution: &configured,
+            block_gas_limit: &6_000_000.into(),
+            limits: Default::default(),
+            control: None,
+        };
+        for hash in [genesis, top, Hash256::ZERO] {
+            assert_eq!(
+                verifier
+                    .verify_created(&view, &half, &hash.0, &bounds)
+                    .unwrap()
+                    .top,
+                top
+            );
+        }
+        assert!(matches!(
+            verifier.verify_created(&view, &half, &[1], &bounds),
+            Err(AuthError::Pin(PinError::MalformedHash))
+        ));
+        let missing = Hash256([77; 32]);
+        assert!(matches!(
+            verifier.verify_created(&view, &half, &missing.0, &bounds),
+            Err(AuthError::Pin(PinError::UnknownHash))
+        ));
+        let invalid = Signed::new(Transaction::new(half.transaction().leaf().clone()), vec![]);
+        db.trace.borrow_mut().clear();
+        assert!(matches!(
+            verifier.verify_created(&view, &invalid, &missing.0, &bounds),
+            Err(AuthError::Rejected(_))
+        ));
+        assert!(
+            !db.trace
+                .borrow()
+                .contains(&repo::key(repo::BLOCKS, missing.0))
+        );
+        db.trace.borrow_mut().clear();
+        verifier
+            .verify(&view, &half, CreateSigners::Initiator)
+            .unwrap();
+        let reads = db.trace.borrow().len();
+        verifier.limits.reads.reads = reads + 1;
+        assert!(matches!(
+            verifier.verify_created(&view, &half, &genesis.0, &bounds),
+            Err(AuthError::Pin(PinError::Repository(
+                repo::Error::ResourceLimit
+            )))
+        ));
+        verifier.limits = AuthLimits::default();
+        let mut broken = db.clone();
+        broken.fault = Some(repo::key(repo::CANONICAL, genesis.0));
+        let broken = View::load(broken).unwrap();
+        // A too-new header wins before a faulty canonical-index lookup.
+        let newer = Bounds {
+            not_newer_than: 1.into(),
+            ..bounds.clone()
+        };
+        assert!(matches!(
+            verifier.verify_created(&broken, &half, &genesis.0, &newer),
+            Err(AuthError::Pin(PinError::TooNew))
+        ));
+        assert!(matches!(
+            verifier.verify_created(&broken, &half, &genesis.0, &bounds),
+            Err(AuthError::Pin(PinError::Repository(_)))
+        ));
+    }
+}
