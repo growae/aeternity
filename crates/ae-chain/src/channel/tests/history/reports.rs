@@ -6,8 +6,12 @@ use crate::channel::report::{
 use serde_json::json;
 
 fn prepared(channel: [u8; 32]) -> (Memory, Hash256, Hash256) {
-    let f = fixture();
-    let (mut db, hashes) = graph(&f, 4);
+    prepared_at(channel, 4, 0)
+}
+fn prepared_at(channel: [u8; 32], top: usize, seed: u64) -> (Memory, Hash256, Hash256) {
+    let mut f = fixture();
+    f["header_seed"] = json!(seed);
+    let (mut db, hashes) = graph(&f, top);
     let state = super::super::fixture();
     let encoded = &state["dispatcher"][0]["channels"][0][1];
     let root = db.root(&json!([[hex::encode(channel), encoded]]));
@@ -33,7 +37,7 @@ fn prepared(channel: [u8; 32]) -> (Memory, Hash256, Hash256) {
         panic!("key")
     };
     key.common.height += 1;
-    key.common.previous_hash = hashes[3].0;
+    key.common.previous_hash = hashes[top - 1].0;
     key.common.state_hash = record.roots.state.hash().0;
     let block = Block::Key(key.clone());
     let tip = block.hash().unwrap();
@@ -49,6 +53,55 @@ fn prepared(channel: [u8; 32]) -> (Memory, Hash256, Hash256) {
         .encode(),
     );
     (db, tip, hashes[3])
+}
+
+#[test]
+fn report_audits_select_native_same_height_hash_order_and_never_return_a_partial_candidate() {
+    let channel = channel_id();
+    let f = fixture();
+    let older_tx = hash(&f["transactions"][6]["hash"]);
+    let newer_tx = hash(&f["transactions"][11]["hash"]);
+    let mut older_wins = 0;
+    let mut newer_wins = 0;
+    for seed in 0..16 {
+        let (db, _, older_block) = prepared_at(channel, 6, seed);
+        let view = View::load(db).unwrap();
+        let newer_block = view.location(newer_tx).unwrap().unwrap();
+        assert_eq!(
+            view.require_header(older_block).unwrap().common().height,
+            view.require_header(newer_block).unwrap().common().height
+        );
+        let selected = observation::read(&view, channel, &Previous::Unknown, Default::default())
+            .unwrap()
+            .status
+            .unwrap()
+            .latest
+            .unwrap();
+        let (expected_block, expected_tx) = if older_block > newer_block {
+            older_wins += 1;
+            (older_block, older_tx)
+        } else {
+            newer_wins += 1;
+            (newer_block, newer_tx)
+        };
+        assert_eq!(selected.block, expected_block);
+        assert_eq!(selected.transaction.hash(), expected_tx);
+        // A newer matching transaction has already been encountered when this
+        // budget ends. Returning it would hide an unexamined higher-hash block.
+        assert!(matches!(
+            observation::read(
+                &view,
+                channel,
+                &Previous::Unknown,
+                ObserveLimits {
+                    blocks: 2,
+                    ..Default::default()
+                }
+            ),
+            Err(ObserveError::ResourceLimit)
+        ));
+    }
+    assert!(older_wins > 0 && newer_wins > 0);
 }
 fn channel_id() -> [u8; 32] {
     let f = fixture();

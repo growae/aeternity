@@ -197,16 +197,32 @@ async fn closing_observations_follow_real_solo_close_unlock_height_rollback_and_
         .unwrap()
         .unwrap();
     assert_eq!(closing.kind, ChangeKind::Closing);
-    assert_eq!(closing.transaction_hash(), close.hash());
-    assert_eq!(closing.latest.block, closed.tip);
-    assert!(
+    // Native ETS compares (height, block hash), not microblock chain position.
+    // Both transactions are at the same height, so the earlier create may
+    // remain selected even though the channel object is now closing.
+    assert_eq!(active.height, closed.height);
+    let selected_close = closed.tip > active.tip;
+    let expected_block = if selected_close {
+        closed.tip
+    } else {
+        active.tip
+    };
+    let expected_tx = if selected_close {
+        close.hash()
+    } else {
+        create.hash()
+    };
+    assert_eq!(closing.transaction_hash(), expected_tx);
+    assert_eq!(closing.latest.block, expected_block);
+    assert_eq!(
         reports
             .deliver(
                 report_key.clone(),
                 closing.transaction_hash(),
                 || Ok::<_, ()>(())
             )
-            .unwrap()
+            .unwrap(),
+        selected_close
     );
     let until = closed.height + 2;
     assert_eq!(
@@ -244,7 +260,7 @@ async fn closing_observations_follow_real_solo_close_unlock_height_rollback_and_
     assert_ne!(still_closing.tip, closed.tip);
     assert_eq!(
         still_closing.status.unwrap().latest.unwrap().block,
-        closed.tip
+        expected_block
     );
     assert_eq!(
         unlock_request.check(&boundary.height.into(), &boundary.status()),
@@ -309,14 +325,15 @@ async fn closing_observations_follow_real_solo_close_unlock_height_rollback_and_
         .unwrap();
     assert_eq!(restored_report.transaction_hash(), create.hash());
     assert_eq!(restored_report.kind, ChangeKind::Changed);
-    assert!(
+    assert_eq!(
         reports
             .deliver(
                 report_key,
                 restored_report.transaction_hash(),
                 || Ok::<_, ()>(())
             )
-            .unwrap()
+            .unwrap(),
+        selected_close
     );
     assert!(matches!(
         h.channel_change_observation(

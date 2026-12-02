@@ -78,14 +78,9 @@ pub fn read<S: Read>(
         Some(state) => {
             let mut status = Status::basic(Arc::new(state), previous);
             if status.changed {
-                let mut cursor = history::Cursor::new(
+                let selected = history::latest(
                     &view,
                     channel,
-                    history::Stop::Block(None),
-                    limits.state.reads,
-                )?;
-                let page = cursor.next_page(
-                    &view,
                     history::Limits {
                         reads: limits.state.reads,
                         blocks: limits.blocks,
@@ -93,11 +88,7 @@ pub fn read<S: Read>(
                         results: 1,
                     },
                 )?;
-                let entry = match page.entries.last() {
-                    Some(entry) => entry,
-                    None if page.complete => return Err(Error::MissingLatest),
-                    None => return Err(Error::ResourceLimit),
-                };
+                let entry = selected.ok_or(Error::MissingLatest)?.entry;
                 if view.location(entry.transaction)? != Some(entry.block)
                     || !view.is_canonical(entry.block)?
                 {

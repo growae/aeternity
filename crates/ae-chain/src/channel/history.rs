@@ -8,6 +8,8 @@ use ae_execution::channels::{self, NativeFailure};
 use ae_tx::{TransactionLeaf, Wrapper, channels::Operation};
 use ae_types::Hash256;
 
+pub mod index;
+
 #[derive(Debug, Clone, Copy)]
 pub enum Stop {
     // Exclude this block. None is the watcher's initial/audit lookup: walk back
@@ -220,6 +222,7 @@ impl Cursor {
     }
 }
 struct Chunk {
+    height: u64,
     previous: Hash256,
     done: bool,
     examined: usize,
@@ -234,6 +237,7 @@ fn chunk<S: Read>(
 ) -> Result<Chunk, Error> {
     let block = view.block(current)?.ok_or(repo::Error::Missing(current))?;
     let header = block.header();
+    let height = header.common().height;
     let previous = Hash256(header.common().previous_hash);
     let genesis = header.common().height == 0 && matches!(block, Block::Key(_));
     let mut entries = vec![];
@@ -279,11 +283,61 @@ fn chunk<S: Read>(
         Stop::Block(boundary) => boundary == Some(previous) || first_is_create,
     };
     Ok(Chunk {
+        height,
         previous,
         done: done || genesis,
         examined,
         entries,
     })
+}
+
+// Native get_latest_tx uses an ordered ETS key (channel, height, block hash),
+// not chain position. Inspect the complete bounded suffix: an earlier
+// microblock at the same height may have the greater hash. Each block's final
+// matching transaction is the value left by native log_tx_histories.
+pub fn latest<S: Read>(
+    view: &View<S>,
+    channel: [u8; 32],
+    limits: Limits,
+) -> Result<Option<index::Latest>, Error> {
+    let view = point::view(view, limits.reads)?;
+    let mut current = view.status().tip.ok_or(repo::Error::Uninitialized)?;
+    let mut blocks = 0;
+    let mut transactions = 0;
+    let mut selected: Option<index::Latest> = None;
+    loop {
+        if blocks == limits.blocks {
+            return Err(Error::ResourceLimit);
+        }
+        let chunk = chunk(
+            &view,
+            current,
+            channel,
+            Stop::Block(None),
+            limits.transactions - transactions,
+        )?;
+        blocks += 1;
+        transactions += chunk.examined;
+        if let Some(entry) = chunk.entries.last() {
+            if limits.results == 0 {
+                return Err(Error::ResourceLimit);
+            }
+            let height = chunk.height.into();
+            if selected
+                .as_ref()
+                .is_none_or(|old| (&height, entry.block) > (&old.height, old.entry.block))
+            {
+                selected = Some(index::Latest {
+                    height,
+                    entry: *entry,
+                });
+            }
+        }
+        if chunk.done {
+            return Ok(selected);
+        }
+        current = chunk.previous;
+    }
 }
 
 pub fn read<S: Read>(

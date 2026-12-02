@@ -56,7 +56,7 @@ fn graph(fixture: &Json, top: usize) -> (Memory, Vec<Hash256>) {
                 beneficiary: [0; 32],
                 target: 0x2100ffff,
                 seal: [0; 42],
-                nonce: index as u64,
+                nonce: index as u64 + fixture["header_seed"].as_u64().unwrap_or(0),
                 time: index as u64,
                 info: None,
                 hole: false,
