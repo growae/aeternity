@@ -13,6 +13,7 @@ use std::{
     },
 };
 static NEXT_SOURCE: AtomicU64 = AtomicU64::new(1);
+pub mod channel_cache;
 pub mod events;
 pub mod gc;
 pub mod hyperchain;
@@ -51,6 +52,7 @@ pub struct Database {
     // Process-local operational settings outlive individual admission owners.
     pool_operational: Mutex<pool::Operational>,
     peer_owner: Mutex<std::sync::Weak<()>>,
+    channel_cache_owner: Mutex<std::sync::Weak<()>>,
     parent_posts_owner: Mutex<std::sync::Weak<()>>,
     stratum_owner: Mutex<std::sync::Weak<()>>,
     pinning_children_owner: Mutex<std::sync::Weak<()>>,
@@ -316,6 +318,7 @@ impl Database {
             pool_worker: Mutex::new(Default::default()),
             pool_operational: Mutex::new(Default::default()),
             peer_owner: Mutex::new(Default::default()),
+            channel_cache_owner: Mutex::new(Default::default()),
             parent_posts_owner: Mutex::new(Default::default()),
             stratum_owner: Mutex::new(Default::default()),
             pinning_children_owner: Mutex::new(Default::default()),

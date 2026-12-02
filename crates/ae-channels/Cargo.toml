@@ -6,6 +6,7 @@ rust-version.workspace = true
 publish.workspace = true
 
 [dependencies]
+ae-codec.workspace = true
 ae-execution.workspace = true
 ae-protocol.workspace = true
 ae-state.workspace = true
@@ -18,6 +19,9 @@ num-traits.workspace = true
 snow.workspace = true
 tokio = { workspace = true, features = ["io-util"] }
 zeroize.workspace = true
+crypto_secretbox.workspace = true
+subtle.workspace = true
+rand.workspace = true
 
 [dev-dependencies]
 ae-crypto.workspace = true
