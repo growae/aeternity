@@ -15,9 +15,7 @@ enum Stage {
     Publish,
     Cache,
     Complete,
-    ErrorLog,
-    ErrorReport,
-    ErrorSend,
+    Close,
     Failed,
 }
 type Retire = Pin<Box<dyn Future<Output = ()> + Send>>;
@@ -28,7 +26,7 @@ pub(super) struct Pending {
     retire: Option<Retire>,
     sending: Option<Sending>,
     closing: bool,
-    failure: Option<&'static str>,
+    close: Option<client::PeerClose>,
     base: Arc<State>,
     state: Arc<State>,
 }
@@ -88,7 +86,7 @@ impl Session {
             retire: Some(Box::pin(old.shutdown())),
             sending: None,
             closing,
-            failure: None,
+            close: None,
             base,
             state,
         });
@@ -165,9 +163,9 @@ impl Session {
                         }
                         Err(reestablish::Error::Native(reason)) => {
                             let p = self.reconnect.as_mut().unwrap();
-                            p.failure = Some(reason);
+                            p.close = Some(client::PeerClose::new(reason));
                             p.first = None;
-                            p.stage = Stage::ErrorLog;
+                            p.stage = Stage::Close;
                         }
                         Err(error) => return Err(Error::Reestablish(Box::new(error))),
                     }
@@ -271,56 +269,23 @@ impl Session {
                     self.reconnect = None;
                     return Ok(());
                 }
-                Stage::ErrorLog => {
-                    let reason = self.reconnect.as_ref().unwrap().failure.unwrap();
-                    self.established
-                        .reports
-                        .log_close_error(reason)
-                        .map_err(|e| Error::Client(Box::new(e)))?;
-                    self.reconnect.as_mut().unwrap().stage = Stage::ErrorReport;
-                }
-                Stage::ErrorReport => {
-                    let reason = self.reconnect.as_ref().unwrap().failure.unwrap();
-                    self.established
-                        .reports
-                        .report(
-                            "error",
-                            client::Payload::Info(reason.into()),
-                            None,
+                Stage::Close => {
+                    let sender = self.established.funding.exchange().opening().sender();
+                    self.reconnect
+                        .as_mut()
+                        .unwrap()
+                        .close
+                        .as_mut()
+                        .unwrap()
+                        .resume(
+                            &mut self.established.reports,
+                            &sender,
+                            &self.channel,
                             deadline,
                         )
                         .await
                         .map_err(|e| Error::Client(Box::new(e)))?;
-                    self.reconnect.as_mut().unwrap().stage = Stage::ErrorSend;
-                }
-                Stage::ErrorSend => {
-                    let p = self.reconnect.as_mut().unwrap();
-                    if p.sending.is_none() {
-                        match self
-                            .established
-                            .funding
-                            .exchange()
-                            .opening()
-                            .sender()
-                            .try_send(
-                                &codec::Message::Error(codec::Data {
-                                    channel_id: &self.channel,
-                                    data: p.failure.unwrap().as_bytes(),
-                                }),
-                                deadline,
-                            ) {
-                            Ok(ticket) => p.sending = Some(Box::pin(ticket.wait())),
-                            Err(_) => {
-                                p.stage = Stage::Failed;
-                                continue;
-                            }
-                        }
-                    }
-                    let _ = tokio::time::timeout_at(deadline, p.sending.as_mut().unwrap())
-                        .await
-                        .map_err(|_| Error::Timeout)?;
-                    p.sending = None;
-                    p.stage = Stage::Failed;
+                    self.reconnect.as_mut().unwrap().stage = Stage::Failed;
                 }
                 Stage::Failed => return Err(Error::ReestablishChannel),
             }

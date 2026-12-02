@@ -1,0 +1,160 @@
+{
+  "ack_rejected": {
+    "error_reports": true,
+    "events": [
+      {
+        "report": {
+          "info": {
+            "hex": "636861696e5f686173685f6d69736d61746368"
+          },
+          "tag": "error"
+        }
+      },
+      {
+        "message": {
+          "channel_id": {
+            "hex": "0000000000000000000000000000000000000000000000000000000000000009"
+          },
+          "data": {
+            "hex": "636861696e5f686173685f6d69736d61746368"
+          }
+        },
+        "peer": "generic_error"
+      }
+    ],
+    "failure": "chain_hash_mismatch",
+    "from": "reestablish_init",
+    "history": [
+      {
+        "operation": "rpt",
+        "tag": "error",
+        "value": {
+          "channel_id": {
+            "hex": "0000000000000000000000000000000000000000000000000000000000000009"
+          },
+          "info": {
+            "hex": "636861696e5f686173685f6d69736d61746368"
+          },
+          "tag": "error",
+          "type": "report"
+        }
+      },
+      {
+        "operation": "evt",
+        "tag": "close",
+        "value": {
+          "tuple": [
+            {
+              "atom": "error"
+            },
+            {
+              "atom": "chain_hash_mismatch"
+            }
+          ]
+        }
+      }
+    ],
+    "reason": {
+      "tuple": [
+        {
+          "atom": "error"
+        },
+        {
+          "atom": "chain_hash_mismatch"
+        }
+      ]
+    },
+    "result": "stop"
+  },
+  "ack_malformed": {
+    "class": "error",
+    "error_reports": true,
+    "events": [],
+    "failure": "malformed",
+    "from": "reestablish_init",
+    "reason": {
+      "tuple": [
+        {
+          "atom": "trailing"
+        },
+        {
+          "binary": "6d"
+        },
+        {
+          "binary": "6d616c666f726d6564"
+        },
+        {
+          "binary": "616c666f726d6564"
+        }
+      ]
+    },
+    "result": "exception"
+  },
+  "request_malformed": {
+    "error_reports": true,
+    "events": [
+      {
+        "report": {
+          "info": {
+            "hex": "696e76616c69645f726565737461626c697368"
+          },
+          "tag": "error"
+        }
+      },
+      {
+        "message": {
+          "channel_id": {
+            "hex": "0000000000000000000000000000000000000000000000000000000000000009"
+          },
+          "data": {
+            "hex": "696e76616c69645f726565737461626c697368"
+          }
+        },
+        "peer": "generic_error"
+      }
+    ],
+    "failure": "malformed",
+    "from": "awaiting_reestablish",
+    "history": [
+      {
+        "operation": "rpt",
+        "tag": "error",
+        "value": {
+          "channel_id": {
+            "hex": "0000000000000000000000000000000000000000000000000000000000000009"
+          },
+          "info": {
+            "hex": "696e76616c69645f726565737461626c697368"
+          },
+          "tag": "error",
+          "type": "report"
+        }
+      },
+      {
+        "operation": "evt",
+        "tag": "close",
+        "value": {
+          "tuple": [
+            {
+              "atom": "error"
+            },
+            {
+              "atom": "invalid_reestablish"
+            }
+          ]
+        }
+      }
+    ],
+    "reason": {
+      "tuple": [
+        {
+          "atom": "error"
+        },
+        {
+          "atom": "invalid_reestablish"
+        }
+      ]
+    },
+    "result": "stop"
+  }
+}

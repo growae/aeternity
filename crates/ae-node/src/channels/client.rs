@@ -817,6 +817,8 @@ pub(super) fn signed_payload(signed: &SignedTransaction<Transaction>) -> Result<
 
 mod history;
 pub use history::{Direction, Event, HistoryValue, PeerMessage};
+mod peer_close;
+pub(in crate::channels) use peer_close::PeerClose;
 mod requests;
 #[cfg(test)]
 mod tests;

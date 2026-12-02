@@ -55,6 +55,10 @@ pub enum Error {
     Codec(codec::Error),
     Peer(ae_channels::noise::session::Error),
     Validation(Box<reestablish::Error>),
+    CloseDelivery {
+        validation: Box<reestablish::Error>,
+        delivery: Box<client::Error>,
+    },
     Client(Box<client::Error>),
     Watcher(watcher::Error),
     History(history::Error),
@@ -117,11 +121,14 @@ enum Stage {
     Build,
     Gap,
     Done,
+    Close,
+    Retire,
     Failed,
 }
 type Connecting =
     Pin<Box<dyn Future<Output = Result<(Transport, Option<Received>), opening::Error>> + Send>>;
 type Sending = Pin<Box<dyn Future<Output = Result<(), ae_channels::noise::session::Error>> + Send>>;
+type Retiring = Pin<Box<dyn Future<Output = ()> + Send>>;
 pub struct Session {
     parent: runtime::Handle,
     importer: Weak<chain::Importer>,
@@ -131,6 +138,10 @@ pub struct Session {
     transport: Option<Transport>,
     frame: Option<Received>,
     sending: Option<Sending>,
+    failure: Option<Box<reestablish::Error>>,
+    close: Option<client::PeerClose>,
+    close_delivery: Option<Box<client::Error>>,
+    retiring: Option<Retiring>,
     postponed: VecDeque<Received>,
     token: cache::Token,
     config: Config,
@@ -263,6 +274,10 @@ impl runtime::Handle {
             transport: None,
             frame: None,
             sending: None,
+            failure: None,
+            close: None,
+            close_delivery: None,
+            retiring: None,
             postponed: VecDeque::new(),
             token,
             config,
@@ -286,6 +301,13 @@ impl runtime::Handle {
     }
 }
 impl Session {
+    pub fn reports(&mut self) -> Option<&mut client::Session> {
+        if let Some(recovered) = &mut self.recovered {
+            Some(&mut recovered.restored.reports)
+        } else {
+            self.live.as_mut().map(update_session::Session::reports)
+        }
+    }
     // Re-read the actual cache through its ordered worker: an earlier timed-out
     // publication may already have committed. Preserve ownership and the client
     // receiver while restarting recovery from that committed state.
@@ -293,7 +315,7 @@ impl Session {
         mut self,
         deadline: Instant,
     ) -> Result<Restored, (Box<Self>, Error)> {
-        if self.live.is_some() || self.recovered.is_none() {
+        if self.live.is_some() || self.recovered.is_none() || self.failure.is_some() {
             return Err((Box::new(self), Error::Terminal));
         }
         let recovered = self.recovered.as_mut().unwrap();
@@ -406,7 +428,15 @@ impl Session {
     }
     async fn run(&mut self, deadline: Instant) -> Result<(), Error> {
         loop {
-            self.check(deadline)?;
+            if matches!(self.stage, Stage::Close | Stage::Retire) {
+                // A terminal peer failure must still release the transport if
+                // its node/watch registration has since gone away.
+                if deadline <= Instant::now() {
+                    return Err(Error::Timeout);
+                }
+            } else {
+                self.check(deadline)?;
+            }
             match self.stage {
                 Stage::Initial => {
                     let recovered = self.recovered.as_ref().unwrap();
@@ -532,17 +562,25 @@ impl Session {
                         .await;
                     let checked = match checked {
                         Ok(checked) => checked,
-                        Err(error) => {
-                            if !matches!(
-                                error,
-                                reestablish::Error::Timeout
-                                    | reestablish::Error::Capacity
-                                    | reestablish::Error::Node(_)
-                            ) {
-                                self.stage = Stage::Failed;
-                            }
-                            return Err(Error::Validation(Box::new(error)));
+                        Err(reestablish::Error::Native(reason)) => {
+                            self.close = Some(client::PeerClose::new(reason));
+                            self.failure = Some(Box::new(reestablish::Error::Native(reason)));
+                            self.frame = None;
+                            self.stage = Stage::Close;
+                            continue;
                         }
+                        Err(
+                            error @ (reestablish::Error::Decode(_)
+                            | reestablish::Error::NativeException),
+                        ) => {
+                            // Native ACK decode/match exceptions terminate the
+                            // callback without fabricating a generic error.
+                            self.failure = Some(Box::new(error));
+                            self.frame = None;
+                            self.stage = Stage::Retire;
+                            continue;
+                        }
+                        Err(error) => return Err(Error::Validation(Box::new(error))),
                     };
                     if checked.channel.initiator != recovered.channel.initiator
                         || checked.channel.responder != recovered.channel.responder
@@ -680,6 +718,51 @@ impl Session {
                     self.stage = Stage::Done;
                 }
                 Stage::Done => return Ok(()),
+                Stage::Close => {
+                    let sender = self.transport.as_ref().ok_or(Error::Binding)?.sender();
+                    let result = self
+                        .close
+                        .as_mut()
+                        .unwrap()
+                        .resume(
+                            &mut self.recovered.as_mut().unwrap().restored.reports,
+                            &sender,
+                            &self.binding.channel,
+                            deadline,
+                        )
+                        .await;
+                    match result {
+                        Err(client::Error::Timeout) => {
+                            return Err(Error::Client(Box::new(client::Error::Timeout)));
+                        }
+                        Err(error) => self.close_delivery = Some(Box::new(error)),
+                        Ok(()) => (),
+                    }
+                    self.stage = Stage::Retire;
+                }
+                Stage::Retire => {
+                    if self.retiring.is_none() {
+                        let transport = self.transport.take().ok_or(Error::Binding)?;
+                        self.frame = None;
+                        self.postponed.clear();
+                        self.close = None;
+                        self.retiring = Some(Box::pin(transport.shutdown()));
+                    }
+                    timeout_at(deadline, self.retiring.as_mut().unwrap())
+                        .await
+                        .map_err(|_| Error::Timeout)?;
+                    self.retiring = None;
+                    self.recovered = None;
+                    self.stage = Stage::Failed;
+                    let validation = self.failure.take().unwrap();
+                    return Err(match self.close_delivery.take() {
+                        Some(delivery) => Error::CloseDelivery {
+                            validation,
+                            delivery,
+                        },
+                        None => Error::Validation(validation),
+                    });
+                }
                 Stage::Failed => return Err(Error::Terminal),
             }
         }

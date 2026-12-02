@@ -128,6 +128,26 @@ async fn reconnect_rejected_ack_preserves_recoverable_cache_ownership() {
     run(Case::Reconnect(reconnect::Case::BadAck)).await;
 }
 #[tokio::test]
+async fn reconnect_rejected_ack_retains_close_across_backpressure_and_stop() {
+    run(Case::Reconnect(reconnect::Case::BadAckSlow)).await;
+}
+#[tokio::test]
+async fn reconnect_rejected_ack_retires_even_when_error_history_is_full() {
+    run(Case::Reconnect(reconnect::Case::BadAckFullHistory)).await;
+}
+#[tokio::test]
+async fn reconnect_rejected_ack_sends_peer_error_without_connected_client() {
+    run(Case::Reconnect(reconnect::Case::BadAckNoClient)).await;
+}
+#[tokio::test]
+async fn reconnect_malformed_ack_retires_without_protocol_error() {
+    run(Case::Reconnect(reconnect::Case::DecodeAck)).await;
+}
+#[tokio::test]
+async fn reconnect_rejected_request_retires_restarted_responder() {
+    run(Case::Reconnect(reconnect::Case::BadRequest)).await;
+}
+#[tokio::test]
 async fn reconnect_rejects_rolled_back_recovery_before_token_rotation() {
     run(Case::Reconnect(reconnect::Case::Rollback)).await;
 }
@@ -150,6 +170,10 @@ async fn retained_reconnect_watcher_survives_disconnect_and_attachment() {
 #[tokio::test]
 async fn retained_reconnect_invalid_request_reports_error_then_closes_peer() {
     run(Case::Retained(retained::Case::Invalid)).await;
+}
+#[tokio::test]
+async fn retained_reconnect_invalid_request_retains_error_under_backpressure() {
+    run(Case::Retained(retained::Case::InvalidSlow)).await;
 }
 #[tokio::test]
 async fn leave_postpones_mutual_close_and_force_progress() {
@@ -380,6 +404,7 @@ async fn run(case: Case) {
                     | retained::Case::Slow
                     | retained::Case::Watch
                     | retained::Case::Invalid
+                    | retained::Case::InvalidSlow
             )
     ) {
         config.reports.keep_running = Some(true);

@@ -9,6 +9,8 @@ use ae_node::channels::{
     reconnect::{self as owner, Peer},
     recovery as replay,
 };
+#[path = "reconnect/failure.rs"]
+mod failure;
 #[path = "reconnect/history.rs"]
 pub(super) mod history;
 
@@ -18,6 +20,11 @@ pub(super) enum Case {
     Stopped,
     Gap,
     BadAck,
+    BadAckSlow,
+    BadAckFullHistory,
+    BadAckNoClient,
+    DecodeAck,
+    BadRequest,
     Rollback,
 }
 
@@ -94,7 +101,7 @@ pub(super) async fn run(
             .unwrap();
     }
     tokio::join!(a.shutdown(), b.shutdown());
-    let (a, mut ac) = recovered(handle, ids[0], old.clone()).await;
+    let (mut a, mut ac) = recovered(handle, ids[0], old.clone()).await;
     let (b, mut bc) = recovered(handle, ids[1], old.clone()).await;
     let raw = a.restored.state.latest_signed().unwrap().1.encode();
     let before = a.restored.state.serialize(Default::default()).unwrap();
@@ -191,12 +198,81 @@ pub(super) async fn run(
         ));
         drop(b);
         drop(listener);
-    } else if matches!(case, Case::BadAck) {
+    } else if matches!(case, Case::BadRequest) {
+        let address = listener.local_addr();
+        let mut running = handle
+            .start_channel_reconnect(b, Peer::Accept(listener), bt.clone(), config, deadline())
+            .unwrap();
+        up(&mut bc, &bt).await;
+        let mut transport = ae_channels::opening::reconnect::connect(
+            address,
+            binding,
+            &admission,
+            budget.clone(),
+            Default::default(),
+            deadline(),
+        )
+        .await
+        .unwrap();
+        transport
+            .sender()
+            .try_send(
+                &codec::Message::ChannelReestablish(codec::Reestablish {
+                    chain_hash: &binding.chain,
+                    channel_id: &binding.channel,
+                    tx: b"malformed",
+                }),
+                deadline(),
+            )
+            .unwrap()
+            .wait()
+            .await
+            .unwrap();
+        failure::reported(&mut bc, "invalid_reestablish").await;
+        failure::peer_error(&mut transport, binding.channel, "invalid_reestablish").await;
+        failure::failed(&mut running, Some("invalid_reestablish")).await;
+        failure::retired(&mut transport, &mut bc).await;
+        let (restored, _) = handle
+            .restore_channel_session(ids[1], bt, deadline())
+            .await
+            .unwrap();
+        assert_eq!(
+            restored.state.serialize(Default::default()).unwrap(),
+            before
+        );
+        assert!(!restored.owner.authenticate(old, deadline()).await.unwrap());
+        drop(a);
+        transport.shutdown().await;
+    } else if matches!(
+        case,
+        Case::BadAck
+            | Case::BadAckSlow
+            | Case::BadAckFullHistory
+            | Case::BadAckNoClient
+            | Case::DecodeAck
+    ) {
+        if matches!(case, Case::BadAckSlow | Case::BadAckFullHistory) {
+            for _ in 0..31 {
+                a.restored
+                    .reports
+                    .report("info", Payload::Info("hold".into()), None, deadline())
+                    .await
+                    .unwrap();
+            }
+        }
+        if matches!(case, Case::BadAckNoClient) {
+            a.restored.reports.disconnect();
+        }
         let mut running = handle
             .start_channel_reconnect(a, peer, at.clone(), config, deadline())
             .unwrap();
-        up(&mut ac, &at).await;
-        let (transport, frame) = listener.wait(deadline()).await.unwrap();
+        if !matches!(
+            case,
+            Case::BadAckSlow | Case::BadAckFullHistory | Case::BadAckNoClient
+        ) {
+            up(&mut ac, &at).await;
+        }
+        let (mut transport, frame) = listener.wait(deadline()).await.unwrap();
         assert!(
             matches!(frame.message().unwrap(), codec::Message::ChannelReestablish(m) if m.tx == raw)
         );
@@ -206,7 +282,11 @@ pub(super) async fn run(
                 &codec::Message::ChannelReestablishAck(codec::Reestablish {
                     chain_hash: &[0xee; 32],
                     channel_id: &binding.channel,
-                    tx: &raw,
+                    tx: if matches!(case, Case::DecodeAck) {
+                        b"malformed"
+                    } else {
+                        &raw
+                    },
                 }),
                 deadline(),
             )
@@ -214,34 +294,65 @@ pub(super) async fn run(
             .wait()
             .await
             .unwrap();
-        let owner::Outcome::Interrupted { session, error } =
-            running.finish(deadline()).await.unwrap()
-        else {
-            panic!("invalid ACK accepted");
-        };
-        assert!(matches!(error, owner::Error::Validation(_)), "{error:?}");
-        let mut failed = session.resume(deadline());
-        let owner::Outcome::Interrupted { session, error } =
-            failed.finish(deadline()).await.unwrap()
-        else {
-            panic!("terminal attempt");
-        };
-        assert!(matches!(error, owner::Error::Terminal));
-        let restored = match session.into_restored(deadline()).await {
-            Ok(restored) => restored,
-            Err((_, error)) => panic!("restore ownership: {error:?}"),
-        };
+        if matches!(case, Case::BadAckSlow | Case::BadAckFullHistory) {
+            for _ in 0..2 {
+                let session = failure::interrupted_after_close(&mut running).await;
+                let session = match session.into_restored(deadline()).await {
+                    Err((session, owner::Error::Terminal)) => session,
+                    _ => panic!("a native rejection cannot restart before completing close"),
+                };
+                running = session.resume(deadline());
+            }
+            assert!(matches!(
+                transport
+                    .receive(Instant::now() + Duration::from_millis(10))
+                    .await,
+                Err(opening::Error::Timeout)
+            ));
+            if matches!(case, Case::BadAckFullHistory) {
+                let mut session = failure::interrupted_after_close(&mut running).await;
+                failure::fill_history(session.reports().unwrap()).await;
+                running = session.resume(deadline());
+            }
+            for _ in 0..31 {
+                assert_eq!(
+                    ac.recv(deadline()).await.unwrap().message.info,
+                    Payload::Info("hold".into())
+                );
+            }
+            up(&mut ac, &at).await;
+        }
+        if !matches!(case, Case::DecodeAck | Case::BadAckFullHistory) {
+            if !matches!(case, Case::BadAckNoClient) {
+                failure::reported(&mut ac, "chain_hash_mismatch").await;
+            }
+            failure::peer_error(&mut transport, binding.channel, "chain_hash_mismatch").await;
+        }
+        if matches!(case, Case::BadAckFullHistory) {
+            failure::delivery_failed(&mut running).await;
+        } else {
+            failure::failed(
+                &mut running,
+                if matches!(case, Case::DecodeAck) {
+                    None
+                } else {
+                    Some("chain_hash_mismatch")
+                },
+            )
+            .await;
+        }
+        failure::retired(&mut transport, &mut ac).await;
+        let (restored, _) = handle
+            .restore_channel_session(ids[0], at.clone(), deadline())
+            .await
+            .unwrap();
         assert_eq!(
             restored.state.serialize(Default::default()).unwrap(),
             before
         );
         assert!(restored.owner.authenticate(at, deadline()).await.unwrap());
         assert!(!restored.owner.authenticate(old, deadline()).await.unwrap());
-        assert!(matches!(
-            ac.recv(Instant::now() + Duration::from_millis(10)).await,
-            Err(ae_node::channels::client::Error::Timeout)
-        ));
-        // A new recovery uses the same owner and receiver after the failed peer.
+        // The failed actor has retired; a fresh owner uses the rotated token.
         let mut recovery = handle
             .start_channel_recovery(restored, Default::default(), deadline())
             .unwrap();

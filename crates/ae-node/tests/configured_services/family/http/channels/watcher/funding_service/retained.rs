@@ -15,6 +15,7 @@ pub(super) enum Case {
     Closing,
     Watch,
     Invalid,
+    InvalidSlow,
 }
 async fn disconnected(handle: &service::Handle) {
     within(async {
@@ -115,7 +116,7 @@ pub(super) async fn run(
         .change_token(bt.clone(), deadline())
         .await
         .unwrap();
-    if matches!(case, Case::Slow) {
+    if matches!(case, Case::Slow | Case::InvalidSlow) {
         for _ in 0..31 {
             b.reports
                 .report("info", Payload::Info("hold".into()), None, deadline())
@@ -170,7 +171,7 @@ pub(super) async fn run(
     }
     a.shutdown().await;
     disconnected(&b.handle).await;
-    if !matches!(case, Case::Closing | Case::Slow) {
+    if !matches!(case, Case::Closing | Case::Slow | Case::InvalidSlow) {
         info(&mut bc, "peer_disconnected").await;
     }
     let marker = if matches!(case, Case::Watch) {
@@ -266,7 +267,7 @@ pub(super) async fn run(
         )
         .await
         .unwrap();
-        let request = if matches!(case, Case::Invalid) {
+        let request = if matches!(case, Case::Invalid | Case::InvalidSlow) {
             b"not a transaction".as_slice()
         } else {
             raw.as_slice()
@@ -307,7 +308,22 @@ pub(super) async fn run(
                 .attach_responder(transport, first, deadline())
                 .unwrap(),
         );
-        if matches!(case, Case::Invalid) {
+        if matches!(case, Case::InvalidSlow) {
+            assert!(matches!(
+                peer.receive(Instant::now() + Duration::from_millis(10))
+                    .await,
+                Err(opening::Error::Timeout)
+            ));
+            assert!(matches!(
+                b.finish(Instant::now() + Duration::from_millis(10)).await,
+                Err(service::Error::Timeout)
+            ));
+            for _ in 0..31 {
+                info(&mut bc, "hold").await;
+            }
+            info(&mut bc, "peer_disconnected").await;
+        }
+        if matches!(case, Case::Invalid | Case::InvalidSlow) {
             let msg = bc.recv(deadline()).await.unwrap();
             assert_eq!(msg.message.tag, "error");
             assert_eq!(
@@ -321,6 +337,14 @@ pub(super) async fn run(
             assert!(matches!(
                 b.finish(deadline()).await,
                 Err(service::Error::ProtocolError)
+            ));
+            assert!(matches!(
+                peer.receive(deadline()).await,
+                Err(opening::Error::Closed)
+            ));
+            assert!(matches!(
+                bc.recv(deadline()).await,
+                Err(ae_node::channels::client::Error::Closed)
             ));
             let (restored, _) = handle
                 .restore_channel_session(bid, bt, deadline())
