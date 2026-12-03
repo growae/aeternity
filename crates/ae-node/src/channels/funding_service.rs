@@ -28,6 +28,7 @@ mod tests;
 
 pub mod opening;
 mod ownership;
+pub(super) mod signatures;
 use ownership::Owned;
 
 #[derive(Debug)]
@@ -88,12 +89,12 @@ impl Default for Config {
         }
     }
 }
-struct Command {
-    tag: SignTag,
-    signed: Box<Signed>,
-    deadline: Instant,
-    reply: oneshot::Sender<Result<(), CommandError>>,
-    _bytes: OwnedSemaphorePermit,
+pub(super) struct Command {
+    pub(super) tag: SignTag,
+    pub(super) signed: Box<Signed>,
+    pub(super) deadline: Instant,
+    pub(super) reply: oneshot::Sender<Result<(), CommandError>>,
+    pub(super) _bytes: OwnedSemaphorePermit,
 }
 #[derive(Clone)]
 pub struct Handle {
@@ -151,6 +152,7 @@ pub struct Established {
     pub reports: client::Session,
     // Native postponed casts remain owned for replay by the next FSM phase.
     pub postponed: VecDeque<Received>,
+    pub(super) signatures: Option<signatures::Inbox>,
 }
 impl Established {
     pub(super) async fn terminate(self, reason: client::ExitReason, deadline: Instant) {
@@ -158,12 +160,13 @@ impl Established {
             funding,
             reports,
             postponed,
+            signatures,
         } = self;
         // Delivery is bounded. Even a full/dead client must not prevent the
         // owned transport and watches from being retired after the attempt.
         let _ = reports.terminate(reason, deadline).await;
         funding.shutdown().await;
-        drop(postponed);
+        drop((postponed, signatures));
     }
     pub async fn shutdown(self) {
         self.funding.shutdown().await;
@@ -251,6 +254,7 @@ impl runtime::Handle {
             may_disconnect: false,
             client_down: false,
             deferred: VecDeque::new(),
+            signatures: VecDeque::new(),
             opening_events: Default::default(),
             clock: Default::default(),
         };
@@ -296,6 +300,7 @@ struct Driver {
     may_disconnect: bool,
     client_down: bool,
     deferred: VecDeque<(Phase, Received)>,
+    signatures: VecDeque<(Phase, Command)>,
     opening_events: opening::Events,
     clock: timers::Clock,
 }
@@ -336,6 +341,13 @@ impl Driver {
         let index = self.deferred.iter().position(|(old, _)| *old != phase)?;
         Some(self.deferred.remove(index).expect("position").1)
     }
+    fn replay_signature(&mut self, phase: Phase) -> Option<Command> {
+        let index = self
+            .signatures
+            .iter()
+            .position(|(previous, _)| *previous != phase)?;
+        Some(self.signatures.remove(index).expect("position").1)
+    }
     async fn disconnect(&mut self) -> Result<(), Error> {
         if !self.may_disconnect {
             return Err(Error::ClientDisconnected);
@@ -372,6 +384,26 @@ impl Driver {
         Ok(())
     }
     async fn command(&mut self, exchange: &mut Exchange, command: Command) -> Result<(), Error> {
+        if command.deadline > Instant::now()
+            && signatures::funding_action(exchange.phase(), command.tag)
+                == signatures::Action::Protocol
+        {
+            let _ = command.reply.send(Err(CommandError::Protocol));
+            self.reports
+                .log_close_atom("protocol_error")
+                .map_err(|e| Error::Client(Box::new(e)))?;
+            return Err(Error::Opening(ae_channels::opening::Error::Protocol));
+        }
+        if command.deadline > Instant::now()
+            && signatures::funding_action(exchange.phase(), command.tag)
+                == signatures::Action::Postpone
+        {
+            if self.signatures.len() == MAILBOX {
+                return Err(Error::Capacity);
+            }
+            self.signatures.push_back((exchange.phase(), command));
+            return Ok(());
+        }
         let result = if command.deadline <= Instant::now() {
             Err(CommandError::Timeout)
         } else {
@@ -480,7 +512,9 @@ impl Driver {
             self.clock
                 .arm(self.config.timeouts.action(state).map_err(Error::Timer)?)
                 .map_err(Error::Timer)?;
-            let input = if let Some(frame) = self.replay(phase) {
+            let input = if let Some(command) = self.replay_signature(phase) {
+                Input::Command(command)
+            } else if let Some(frame) = self.replay(phase) {
                 Input::Peer(frame)
             } else if let Some(input) = self.opening_events.pop() {
                 input
@@ -640,7 +674,9 @@ impl Driver {
             }
             let phase = funding.exchange().phase();
             let deadline = self.deadline();
-            let input = if let Some(frame) = self.replay(phase) {
+            let input = if let Some(command) = self.replay_signature(phase) {
+                Input::Command(command)
+            } else if let Some(frame) = self.replay(phase) {
                 Input::Peer(frame)
             } else if let Some(input) = self.opening_events.pop() {
                 input

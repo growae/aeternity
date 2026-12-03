@@ -214,6 +214,18 @@ impl Established {
     }
 }
 impl Session {
+    pub(super) fn take_funding_signatures(
+        &mut self,
+    ) -> Option<super::funding_service::signatures::Inbox> {
+        self.established.signatures.take()
+    }
+    pub(super) fn restore_funding_signatures(
+        &mut self,
+        signatures: Option<super::funding_service::signatures::Inbox>,
+    ) {
+        assert!(self.established.signatures.is_none());
+        self.established.signatures = signatures;
+    }
     pub(super) fn restored_phase(&mut self, closing: bool) {
         self.channel_closing = closing;
         self.lifecycle = if closing {

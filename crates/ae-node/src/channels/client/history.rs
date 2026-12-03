@@ -118,6 +118,27 @@ impl Session {
             weight,
         )
     }
+    pub(in crate::channels) fn log_dropped_signature(
+        &mut self,
+        history_tag: &str,
+        tag: signing::Tag,
+        signed: &ae_execution::channels::state::Signed,
+    ) -> Result<(), Error> {
+        signing::transaction_weight(signed).map_err(|_| Error::Capacity)?;
+        let raw = signed.encode();
+        let weight = raw.len() + 256;
+        let prepared = self.prepare_history(
+            "drop",
+            history_tag,
+            HistoryValue::Signature {
+                tag,
+                transaction: raw.into(),
+            },
+            weight,
+        )?;
+        self.commit_history(prepared);
+        Ok(())
+    }
     pub(in crate::channels) fn prepare_signature_error(
         &self,
         tag: signing::Tag,
@@ -140,6 +161,16 @@ impl Session {
         self.prepare_history("snd", tag, HistoryValue::Peer(peer), weight)
     }
 
+    pub(in crate::channels) fn log_close_atom(&mut self, reason: &str) -> Result<(), Error> {
+        let prepared = self.prepare_history(
+            "evt",
+            "close",
+            HistoryValue::Event(Event::CloseAtom(reason.into())),
+            reason.len() + 256,
+        )?;
+        self.commit_history(prepared);
+        Ok(())
+    }
     pub(in crate::channels) fn log_close_error(&mut self, reason: &str) -> Result<(), Error> {
         self.check_owner()?;
         if reason.len() > MESSAGE - 256 {

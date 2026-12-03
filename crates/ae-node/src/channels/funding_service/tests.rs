@@ -1,5 +1,5 @@
 use super::*;
-fn signed() -> Signed {
+pub(super) fn signed() -> Signed {
     let fixture: serde_json::Value = serde_json::from_str(include_str!(
         "../../../../ae-channels/tests/fixtures/erlang_channel_client_signing.json"
     ))

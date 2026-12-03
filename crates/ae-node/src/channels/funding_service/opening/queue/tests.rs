@@ -83,15 +83,21 @@ async fn opening_queue_capacity_and_drop_return_command_credits() {
 }
 
 #[tokio::test]
-async fn funding_handoff_resolves_retained_command_receipts() {
+async fn funding_handoff_retains_command_receipts_and_credits() {
     let bytes = Arc::new(Semaphore::new(1));
     let mut events = Events::default();
     let (queued, mut ticket) = command(&bytes, 10);
     events.push(State::Initialized, queued).unwrap();
-    assert!(events.handoff(VecDeque::new()).is_empty());
-    assert!(matches!(
-        ticket.wait(Instant::now() + Duration::from_secs(1)).await,
-        Err(CommandError::Closed)
-    ));
+    let (peers, mut signatures) = events.handoff(VecDeque::new());
+    assert!(peers.is_empty());
+    assert_eq!(bytes.available_permits(), 0);
+    let command = signatures.pop_front().unwrap();
+    assert_eq!(command.tag, SignTag::Create);
+    let _ = command.reply.send(Ok(()));
+    drop(command._bytes);
+    ticket
+        .wait(Instant::now() + Duration::from_secs(1))
+        .await
+        .unwrap();
     assert_eq!(bytes.available_permits(), 1);
 }

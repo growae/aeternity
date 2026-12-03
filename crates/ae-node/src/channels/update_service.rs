@@ -487,7 +487,9 @@ impl runtime::Handle {
         let (stop, mut cancelled) = signal::channel(false);
         let mut parent = self.clone().without_http();
         let importer = Arc::downgrade(&parent.importer().ok_or(Error::Closed)?);
+        let funding_signatures = session.take_funding_signatures();
         let mut driver = Driver {
+            funding_signatures,
             session,
             config,
             commands,
@@ -548,6 +550,7 @@ fn status_of(session: &mut Session) -> Result<Status, Error> {
     })
 }
 enum Input {
+    FundingSignature(super::funding_service::Command),
     Command(Command),
     Peer(Received),
     Event(funding::Event),
@@ -564,6 +567,7 @@ enum Exit {
     Stopped(Stopped),
 }
 struct Driver {
+    funding_signatures: Option<super::funding_service::signatures::Inbox>,
     session: Session,
     config: Config,
     commands: mpsc::Receiver<Command>,
@@ -660,6 +664,8 @@ impl Driver {
         }
     }
     fn handoff(mut self, reason: Reason) -> Outcome {
+        self.session
+            .restore_funding_signatures(self.funding_signatures.take());
         let mut postponed = VecDeque::new();
         for (_, input) in self.deferred.drain(..) {
             match input {
@@ -872,6 +878,13 @@ impl Driver {
             }
             let input = if let Some(input) = self.replay(state) {
                 input
+            } else if let Some(command) = self
+                .funding_signatures
+                .as_mut()
+                .and_then(|inbox| inbox.replay(state.name()))
+            {
+                // Native postponed casts precede a new state's zero event timer.
+                Input::FundingSignature(command)
             } else if let Some(event) = self.queued.pop_front() {
                 match event {
                     funding::Event::Peer(frame) => Input::Peer(frame),
@@ -883,6 +896,7 @@ impl Driver {
                 let deadline = self.deadline();
                 tokio::select! {
                     command=self.commands.recv()=>Input::Command(command.ok_or(Error::Closed)?),
+                    command=super::funding_service::signatures::receive(&mut self.funding_signatures,state.name())=>Input::FundingSignature(command),
                     _=self.monitor.closed(),if !self.client_down=>Input::Down,
                     event=self.session.next_event(deadline)=>match event{
                         Ok(funding::Event::Peer(frame))=>Input::Peer(frame),
@@ -931,6 +945,43 @@ impl Driver {
                         return Err(Error::EventTimeout(name));
                     }
                 },
+                Input::FundingSignature(command) => {
+                    use super::funding_service::{CommandError as FundingCommandError, signatures};
+                    if command.deadline <= Instant::now() {
+                        let _ = command.reply.send(Err(FundingCommandError::Timeout));
+                    } else if matches!(
+                        state,
+                        State::MutualClosing
+                            | State::AdjustmentHalf(_)
+                            | State::AdjustmentDepth(_)
+                            | State::AdjustmentLocked(_)
+                    ) {
+                        let _ = command.reply.send(Err(FundingCommandError::Protocol));
+                        return Err(Error::ProtocolError);
+                    } else if matches!(state, State::Open | State::Closing | State::Closed) {
+                        self.session
+                            .reports()
+                            .log_dropped_signature(
+                                if state == State::Open {
+                                    "signed"
+                                } else {
+                                    "unknown"
+                                },
+                                signatures::tag(command.tag),
+                                &command.signed,
+                            )
+                            .map_err(|e| {
+                                Error::Round(Box::new(round::Error::Client(Box::new(e))))
+                            })?;
+                        let _ = command.reply.send(Ok(()));
+                    } else {
+                        self.funding_signatures
+                            .as_mut()
+                            .expect("inherited signature inbox")
+                            .postpone(state.name(), command)
+                            .map_err(|_| Error::Capacity)?;
+                    }
+                }
                 Input::Command(mut command) => {
                     if command.deadline <= Instant::now() {
                         Self::answer(command, Err(CommandError::Timeout));
@@ -1105,6 +1156,20 @@ impl Driver {
                                 return Err(Error::ProtocolError);
                             }
                             if matches!(state, State::Open | State::Closing | State::Closed) {
+                                self.session
+                                    .reports()
+                                    .log_dropped_signature(
+                                        if state == State::Open {
+                                            "signed"
+                                        } else {
+                                            "unknown"
+                                        },
+                                        *tag,
+                                        signed,
+                                    )
+                                    .map_err(|e| {
+                                        Error::Round(Box::new(round::Error::Client(Box::new(e))))
+                                    })?;
                                 Self::answer(command, Ok(Reply::Done));
                             } else if state.signing_tag() != Some(*tag) {
                                 self.postpone(state, Input::Command(command))?;

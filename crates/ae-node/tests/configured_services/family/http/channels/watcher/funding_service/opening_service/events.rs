@@ -114,7 +114,7 @@ pub(super) async fn run(
     // TCP/Noise establishment still requires asynchronous work.
     let mut first = service
         .handle
-        .submit_signature(SignTag::FundingCreated, signed(), deadline())
+        .submit_signature(SignTag::Create, signed(), deadline())
         .unwrap();
     up(&mut client).await;
     let mut peer = listener
@@ -180,7 +180,7 @@ pub(super) async fn run(
     }
     let mut second = service
         .handle
-        .submit_signature(SignTag::FundingCreated, signed(), deadline())
+        .submit_signature(SignTag::Create, signed(), deadline())
         .unwrap();
     for ticket in [&mut first, &mut second] {
         assert!(matches!(
@@ -200,9 +200,24 @@ pub(super) async fn run(
     let (mut other, mut other_client) = handle.start_channel_funding(accepted, config).unwrap();
     let request = signing(&mut client, Tag::Create).await;
     for ticket in [&mut first, &mut second] {
+        let result = ticket.wait(deadline()).await;
         assert!(
-            matches!(ticket.wait(deadline()).await, Err(CommandError::Signature(error)) if matches!(*error, ae_node::channels::client::Error::Binding))
+            matches!(&result,
+                Err(CommandError::Signature(error)) if matches!(error.as_ref(),
+                    ae_node::channels::client::Error::Signature(error) if matches!(error.as_ref(),
+                        ae_channels::funding::exchange::AsyncError::Authentication(
+                            ae_node::channels::authentication::Error::Verification(
+                                ae_chain::channel::authentication::Error::NotCreateTransaction
+                            )
+                        )
+                    )
+                )
+            ),
+            "{result:?}"
         );
+        let report = client.recv(deadline()).await.unwrap();
+        assert_eq!(report.message.tag, "error");
+        assert_eq!(report.message.info, Payload::Info("not_create_tx".into()));
     }
     service
         .handle

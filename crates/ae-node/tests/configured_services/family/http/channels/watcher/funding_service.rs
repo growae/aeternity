@@ -23,6 +23,8 @@ mod recovery;
 mod reestablish;
 #[path = "funding_service/retained.rs"]
 mod retained;
+#[path = "funding_service/signatures.rs"]
+mod signatures;
 #[path = "funding_service/termination.rs"]
 mod termination;
 #[path = "funding_service/timers.rs"]
@@ -86,6 +88,9 @@ fn sign(
 }
 #[derive(Clone, Copy)]
 enum Case {
+    SignatureZero,
+    SignatureProtocol,
+    SignatureMailbox,
     FundingTermination(funding_termination::Case),
     Termination(termination::Case),
     Complete,
@@ -450,10 +455,23 @@ async fn run(case: Case) {
         config.reports.log_keep = 64;
     }
     config.create.fee = Some(100_000_000_000_000u64.into());
+    if matches!(case, Case::SignatureZero) {
+        config.timeouts =
+            ae_channels::timers::Policy::normalize(std::collections::BTreeMap::from([(
+                "open".into(),
+                ae_channels::timers::Value::Milliseconds(0.into()),
+            )]))
+            .unwrap();
+        config.reports.flags.set("debug", true).unwrap();
+        config.reports.log_keep = 64;
+    }
     if matches!(case, Case::FundingTermination(_)) {
         config.operation_timeout = Duration::from_millis(500);
     }
-    if matches!(case, Case::Complete | Case::FundingHistoryBackpressure) {
+    if matches!(
+        case,
+        Case::Complete | Case::FundingHistoryBackpressure | Case::SignatureMailbox
+    ) {
         config.reports.log_keep = 64;
     }
     if matches!(
@@ -526,6 +544,23 @@ async fn run(case: Case) {
             .unwrap();
         let request = signing(&mut a_client, Tag::Create).await;
         match case {
+            Case::SignatureZero => {
+                signatures::zero(
+                    &handle,
+                    &network,
+                    (initiator, a_client, responder, b_client),
+                    request,
+                )
+                .await
+            }
+            Case::SignatureProtocol => {
+                signatures::protocol(
+                    &network,
+                    (initiator, a_client, responder, b_client),
+                    request,
+                )
+                .await
+            }
             Case::FundingTermination(which) => {
                 funding_termination::run(
                     which,
@@ -578,7 +613,8 @@ async fn run(case: Case) {
                 ));
                 let _ = responder.finish(deadline()).await;
             }
-            Case::Termination(_)
+            Case::SignatureMailbox
+            | Case::Termination(_)
             | Case::Complete
             | Case::FundingHistoryBackpressure
             | Case::UpdateTimeout
@@ -681,7 +717,10 @@ async fn run(case: Case) {
                     tokio::join!(initiator.finish(deadline()), responder.finish(deadline()));
                 let a = a.unwrap();
                 let b = b.unwrap();
-                if matches!(case, Case::Complete | Case::FundingHistoryBackpressure) {
+                if matches!(
+                    case,
+                    Case::Complete | Case::FundingHistoryBackpressure | Case::SignatureMailbox
+                ) {
                     history::check(&a, "initiator", &one_signed, &signed, block_hash);
                     history::check(&b, "responder", &one_signed, &signed, block_hash);
                 }
@@ -720,7 +759,16 @@ async fn run(case: Case) {
                     assert_eq!(infos, vec!["own_funding_locked", "funding_locked", "open"]);
                 }
                 let channel = a.funding.exchange().channel().unwrap();
-                if let Case::Termination(which) = case {
+                if matches!(case, Case::SignatureMailbox) {
+                    signatures::mailbox(
+                        &handle,
+                        &network,
+                        (a, b, a_client, b_client),
+                        initiator.handle.clone(),
+                        signed,
+                    )
+                    .await;
+                } else if let Case::Termination(which) = case {
                     termination::run(which, &handle, a, b, a_client, b_client).await;
                 } else if matches!(case, Case::Complete) {
                     let (a, b) =

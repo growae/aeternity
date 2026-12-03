@@ -43,19 +43,16 @@ impl Events {
     pub(in crate::channels::funding_service) fn handoff(
         mut self,
         mut postponed: VecDeque<Received>,
-    ) -> VecDeque<Received> {
+    ) -> (VecDeque<Received>, VecDeque<Command>) {
+        let mut signatures = VecDeque::new();
         while let Some(input) = self.pop() {
             match input {
                 Input::Peer(frame) => postponed.push_back(frame),
-                // This funding API ends at Established. As with its mailbox,
-                // residual command receipts close at this ownership boundary.
-                Input::Command(command) => {
-                    let _ = command.reply.send(Err(CommandError::Closed));
-                }
+                Input::Command(command) => signatures.push_back(command),
                 _ => unreachable!("retained opening input"),
             }
         }
-        postponed
+        (postponed, signatures)
     }
 }
 
