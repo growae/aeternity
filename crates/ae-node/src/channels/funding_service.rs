@@ -200,6 +200,7 @@ impl Established {
 }
 pub struct Running {
     pub(super) id: super::registry::Id,
+    pub(super) initialization: super::initialization::Receipt,
     pub handle: Handle,
     stop: status::Sender<bool>,
     task: Option<JoinHandle<Result<Established, Error>>>,
@@ -231,28 +232,40 @@ impl runtime::Handle {
         opening: Accepted,
         config: Config,
     ) -> Result<(Running, client::Receiver), Error> {
-        self.start_channel(opening::Start::Accepted(Box::new(opening)), config, None)
+        self.start_channel(
+            opening::Start::Accepted(Box::new(opening)),
+            config,
+            None,
+            None,
+        )
     }
     pub fn start_channel_opening(
         &self,
         opening: opening::Request,
         config: Config,
     ) -> Result<(Running, client::Receiver), Error> {
-        self.start_channel(opening::Start::Opening(opening), config, None)
+        self.start_channel(opening::Start::Opening(opening), config, None, None)
     }
     pub(super) fn start_channel_opening_with_commands(
         &self,
         opening: opening::Request,
         config: Config,
         call_bytes: usize,
+        startup: Option<(oneshot::Receiver<()>, Box<dyn Send>)>,
     ) -> Result<(Running, client::Receiver), Error> {
-        self.start_channel(opening::Start::Opening(opening), config, Some(call_bytes))
+        self.start_channel(
+            opening::Start::Opening(opening),
+            config,
+            Some(call_bytes),
+            startup,
+        )
     }
     fn start_channel(
         &self,
         opening: opening::Start,
         mut config: Config,
         call_bytes: Option<usize>,
+        startup: Option<(oneshot::Receiver<()>, Box<dyn Send>)>,
     ) -> Result<(Running, client::Receiver), Error> {
         if config.operation_timeout.is_zero()
             || config.operation_timeout > Duration::from_secs(3600)
@@ -294,7 +307,12 @@ impl runtime::Handle {
         reports.registration = Some(registration);
         let (stop, mut cancelled) = status::channel(false);
         let mut monitor = parent.clone();
+        let (mut initialization, receipt) = super::initialization::Signal::new();
+        if let Some((activation, lease)) = startup {
+            initialization.hold(activation, lease);
+        }
         let mut driver = Driver {
+            initialization,
             parent,
             config,
             reports,
@@ -334,6 +352,7 @@ impl runtime::Handle {
         Ok((
             Running {
                 id,
+                initialization: receipt,
                 handle,
                 stop,
                 task: Some(task),
@@ -344,6 +363,7 @@ impl runtime::Handle {
 }
 
 struct Driver {
+    initialization: super::initialization::Signal,
     parent: runtime::Handle,
     config: Config,
     reports: client::Session,
@@ -513,6 +533,10 @@ impl Driver {
         Ok(result)
     }
     async fn run(&mut self, owned: &mut Owned, token: cache::Token) -> Result<(), Error> {
+        self.initialization
+            .activated()
+            .await
+            .map_err(|_| Error::Stopped)?;
         let initial = owned
             .start
             .as_ref()
@@ -525,6 +549,7 @@ impl Driver {
             .up(token, None, self.deadline())
             .await
             .map_err(|e| Error::Client(Box::new(e)))?;
+        self.initialization.acknowledge();
         if let Some(action) = initial {
             self.clock.arm(action).map_err(Error::Timer)?;
         }

@@ -6,6 +6,8 @@ use ae_channels::{
 use ae_node::channels::startup::{Error, Fault, Target};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
+#[path = "startup/entry.rs"]
+mod entry;
 #[path = "startup/fresh.rs"]
 mod fresh_checks;
 

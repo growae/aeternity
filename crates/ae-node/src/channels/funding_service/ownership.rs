@@ -64,6 +64,9 @@ impl Driver {
                     Error::NativeException(reason) => {
                         client::ExitReason::Exception((*reason).into())
                     }
+                    Error::Timer(timers::Error::Negative) => {
+                        client::ExitReason::Exception("bad_action_from_state_function".into())
+                    }
                     Error::Input(inputs::Error::Create(
                         ae_channels::funding::Error::IllegalInteger { .. },
                     )) => client::ExitReason::Exception("illegal_field".into()),
@@ -94,7 +97,12 @@ impl Driver {
                     _ => client::ExitReason::Local("service_failure".into()),
                 };
                 let deadline = self.deadline();
-                let _ = self.reports.terminate(reason, deadline).await;
+                // OTP does not call terminate for a failed init callback.
+                // Invalid initial timer terms fail before fsm_up/ack; negative
+                // numeric timers fail when OTP installs the action after ack.
+                if self.initialization.acknowledged() {
+                    let _ = self.reports.terminate(reason, deadline).await;
+                }
                 owned.shutdown().await;
                 Err(error)
             }

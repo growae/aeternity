@@ -3,6 +3,9 @@ use crate::channels::inputs;
 use ae_channels::startup::init::{self, CheckError, Ports};
 use ae_channels::{admission, options};
 
+mod start;
+pub use start::{Settings, StartError, Started};
+
 #[derive(Debug)]
 pub enum Fault {
     Route,

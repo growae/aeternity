@@ -20,12 +20,21 @@ pub struct Connect {
 pub enum Request {
     Connect(Box<Connect>),
     AdmittedConnect(Box<AdmittedConnect>),
+    FreshConnect(Box<FreshConnect>),
     Accept(Box<core::Responder>),
 }
 // Startup may acquire admission before option normalization and initial ledger
 // construction. Transfer that same admitted owner into the running service.
 pub struct AdmittedConnect {
     pub address: SocketAddr,
+    pub temporary: [u8; 32],
+    pub connecting: core::Connecting,
+    pub budget: Budget,
+}
+pub struct FreshConnect {
+    pub host: String,
+    pub port: num_bigint::BigInt,
+    pub connection: ae_channels::options::Connection,
     pub temporary: [u8; 32],
     pub connecting: core::Connecting,
     pub budget: Budget,
@@ -38,7 +47,9 @@ impl Start {
     pub(super) fn role(&self) -> Role {
         match self {
             Self::Accepted(opening) => opening.role(),
-            Self::Opening(Request::Connect(_) | Request::AdmittedConnect(_)) => Role::Initiator,
+            Self::Opening(
+                Request::Connect(_) | Request::AdmittedConnect(_) | Request::FreshConnect(_),
+            ) => Role::Initiator,
             Self::Opening(Request::Accept(_)) => Role::Responder,
         }
     }
@@ -47,15 +58,16 @@ impl Start {
             Self::Accepted(opening) => *opening.negotiation().chain_hash(),
             Self::Opening(Request::Connect(connect)) => connect.setup.chain_hash,
             Self::Opening(Request::AdmittedConnect(connect)) => connect.connecting.chain_hash(),
+            Self::Opening(Request::FreshConnect(connect)) => connect.connecting.chain_hash(),
             Self::Opening(Request::Accept(responder)) => responder.chain_hash(),
         }
     }
     pub(super) fn initial_state(&self) -> Option<&'static str> {
         match self {
             Self::Accepted(_) => None,
-            Self::Opening(Request::Connect(_) | Request::AdmittedConnect(_)) => {
-                Some("awaiting_connect")
-            }
+            Self::Opening(
+                Request::Connect(_) | Request::AdmittedConnect(_) | Request::FreshConnect(_),
+            ) => Some("awaiting_connect"),
             Self::Opening(Request::Accept(_)) => Some("awaiting_open"),
         }
     }
@@ -324,6 +336,32 @@ impl Driver {
             Request::AdmittedConnect(connect) => {
                 self.open_connection(owned, *connect).await?;
             }
+            Request::FreshConnect(connect) => {
+                let FreshConnect {
+                    host,
+                    port,
+                    connection,
+                    temporary,
+                    connecting,
+                    budget,
+                } = *connect;
+                self.inbox.events.limit(connecting.postponed_messages());
+                self.opening_ledger = Some(connecting.ledger());
+                let deadline = self.deadline();
+                owned.connecting = Some(Box::pin(async move {
+                    use num_traits::ToPrimitive;
+                    let port = port.to_u16().ok_or_else(|| {
+                        core::Error::Io(std::io::Error::new(
+                            std::io::ErrorKind::InvalidInput,
+                            "invalid channel connect port",
+                        ))
+                    })?;
+                    connecting
+                        .connect_to((host.as_str(), port), connection, budget, deadline)
+                        .await
+                }));
+                self.finish_connection(owned, temporary).await?;
+            }
             Request::Accept(responder) => {
                 owned.responder = Some(responder);
                 self.accept_channel(owned).await?;
@@ -444,6 +482,13 @@ impl Driver {
             budget,
             self.deadline(),
         )));
+        self.finish_connection(owned, temporary).await
+    }
+    async fn finish_connection(
+        &mut self,
+        owned: &mut Owned,
+        temporary: [u8; 32],
+    ) -> Result<(), Error> {
         owned.pending = Some(
             self.wait_opening(
                 State::AwaitingConnect,

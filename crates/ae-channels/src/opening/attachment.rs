@@ -89,11 +89,13 @@ impl AcceptedAttachment {
             .data
             .take()
             .expect("initialized before attachment reply");
-        let connection_options = crate::options::Connection::for_socket(
-            owner.lease.local_addr(),
-            noise::Role::Responder,
-            owner.lease.prologue(),
-        );
+        let connection_options = owner.connection_options.take().unwrap_or_else(|| {
+            crate::options::Connection::for_socket(
+                owner.lease.local_addr(),
+                noise::Role::Responder,
+                owner.lease.prologue(),
+            )
+        });
         Ok(Pending {
             first: Some(attached.first),
             checked: false,

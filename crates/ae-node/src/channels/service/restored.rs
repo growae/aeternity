@@ -80,6 +80,7 @@ impl runtime::Handle {
             result
         });
         Ok(Running {
+            initialization: None,
             publish: Some(service_publish),
             operation_timeout,
             handle,

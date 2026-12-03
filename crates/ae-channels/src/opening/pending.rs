@@ -132,6 +132,25 @@ impl Connecting {
         budget: Budget,
         deadline: Instant,
     ) -> Result<Pending, Error> {
+        let options = crate::options::Connection::for_socket(
+            address,
+            noise::Role::Initiator,
+            &self.config.prologue,
+        );
+        self.connect_to(address, options, budget, deadline).await
+    }
+    // Keep the original host/port/noise terms through opening and cache. Host
+    // resolution runs inside the owned connection operation, after FSM init.
+    pub async fn connect_to(
+        self,
+        address: impl tokio::net::ToSocketAddrs,
+        options: crate::options::Connection,
+        budget: Budget,
+        deadline: Instant,
+    ) -> Result<Pending, Error> {
+        crate::options::term_map(&options.terms())
+            .validate()
+            .map_err(|_| Error::Capacity)?;
         let Self {
             owner,
             config,
@@ -162,11 +181,7 @@ impl Connecting {
                 data,
                 postponed: VecDeque::new(),
                 role: noise::Role::Initiator,
-                connection_options: crate::options::Connection::for_socket(
-                    address,
-                    noise::Role::Initiator,
-                    &config.prologue,
-                ),
+                connection_options: options,
                 _listener: None,
                 _admission: owner,
             },

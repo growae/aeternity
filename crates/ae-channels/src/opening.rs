@@ -495,6 +495,7 @@ pub struct Responder {
     data: Option<Negotiation>,
     config: Config,
     initiator: routing::Initiator,
+    connection_options: Option<crate::options::Connection>,
 }
 impl Responder {
     pub fn listen(
@@ -550,7 +551,18 @@ impl Responder {
             data,
             config,
             initiator,
+            connection_options: None,
         })
+    }
+    pub fn with_connection_options(
+        mut self,
+        options: crate::options::Connection,
+    ) -> Result<Self, Error> {
+        crate::options::term_map(&options.terms())
+            .validate()
+            .map_err(|_| Error::Capacity)?;
+        self.connection_options = Some(options);
+        Ok(self)
     }
     pub fn local_addr(&self) -> SocketAddr {
         self.lease.local_addr()

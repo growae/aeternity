@@ -28,6 +28,12 @@ pub enum Error {
     Task,
 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum InitializationError {
+    Timeout,
+    Failed,
+    Unsupported,
+}
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Phase {
     Funding,
     Recovery,
@@ -79,12 +85,25 @@ impl Handle {
     }
 }
 pub struct Running {
+    pub(super) initialization: Option<super::initialization::Receipt>,
     publish: Option<watch::Sender<State>>,
     operation_timeout: Duration,
     pub handle: Handle,
     task: Option<JoinHandle<Result<updates::Outcome, Error>>>,
 }
 impl Running {
+    // This acknowledges initialization, not peer connectivity or funding. A
+    // failed receipt leaves finish available for the concrete terminal error.
+    pub async fn wait_initialized(&mut self, deadline: Instant) -> Result<(), InitializationError> {
+        let receipt = self
+            .initialization
+            .as_mut()
+            .ok_or(InitializationError::Unsupported)?;
+        receipt.wait(deadline).await.map_err(|e| match e {
+            super::initialization::Error::Timeout => InitializationError::Timeout,
+            super::initialization::Error::Failed => InitializationError::Failed,
+        })
+    }
     pub(super) fn publish_updates(&self, handle: updates::Handle) {
         self.publish
             .as_ref()
@@ -146,6 +165,14 @@ impl runtime::Handle {
         request: funding::opening::Request,
         config: Config,
     ) -> Result<(Running, client::Receiver), Error> {
+        self.start_channel_service_with_startup(request, config, None)
+    }
+    pub(super) fn start_channel_service_with_startup(
+        &self,
+        request: funding::opening::Request,
+        config: Config,
+        startup: Option<(tokio::sync::oneshot::Receiver<()>, Box<dyn Send>)>,
+    ) -> Result<(Running, client::Receiver), Error> {
         for timeout in [
             config.funding.operation_timeout,
             config.updates.operation_timeout,
@@ -160,8 +187,10 @@ impl runtime::Handle {
                 request,
                 config.funding,
                 config.updates.updates.execution.state.max_input_bytes,
+                startup,
             )
             .map_err(Error::Funding)?;
+        let initialization = Some(funding.initialization.clone());
         let (publish, state) = watch::channel(State {
             phase: Phase::Funding,
             updates: None,
@@ -194,6 +223,7 @@ impl runtime::Handle {
         });
         Ok((
             Running {
+                initialization,
                 publish: Some(service_publish),
                 operation_timeout,
                 handle,
