@@ -9,7 +9,7 @@ use ae_channels::{funding::pin::Policy, signing};
 use ae_execution::channels::state::{Signed, State};
 use ae_tx::channels::Update;
 use ae_types::{Hash256, Unsigned, work::Control};
-pub use chain::{Executed, Outcome};
+pub use chain::{Contract, Executed, Outcome};
 use std::sync::Arc;
 use tokio::time::{Instant, timeout_at};
 
@@ -39,6 +39,11 @@ pub enum Block {
 }
 pub enum Action {
     Prepare,
+    Contract {
+        request: Arc<Contract>,
+        actor: ae_types::AccountPublicKey,
+        dry_run: bool,
+    },
     Check {
         signed: Arc<Signed>,
         bounds: pin::Bounds,
@@ -76,6 +81,36 @@ impl runtime::Handle {
         ) {
             return Err(Error::Capacity);
         }
+        let contract_bytes = if let Action::Contract {
+            request, dry_run, ..
+        } = &action
+        {
+            if (*dry_run && !matches!(request.as_ref(), Contract::Call { .. }))
+                || input.updates.len() >= 1024
+                || !input
+                    .updates
+                    .iter()
+                    .all(|u| matches!(u, Update::Meta { .. }))
+            {
+                return Err(Error::Configuration);
+            }
+            request.input_bytes().ok_or(Error::Capacity)?
+        } else {
+            0
+        };
+        if contract_bytes > limits.transaction.rlp.max_input_bytes
+            || !execution::bounded_updates(
+                &input.updates,
+                &input.reserve,
+                limits
+                    .transaction
+                    .rlp
+                    .max_input_bytes
+                    .saturating_sub(contract_bytes),
+            )
+        {
+            return Err(Error::Capacity);
+        }
         let calls = input
             .updates
             .iter()
@@ -85,7 +120,8 @@ impl runtime::Handle {
                     Update::CreateContract { .. } | Update::CallContract { .. }
                 )
             })
-            .count();
+            .count()
+            + usize::from(matches!(&action, Action::Contract { .. }));
         let weight = limits
             .environment
             .vm_bytes
@@ -198,6 +234,16 @@ impl runtime::Handle {
                     }
                 }
                 let action = match &action {
+                    Action::Contract {
+                        request,
+                        actor,
+                        dry_run,
+                    } => chain::Action::Contract {
+                        request,
+                        actor: *actor,
+                        channel: input.channel,
+                        dry_run: *dry_run,
+                    },
                     Action::Prepare => chain::Action::Prepare {
                         channel: input.channel,
                     },

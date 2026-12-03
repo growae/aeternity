@@ -78,6 +78,7 @@ pub enum Reply {
     Done,
     History(client::HistorySnapshot),
     Prepared(round::Prepared),
+    DryRun(Box<ae_state::calls::Call>),
     Conflict,
 }
 struct Receipt {
@@ -123,6 +124,12 @@ pub(super) enum Kind {
         kind: ae_channels::unilateral::Kind,
         options: ae_channels::unilateral::Options,
         block: updates::Block,
+    },
+    Contract {
+        request: Arc<updates::Contract>,
+        metadata: Arc<[Update]>,
+        block: updates::Block,
+        dry_run: bool,
     },
     Update {
         updates: Arc<[Update]>,
@@ -329,6 +336,37 @@ impl Commands {
                 mpsc::error::TrySendError::Closed(_) => CommandError::Closed,
             })?;
         Ok(Ticket(Some(rx)))
+    }
+    pub fn contract(
+        &self,
+        request: Arc<updates::Contract>,
+        metadata: Arc<[Update]>,
+        block: updates::Block,
+        dry_run: bool,
+        deadline: Instant,
+    ) -> Result<Ticket, CommandError> {
+        let bytes = request.input_bytes().ok_or(CommandError::Capacity)?;
+        if bytes > 1 << 20
+            || metadata.len() >= 1024
+            || !metadata.iter().all(|u| matches!(u, Update::Meta { .. }))
+            || !execution::bounded_updates(&metadata, &0.into(), (1 << 20) - bytes)
+            || (dry_run && !matches!(request.as_ref(), updates::Contract::Call { .. }))
+        {
+            return Err(CommandError::Capacity);
+        }
+        if let updates::Block::Policy(policy) = &block {
+            policy.normalize().map_err(|_| CommandError::Capacity)?;
+        }
+        self.command(
+            Kind::Contract {
+                request,
+                metadata,
+                block,
+                dry_run,
+            },
+            (2 << 20) + 32768 + self.call_bytes,
+            deadline,
+        )
     }
     pub fn update(
         &self,
@@ -1247,14 +1285,33 @@ impl Driver {
                                 .map_err(|e| CommandError::Round(Box::new(e)));
                             Self::answer(command, result);
                         }
-                        Kind::Update { updates, block } => match state.local_update() {
+                        Kind::Update { .. } | Kind::Contract { .. } => match state.local_update() {
                             flow::LocalUpdate::Begin => {
-                                let result = self
-                                    .session
-                                    .prepare(updates.clone(), block.clone(), deadline)
-                                    .await
-                                    .map(Reply::Prepared)
-                                    .map_err(|e| CommandError::Round(Box::new(e)));
+                                let result = match &command.kind {
+                                    Kind::Update { updates, block } => self
+                                        .session
+                                        .prepare(updates.clone(), block.clone(), deadline)
+                                        .await
+                                        .map(Reply::Prepared),
+                                    Kind::Contract {
+                                        request,
+                                        metadata,
+                                        block,
+                                        dry_run,
+                                    } => {
+                                        self.session
+                                            .contract(
+                                                request.clone(),
+                                                metadata.clone(),
+                                                block.clone(),
+                                                *dry_run,
+                                                deadline,
+                                            )
+                                            .await
+                                    }
+                                    _ => unreachable!(),
+                                }
+                                .map_err(|e| CommandError::Round(Box::new(e)));
                                 // Reply acceptance precedes the retained signing send.
                                 Self::answer(command, result);
                             }

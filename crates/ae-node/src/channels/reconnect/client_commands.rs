@@ -137,7 +137,8 @@ impl Session {
                 .history_snapshot(query)
                 .map(Reply::History)
                 .map_err(|e| CommandError::Client(Box::new(e))),
-            Kind::Update { .. }
+            Kind::Contract { .. }
+            | Kind::Update { .. }
             | Kind::Adjustment(_)
             | Kind::Mutual { .. }
             | Kind::ForceProgress { .. }

@@ -1,5 +1,7 @@
 use super::*;
 use ae_channels::noise::Role;
+#[path = "returning/contracts.rs"]
+mod contracts;
 #[path = "returning/messages.rs"]
 mod messages;
 

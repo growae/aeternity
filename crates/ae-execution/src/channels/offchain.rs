@@ -45,6 +45,25 @@ fn tokens<A: NodeWriter, C: NodeReader>(
     trees.accounts.enter(&a).map_err(|e| error(e.into()))?;
     Ok(())
 }
+// The client accepts signed ABI integers. Preserve the native amount/account/
+// contract checks before comparing that integer, including negative values.
+pub fn prepare_call<A: NodeWriter + Clone, C: NodeWriter + Clone>(
+    caller: AccountPublicKey,
+    contract: [u8; 32],
+    amount: &Unsigned,
+    abi_version: &num_bigint::BigInt,
+    trees: &Trees<A, C>,
+    reserve: &Unsigned,
+) -> Result<(Trees<A, C>, Contract), TxError<A, C>> {
+    let mut next = trees.clone();
+    tokens(&mut next, caller, amount, Some(reserve))?;
+    tokens(&mut next, AccountPublicKey(contract), amount, None)?;
+    let loaded = channel::load(contract, &next)?;
+    if abi_version != &num_bigint::BigInt::from(loaded.version.abi) {
+        return Err(native(Term::Atom("wrong_abi_version")));
+    }
+    Ok((next, loaded))
+}
 // The caller owns publication. Both VM changes and preliminary amount moves
 // remain staged until the complete update has returned successfully.
 #[allow(clippy::too_many_arguments)]
@@ -153,8 +172,15 @@ pub fn apply<A: NodeWriter + Clone, C: NodeWriter + Clone, O: MapOrder>(
             call_data,
             call_stack,
         } => {
-            tokens(&mut next, *caller, amount, Some(reserve))?;
-            tokens(&mut next, AccountPublicKey(*contract), amount, None)?;
+            let (prepared, loaded) = prepare_call(
+                *caller,
+                *contract,
+                amount,
+                &num_bigint::BigInt::from_bytes_be(num_bigint::Sign::Plus, abi_version.as_bytes()),
+                &next,
+                reserve,
+            )?;
+            next = prepared;
             let call = Call::new(
                 Id::new(IdTag::Account, caller.0),
                 round.clone(),
@@ -163,10 +189,6 @@ pub fn apply<A: NodeWriter + Clone, C: NodeWriter + Clone, O: MapOrder>(
                 round.clone(),
                 gas_price.clone(),
             );
-            let loaded = channel::load(*contract, &next)?;
-            if abi_version != &u64::from(loaded.version.abi).into() {
-                return Err(native(Term::Atom("wrong_abi_version")));
-            }
             let mut tx = ContractTransaction::new(
                 call.caller,
                 ContractOperation::Call {

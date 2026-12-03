@@ -1,0 +1,947 @@
+{
+  "calls": [
+    {
+      "protocol": 3,
+      "missing": false,
+      "result": "wrong_abi_version",
+      "abi": "-1",
+      "amount": "0",
+      "vm": 4
+    },
+    {
+      "protocol": 3,
+      "missing": true,
+      "result": "not_present",
+      "abi": "-1",
+      "amount": "0",
+      "vm": 4
+    },
+    {
+      "protocol": 3,
+      "missing": false,
+      "result": "insufficient_balance",
+      "abi": "-1",
+      "amount": "18446744073709551616",
+      "vm": 4
+    },
+    {
+      "protocol": 3,
+      "missing": true,
+      "result": "insufficient_balance",
+      "abi": "-1",
+      "amount": "18446744073709551616",
+      "vm": 4
+    },
+    {
+      "protocol": 3,
+      "missing": false,
+      "result": "wrong_abi_version",
+      "abi": "0",
+      "amount": "0",
+      "vm": 4
+    },
+    {
+      "protocol": 3,
+      "missing": true,
+      "result": "not_present",
+      "abi": "0",
+      "amount": "0",
+      "vm": 4
+    },
+    {
+      "protocol": 3,
+      "missing": false,
+      "result": "insufficient_balance",
+      "abi": "0",
+      "amount": "18446744073709551616",
+      "vm": 4
+    },
+    {
+      "protocol": 3,
+      "missing": true,
+      "result": "insufficient_balance",
+      "abi": "0",
+      "amount": "18446744073709551616",
+      "vm": 4
+    },
+    {
+      "protocol": 3,
+      "missing": false,
+      "result": "wrong_abi_version",
+      "abi": "65539",
+      "amount": "0",
+      "vm": 4
+    },
+    {
+      "protocol": 3,
+      "missing": true,
+      "result": "not_present",
+      "abi": "65539",
+      "amount": "0",
+      "vm": 4
+    },
+    {
+      "protocol": 3,
+      "missing": false,
+      "result": "insufficient_balance",
+      "abi": "65539",
+      "amount": "18446744073709551616",
+      "vm": 4
+    },
+    {
+      "protocol": 3,
+      "missing": true,
+      "result": "insufficient_balance",
+      "abi": "65539",
+      "amount": "18446744073709551616",
+      "vm": 4
+    },
+    {
+      "protocol": 3,
+      "missing": false,
+      "result": "wrong_abi_version",
+      "abi": "18446744073709551619",
+      "amount": "0",
+      "vm": 4
+    },
+    {
+      "protocol": 3,
+      "missing": true,
+      "result": "not_present",
+      "abi": "18446744073709551619",
+      "amount": "0",
+      "vm": 4
+    },
+    {
+      "protocol": 3,
+      "missing": false,
+      "result": "insufficient_balance",
+      "abi": "18446744073709551619",
+      "amount": "18446744073709551616",
+      "vm": 4
+    },
+    {
+      "protocol": 3,
+      "missing": true,
+      "result": "insufficient_balance",
+      "abi": "18446744073709551619",
+      "amount": "18446744073709551616",
+      "vm": 4
+    },
+    {
+      "protocol": 4,
+      "missing": false,
+      "result": "wrong_abi_version",
+      "abi": "-1",
+      "amount": "0",
+      "vm": 6
+    },
+    {
+      "protocol": 4,
+      "missing": true,
+      "result": "not_present",
+      "abi": "-1",
+      "amount": "0",
+      "vm": 6
+    },
+    {
+      "protocol": 4,
+      "missing": false,
+      "result": "insufficient_balance",
+      "abi": "-1",
+      "amount": "18446744073709551616",
+      "vm": 6
+    },
+    {
+      "protocol": 4,
+      "missing": true,
+      "result": "insufficient_balance",
+      "abi": "-1",
+      "amount": "18446744073709551616",
+      "vm": 6
+    },
+    {
+      "protocol": 4,
+      "missing": false,
+      "result": "wrong_abi_version",
+      "abi": "0",
+      "amount": "0",
+      "vm": 6
+    },
+    {
+      "protocol": 4,
+      "missing": true,
+      "result": "not_present",
+      "abi": "0",
+      "amount": "0",
+      "vm": 6
+    },
+    {
+      "protocol": 4,
+      "missing": false,
+      "result": "insufficient_balance",
+      "abi": "0",
+      "amount": "18446744073709551616",
+      "vm": 6
+    },
+    {
+      "protocol": 4,
+      "missing": true,
+      "result": "insufficient_balance",
+      "abi": "0",
+      "amount": "18446744073709551616",
+      "vm": 6
+    },
+    {
+      "protocol": 4,
+      "missing": false,
+      "result": "wrong_abi_version",
+      "abi": "65539",
+      "amount": "0",
+      "vm": 6
+    },
+    {
+      "protocol": 4,
+      "missing": true,
+      "result": "not_present",
+      "abi": "65539",
+      "amount": "0",
+      "vm": 6
+    },
+    {
+      "protocol": 4,
+      "missing": false,
+      "result": "insufficient_balance",
+      "abi": "65539",
+      "amount": "18446744073709551616",
+      "vm": 6
+    },
+    {
+      "protocol": 4,
+      "missing": true,
+      "result": "insufficient_balance",
+      "abi": "65539",
+      "amount": "18446744073709551616",
+      "vm": 6
+    },
+    {
+      "protocol": 4,
+      "missing": false,
+      "result": "wrong_abi_version",
+      "abi": "18446744073709551619",
+      "amount": "0",
+      "vm": 6
+    },
+    {
+      "protocol": 4,
+      "missing": true,
+      "result": "not_present",
+      "abi": "18446744073709551619",
+      "amount": "0",
+      "vm": 6
+    },
+    {
+      "protocol": 4,
+      "missing": false,
+      "result": "insufficient_balance",
+      "abi": "18446744073709551619",
+      "amount": "18446744073709551616",
+      "vm": 6
+    },
+    {
+      "protocol": 4,
+      "missing": true,
+      "result": "insufficient_balance",
+      "abi": "18446744073709551619",
+      "amount": "18446744073709551616",
+      "vm": 6
+    },
+    {
+      "protocol": 4,
+      "missing": false,
+      "result": "wrong_abi_version",
+      "abi": "-1",
+      "amount": "0",
+      "vm": 5
+    },
+    {
+      "protocol": 4,
+      "missing": true,
+      "result": "not_present",
+      "abi": "-1",
+      "amount": "0",
+      "vm": 5
+    },
+    {
+      "protocol": 4,
+      "missing": false,
+      "result": "insufficient_balance",
+      "abi": "-1",
+      "amount": "18446744073709551616",
+      "vm": 5
+    },
+    {
+      "protocol": 4,
+      "missing": true,
+      "result": "insufficient_balance",
+      "abi": "-1",
+      "amount": "18446744073709551616",
+      "vm": 5
+    },
+    {
+      "protocol": 4,
+      "missing": false,
+      "result": "wrong_abi_version",
+      "abi": "0",
+      "amount": "0",
+      "vm": 5
+    },
+    {
+      "protocol": 4,
+      "missing": true,
+      "result": "not_present",
+      "abi": "0",
+      "amount": "0",
+      "vm": 5
+    },
+    {
+      "protocol": 4,
+      "missing": false,
+      "result": "insufficient_balance",
+      "abi": "0",
+      "amount": "18446744073709551616",
+      "vm": 5
+    },
+    {
+      "protocol": 4,
+      "missing": true,
+      "result": "insufficient_balance",
+      "abi": "0",
+      "amount": "18446744073709551616",
+      "vm": 5
+    },
+    {
+      "protocol": 4,
+      "missing": false,
+      "result": "wrong_abi_version",
+      "abi": "65539",
+      "amount": "0",
+      "vm": 5
+    },
+    {
+      "protocol": 4,
+      "missing": true,
+      "result": "not_present",
+      "abi": "65539",
+      "amount": "0",
+      "vm": 5
+    },
+    {
+      "protocol": 4,
+      "missing": false,
+      "result": "insufficient_balance",
+      "abi": "65539",
+      "amount": "18446744073709551616",
+      "vm": 5
+    },
+    {
+      "protocol": 4,
+      "missing": true,
+      "result": "insufficient_balance",
+      "abi": "65539",
+      "amount": "18446744073709551616",
+      "vm": 5
+    },
+    {
+      "protocol": 4,
+      "missing": false,
+      "result": "wrong_abi_version",
+      "abi": "18446744073709551619",
+      "amount": "0",
+      "vm": 5
+    },
+    {
+      "protocol": 4,
+      "missing": true,
+      "result": "not_present",
+      "abi": "18446744073709551619",
+      "amount": "0",
+      "vm": 5
+    },
+    {
+      "protocol": 4,
+      "missing": false,
+      "result": "insufficient_balance",
+      "abi": "18446744073709551619",
+      "amount": "18446744073709551616",
+      "vm": 5
+    },
+    {
+      "protocol": 4,
+      "missing": true,
+      "result": "insufficient_balance",
+      "abi": "18446744073709551619",
+      "amount": "18446744073709551616",
+      "vm": 5
+    },
+    {
+      "protocol": 5,
+      "missing": false,
+      "result": "wrong_abi_version",
+      "abi": "-1",
+      "amount": "0",
+      "vm": 7
+    },
+    {
+      "protocol": 5,
+      "missing": true,
+      "result": "not_present",
+      "abi": "-1",
+      "amount": "0",
+      "vm": 7
+    },
+    {
+      "protocol": 5,
+      "missing": false,
+      "result": "insufficient_balance",
+      "abi": "-1",
+      "amount": "18446744073709551616",
+      "vm": 7
+    },
+    {
+      "protocol": 5,
+      "missing": true,
+      "result": "insufficient_balance",
+      "abi": "-1",
+      "amount": "18446744073709551616",
+      "vm": 7
+    },
+    {
+      "protocol": 5,
+      "missing": false,
+      "result": "wrong_abi_version",
+      "abi": "0",
+      "amount": "0",
+      "vm": 7
+    },
+    {
+      "protocol": 5,
+      "missing": true,
+      "result": "not_present",
+      "abi": "0",
+      "amount": "0",
+      "vm": 7
+    },
+    {
+      "protocol": 5,
+      "missing": false,
+      "result": "insufficient_balance",
+      "abi": "0",
+      "amount": "18446744073709551616",
+      "vm": 7
+    },
+    {
+      "protocol": 5,
+      "missing": true,
+      "result": "insufficient_balance",
+      "abi": "0",
+      "amount": "18446744073709551616",
+      "vm": 7
+    },
+    {
+      "protocol": 5,
+      "missing": false,
+      "result": "wrong_abi_version",
+      "abi": "65539",
+      "amount": "0",
+      "vm": 7
+    },
+    {
+      "protocol": 5,
+      "missing": true,
+      "result": "not_present",
+      "abi": "65539",
+      "amount": "0",
+      "vm": 7
+    },
+    {
+      "protocol": 5,
+      "missing": false,
+      "result": "insufficient_balance",
+      "abi": "65539",
+      "amount": "18446744073709551616",
+      "vm": 7
+    },
+    {
+      "protocol": 5,
+      "missing": true,
+      "result": "insufficient_balance",
+      "abi": "65539",
+      "amount": "18446744073709551616",
+      "vm": 7
+    },
+    {
+      "protocol": 5,
+      "missing": false,
+      "result": "wrong_abi_version",
+      "abi": "18446744073709551619",
+      "amount": "0",
+      "vm": 7
+    },
+    {
+      "protocol": 5,
+      "missing": true,
+      "result": "not_present",
+      "abi": "18446744073709551619",
+      "amount": "0",
+      "vm": 7
+    },
+    {
+      "protocol": 5,
+      "missing": false,
+      "result": "insufficient_balance",
+      "abi": "18446744073709551619",
+      "amount": "18446744073709551616",
+      "vm": 7
+    },
+    {
+      "protocol": 5,
+      "missing": true,
+      "result": "insufficient_balance",
+      "abi": "18446744073709551619",
+      "amount": "18446744073709551616",
+      "vm": 7
+    },
+    {
+      "protocol": 6,
+      "missing": false,
+      "result": "wrong_abi_version",
+      "abi": "-1",
+      "amount": "0",
+      "vm": 8
+    },
+    {
+      "protocol": 6,
+      "missing": true,
+      "result": "not_present",
+      "abi": "-1",
+      "amount": "0",
+      "vm": 8
+    },
+    {
+      "protocol": 6,
+      "missing": false,
+      "result": "insufficient_balance",
+      "abi": "-1",
+      "amount": "18446744073709551616",
+      "vm": 8
+    },
+    {
+      "protocol": 6,
+      "missing": true,
+      "result": "insufficient_balance",
+      "abi": "-1",
+      "amount": "18446744073709551616",
+      "vm": 8
+    },
+    {
+      "protocol": 6,
+      "missing": false,
+      "result": "wrong_abi_version",
+      "abi": "0",
+      "amount": "0",
+      "vm": 8
+    },
+    {
+      "protocol": 6,
+      "missing": true,
+      "result": "not_present",
+      "abi": "0",
+      "amount": "0",
+      "vm": 8
+    },
+    {
+      "protocol": 6,
+      "missing": false,
+      "result": "insufficient_balance",
+      "abi": "0",
+      "amount": "18446744073709551616",
+      "vm": 8
+    },
+    {
+      "protocol": 6,
+      "missing": true,
+      "result": "insufficient_balance",
+      "abi": "0",
+      "amount": "18446744073709551616",
+      "vm": 8
+    },
+    {
+      "protocol": 6,
+      "missing": false,
+      "result": "wrong_abi_version",
+      "abi": "65539",
+      "amount": "0",
+      "vm": 8
+    },
+    {
+      "protocol": 6,
+      "missing": true,
+      "result": "not_present",
+      "abi": "65539",
+      "amount": "0",
+      "vm": 8
+    },
+    {
+      "protocol": 6,
+      "missing": false,
+      "result": "insufficient_balance",
+      "abi": "65539",
+      "amount": "18446744073709551616",
+      "vm": 8
+    },
+    {
+      "protocol": 6,
+      "missing": true,
+      "result": "insufficient_balance",
+      "abi": "65539",
+      "amount": "18446744073709551616",
+      "vm": 8
+    },
+    {
+      "protocol": 6,
+      "missing": false,
+      "result": "wrong_abi_version",
+      "abi": "18446744073709551619",
+      "amount": "0",
+      "vm": 8
+    },
+    {
+      "protocol": 6,
+      "missing": true,
+      "result": "not_present",
+      "abi": "18446744073709551619",
+      "amount": "0",
+      "vm": 8
+    },
+    {
+      "protocol": 6,
+      "missing": false,
+      "result": "insufficient_balance",
+      "abi": "18446744073709551619",
+      "amount": "18446744073709551616",
+      "vm": 8
+    },
+    {
+      "protocol": 6,
+      "missing": true,
+      "result": "insufficient_balance",
+      "abi": "18446744073709551619",
+      "amount": "18446744073709551616",
+      "vm": 8
+    },
+    {
+      "protocol": 7,
+      "missing": false,
+      "result": "wrong_abi_version",
+      "abi": "-1",
+      "amount": "0",
+      "vm": 8
+    },
+    {
+      "protocol": 7,
+      "missing": true,
+      "result": "not_present",
+      "abi": "-1",
+      "amount": "0",
+      "vm": 8
+    },
+    {
+      "protocol": 7,
+      "missing": false,
+      "result": "insufficient_balance",
+      "abi": "-1",
+      "amount": "18446744073709551616",
+      "vm": 8
+    },
+    {
+      "protocol": 7,
+      "missing": true,
+      "result": "insufficient_balance",
+      "abi": "-1",
+      "amount": "18446744073709551616",
+      "vm": 8
+    },
+    {
+      "protocol": 7,
+      "missing": false,
+      "result": "wrong_abi_version",
+      "abi": "0",
+      "amount": "0",
+      "vm": 8
+    },
+    {
+      "protocol": 7,
+      "missing": true,
+      "result": "not_present",
+      "abi": "0",
+      "amount": "0",
+      "vm": 8
+    },
+    {
+      "protocol": 7,
+      "missing": false,
+      "result": "insufficient_balance",
+      "abi": "0",
+      "amount": "18446744073709551616",
+      "vm": 8
+    },
+    {
+      "protocol": 7,
+      "missing": true,
+      "result": "insufficient_balance",
+      "abi": "0",
+      "amount": "18446744073709551616",
+      "vm": 8
+    },
+    {
+      "protocol": 7,
+      "missing": false,
+      "result": "wrong_abi_version",
+      "abi": "65539",
+      "amount": "0",
+      "vm": 8
+    },
+    {
+      "protocol": 7,
+      "missing": true,
+      "result": "not_present",
+      "abi": "65539",
+      "amount": "0",
+      "vm": 8
+    },
+    {
+      "protocol": 7,
+      "missing": false,
+      "result": "insufficient_balance",
+      "abi": "65539",
+      "amount": "18446744073709551616",
+      "vm": 8
+    },
+    {
+      "protocol": 7,
+      "missing": true,
+      "result": "insufficient_balance",
+      "abi": "65539",
+      "amount": "18446744073709551616",
+      "vm": 8
+    },
+    {
+      "protocol": 7,
+      "missing": false,
+      "result": "wrong_abi_version",
+      "abi": "18446744073709551619",
+      "amount": "0",
+      "vm": 8
+    },
+    {
+      "protocol": 7,
+      "missing": true,
+      "result": "not_present",
+      "abi": "18446744073709551619",
+      "amount": "0",
+      "vm": 8
+    },
+    {
+      "protocol": 7,
+      "missing": false,
+      "result": "insufficient_balance",
+      "abi": "18446744073709551619",
+      "amount": "18446744073709551616",
+      "vm": 8
+    },
+    {
+      "protocol": 7,
+      "missing": true,
+      "result": "insufficient_balance",
+      "abi": "18446744073709551619",
+      "amount": "18446744073709551616",
+      "vm": 8
+    },
+    {
+      "protocol": 8,
+      "missing": false,
+      "result": "wrong_abi_version",
+      "abi": "-1",
+      "amount": "0",
+      "vm": 8
+    },
+    {
+      "protocol": 8,
+      "missing": true,
+      "result": "not_present",
+      "abi": "-1",
+      "amount": "0",
+      "vm": 8
+    },
+    {
+      "protocol": 8,
+      "missing": false,
+      "result": "insufficient_balance",
+      "abi": "-1",
+      "amount": "18446744073709551616",
+      "vm": 8
+    },
+    {
+      "protocol": 8,
+      "missing": true,
+      "result": "insufficient_balance",
+      "abi": "-1",
+      "amount": "18446744073709551616",
+      "vm": 8
+    },
+    {
+      "protocol": 8,
+      "missing": false,
+      "result": "wrong_abi_version",
+      "abi": "0",
+      "amount": "0",
+      "vm": 8
+    },
+    {
+      "protocol": 8,
+      "missing": true,
+      "result": "not_present",
+      "abi": "0",
+      "amount": "0",
+      "vm": 8
+    },
+    {
+      "protocol": 8,
+      "missing": false,
+      "result": "insufficient_balance",
+      "abi": "0",
+      "amount": "18446744073709551616",
+      "vm": 8
+    },
+    {
+      "protocol": 8,
+      "missing": true,
+      "result": "insufficient_balance",
+      "abi": "0",
+      "amount": "18446744073709551616",
+      "vm": 8
+    },
+    {
+      "protocol": 8,
+      "missing": false,
+      "result": "wrong_abi_version",
+      "abi": "65539",
+      "amount": "0",
+      "vm": 8
+    },
+    {
+      "protocol": 8,
+      "missing": true,
+      "result": "not_present",
+      "abi": "65539",
+      "amount": "0",
+      "vm": 8
+    },
+    {
+      "protocol": 8,
+      "missing": false,
+      "result": "insufficient_balance",
+      "abi": "65539",
+      "amount": "18446744073709551616",
+      "vm": 8
+    },
+    {
+      "protocol": 8,
+      "missing": true,
+      "result": "insufficient_balance",
+      "abi": "65539",
+      "amount": "18446744073709551616",
+      "vm": 8
+    },
+    {
+      "protocol": 8,
+      "missing": false,
+      "result": "wrong_abi_version",
+      "abi": "18446744073709551619",
+      "amount": "0",
+      "vm": 8
+    },
+    {
+      "protocol": 8,
+      "missing": true,
+      "result": "not_present",
+      "abi": "18446744073709551619",
+      "amount": "0",
+      "vm": 8
+    },
+    {
+      "protocol": 8,
+      "missing": false,
+      "result": "insufficient_balance",
+      "abi": "18446744073709551619",
+      "amount": "18446744073709551616",
+      "vm": 8
+    },
+    {
+      "protocol": 8,
+      "missing": true,
+      "result": "insufficient_balance",
+      "abi": "18446744073709551619",
+      "amount": "18446744073709551616",
+      "vm": 8
+    }
+  ],
+  "wrappers": [
+    {
+      "result": "function_clause",
+      "amount": -1,
+      "method": "upd_create_contract"
+    },
+    {
+      "result": "ok",
+      "amount": 0,
+      "method": "upd_create_contract"
+    },
+    {
+      "result": "ok",
+      "amount": 1,
+      "method": "upd_create_contract"
+    },
+    {
+      "result": "function_clause",
+      "amount": -1,
+      "method": "upd_call_contract"
+    },
+    {
+      "result": "ok",
+      "amount": 0,
+      "method": "upd_call_contract"
+    },
+    {
+      "result": "ok",
+      "amount": 1,
+      "method": "upd_call_contract"
+    },
+    {
+      "result": "function_clause",
+      "amount": -1,
+      "method": "dry_run_contract"
+    },
+    {
+      "result": "ok",
+      "amount": 0,
+      "method": "dry_run_contract"
+    },
+    {
+      "result": "ok",
+      "amount": 1,
+      "method": "dry_run_contract"
+    }
+  ]
+}

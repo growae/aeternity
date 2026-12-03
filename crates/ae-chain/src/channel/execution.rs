@@ -18,6 +18,8 @@ use ae_types::{Hash256, Unsigned, work::Control};
 use ae_vm_fate::maps::MapOrder;
 
 pub use super::environment::Limits as EnvironmentLimits;
+mod contract;
+pub use contract::Contract;
 #[derive(Debug, Clone, Copy)]
 pub struct Limits {
     pub environment: EnvironmentLimits,
@@ -67,6 +69,27 @@ fn failure<A, C>(error: state::Error<A, C>) -> Error {
         E::Transport(e) => E::Transport(e),
         E::Rlp(e) => E::Rlp(e),
         E::Execution(error) => {
+            // aesc_fsm:process_update_error unwraps off_chain_update_error;
+            // plain native error atoms are returned to the client unchanged.
+            let caught = match error.as_ref() {
+                transactions::Error::Channel(e) => match e.as_ref() {
+                    ae_execution::channels::Error::Native(
+                        ae_execution::channels::NativeFailure::OffchainUpdate(reason),
+                    ) => Some(*reason),
+                    _ => None,
+                },
+                transactions::Error::Contract(e) => match e.as_ref() {
+                    ae_execution::contracts::Error::NativeException(e) => match &e.reason {
+                        ae_vm_fate::native::Term::Atom(reason) => Some(*reason),
+                        _ => None,
+                    },
+                    _ => None,
+                },
+                _ => None,
+            };
+            if let Some(tag) = caught {
+                return Error::Rejected(Some(transactions::reasons::Reason { tag, tuple: false }));
+            }
             let reason = transactions::reasons::transaction(&error);
             let failure = transactions::batch::Failure::Transaction(error);
             return if failure.is_operational() {
@@ -99,6 +122,12 @@ pub struct Applied {
 #[derive(Clone, Copy)]
 pub enum Action<'a> {
     Apply(&'a Signed),
+    Contract {
+        request: &'a Contract,
+        actor: ae_types::AccountPublicKey,
+        channel: [u8; 32],
+        dry_run: bool,
+    },
     Prepare {
         channel: [u8; 32],
     },
@@ -121,6 +150,12 @@ pub enum Outcome {
         signed: Box<Signed>,
         calls: Vec<Option<ae_state::calls::Call>>,
     },
+    ContractPrepared {
+        signed: Box<Signed>,
+        calls: Vec<Option<ae_state::calls::Call>>,
+        updates: Vec<Update>,
+    },
+    DryRun(Box<ae_state::calls::Call>),
     Checked,
 }
 #[derive(Debug)]
@@ -168,6 +203,18 @@ impl<O: MapOrder> Runner<'_, O> {
         view: &View<S>,
         request: Request<'_>,
     ) -> Result<Executed, Error> {
+        if let Action::Contract {
+            request: contract,
+            dry_run,
+            ..
+        } = request.action
+            && (contract
+                .input_bytes()
+                .is_none_or(|n| n > self.limits.transaction.rlp.max_input_bytes)
+                || (dry_run && !matches!(contract, Contract::Call { .. })))
+        {
+            return Err(Error::Operational);
+        }
         self.execution.with_config(|base| {
             let control = Control::combine(base.control, self.control);
             if control.as_ref().is_some_and(|c| c.check().is_err()) {
@@ -251,16 +298,7 @@ impl<O: MapOrder> Runner<'_, O> {
                             let (transaction, calls) = state
                                 .make_update(request.updates, channel, context.protocol, &execution)
                                 .map_err(failure)?;
-                            let mut retained = 0usize;
-                            for call in calls.iter().flatten() {
-                                let bytes = call
-                                    .serialize()
-                                    .map_err(|e| Error::State(Box::new(state::Error::Call(e))))?;
-                                retained = retained
-                                    .checked_add(bytes.len())
-                                    .filter(|n| *n <= self.limits.state.max_input_bytes)
-                                    .ok_or(Error::Operational)?;
-                            }
+                            bounded_calls(&calls, self.limits.state.max_input_bytes)?;
                             let signed = Signed::new(
                                 ae_tx::Transaction::new(ae_tx::TransactionLeaf::Channel(Box::new(
                                     transaction,
@@ -270,6 +308,59 @@ impl<O: MapOrder> Runner<'_, O> {
                             Outcome::Prepared {
                                 signed: Box::new(signed),
                                 calls,
+                            }
+                        }
+                        Action::Contract {
+                            request: contract,
+                            actor,
+                            channel,
+                            dry_run,
+                        } => {
+                            if !request
+                                .updates
+                                .iter()
+                                .all(|u| matches!(u, Update::Meta { .. }))
+                            {
+                                return Err(Error::Operational);
+                            }
+                            let mut updates = Vec::with_capacity(request.updates.len() + 1);
+                            updates.push(contract.update(actor, &state, request.reserve)?);
+                            updates.extend_from_slice(request.updates);
+                            let (transaction, calls) = state
+                                .make_update(&updates, channel, context.protocol, &execution)
+                                .map_err(failure)?;
+                            bounded_calls(&calls, self.limits.state.max_input_bytes)?;
+                            let signed = Signed::new(
+                                ae_tx::Transaction::new(ae_tx::TransactionLeaf::Channel(Box::new(
+                                    transaction,
+                                ))),
+                                vec![],
+                            );
+                            if dry_run {
+                                let Contract::Call { contract, .. } = contract else {
+                                    return Err(Error::Operational);
+                                };
+                                // Original dry_run prepares, then applies the same update
+                                // a second time with signatures disabled on a copied state.
+                                state
+                                    .set_signed(signed, &updates, false, &execution)
+                                    .map_err(failure)?;
+                                let (round, _) = state.latest_signed().map_err(failure)?;
+                                let call = state
+                                    .contract_call(*contract, actor, &round)
+                                    .map_err(failure)?
+                                    .ok_or(Error::NativeException)?;
+                                bounded_calls(
+                                    &[Some(call.clone())],
+                                    self.limits.state.max_input_bytes,
+                                )?;
+                                Outcome::DryRun(Box::new(call))
+                            } else {
+                                Outcome::ContractPrepared {
+                                    signed: Box::new(signed),
+                                    calls,
+                                    updates,
+                                }
                             }
                         }
                         Action::Check { signed, channel } => {
@@ -298,4 +389,18 @@ impl<O: MapOrder> Runner<'_, O> {
             )
         })
     }
+}
+
+fn bounded_calls(calls: &[Option<ae_state::calls::Call>], maximum: usize) -> Result<(), Error> {
+    let mut retained = 0usize;
+    for call in calls.iter().flatten() {
+        let bytes = call
+            .serialize()
+            .map_err(|e| Error::State(Box::new(state::Error::Call(e))))?;
+        retained = retained
+            .checked_add(bytes.len())
+            .filter(|n| *n <= maximum)
+            .ok_or(Error::Operational)?;
+    }
+    Ok(())
 }

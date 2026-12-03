@@ -582,7 +582,7 @@ impl Session {
         if self.phase() != Phase::Open {
             return Err(Error::Phase);
         }
-        let mut input = self.input(updates, block);
+        let input = self.input(updates, block);
         let result = self
             .parent
             .execute_channel_update(
@@ -597,9 +597,63 @@ impl Session {
         let updates::Outcome::Prepared { signed, calls } = result.outcome else {
             return Err(Error::Phase);
         };
+        self.retain_preparation(input, signed, calls, result.block, deadline)
+            .await
+    }
+    pub async fn contract(
+        &mut self,
+        request: Arc<updates::Contract>,
+        metadata: Arc<[Update]>,
+        block: updates::Block,
+        dry_run: bool,
+        deadline: Instant,
+    ) -> Result<super::update_service::Reply, Error> {
+        self.check(deadline)?;
+        if self.phase() != Phase::Open {
+            return Err(Error::Phase);
+        }
+        let mut input = self.input(metadata, block);
+        let result = self
+            .parent
+            .execute_channel_update(
+                self.genesis,
+                input.clone(),
+                updates::Action::Contract {
+                    request,
+                    actor: self.me,
+                    dry_run,
+                },
+                self.config.execution,
+                deadline,
+            )
+            .await
+            .map_err(|e| Error::Execution(Box::new(e)))?;
+        match result.outcome {
+            updates::Outcome::DryRun(call) => Ok(super::update_service::Reply::DryRun(call)),
+            updates::Outcome::ContractPrepared {
+                signed,
+                calls,
+                updates,
+            } => {
+                input.updates = updates.into();
+                self.retain_preparation(input, signed, calls, result.block, deadline)
+                    .await
+                    .map(super::update_service::Reply::Prepared)
+            }
+            _ => Err(Error::Phase),
+        }
+    }
+    async fn retain_preparation(
+        &mut self,
+        mut input: updates::Input,
+        signed: Box<Signed>,
+        calls: Vec<Option<ae_state::calls::Call>>,
+        selected: Hash256,
+        deadline: Instant,
+    ) -> Result<Prepared, Error> {
         let hash = match input.block {
             updates::Block::Hash(hash) => hash,
-            updates::Block::Policy(_) => result.block,
+            updates::Block::Policy(_) => selected,
         };
         input.block = updates::Block::Hash(hash);
         let request = signing::Request::new(signing::Tag::Update, &signed, &input.updates, hash.0)

@@ -216,6 +216,41 @@ impl Session {
                     _ => return Err(Error::Unsupported(method)),
                 }
             }
+            (M::CreateContract | M::CallContract | M::DryRun, [A::Options(options)]) => {
+                let get = |name| options.get(name).ok_or(Error::Report);
+                let contract = if method == M::CreateContract {
+                    let Some(deposit) = unsigned(get("deposit")?) else {
+                        // The native public wrapper guard throws; JSON-RPC catches
+                        // it as no_reply rather than submitting a mutation.
+                        return Ok(Outcome::NoReply);
+                    };
+                    updates::Contract::Create {
+                        vm_version: integer(get("vm_version")?)?,
+                        abi_version: integer(get("abi_version")?)?,
+                        code: binary(get("code")?)?,
+                        deposit,
+                        call_data: binary(get("call_data")?)?,
+                    }
+                } else {
+                    let Some(amount) = unsigned(get("amount")?) else {
+                        return Ok(Outcome::NoReply);
+                    };
+                    updates::Contract::Call {
+                        contract: key(get("contract")?)?,
+                        abi_version: integer(get("abi_version")?)?,
+                        amount,
+                        call_data: binary(get("call_data")?)?,
+                    }
+                };
+                let metadata = metadata(options)?;
+                commands.contract(
+                    Arc::new(contract),
+                    metadata.into(),
+                    self.block(options)?,
+                    method == M::DryRun,
+                    deadline,
+                )
+            }
             (M::Transfer, [from, to, amount, A::Options(options)]) => {
                 let Some(amount) = unsigned(amount) else {
                     return Ok(rejected("negative_amount"));
@@ -225,18 +260,8 @@ impl Session {
                     to: AccountPublicKey(key(to)?),
                     amount,
                 }];
-                if let Some(A::List(meta)) = options.get("meta") {
-                    for item in meta {
-                        let A::Binary(data) = item else {
-                            return Err(Error::Report);
-                        };
-                        updates.push(Update::Meta { data: data.clone() });
-                    }
-                }
-                let block = match options.get("block_hash") {
-                    Some(value) => updates::Block::Hash(Hash256(key(value)?)),
-                    None => updates::Block::Policy(self.pin()?),
-                };
+                updates.extend(metadata(options)?);
+                let block = self.block(options)?;
                 commands.update(updates.into(), block, deadline)
             }
             // These require the raw-default and recovery coordinators. Do not
@@ -256,7 +281,13 @@ impl Session {
                 Outcome::Reply(message)
             }
             Reply::Done | Reply::Prepared(_) => Outcome::NoReply,
-            Reply::Conflict => rejected("conflict"),
+            // Native race detection acknowledges the command, then reports
+            // the conflict through the channel's retained notification stream.
+            Reply::Conflict => Outcome::NoReply,
+            Reply::DryRun(call) => {
+                let (_, value) = reports::query(query::Reply::ContractCall(call))?;
+                response("dry_run", "call_contract", value)
+            }
             Reply::History(history) => {
                 let bytes = match history.json(self.maximum) {
                     Ok(b) => b,
@@ -290,6 +321,15 @@ impl Session {
             }
         })
     }
+    fn block(
+        &self,
+        options: &std::collections::BTreeMap<&'static str, A>,
+    ) -> Result<updates::Block, Error> {
+        Ok(match options.get("block_hash") {
+            Some(value) => updates::Block::Hash(Hash256(key(value)?)),
+            None => updates::Block::Policy(self.pin()?),
+        })
+    }
     fn pin(&self) -> Result<ae_channels::funding::pin::Policy, Error> {
         use ae_channels::options::Value as T;
         let Some(T::Tuple(items)) = self.options.get("block_hash_delta") else {
@@ -310,6 +350,28 @@ impl Session {
             }),
             _ => Err(Error::Report),
         }
+    }
+}
+fn metadata(options: &std::collections::BTreeMap<&'static str, A>) -> Result<Vec<Update>, Error> {
+    match options.get("meta") {
+        None => Ok(vec![]),
+        Some(A::List(meta)) => meta
+            .iter()
+            .map(|item| binary(item).map(|data| Update::Meta { data }))
+            .collect(),
+        _ => Err(Error::Report),
+    }
+}
+fn binary(argument: &A) -> Result<Vec<u8>, Error> {
+    match argument {
+        A::Binary(b) => Ok(b.clone()),
+        _ => Err(Error::Report),
+    }
+}
+fn integer(argument: &A) -> Result<num_bigint::BigInt, Error> {
+    match argument {
+        A::Integer(n) => Ok(n.clone()),
+        _ => Err(Error::Report),
     }
 }
 fn key(argument: &A) -> Result<[u8; 32], Error> {
@@ -339,6 +401,22 @@ fn response(action: &str, tag: &str, payload: Value) -> Outcome {
     Outcome::Reply(message)
 }
 fn command_error(error: CommandError) -> Outcome {
+    if let CommandError::Round(error) = &error
+        && let crate::channels::update_session::Error::Execution(error) = error.as_ref()
+        && let updates::Error::Execution(crate::channels::execution::Error::Execution(error)) =
+            error.as_ref()
+    {
+        use ae_chain::channel::execution::Error as E;
+        match error {
+            E::Rejected(Some(reason)) if !reason.tuple => return rejected(reason.tag),
+            E::State(error) => {
+                if let ae_execution::channels::state::Error::Rejected(reason) = error.as_ref() {
+                    return rejected(reason);
+                }
+            }
+            _ => (),
+        }
+    }
     rejected(match error {
         CommandError::NotReady => "not_ready",
         CommandError::UnknownRequest => "unknown_request",

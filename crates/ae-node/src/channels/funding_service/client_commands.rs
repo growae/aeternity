@@ -261,7 +261,8 @@ impl Driver {
         }
         let request = match &command.kind {
             Kind::History(_) => early::Call::History,
-            Kind::Update { .. }
+            Kind::Contract { .. }
+            | Kind::Update { .. }
             | Kind::Adjustment(_)
             | Kind::Mutual { .. }
             | Kind::ForceProgress { .. }
