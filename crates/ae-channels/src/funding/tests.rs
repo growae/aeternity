@@ -302,3 +302,107 @@ fn creation_uses_retained_ledger_hash_after_wire_terms_change() {
         Some(93.into())
     );
 }
+
+#[test]
+fn original_create_dependency_boundaries_and_iterated_pool_reads_match() {
+    use super::Error;
+    let rows: Vec<Value> = serde_json::from_str(include_str!(
+        "../../tests/fixtures/erlang_channel_create_inputs.json"
+    ))
+    .unwrap();
+    assert_eq!(rows.len(), 288);
+    let mut compared = 0;
+    for row in rows.iter().filter(|r| r["block"] == "valid") {
+        compared += 1;
+        let negotiation = Negotiation::new(setup(), Role::Initiator).unwrap();
+        let options = RawOptions {
+            nonce: row["options"]
+                .get("nonce")
+                .map(|v| v.as_i64().unwrap().into()),
+            fee: row["options"]
+                .get("fee")
+                .map(|v| v.as_i64().unwrap().into()),
+            gas_price: row["options"]
+                .get("gas_price")
+                .map(|v| v.as_i64().unwrap().into()),
+        };
+        let context = Context {
+            current_protocol: Protocol::Salus,
+            pinned_protocol: Protocol::Salus,
+            current_height: 50.into(),
+            pinned_height: 50.into(),
+            block_hash: key(4),
+            minimum_miner_gas_price: 2_000_000.into(),
+        };
+        let mut events = vec![];
+        let started = prepare_raw(
+            &negotiation,
+            &options,
+            &context,
+            |_| {
+                events.push("account");
+                match row["account"].as_str().unwrap() {
+                    "missing" => Err(Error::AccountUnavailable),
+                    "ga" => Ok(NextNonce::Generalized),
+                    other => {
+                        events.push("nonce");
+                        if other == "nonce_error" {
+                            Err(Error::NonceUnavailable)
+                        } else {
+                            Ok(NextNonce::Basic(8.into()))
+                        }
+                    }
+                }
+            },
+            Default::default(),
+        );
+        let mut price_failed = false;
+        let result = (|| {
+            let mut progress = started?;
+            loop {
+                progress = match progress {
+                    CreateProgress::Complete(request) => return Ok(request),
+                    CreateProgress::Price(pricing) => {
+                        events.push("price");
+                        if row["pool"] == "price_error" {
+                            price_failed = true;
+                            return Err(Error::NonceUnavailable);
+                        }
+                        pricing.resume(&2_000_000.into())?
+                    }
+                };
+            }
+        })();
+        let expected_events: Vec<_> = row["events"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|e| e.as_str().unwrap())
+            .filter(|e| !matches!(*e, "pin" | "load"))
+            .collect();
+        assert_eq!(events, expected_events, "{row}");
+        let error = match result {
+            Ok(request) => {
+                assert_eq!(row["result"]["ok"], true);
+                assert_eq!(
+                    hex::encode(request.transaction().transaction().encode()),
+                    row["result"]["transaction"]
+                );
+                assert_eq!(hex::encode(request.block_hash()), row["result"]["hash"]);
+                continue;
+            }
+            Err(_) if price_failed => serde_json::json!("pool_price_unavailable"),
+            Err(Error::AccountUnavailable) => serde_json::json!(["badmatch", "none"]),
+            Err(Error::NonceUnavailable) => serde_json::json!(["badmatch", ["error", "not_found"]]),
+            Err(Error::TooLowFee) => serde_json::json!("too_low_fee"),
+            Err(Error::IllegalInteger { field, value }) => {
+                let v: Value = serde_json::from_str(&value.to_string()).unwrap();
+                serde_json::json!(["illegal_field", field, "int", v, "int", v])
+            }
+            Err(error) => panic!("{row}: {error:?}"),
+        };
+        assert_eq!(row["result"]["ok"], false);
+        assert_eq!(error, row["result"]["reason"], "{row}");
+    }
+    assert_eq!(compared, 96);
+}

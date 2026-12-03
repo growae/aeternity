@@ -1,4 +1,6 @@
 use super::*;
+#[path = "funding/inputs.rs"]
+mod inputs;
 use ae_channels::{
     admission::Admission,
     codec,
@@ -49,17 +51,17 @@ async fn own_locked(funding: &mut Funding, transaction: Hash256, channel: [u8; 3
 
 #[tokio::test]
 async fn funding_owns_real_admission_watcher_depth_and_postponed_peer_lock() {
-    run(false, false).await;
+    run(false, false, None).await;
 }
 #[tokio::test]
 async fn rejected_funding_stays_unbroadcast_and_does_not_install_initiator_watch() {
-    run(true, false).await;
+    run(true, false, None).await;
 }
 #[tokio::test]
 async fn funding_event_timeout_is_distinct_from_caller_deadline_and_cannot_restart() {
-    run(false, true).await;
+    run(false, true, None).await;
 }
-async fn run(reject: bool, expire: bool) {
+async fn run(reject: bool, expire: bool, input_case: Option<bool>) {
     let lab = Lab::new();
     lab.write("alloc.json", serde_json::to_vec(&json!({
         api::encode(ApiType::AccountPubkey,payer().public_key().as_ref()):1_000_000_000_000_000_000u64,
@@ -76,7 +78,7 @@ async fn run(reject: bool, expire: bool) {
     ready(&mut handle).await;
     mine(&handle, Kind::Key).await;
     let pinned = db.view().unwrap().canonical_key(1).unwrap().unwrap();
-    let setup = Setup {
+    let mut setup = Setup {
         chain_hash: genesis.0,
         minimum_depth: Preference {
             strategy: Some(Strategy::TxFee),
@@ -92,6 +94,9 @@ async fn run(reject: bool, expire: bool) {
             lock_period: 2.into(),
         },
     };
+    if input_case == Some(true) {
+        setup.terms.initiator = [201; 32];
+    }
     let admission = Admission::new(4, 4);
     let router = Router::new(Default::default()).unwrap();
     let budget = Budget::new(8 << 20, 8 << 20).unwrap();
@@ -109,7 +114,7 @@ async fn run(reject: bool, expire: bool) {
     .unwrap();
     let responder = opening::Responder::listen(
         "127.0.0.1:0".parse().unwrap(),
-        Initiator::Exact(payer().public_key().0),
+        Initiator::Exact(setup.terms.initiator),
         setup.clone(),
         &admission,
         &manager.handle(),
@@ -139,6 +144,13 @@ async fn run(reject: bool, expire: bool) {
     );
     let initiator = initiator.unwrap();
     let responder = responder.unwrap();
+    if let Some(missing) = input_case {
+        inputs::run(&handle, &initiator, missing).await;
+        tokio::join!(initiator.shutdown(), responder.shutdown());
+        manager.shutdown().await;
+        assert!(running.shutdown().await.unwrap().status().joined);
+        return;
+    }
     // A responder's opening config has an empty prologue; its shared listener
     // owns the effective Noise setting that must survive cached recovery.
     assert_eq!(

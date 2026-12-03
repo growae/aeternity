@@ -123,7 +123,44 @@ pub fn create_raw(
     next_nonce: impl FnOnce(AccountPublicKey) -> Result<NextNonce, Error>,
     limits: Limits,
 ) -> Result<CreateRequest, Error> {
-    let terms = negotiation.terms().ok_or(Error::WrongPhase)?;
+    let mut progress = prepare_raw(negotiation, options, context, next_nonce, limits)?;
+    loop {
+        progress = match progress {
+            CreateProgress::Complete(request) => return Ok(*request),
+            CreateProgress::Price(pricing) => pricing.resume(&context.minimum_miner_gas_price)?,
+        };
+    }
+}
+
+// Each Price step follows construction of that iteration's transaction. The
+// node supplies a fresh bounded pool read, including with an explicit gas price:
+// Erlang eagerly evaluates maps:get's default expression in min_tx_fee.
+pub enum CreateProgress {
+    Complete(Box<CreateRequest>),
+    Price(Box<CreatePricing>),
+}
+struct CreateBuilder {
+    terms: opening::Terms,
+    nonce: BigInt,
+    state_hash: [u8; 32],
+    context: Context,
+    limits: Limits,
+}
+pub struct CreatePricing {
+    builder: CreateBuilder,
+    gas_price: Option<BigInt>,
+    preset: Option<Transaction>,
+    candidate: Transaction,
+    remaining: u8,
+}
+pub fn prepare_raw(
+    negotiation: &opening::Negotiation,
+    options: &RawOptions,
+    context: &Context,
+    next_nonce: impl FnOnce(AccountPublicKey) -> Result<NextNonce, Error>,
+    limits: Limits,
+) -> Result<CreateProgress, Error> {
+    let terms = negotiation.terms().ok_or(Error::WrongPhase)?.clone();
     let nonce = match &options.nonce {
         Some(n) => {
             raw::check(n, limits)?;
@@ -146,22 +183,51 @@ pub fn create_raw(
         limits.check(value)?;
     }
     let state_hash = negotiation.ledger().hash().0;
-    let build = |fee: BigInt| -> Result<Transaction, Error> {
-        raw::check(&fee, limits)?;
+    let builder = CreateBuilder {
+        terms,
+        nonce,
+        state_hash,
+        context: context.clone(),
+        limits,
+    };
+    let preset = options
+        .fee
+        .as_ref()
+        .map(|fee| builder.build(fee.clone()))
+        .transpose()?;
+    if options.gas_price.is_none()
+        && let Some(transaction) = preset
+    {
+        return builder
+            .finish(transaction)
+            .map(|r| CreateProgress::Complete(Box::new(r)));
+    }
+    let candidate = builder.build(0.into())?;
+    Ok(CreateProgress::Price(Box::new(CreatePricing {
+        builder,
+        gas_price: options.gas_price.clone(),
+        preset,
+        candidate,
+        remaining: 5,
+    })))
+}
+impl CreateBuilder {
+    fn build(&self, fee: BigInt) -> Result<Transaction, Error> {
+        raw::check(&fee, self.limits)?;
         // The native constructor serializes in field order. Do not reject a
         // supplied negative nonce before a preceding deposit or fee field.
-        let responder_amount = raw::unsigned(&terms.responder_amount, "responder_amount")?;
+        let responder_amount = raw::unsigned(&self.terms.responder_amount, "responder_amount")?;
         let fee = raw::unsigned(&fee, "fee")?;
-        let nonce = raw::unsigned(&nonce, "nonce")?;
+        let nonce = raw::unsigned(&self.nonce, "nonce")?;
         let tx = ChannelTransaction::new(
             Operation::Create {
-                initiator: AccountPublicKey(terms.initiator),
-                initiator_amount: terms.initiator_amount.clone(),
-                responder: AccountPublicKey(terms.responder),
+                initiator: AccountPublicKey(self.terms.initiator),
+                initiator_amount: self.terms.initiator_amount.clone(),
+                responder: AccountPublicKey(self.terms.responder),
                 responder_amount,
-                reserve: terms.channel_reserve.clone(),
-                lock_period: terms.lock_period.clone(),
-                delegates: if context.current_protocol < Protocol::Iris {
+                reserve: self.terms.channel_reserve.clone(),
+                lock_period: self.terms.lock_period.clone(),
+                delegates: if self.context.current_protocol < Protocol::Iris {
                     CreateDelegates::Shared(vec![])
                 } else {
                     CreateDelegates::Separate {
@@ -169,7 +235,7 @@ pub fn create_raw(
                         responder: vec![],
                     }
                 },
-                state_hash,
+                state_hash: self.state_hash,
             },
             nonce,
             fee,
@@ -177,20 +243,61 @@ pub fn create_raw(
             Default::default(),
         )
         .map_err(Error::Transaction)?;
-        if tx.wire_size() > limits.transaction_bytes {
+        if tx.wire_size() > self.limits.transaction_bytes {
             return Err(Error::Capacity);
         }
         Ok(Transaction::new(TransactionLeaf::Channel(Box::new(tx))))
-    };
-    let transaction = raw::priced(options, context, limits, build)?;
-    let transaction = SignedTransaction::new(transaction, vec![]);
-    if transaction.encode().len() > limits.transaction_bytes {
-        return Err(Error::Capacity);
     }
-    Ok(CreateRequest {
-        transaction,
-        block_hash: context.block_hash,
-    })
+    fn finish(self, transaction: Transaction) -> Result<CreateRequest, Error> {
+        check_fee(&transaction, &self.context)?;
+        let transaction = SignedTransaction::new(transaction, vec![]);
+        if transaction.encode().len() > self.limits.transaction_bytes {
+            return Err(Error::Capacity);
+        }
+        Ok(CreateRequest {
+            transaction,
+            block_hash: self.context.block_hash,
+        })
+    }
+}
+impl CreatePricing {
+    pub fn resume(mut self, pool_price: &Unsigned) -> Result<CreateProgress, Error> {
+        let price = self.gas_price.clone().unwrap_or_else(|| {
+            number(pool_price).max(
+                self.builder
+                    .context
+                    .current_protocol
+                    .minimum_gas_price()
+                    .into(),
+            )
+        });
+        raw::check(&price, self.builder.limits)?;
+        let fee = self
+            .candidate
+            .view()
+            .pricing(
+                &self.builder.context.current_height,
+                self.builder.context.current_protocol,
+            )
+            .fee_gas
+            * price;
+        if fee <= number(self.candidate.view().fee()) {
+            let transaction = match self.preset {
+                Some(tx) if tx.view().fee() > self.candidate.view().fee() => tx,
+                _ => self.candidate,
+            };
+            return self
+                .builder
+                .finish(transaction)
+                .map(|r| CreateProgress::Complete(Box::new(r)));
+        }
+        if self.remaining == 1 {
+            return Err(Error::CouldNotComputeFee);
+        }
+        self.remaining -= 1;
+        self.candidate = self.builder.build(fee)?;
+        Ok(CreateProgress::Price(Box::new(self)))
+    }
 }
 
 pub(crate) fn check_fee(transaction: &Transaction, context: &Context) -> Result<(), Error> {

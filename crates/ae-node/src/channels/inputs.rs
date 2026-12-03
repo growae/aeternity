@@ -10,6 +10,8 @@ use ae_types::{AccountPublicKey, Hash256, Unsigned};
 use std::sync::Arc;
 use tokio::time::{Instant, timeout_at};
 
+mod create;
+
 #[derive(Debug)]
 pub enum Error {
     Timeout,
@@ -97,6 +99,24 @@ impl runtime::Handle {
         limits: Limits,
         deadline: Instant,
     ) -> Result<bool, Error> {
+        match self
+            .channel_account(genesis, account, limits, deadline)
+            .await
+        {
+            Ok(_) => Ok(true),
+            Err(Error::Read(preparation::Error::Account(
+                ae_chain::account::Error::AccountNotFound,
+            ))) => Ok(false),
+            Err(error) => Err(error),
+        }
+    }
+    async fn channel_account(
+        &self,
+        genesis: [u8; 32],
+        account: AccountPublicKey,
+        limits: Limits,
+        deadline: Instant,
+    ) -> Result<ae_state::accounts::Account, Error> {
         if deadline <= Instant::now() {
             return Err(Error::Timeout);
         }
@@ -127,19 +147,13 @@ impl runtime::Handle {
                 if view.identity() != &bound.identity {
                     return Err(Error::Node(watch::Error::Unavailable));
                 }
-                match preparation::Reader::new(&view, limits.reads)
+                preparation::Reader::new(&view, limits.reads)
                     .map_err(Error::Read)?
                     .account(account)
-                {
-                    Ok(_) => Ok(true),
-                    Err(preparation::Error::Account(ae_chain::account::Error::AccountNotFound)) => {
-                        Ok(false)
-                    }
-                    Err(error) => Err(Error::Read(error)),
-                }
+                    .map_err(Error::Read)
             })
             .map_err(|e| Error::Node(watch::Error::Importer(e)))?;
-        let exists = timeout_at(deadline, pending.wait())
+        let captured = timeout_at(deadline, pending.wait())
             .await
             .map_err(|_| Error::Timeout)?
             .map_err(|e| Error::Node(watch::Error::Importer(e)))??;
@@ -147,7 +161,7 @@ impl runtime::Handle {
         if deadline <= Instant::now() {
             return Err(Error::Timeout);
         }
-        Ok(exists)
+        Ok(captured)
     }
     pub async fn prepare_channel_create(
         &self,
@@ -165,44 +179,6 @@ impl runtime::Handle {
             deadline,
         )
         .await
-    }
-    pub async fn prepare_channel_create_raw(
-        &self,
-        opening: &Accepted,
-        options: &funding::RawOptions,
-        policy: &funding::pin::Policy,
-        limits: Limits,
-        deadline: Instant,
-    ) -> Result<funding::CreateRequest, Error> {
-        if deadline <= Instant::now() {
-            return Err(Error::Timeout);
-        }
-        if opening.role() != Role::Initiator {
-            return Err(Error::Create(funding::Error::WrongRole));
-        }
-        let captured = self
-            .capture_channel_inputs(
-                Capture {
-                    genesis: *opening.negotiation().chain_hash(),
-                    owner: AccountPublicKey(opening.negotiation().parameters().initiator),
-                    need_nonce: options.nonce.is_none(),
-                    need_price: options.gas_price.is_none()
-                        && options.fee.as_ref().is_none_or(|fee| *fee != 0.into()),
-                    block: updates::Block::Policy(policy.clone()),
-                    channel: None,
-                },
-                limits,
-                deadline,
-            )
-            .await?;
-        opening
-            .create_raw_request(
-                options,
-                &captured.context,
-                |_| captured.nonce.ok_or(funding::Error::NonceUnavailable),
-                limits.create,
-            )
-            .map_err(Error::Create)
     }
     pub(super) async fn capture_channel_inputs(
         &self,
