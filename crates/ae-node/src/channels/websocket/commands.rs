@@ -1,0 +1,363 @@
+use super::*;
+use crate::channels::{
+    registry,
+    update_service::{CommandError, Reply, Ticket},
+    updates,
+};
+use ae_channels::{
+    jsonrpc::{Action, Argument as A, Invocation, Method as M, Outcome},
+    query, signing,
+};
+use ae_codec::api::{self, ApiType};
+use ae_execution::channels::state::ProofKey;
+use ae_tx::channels::Update;
+use ae_types::{AccountPublicKey, Hash256, Unsigned};
+use num_bigint::Sign;
+use serde_json::{Map, json};
+
+pub(super) struct Session {
+    actor: registry::Resident,
+    pub client: client::Receiver,
+    channel: Option<String>,
+    options: ae_channels::options::Map,
+    maximum: usize,
+    query_bytes: usize,
+}
+impl Session {
+    pub fn new(started: startup::fresh::Started, maximum: usize, query_bytes: usize) -> Self {
+        Self {
+            actor: started.actor,
+            client: started.client,
+            channel: None,
+            options: started.options,
+            maximum,
+            query_bytes,
+        }
+    }
+    pub fn report(
+        &mut self,
+        report: &ae_channels::client::Report<client::Payload>,
+    ) -> Result<Option<Value>, Error> {
+        if let Some(channel) = report.channel {
+            let id = api::encode(ApiType::Channel, &channel);
+            if self.channel.as_ref().is_some_and(|old| old != &id) {
+                return Err(Error::ChannelChanged);
+            }
+            self.channel = Some(id);
+        }
+        // An ordinary formatter failure drops this report, as sc_ws_api does.
+        Ok(reports::message(report)
+            .ok()
+            .flatten()
+            .map(|message| jsonrpc::notify(&message, self.channel.as_deref())))
+    }
+    pub async fn frame(&mut self, bytes: &[u8], config: &Config) -> Result<Option<Value>, Error> {
+        let requests = jsonrpc::unpack(
+            bytes,
+            ae_codec::jsx::Limits {
+                bytes: config.input_bytes,
+                string_bytes: config.input_bytes,
+                ..Default::default()
+            },
+        )
+        .map_err(|_| Error::Capacity)?;
+        let Some(requests) = requests else {
+            return Ok(None);
+        };
+        let mut results = Vec::with_capacity(requests.len());
+        let mut used = 0usize;
+        for request in &requests {
+            let result = match jsonrpc::decode(request) {
+                Action::Reply(message) => Outcome::Reply(message),
+                Action::Error(error) => Outcome::Error(error),
+                Action::NoReply => Outcome::NoReply,
+                Action::Invoke(invocation) => {
+                    self.invoke(
+                        invocation,
+                        request,
+                        Instant::now() + config.operation_timeout,
+                    )
+                    .await?
+                }
+            };
+            // Bound retained batch output before accumulating another query.
+            if let Outcome::Reply(message) = &result {
+                used = used.saturating_add(
+                    serde_json::to_vec(&jsonrpc::notify(message, self.channel.as_deref()))
+                        .map_err(|_| Error::Report)?
+                        .len(),
+                );
+            }
+            used = used.saturating_add(256);
+            if used > self.maximum {
+                return Err(Error::Capacity);
+            }
+            results.push(result);
+        }
+        Ok(jsonrpc::finish(
+            &requests,
+            &results,
+            self.channel.as_deref(),
+        ))
+    }
+    async fn invoke(
+        &mut self,
+        invocation: Invocation,
+        request: &Map<String, Value>,
+        deadline: Instant,
+    ) -> Result<Outcome, Error> {
+        let method = invocation.method;
+        let args = invocation.arguments;
+        let commands = self.actor.handle().commands();
+        let mut keys = None;
+        let ticket = match (method, args.as_slice()) {
+            (M::Stop, []) => {
+                self.actor.stop();
+                while matches!(
+                    self.actor.status(),
+                    registry::Status::Running | registry::Status::Handoff
+                ) {
+                    self.actor
+                        .changed(deadline)
+                        .await
+                        .map_err(|_| Error::Timeout)?;
+                }
+                return Ok(Outcome::NoReply);
+            }
+            (M::History, _) => {
+                let params = request.get("params").ok_or(Error::Report)?;
+                let query =
+                    client::HistoryQuery::from_params(params).map_err(|_| Error::Capacity)?;
+                commands.history(query, deadline)
+            }
+            (M::PruneCalls, []) => commands.prune_local_calls(deadline),
+            (M::Leave, []) => commands.leave(deadline),
+            (M::Balances, [A::List(accounts)]) => {
+                let accounts = accounts
+                    .iter()
+                    .map(key)
+                    .map(|k| k.map(AccountPublicKey))
+                    .collect::<Result<Vec<_>, _>>()?;
+                keys = Some(accounts.clone());
+                commands.query(
+                    query::Request::Balances(accounts),
+                    self.query_bytes,
+                    deadline,
+                )
+            }
+            (M::OffchainState, []) => {
+                commands.query(query::Request::OffchainState, self.query_bytes, deadline)
+            }
+            (M::Contract, [contract]) => commands.query(
+                query::Request::Contract(key(contract)?),
+                self.query_bytes,
+                deadline,
+            ),
+            (M::ContractCall, [contract, caller, round]) => {
+                let Some(round) = unsigned(round) else {
+                    return Ok(rejected("call_not_found"));
+                };
+                commands.query(
+                    query::Request::ContractCall {
+                        contract: key(contract)?,
+                        caller: AccountPublicKey(key(caller)?),
+                        round,
+                    },
+                    self.query_bytes,
+                    deadline,
+                )
+            }
+            (M::Poi, [A::List(items)]) => {
+                let items = items
+                    .iter()
+                    .map(|item| match item {
+                        A::Tuple(pair) => match pair.as_slice() {
+                            [A::Atom("account"), k] => {
+                                Ok(ProofKey::Account(AccountPublicKey(key(k)?)))
+                            }
+                            [A::Atom("contract"), k] => Ok(ProofKey::Contract(key(k)?)),
+                            _ => Err(Error::Report),
+                        },
+                        _ => Err(Error::Report),
+                    })
+                    .collect::<Result<Vec<_>, _>>()?;
+                commands.query(query::Request::Poi(items), self.query_bytes, deadline)
+            }
+            (M::Signature, [A::Atom(name), signed]) => {
+                let Some(tag) = signing::Tag::ALL
+                    .into_iter()
+                    .find(|tag| tag.name() == *name)
+                else {
+                    return Err(Error::Unsupported(method));
+                };
+                match signed {
+                    A::Signed(tx) => commands.submit_signature(tag, *tx.clone(), deadline),
+                    A::Tuple(parts) => match parts.as_slice() {
+                        [A::Atom("error"), A::Json(Value::Number(code))] => {
+                            let code = code
+                                .as_u64()
+                                .and_then(|n| u16::try_from(n).ok())
+                                .ok_or(Error::Unsupported(method))?;
+                            commands.reject_signature(tag, code, deadline)
+                        }
+                        _ => return Err(Error::Unsupported(method)),
+                    },
+                    _ => return Err(Error::Unsupported(method)),
+                }
+            }
+            (M::Transfer, [from, to, amount, A::Options(options)]) => {
+                let Some(amount) = unsigned(amount) else {
+                    return Ok(rejected("negative_amount"));
+                };
+                let mut updates = vec![Update::Transfer {
+                    from: AccountPublicKey(key(from)?),
+                    to: AccountPublicKey(key(to)?),
+                    amount,
+                }];
+                if let Some(A::List(meta)) = options.get("meta") {
+                    for item in meta {
+                        let A::Binary(data) = item else {
+                            return Err(Error::Report);
+                        };
+                        updates.push(Update::Meta { data: data.clone() });
+                    }
+                }
+                let block = match options.get("block_hash") {
+                    Some(value) => updates::Block::Hash(Hash256(key(value)?)),
+                    None => updates::Block::Policy(self.pin()?),
+                };
+                commands.update(updates.into(), block, deadline)
+            }
+            // These require the raw-default and recovery coordinators. Do not
+            // acknowledge an unexecuted mutation with JSON-RPC's implicit ok.
+            _ => return Err(Error::Unsupported(method)),
+        };
+        let reply = match wait(ticket, deadline).await {
+            Ok(reply) => reply,
+            Err(CommandError::Capacity) => return Err(Error::Capacity),
+            Err(CommandError::Timeout) => return Err(Error::Timeout),
+            Err(error) => return Ok(command_error(error)),
+        };
+        Ok(match reply {
+            Reply::Done if method == M::PruneCalls => {
+                let mut message = jsonrpc::Message::new("calls_pruned", None, None);
+                message.reply = true;
+                Outcome::Reply(message)
+            }
+            Reply::Done | Reply::Prepared(_) => Outcome::NoReply,
+            Reply::Conflict => rejected("conflict"),
+            Reply::History(history) => {
+                let bytes = match history.json(self.maximum) {
+                    Ok(b) => b,
+                    Err(_) => return Ok(Outcome::NoReply),
+                };
+                response(
+                    "history",
+                    "fetch",
+                    serde_json::from_slice(&bytes).map_err(|_| Error::Report)?,
+                )
+            }
+            Reply::Query(query::Reply::Balances(values)) => {
+                // Original frontend joins requested keys against the returned
+                // balance list, retaining its multiplicity and ordering.
+                let mut output = Vec::new();
+                for key in keys.unwrap_or_default() {
+                    for (account, balance) in &values {
+                        if key == *account {
+                            if output.len() >= self.maximum / 256 {
+                                return Err(Error::Capacity);
+                            }
+                            output.push(json!({"account":api::encode(ApiType::AccountPubkey,&key.0),"balance":reports::number(balance)}));
+                        }
+                    }
+                }
+                response("get", "balances", json!(output))
+            }
+            Reply::Query(reply) => {
+                let (tag, value) = reports::query(reply)?;
+                response("get", tag, value)
+            }
+        })
+    }
+    fn pin(&self) -> Result<ae_channels::funding::pin::Policy, Error> {
+        use ae_channels::options::Value as T;
+        let Some(T::Tuple(items)) = self.options.get("block_hash_delta") else {
+            return Ok(Default::default());
+        };
+        match items.as_slice() {
+            [
+                T::Atom(tag),
+                T::Integer(older),
+                T::Integer(newer),
+                T::Integer(pick),
+            ] if tag == "bh_delta" => Ok(ae_channels::funding::pin::Policy {
+                not_older_than: Unsigned::from_decimal(&older.to_string())
+                    .map_err(|_| Error::Report)?,
+                not_newer_than: Unsigned::from_decimal(&newer.to_string())
+                    .map_err(|_| Error::Report)?,
+                pick: pick.clone(),
+            }),
+            _ => Err(Error::Report),
+        }
+    }
+}
+fn key(argument: &A) -> Result<[u8; 32], Error> {
+    match argument {
+        A::Binary(b) => b.as_slice().try_into().map_err(|_| Error::Report),
+        _ => Err(Error::Report),
+    }
+}
+fn unsigned(argument: &A) -> Option<Unsigned> {
+    match argument {
+        A::Integer(n) if n.sign() != Sign::Minus => Unsigned::from_decimal(&n.to_string()).ok(),
+        _ => None,
+    }
+}
+async fn wait(
+    ticket: Result<Ticket, CommandError>,
+    deadline: Instant,
+) -> Result<Reply, CommandError> {
+    ticket?.wait(deadline).await
+}
+fn rejected(reason: &str) -> Outcome {
+    Outcome::Error(jsonrpc::Error::atom(reason))
+}
+fn response(action: &str, tag: &str, payload: Value) -> Outcome {
+    let mut message = jsonrpc::Message::new(action, Some(tag), Some(payload));
+    message.reply = true;
+    Outcome::Reply(message)
+}
+fn command_error(error: CommandError) -> Outcome {
+    rejected(match error {
+        CommandError::NotReady => "not_ready",
+        CommandError::UnknownRequest => "unknown_request",
+        CommandError::Query(query::Error::NotFound) => "not_found",
+        CommandError::Query(query::Error::CallNotFound) => "call_not_found",
+        CommandError::Query(query::Error::InvalidArguments) => "invalid_arguments",
+        _ => "internal_error",
+    })
+}
+pub(super) fn startup_error(error: &startup::fresh::StartError) -> Option<jsonrpc::Error> {
+    use ae_channels::startup::init::{CheckError, Error as Init};
+    use startup::fresh::{AdmissionError, StartError};
+    let reason = match error {
+        StartError::Admission(AdmissionError::Check(CheckError::Native(Init::Rejected(
+            reason,
+        )))) => match *reason {
+            "initiator_not_found" | "responder_not_found" => "participant_not_found",
+            "channel_reserve_too_low"
+            | "push_amount_too_low"
+            | "insufficient_initiator_amount"
+            | "insufficient_responder_amount"
+            | "insufficient_amounts"
+            | "lock_period_too_low" => "value_too_low",
+            "responder_port_not_allowed" => "responder_port_not_allowed",
+            _ => return None,
+        },
+        StartError::Admission(AdmissionError::Admission(
+            ae_channels::admission::Error::ChannelCountLimitExceeded,
+        )) => "channel_count_limit_exceeded",
+        _ => return None,
+    };
+    Some(jsonrpc::Error::atom(reason))
+}

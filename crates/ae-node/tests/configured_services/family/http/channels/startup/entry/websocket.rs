@@ -1,0 +1,362 @@
+use super::*;
+use ae_node::channels::websocket::{self as ws, Config};
+use futures_util::{SinkExt, StreamExt};
+use tokio::{
+    net::{TcpListener, TcpStream},
+    task::JoinHandle,
+    time::timeout_at,
+};
+use tokio_tungstenite::{WebSocketStream, tungstenite::Message};
+type Client = WebSocketStream<TcpStream>;
+
+fn query_string(role: &str, port: u16, extra: &str) -> String {
+    format!(
+        "protocol=json-rpc&role={role}&host=127.0.0.1&port={port}&initiator_id={}&responder_id={}&lock_period=5&channel_reserve=2&initiator_amount=1000000000000000&responder_amount=2000000000000000&push_amount=10&minimum_depth_strategy=plain&minimum_depth=1&fee=100000000000000&gas_price=-1&ttl=-1&log_keep=64{extra}",
+        api::encode(ApiType::AccountPubkey, payer().public_key().as_ref()),
+        api::encode(ApiType::AccountPubkey, responder().public_key().as_ref())
+    )
+}
+async fn listener(
+    parent: node::Handle,
+    settings: Arc<Settings>,
+    count: Arc<AtomicUsize>,
+    config: Config,
+) -> (std::net::SocketAddr, JoinHandle<Result<(), ws::Error>>) {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let task = tokio::spawn(async move {
+        let (stream, _) = listener.accept().await.unwrap();
+        let result = ws::serve_fresh(stream, parent, settings, config, || async move {
+            accepted(&count).await
+        })
+        .await;
+        eprintln!("channel socket result: {result:?}");
+        result
+    });
+    (address, task)
+}
+async fn connect(address: std::net::SocketAddr, query: &str) -> Client {
+    let stream = TcpStream::connect(address).await.unwrap();
+    let (socket, response) =
+        tokio_tungstenite::client_async(format!("ws://{address}/channel?{query}"), stream)
+            .await
+            .unwrap();
+    assert_eq!(response.status().as_u16(), 101);
+    socket
+}
+async fn next(socket: &mut Client) -> Value {
+    match timeout_at(deadline(), socket.next())
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap()
+    {
+        Message::Text(text) => serde_json::from_str(&text).unwrap(),
+        other => panic!("unexpected frame {other:?}"),
+    }
+}
+async fn event(socket: &mut Client, method: &str) -> Value {
+    loop {
+        let value = next(socket).await;
+        if value["method"] == method {
+            return value;
+        }
+    }
+}
+async fn send(socket: &mut Client, value: Value) {
+    socket
+        .send(Message::text(serde_json::to_string(&value).unwrap()))
+        .await
+        .unwrap();
+}
+async fn sign(
+    socket: &mut Client,
+    method: &str,
+    response: &str,
+    profile: &ae_protocol::NetworkProfile,
+    both: bool,
+) {
+    let report = event(socket, method).await;
+    let bytes = api::decode_as(
+        ApiType::Transaction,
+        report["params"]["data"]["signed_tx"].as_str().unwrap(),
+    )
+    .unwrap();
+    let unsigned: ae_execution::channels::state::Signed =
+        ae_tx::SignedTransaction::decode(&bytes).unwrap();
+    let tx = unsigned.transaction().clone();
+    let mut signing = profile.signing_prefix(false);
+    signing.extend(tx.encode());
+    let mut signatures = vec![payer().sign(&signing)];
+    if both {
+        signatures.push(responder().sign(&signing));
+    }
+    let tx = ae_tx::SignedTransaction::new(tx, signatures);
+    send(socket,json!({"jsonrpc":"2.0","method":response,"params":{"signed_tx":api::encode(ApiType::Transaction,&tx.encode())},"id":response})).await;
+    // The command reply precedes subsequently queued FSM reports.
+    let reply = next(socket).await;
+    assert_eq!(reply["id"], response, "{reply}");
+    assert_eq!(reply["result"], "ok", "{reply}");
+}
+async fn finish(task: JoinHandle<Result<(), ws::Error>>) {
+    timeout_at(deadline(), task)
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+}
+
+#[tokio::test]
+async fn websocket_clients_fund_and_update_using_only_jsonrpc_frames() {
+    let lab = Lab::new();
+    let (running, profile, _) = launch(&lab).await;
+    let node = running.handle();
+    let (manager, settings) = settings();
+    let channel = manager.pin("127.0.0.1:0".parse().unwrap()).unwrap();
+    let settings = Arc::new(settings);
+    let count = Arc::new(AtomicUsize::new(0));
+    let (address, task_b) = listener(
+        node.clone(),
+        settings.clone(),
+        count.clone(),
+        Default::default(),
+    )
+    .await;
+    let mut b = connect(
+        address,
+        &query_string("responder", channel.port(), "&keep_running=false"),
+    )
+    .await;
+    let up = next(&mut b).await;
+    assert_eq!(up["params"]["data"]["event"], "fsm_up");
+    assert_eq!(count.load(Ordering::SeqCst), 0);
+    send(
+        &mut b,
+        json!({"jsonrpc":"2.0","id":1,"method":"channels.get.balances","params":{"accounts":[]}}),
+    )
+    .await;
+    assert_eq!(next(&mut b).await["error"]["data"][0]["code"], 108);
+    let (address, task_a) = listener(
+        node.clone(),
+        settings.clone(),
+        count.clone(),
+        Default::default(),
+    )
+    .await;
+    let mut a = connect(
+        address,
+        &query_string("initiator", channel.port(), "&keep_running=false"),
+    )
+    .await;
+    assert_eq!(next(&mut a).await["params"]["data"]["event"], "fsm_up");
+    sign(
+        &mut a,
+        "channels.sign.initiator_sign",
+        "channels.initiator_sign",
+        &profile,
+        false,
+    )
+    .await;
+    sign(
+        &mut b,
+        "channels.sign.responder_sign",
+        "channels.responder_sign",
+        &profile,
+        true,
+    )
+    .await;
+    event(&mut a, "channels.on_chain_tx").await;
+    event(&mut b, "channels.on_chain_tx").await;
+    info::mine(&node, 1, Kind::Micro).await;
+    info::mine(&node, 1, Kind::Key).await;
+    event(&mut a, "channels.update").await;
+    event(&mut b, "channels.update").await;
+    let from = api::encode(ApiType::AccountPubkey, payer().public_key().as_ref());
+    let to = api::encode(ApiType::AccountPubkey, responder().public_key().as_ref());
+    send(&mut a,json!({"jsonrpc":"2.0","id":2,"method":"channels.update.new","params":{"from":from,"to":to,"amount":1}})).await;
+    let reply = next(&mut a).await;
+    assert_eq!(reply["id"], 2, "{reply}");
+    assert_eq!(reply["result"], "ok", "{reply}");
+    sign(
+        &mut a,
+        "channels.sign.update",
+        "channels.update",
+        &profile,
+        false,
+    )
+    .await;
+    sign(
+        &mut b,
+        "channels.sign.update_ack",
+        "channels.update_ack",
+        &profile,
+        true,
+    )
+    .await;
+    event(&mut a, "channels.update").await;
+    event(&mut b, "channels.update").await;
+    send(&mut a,json!({"jsonrpc":"2.0","id":3,"method":"channels.get.balances","params":{"accounts":[from,from,to]}})).await;
+    let value = next(&mut a).await;
+    assert_eq!(
+        value["result"].as_array().unwrap().len(),
+        5,
+        "duplicate-key Cartesian join"
+    );
+    assert_eq!(value["result"][0]["balance"], 999999999999989u64);
+    assert_eq!(value["result"][4]["balance"], 2000000000000011u64);
+    send(
+        &mut a,
+        json!({"jsonrpc":"2.0","id":4,"method":"channels.get.offchain_state","params":{}}),
+    )
+    .await;
+    assert!(next(&mut a).await["result"]["signed_tx"].is_string());
+    a.close(None).await.unwrap();
+    b.close(None).await.unwrap();
+    finish(task_a).await;
+    finish(task_b).await;
+    node.request_shutdown();
+    running.wait().await.unwrap();
+    manager.shutdown().await;
+    assert_eq!(settings.admission.admitted().unwrap(), 0);
+    assert_eq!(count.load(Ordering::SeqCst), 0);
+}
+
+#[tokio::test]
+async fn websocket_frames_preserve_silent_decode_batches_ping_and_owned_cancellation() {
+    let lab = Lab::new();
+    let (running, _, _) = launch(&lab).await;
+    let node = running.handle();
+    let (manager, settings) = settings();
+    let settings = Arc::new(settings);
+    let count = Arc::new(AtomicUsize::new(0));
+    let (address, task) = listener(
+        node.clone(),
+        settings.clone(),
+        count.clone(),
+        Config {
+            idle_timeout: Duration::from_millis(250),
+            ..Default::default()
+        },
+    )
+    .await;
+    let mut socket = connect(
+        address,
+        &query_string("responder", 0, "&keep_running=false"),
+    )
+    .await;
+    next(&mut socket).await;
+    socket.send(Message::text("{")).await.unwrap();
+    socket
+        .send(Message::binary(b"ignored".to_vec()))
+        .await
+        .unwrap();
+    socket
+        .send(Message::Ping(b"ping".to_vec().into()))
+        .await
+        .unwrap();
+    assert_eq!(
+        timeout_at(deadline(), socket.next())
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap(),
+        Message::Pong(b"ping".to_vec().into())
+    );
+    send(
+        &mut socket,
+        json!([
+            {"jsonrpc":"2.0","id":1,"method":"channels.system","params":{"action":"ping"}},
+            {"jsonrpc":"2.0","id":2,"method":"channels.get.balances","params":{"accounts":[]}}
+        ]),
+    )
+    .await;
+    let replies = next(&mut socket).await;
+    assert_eq!(replies[0]["result"]["tag"], "pong");
+    assert_eq!(replies[1]["error"]["data"][0]["code"], 108);
+    // One masked frame arriving in pieces takes longer than the idle timeout.
+    // Each TCP read must reset the clock before a complete message exists.
+    use tokio::io::AsyncWriteExt;
+    let payload =
+        br#"{"jsonrpc":"2.0","id":9,"method":"channels.system","params":{"action":"ping"}}"#;
+    assert!(payload.len() < 126);
+    let mask = [1, 2, 3, 4];
+    let mut raw = vec![0x81, 0x80 | payload.len() as u8];
+    raw.extend_from_slice(&mask);
+    raw.extend(payload.iter().enumerate().map(|(i, b)| b ^ mask[i % 4]));
+    for part in raw.chunks(20) {
+        socket.get_mut().write_all(part).await.unwrap();
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    assert_eq!(next(&mut socket).await["id"], 9);
+    task.abort();
+    assert!(task.await.unwrap_err().is_cancelled());
+    // The retained runtime owns cleanup even when the socket task is aborted.
+    node.request_shutdown();
+    running.wait().await.unwrap();
+    manager.shutdown().await;
+    assert_eq!(settings.admission.admitted().unwrap(), 0);
+    assert_eq!(count.load(Ordering::SeqCst), 0);
+}
+
+#[tokio::test]
+async fn websocket_rejects_wrong_routes_oversized_headers_and_slow_upgrades_before_admission() {
+    use tokio::io::AsyncWriteExt;
+    let lab = Lab::new();
+    let (running, _, _) = launch(&lab).await;
+    let node = running.handle();
+    let (manager, settings) = settings();
+    let settings = Arc::new(settings);
+    let count = Arc::new(AtomicUsize::new(0));
+    let (address, task) = listener(
+        node.clone(),
+        settings.clone(),
+        count.clone(),
+        Default::default(),
+    )
+    .await;
+    let stream = TcpStream::connect(address).await.unwrap();
+    assert!(
+        tokio_tungstenite::client_async(format!("ws://{address}/wrong"), stream)
+            .await
+            .is_err()
+    );
+    assert!(
+        timeout_at(deadline(), task)
+            .await
+            .unwrap()
+            .unwrap()
+            .is_err()
+    );
+    for oversized in [false, true] {
+        let config = Config {
+            header_bytes: 1024,
+            handshake_timeout: Duration::from_millis(50),
+            ..Default::default()
+        };
+        let (address, task) = listener(node.clone(), settings.clone(), count.clone(), config).await;
+        let mut stream = TcpStream::connect(address).await.unwrap();
+        let bytes = if oversized {
+            format!(
+                "GET /channel HTTP/1.1\r\nHost: localhost\r\nX-Padding: {}",
+                "A".repeat(2048)
+            )
+            .into_bytes()
+        } else {
+            b"GET /channel HTTP/1.1\r\n".to_vec()
+        };
+        stream.write_all(&bytes).await.unwrap();
+        let outcome = timeout_at(deadline(), task).await.unwrap().unwrap();
+        if oversized {
+            assert!(matches!(outcome, Err(ws::Error::Transport(error))
+                if matches!(*error, tokio_tungstenite::tungstenite::Error::Io(ref io)
+                    if io.kind()==std::io::ErrorKind::InvalidData)));
+        } else {
+            assert!(matches!(outcome, Err(ws::Error::Timeout)));
+        }
+    }
+    assert_eq!(count.load(Ordering::SeqCst), 0);
+    assert_eq!(settings.admission.admitted().unwrap(), 0);
+    node.request_shutdown();
+    running.wait().await.unwrap();
+    manager.shutdown().await;
+}

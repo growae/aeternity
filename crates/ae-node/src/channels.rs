@@ -30,3 +30,4 @@ mod run_limit;
 pub mod registry;
 pub mod service;
 pub mod startup;
+pub mod websocket;

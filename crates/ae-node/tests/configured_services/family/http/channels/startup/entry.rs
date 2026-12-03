@@ -12,6 +12,9 @@ use ae_node::channels::{
     startup::fresh::{Settings, StartError},
 };
 
+#[path = "entry/websocket.rs"]
+mod websocket;
+
 fn settings() -> (Manager, Settings) {
     let router = Router::new(Default::default()).unwrap();
     let budget = Budget::new(8 << 20, 8 << 20).unwrap();
