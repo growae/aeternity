@@ -19,7 +19,9 @@ use tokio::{
     net::TcpStream,
     time::{Instant, timeout_at},
 };
+mod attachment;
 pub mod events;
+pub use attachment::{AcceptedAttachment, AttachmentOutcome};
 mod pending;
 pub use pending::{Pending, connect as connect_pending};
 pub mod reconnect;
@@ -561,74 +563,28 @@ impl Responder {
     {
         loop {
             let idle_deadline = deadline.map(|until_at| until(self.config.idle_timeout, until_at));
-            let request = tokio::select! {
-                _=self.lease.closed()=>return Err(Error::Closed),
-                request=async {
-                    match idle_deadline {
-                        Some(end) => timeout_at(end,self.registration.receive()).await,
-                        None => Ok(self.registration.receive().await),
+            let request = match idle_deadline {
+                Some(end) => match timeout_at(end, self.receive_attachment()).await {
+                    Ok(request) => request?,
+                    Err(_)
+                        if self.config.keep_running
+                            && deadline.is_some_and(|d| Instant::now() < d) =>
+                    {
+                        continue;
                     }
-                }=>match request {
-                    Ok(Some(request))=>request,
-                    Ok(None)=>return Err(Error::Closed),
-                    Err(_) if self.config.keep_running && deadline.is_some_and(|d| Instant::now()<d)=>continue,
-                    Err(_)=>return Err(Error::Timeout),
-                }
+                    Err(_) => return Err(Error::Timeout),
+                },
+                None => self.receive_attachment().await?,
             };
             let event_deadline =
                 idle_deadline.unwrap_or_else(|| Instant::now() + self.config.connect_timeout);
-            let attachment =
-                match check_attachment(self.initiator, self.setup.terms.responder, request.query())
-                {
-                    Ok(attachment) => attachment,
-                    Err(_) => {
-                        request.reject(routing::Rejection::InvalidAttach);
-                        continue;
-                    }
-                };
-            if let Attachment::CheckAccount(initiator) = attachment {
-                if !timeout_at(event_deadline, account_exists(initiator))
-                    .await
-                    .map_err(|_| Error::Timeout)??
-                {
-                    request.reject(routing::Rejection::InvalidAttach);
-                    continue;
-                }
-                self.setup.terms.initiator = initiator;
+            match self
+                .attach_until(request, &mut account_exists, event_deadline)
+                .await?
+            {
+                AttachmentOutcome::Accepted(attachment) => return attachment.receive().await,
+                AttachmentOutcome::Rejected(responder) => self = *responder,
             }
-            let attached = timeout_at(
-                event_deadline,
-                self.registration
-                    .accept(request)
-                    .map_err(Error::Routing)?
-                    .wait(),
-            )
-            .await
-            .map_err(|_| Error::Timeout)?
-            .map_err(Error::Routing)?;
-            let data = match self.data.take() {
-                Some(data) => data,
-                None => Negotiation::new(self.setup, noise::Role::Responder)?,
-            };
-            return Ok(Pending {
-                first: Some(attached.first),
-                checked: false,
-                deadline: event_deadline,
-                maximum: self.config.postponed_messages,
-                channel: Accepted {
-                    session: attached.session,
-                    data,
-                    postponed: VecDeque::new(),
-                    role: noise::Role::Responder,
-                    connection_options: crate::options::Connection::for_socket(
-                        self.lease.local_addr(),
-                        noise::Role::Responder,
-                        self.lease.prologue(),
-                    ),
-                    _listener: Some(self.lease),
-                    _admission: self.owner,
-                },
-            });
         }
     }
 }

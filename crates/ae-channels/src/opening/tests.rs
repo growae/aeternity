@@ -10,6 +10,7 @@ use tokio::{
     sync::{Notify, oneshot},
     time::timeout,
 };
+mod attachment;
 mod reconnect;
 
 static NATIVE: LazyLock<J> = LazyLock::new(|| {

@@ -99,9 +99,9 @@ impl Driver {
         }
         self.arm_opening(state)
     }
-    async fn wait_opening<F>(&mut self, state: State, future: F) -> Result<core::Pending, Error>
+    async fn wait_opening<F, T>(&mut self, state: State, future: F) -> Result<T, Error>
     where
-        F: Future<Output = Result<core::Pending, core::Error>>,
+        F: Future<Output = Result<T, core::Error>>,
     {
         tokio::pin!(future);
         loop {
@@ -124,6 +124,65 @@ impl Driver {
                     self.clock.on_event();
                     self.opening_timeout(state).await?;
                 },
+            }
+        }
+    }
+    async fn accept_channel(
+        &mut self,
+        mut responder: Box<core::Responder>,
+    ) -> Result<core::Pending, Error> {
+        loop {
+            let request = self
+                .wait_opening(State::AwaitingOpen, responder.receive_attachment())
+                .await?;
+            let parent = self.parent.clone();
+            let genesis = responder.chain_hash();
+            let limits = self.config.inputs;
+            let operation = self.config.operation_timeout;
+            // Arrival cancelled the event timer. This is one native callback;
+            // only the enclosing stop/runtime guard can interrupt it.
+            let outcome = responder
+                .attach_request(request, move |key| {
+                    let parent = parent.clone();
+                    async move {
+                        parent
+                            .channel_account_exists(
+                                genesis,
+                                ae_types::AccountPublicKey(key),
+                                limits,
+                                Instant::now() + operation,
+                            )
+                            .await
+                            .map_err(|_| core::Error::Lookup)
+                    }
+                })
+                .await
+                .map_err(Error::Opening)?;
+            self.arm_opening(State::AwaitingOpen)?;
+            // A peer forwards its first open only after the attach reply. Any
+            // already-queued client command precedes that forwarding event.
+            if self.clock.zero().is_none() {
+                let ready = self.commands.len();
+                for _ in 0..ready {
+                    let Ok(command) = self.commands.try_recv() else {
+                        break;
+                    };
+                    self.clock.on_event();
+                    self.opening_command(State::AwaitingOpen, command).await?;
+                }
+                if !self.reports.connected() {
+                    return Err(self
+                        .stop_opening(State::AwaitingOpen, Stop::ClientDisconnected)
+                        .await);
+                }
+            }
+            match outcome {
+                core::AttachmentOutcome::Rejected(next) => responder = next,
+                core::AttachmentOutcome::Accepted(attachment) => {
+                    return self
+                        .wait_opening(State::AwaitingOpen, attachment.receive())
+                        .await;
+                }
             }
         }
     }
@@ -208,29 +267,7 @@ impl Driver {
                 self.arm_opening(State::Initialized)?;
                 pending
             }
-            Request::Accept(responder) => {
-                let parent = self.parent.clone();
-                let genesis = responder.chain_hash();
-                let limits = self.config.inputs;
-                let operation = self.config.operation_timeout;
-                let future = responder.attach(move |key| {
-                    let parent = parent.clone();
-                    async move {
-                        parent
-                            .channel_account_exists(
-                                genesis,
-                                ae_types::AccountPublicKey(key),
-                                limits,
-                                Instant::now() + operation,
-                            )
-                            .await
-                            .map_err(|_| core::Error::Lookup)
-                    }
-                });
-                let pending = self.wait_opening(State::AwaitingOpen, future).await?;
-                self.arm_opening(State::AwaitingOpen)?;
-                pending
-            }
+            Request::Accept(responder) => self.accept_channel(responder).await?,
         };
         let state = match self.role {
             Role::Initiator => State::Initialized,

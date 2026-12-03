@@ -1,4 +1,6 @@
 use super::*;
+#[path = "opening_service/attachment.rs"]
+mod attachment;
 #[path = "opening_service/events.rs"]
 mod events;
 use ae_node::channels::{
@@ -20,6 +22,12 @@ pub(super) enum Case {
     Shutdown,
     BadAccept,
     Events(events::Case),
+    Attachment(attachment::Case),
+}
+impl Case {
+    pub(super) fn wildcard(self) -> bool {
+        matches!(self, Self::Wildcard | Self::Attachment(_))
+    }
 }
 pub(super) struct Input {
     pub listener: opening::Responder,
@@ -137,6 +145,10 @@ pub(super) async fn run(
     network: &ae_protocol::NetworkProfile,
     input: Input,
 ) {
+    if let Case::Attachment(case) = case {
+        attachment::run(case, handle, input).await;
+        return;
+    }
     if let Case::Events(case) = case {
         events::run(case, handle, network, input).await;
         return;
@@ -259,7 +271,7 @@ pub(super) async fn run(
             handle.request_shutdown();
             assert!(matches!(b.finish(deadline()).await, Err(Error::Runtime(_))));
         }
-        Case::BadAccept | Case::Events(_) => unreachable!(),
+        Case::BadAccept | Case::Events(_) | Case::Attachment(_) => unreachable!(),
         Case::Pair | Case::Wildcard => {
             if matches!(case, Case::Wildcard) {
                 let mut missing = setup.clone();

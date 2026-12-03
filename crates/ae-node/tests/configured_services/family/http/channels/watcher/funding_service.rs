@@ -385,7 +385,7 @@ async fn run(case: Case) {
     .unwrap();
     let listener = opening::Responder::listen(
         "127.0.0.1:0".parse().unwrap(),
-        if matches!(case, Case::Opening(opening_service::Case::Wildcard)) {
+        if matches!(case, Case::Opening(which) if which.wildcard()) {
             Initiator::Any
         } else {
             Initiator::Exact(payer().public_key().0)
