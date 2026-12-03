@@ -48,6 +48,7 @@ impl PeerMessage {
 }
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum HistoryValue {
+    ClientReconnect(Reattachment),
     Signature {
         tag: signing::Tag,
         transaction: Arc<[u8]>,
@@ -71,6 +72,22 @@ impl HistoryValue {
 pub(in crate::channels) struct Prepared(Window<Logged>);
 
 impl Session {
+    pub(super) fn prepare_reattachment(&self, request: Reattachment) -> Result<Prepared, Error> {
+        self.prepare_history(
+            "rcv",
+            "unknown",
+            HistoryValue::ClientReconnect(request),
+            512,
+        )
+    }
+    pub(super) fn prepare_reattachment_report(
+        &self,
+        report: Arc<Report<Payload>>,
+        weight: usize,
+    ) -> Result<Prepared, Error> {
+        self.prepare_history("rpt", "info", HistoryValue::Report(report), weight)
+    }
+
     pub(in crate::channels) fn prepare_peer(
         &self,
         direction: Direction,

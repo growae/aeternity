@@ -16,6 +16,31 @@ impl Driver {
             return Ok(());
         }
         let state = early::State::from_name(name).ok_or(Error::Configuration)?;
+        if let Kind::Reattach { attachment, token } = &command.kind {
+            let result = self
+                .reports
+                .reattach(
+                    name,
+                    None,
+                    attachment.clone(),
+                    token.clone(),
+                    command.deadline.min(self.deadline()),
+                )
+                .await
+                .map(|()| Reply::Done)
+                .map_err(|e| {
+                    if matches!(e, client::Error::NotReady) {
+                        ClientError::NotReady
+                    } else {
+                        ClientError::Client(Box::new(e))
+                    }
+                });
+            if result.is_ok() {
+                self.client_down = false;
+            }
+            command.answer(result);
+            return Ok(());
+        }
         if let Kind::Signature { tag, .. } | Kind::Rejection { tag, .. } = &command.kind {
             let expected = exchange
                 .as_ref()
@@ -138,7 +163,8 @@ impl Driver {
             Kind::Message { .. } | Kind::Unilateral { .. } | Kind::Attach(_) | Kind::Handoff => {
                 unreachable!("established client method")
             }
-            Kind::Query { .. }
+            Kind::Reattach { .. }
+            | Kind::Query { .. }
             | Kind::PruneCalls
             | Kind::LogKeep(_)
             | Kind::Signature { .. }

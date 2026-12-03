@@ -431,6 +431,24 @@ impl Session {
             Some(_) => Phase::AwaitingSignature,
         }
     }
+    pub(super) async fn reattach_client(
+        &mut self,
+        phase: &str,
+        attachment: client::Attachment,
+        token: cache::Token,
+        deadline: Instant,
+    ) -> Result<(), client::Error> {
+        self.established
+            .reports
+            .reattach(
+                phase,
+                self.established.funding.cache(),
+                attachment,
+                token,
+                deadline,
+            )
+            .await
+    }
     pub fn client_state(&self) -> Arc<State> {
         self.pending
             .as_ref()

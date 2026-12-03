@@ -68,6 +68,7 @@ pub enum CommandError {
     Completed,
     UnknownRequest,
     Query(ae_channels::query::Error),
+    Client(Box<client::Error>),
     Round(Box<round::Error>),
 }
 #[derive(Debug)]
@@ -94,6 +95,10 @@ impl Ticket {
     }
 }
 pub(super) enum Kind {
+    Reattach {
+        attachment: client::Attachment,
+        token: super::cache::Token,
+    },
     Query {
         request: ae_channels::query::Request,
         maximum: usize,
@@ -167,6 +172,14 @@ impl Commands {
             bytes,
             call_bytes,
         }
+    }
+    pub fn reconnect_client(
+        &self,
+        attachment: client::Attachment,
+        token: super::cache::Token,
+        deadline: Instant,
+    ) -> Result<Ticket, CommandError> {
+        self.command(Kind::Reattach { attachment, token }, 1024, deadline)
     }
     pub fn query(
         &self,
@@ -1058,6 +1071,25 @@ impl Driver {
                         continue;
                     }
                     let deadline = command.deadline.min(self.deadline());
+                    if let Kind::Reattach { attachment, token } = &command.kind {
+                        let result = self
+                            .session
+                            .reattach_client(
+                                state.name(),
+                                attachment.clone(),
+                                token.clone(),
+                                deadline,
+                            )
+                            .await
+                            .map(|()| Reply::Done)
+                            .map_err(|e| CommandError::Client(Box::new(e)));
+                        if result.is_ok() {
+                            self.monitor = self.session.reports().monitor();
+                            self.client_down = false;
+                        }
+                        Self::answer(command, result);
+                        continue;
+                    }
                     if let Kind::Query { request, maximum } = &command.kind {
                         use ae_channels::query::{self, Admission};
                         match query::admission(state.name(), request) {
@@ -1331,7 +1363,8 @@ impl Driver {
                             Self::answer(command, Ok(Reply::Done));
                             return Ok(Exit::Handoff(Reason::Requested));
                         }
-                        Kind::Query { .. }
+                        Kind::Reattach { .. }
+                        | Kind::Query { .. }
                         | Kind::PruneCalls
                         | Kind::LogKeep(_)
                         | Kind::History(_) => {

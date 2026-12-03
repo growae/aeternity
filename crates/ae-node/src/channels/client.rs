@@ -21,6 +21,8 @@ use tokio::{
 const MAILBOX: usize = 32;
 const BYTES: usize = 16 << 20;
 const MESSAGE: usize = 1 << 20;
+mod reattach;
+pub use reattach::{Attachment, ClientId, Reattachment};
 mod termination;
 pub use termination::ExitReason;
 #[derive(Debug, Clone)]
@@ -150,7 +152,8 @@ pub enum Error {
     Closed,
     Pending,
     Binding,
-    AlreadyConnected,
+    ExistingClient(ClientId),
+    NotReady,
     Authentication,
     Policy(core::Error),
     Cache(cache::Error),
@@ -175,7 +178,7 @@ pub struct Received {
     pub message: Arc<Report<Payload>>,
     _bytes: OwnedSemaphorePermit,
 }
-pub struct Receiver(mpsc::Receiver<Received>);
+pub struct Receiver(mpsc::Receiver<Received>, ClientId);
 #[derive(Clone)]
 pub(super) struct Monitor(mpsc::Sender<Received>);
 impl Monitor {
@@ -184,6 +187,9 @@ impl Monitor {
     }
 }
 impl Receiver {
+    pub fn id(&self) -> ClientId {
+        self.1
+    }
     pub async fn recv(&mut self, deadline: Instant) -> Result<Received, Error> {
         timeout_at(deadline, self.0.recv())
             .await
@@ -222,6 +228,7 @@ pub struct Session {
     policy: Policy,
     sender: mpsc::Sender<Received>,
     connected: bool,
+    client_id: ClientId,
     bytes: Arc<Semaphore>,
     history_bytes: Arc<Semaphore>,
     log: Window<Logged>,
@@ -329,12 +336,15 @@ impl Session {
         initial_token: Option<cache::Token>,
     ) -> Result<(Self, Receiver), Error> {
         let log = Window::new(policy.log_keep)?;
-        let (sender, receiver) = mpsc::channel(MAILBOX);
+        let (attachment, receiver) = Attachment::new()?;
+        let client_id = attachment.id();
+        let sender = attachment.sender;
         Ok((
             Self {
                 policy,
                 sender,
                 connected: true,
+                client_id,
                 bytes: Arc::new(Semaphore::new(BYTES)),
                 history_bytes: Arc::new(Semaphore::new(BYTES)),
                 log,
@@ -350,7 +360,7 @@ impl Session {
                 funding_ids: None,
                 signing: None,
             },
-            Receiver(receiver),
+            receiver,
         ))
     }
     pub fn policy(&self) -> &Policy {
@@ -578,21 +588,15 @@ impl Session {
         token: cache::Token,
         deadline: Instant,
     ) -> Result<Receiver, Error> {
-        if self.connected() {
-            return Err(Error::AlreadyConnected);
-        }
         if self.owner != Some(owner.id()) {
             return Err(Error::Binding);
         }
-        self.bind(owner)?;
-        if !owner.authenticate(token, deadline).await? {
-            return Err(Error::Authentication);
-        }
-        let (sender, receiver) = mpsc::channel(MAILBOX);
-        self.sender = sender;
-        self.connected = true;
-        Ok(Receiver(receiver))
+        let (attachment, receiver) = Attachment::new()?;
+        self.reattach("open", Some(owner), attachment, token, deadline)
+            .await?;
+        Ok(receiver)
     }
+
     pub async fn open(&mut self, owner: &cache::Lease, deadline: Instant) -> Result<(), Error> {
         if self.up.is_some() {
             return Err(Error::Pending);

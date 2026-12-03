@@ -3,11 +3,14 @@ use super::*;
 mod early;
 #[path = "owner/queries.rs"]
 mod queries;
+#[path = "owner/reattach.rs"]
+mod reattach;
 use ae_node::channels::{service, update_service as updates, updates::Block};
 #[derive(Clone, Copy)]
 pub enum Case {
     Early(early::Case),
     Queries,
+    Reattach(reattach::Case),
     QueryConnecting,
     Pair,
     StopOpening,
@@ -82,13 +85,16 @@ pub(super) async fn run(
     let (mut b, mut bc) = node
         .start_channel_service(Request::Accept(Box::new(listener)), config.clone())
         .unwrap();
-    up(&mut bc).await;
+    let b_token = up(&mut bc).await;
     assert_eq!(b.handle.phase(), service::Phase::Funding);
     assert!(b.handle.updates().is_none());
     if let Case::Early(which) = case
         && early::before_connect(which, &mut b, &mut bc).await
     {
         return;
+    }
+    if let Case::Reattach(_) = case {
+        reattach::before_open(b.handle.commands(), b_token.clone()).await;
     }
     if matches!(case, Case::Queries | Case::QueryConnecting) {
         queries::not_ready(b.handle.commands()).await;
@@ -130,7 +136,7 @@ pub(super) async fn run(
             config,
         )
         .unwrap();
-    up(&mut ac).await;
+    let a_token = up(&mut ac).await;
     let request = signing(&mut ac, Tag::Create).await;
     if matches!(case, Case::StopFunding) {
         a.stop();
@@ -157,6 +163,9 @@ pub(super) async fn run(
     if matches!(case, Case::Queries) {
         queries::initial(a.handle.commands(), &query_terms).await;
     }
+    if let Case::Reattach(_) = case {
+        reattach::existing(a.handle.commands(), ac.id(), &a_token).await;
+    }
     let signed = sign(&request, network, false);
     a.handle
         .commands()
@@ -175,6 +184,9 @@ pub(super) async fn run(
     }
     if matches!(case, Case::Queries) {
         queries::initial(a.handle.commands(), &query_terms).await;
+    }
+    if let Case::Reattach(which) = case {
+        reattach::replace(which, a.handle.commands(), &mut ac, &a_token).await;
     }
     let request = signing(&mut bc, Tag::FundingCreated).await;
     if matches!(case, Case::Early(early::Case::RejectResponder)) {
@@ -223,6 +235,11 @@ pub(super) async fn run(
             }
         }
     }
+    if let Case::Reattach(which) = case {
+        reattach::cross_role(b.handle.commands(), &a_token).await;
+        reattach::existing(b.handle.commands(), bc.id(), &b_token).await;
+        reattach::replace(which, b.handle.commands(), &mut bc, &b_token).await;
+    }
     if matches!(case, Case::DropUpdates) {
         let mut observed = a.handle.clone();
         drop(a);
@@ -265,6 +282,11 @@ pub(super) async fn run(
         .await
         .unwrap();
     let request = signing(&mut ac, Tag::Update).await;
+    if let Case::Reattach(which) = case {
+        reattach::existing(a.handle.commands(), ac.id(), &a_token).await;
+        reattach::replace(which, a.handle.commands(), &mut ac, &a_token).await;
+    }
+
     a.handle
         .commands()
         .submit_signature(Tag::Update, sign(&request, network, false), deadline())
@@ -331,5 +353,10 @@ pub(super) async fn run(
         final_round.into()
     );
     assert!(matches!(ao.reason, updates::Reason::Requested));
-    tokio::join!(ao.session.shutdown(), bo.session.shutdown());
+    if matches!(case, Case::Reattach(reattach::Case::Handoff)) {
+        reattach::resume(node, ao, a.handle.commands(), &mut ac, &a_token).await;
+        bo.session.shutdown().await;
+    } else {
+        tokio::join!(ao.session.shutdown(), bo.session.shutdown());
+    }
 }

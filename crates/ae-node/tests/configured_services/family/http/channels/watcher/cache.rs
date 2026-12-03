@@ -483,6 +483,13 @@ async fn cache_owns_fsm_exit_restore_close_depth_and_shutdown_persistence() {
     assert!(got.matches(&rotated));
     assert_eq!(up.message.channel, Some(saved.channel));
     assert!(!live.authenticate(token.clone(), deadline()).await.unwrap());
+    assert!(matches!(
+        reports.reconnect(&live, token.clone(), deadline()).await,
+        Err(ClientError::Authentication)
+    ));
+    assert!(
+        matches!(reports.reconnect(&live,rotated.clone(),deadline()).await,Err(ClientError::ExistingClient(id)) if id==receiver.id())
+    );
     reports.disconnect();
     assert!(matches!(
         reports.reconnect(&live, token.clone(), deadline()).await,
@@ -492,6 +499,10 @@ async fn cache_owns_fsm_exit_restore_close_depth_and_shutdown_persistence() {
         .reconnect(&live, rotated.clone(), deadline())
         .await
         .unwrap();
+    let up = reconnected.recv(deadline()).await.unwrap();
+    assert!(matches!(&up.message.info,Payload::FsmUp(token) if token.matches(&rotated)));
+    assert_eq!(up.message.channel, Some(saved.channel));
+
     reports
         .report(
             "info",
