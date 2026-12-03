@@ -53,7 +53,6 @@ fn original_fsm_creation_and_unsigned_signing_bytes_match_all_protocols() {
         let mut setup = setup();
         for (name, target) in [
             ("initiator_amount", &mut setup.terms.initiator_amount),
-            ("responder_amount", &mut setup.terms.responder_amount),
             ("push_amount", &mut setup.terms.push_amount),
             ("channel_reserve", &mut setup.terms.channel_reserve),
             ("lock_period", &mut setup.terms.lock_period),
@@ -61,6 +60,9 @@ fn original_fsm_creation_and_unsigned_signing_bytes_match_all_protocols() {
             if let Some(value) = row["amounts"].get(name) {
                 *target = unsigned(value);
             }
+        }
+        if let Some(value) = row["amounts"].get("responder_amount") {
+            setup.terms.responder_amount = value.as_str().unwrap().parse().unwrap();
         }
         let negotiation = Negotiation::new(setup, Role::Initiator).unwrap();
         let before = negotiation.ledger().hash();

@@ -12,6 +12,8 @@ use num_bigint::{BigInt, Sign};
 pub mod depth;
 pub mod exchange;
 pub mod pin;
+mod raw;
+pub use raw::RawOptions;
 
 #[derive(Debug)]
 pub enum Error {
@@ -23,6 +25,7 @@ pub enum Error {
     WrongRole,
     WrongPhase,
     Transaction(ae_tx::Error),
+    IllegalInteger { field: &'static str, value: BigInt },
 }
 
 // The basic value is the selected next nonce, not the on-chain account nonce.
@@ -104,21 +107,37 @@ pub fn create(
     next_nonce: impl FnOnce(AccountPublicKey) -> Result<NextNonce, Error>,
     limits: Limits,
 ) -> Result<CreateRequest, Error> {
+    create_raw(
+        negotiation,
+        &RawOptions::from(options),
+        context,
+        next_nonce,
+        limits,
+    )
+}
+
+pub fn create_raw(
+    negotiation: &opening::Negotiation,
+    options: &RawOptions,
+    context: &Context,
+    next_nonce: impl FnOnce(AccountPublicKey) -> Result<NextNonce, Error>,
+    limits: Limits,
+) -> Result<CreateRequest, Error> {
     let terms = negotiation.terms().ok_or(Error::WrongPhase)?;
     let nonce = match &options.nonce {
         Some(n) => {
-            limits.check(n)?;
+            raw::check(n, limits)?;
             n.clone()
         }
         None => match next_nonce(AccountPublicKey(terms.initiator))? {
-            NextNonce::Basic(n) => n,
+            NextNonce::Basic(n) => number(&n),
             NextNonce::Generalized => 0.into(),
         },
     };
+    raw::check(&nonce, limits)?;
+    raw::check(&terms.responder_amount, limits)?;
     for value in [
-        &nonce,
         &terms.initiator_amount,
-        &terms.responder_amount,
         &terms.channel_reserve,
         &terms.lock_period,
         &context.current_height,
@@ -127,14 +146,19 @@ pub fn create(
         limits.check(value)?;
     }
     let state_hash = negotiation.ledger().hash().0;
-    let build = |fee: Unsigned| -> Result<Transaction, Error> {
-        limits.check(&fee)?;
+    let build = |fee: BigInt| -> Result<Transaction, Error> {
+        raw::check(&fee, limits)?;
+        // The native constructor serializes in field order. Do not reject a
+        // supplied negative nonce before a preceding deposit or fee field.
+        let responder_amount = raw::unsigned(&terms.responder_amount, "responder_amount")?;
+        let fee = raw::unsigned(&fee, "fee")?;
+        let nonce = raw::unsigned(&nonce, "nonce")?;
         let tx = ChannelTransaction::new(
             Operation::Create {
                 initiator: AccountPublicKey(terms.initiator),
                 initiator_amount: terms.initiator_amount.clone(),
                 responder: AccountPublicKey(terms.responder),
-                responder_amount: terms.responder_amount.clone(),
+                responder_amount,
                 reserve: terms.channel_reserve.clone(),
                 lock_period: terms.lock_period.clone(),
                 delegates: if context.current_protocol < Protocol::Iris {
@@ -147,7 +171,7 @@ pub fn create(
                 },
                 state_hash,
             },
-            nonce.clone(),
+            nonce,
             fee,
             0.into(),
             Default::default(),
@@ -158,7 +182,7 @@ pub fn create(
         }
         Ok(Transaction::new(TransactionLeaf::Channel(Box::new(tx))))
     };
-    let transaction = priced(options, context, limits, build)?;
+    let transaction = raw::priced(options, context, limits, build)?;
     let transaction = SignedTransaction::new(transaction, vec![]);
     if transaction.encode().len() > limits.transaction_bytes {
         return Err(Error::Capacity);
@@ -249,6 +273,18 @@ pub(crate) fn check_fee(transaction: &Transaction, context: &Context) -> Result<
 }
 
 impl opening::Accepted {
+    pub fn create_raw_request(
+        &self,
+        options: &RawOptions,
+        context: &Context,
+        next_nonce: impl FnOnce(AccountPublicKey) -> Result<NextNonce, Error>,
+        limits: Limits,
+    ) -> Result<CreateRequest, Error> {
+        if self.role() != Role::Initiator {
+            return Err(Error::WrongRole);
+        }
+        create_raw(self.negotiation(), options, context, next_nonce, limits)
+    }
     pub fn create_request(
         &self,
         options: &Options,

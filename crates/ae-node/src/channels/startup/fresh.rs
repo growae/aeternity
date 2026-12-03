@@ -1,6 +1,7 @@
 use super::*;
 use crate::channels::inputs;
 use ae_channels::startup::init::{self, CheckError, Ports};
+use ae_channels::{admission, options};
 
 #[derive(Debug)]
 pub enum Fault {
@@ -10,6 +11,38 @@ pub enum Fault {
     Account(inputs::Error),
 }
 pub type Error = CheckError<Fault>;
+
+#[derive(Debug)]
+pub enum AdmissionError {
+    Check(Error),
+    Admission(admission::Error),
+    Normalization(init::Error),
+}
+pub struct Admitted<L> {
+    startup: Prepared<L>,
+    options: options::Map,
+    admission: admission::New,
+}
+pub struct Parts<L> {
+    pub startup: Prepared<L>,
+    pub options: options::Map,
+    pub admission: admission::New,
+}
+impl<L> Admitted<L> {
+    pub fn options(&self) -> &options::Map {
+        &self.options
+    }
+    // Keep startup through FSM initialization. The admitted owner is transferred
+    // into Connecting::from_admitted or Responder::listen_admitted, then retained
+    // by the running channel service. Neither transfer repeats admission.
+    pub fn into_parts(self) -> Parts<L> {
+        Parts {
+            startup: self.startup,
+            options: self.options,
+            admission: self.admission,
+        }
+    }
+}
 
 struct Context<'a> {
     parent: &'a runtime::Handle,
@@ -42,6 +75,33 @@ impl init::Context for Context<'_> {
 }
 
 impl<L> Prepared<L> {
+    pub async fn admit_fresh(
+        self,
+        ports: &Ports,
+        admission: &admission::Admission,
+        limits: inputs::Limits,
+        deadline: Instant,
+    ) -> Result<Admitted<L>, AdmissionError> {
+        self.check_fresh(ports, limits, deadline)
+            .await
+            .map_err(AdmissionError::Check)?;
+        let admitted = admission.admit_new().map_err(AdmissionError::Admission)?;
+        let options =
+            init::normalize(&self.parsed.options).map_err(AdmissionError::Normalization)?;
+        if !self.is_current() {
+            return Err(AdmissionError::Check(CheckError::Context(
+                Fault::Unavailable,
+            )));
+        }
+        if deadline <= Instant::now() {
+            return Err(AdmissionError::Check(CheckError::Context(Fault::Timeout)));
+        }
+        Ok(Admitted {
+            startup: self,
+            options,
+            admission: admitted,
+        })
+    }
     // Reestablishment and a live actor have different native entry paths. This
     // checks only a fresh query, retaining this owner's admission lease while
     // account reads run on the node's bounded executor. Each lookup uses current

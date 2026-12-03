@@ -46,6 +46,93 @@ fn query(suffix: &str) -> Params {
 }
 
 #[tokio::test]
+async fn runtime_fresh_startup_admission_precedes_normalization_and_transfers_distinct_owners() {
+    use ae_channels::admission::{Admission, Error as LimitError};
+    use ae_node::channels::startup::fresh::AdmissionError;
+    let lab = Lab::new();
+    let running = with_generalized_account(&lab)
+        .launch(commands(&lab), || Ok(Default::default()))
+        .unwrap();
+    let mut node = running.handle();
+    ready(&mut node).await;
+    let count = Arc::new(AtomicUsize::new(0));
+    let admission = Admission::new(1, 1);
+    let ports = Ports::default();
+    let full = admission.admit_new().unwrap();
+    let startup = node
+        .prepare_channel_startup(&query("&minimum_depth=-1"), || accepted(&count), deadline())
+        .await
+        .unwrap();
+    assert!(matches!(
+        startup
+            .admit_fresh(&ports, &admission, Default::default(), deadline())
+            .await,
+        Err(AdmissionError::Admission(
+            LimitError::ChannelCountLimitExceeded
+        ))
+    ));
+    assert_eq!(count.load(Ordering::SeqCst), 0);
+    assert_eq!(admission.admitted().unwrap(), 1);
+    let missing = api::encode(ApiType::AccountPubkey, &[99; 32]);
+    let startup = node
+        .prepare_channel_startup(
+            &query(&format!("&responder_id={missing}&minimum_depth=-1")),
+            || accepted(&count),
+            deadline(),
+        )
+        .await
+        .unwrap();
+    assert!(matches!(
+        startup
+            .admit_fresh(&ports, &admission, Default::default(), deadline())
+            .await,
+        Err(AdmissionError::Check(CheckError::Native(
+            init::Error::Rejected("responder_not_found")
+        )))
+    ));
+    assert_eq!(count.load(Ordering::SeqCst), 0);
+    drop(full);
+    let startup = node
+        .prepare_channel_startup(&query("&minimum_depth=-1"), || accepted(&count), deadline())
+        .await
+        .unwrap();
+    assert!(matches!(
+        startup
+            .admit_fresh(&ports, &admission, Default::default(), deadline())
+            .await,
+        Err(AdmissionError::Normalization(init::Error::Invalid {
+            field: "minimum_depth",
+            ..
+        }))
+    ));
+    assert_eq!(count.load(Ordering::SeqCst), 0);
+    assert_eq!(admission.admitted().unwrap(), 0);
+    let startup = node
+        .prepare_channel_startup(
+            &query("&minimum_depth_strategy=plain&ttl=-1"),
+            || accepted(&count),
+            deadline(),
+        )
+        .await
+        .unwrap();
+    let admitted = startup
+        .admit_fresh(&ports, &admission, Default::default(), deadline())
+        .await
+        .unwrap();
+    assert_eq!(admitted.options()["minimum_depth"], Term::integer(3));
+    assert_eq!(admitted.options()["ttl"], Term::integer(-1));
+    assert_eq!(count.load(Ordering::SeqCst), 1);
+    assert_eq!(admission.admitted().unwrap(), 1);
+    let parts = admitted.into_parts();
+    drop(parts.startup);
+    assert_eq!(count.load(Ordering::SeqCst), 0);
+    assert_eq!(admission.admitted().unwrap(), 1);
+    drop(parts.admission);
+    assert_eq!(admission.admitted().unwrap(), 0);
+    assert!(running.shutdown().await.unwrap().status().joined);
+}
+
+#[tokio::test]
 async fn runtime_fresh_startup_preserves_account_amount_lock_and_port_check_order() {
     let lab = Lab::new();
     let running = with_generalized_account(&lab)

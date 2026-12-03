@@ -62,6 +62,15 @@ pub(super) async fn initial(commands: &updates::Commands, terms: &ae_channels::o
     ));
     let a = AccountPublicKey(terms.initiator);
     let b = AccountPublicKey(terms.responder);
+    let responder_amount = ae_types::Unsigned::from_decimal(
+        &(&terms.responder_amount
+            + num_bigint::BigInt::from_bytes_be(
+                num_bigint::Sign::Plus,
+                terms.push_amount.as_bytes(),
+            ))
+        .to_string(),
+    )
+    .unwrap();
     let Answer::Balances(values) = read(
         commands,
         Query::Balances(vec![b, AccountPublicKey([0; 32]), a, b]),
@@ -73,7 +82,7 @@ pub(super) async fn initial(commands: &updates::Commands, terms: &ae_channels::o
     assert_eq!(
         values,
         vec![
-            (b, terms.responder_amount.add(&terms.push_amount)),
+            (b, responder_amount.clone()),
             (
                 a,
                 terms
@@ -81,7 +90,7 @@ pub(super) async fn initial(commands: &updates::Commands, terms: &ae_channels::o
                     .checked_sub(&terms.push_amount)
                     .unwrap()
             ),
-            (b, terms.responder_amount.add(&terms.push_amount))
+            (b, responder_amount)
         ]
     );
     let Answer::OffchainState(values) = read(commands, Query::OffchainState).await.unwrap() else {

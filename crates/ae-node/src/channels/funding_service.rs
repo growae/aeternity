@@ -73,7 +73,7 @@ pub enum CommandError {
 
 #[derive(Clone)]
 pub struct Config {
-    pub create: core::Options,
+    pub create: core::RawOptions,
     pub pin: core::pin::Policy,
     pub reports: ae_channels::client::Policy,
     pub timeouts: timers::Policy,
@@ -544,7 +544,7 @@ impl Driver {
             Role::Initiator => {
                 let request = self
                     .parent
-                    .prepare_channel_create(
+                    .prepare_channel_create_raw(
                         owned.accepted.as_ref().expect("accepted opening"),
                         &self.config.create,
                         &self.config.pin,

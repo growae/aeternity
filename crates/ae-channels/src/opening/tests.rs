@@ -10,6 +10,7 @@ use tokio::{
     sync::{Notify, oneshot},
     time::timeout,
 };
+mod admitted;
 mod attachment;
 mod reconnect;
 
@@ -65,7 +66,7 @@ fn depth(d: Option<&Depth>) -> J {
 }
 fn snapshot(n: &Negotiation, connected: bool) -> J {
     let t = n.terms().unwrap();
-    json!({"depth":depth(n.depth()),"initiator":hex::encode(t.initiator),"responder":hex::encode(t.responder),"initiator_amount":decimal(&t.initiator_amount),"responder_amount":decimal(&t.responder_amount),"push":decimal(&t.push_amount),"reserve":decimal(&t.channel_reserve),"lock":decimal(&t.lock_period),"temporary":hex::encode(n.temporary_id().unwrap()),"peer_connected":connected,"state_hash":hex::encode(n.ledger().hash().0)})
+    json!({"depth":depth(n.depth()),"initiator":hex::encode(t.initiator),"responder":hex::encode(t.responder),"initiator_amount":decimal(&t.initiator_amount),"responder_amount":t.responder_amount.to_string(),"push":decimal(&t.push_amount),"reserve":decimal(&t.channel_reserve),"lock":decimal(&t.lock_period),"temporary":hex::encode(n.temporary_id().unwrap()),"peer_connected":connected,"state_hash":hex::encode(n.ledger().hash().0)})
 }
 fn result(r: Result<(), Error>) -> &'static str {
     match r {

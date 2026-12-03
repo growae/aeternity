@@ -123,7 +123,7 @@ pub struct Terms {
     pub initiator: [u8; 32],
     pub responder: [u8; 32],
     pub initiator_amount: Unsigned,
-    pub responder_amount: Unsigned,
+    pub responder_amount: BigInt,
     pub push_amount: Unsigned,
     pub channel_reserve: Unsigned,
     pub lock_period: Unsigned,
@@ -146,14 +146,31 @@ impl From<&Terms> for Parameters {
     }
 }
 impl Terms {
-    fn initial(&self) -> Initial {
-        Initial {
+    fn initial(&self) -> Result<Initial, Error> {
+        // Native admission checks effective balances. A negative nominal
+        // responder deposit can be covered by push; keep that nominal term for
+        // wire logging/encoding and later funding serialization.
+        let initiator = self
+            .initiator_amount
+            .checked_sub(&self.push_amount)
+            .map_err(|_| {
+                Error::State(ae_execution::channels::state::Error::Native(
+                    "negative_initial_balance",
+                ))
+            })?;
+        let responder = &self.responder_amount + number(&self.push_amount);
+        if responder.sign() == Sign::Minus {
+            return Err(Error::State(ae_execution::channels::state::Error::Native(
+                "negative_initial_balance",
+            )));
+        }
+        Ok(Initial {
             initiator: AccountPublicKey(self.initiator),
             responder: AccountPublicKey(self.responder),
-            initiator_amount: self.initiator_amount.clone(),
-            responder_amount: self.responder_amount.clone(),
-            push_amount: self.push_amount.clone(),
-        }
+            initiator_amount: initiator,
+            responder_amount: unsigned(&responder)?,
+            push_amount: 0.into(),
+        })
     }
 }
 #[derive(Debug, Clone)]
@@ -176,7 +193,7 @@ pub struct Negotiation {
 }
 impl Negotiation {
     pub fn new(setup: Setup, role: noise::Role) -> Result<Self, Error> {
-        let ledger = State::new(&setup.terms.initial()).map_err(Error::State)?;
+        let ledger = State::new(&setup.terms.initial()?).map_err(Error::State)?;
         Ok(Self {
             chain: setup.chain_hash,
             temporary: None,
@@ -226,7 +243,7 @@ impl Negotiation {
             lock_period: number(&terms.lock_period),
             push_amount: number(&terms.push_amount),
             initiator_amount: number(&terms.initiator_amount),
-            responder_amount: number(&terms.responder_amount),
+            responder_amount: terms.responder_amount.clone(),
             channel_reserve: number(&terms.channel_reserve),
             initiator: &terms.initiator,
             responder: &terms.responder,
@@ -243,7 +260,7 @@ impl Negotiation {
             initiator: id(message.initiator)?,
             responder: id(message.responder)?,
             initiator_amount: unsigned(&message.initiator_amount)?,
-            responder_amount: unsigned(&message.responder_amount)?,
+            responder_amount: message.responder_amount.clone(),
             push_amount: unsigned(&message.push_amount)?,
             channel_reserve: unsigned(&message.channel_reserve)?,
             lock_period: unsigned(&message.lock_period)?,
@@ -268,7 +285,7 @@ impl Negotiation {
                 Strategy::TxFee => codec::MinimumDepthStrategy::TxFee,
             }),
             initiator_amount: number(&terms.initiator_amount),
-            responder_amount: number(&terms.responder_amount),
+            responder_amount: terms.responder_amount.clone(),
             channel_reserve: number(&terms.channel_reserve),
             initiator: &terms.initiator,
             responder: &terms.responder,
@@ -483,13 +500,32 @@ impl Responder {
     pub fn listen(
         address: SocketAddr,
         initiator: routing::Initiator,
-        mut setup: Setup,
+        setup: Setup,
         admission: &admission::Admission,
         listeners: &manager::Handle,
         router: &routing::Router,
         config: Config,
     ) -> Result<Self, Error> {
-        let owner = admit(admission)?;
+        Self::listen_admitted(
+            address,
+            initiator,
+            setup,
+            admission.admit_new().map_err(Error::Admission)?,
+            listeners,
+            router,
+            config,
+        )
+    }
+    pub fn listen_admitted(
+        address: SocketAddr,
+        initiator: routing::Initiator,
+        mut setup: Setup,
+        admission: admission::New,
+        listeners: &manager::Handle,
+        router: &routing::Router,
+        config: Config,
+    ) -> Result<Self, Error> {
+        let owner = admission.into_owner();
         config.validate()?;
         let lease = listeners.acquire(address).map_err(Error::Listener)?;
         let registration = router

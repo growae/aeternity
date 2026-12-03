@@ -157,6 +157,23 @@ impl runtime::Handle {
         limits: Limits,
         deadline: Instant,
     ) -> Result<funding::CreateRequest, Error> {
+        self.prepare_channel_create_raw(
+            opening,
+            &funding::RawOptions::from(options),
+            policy,
+            limits,
+            deadline,
+        )
+        .await
+    }
+    pub async fn prepare_channel_create_raw(
+        &self,
+        opening: &Accepted,
+        options: &funding::RawOptions,
+        policy: &funding::pin::Policy,
+        limits: Limits,
+        deadline: Instant,
+    ) -> Result<funding::CreateRequest, Error> {
         if deadline <= Instant::now() {
             return Err(Error::Timeout);
         }
@@ -179,7 +196,7 @@ impl runtime::Handle {
             )
             .await?;
         opening
-            .create_request(
+            .create_raw_request(
                 options,
                 &captured.context,
                 |_| captured.nonce.ok_or(funding::Error::NonceUnavailable),

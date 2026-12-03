@@ -97,7 +97,18 @@ impl Connecting {
         admission: &admission::Admission,
         config: Config,
     ) -> Result<Self, Error> {
-        let owner = admit(admission)?;
+        Self::from_admitted(
+            setup,
+            admission.admit_new().map_err(Error::Admission)?,
+            config,
+        )
+    }
+    pub fn from_admitted(
+        setup: Setup,
+        admission: admission::New,
+        config: Config,
+    ) -> Result<Self, Error> {
+        let owner = admission.into_owner();
         config.validate()?;
         let data = Negotiation::new(setup, noise::Role::Initiator)?;
         Ok(Self {
@@ -108,6 +119,12 @@ impl Connecting {
     }
     pub fn ledger(&self) -> Arc<State> {
         self.data.ledger_snapshot()
+    }
+    pub fn chain_hash(&self) -> [u8; 32] {
+        *self.data.chain_hash()
+    }
+    pub fn postponed_messages(&self) -> usize {
+        self.config.postponed_messages
     }
     pub async fn connect(
         self,

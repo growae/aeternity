@@ -16,9 +16,19 @@ pub enum Case {
     Reattach(reattach::Case),
     QueryConnecting,
     Pair,
+    Admitted,
+    NegativeDeposit,
     StopOpening,
     StopFunding,
     DropUpdates,
+}
+#[tokio::test]
+async fn service_transfers_admitted_opening_through_funding_and_updates_once() {
+    super::super::run(super::super::Case::Opening(Case::Admitted.into())).await;
+}
+#[tokio::test]
+async fn service_keeps_negative_nominal_deposit_until_funding_serialization() {
+    super::super::run(super::super::Case::Opening(Case::NegativeDeposit.into())).await;
 }
 #[tokio::test]
 async fn service_owns_opening_funding_updates_and_live_handoff() {
@@ -81,6 +91,9 @@ pub(super) async fn run(
     let query_terms = setup.terms.clone();
     let mut config = service::Config::default();
     config.funding.create.fee = Some(100_000_000_000_000u64.into());
+    if matches!(case, Case::Admitted) {
+        config.funding.create.gas_price = Some((-1).into());
+    }
     config.funding.reports.log_keep = 64;
     if matches!(case, Case::Early(_)) {
         config.funding.reports.flags.set("debug", true).unwrap();
@@ -130,20 +143,67 @@ pub(super) async fn run(
         ));
         return;
     }
-    let (mut a, mut ac) = node
-        .start_channel_service(
-            Request::Connect(Box::new(Connect {
+    let counted = admission.clone();
+    let request = if matches!(case, Case::Admitted | Case::NegativeDeposit) {
+        admission
+            .set_new_channel_limit(admission.admitted().unwrap() + 1)
+            .unwrap();
+        let owner = admission.admit_new().unwrap();
+        assert_eq!(admission.admitted().unwrap(), 2);
+        let mut setup = setup;
+        if matches!(case, Case::NegativeDeposit) {
+            setup.terms.initiator_amount = 20.into();
+            setup.terms.responder_amount = (-5).into();
+            setup.terms.push_amount = 10.into();
+            setup.terms.channel_reserve = 0.into();
+        }
+        Request::AdmittedConnect(Box::new(
+            ae_node::channels::funding_service::opening::AdmittedConnect {
                 address,
                 temporary: [9; 32],
-                setup,
-                admission,
+                connecting: opening::Connecting::from_admitted(setup, owner, Default::default())
+                    .unwrap(),
                 budget,
-                transport: Default::default(),
-            })),
-            config,
-        )
-        .unwrap();
+            },
+        ))
+    } else {
+        Request::Connect(Box::new(Connect {
+            address,
+            temporary: [9; 32],
+            setup,
+            admission,
+            budget,
+            transport: Default::default(),
+        }))
+    };
+    let (mut a, mut ac) = node.start_channel_service(request, config).unwrap();
     let a_token = up(&mut ac).await;
+    if matches!(case, Case::NegativeDeposit) {
+        assert!(matches!(a.finish(deadline()).await,
+            Err(service::Error::Funding(Error::Input(ae_node::channels::inputs::Error::Create(
+                ae_channels::funding::Error::IllegalInteger {field:"responder_amount",value}
+            )))) if value == (-5).into()));
+        let mut accepted = false;
+        loop {
+            match &ac.recv(deadline()).await.unwrap().message.info {
+                Payload::Info(s) if s == "channel_accept" => accepted = true,
+                Payload::Died(reason) => {
+                    assert!(accepted);
+                    assert_eq!(
+                        reason,
+                        &ae_node::channels::client::ExitReason::Exception("illegal_field".into())
+                    );
+                    break;
+                }
+                Payload::Sign(_) => panic!("invalid canonical integer must fail before signing"),
+                _ => (),
+            }
+        }
+        b.stop();
+        let _ = b.finish(deadline()).await;
+        assert_eq!(counted.admitted().unwrap(), 0);
+        return;
+    }
     let request = signing(&mut ac, Tag::Create).await;
     if matches!(case, Case::Registry(_)) {
         registry::initial(node, &a.handle, &b.handle);
@@ -400,5 +460,8 @@ pub(super) async fn run(
         bo.session.shutdown().await;
     } else {
         tokio::join!(ao.session.shutdown(), bo.session.shutdown());
+    }
+    if matches!(case, Case::Admitted) {
+        assert_eq!(counted.admitted().unwrap(), 0);
     }
 }

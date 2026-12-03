@@ -19,7 +19,16 @@ pub struct Connect {
 }
 pub enum Request {
     Connect(Box<Connect>),
+    AdmittedConnect(Box<AdmittedConnect>),
     Accept(Box<core::Responder>),
+}
+// Startup may acquire admission before option normalization and initial ledger
+// construction. Transfer that same admitted owner into the running service.
+pub struct AdmittedConnect {
+    pub address: SocketAddr,
+    pub temporary: [u8; 32],
+    pub connecting: core::Connecting,
+    pub budget: Budget,
 }
 pub(super) enum Start {
     Accepted(Box<Accepted>),
@@ -29,7 +38,7 @@ impl Start {
     pub(super) fn role(&self) -> Role {
         match self {
             Self::Accepted(opening) => opening.role(),
-            Self::Opening(Request::Connect(_)) => Role::Initiator,
+            Self::Opening(Request::Connect(_) | Request::AdmittedConnect(_)) => Role::Initiator,
             Self::Opening(Request::Accept(_)) => Role::Responder,
         }
     }
@@ -37,13 +46,16 @@ impl Start {
         match self {
             Self::Accepted(opening) => *opening.negotiation().chain_hash(),
             Self::Opening(Request::Connect(connect)) => connect.setup.chain_hash,
+            Self::Opening(Request::AdmittedConnect(connect)) => connect.connecting.chain_hash(),
             Self::Opening(Request::Accept(responder)) => responder.chain_hash(),
         }
     }
     pub(super) fn initial_state(&self) -> Option<&'static str> {
         match self {
             Self::Accepted(_) => None,
-            Self::Opening(Request::Connect(_)) => Some("awaiting_connect"),
+            Self::Opening(Request::Connect(_) | Request::AdmittedConnect(_)) => {
+                Some("awaiting_connect")
+            }
             Self::Opening(Request::Accept(_)) => Some("awaiting_open"),
         }
     }
@@ -296,24 +308,21 @@ impl Driver {
                     budget,
                     transport,
                 } = *connect;
-                self.inbox.events.limit(transport.postponed_messages);
-                let deadline = self.deadline();
                 let connecting =
                     core::Connecting::new(setup, &admission, transport).map_err(Error::Opening)?;
-                self.opening_ledger = Some(connecting.ledger());
-                owned.connecting = Some(Box::pin(connecting.connect(address, budget, deadline)));
-                owned.pending = Some(
-                    self.wait_opening(
-                        State::AwaitingConnect,
-                        owned.connecting.as_mut().expect("connect operation"),
-                    )
-                    .await?,
-                );
-                owned.connecting = None;
-                let pending = owned.pending.as_mut().expect("connected opening");
-                let sender = pending.sender();
-                self.sent_opening(&sender, &pending.open(temporary).map_err(Error::Opening)?)?;
-                self.arm_opening(State::Initialized)?;
+                self.open_connection(
+                    owned,
+                    AdmittedConnect {
+                        address,
+                        temporary,
+                        connecting,
+                        budget,
+                    },
+                )
+                .await?;
+            }
+            Request::AdmittedConnect(connect) => {
+                self.open_connection(owned, *connect).await?;
             }
             Request::Accept(responder) => {
                 owned.responder = Some(responder);
@@ -415,5 +424,37 @@ impl Driver {
             }
             self.arm_opening(state)?;
         }
+    }
+
+    async fn open_connection(
+        &mut self,
+        owned: &mut Owned,
+        connect: AdmittedConnect,
+    ) -> Result<(), Error> {
+        let AdmittedConnect {
+            address,
+            temporary,
+            connecting,
+            budget,
+        } = connect;
+        self.inbox.events.limit(connecting.postponed_messages());
+        self.opening_ledger = Some(connecting.ledger());
+        owned.connecting = Some(Box::pin(connecting.connect(
+            address,
+            budget,
+            self.deadline(),
+        )));
+        owned.pending = Some(
+            self.wait_opening(
+                State::AwaitingConnect,
+                owned.connecting.as_mut().expect("connect operation"),
+            )
+            .await?,
+        );
+        owned.connecting = None;
+        let pending = owned.pending.as_mut().expect("connected opening");
+        let sender = pending.sender();
+        self.sent_opening(&sender, &pending.open(temporary).map_err(Error::Opening)?)?;
+        self.arm_opening(State::Initialized)
     }
 }

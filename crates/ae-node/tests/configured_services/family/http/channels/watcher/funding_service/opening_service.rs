@@ -118,13 +118,7 @@ fn history(established: &Established, role: &str, setup: &Setup) {
                             setup.terms.initiator_amount.as_bytes()
                         )
                     );
-                    assert_eq!(
-                        message.responder_amount,
-                        num_bigint::BigInt::from_bytes_be(
-                            num_bigint::Sign::Plus,
-                            setup.terms.responder_amount.as_bytes()
-                        )
-                    );
+                    assert_eq!(message.responder_amount, setup.terms.responder_amount);
                 }
                 ae_channels::codec::Message::ChannelAccept(message) => {
                     assert_eq!(message.chain_hash, setup.chain_hash);

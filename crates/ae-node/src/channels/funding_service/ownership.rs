@@ -64,6 +64,9 @@ impl Driver {
                     Error::NativeException(reason) => {
                         client::ExitReason::Exception((*reason).into())
                     }
+                    Error::Input(inputs::Error::Create(
+                        ae_channels::funding::Error::IllegalInteger { .. },
+                    )) => client::ExitReason::Exception("illegal_field".into()),
                     Error::EventTimeout(_) => client::ExitReason::Atom("normal".into()),
                     Error::Funding(e)
                         if matches!(e.as_ref(), funding::Error::EventTimeout { .. }) =>
