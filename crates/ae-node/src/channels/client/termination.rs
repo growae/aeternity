@@ -4,13 +4,18 @@ use super::*;
 pub enum ExitReason {
     Atom(String),
     Error(String),
+    // Native exception reason; the Erlang stack is not fabricated. Public
+    // channel notifications project all Died reasons to the same event.
+    Exception(String),
     // Operational Rust failures have no equivalent Erlang exit term.
     Local(String),
 }
 impl ExitReason {
     pub(super) fn bytes(&self) -> usize {
         match self {
-            Self::Atom(s) | Self::Error(s) | Self::Local(s) => s.len().saturating_add(64),
+            Self::Atom(s) | Self::Error(s) | Self::Exception(s) | Self::Local(s) => {
+                s.len().saturating_add(64)
+            }
         }
     }
 }

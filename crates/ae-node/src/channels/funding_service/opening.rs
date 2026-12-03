@@ -85,6 +85,10 @@ impl Driver {
     async fn opening_input(&mut self, state: State, input: Input) -> Result<(), Error> {
         match input {
             Input::FundingSignature(command) => self.opening_command(state, command).await,
+            Input::Command(command) => {
+                self.client_command(state.name(), None, command).await?;
+                self.arm_opening(state)
+            }
             _ => Err(Error::Configuration),
         }
     }
@@ -347,6 +351,11 @@ impl Driver {
             let frame = match input {
                 Queued::FundingSignature(command) => {
                     self.opening_command(state, command).await?;
+                    continue;
+                }
+                Queued::Command(command) => {
+                    self.client_command(state.name(), None, command).await?;
+                    self.arm_opening(state)?;
                     continue;
                 }
                 Queued::Peer(frame) => frame,

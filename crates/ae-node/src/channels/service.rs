@@ -1,6 +1,6 @@
 // One runtime owner for opening, funding and the established channel lifecycle.
-// Client wire admission remains separate: an unavailable update handle does not
-// imply that a native early call should be postponed or rejected.
+// The shared Commands handle is admitted by the current native phase; wire
+// parsing and the remaining client methods are separate from this owner.
 use super::{client, funding_service as funding, update_service as updates};
 use crate::runtime;
 use std::time::Duration;
@@ -40,10 +40,14 @@ struct State {
 #[derive(Clone)]
 pub struct Handle {
     funding: funding::Handle,
+    commands: updates::Commands,
     state: watch::Receiver<State>,
     stop: watch::Sender<bool>,
 }
 impl Handle {
+    pub fn commands(&self) -> &updates::Commands {
+        &self.commands
+    }
     pub fn funding(&self) -> &funding::Handle {
         &self.funding
     }
@@ -121,6 +125,9 @@ impl runtime::Handle {
         let (stop, stopped) = watch::channel(false);
         let handle = Handle {
             funding: funding.handle.clone(),
+            commands: funding
+                .handle
+                .commands(config.updates.updates.execution.state.max_input_bytes),
             state,
             stop,
         };

@@ -61,6 +61,7 @@ pub enum Error {
 }
 #[derive(Debug)]
 pub enum CommandError {
+    NotReady,
     Capacity,
     Closed,
     Timeout,
@@ -90,7 +91,7 @@ impl Ticket {
         receipt.map_err(|_| CommandError::Closed)?.reply
     }
 }
-enum Kind {
+pub(super) enum Kind {
     History(client::HistoryQuery),
     Attach(Option<Box<(ae_channels::opening::reconnect::Transport, Received)>>),
     Leave,
@@ -129,8 +130,8 @@ enum Kind {
     Handoff,
 }
 pub(super) struct Command {
-    kind: Kind,
-    deadline: Instant,
+    pub(super) kind: Kind,
+    pub(super) deadline: Instant,
     reply: oneshot::Sender<Receipt>,
     bytes: OwnedSemaphorePermit,
 }
@@ -142,31 +143,29 @@ pub struct Status {
     pub peer_connected: bool,
 }
 #[derive(Clone)]
-pub struct Handle {
+pub struct Commands {
     sender: mpsc::Sender<Input>,
     bytes: Arc<Semaphore>,
-    status: signal::Receiver<Status>,
     call_bytes: usize,
 }
-impl Handle {
+impl Commands {
+    pub(super) fn new(
+        sender: mpsc::Sender<Input>,
+        bytes: Arc<Semaphore>,
+        call_bytes: usize,
+    ) -> Self {
+        Self {
+            sender,
+            bytes,
+            call_bytes,
+        }
+    }
     pub fn history(
         &self,
         query: client::HistoryQuery,
         deadline: Instant,
     ) -> Result<Ticket, CommandError> {
         self.command(Kind::History(query), 16_384, deadline)
-    }
-    pub fn attach_responder(
-        &self,
-        transport: ae_channels::opening::reconnect::Transport,
-        first: Received,
-        deadline: Instant,
-    ) -> Result<Ticket, CommandError> {
-        self.command(
-            Kind::Attach(Some(Box::new((transport, first)))),
-            1024,
-            deadline,
-        )
     }
     pub fn leave(&self, deadline: Instant) -> Result<Ticket, CommandError> {
         self.command(Kind::Leave, 512, deadline)
@@ -243,32 +242,6 @@ impl Handle {
             self.call_bytes.saturating_add(32768),
             deadline,
         )
-    }
-    pub fn unilateral(
-        &self,
-        kind: ae_channels::unilateral::Kind,
-        options: ae_channels::unilateral::Options,
-        block: updates::Block,
-        deadline: Instant,
-    ) -> Result<Ticket, CommandError> {
-        if !super::unilateral::bounded(&options) {
-            return Err(CommandError::Capacity);
-        }
-        if let updates::Block::Policy(policy) = &block {
-            policy.normalize().map_err(|_| CommandError::Capacity)?;
-        }
-        self.command(
-            Kind::Unilateral {
-                kind,
-                options,
-                block,
-            },
-            (2 << 20) + 32768,
-            deadline,
-        )
-    }
-    pub fn status(&self) -> Status {
-        self.status.borrow().clone()
     }
     fn command(
         &self,
@@ -348,6 +321,57 @@ impl Handle {
     ) -> Result<Ticket, CommandError> {
         self.command(Kind::Rejection { tag, code }, 512, deadline)
     }
+}
+#[derive(Clone)]
+pub struct Handle {
+    commands: Commands,
+    status: signal::Receiver<Status>,
+}
+impl std::ops::Deref for Handle {
+    type Target = Commands;
+    fn deref(&self) -> &Commands {
+        &self.commands
+    }
+}
+impl Handle {
+    pub fn attach_responder(
+        &self,
+        transport: ae_channels::opening::reconnect::Transport,
+        first: Received,
+        deadline: Instant,
+    ) -> Result<Ticket, CommandError> {
+        self.command(
+            Kind::Attach(Some(Box::new((transport, first)))),
+            1024,
+            deadline,
+        )
+    }
+    pub fn unilateral(
+        &self,
+        kind: ae_channels::unilateral::Kind,
+        options: ae_channels::unilateral::Options,
+        block: updates::Block,
+        deadline: Instant,
+    ) -> Result<Ticket, CommandError> {
+        if !super::unilateral::bounded(&options) {
+            return Err(CommandError::Capacity);
+        }
+        if let updates::Block::Policy(policy) = &block {
+            policy.normalize().map_err(|_| CommandError::Capacity)?;
+        }
+        self.command(
+            Kind::Unilateral {
+                kind,
+                options,
+                block,
+            },
+            (2 << 20) + 32768,
+            deadline,
+        )
+    }
+    pub fn status(&self) -> Status {
+        self.status.borrow().clone()
+    }
     pub fn message(
         &self,
         from: Option<Arc<[u8]>>,
@@ -368,6 +392,15 @@ impl Handle {
         self.command(Kind::Handoff, 512, deadline)
     }
 }
+impl Command {
+    pub(super) fn answer(self, reply: Result<Reply, CommandError>) {
+        let _ = self.reply.send(Receipt {
+            reply,
+            _bytes: self.bytes,
+        });
+    }
+}
+
 pub enum Reason {
     Requested,
     Event(funding::Event),
@@ -508,10 +541,12 @@ impl runtime::Handle {
         status.send_replace(initial_status);
         let control = inbox.control.get_or_insert_with(Default::default);
         let handle = Handle {
-            sender: control.sender.clone(),
-            bytes: control.bytes.clone(),
+            commands: Commands::new(
+                control.sender.clone(),
+                control.bytes.clone(),
+                config.updates.execution.state.max_input_bytes,
+            ),
             status: status.subscribe(),
-            call_bytes: config.updates.execution.state.max_input_bytes,
         };
         let (stop, mut cancelled) = signal::channel(false);
         let mut driver = Driver {
@@ -618,10 +653,7 @@ impl Driver {
         Ok(())
     }
     fn answer(command: Command, result: Result<Reply, CommandError>) {
-        let _ = command.reply.send(Receipt {
-            reply: result,
-            _bytes: command.bytes,
-        });
+        command.answer(result);
     }
     fn postpone(&mut self, state: State, input: Input) -> Result<(), Error> {
         self.inbox

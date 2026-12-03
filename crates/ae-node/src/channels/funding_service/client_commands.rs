@@ -1,0 +1,118 @@
+use super::*;
+use crate::channels::{
+    update_service::{Command as ClientCommand, CommandError as ClientError, Kind, Reply},
+    update_session,
+};
+use ae_channels::client::early;
+impl Driver {
+    pub(super) async fn client_command(
+        &mut self,
+        name: &'static str,
+        exchange: Option<&mut Exchange>,
+        command: ClientCommand,
+    ) -> Result<(), Error> {
+        if command.deadline <= Instant::now() {
+            command.answer(Err(ClientError::Timeout));
+            return Ok(());
+        }
+        let state = early::State::from_name(name).ok_or(Error::Configuration)?;
+        if let Kind::Signature { tag, .. } | Kind::Rejection { tag, .. } = &command.kind {
+            let expected = exchange
+                .as_ref()
+                .and_then(|e| e.sign_request().map(|(tag, _)| signatures::tag(tag)));
+            match early::signature(state, expected, *tag) {
+                early::Signature::Postpone => {
+                    return self
+                        .inbox
+                        .events
+                        .postpone(name, Input::Command(command))
+                        .map_err(|_| Error::Capacity);
+                }
+                early::Signature::Protocol => {
+                    command.answer(Ok(Reply::Done));
+                    self.reports
+                        .log_close_atom("protocol_error")
+                        .map_err(|e| Error::Client(Box::new(e)))?;
+                    return Err(Error::Opening(ae_channels::opening::Error::Protocol));
+                }
+                early::Signature::Accept => (),
+            }
+            if let Kind::Rejection { tag, code } = &command.kind {
+                let logged = self
+                    .reports
+                    .prepare_signature_error(*tag, *code)
+                    .map_err(|e| Error::Client(Box::new(e)))?;
+                self.reports.commit_history(logged);
+                command.answer(Ok(Reply::Done));
+                // Before funding completes the ledger has no stable signed
+                // transaction. Native fallback_to_stable_state raises here;
+                // it neither closes with protocol_error nor reports conflict.
+                return Err(Error::NativeException("function_clause"));
+            }
+            let Kind::Signature { tag, signed } = &command.kind else {
+                unreachable!()
+            };
+            let tag = match tag {
+                signing::Tag::Create => SignTag::Create,
+                signing::Tag::FundingCreated => SignTag::FundingCreated,
+                _ => unreachable!("funding signing operation"),
+            };
+            let result = self
+                .accept_signature(
+                    exchange.expect("funding signing operation"),
+                    tag,
+                    signed.as_ref().clone(),
+                    command.deadline,
+                )
+                .await?;
+            let result = result.map(|()| Reply::Done).map_err(|error| match error {
+                CommandError::Signature(error) => {
+                    ClientError::Round(Box::new(update_session::Error::Client(error)))
+                }
+                _ => unreachable!("signature callback result"),
+            });
+            command.answer(result);
+            return Ok(());
+        }
+        let request = match &command.kind {
+            Kind::History(_) => early::Call::History,
+            Kind::Update { .. }
+            | Kind::Adjustment(_)
+            | Kind::Mutual { .. }
+            | Kind::ForceProgress { .. }
+            | Kind::Leave => early::Call::Transition,
+            // These constructors are only on an established Handle, which is
+            // published after funding transfers ownership of this receiver.
+            Kind::Message { .. } | Kind::Unilateral { .. } | Kind::Attach(_) | Kind::Handoff => {
+                unreachable!("established client method")
+            }
+            Kind::Signature { .. } | Kind::Rejection { .. } => unreachable!(),
+        };
+        match early::call(state, request) {
+            early::Action::Postpone => self
+                .inbox
+                .events
+                .postpone(name, Input::Command(command))
+                .map_err(|_| Error::Capacity)?,
+            early::Action::Error(reason) => command.answer(Err(match reason {
+                "not_ready" => ClientError::NotReady,
+                "unknown_request" => ClientError::UnknownRequest,
+                _ => unreachable!(),
+            })),
+            early::Action::History => {
+                let Kind::History(query) = &command.kind else {
+                    unreachable!()
+                };
+                let result = self
+                    .reports
+                    .history_snapshot(query)
+                    .map(Reply::History)
+                    .map_err(|e| {
+                        ClientError::Round(Box::new(update_session::Error::Client(Box::new(e))))
+                    });
+                command.answer(result);
+            }
+        }
+        Ok(())
+    }
+}

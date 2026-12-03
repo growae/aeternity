@@ -9,10 +9,8 @@ fn mailbox(bytes: usize) -> (Handle, mpsc::Receiver<Input>) {
     });
     (
         Handle {
-            sender,
-            bytes: Arc::new(Semaphore::new(bytes)),
+            commands: Commands::new(sender, Arc::new(Semaphore::new(bytes)), 1 << 20),
             status,
-            call_bytes: 1 << 20,
         },
         commands,
     )

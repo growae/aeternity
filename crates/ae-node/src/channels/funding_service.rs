@@ -29,6 +29,7 @@ const COMMAND_BYTES: usize = 16 << 20;
 #[cfg(test)]
 mod tests;
 
+mod client_commands;
 pub mod opening;
 mod ownership;
 pub(super) mod signatures;
@@ -36,6 +37,7 @@ use ownership::Owned;
 
 #[derive(Debug)]
 pub enum Error {
+    NativeException(&'static str),
     PendingInput,
     Configuration,
     Capacity,
@@ -119,6 +121,10 @@ impl Ticket {
     }
 }
 impl Handle {
+    pub(super) fn commands(&self, call_bytes: usize) -> super::update_service::Commands {
+        super::update_service::Commands::new(self.sender.clone(), self.bytes.clone(), call_bytes)
+    }
+
     pub fn submit_signature(
         &self,
         tag: SignTag,
@@ -413,18 +419,31 @@ impl Driver {
         let result = if command.deadline <= Instant::now() {
             Err(CommandError::Timeout)
         } else {
-            self.reports
-                .accept_funding_signature(
-                    &self.parent,
-                    exchange,
-                    command.tag,
-                    *command.signed,
-                    self.config.authentication,
-                    command.deadline.min(self.deadline()),
-                )
-                .await
-                .map_err(|e| CommandError::Signature(Box::new(e)))
+            self.accept_signature(exchange, command.tag, *command.signed, command.deadline)
+                .await?
         };
+        let _ = command.reply.send(result);
+        Ok(())
+    }
+    async fn accept_signature(
+        &mut self,
+        exchange: &mut Exchange,
+        tag: SignTag,
+        signed: Signed,
+        deadline: Instant,
+    ) -> Result<Result<(), CommandError>, Error> {
+        let result = self
+            .reports
+            .accept_funding_signature(
+                &self.parent,
+                exchange,
+                tag,
+                signed,
+                self.config.authentication,
+                deadline.min(self.deadline()),
+            )
+            .await
+            .map_err(|e| CommandError::Signature(Box::new(e)));
         if result.is_ok() {
             self.may_disconnect = true;
         }
@@ -441,8 +460,7 @@ impl Driver {
                 .await
                 .map_err(|e| Error::Client(Box::new(e)))?;
         }
-        let _ = command.reply.send(result);
-        Ok(())
+        Ok(result)
     }
     async fn run(&mut self, owned: &mut Owned, token: cache::Token) -> Result<(), Error> {
         let initial = owned
@@ -535,6 +553,10 @@ impl Driver {
             self.clock.on_event();
             match input {
                 Input::FundingSignature(command) => self.command(exchange, command).await?,
+                Input::Command(command) => {
+                    self.client_command(Self::phase_name(phase), Some(exchange), command)
+                        .await?
+                }
                 Input::Down => self.disconnect().await?,
                 Input::Timeout(state) => {
                     if !self.keep_running() {
@@ -591,7 +613,7 @@ impl Driver {
                     }
                     _ => self.postpone(phase, Input::Peer(frame))?,
                 },
-                Input::Event(_) | Input::Command(_) => unreachable!("funding input"),
+                Input::Event(_) => unreachable!("funding input"),
             }
         }
         owned.funding = Some(
@@ -699,6 +721,17 @@ impl Driver {
                         .client_event()
                         .map_err(|e| Error::Funding(Box::new(e)))?;
                 }
+                Input::Command(command) => {
+                    self.client_command(
+                        Self::phase_name(phase),
+                        Some(funding.exchange_mut()),
+                        command,
+                    )
+                    .await?;
+                    funding
+                        .client_event()
+                        .map_err(|e| Error::Funding(Box::new(e)))?;
+                }
                 Input::Down => {
                     self.disconnect().await?;
                     funding
@@ -793,7 +826,7 @@ impl Driver {
                         .client_event()
                         .map_err(|e| Error::Funding(Box::new(e)))?;
                 }
-                Input::Timeout(_) | Input::Command(_) => unreachable!("funding input"),
+                Input::Timeout(_) => unreachable!("funding input"),
             }
         }
     }

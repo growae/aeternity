@@ -57,6 +57,9 @@ impl Driver {
             }),
             Err(error) => {
                 let reason = match &error {
+                    Error::NativeException(reason) => {
+                        client::ExitReason::Exception((*reason).into())
+                    }
                     Error::EventTimeout(_) => client::ExitReason::Atom("normal".into()),
                     Error::Funding(e)
                         if matches!(e.as_ref(), funding::Error::EventTimeout { .. }) =>

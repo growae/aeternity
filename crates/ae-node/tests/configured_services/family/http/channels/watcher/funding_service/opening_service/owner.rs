@@ -1,7 +1,10 @@
 use super::*;
+#[path = "owner/early.rs"]
+mod early;
 use ae_node::channels::{service, update_service as updates, updates::Block};
 #[derive(Clone, Copy)]
 pub enum Case {
+    Early(early::Case),
     Pair,
     StopOpening,
     StopFunding,
@@ -68,12 +71,20 @@ pub(super) async fn run(
     let mut config = service::Config::default();
     config.funding.create.fee = Some(100_000_000_000_000u64.into());
     config.funding.reports.log_keep = 64;
+    if matches!(case, Case::Early(_)) {
+        config.funding.reports.flags.set("debug", true).unwrap();
+    }
     let (mut b, mut bc) = node
         .start_channel_service(Request::Accept(Box::new(listener)), config.clone())
         .unwrap();
     up(&mut bc).await;
     assert_eq!(b.handle.phase(), service::Phase::Funding);
     assert!(b.handle.updates().is_none());
+    if let Case::Early(which) = case
+        && early::before_connect(which, &mut b, &mut bc).await
+    {
+        return;
+    }
     if matches!(case, Case::StopOpening) {
         assert!(matches!(
             b.finish(Instant::now() + Duration::from_millis(10)).await,
@@ -118,23 +129,58 @@ pub(super) async fn run(
         let _ = b.finish(deadline()).await;
         return;
     }
+    if matches!(case, Case::Early(early::Case::RejectInitiator)) {
+        early::reject(&mut a, &mut ac, Tag::Create).await;
+        b.stop();
+        let _ = b.finish(deadline()).await;
+        return;
+    }
+    let mut queued = if let Case::Early(which) = case {
+        early::pending(which, a.handle.commands()).await
+    } else {
+        vec![]
+    };
     let signed = sign(&request, network, false);
     a.handle
-        .funding()
-        .submit_signature(SignTag::Create, signed, deadline())
+        .commands()
+        .submit_signature(Tag::Create, signed, deadline())
         .unwrap()
         .wait(deadline())
         .await
         .unwrap();
+    if matches!(case, Case::Early(early::Case::Calls)) {
+        for ticket in &mut queued {
+            assert!(matches!(
+                ticket.wait(deadline()).await,
+                Err(updates::CommandError::UnknownRequest)
+            ));
+        }
+    }
     let request = signing(&mut bc, Tag::FundingCreated).await;
+    if matches!(case, Case::Early(early::Case::RejectResponder)) {
+        early::reject(&mut b, &mut bc, Tag::FundingCreated).await;
+        a.stop();
+        let _ = a.finish(deadline()).await;
+        return;
+    }
     let signed = sign(&request, network, true);
     b.handle
-        .funding()
-        .submit_signature(SignTag::FundingCreated, signed.clone(), deadline())
+        .commands()
+        .submit_signature(Tag::FundingCreated, signed.clone(), deadline())
         .unwrap()
         .wait(deadline())
         .await
         .unwrap();
+    if matches!(case, Case::Early(early::Case::WrongTag)) {
+        assert!(matches!(
+            queued[0].wait(deadline()).await,
+            Ok(updates::Reply::Done)
+        ));
+        early::protocol(&mut a, &mut ac).await;
+        b.stop();
+        let _ = b.finish(deadline()).await;
+        return;
+    }
     assert_eq!(
         transaction_report(&mut ac, "funding_signed").await,
         signed.encode()
@@ -184,23 +230,29 @@ pub(super) async fn run(
         .wait(deadline())
         .await
         .unwrap();
-    ah.update(
-        update_service::transfer(),
-        Block::Hash(ae_types::Hash256::ZERO),
-        deadline(),
-    )
-    .unwrap()
-    .wait(deadline())
-    .await
-    .unwrap();
+    a.handle
+        .commands()
+        .update(
+            update_service::transfer(),
+            Block::Hash(ae_types::Hash256::ZERO),
+            deadline(),
+        )
+        .unwrap()
+        .wait(deadline())
+        .await
+        .unwrap();
     let request = signing(&mut ac, Tag::Update).await;
-    ah.submit_signature(Tag::Update, sign(&request, network, false), deadline())
+    a.handle
+        .commands()
+        .submit_signature(Tag::Update, sign(&request, network, false), deadline())
         .unwrap()
         .wait(deadline())
         .await
         .unwrap();
     let request = signing(&mut bc, Tag::UpdateAck).await;
-    bh.submit_signature(Tag::UpdateAck, sign(&request, network, true), deadline())
+    b.handle
+        .commands()
+        .submit_signature(Tag::UpdateAck, sign(&request, network, true), deadline())
         .unwrap()
         .wait(deadline())
         .await
