@@ -55,7 +55,7 @@ fn native_http_startup_getters_groups_addresses_and_cors_match() {
         if let Ok(actual) = actual {
             let values: Vec<_> = actual.endpoints.iter().map(|e| {
                 let address = match e.address { IpAddr::V4(a) => json!(a.octets()), IpAddr::V6(a) => json!(a.segments()) };
-                let target = match e.target { Target::External => "external", Target::Internal => "internal", Target::Rosetta => "rosetta", Target::RosettaOffline => "rosetta_offline" };
+                let target = match e.target { Target::External => "external", Target::Internal => "internal", Target::Rosetta => "rosetta", Target::RosettaOffline => "rosetta_offline", Target::Channel => panic!("channel listener has a separate native getter") };
                 json!({"target":target,"address":address,"port":e.port,"acceptors":e.acceptors,"idle_timeout":actual.idle_timeout_ms,"max_skip_body_length":actual.max_skip_body_length})
             }).collect();
             assert_eq!(json!(values), expected["startup"]["value"], "{label}");

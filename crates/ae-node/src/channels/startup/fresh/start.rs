@@ -8,6 +8,7 @@ use std::net::{IpAddr, SocketAddr};
 // Shared application services and local resource budgets. Native query options
 // override the corresponding FSM policies; operational budgets stay separate.
 pub struct Settings {
+    pub configuration: Option<crate::configuration::channels::Live>,
     pub ports: Ports,
     pub admission: admission::Admission,
     pub listeners: manager::Handle,
@@ -53,11 +54,12 @@ impl<L: Send + 'static> Prepared<L> {
         settings: &Settings,
         deadline: Instant,
     ) -> Result<Started, StartError> {
-        self.admit_fresh(
+        self.admit_fresh_configured(
             &settings.ports,
             &settings.admission,
             settings.service.funding.inputs,
             deadline,
+            settings.configuration.as_ref(),
         )
         .await
         .map_err(StartError::Admission)?

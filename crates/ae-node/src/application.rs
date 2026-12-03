@@ -109,6 +109,11 @@ impl Prepared {
                 };
                 Error::at(phase, e.error)
             })?;
+        // A staged replacement has not published its service inputs yet. New
+        // channel admission uses its captured configuration until HTTP binding
+        // and cache installation succeed, then follows live updates.
+        node.handle()
+            .channel_live_policy(self.cache_inputs.is_none());
         Ok(Running {
             cache_inputs: self.cache_inputs,
             node,
@@ -216,6 +221,7 @@ impl Running {
             // A failed installation must remain pending if readiness is retried.
             self.cache_inputs = None;
         }
+        self.node.handle().channel_live_policy(true);
         Ok(listeners)
     }
     pub async fn shutdown(self) -> Result<runtime::Exit, Error> {

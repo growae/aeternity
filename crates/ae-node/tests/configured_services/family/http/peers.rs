@@ -237,18 +237,24 @@ async fn peers_http_uses_one_network_slot_and_keeps_native_debug_and_request_gat
             )]);
             check(address, &expected).await;
         }
-        let held = g
-            .network
-            .admin_peers(Query {
-                selection: Selection::Blocked,
-                count: true,
-                entries: 0,
-                bytes: 0,
-            })
-            .unwrap()
-            .wait()
-            .await
-            .unwrap();
+        // Background network reads share this single slot. Acquire it before
+        // asserting overload; a transient Busy during setup is not a failure
+        // to retain the deliberately held response below.
+        let held = within(async {
+            loop {
+                match g.network.admin_peers(Query {
+                    selection: Selection::Blocked,
+                    count: true,
+                    entries: 0,
+                    bytes: 0,
+                }) {
+                    Ok(ticket) => break ticket.wait().await.unwrap(),
+                    Err(ae_sync::network::Error::Busy) => tokio::task::yield_now().await,
+                    Err(error) => panic!("acquiring network slot: {error:?}"),
+                }
+            }
+        })
+        .await;
         for version in ["v2", "v3"] {
             let (code, headers, body) = request(address, &format!("GET /{version}/debug/peers HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")).await;
             assert_eq!(code, if debug { 503 } else { 403 });

@@ -19,14 +19,14 @@ impl Running {
         if !parent.status().running {
             return Err(Error::Closed);
         }
-        if configs.is_empty() || configs.len() > 4 {
+        if configs.is_empty() || configs.len() > 5 {
             return Err(Error::Configuration);
         }
         for (i, config) in configs.iter().enumerate() {
             if configs[..i].iter().any(|c| c.target == config.target)
-                || dry_run
-                    .as_ref()
-                    .is_some_and(|d| config.body_bytes > d.pipeline.body_bytes)
+                || dry_run.as_ref().is_some_and(|d| {
+                    config.target != Target::Channel && config.body_bytes > d.pipeline.body_bytes
+                })
             {
                 return Err(Error::Configuration);
             }

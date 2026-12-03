@@ -1,0 +1,230 @@
+use super::{
+    startup::fresh::Settings,
+    websocket::{self, jobs},
+};
+use crate::{
+    configuration::{channels, resolution::Resolved},
+    runtime,
+};
+use ae_channels::{
+    admission::Admission,
+    listener::{self, manager},
+    noise::session::Budget,
+    routing::Router,
+};
+use std::sync::{
+    Arc,
+    atomic::{AtomicBool, Ordering},
+};
+use tokio::{net::TcpStream, sync::watch, task::JoinHandle};
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Error {
+    Configuration,
+    Listeners(manager::Error),
+    Jobs(jobs::Error),
+}
+impl std::fmt::Display for Error {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{self:?}")
+    }
+}
+impl std::error::Error for Error {}
+#[derive(Debug, Clone)]
+pub struct Status {
+    pub admitted: usize,
+    pub jobs: jobs::Status,
+    pub listeners: manager::Snapshot,
+    pub closed: bool,
+    pub joined: bool,
+}
+struct Shared {
+    manager: manager::Manager,
+    jobs: jobs::Owner,
+    settings: Arc<Settings>,
+    closed: AtomicBool,
+    stopping: watch::Sender<bool>,
+    watcher_done: AtomicBool,
+}
+impl Shared {
+    fn close(&self) {
+        self.closed.store(true, Ordering::Release);
+        self.stopping.send_replace(true);
+        self.settings.admission.close();
+        self.jobs.close();
+        self.manager.close();
+    }
+}
+// Only this node owner determines service lifetime. Handles retained by HTTP or
+// actors cannot keep admission or listener creation open after it is dropped.
+pub(crate) struct Owner(Arc<Shared>, Option<JoinHandle<()>>);
+#[derive(Clone)]
+pub(crate) struct Handle(Arc<Shared>);
+impl Owner {
+    pub fn prepare(resolved: &Resolved<'_>) -> Result<Self, Error> {
+        let plan = channels::Plan::resolve(resolved).map_err(|_| Error::Configuration)?;
+        let jobs = jobs::Owner::new(
+            jobs::Policy::resolve(resolved).map_err(Error::Jobs)?,
+            Default::default(),
+        )
+        .map_err(Error::Jobs)?;
+        let router = Router::new(Default::default()).map_err(|_| Error::Configuration)?;
+        let budget = Budget::new(64 << 20, 64 << 20).map_err(|_| Error::Configuration)?;
+        // Native port authorization belongs to aesc_checks at admission time.
+        // The manager must also serve newly allowed ports after a policy update.
+        let manager = manager::Manager::new(
+            router.clone(),
+            budget.clone(),
+            listener::Intake::new(128).map_err(|_| Error::Configuration)?,
+            Default::default(),
+            manager::Config {
+                owners: 4096,
+                ..Default::default()
+            },
+        )
+        .map_err(Error::Listeners)?;
+        manager
+            .prepare_initial(&plan.listeners)
+            .map_err(Error::Listeners)?;
+        let settings = Arc::new(Settings {
+            configuration: None,
+            admission: Admission::new(plan.policy.limit(), 4096),
+            ports: plan.policy.ports,
+            listeners: manager.handle(),
+            router,
+            budget,
+            bind: ([0, 0, 0, 0]).into(),
+            transport: Default::default(),
+            service: Default::default(),
+        });
+        Ok(Self(
+            Arc::new(Shared {
+                manager,
+                jobs,
+                settings,
+                closed: AtomicBool::new(false),
+                stopping: watch::channel(false).0,
+                watcher_done: AtomicBool::new(true),
+            }),
+            None,
+        ))
+    }
+    pub fn set_configuration(
+        &mut self,
+        configuration: Option<crate::configuration::updates::Client>,
+    ) {
+        Arc::get_mut(
+            &mut Arc::get_mut(&mut self.0)
+                .expect("unpublished channel owner")
+                .settings,
+        )
+        .expect("unpublished channel settings")
+        .configuration = configuration.map(channels::Live::new);
+    }
+    pub fn handle(&self) -> Handle {
+        Handle(self.0.clone())
+    }
+    pub fn activate(&self) {
+        self.0
+            .manager
+            .activate()
+            .expect("unpublished prepared listeners");
+    }
+    pub fn bind(&mut self, mut parent: runtime::Handle) {
+        struct Done(Arc<Shared>);
+        impl Drop for Done {
+            fn drop(&mut self) {
+                self.0.watcher_done.store(true, Ordering::Release);
+            }
+        }
+        assert!(self.1.is_none());
+        self.0.watcher_done.store(false, Ordering::Release);
+        let done = Done(self.0.clone());
+        let mut stopping = self.0.stopping.subscribe();
+        self.1 = Some(tokio::spawn(async move {
+            while !*stopping.borrow() && parent.runtime_running() {
+                tokio::select! {
+                    _=stopping.changed()=>break,
+                    changed=parent.changed()=>if changed.is_err() { break; },
+                }
+            }
+            done.0.close();
+            parent.information.channel_registry.finish().await;
+            done.0.manager.finish().await;
+            done.0.jobs.finish().await;
+        }));
+    }
+    pub async fn finish(mut self) {
+        self.0.close();
+        if let Some(task) = self.1.take() {
+            let _ = task.await;
+        }
+        self.0.manager.finish().await;
+        self.0.jobs.finish().await;
+    }
+}
+impl Drop for Owner {
+    fn drop(&mut self) {
+        self.0.close();
+        if let Some(task) = self.1.take() {
+            task.abort();
+        }
+    }
+}
+impl Handle {
+    pub fn live_policy(&self, enabled: bool) {
+        if let Some(policy) = &self.0.settings.configuration {
+            policy.set_enabled(enabled);
+        }
+    }
+    pub fn close(&self) {
+        self.0.close();
+    }
+    pub fn joined(&self) -> bool {
+        self.status().is_ok_and(|s| s.joined)
+    }
+    pub fn status(&self) -> Result<Status, Error> {
+        let admitted = self
+            .0
+            .settings
+            .admission
+            .admitted()
+            .map_err(|_| Error::Configuration)?;
+        let jobs = self.0.jobs.handle().status();
+        let listeners = self.0.manager.snapshot().map_err(Error::Listeners)?;
+        let closed = self.0.closed.load(Ordering::Acquire);
+        let joined = closed
+            && self.0.watcher_done.load(Ordering::Acquire)
+            && admitted == 0
+            && jobs.active == 0
+            && jobs.waiting == 0
+            && listeners.closed
+            && listeners.bindings.is_empty()
+            && listeners.owned_leases == 0;
+        Ok(Status {
+            admitted,
+            jobs,
+            listeners,
+            closed,
+            joined,
+        })
+    }
+    pub async fn serve(
+        &self,
+        stream: TcpStream,
+        parent: runtime::Handle,
+        config: websocket::Config,
+    ) {
+        if self.0.closed.load(Ordering::Acquire) {
+            return;
+        }
+        let _ = websocket::serve_queued(
+            stream,
+            parent,
+            self.0.settings.clone(),
+            config,
+            self.0.jobs.handle(),
+        )
+        .await;
+    }
+}

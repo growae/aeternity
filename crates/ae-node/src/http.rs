@@ -57,6 +57,7 @@ pub enum Target {
     Internal,
     Rosetta,
     RosettaOffline,
+    Channel,
 }
 
 #[derive(Debug, Clone)]
@@ -109,6 +110,11 @@ impl Default for Config {
 }
 impl Config {
     fn validate(&self) -> Result<(), Error> {
+        if self.target == Target::Channel {
+            self.websocket_config()
+                .validate()
+                .map_err(|_| Error::Configuration)?;
+        }
         if self.acceptors == 0
             || self.acceptors > 4096
             || self.connections == 0
@@ -133,6 +139,16 @@ impl Config {
             return Err(Error::Configuration);
         }
         Ok(())
+    }
+    fn websocket_config(&self) -> crate::channels::websocket::Config {
+        crate::channels::websocket::Config {
+            header_bytes: self.header_bytes,
+            input_bytes: self.body_bytes,
+            handshake_timeout: self.protocol.request_timeout,
+            idle_timeout: self.protocol.idle_timeout,
+            operation_timeout: self.timeout,
+            ..Default::default()
+        }
     }
 }
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -315,7 +331,14 @@ async fn run(
                         let config = config.clone(); let parent = parent.clone();
                         let posts = posts.clone();
                         let dry_run = dry_run.clone();
-                        clients.spawn(async move { transport::exchange(stream, parent, config, posts, dry_run).await });
+                        clients.spawn(async move {
+                            if config.target==Target::Channel {
+                                let channels=parent.information.channel_services.clone();
+                                channels.serve(stream,parent,config.websocket_config()).await;
+                            } else {
+                                transport::exchange(stream, parent, config, posts, dry_run).await;
+                            }
+                        });
                         publish.send_replace(state.clone());
                     },
                     Some(Ok(Err(error))) => { state.failure = Some(Error::Io(error.to_string())); break; }

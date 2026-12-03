@@ -296,6 +296,9 @@ impl Owner {
         self.0.close();
     }
     pub async fn shutdown(self) {
+        self.finish().await;
+    }
+    pub async fn finish(&self) {
         let mut changes = self.0.changes.subscribe();
         self.close();
         loop {

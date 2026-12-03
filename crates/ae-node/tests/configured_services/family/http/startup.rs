@@ -1,12 +1,20 @@
 use super::*;
 use ae_node::http::{ConfiguredLimits, DryRunConfig};
 
-fn prepared(lab: &Lab, http: Value, maintenance: bool) -> (node::Prepared, Context) {
+pub(super) fn prepared(lab: &Lab, http: Value, maintenance: bool) -> (node::Prepared, Context) {
+    prepared_channels(lab, http, maintenance, json!({}))
+}
+fn prepared_channels(
+    lab: &Lab,
+    http: Value,
+    maintenance: bool,
+    channels: Value,
+) -> (node::Prepared, Context) {
     let config = Configuration::from_value(json!({
         "fork_management":{"network_id":"ae_configured_services"},
         "system":{"dev_mode":true,"maintenance_mode":maintenance,"custom_prefunded_accs_file":"alloc.json"},
         "chain":{"hard_forks":{"1":0,"6":1},"consensus":{"0":{"type":"on_demand"}}},
-        "http":http
+        "http":http, "websocket":{"channel":{"port":0}}, "channels":channels
     })).unwrap();
     let mut context = Context::new(Directories {
         home: "release".into(),
@@ -40,8 +48,51 @@ fn prepared(lab: &Lab, http: Value, maintenance: bool) -> (node::Prepared, Conte
         context,
     )
 }
-fn settings() -> Value {
+pub(super) fn settings() -> Value {
     json!({"external":{"port":0,"acceptors":1},"internal":{"port":0,"acceptors":2},"rosetta":{"port":0,"acceptors":3},"rosetta_offline":{"port":0,"acceptors":4}})
+}
+
+#[tokio::test]
+async fn failed_root_launch_releases_prepared_channel_ports_before_immediate_retry() {
+    let lab = Lab::new();
+    let reservation = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = reservation.local_addr().unwrap();
+    drop(reservation);
+    let (prepared, _) = prepared_channels(
+        &lab,
+        settings(),
+        false,
+        json!({"listeners":[{"port":address.port(),"acceptors":3}]}),
+    );
+    let mut settings = commands(&lab);
+    let node::Settings::OnDemand(s) = &mut settings else {
+        panic!("command runtime expected")
+    };
+    s.config.poll = Duration::ZERO;
+    let error = prepared
+        .launch(settings, || Ok(Default::default()))
+        .err()
+        .expect("invalid root rejected");
+    assert!(matches!(error.error, node::Error::Pow(_)));
+    // No await: failed launch must not require a Tokio turn to free its sockets.
+    drop(std::net::TcpListener::bind(address).unwrap());
+    let mut settings = error.settings;
+    let node::Settings::OnDemand(s) = &mut settings else {
+        panic!("command runtime expected")
+    };
+    s.config.poll = Duration::from_millis(5);
+    let running = error
+        .prepared
+        .launch(settings, || Ok(Default::default()))
+        .unwrap();
+    let mut handle = running.handle();
+    ready(&mut handle).await;
+    assert_eq!(
+        handle.channels().unwrap().listeners.bindings[0].acceptors,
+        3
+    );
+    assert!(running.shutdown().await.unwrap().status().joined);
+    drop(std::net::TcpListener::bind(address).unwrap());
 }
 
 #[tokio::test]
@@ -79,8 +130,8 @@ async fn configured_http_startup_keeps_captured_groups_cors_and_debug_permission
         .listen_configured_http(ConfiguredLimits::default(), Some(worker))
         .await
         .unwrap();
-    assert_eq!(servers.len(), 4);
-    assert_eq!(h.http().unwrap().listeners().len(), 4);
+    assert_eq!(servers.len(), 5);
+    assert_eq!(h.http().unwrap().listeners().len(), 5);
     assert!(matches!(
         running
             .listen_configured_http(ConfiguredLimits::default(), None)
@@ -111,14 +162,14 @@ async fn configured_http_startup_keeps_captured_groups_cors_and_debug_permission
         serde_json::from_slice::<Value>(&bytes).unwrap()["results"],
         json!([])
     );
-    for address in &addresses {
+    for address in &addresses[..4] {
         let (code, headers, _) = request(*address, "OPTIONS /v3/status HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\nOrigin: https://client.example\r\nAccess-Control-Request-Headers: x-requested\r\n\r\n").await;
         assert_eq!(code, 200);
         assert_eq!(headers["access-control-allow-methods"], "GET, POST");
         assert_eq!(headers["access-control-allow-headers"], "x-onex-two");
         assert_eq!(headers["access-control-max-age"], "-1");
     }
-    for address in &addresses[2..] {
+    for address in &addresses[2..4] {
         assert_eq!(
             request(
                 *address,

@@ -67,7 +67,19 @@ impl Prepared {
             }));
         }
         let metrics_config = self.1.clone();
+        let mut channel_services = match self.configured().dry_run().channel_services() {
+            Ok(owner) => owner,
+            Err(error) => {
+                return Err(Box::new(StartError {
+                    error: Error::Channels(error),
+                    prepared: self,
+                    settings,
+                }));
+            }
+        };
+        channel_services.set_configuration(self.2.clone());
         let information = Arc::new(Information {
+            channel_services: channel_services.handle(),
             channel_registry: Arc::new(crate::channels::registry::Hub::default()),
             channel_authentication: Arc::new(crate::channels::authentication::Bound::capture(
                 &self,
@@ -247,7 +259,9 @@ impl Prepared {
             }
             _ => unreachable!("checked family and prepared identity"),
         };
+        channel_services.activate();
         let mut running = Running {
+            channel_services_owner: channel_services,
             channel_registry_owner: crate::channels::registry::Owner(
                 information.channel_registry.clone(),
             ),
@@ -264,6 +278,8 @@ impl Prepared {
             http: None,
             notice_next: Arc::new(AtomicBool::new(false)),
         };
+        let channel_parent = running.handle().without_http();
+        running.channel_services_owner.bind(channel_parent);
         if let Some(application) = &mut application {
             application.bind(running.handle());
         }

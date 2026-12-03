@@ -186,6 +186,7 @@ async fn admin_reads_live_tables_policy_and_replacement_without_changing_readonl
         );
         assert_eq!(pool.info().submitted, submitted);
         let command_generation = h.commands().map(|c| c.number);
+        let production = h.pow().unwrap().status().production_starts;
         workers
             .restart(
                 ae_sync::runtime::workers::Child::Admission,
@@ -195,7 +196,7 @@ async fn admin_reads_live_tables_policy_and_replacement_without_changing_readonl
             .wait()
             .await
             .unwrap();
-        ready(&mut h).await;
+        after_admission_restart(&mut h, production).await;
         assert!(pool.inspection().is_err());
         assert_eq!(
             read(&path, &["miner_gas_price", "get"]).await,

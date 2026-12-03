@@ -5,6 +5,7 @@ use std::{collections::BTreeMap, fmt};
 
 pub mod auxiliary;
 pub mod chain;
+pub mod channels;
 pub mod checker;
 pub mod consensus;
 pub mod currency;

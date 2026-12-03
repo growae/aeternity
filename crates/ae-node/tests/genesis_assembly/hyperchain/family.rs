@@ -77,7 +77,7 @@ async fn application_assembly(persist: bool, rebind: bool, policy_reload: bool) 
         .unwrap()
         .unwrap();
     assert_eq!(h.status().family, node::Family::Hyperchain);
-    assert_eq!(servers.len(), 4);
+    assert_eq!(servers.len(), 5);
     assert!(h.status().ready);
     assert!(h.metrics().is_some());
     assert!(ae_storage::snapshots::Owner::current(&db).is_ok());
@@ -215,7 +215,7 @@ async fn application_assembly(persist: bool, rebind: bool, policy_reload: bool) 
             .await
             .unwrap()
             .unwrap();
-        assert_eq!(http.len(), 4);
+        assert_eq!(http.len(), 5);
         if let Some((previous, candidate, guard)) = coordinated.as_mut() {
             running
                 .apply_reload(previous, candidate, guard)
@@ -323,6 +323,7 @@ fn application_inputs(lab: &Hc, persist: bool) -> (Configuration, ae_node::appli
     value["sync"] =
         json!({"listen_address":"127.0.0.1","port":0,"upnp_enabled":false,"peer_analytics":false});
     value["metrics"] = json!({"host":"127.0.0.1","rules":[{"name":"ae.**","actions":"none"}]});
+    value["websocket"] = json!({"channel":{"port":0}});
     value["http"] = json!({"external":{"listen_address":"127.0.0.1","port":0},"internal":{"port":0},"rosetta":{"port":0},"rosetta_offline":{"port":0}});
     let config = Configuration::from_value(value).unwrap();
     let options = Options::new(

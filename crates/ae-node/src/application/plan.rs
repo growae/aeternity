@@ -81,6 +81,18 @@ impl Plan {
             .map_err(|e| Error::at("HTTP configuration", e))?
             .configs(&options.http)
             .map_err(|e| Error::at("HTTP limits", e))?;
+        configuration::http::startup::channel::Startup::resolve(&resolved)
+            .map_err(|e| Error::at("channel WebSocket configuration", e))?
+            .config(&options.http)
+            .map_err(|e| Error::at("channel WebSocket limits", e))?;
+        configuration::channels::Plan::resolve(&resolved)
+            .map_err(|e| Error::at("channel listener configuration", format!("{e:?}")))?;
+        crate::channels::websocket::jobs::Owner::new(
+            crate::channels::websocket::jobs::Policy::resolve(&resolved)
+                .map_err(|e| Error::at("channel jobs policy", format!("{e:?}")))?,
+            Default::default(),
+        )
+        .map_err(|e| Error::at("channel jobs limits", format!("{e:?}")))?;
         let initial = ae_state::Trees {
             accounts: Default::default(),
             contracts: Default::default(),

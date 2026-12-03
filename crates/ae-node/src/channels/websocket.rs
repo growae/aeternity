@@ -46,7 +46,7 @@ impl Default for Config {
     }
 }
 impl Config {
-    fn validate(&self) -> Result<(), Error> {
+    pub(crate) fn validate(&self) -> Result<(), Error> {
         if !(1024..=1 << 20).contains(&self.header_bytes)
             || !(1024..=16 << 20).contains(&self.input_bytes)
             || !(1024..=64 << 20).contains(&self.output_bytes)

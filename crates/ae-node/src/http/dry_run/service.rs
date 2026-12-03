@@ -115,6 +115,14 @@ impl Bound {
     {
         self.settings.http_startup()
     }
+    pub fn channel_startup(
+        &self,
+    ) -> Result<
+        crate::configuration::http::startup::channel::Startup,
+        crate::configuration::resolution::Error,
+    > {
+        self.settings.channel_startup()
+    }
     pub(in crate::http) fn authorize_internal(&self) -> Result<(), Response> {
         authorize_internal(&self.settings)
     }

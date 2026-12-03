@@ -27,6 +27,7 @@ fn settings() -> (Manager, Settings) {
     )
     .unwrap();
     let settings = Settings {
+        configuration: None,
         ports: Default::default(),
         admission: Admission::new(2, 2),
         listeners: manager.handle(),
@@ -46,8 +47,19 @@ fn query(role: &str, port: impl std::fmt::Display, extra: &str) -> Params {
     ))
 }
 async fn launch(lab: &Lab) -> (node::Running, ae_protocol::NetworkProfile, [u8; 32]) {
+    launch_mode(lab, false).await
+}
+async fn launch_mode(
+    lab: &Lab,
+    configured: bool,
+) -> (node::Running, ae_protocol::NetworkProfile, [u8; 32]) {
     lab.write("alloc.json",serde_json::to_vec(&json!({api::encode(ApiType::AccountPubkey,payer().public_key().as_ref()):1_000_000_000_000_000_000u64,api::encode(ApiType::AccountPubkey,responder().public_key().as_ref()):1_000_000_000_000_000_000u64})).unwrap());
-    let prepared = prepare(lab.services("on_demand", json!({"dev_mode":true}), Default::default()));
+    let prepared = if configured {
+        crate::family::http::startup::prepared(lab, crate::family::http::startup::settings(), false)
+            .0
+    } else {
+        prepare(lab.services("on_demand", json!({"dev_mode":true}), Default::default()))
+    };
     let network = prepared.configured().chain().settings().profile().clone();
     let genesis = prepared.configured().chain().identity().genesis.0;
     let running = prepared

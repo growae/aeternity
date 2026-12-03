@@ -37,6 +37,7 @@ impl Lab {
             "include_default_peers":false,
             "sync":{"listen_address":"127.0.0.1","port":0,"max_outbound":0,"upnp_enabled":false,"peer_analytics":false},
             "metrics":{"host":"127.0.0.1","rules":[{"name":"ae.**","actions":"none"}]},
+            "websocket":{"channel":{"port":0}},
             "http":{"external":{"listen_address":"127.0.0.1","port":0},"internal":{"port":0},"rosetta":{"port":0},"rosetta_offline":{"port":0},"endpoints":{"dry-run":true}}
         }));
         lab
@@ -208,7 +209,7 @@ fn foreground_node_serves_captured_configuration_and_reopens_after_both_signals(
         let ready = process.event("ready");
         let addresses = addresses(&ready);
         assert_eq!(ready["family"], "OnDemand");
-        assert_eq!(addresses.len(), 4);
+        assert_eq!(addresses.len(), 5);
         let (code, status) = request(
             addresses[0],
             "GET /v3/status HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n",
@@ -582,6 +583,8 @@ mod staging;
 #[path = "application/startup.rs"]
 mod startup;
 
+#[path = "application/channel_websocket.rs"]
+mod channel_websocket;
 #[path = "application/configuration_cache.rs"]
 mod configuration_cache;
 #[path = "application/configuration_updates.rs"]

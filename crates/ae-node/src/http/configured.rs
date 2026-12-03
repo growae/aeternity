@@ -67,3 +67,41 @@ impl Startup {
             .collect()
     }
 }
+
+impl crate::configuration::http::startup::channel::Startup {
+    pub fn config(&self, limits: &Limits) -> Result<Config, Error> {
+        let port = self
+            .port
+            .as_u64()
+            .and_then(|n| u16::try_from(n).ok())
+            .ok_or(Error::Configuration)?;
+        let acceptors = self
+            .acceptors
+            .as_u64()
+            .and_then(|n| usize::try_from(n).ok())
+            .ok_or(Error::Configuration)?;
+        let config = Config {
+            listen: SocketAddr::new(self.address, port),
+            target: super::Target::Channel,
+            groups: Default::default(),
+            cors: Default::default(),
+            acceptors,
+            connections: limits.connections,
+            header_bytes: limits.header_bytes,
+            body_bytes: limits.body_bytes,
+            submissions: limits.submissions.clone(),
+            protocol: super::Protocol {
+                idle_timeout: Duration::from_secs(60),
+                max_skip_body_length: self
+                    .max_skip_body_length
+                    .as_number()
+                    .and_then(|n| n.to_string().parse().ok())
+                    .ok_or(Error::Configuration)?,
+                ..Default::default()
+            },
+            timeout: limits.timeout,
+        };
+        config.validate()?;
+        Ok(config)
+    }
+}

@@ -10,6 +10,114 @@ use tokio::{
 };
 
 const MEMORY: usize = 8 * 1024 * 1024;
+
+#[tokio::test]
+async fn unactivated_initial_sockets_close_without_advancing_the_executor() {
+    let (router, budget, intake) = resources(4);
+    let manager = manager::Manager::new(
+        router,
+        budget,
+        intake,
+        Default::default(),
+        Default::default(),
+    )
+    .unwrap();
+    let bound = manager.prepare_initial(&[(address(), 2)]).unwrap()[0];
+    let handle = manager.handle();
+    assert!(matches!(
+        handle.acquire(bound),
+        Err(manager::Error::Retiring)
+    ));
+    drop(manager);
+    assert!(handle.snapshot().unwrap().closed);
+    assert!(handle.snapshot().unwrap().bindings.is_empty());
+    drop(std::net::TcpListener::bind(bound).unwrap());
+}
+
+#[tokio::test]
+async fn configured_zero_port_reuses_the_same_pinned_socket() {
+    let (router, budget, intake) = resources(4);
+    let manager = manager::Manager::new(
+        router,
+        budget,
+        intake,
+        Default::default(),
+        manager::Config {
+            ad_hoc_listen_ports: false,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let actual = manager.pin_initial(&[(address(), 2)]).unwrap()[0];
+    let first = manager.handle().acquire(address()).unwrap();
+    let second = manager.handle().acquire(address()).unwrap();
+    assert_eq!(first.local_addr(), actual);
+    assert_eq!(second.local_addr(), actual);
+    assert_eq!(manager.snapshot().unwrap().bindings.len(), 1);
+    drop((first, second));
+    manager.shutdown().await;
+    drop(TcpListener::bind(actual).await.unwrap());
+}
+
+#[tokio::test]
+async fn initial_pins_bind_transactionally_and_preserve_acceptor_configuration() {
+    let (router, budget, intake) = resources(4);
+    let manager = manager::Manager::new(
+        router,
+        budget,
+        intake,
+        Default::default(),
+        Default::default(),
+    )
+    .unwrap();
+    let reservation = TcpListener::bind(address()).await.unwrap();
+    let free = reservation.local_addr().unwrap();
+    drop(reservation);
+    let occupied = TcpListener::bind(address()).await.unwrap();
+    let used = occupied.local_addr().unwrap();
+    assert!(manager.pin_initial(&[(free, 2), (used, 3)]).is_err());
+    assert!(manager.snapshot().unwrap().bindings.is_empty());
+    drop(TcpListener::bind(free).await.unwrap());
+    assert!(matches!(
+        manager.pin_initial(&[(free, 2), (free, 3)]),
+        Err(manager::Error::Configuration)
+    ));
+    drop(TcpListener::bind(free).await.unwrap());
+    drop(occupied);
+    assert_eq!(
+        manager.pin_initial(&[(free, 0), (used, 3)]).unwrap(),
+        vec![free, used]
+    );
+    let bindings = manager.snapshot().unwrap().bindings;
+    assert_eq!(
+        bindings
+            .iter()
+            .find(|b| b.address == free)
+            .unwrap()
+            .acceptors,
+        0
+    );
+    assert_eq!(
+        bindings
+            .iter()
+            .find(|b| b.address == used)
+            .unwrap()
+            .acceptors,
+        3
+    );
+    let socket = TcpStream::connect(free).await.unwrap();
+    assert!(
+        timeout(
+            Duration::from_millis(30),
+            Connection::handshake(socket, Role::Initiator, b"", Limits::default(), deadline())
+        )
+        .await
+        .is_err()
+    );
+    manager.shutdown().await;
+    drop(TcpListener::bind(free).await.unwrap());
+    drop(TcpListener::bind(used).await.unwrap());
+}
 fn deadline() -> Instant {
     Instant::now() + Duration::from_secs(5)
 }

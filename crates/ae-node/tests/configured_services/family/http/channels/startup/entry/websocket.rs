@@ -207,20 +207,47 @@ async fn websocket_jobs_queue_gates_startup_and_releases_on_ack_rejection_and_ca
 
 #[tokio::test]
 async fn websocket_clients_fund_and_update_using_only_jsonrpc_frames() {
+    funding_and_update(false).await;
+}
+#[tokio::test]
+async fn configured_websocket_clients_fund_and_update_through_node_owned_services() {
+    funding_and_update(true).await;
+}
+async fn funding_and_update(configured: bool) {
     let lab = Lab::new();
-    let (running, profile, _) = launch(&lab).await;
+    let (mut running, profile, _) = launch_mode(&lab, configured).await;
     let node = running.handle();
     let (manager, settings) = settings();
-    let channel = manager.pin("127.0.0.1:0".parse().unwrap()).unwrap();
+    let channel = if configured {
+        let reserved = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        reserved.local_addr().unwrap()
+    } else {
+        manager.pin("127.0.0.1:0".parse().unwrap()).unwrap()
+    };
+    let servers = if configured {
+        Some(
+            running
+                .listen_configured_http(Default::default(), None)
+                .await
+                .unwrap(),
+        )
+    } else {
+        None
+    };
     let settings = Arc::new(settings);
     let count = Arc::new(AtomicUsize::new(0));
-    let (address, task_b) = listener(
-        node.clone(),
-        settings.clone(),
-        count.clone(),
-        Default::default(),
-    )
-    .await;
+    let (address, task_b) = if let Some(servers) = &servers {
+        (servers[4].status().address, None)
+    } else {
+        let (address, task) = listener(
+            node.clone(),
+            settings.clone(),
+            count.clone(),
+            Default::default(),
+        )
+        .await;
+        (address, Some(task))
+    };
     let mut b = connect(
         address,
         &query_string("responder", channel.port(), "&keep_running=false"),
@@ -235,13 +262,18 @@ async fn websocket_clients_fund_and_update_using_only_jsonrpc_frames() {
     )
     .await;
     assert_eq!(next(&mut b).await["error"]["data"][0]["code"], 108);
-    let (address, task_a) = listener(
-        node.clone(),
-        settings.clone(),
-        count.clone(),
-        Default::default(),
-    )
-    .await;
+    let (address, task_a) = if let Some(servers) = &servers {
+        (servers[4].status().address, None)
+    } else {
+        let (address, task) = listener(
+            node.clone(),
+            settings.clone(),
+            count.clone(),
+            Default::default(),
+        )
+        .await;
+        (address, Some(task))
+    };
     let mut a = connect(
         address,
         &query_string("initiator", channel.port(), "&keep_running=false"),
@@ -311,13 +343,21 @@ async fn websocket_clients_fund_and_update_using_only_jsonrpc_frames() {
     assert!(next(&mut a).await["result"]["signed_tx"].is_string());
     a.close(None).await.unwrap();
     b.close(None).await.unwrap();
-    finish(task_a).await;
-    finish(task_b).await;
+    if let Some(task) = task_a {
+        finish(task).await;
+    }
+    if let Some(task) = task_b {
+        finish(task).await;
+    }
     node.request_shutdown();
     running.wait().await.unwrap();
     manager.shutdown().await;
     assert_eq!(settings.admission.admitted().unwrap(), 0);
     assert_eq!(count.load(Ordering::SeqCst), 0);
+    assert!(node.channels().unwrap().joined);
+    if let Some(servers) = servers {
+        assert!(servers.iter().all(|h| h.status().joined));
+    }
 }
 
 #[tokio::test]

@@ -25,6 +25,7 @@ mod configuration;
 mod launch;
 mod metrics;
 pub(crate) struct Information {
+    pub channel_services: crate::channels::application::Handle,
     pub channel_registry: Arc<crate::channels::registry::Hub>,
     pub channel_authentication: Arc<crate::channels::authentication::Bound>,
     pub channel_watches: Arc<crate::channels::watch::Bound>,
@@ -207,6 +208,7 @@ pub enum Error {
     Metrics(observe::Error),
     Http(http::Error),
     ChannelCache(crate::channels::cache::Failure),
+    Channels(crate::channels::application::Error),
     Pow(Box<pow::Error>),
     Hyperchain(Box<hyperchain::Error>),
 }
@@ -342,6 +344,15 @@ pub struct Handle {
     pub(crate) information: Arc<Information>,
 }
 impl Handle {
+    pub(crate) fn channel_live_policy(&self, enabled: bool) {
+        self.information.channel_services.live_policy(enabled);
+    }
+    pub(crate) fn runtime_running(&self) -> bool {
+        match &self.inner {
+            HandleInner::Cuckoo(h) | HandleInner::OnDemand(h) => h.status().running,
+            HandleInner::Hyperchain(h) => h.status().running,
+        }
+    }
     pub(crate) fn without_http(mut self) -> Self {
         self.http = None;
         self.http_updates = None;
@@ -356,10 +367,11 @@ impl Handle {
             HandleInner::OnDemand(h) => Status::pow(h.status(), Family::OnDemand),
             HandleInner::Hyperchain(h) => Status::hyperchain(h.status()),
         };
-        let status = match &self.metrics {
+        let mut status = match &self.metrics {
             Some(metrics) => metrics.apply(status),
             None => status,
         };
+        status.joined &= self.information.channel_services.joined();
         match self.http() {
             Some(http) => apply_http(status, http.status()),
             None => status,
@@ -372,6 +384,10 @@ impl Handle {
         self.http.as_ref().and_then(|slot| slot.borrow().clone())
     }
     pub async fn changed(&mut self) -> Result<Status, Error> {
+        if !self.runtime_running() && !self.information.channel_services.joined() {
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+            return Ok(self.status());
+        }
         // Retain the listener's watch cursor. Cloning the published handle on
         // every wait replays its old unseen status and can starve HTTP work.
         if self.http_updates.is_none() {
@@ -401,6 +417,7 @@ impl Handle {
         Ok(self.status())
     }
     pub fn request_shutdown(&self) {
+        self.information.channel_services.close();
         self.information.channel_registry.close();
         self.information.channel_cache.close();
         self.information.channel_watches.hub.close();
@@ -497,6 +514,9 @@ impl Handle {
         }
     }
     pub fn take_exit(&self) -> Option<Exit> {
+        if !self.information.channel_services.joined() {
+            return None;
+        }
         let http = self.http();
         if http.as_ref().is_some_and(|h| !h.status().joined) {
             return None;
@@ -528,6 +548,7 @@ enum RunningInner {
     Hyperchain(hyperchain::Running<Otp26>),
 }
 pub struct Running {
+    channel_services_owner: crate::channels::application::Owner,
     channel_registry_owner: crate::channels::registry::Owner,
     http_handle: tokio::sync::watch::Sender<Option<http::Handle>>,
     gas_cache_owner: http::gas::Owner,
@@ -556,8 +577,15 @@ impl Running {
             .dry_run
             .http_startup()
             .map_err(|_| http::Error::Configuration)?;
-        self.listen_http_group(startup.configs(&limits)?, dry_run)
-            .await
+        let mut configs = startup.configs(&limits)?;
+        configs.push(
+            self.information
+                .dry_run
+                .channel_startup()
+                .map_err(|_| http::Error::Configuration)?
+                .config(&limits)?,
+        );
+        self.listen_http_group(configs, dry_run).await
     }
     pub async fn listen_http_group(
         &mut self,
@@ -599,6 +627,7 @@ impl Running {
         }
     }
     pub async fn wait(self) -> Result<Exit, Error> {
+        let channel_services_owner = self.channel_services_owner;
         // This guard also closes the cache if the waiting future is dropped.
         let _channel_registry_owner = self.channel_registry_owner;
         let _gas_cache_owner = self.gas_cache_owner;
@@ -623,6 +652,7 @@ impl Running {
                 .map(|e| Exit::Hyperchain(Box::new(e)))
                 .map_err(|error| Error::Hyperchain(Box::new(error))),
         };
+        self.information.channel_services.close();
         self.information.gas_cache.close();
         self.information.channel_registry.finish().await;
         let cache = self.information.channel_cache.finish().await;
@@ -638,6 +668,7 @@ impl Running {
             Some(http) => Some(http.finish().await),
             None => None,
         };
+        channel_services_owner.finish().await;
         cache.map_err(Error::ChannelCache)?;
         exit.map(|inner| match http {
             Some(status) => Exit::Http {
@@ -650,6 +681,14 @@ impl Running {
     pub async fn shutdown(self) -> Result<Exit, Error> {
         self.handle().request_shutdown();
         self.wait().await
+    }
+}
+
+impl Handle {
+    pub fn channels(
+        &self,
+    ) -> Result<crate::channels::application::Status, crate::channels::application::Error> {
+        self.information.channel_services.status()
     }
 }
 

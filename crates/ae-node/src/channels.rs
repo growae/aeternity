@@ -1,4 +1,5 @@
 pub mod adjustment;
+pub mod application;
 pub mod authentication;
 pub mod cache;
 pub mod client;

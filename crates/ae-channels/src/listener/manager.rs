@@ -48,6 +48,7 @@ pub enum Status {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Binding {
     pub address: SocketAddr,
+    pub acceptors: usize,
     pub owners: usize,
     pub preconfigured: bool,
     pub status: Status,
@@ -62,6 +63,8 @@ pub struct Snapshot {
 }
 
 struct Entry {
+    acceptors: usize,
+    pending: Option<super::Prepared>,
     generation: Arc<()>,
     listener: Option<Listener>,
     owners: usize,
@@ -69,6 +72,7 @@ struct Entry {
 }
 struct Registry {
     entries: HashMap<SocketAddr, Entry>,
+    aliases: HashMap<SocketAddr, SocketAddr>,
     ad_hoc: bool,
     closed: bool,
 }
@@ -83,8 +87,11 @@ impl Registry {
             {
                 entry.listener = None;
             }
-            entry.listener.is_some() || (entry.preconfigured && !closed)
+            entry.listener.is_some() || entry.pending.is_some() || (entry.preconfigured && !closed)
         });
+        let entries = &self.entries;
+        self.aliases
+            .retain(|_, address| entries.contains_key(address));
     }
 }
 struct Shared {
@@ -100,7 +107,8 @@ impl Shared {
     fn close(&self) {
         let mut state = self.registry.lock().unwrap_or_else(|e| e.into_inner());
         state.closed = true;
-        for entry in state.entries.values() {
+        for entry in state.entries.values_mut() {
+            entry.pending = None;
             if let Some(listener) = &entry.listener {
                 listener.close();
             }
@@ -114,6 +122,9 @@ impl Shared {
         pin: bool,
     ) -> Result<SocketAddr, Error> {
         if let Some(entry) = state.entries.get_mut(&requested) {
+            if entry.pending.is_some() {
+                return Err(Error::Retiring);
+            }
             if let Some(listener) = &entry.listener {
                 if !listener.is_running() {
                     return Err(Error::Retiring);
@@ -130,12 +141,17 @@ impl Shared {
                 .try_reserve(1)
                 .map_err(|_| Error::ListenerCapacity)?;
         }
+        let mut config = self.listener_config.clone();
+        if let Some(entry) = state.entries.get(&requested) {
+            config.acceptors = entry.acceptors;
+        }
+        let acceptors = config.acceptors;
         let prepared = Listener::prepare(
             requested,
             self.router.clone(),
             self.budget.clone(),
             self.intake.clone(),
-            self.listener_config.clone(),
+            config,
         )?;
         let address = prepared.local_addr();
         // Port zero asks for a new ephemeral binding. Never overwrite a reserved
@@ -150,6 +166,8 @@ impl Shared {
         state.entries.insert(
             address,
             Entry {
+                acceptors,
+                pending: None,
                 generation: Arc::new(()),
                 listener: Some(listener),
                 owners: 0,
@@ -166,6 +184,7 @@ impl Shared {
             .iter()
             .map(|(&address, entry)| Binding {
                 address,
+                acceptors: entry.acceptors,
                 owners: entry.owners,
                 preconfigured: entry.preconfigured,
                 status: match &entry.listener {
@@ -219,6 +238,7 @@ impl Manager {
             shared: Arc::new(Shared {
                 registry: Mutex::new(Registry {
                     entries: HashMap::new(),
+                    aliases: HashMap::new(),
                     ad_hoc: config.ad_hoc_listen_ports,
                     closed: false,
                 }),
@@ -236,6 +256,94 @@ impl Manager {
             shared: self.shared.clone(),
         }
     }
+    // All sockets are prepared before any accept loop is started. Failure
+    // closes the tentative sockets synchronously, leaving this manager empty.
+    pub fn pin_initial(&self, bindings: &[(SocketAddr, usize)]) -> Result<Vec<SocketAddr>, Error> {
+        let addresses = self.prepare_initial(bindings)?;
+        self.activate()?;
+        Ok(addresses)
+    }
+    pub fn activate(&self) -> Result<(), Error> {
+        let mut state = self.shared.registry.lock().map_err(|_| Error::Closed)?;
+        if state.closed {
+            return Err(Error::Closed);
+        }
+        for entry in state.entries.values_mut() {
+            if let Some(pending) = entry.pending.take() {
+                entry.listener = Some(pending.start());
+            }
+        }
+        Ok(())
+    }
+    // Keep prepared sockets outside spawned tasks until the enclosing runtime
+    // has launched successfully. Closing this manager drops them synchronously.
+    pub fn prepare_initial(
+        &self,
+        bindings: &[(SocketAddr, usize)],
+    ) -> Result<Vec<SocketAddr>, Error> {
+        let mut state = self.shared.registry.lock().map_err(|_| Error::Closed)?;
+        if state.closed {
+            return Err(Error::Closed);
+        }
+        if !state.entries.is_empty() || bindings.len() > self.shared.limits.listeners {
+            return Err(Error::Configuration);
+        }
+        let mut prepared = Vec::new();
+        prepared
+            .try_reserve_exact(bindings.len())
+            .map_err(|_| Error::ListenerCapacity)?;
+        state
+            .entries
+            .try_reserve(bindings.len())
+            .map_err(|_| Error::ListenerCapacity)?;
+        state
+            .aliases
+            .try_reserve(bindings.len())
+            .map_err(|_| Error::ListenerCapacity)?;
+        for (index, &(address, acceptors)) in bindings.iter().enumerate() {
+            if bindings[..index].iter().any(|(old, _)| *old == address) {
+                return Err(Error::Configuration);
+            }
+            let mut config = self.shared.listener_config.clone();
+            config.acceptors = acceptors;
+            let listener = Listener::prepare(
+                address,
+                self.shared.router.clone(),
+                self.shared.budget.clone(),
+                self.shared.intake.clone(),
+                config,
+            )?;
+            if prepared
+                .iter()
+                .any(|(_, old, _): &(SocketAddr, super::Prepared, usize)| {
+                    old.local_addr() == listener.local_addr()
+                })
+            {
+                return Err(Error::Configuration);
+            }
+            prepared.push((address, listener, acceptors));
+        }
+        let mut addresses = Vec::with_capacity(prepared.len());
+        for (requested, listener, acceptors) in prepared {
+            let address = listener.local_addr();
+            if requested != address {
+                state.aliases.insert(requested, address);
+            }
+            addresses.push(address);
+            state.entries.insert(
+                address,
+                Entry {
+                    acceptors,
+                    pending: Some(listener),
+                    generation: Arc::new(()),
+                    listener: None,
+                    owners: 0,
+                    preconfigured: true,
+                },
+            );
+        }
+        Ok(addresses)
+    }
     pub fn pin(&self, address: SocketAddr) -> Result<SocketAddr, Error> {
         let mut state = self.shared.registry.lock().map_err(|_| Error::Closed)?;
         state.reap();
@@ -250,6 +358,8 @@ impl Manager {
         if state.closed {
             return Err(Error::Closed);
         }
+        let address = state.aliases.get(&address).copied().unwrap_or(address);
+        state.aliases.retain(|_, actual| *actual != address);
         let entry = state.entries.get_mut(&address).ok_or(Error::NotFound)?;
         entry.preconfigured = false;
         if entry.owners == 0
@@ -275,6 +385,9 @@ impl Manager {
         self.shared.close();
     }
     pub async fn shutdown(self) {
+        self.finish().await;
+    }
+    pub async fn finish(&self) {
         self.close();
         let completions: Vec<_> = {
             let state = self
@@ -310,6 +423,7 @@ impl Handle {
         if state.closed {
             return Err(Error::Closed);
         }
+        let address = state.aliases.get(&address).copied().unwrap_or(address);
         if !state.ad_hoc && !state.entries.get(&address).is_some_and(|e| e.preconfigured) {
             return Err(Error::ResponderPortNotAllowed);
         }

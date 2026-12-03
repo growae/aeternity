@@ -50,6 +50,11 @@ impl Admission {
         owner.allow_new()?;
         Ok(New(owner))
     }
+    pub fn admit_new_with_limit(&self, limit: usize) -> Result<New, Error> {
+        let owner = self.owner()?;
+        owner.register(false, Some(limit))?;
+        Ok(New(owner))
+    }
     pub fn set_new_channel_limit(&self, limit: usize) -> Result<(), Error> {
         let mut s = self.0.lock().map_err(|_| Error::Closed)?;
         if s.closed {
@@ -85,19 +90,19 @@ impl New {
 }
 impl Owner {
     pub fn allow_new(&self) -> Result<(), Error> {
-        self.register(false)
+        self.register(false, None)
     }
     pub fn register_returning(&self) -> Result<(), Error> {
-        self.register(true)
+        self.register(true, None)
     }
-    fn register(&self, returning: bool) -> Result<(), Error> {
+    fn register(&self, returning: bool, limit: Option<usize>) -> Result<(), Error> {
         let mut s = self.admission.0.lock().map_err(|_| Error::Closed)?;
         if s.closed {
             return Err(Error::Closed);
         }
         // Preserve original precedence: a new request at capacity reports the
         // channel policy limit even if this same owner already registered.
-        if !returning && s.members.len() >= s.limit {
+        if !returning && s.members.len() >= limit.unwrap_or(s.limit) {
             return Err(Error::ChannelCountLimitExceeded);
         }
         if s.members.contains(&self.id) {

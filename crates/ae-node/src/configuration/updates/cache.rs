@@ -197,6 +197,12 @@ impl Drop for Owner {
     }
 }
 impl Client {
+    pub(crate) fn channel_policy(&self) -> Result<crate::configuration::channels::Policy, Error> {
+        let shared = self.0.upgrade().ok_or(Error::Closed)?;
+        let state = shared.lock()?;
+        crate::configuration::channels::Policy::from_user(state.configuration.user_map())
+            .map_err(|_| Error::Configuration(super::super::Error::Format))
+    }
     pub(crate) fn peer_analytics_enabled(&self) -> Result<bool, Error> {
         let shared = self.0.upgrade().ok_or(Error::Closed)?;
         let state = shared.lock()?;

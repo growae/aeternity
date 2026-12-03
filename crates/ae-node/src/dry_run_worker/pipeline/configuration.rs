@@ -53,6 +53,14 @@ impl Settings {
     pub fn http_startup(&self) -> Result<http::startup::Startup, Error> {
         http::startup::Startup::resolve(&self.snapshot.resolved())
     }
+    pub fn channel_startup(&self) -> Result<http::startup::channel::Startup, Error> {
+        http::startup::channel::Startup::resolve(&self.snapshot.resolved())
+    }
+    pub(crate) fn channel_services(
+        &self,
+    ) -> Result<crate::channels::application::Owner, crate::channels::application::Error> {
+        crate::channels::application::Owner::prepare(&self.snapshot.resolved())
+    }
     pub fn timeout(&self, profile: Profile) -> Result<ae_sync::dry_run::Timeout, Error> {
         dry_run::timeout(&self.snapshot.resolved(), profile, None)?.runtime()
     }

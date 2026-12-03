@@ -56,6 +56,7 @@ impl Intake {
 
 #[derive(Debug, Clone)]
 pub struct Config {
+    pub acceptors: usize,
     pub pending_connections: usize,
     pub backlog: u32,
     pub handshake_timeout: Duration,
@@ -68,6 +69,7 @@ pub struct Config {
 impl Default for Config {
     fn default() -> Self {
         Self {
+            acceptors: 1,
             pending_connections: 64,
             backlog: 128,
             handshake_timeout: Duration::from_secs(10),
@@ -81,7 +83,8 @@ impl Default for Config {
 }
 impl Config {
     fn validate(&self) -> Result<(), Error> {
-        if !(1..=65_536).contains(&self.pending_connections)
+        if self.acceptors > 4096
+            || !(1..=65_536).contains(&self.pending_connections)
             || !(1..=4096).contains(&self.backlog)
             || self.prologue.len() > MAX_PROLOGUE
             || self.limits.message_bytes == 0
@@ -242,8 +245,13 @@ impl Listener {
                 worker_finished: None,
             }),
         });
+        let listener = Arc::new(listener);
+        let accepting = (0..config.acceptors)
+            .map(|_| accept(listener.clone()))
+            .collect();
         let worker = Worker {
             listener,
+            accepting,
             pending,
             router,
             budget,
@@ -319,8 +327,13 @@ impl Drop for Terminal {
     }
 }
 type Pending = Pin<Box<dyn Future<Output = ()> + Send>>;
+type Accept = Pin<Box<dyn Future<Output = std::io::Result<(TcpStream, SocketAddr)>> + Send>>;
+fn accept(listener: Arc<TcpListener>) -> Accept {
+    Box::pin(async move { listener.accept().await })
+}
 struct Worker {
-    listener: TcpListener,
+    listener: Arc<TcpListener>,
+    accepting: Vec<Accept>,
     pending: Vec<Pending>,
     router: Router,
     budget: Budget,
@@ -346,7 +359,15 @@ impl Worker {
             tokio::select! {
                 _ = self.stopping.changed() => return Error::Requested,
                 _ = poll_fn(|cx| poll_pending(&mut self.pending,cx)), if !self.pending.is_empty() => {},
-                accepted = self.listener.accept() => {
+                accepted = poll_fn(|cx| {
+                    for future in &mut self.accepting {
+                        if let Poll::Ready(result) = future.as_mut().poll(cx) {
+                            *future = accept(self.listener.clone());
+                            return Poll::Ready(result);
+                        }
+                    }
+                    Poll::Pending
+                }), if !self.accepting.is_empty() => {
                     let (socket,_) = match accepted { Ok(v)=>v,Err(e)=>return e.into() };
                     if !self.shared.live.load(Ordering::Acquire) { return Error::Requested; }
                     let mut state = self.shared.lifecycle.lock().unwrap_or_else(|e|e.into_inner());
