@@ -90,6 +90,7 @@ pub fn call(update: &Update, account: AccountPublicKey) -> Result<&Unsigned, Err
         _ => Err(Error::NotContractCall),
     }
 }
+#[derive(Clone, Copy)]
 pub struct Input<'a> {
     pub channel: [u8; 32],
     pub account: AccountPublicKey,
@@ -119,19 +120,30 @@ pub fn prepare_raw(
     limits: funding::Limits,
 ) -> Result<Signed, Error> {
     options.validate_ttl(limits)?;
+    limits.check(call(input.update, input.account)?)?;
+    let mut progress = preparation::start(options, context, input.account, next_nonce, limits)?;
+    loop {
+        progress = match progress {
+            preparation::Progress::Build(build) => build.complete(input)?,
+            preparation::Progress::Price(price) => price.resume(
+                &context.current_height,
+                context.current_protocol,
+                context.current_protocol,
+            )?,
+            preparation::Progress::Complete(signed) => return Ok(*signed),
+        };
+    }
+}
+pub mod preparation;
+fn construct(
+    input: Input<'_>,
+    nonce: &BigInt,
+    fee: &BigInt,
+    limits: funding::Limits,
+) -> Result<(Transaction, Unsigned), Error> {
     let gas_price = call(input.update, input.account)?;
     limits.check(gas_price)?;
-    let nonce = match &options.nonce {
-        Some(n) => {
-            funding::raw::check(n, limits)?;
-            funding::raw::unsigned(n, "nonce")?
-        }
-        None => match next_nonce(input.account)? {
-            funding::NextNonce::Basic(n) => n,
-            funding::NextNonce::Generalized => 0.into(),
-        },
-    };
-    limits.check(&nonce)?;
+    funding::raw::check(nonce, limits)?;
     let (last_round, latest) = input
         .state
         .latest_signed()
@@ -174,75 +186,18 @@ pub fn prepare_raw(
         trees: OffchainTrees::decode(&trees, Default::default())
             .map_err(funding::Error::Transaction)?,
     };
-    let build = |fee: Unsigned| -> Result<Transaction, Error> {
-        limits.check(&fee)?;
-        let tx = ChannelTransaction::new(
-            operation.clone(),
-            nonce.clone(),
-            fee,
-            0.into(),
-            Default::default(),
-        )
+    funding::raw::check(fee, limits)?;
+    let fee = funding::raw::unsigned(fee, "fee")?;
+    let nonce = funding::raw::unsigned(nonce, "nonce")?;
+    let tx = ChannelTransaction::new(operation, nonce, fee, 0.into(), Default::default())
         .map_err(funding::Error::Transaction)?;
-        if tx.wire_size() > limits.transaction_bytes {
-            return Err(funding::Error::Capacity.into());
-        }
-        Ok(Transaction::new(TransactionLeaf::Channel(Box::new(tx))))
-    };
-    let preset = options
-        .fee
-        .as_ref()
-        .map(|fee| {
-            funding::raw::check(fee, limits)?;
-            build(funding::raw::unsigned(fee, "fee")?)
-        })
-        .transpose()?;
-    let mut fee: Unsigned = 0.into();
-    let mut minimum = None;
-    for _ in 0..5 {
-        let tx = build(fee.clone())?;
-        let min_fee = tx
-            .view()
-            .pricing(&context.current_height, context.current_protocol)
-            .fee_gas
-            * number(gas_price);
-        let pinned_gas = tx
-            .view()
-            .pricing(&context.pinned_height, context.current_protocol)
-            .fee_gas;
-        if pinned_gas <= BigInt::from(0) {
-            return Err(funding::Error::CouldNotComputeFee.into());
-        }
-        if min_fee <= number(&fee) && number(gas_price) >= &min_fee / pinned_gas {
-            minimum = Some(tx);
-            break;
-        }
-        let (sign, bytes) = min_fee.to_bytes_be();
-        if sign == Sign::Minus {
-            return Err(funding::Error::CouldNotComputeFee.into());
-        }
-        fee = Unsigned::from_field_bytes(&bytes).map_err(|_| funding::Error::CouldNotComputeFee)?;
-        // Native's attempted `update` gas-price bump is not consumed by
-        // mk_force_progress_tx, which rebuilds from the original call options.
-    }
-    let minimum = minimum.ok_or(funding::Error::CouldNotComputeFee)?;
-    let transaction = match preset {
-        Some(tx) if tx.view().fee() > minimum.view().fee() => tx,
-        _ => minimum,
-    };
-    if transaction
-        .view()
-        .pricing(&context.pinned_height, context.pinned_protocol)
-        .minimum_fee
-        > number(transaction.view().fee())
-    {
-        return Err(funding::Error::TooLowFee.into());
-    }
-    let signed = Signed::new(transaction, vec![]);
-    if signed.encode().len() > limits.transaction_bytes {
+    if tx.wire_size() > limits.transaction_bytes {
         return Err(funding::Error::Capacity.into());
     }
-    Ok(signed)
+    Ok((
+        Transaction::new(TransactionLeaf::Channel(Box::new(tx))),
+        gas_price.clone(),
+    ))
 }
 
 #[cfg(test)]

@@ -3,10 +3,10 @@ use crate::runtime;
 use ae_channels::{force_progress as core, funding, signing};
 use ae_execution::channels::state::State;
 use ae_tx::channels::Update;
-use ae_types::{AccountPublicKey, Unsigned};
+use ae_types::{AccountPublicKey, Hash256, Unsigned};
 pub use core::{Options, RawOptions};
 use std::sync::Arc;
-use tokio::time::{Instant, timeout_at};
+use tokio::time::Instant;
 
 #[derive(Clone)]
 pub struct Input<O = Options, U = Update> {
@@ -104,102 +104,135 @@ impl runtime::Handle {
             .validate_ttl(Default::default())
             .map_err(|e| Error::Prepare(core::Error::Funding(e)))?;
         let parent = self.clone().without_http();
-        let importer = parent
-            .importer()
-            .ok_or(Error::Node(watch::Error::Unavailable))?;
-        let expected = Arc::downgrade(&importer);
-        watch::live(&parent, &expected).map_err(Error::Node)?;
-        let captured = parent
-            .capture_channel_inputs(
-                inputs::Capture {
-                    genesis,
-                    owner: input.account,
-                    need_nonce: input.options.nonce.is_none(),
-                    need_price: false,
-                    block: input.block,
-                    channel: Some(input.channel),
-                },
-                Default::default(),
-                deadline,
+        let mut dependencies =
+            inputs::Dependencies::new(&parent, genesis, Default::default(), deadline)
+                .map_err(Error::Inputs)?;
+        let nonce = if input.options.nonce.is_none() {
+            Some(
+                dependencies
+                    .nonce(input.account)
+                    .await
+                    .map_err(Error::Inputs)?,
             )
+        } else {
+            None
+        };
+        let captured = dependencies
+            .capture(input.block, None)
             .await
             .map_err(Error::Inputs)?;
-        let onchain_round = captured.onchain_round.ok_or(Error::ChannelUnavailable)?;
-        let (updates, action): (Arc<[Update]>, _) = match input.update {
-            Call::Update(update) => (vec![*update].into(), updates::Action::Prepare),
-            Call::Raw(request) => (
-                Arc::from([]),
-                updates::Action::Contract {
-                    request,
-                    actor: input.account,
-                    dry_run: false,
-                },
-            ),
-        };
-        let executed = parent
-            .execute_channel_update(
-                genesis,
-                updates::Input {
-                    state: input.state.clone(),
-                    updates: updates.clone(),
-                    channel: input.channel,
-                    reserve: input.reserve,
-                    block: updates::Block::Hash(captured.current_hash),
-                },
-                action,
-                limits,
-                deadline,
-            )
-            .await
-            .map_err(|e| Error::Execution(Box::new(e)))?;
-        let (candidate, updates) = match executed.outcome {
-            updates::Outcome::Prepared { signed, .. } => (signed, updates),
-            updates::Outcome::ContractPrepared {
-                signed, updates, ..
-            } => (signed, updates.into()),
-            _ => return Err(Error::Prepare(core::Error::Candidate)),
-        };
-        let work = timeout_at(deadline, importer.service_work_wait(64 << 20))
-            .await
-            .map_err(|_| Error::Timeout)?
-            .map_err(|e| Error::Node(watch::Error::Importer(e)))?;
-        let pending = work
-            .submit(move || {
-                if deadline <= Instant::now() {
-                    return Err(Error::Timeout);
+        let mut progress = core::preparation::start(
+            &input.options,
+            &captured.context,
+            input.account,
+            |_| nonce.ok_or(funding::Error::NonceUnavailable),
+            Default::default(),
+        )
+        .map_err(Error::Prepare)?;
+        loop {
+            dependencies.check().map_err(Error::Inputs)?;
+            progress = match progress {
+                core::preparation::Progress::Build(build) => {
+                    let (changes, action): (Arc<[Update]>, _) = match &input.update {
+                        Call::Update(update) => {
+                            (vec![*update.clone()].into(), updates::Action::Prepare)
+                        }
+                        Call::Raw(request) => (
+                            Arc::from([]),
+                            updates::Action::Contract {
+                                request: request.clone(),
+                                actor: input.account,
+                                dry_run: false,
+                            },
+                        ),
+                    };
+                    // mk_force_progress_tx re-executes the original call at the
+                    // current top for every preset/minimum candidate, then reads
+                    // the channel round. Neither read belongs to the signing pin.
+                    let executed = parent
+                        .execute_channel_update(
+                            genesis,
+                            updates::Input {
+                                state: input.state.clone(),
+                                updates: changes.clone(),
+                                channel: input.channel,
+                                reserve: input.reserve.clone(),
+                                block: updates::Block::Hash(Hash256::ZERO),
+                            },
+                            action,
+                            limits,
+                            deadline,
+                        )
+                        .await
+                        .map_err(|e| Error::Execution(Box::new(e)))?;
+                    dependencies.check().map_err(Error::Inputs)?;
+                    let (candidate, changes) = match executed.outcome {
+                        updates::Outcome::Prepared { signed, .. } => (signed, changes),
+                        updates::Outcome::ContractPrepared {
+                            signed, updates, ..
+                        } => (signed, updates.into()),
+                        _ => return Err(Error::Prepare(core::Error::Candidate)),
+                    };
+                    let onchain_round = dependencies
+                        .channel_round(input.channel)
+                        .await
+                        .map_err(Error::Inputs)?
+                        .ok_or(Error::ChannelUnavailable)?;
+                    let state = input.state.clone();
+                    let channel = input.channel;
+                    let account = input.account;
+                    dependencies
+                        .work(move || {
+                            build.complete(core::Input {
+                                channel,
+                                account,
+                                state: &state,
+                                update: &changes[0],
+                                candidate: &candidate,
+                                onchain_round: &onchain_round,
+                            })
+                        })
+                        .await
+                        .map_err(Error::Inputs)?
+                        .map_err(Error::Prepare)?
                 }
-                let signed = core::prepare_raw(
-                    core::Input {
-                        channel: input.channel,
-                        account: input.account,
-                        state: &input.state,
-                        update: &updates[0],
-                        candidate: &candidate,
-                        onchain_round: &onchain_round,
-                    },
-                    &input.options,
-                    &captured.context,
-                    |_| captured.nonce.ok_or(funding::Error::NonceUnavailable),
-                    Default::default(),
-                )
-                .map_err(Error::Prepare)?;
-                if deadline <= Instant::now() {
-                    return Err(Error::Timeout);
+                core::preparation::Progress::Price(pricing) => {
+                    let before = dependencies.current().await.map_err(Error::Inputs)?;
+                    dependencies.pool_price().await.map_err(Error::Inputs)?;
+                    let after = dependencies.current().await.map_err(Error::Inputs)?;
+                    dependencies
+                        .work(move || {
+                            pricing.resume(&before.height.into(), before.protocol, after.protocol)
+                        })
+                        .await
+                        .map_err(Error::Inputs)?
+                        .map_err(Error::Prepare)?
                 }
-                signing::Request::new(
-                    signing::Tag::ForceProgress,
-                    &signed,
-                    &updates,
-                    captured.context.block_hash,
-                )
-                .map_err(Error::Signing)
-            })
-            .map_err(|e| Error::Node(watch::Error::Importer(e)))?;
-        let result = timeout_at(deadline, pending.wait())
-            .await
-            .map_err(|_| Error::Timeout)?
-            .map_err(|e| Error::Node(watch::Error::Importer(e)))?;
-        watch::live(&parent, &expected).map_err(Error::Node)?;
-        result
+                core::preparation::Progress::Complete(signed) => {
+                    let block = captured.context.block_hash;
+                    return dependencies
+                        .work(move || {
+                            let ae_tx::TransactionLeaf::Channel(tx) = signed.transaction().leaf()
+                            else {
+                                return Err(Error::Prepare(core::Error::Candidate));
+                            };
+                            let ae_tx::channels::Operation::ForceProgress { update, .. } =
+                                tx.operation()
+                            else {
+                                return Err(Error::Prepare(core::Error::Candidate));
+                            };
+                            signing::Request::new(
+                                signing::Tag::ForceProgress,
+                                &signed,
+                                std::slice::from_ref(update),
+                                block,
+                            )
+                            .map_err(Error::Signing)
+                        })
+                        .await
+                        .map_err(Error::Inputs)?;
+                }
+            };
+        }
     }
 }

@@ -12,8 +12,8 @@ use tokio::time::{Instant, timeout_at};
 
 mod create;
 mod dependencies;
+mod nonce;
 pub(super) use dependencies::Dependencies;
-use dependencies::{check_pool, pool};
 
 #[derive(Debug)]
 pub enum Error {
@@ -25,6 +25,7 @@ pub enum Error {
     Read(preparation::Error),
     Pin(funding::pin::Error),
     Pool(worker::Error),
+    NonceAccountNotFound,
     Create(funding::Error),
 }
 #[derive(Debug, Clone, Copy)]
@@ -75,22 +76,17 @@ impl Limits {
 struct Captured {
     current: preparation::Block,
     pinned: preparation::Block,
-    nonce: Option<funding::NextNonce>,
     onchain_round: Option<Unsigned>,
     hash: Hash256,
 }
 pub(super) struct Capture {
     pub genesis: [u8; 32],
-    pub owner: AccountPublicKey,
-    pub need_nonce: bool,
-    pub need_price: bool,
     pub block: updates::Block,
     pub channel: Option<[u8; 32]>,
 }
 pub(super) struct Inputs {
     pub current_hash: Hash256,
     pub context: funding::Context,
-    pub nonce: Option<funding::NextNonce>,
     pub onchain_round: Option<Unsigned>,
 }
 
@@ -210,9 +206,6 @@ impl runtime::Handle {
             .database
             .upgrade()
             .ok_or(Error::Node(watch::Error::Unavailable))?;
-        let owner = input.owner;
-        let need_nonce = input.need_nonce;
-        let need_price = input.need_price;
         let work = timeout_at(deadline, importer.service_work_wait(weight))
             .await
             .map_err(|_| Error::Timeout)?
@@ -255,20 +248,9 @@ impl runtime::Handle {
                         .map(|c| c.round),
                     None => None,
                 };
-                let nonce = if need_nonce {
-                    let account = reader.account(owner).map_err(Error::Read)?;
-                    Some(if account.authorization().is_some() {
-                        funding::NextNonce::Generalized
-                    } else {
-                        funding::NextNonce::Basic(account.nonce().clone())
-                    })
-                } else {
-                    None
-                };
                 Ok(Captured {
                     current,
                     pinned,
-                    nonce,
                     onchain_round,
                     hash,
                 })
@@ -278,54 +260,6 @@ impl runtime::Handle {
             .await
             .map_err(|_| Error::Timeout)?
             .map_err(|e| Error::Node(watch::Error::Importer(e)))??;
-        watch::live(&parent, &expected).map_err(Error::Node)?;
-
-        let need_pool_nonce = matches!(&captured.nonce, Some(funding::NextNonce::Basic(_)));
-        let mut nonce = captured.nonce;
-        let mut price: Unsigned = 0.into();
-        if need_price || need_pool_nonce {
-            let pool = parent
-                .worker_bindings()
-                .and_then(|b| b.admission.current())
-                .ok_or(Error::Node(watch::Error::Unavailable))?
-                .client;
-            let same = || {
-                watch::live(&parent, &expected).map_err(Error::Node)?;
-                if parent
-                    .worker_bindings()
-                    .and_then(|b| b.admission.current())
-                    .is_none_or(|p| !p.client.same_worker(&pool))
-                {
-                    return Err(Error::Node(watch::Error::Unavailable));
-                }
-                Ok(())
-            };
-            if let Some(funding::NextNonce::Basic(state)) = nonce {
-                let pending = pool
-                    .account_nonce(owner, state, Strategy::Max, limits.pool)
-                    .map_err(Error::Pool)?;
-                nonce = Some(funding::NextNonce::Basic(
-                    timeout_at(deadline, pending)
-                        .await
-                        .map_err(|_| Error::Timeout)?
-                        .map_err(Error::Pool)?
-                        .value,
-                ));
-                same()?;
-            }
-            if need_price {
-                price = timeout_at(
-                    deadline,
-                    pool.bounded_miner_gas_price(limits.create.integer_bytes)
-                        .map_err(Error::Pool)?,
-                )
-                .await
-                .map_err(|_| Error::Timeout)?
-                .map_err(Error::Pool)?
-                .value;
-                same()?;
-            }
-        }
         watch::live(&parent, &expected).map_err(Error::Node)?;
         if deadline <= Instant::now() {
             return Err(Error::Timeout);
@@ -338,9 +272,8 @@ impl runtime::Handle {
                 pinned_height: captured.pinned.height.into(),
                 pinned_protocol: captured.pinned.protocol,
                 block_hash: captured.hash.0,
-                minimum_miner_gas_price: price,
+                minimum_miner_gas_price: 0.into(),
             },
-            nonce,
             onchain_round: captured.onchain_round,
         })
     }

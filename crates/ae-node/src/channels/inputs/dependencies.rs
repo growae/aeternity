@@ -74,22 +74,28 @@ impl Dependencies {
         &mut self,
         owner: AccountPublicKey,
     ) -> Result<funding::NextNonce, Error> {
+        nonce::resolve(self, owner).await
+    }
+    pub(super) async fn account(
+        &self,
+        owner: AccountPublicKey,
+    ) -> Result<ae_state::accounts::Account, Error> {
         self.check()?;
         let account = self
             .parent
             .channel_account(self.genesis, owner, self.limits, self.deadline)
             .await?;
         self.check()?;
-        if account.authorization().is_some() {
-            return Ok(funding::NextNonce::Generalized);
-        }
+        Ok(account)
+    }
+    pub(super) async fn pool_nonce(
+        &mut self,
+        owner: AccountPublicKey,
+        state: Unsigned,
+    ) -> Result<Unsigned, Error> {
+        self.check()?;
         let pending = pool(&self.parent, &mut self.source)?
-            .account_nonce(
-                owner,
-                account.nonce().clone(),
-                Strategy::Max,
-                self.limits.pool,
-            )
+            .account_nonce(owner, state, Strategy::Max, self.limits.pool)
             .map_err(Error::Pool)?;
         let value = timeout_at(self.deadline, pending)
             .await
@@ -97,7 +103,20 @@ impl Dependencies {
             .map_err(Error::Pool)?
             .value;
         self.check()?;
-        Ok(funding::NextNonce::Basic(value))
+        Ok(value)
+    }
+    pub(in crate::channels) async fn pool_price(&mut self) -> Result<Unsigned, Error> {
+        self.check()?;
+        let pending = pool(&self.parent, &mut self.source)?
+            .bounded_miner_gas_price(self.limits.create.integer_bytes)
+            .map_err(Error::Pool)?;
+        let value = timeout_at(self.deadline, pending)
+            .await
+            .map_err(|_| Error::Timeout)?
+            .map_err(Error::Pool)?
+            .value;
+        self.check()?;
+        Ok(value)
     }
     pub(in crate::channels) async fn capture(
         &self,
@@ -110,9 +129,6 @@ impl Dependencies {
             .capture_channel_inputs(
                 Capture {
                     genesis: self.genesis,
-                    owner: AccountPublicKey([0; 32]),
-                    need_nonce: false,
-                    need_price: false,
                     block,
                     channel,
                 },
@@ -122,6 +138,53 @@ impl Dependencies {
             .await?;
         self.check()?;
         Ok(captured)
+    }
+    async fn read(&self, requested: Read) -> Result<ReadReply, Error> {
+        self.check()?;
+        let bound = self.parent.information.channel_watches.clone();
+        if self.genesis != bound.identity.genesis.0 {
+            return Err(Error::Genesis);
+        }
+        let database = bound
+            .database
+            .upgrade()
+            .ok_or(Error::Node(watch::Error::Unavailable))?;
+        let limits = self.limits.reads;
+        self.work(move || {
+            let view = database
+                .view()
+                .map_err(|e| Error::Node(watch::Error::Storage(e)))?;
+            if view.identity() != &bound.identity {
+                return Err(Error::Node(watch::Error::Unavailable));
+            }
+            let reader = preparation::Reader::new(&view, limits).map_err(Error::Read)?;
+            match requested {
+                Read::Current => reader
+                    .current()
+                    .map(ReadReply::Current)
+                    .map_err(Error::Read),
+                Read::Channel(channel) => reader
+                    .channel(channel)
+                    .map(|c| ReadReply::Round(c.map(|c| c.round)))
+                    .map_err(Error::Read),
+            }
+        })
+        .await?
+    }
+    pub(in crate::channels) async fn current(&self) -> Result<preparation::Block, Error> {
+        match self.read(Read::Current).await? {
+            ReadReply::Current(block) => Ok(block),
+            _ => unreachable!(),
+        }
+    }
+    pub(in crate::channels) async fn channel_round(
+        &self,
+        channel: [u8; 32],
+    ) -> Result<Option<Unsigned>, Error> {
+        match self.read(Read::Channel(channel)).await? {
+            ReadReply::Round(round) => Ok(round),
+            _ => unreachable!(),
+        }
     }
     // Constructors, proofs, iteration rebuilds and final serialization stay on
     // the bounded blocking executor. Each result is fenced before reuse.
@@ -157,15 +220,7 @@ impl Dependencies {
             progress = match progress {
                 funding::pricing::Progress::Complete(tx) => return Ok(*tx),
                 funding::pricing::Progress::Price(pricing) => {
-                    let pending = pool(&self.parent, &mut self.source)?
-                        .bounded_miner_gas_price(self.limits.create.integer_bytes)
-                        .map_err(Error::Pool)?;
-                    let value = timeout_at(self.deadline, pending)
-                        .await
-                        .map_err(|_| Error::Timeout)?
-                        .map_err(Error::Pool)?
-                        .value;
-                    self.check()?;
+                    let value = self.pool_price().await?;
                     self.work(move || pricing.resume(&value))
                         .await?
                         .map_err(Error::Create)?
@@ -173,4 +228,13 @@ impl Dependencies {
             };
         }
     }
+}
+
+enum Read {
+    Current,
+    Channel([u8; 32]),
+}
+enum ReadReply {
+    Current(preparation::Block),
+    Round(Option<Unsigned>),
 }

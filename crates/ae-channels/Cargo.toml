@@ -26,6 +26,7 @@ serde_json.workspace = true
 
 [dev-dependencies]
 ae-crypto.workspace = true
+ae-vm-aevm.workspace = true
 hex.workspace = true
 tokio = { workspace = true, features = ["test-util"] }
 

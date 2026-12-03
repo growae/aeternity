@@ -36,6 +36,7 @@ dependencies = [
  "ae-trie",
  "ae-tx",
  "ae-types",
+ "ae-vm-aevm",
  "ae-vm-fate",
  "crypto_secretbox",
  "hex",

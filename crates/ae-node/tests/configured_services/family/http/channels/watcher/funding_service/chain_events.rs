@@ -1249,7 +1249,23 @@ async fn force(
     );
     // The historical signing pin is retained, while the actual contract call
     // executes at the current top, where this channel and contract exist.
+    let pool = handle
+        .pow()
+        .unwrap()
+        .workers()
+        .unwrap()
+        .bindings()
+        .admission
+        .current()
+        .unwrap()
+        .client;
+    let before = pool.info().submitted;
     let request = force_request(&a.handle, a_client, call.clone(), pin).await;
+    assert_eq!(
+        pool.info().submitted,
+        before + 4,
+        "one nonce lookup and three price reads, even with a preset fee"
+    );
     assert_eq!(request.block_hash(), &pin.0);
     a.handle
         .submit_signature(
