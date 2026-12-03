@@ -75,6 +75,8 @@ pub struct Funding {
     watcher: Option<watcher::Client>,
     registered: bool,
     pending_chain: Option<watcher::Notification>,
+    pub(super) depth_state: ae_channels::assume_depth::State,
+    assumed: Option<watcher::Notification>,
     early_locks: VecDeque<session::Received>,
     timeouts: timers::Policy,
     clock: timers::Clock,
@@ -132,6 +134,8 @@ impl runtime::Handle {
             watcher: None,
             registered: false,
             pending_chain: None,
+            depth_state: Default::default(),
+            assumed: None,
             early_locks: VecDeque::new(),
             timeouts,
             clock: timers::Clock::default(),
@@ -157,6 +161,7 @@ impl Funding {
             cached_base: self.cached_base,
             watcher: self.watcher,
             pending_chain: self.pending_chain,
+            depth_state: self.depth_state,
             frames: open.postponed,
             early_frames: self.early_locks,
             timeouts: self.timeouts,
@@ -190,6 +195,8 @@ impl Funding {
             price: None,
             minimum_depth: None,
             pending_chain: None,
+            depth_state: Default::default(),
+            assumed: None,
             early_locks: VecDeque::new(),
             clock: timers::Clock::default(),
             expired: None,
@@ -298,13 +305,47 @@ impl Funding {
     pub(super) fn defer_own_locked(&mut self) {
         self.defer_own_locked = true;
     }
+    pub(super) fn has_assumed_depth(&self) -> bool {
+        self.assumed.is_some()
+    }
+    pub(super) fn assume_minimum_depth(
+        &mut self,
+        hash: ae_types::Hash256,
+    ) -> Result<ae_channels::assume_depth::Action, Error> {
+        if self.assumed.is_some() {
+            return Err(Error::Phase);
+        }
+        let phase = match self.exchange.phase() {
+            Phase::AwaitingLocked => "awaiting_locked",
+            Phase::Signed => "signed",
+            _ => return Err(Error::Phase),
+        };
+        let channel = self.exchange.channel().ok_or(Error::Phase)?;
+        let action = self.depth_state.assume(phase, hash);
+        if let ae_channels::assume_depth::Action::Inject(watch) = action {
+            self.assumed = Some(watcher::Notification::MinimumDepth {
+                channel,
+                transaction: Some(watch.transaction),
+                tag: watch.tag.name().into(),
+            });
+        }
+        Ok(action)
+    }
+    fn take_depth_event(&mut self) {
+        if self.assumed.is_some() {
+            self.assumed = None;
+        } else {
+            self.pending_chain = None;
+        }
+        self.depth_state.clear_watch();
+    }
     pub(super) fn complete_own_locked(&mut self, deadline: Instant) -> Result<(), Error> {
         self.check(deadline)?;
         let Some(watcher::Notification::MinimumDepth {
             channel,
             transaction: Some(transaction),
             tag,
-        }) = self.pending_chain.as_ref()
+        }) = self.assumed.as_ref().or(self.pending_chain.as_ref())
         else {
             return Err(Error::Phase);
         };
@@ -316,7 +357,7 @@ impl Funding {
         {
             return Err(Error::Phase);
         }
-        self.pending_chain = None;
+        self.take_depth_event();
         Ok(())
     }
 
@@ -505,6 +546,11 @@ impl Funding {
                 .await
                 .map_err(Error::Watcher)?;
             self.registered = true;
+            self.depth_state
+                .set_watch(ae_channels::assume_depth::Watch {
+                    tag: ae_channels::assume_depth::Tag::Funding,
+                    transaction,
+                });
         }
         Ok(())
     }
@@ -523,16 +569,17 @@ impl Funding {
         self.advance(deadline).await?;
         loop {
             self.check(deadline)?;
-            if self.exchange.phase() != Phase::AwaitingLocked
+            if self.assumed.is_none()
+                && self.exchange.phase() != Phase::AwaitingLocked
                 && let Some(message) = self.early_locks.pop_front()
             {
                 self.clock.on_event();
                 return Ok(Event::Peer(message));
             }
-            if self.pending_chain.is_some() {
+            if self.assumed.is_some() || self.pending_chain.is_some() {
                 self.clock.on_event();
             }
-            if let Some(notification) = self.pending_chain.as_ref() {
+            if let Some(notification) = self.assumed.as_ref().or(self.pending_chain.as_ref()) {
                 if self.defer_own_locked
                     && self.exchange.phase() == Phase::AwaitingLocked
                     && let watcher::Notification::MinimumDepth {
@@ -566,7 +613,7 @@ impl Funding {
                         channel: *channel,
                         transaction: *transaction,
                     };
-                    self.pending_chain = None;
+                    self.take_depth_event();
                     return Ok(event);
                 }
                 return Ok(Event::Chain(

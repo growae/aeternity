@@ -36,6 +36,10 @@ enum Plan {
     Depth {
         transaction: Hash256,
     },
+    AssumedDepth {
+        transaction: Hash256,
+        tag: String,
+    },
     Ignore,
     Stop(Stop),
 }
@@ -65,8 +69,41 @@ fn watcher_error(e: watcher::Error) -> Error {
     Error::Funding(Box::new(funding::Error::Watcher(e)))
 }
 impl Session {
+    pub fn assume_minimum_depth(
+        &mut self,
+        hash: Hash256,
+        deadline: Instant,
+    ) -> Result<ae_channels::assume_depth::Action, Error> {
+        self.check(deadline)?;
+        let phase = self.flow().ok_or(Error::Phase)?.name();
+        let previous = self.established.channel.depth_state.was_assumed(hash);
+        let action = self.established.channel.depth_state.assume(phase, hash);
+        if let ae_channels::assume_depth::Action::Inject(watch) = action {
+            let result = self.begin_chain(
+                watcher::Notification::MinimumDepth {
+                    channel: self.channel,
+                    transaction: Some(watch.transaction),
+                    tag: watch.tag.name().into(),
+                },
+                deadline,
+            );
+            if !matches!(result, Ok(true)) {
+                if !previous {
+                    self.established.channel.depth_state.take_assumed(hash);
+                }
+                result?;
+                return Err(Error::Phase);
+            }
+        }
+        Ok(action)
+    }
+    fn assumed_event(&self, event: &watcher::Notification) -> bool {
+        matches!(event, watcher::Notification::MinimumDepth { transaction: Some(hash), tag, .. }
+            if tag != "snapshot_solo" && self.established.channel.depth_state.was_assumed(*hash))
+    }
     pub(in crate::channels) fn postpone_chain(&self, event: &watcher::Notification) -> bool {
         (self.phase() == Phase::AwaitingSignature
+            && !self.assumed_event(event)
             && matches!(event,watcher::Notification::MinimumDepth{tag,..} if tag=="deposit"||tag=="withdraw"))
             || (matches!(self.lifecycle, Lifecycle::Closed(_))
                 || self.phase() == Phase::MutualClosed)
@@ -86,7 +123,8 @@ impl Session {
         if self.begin_adjustment_depth(&event)? {
             return Ok(true);
         }
-        if matches!(&event,watcher::Notification::MinimumDepth{tag,..} if tag=="deposit"||tag=="withdraw")
+        if !self.assumed_event(&event)
+            && matches!(&event,watcher::Notification::MinimumDepth{tag,..} if tag=="deposit"||tag=="withdraw")
         {
             if matches!(
                 self.phase(),
@@ -100,7 +138,9 @@ impl Session {
             return Ok(true);
         }
         let mode = self.flow().ok_or(Error::Phase)?.name();
+        let assumed = self.assumed_event(&event);
         let channel = match &event {
+            watcher::Notification::MinimumDepth { channel, .. } if assumed => *channel,
             watcher::Notification::Change(c) => c.channel_id,
             watcher::Notification::Closed { channel, .. } => *channel,
             watcher::Notification::MinimumDepth {
@@ -120,7 +160,7 @@ impl Session {
             }
             _ => return Ok(false),
         };
-        if channel != self.channel && !matches!(self.lifecycle, Lifecycle::Closed(_)) {
+        if !assumed && channel != self.channel && !matches!(self.lifecycle, Lifecycle::Closed(_)) {
             return Err(Error::Binding);
         }
         self.chain_pending = Some(Pending {
@@ -222,9 +262,14 @@ impl Session {
                         },
                     }
                 } else {
-                    if let Some(reason) =
-                        lifecycle::ordinary_change(self.chain_watch, signed.hash())
-                    {
+                    if let Some(reason) = lifecycle::ordinary_change(
+                        self.established
+                            .channel
+                            .depth_state
+                            .watch()
+                            .map(|w| w.transaction),
+                        signed.hash(),
+                    ) {
                         Plan::Stop(reason)
                     } else {
                         let snapshot = kind == TransactionKind::ChannelSnapshotSolo
@@ -246,16 +291,21 @@ impl Session {
                 transaction,
                 tag,
             } => {
-                if let Lifecycle::Closed(expected) = self.lifecycle {
-                    match lifecycle::closed_depth(
+                let closed = match self.lifecycle {
+                    Lifecycle::Closed(expected) => lifecycle::closed_depth(
                         expected,
                         transaction,
                         channel == self.channel,
                         &tag,
-                    ) {
-                        ClosedEvent::Keep => Plan::Ignore,
-                        ClosedEvent::Stop(reason) => Plan::Stop(reason),
-                    }
+                    ),
+                    _ => ClosedEvent::Keep,
+                };
+                if let ClosedEvent::Stop(reason) = closed {
+                    Plan::Stop(reason)
+                } else if let Some(transaction) =
+                    transaction.filter(|h| self.established.channel.depth_state.take_assumed(*h))
+                {
+                    Plan::AssumedDepth { transaction, tag }
                 } else {
                     Plan::Ignore
                 }
@@ -420,7 +470,13 @@ impl Session {
             }
             Plan::Closed { signed } => {
                 self.chain_watch(&signed, "closed", deadline).await?;
-                self.chain_watch = Some(signed.hash());
+                self.established
+                    .channel
+                    .depth_state
+                    .set_watch(ae_channels::assume_depth::Watch {
+                        tag: ae_channels::assume_depth::Tag::Closed,
+                        transaction: signed.hash(),
+                    });
                 self.chain_report(&signed, "channel_closed", false, deadline)
                     .await?;
                 self.leave = None;
@@ -520,6 +576,23 @@ impl Session {
                             transaction,
                         },
                         None,
+                        deadline,
+                    )
+                    .await
+                    .map_err(|e| Error::Client(Box::new(e)))?;
+            }
+            Plan::AssumedDepth { transaction, tag } => {
+                self.established
+                    .reports
+                    .report(
+                        "info",
+                        client::Payload::MinimumDepth {
+                            event: "minimum_depth_achieved".into(),
+                            transaction_type: ae_channels::assume_depth::transaction_type(&tag)
+                                .into(),
+                            transaction,
+                        },
+                        Some("already_assumed".into()),
                         deadline,
                     )
                     .await

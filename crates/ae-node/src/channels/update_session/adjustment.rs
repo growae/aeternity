@@ -419,7 +419,7 @@ impl Session {
                 return Ok(());
             }
             if kind == Kind::Deposit {
-                self.chain_watch = None;
+                self.established.channel.depth_state.clear_watch();
             }
             return self
                 .recover_kind(5, false, kind.peer_kind(), deadline)
@@ -495,7 +495,7 @@ impl Session {
             && *hash == p.signed.as_ref().unwrap().hash()
             && tag == p.kind.name()
         {
-            self.chain_watch = None;
+            self.established.channel.depth_state.clear_watch();
             p.stage = Stage::OwnReport;
             return Ok(true);
         }
@@ -610,7 +610,16 @@ impl Session {
                     let signed = p.signed.as_ref().unwrap().clone();
                     self.adjustment_watch(&signed, kind.name(), deadline)
                         .await?;
-                    self.chain_watch = Some(signed.hash());
+                    self.established.channel.depth_state.set_watch(
+                        ae_channels::assume_depth::Watch {
+                            tag: if kind == Kind::Deposit {
+                                ae_channels::assume_depth::Tag::Deposit
+                            } else {
+                                ae_channels::assume_depth::Tag::Withdraw
+                            },
+                            transaction: signed.hash(),
+                        },
+                    );
                     let p = self.adjustment.as_mut().unwrap();
                     p.stage = if p.peer {
                         Stage::SendSigned

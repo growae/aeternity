@@ -148,7 +148,6 @@ pub struct Session {
     lifecycle: chain::Lifecycle,
     channel_closing: bool,
     peer_disconnected: bool,
-    chain_watch: Option<Hash256>,
     inband: Option<history::Inband>,
 }
 impl Established {
@@ -230,7 +229,6 @@ impl Established {
             lifecycle: chain::Lifecycle::Open,
             channel_closing: false,
             peer_disconnected: false,
-            chain_watch: None,
             inband: None,
         })
     }

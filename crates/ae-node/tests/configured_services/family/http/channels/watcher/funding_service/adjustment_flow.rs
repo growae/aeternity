@@ -203,6 +203,21 @@ pub(super) enum Failure {
     Outer(Change),
     Updates,
     Lock(Change, bool),
+    AssumeDepth(Change),
+}
+#[tokio::test]
+async fn assumed_deposit_after_peer_rejection_has_no_current_watch() {
+    super::run(super::Case::AdjustmentFailure(Failure::AssumeDepth(
+        Change::Deposit,
+    )))
+    .await;
+}
+#[tokio::test]
+async fn assumed_withdraw_after_peer_rejection_terminates_with_native_bad_action() {
+    super::run(super::Case::AdjustmentFailure(Failure::AssumeDepth(
+        Change::Withdraw,
+    )))
+    .await;
 }
 fn command(kind: Change, nonce: Option<u64>) -> Command {
     let mut options = ae_channels::adjustment::Options::default();
@@ -466,7 +481,8 @@ pub(super) async fn failure(
                 Err(service::Error::ProtocolError)
             ));
         }
-        Failure::Lock(kind, wrong_channel) => {
+        Failure::Lock(kind, _) | Failure::AssumeDepth(kind) => {
+            let wrong_channel = matches!(case, Failure::Lock(_, true));
             let r = prepare(&a.handle, &mut ac, kind, None).await;
             submit(&a.handle, kind.tag(), sign(&r, network, false)).await;
             let frame = peer(&mut b).await;
@@ -502,6 +518,62 @@ pub(super) async fn failure(
             )
             .await;
             phase(&a.handle, Phase::AdjustmentDepth).await;
+            if matches!(case, Failure::AssumeDepth(_)) {
+                // The native depth-error callback clears a deposit watch but
+                // retains a withdrawal watch while recovering to Open.
+                let rejected = codec::Rejected {
+                    channel_id: &channel,
+                    round: 1.into(),
+                    error_code: 5.into(),
+                };
+                from_b
+                    .post(
+                        &if kind == Change::Deposit {
+                            codec::Message::DepositError(rejected)
+                        } else {
+                            codec::Message::WithdrawError(rejected)
+                        },
+                        deadline(),
+                    )
+                    .unwrap();
+                conflict(&mut ac, 5, 1).await;
+                update_service::open(&a.handle, 1).await;
+                let reply = a
+                    .handle
+                    .assume_minimum_depth(signed.hash(), deadline())
+                    .unwrap()
+                    .wait(deadline())
+                    .await;
+                if kind == Change::Deposit {
+                    assert!(matches!(reply, Err(service::CommandError::UnknownRequest)));
+                    a.stop();
+                    assert!(matches!(
+                        a.finish(deadline()).await,
+                        Err(service::Error::Stopped)
+                    ));
+                } else {
+                    assert!(matches!(
+                        reply,
+                        Err(service::CommandError::NativeException(
+                            "bad_action_from_state_function"
+                        ))
+                    ));
+                    assert_eq!(
+                        ac.recv(deadline()).await.unwrap().message.info,
+                        Payload::Died(ae_node::channels::client::ExitReason::Exception(
+                            "bad_action_from_state_function".into()
+                        ))
+                    );
+                    assert!(matches!(
+                        a.finish(deadline()).await,
+                        Err(service::Error::NativeException(
+                            "bad_action_from_state_function"
+                        ))
+                    ));
+                }
+                b.shutdown().await;
+                return;
+            }
             let id = if wrong_channel { [255; 32] } else { channel };
             let hash = if wrong_channel {
                 signed.hash().0

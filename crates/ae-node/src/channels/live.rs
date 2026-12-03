@@ -36,6 +36,7 @@ pub struct Channel {
     pub(super) cached_base: Option<Arc<State>>,
     pub(super) watcher: Option<watcher::Client>,
     pub(super) pending_chain: Option<watcher::Notification>,
+    pub(super) depth_state: ae_channels::assume_depth::State,
     pub(super) frames: VecDeque<session::Received>,
     pub(super) early_frames: VecDeque<session::Received>,
     pub(super) timeouts: timers::Policy,

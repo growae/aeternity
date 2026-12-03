@@ -2,6 +2,8 @@ use super::*;
 use ae_channels::noise::Role;
 #[path = "returning/abort.rs"]
 mod abort;
+#[path = "returning/assume_depth.rs"]
+mod assume_depth;
 #[path = "returning/contracts.rs"]
 mod contracts;
 #[path = "returning/force_progress.rs"]
@@ -77,6 +79,16 @@ impl World {
         Self::with_options(keep, "").await
     }
     async fn with_options(keep: bool, options: &str) -> Self {
+        let (mut world, _) = Self::funding(keep, options).await;
+        let h = world.running.handle();
+        info::mine(&h, 1, Kind::Micro).await;
+        info::mine(&h, 1, Kind::Key).await;
+        let update = event(&mut world.a, "channels.update").await;
+        assert_eq!(update["params"]["channel_id"], world.channel);
+        event(&mut world.b, "channels.update").await;
+        world
+    }
+    async fn funding(keep: bool, options: &str) -> (Self, ae_types::Hash256) {
         let lab = Lab::new();
         let (mut running, profile, _) = launch_mode(&lab, true).await;
         let reserved = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -109,25 +121,31 @@ impl World {
             true,
         )
         .await;
-        event(&mut a, "channels.on_chain_tx").await;
+        let report = event(&mut a, "channels.on_chain_tx").await;
+        let signed = ae_execution::channels::state::Signed::decode(
+            &api::decode_as(
+                ApiType::Transaction,
+                report["params"]["data"]["tx"].as_str().unwrap(),
+            )
+            .unwrap(),
+        )
+        .unwrap();
+        let channel = report["params"]["channel_id"].as_str().unwrap().to_owned();
         event(&mut b, "channels.on_chain_tx").await;
-        let h = running.handle();
-        info::mine(&h, 1, Kind::Micro).await;
-        info::mine(&h, 1, Kind::Key).await;
-        let update = event(&mut a, "channels.update").await;
-        let channel = update["params"]["channel_id"].as_str().unwrap().to_owned();
-        event(&mut b, "channels.update").await;
-        Self {
-            _lab: lab,
-            running,
-            profile,
-            address,
-            a,
-            b,
-            a_token,
-            b_token,
-            channel,
-        }
+        (
+            Self {
+                _lab: lab,
+                running,
+                profile,
+                address,
+                a,
+                b,
+                a_token,
+                b_token,
+                channel,
+            },
+            signed.hash(),
+        )
     }
     async fn leave(&mut self) {
         send(

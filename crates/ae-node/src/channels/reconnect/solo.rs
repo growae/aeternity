@@ -144,6 +144,7 @@ impl Session {
             cached_base: Some(recovered.cached_base),
             watcher: None,
             pending_chain: None,
+            depth_state: Default::default(),
             frames: self.frame.take().into_iter().collect(),
             early_frames: VecDeque::new(),
             timeouts: recovered.restored.options.timeouts,

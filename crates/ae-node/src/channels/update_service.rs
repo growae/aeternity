@@ -56,6 +56,7 @@ pub enum Error {
     PeerClosed,
     EventTimeout(String),
     ProtocolError,
+    NativeException(&'static str),
     Timer(timers::Error),
     Node(watch::Error),
     Round(Box<round::Error>),
@@ -69,6 +70,7 @@ pub enum CommandError {
     Timeout,
     Completed,
     UnknownRequest,
+    NativeException(&'static str),
     Query(ae_channels::query::Error),
     Client(Box<client::Error>),
     Round(Box<round::Error>),
@@ -98,6 +100,7 @@ impl Ticket {
     }
 }
 pub(super) enum Kind {
+    AssumeDepth(ae_types::Hash256),
     Reattach {
         attachment: client::Attachment,
         token: super::cache::Token,
@@ -175,6 +178,13 @@ pub struct Commands {
     call_bytes: usize,
 }
 impl Commands {
+    pub fn assume_minimum_depth(
+        &self,
+        hash: ae_types::Hash256,
+        deadline: Instant,
+    ) -> Result<Ticket, CommandError> {
+        self.command(Kind::AssumeDepth(hash), 256, deadline)
+    }
     pub(super) fn new(
         sender: mpsc::Sender<Input>,
         bytes: Arc<Semaphore>,
@@ -821,6 +831,9 @@ impl Driver {
                         None => client::ExitReason::Atom("protocol_error".into()),
                     },
                     Error::Stopped => client::ExitReason::Local("stopped".into()),
+                    Error::NativeException(reason) => {
+                        client::ExitReason::Exception((*reason).into())
+                    }
                     Error::Node(_) => client::ExitReason::Local("runtime_unavailable".into()),
                     _ => client::ExitReason::Local("service_failure".into()),
                 };
@@ -1246,6 +1259,36 @@ impl Driver {
                         continue;
                     }
                     match &command.kind {
+                        Kind::AssumeDepth(hash) => {
+                            use ae_channels::assume_depth::Action;
+                            let result = self.session.assume_minimum_depth(*hash, deadline);
+                            match result {
+                                Ok(Action::Inject(_)) => Self::answer(command, Ok(Reply::Done)),
+                                Ok(Action::Postpone) => {
+                                    self.postpone(state, Input::Command(command))?
+                                }
+                                Ok(Action::NotReady) => {
+                                    Self::answer(command, Err(CommandError::NotReady))
+                                }
+                                Ok(Action::UnknownRequest) => {
+                                    Self::answer(command, Err(CommandError::UnknownRequest))
+                                }
+                                Ok(Action::BadAction) => {
+                                    Self::answer(
+                                        command,
+                                        Err(CommandError::NativeException(
+                                            "bad_action_from_state_function",
+                                        )),
+                                    );
+                                    return Err(Error::NativeException(
+                                        "bad_action_from_state_function",
+                                    ));
+                                }
+                                Err(error) => {
+                                    Self::answer(command, Err(CommandError::Round(Box::new(error))))
+                                }
+                            }
+                        }
                         Kind::Attach(_) => {
                             unreachable!("attachment handled before borrowed commands")
                         }

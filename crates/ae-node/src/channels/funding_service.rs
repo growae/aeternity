@@ -792,7 +792,14 @@ impl Driver {
             }
             let phase = funding.exchange().phase();
             let deadline = self.deadline();
-            let input = if let Some(input) = self.inbox.events.replay(Self::phase_name(phase)) {
+            let input = if funding.has_assumed_depth() {
+                Input::Event(
+                    funding
+                        .next(deadline)
+                        .await
+                        .map_err(|e| Error::Funding(Box::new(e)))?,
+                )
+            } else if let Some(input) = self.inbox.events.replay(Self::phase_name(phase)) {
                 input
             } else {
                 tokio::select! {
@@ -816,12 +823,40 @@ impl Driver {
                         .map_err(|e| Error::Funding(Box::new(e)))?;
                 }
                 Input::Command(command) => {
-                    self.client_command(
-                        Self::phase_name(phase),
-                        Some(funding.exchange_mut()),
-                        command,
-                    )
-                    .await?;
+                    if let super::update_service::Kind::AssumeDepth(hash) = &command.kind {
+                        use super::update_service::{CommandError as E, Reply};
+                        use ae_channels::assume_depth::Action;
+                        if command.deadline <= Instant::now() {
+                            command.answer(Err(E::Timeout));
+                        } else {
+                            match funding
+                                .assume_minimum_depth(*hash)
+                                .map_err(|e| Error::Funding(Box::new(e)))?
+                            {
+                                Action::Inject(_) => command.answer(Ok(Reply::Done)),
+                                Action::Postpone => {
+                                    self.postpone(phase, Input::Command(command))?
+                                }
+                                Action::NotReady => command.answer(Err(E::NotReady)),
+                                Action::UnknownRequest => command.answer(Err(E::UnknownRequest)),
+                                Action::BadAction => {
+                                    command.answer(Err(E::NativeException(
+                                        "bad_action_from_state_function",
+                                    )));
+                                    return Err(Error::NativeException(
+                                        "bad_action_from_state_function",
+                                    ));
+                                }
+                            }
+                        }
+                    } else {
+                        self.client_command(
+                            Self::phase_name(phase),
+                            Some(funding.exchange_mut()),
+                            command,
+                        )
+                        .await?;
+                    }
                     funding
                         .client_event()
                         .map_err(|e| Error::Funding(Box::new(e)))?;
@@ -869,6 +904,27 @@ impl Driver {
                         .report_funding_transaction(signed, "channel_changed", self.deadline())
                         .await
                         .map_err(|e| Error::Client(Box::new(e)))?;
+                }
+                Input::Event(funding::Event::Chain(watcher::Notification::MinimumDepth {
+                    transaction: Some(transaction),
+                    tag,
+                    ..
+                })) if tag != "snapshot_solo" && funding.depth_state.was_assumed(transaction) => {
+                    self.reports
+                        .report(
+                            "info",
+                            client::Payload::MinimumDepth {
+                                event: "minimum_depth_achieved".into(),
+                                transaction_type: ae_channels::assume_depth::transaction_type(&tag)
+                                    .into(),
+                                transaction,
+                            },
+                            Some("already_assumed".into()),
+                            self.deadline(),
+                        )
+                        .await
+                        .map_err(|e| Error::Client(Box::new(e)))?;
+                    funding.depth_state.take_assumed(transaction);
                 }
                 Input::Event(funding::Event::Chain(_)) => {
                     return Err(Error::UnexpectedChainChange);

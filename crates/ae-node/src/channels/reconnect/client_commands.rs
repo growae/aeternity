@@ -142,6 +142,7 @@ impl Session {
                 .map(Reply::History)
                 .map_err(|e| CommandError::Client(Box::new(e))),
             Kind::Contract { .. }
+            | Kind::AssumeDepth(_)
             | Kind::Update { .. }
             | Kind::Adjustment(_)
             | Kind::Mutual { .. }

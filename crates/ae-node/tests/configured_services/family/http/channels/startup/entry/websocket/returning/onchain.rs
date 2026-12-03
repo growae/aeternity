@@ -25,7 +25,7 @@ pub(super) async fn takeover(world: &mut World) {
     closed(&mut world.a).await;
     world.a = replacement;
 }
-async fn sign_onchain(world: &mut World, kind: &str, ttl: u64, nonce: u64) {
+pub(super) async fn sign_onchain(world: &mut World, kind: &str, ttl: u64, nonce: u64) {
     let (tag, ack) = match kind {
         "deposit" => ("deposit_tx", "deposit_ack"),
         "withdraw" => ("withdraw_tx", "withdraw_ack"),

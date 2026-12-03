@@ -131,6 +131,9 @@ impl Session {
                 commands.history(query, deadline)
             }
             (M::PruneCalls, []) => commands.prune_local_calls(deadline),
+            (M::AssumeMinimumDepth, [hash]) => {
+                commands.assume_minimum_depth(Hash256(key(hash)?), deadline)
+            }
             (M::Message, [from, to, A::Json(info)]) => {
                 let Ok(info) = ae_channels::inband::json_payload(info) else {
                     return Ok(rejected("invalid_request"));
@@ -358,6 +361,9 @@ impl Session {
             Ok(reply) => reply,
             Err(CommandError::Capacity) => return Err(Error::Capacity),
             Err(CommandError::Timeout) => return Err(Error::Timeout),
+            Err(error @ CommandError::NativeException(_)) => {
+                return Err(Error::Reconnect(Box::new(error)));
+            }
             Err(error) => return Ok(command_error(error)),
         };
         Ok(match reply {
