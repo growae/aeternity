@@ -19,6 +19,7 @@ pub mod options;
 pub mod query;
 pub mod routing;
 pub mod signing;
+pub mod startup;
 pub mod timers;
 pub mod unilateral;
 pub mod updates;
