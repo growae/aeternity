@@ -24,6 +24,7 @@ pub mod watch;
 pub mod watcher;
 
 mod inbox;
+mod run_limit;
 
 pub mod registry;
 pub mod service;

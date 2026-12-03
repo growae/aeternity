@@ -47,10 +47,12 @@ impl Transport {
         self.session.sender()
     }
     pub async fn receive(&mut self, deadline: Instant) -> Result<Received, Error> {
-        timeout_at(deadline, self.session.receive())
+        timeout_at(deadline, self.receive_event())
             .await
             .map_err(|_| Error::Timeout)?
-            .ok_or(Error::Closed)
+    }
+    pub async fn receive_event(&mut self) -> Result<Received, Error> {
+        self.session.receive().await.ok_or(Error::Closed)
     }
     pub async fn shutdown(self) {
         self.session.shutdown().await;
@@ -142,6 +144,15 @@ pub struct Listener {
     lease: manager::Lease,
     owner: admission::Owner,
 }
+pub enum AttachmentOutcome {
+    Accepted(Box<AcceptedAttachment>),
+    Rejected(Box<Listener>),
+}
+pub struct AcceptedAttachment {
+    listener: Listener,
+    transfer: routing::PendingAttachment,
+    deadline: Instant,
+}
 impl Listener {
     pub fn binding(&self) -> Binding {
         self.binding
@@ -172,13 +183,17 @@ impl Listener {
     pub fn local_addr(&self) -> SocketAddr {
         self.lease.local_addr()
     }
-    pub async fn wait(mut self, deadline: Instant) -> Result<(Transport, Received), Error> {
-        let request = tokio::select! {
-            _ = self.lease.closed() => return Err(Error::Closed),
-            request = timeout_at(deadline, self.registration.receive()) => {
-                request.map_err(|_| Error::Timeout)?.ok_or(Error::Closed)?
-            }
-        };
+    pub async fn receive_attachment(&mut self) -> Result<routing::Request, Error> {
+        tokio::select! {
+            _ = self.lease.closed() => Err(Error::Closed),
+            request = self.registration.receive() => request.ok_or(Error::Closed),
+        }
+    }
+    pub fn attach_request(
+        mut self,
+        request: routing::Request,
+        deadline: Instant,
+    ) -> Result<AttachmentOutcome, Error> {
         let expected = routing::Query::Reestablish {
             chain: self.binding.chain,
             channel: self.binding.channel,
@@ -186,31 +201,45 @@ impl Listener {
         };
         if request.query() != expected {
             request.reject(routing::Rejection::InvalidAttach);
-            return Err(Error::Protocol);
+            return Ok(AttachmentOutcome::Rejected(Box::new(self)));
         }
-        let attached = timeout_at(
+        let transfer = self.registration.accept(request).map_err(Error::Routing)?;
+        Ok(AttachmentOutcome::Accepted(Box::new(AcceptedAttachment {
+            listener: self,
+            transfer,
             deadline,
-            self.registration
-                .accept(request)
-                .map_err(Error::Routing)?
-                .wait(),
-        )
-        .await
-        .map_err(|_| Error::Timeout)?
-        .map_err(Error::Routing)?;
+        })))
+    }
+    pub async fn wait(mut self, deadline: Instant) -> Result<(Transport, Received), Error> {
+        let request = timeout_at(deadline, self.receive_attachment())
+            .await
+            .map_err(|_| Error::Timeout)??;
+        match self.attach_request(request, deadline)? {
+            AttachmentOutcome::Accepted(attachment) => attachment.receive().await,
+            AttachmentOutcome::Rejected(_) => Err(Error::Protocol),
+        }
+    }
+}
+impl AcceptedAttachment {
+    pub async fn receive(self) -> Result<(Transport, Received), Error> {
+        let attached = timeout_at(self.deadline, self.transfer.wait())
+            .await
+            .map_err(|_| Error::Timeout)?
+            .map_err(Error::Routing)?;
+        let listener = self.listener;
         let connection = crate::options::Connection::for_socket(
-            self.local_addr(),
+            listener.local_addr(),
             noise::Role::Responder,
-            self.lease.prologue(),
+            listener.lease.prologue(),
         );
         Ok((
             Transport {
                 session: attached.session,
-                binding: self.binding,
+                binding: listener.binding,
                 role: noise::Role::Responder,
                 connection,
-                listener: Some(self.lease),
-                admission: self.owner,
+                listener: Some(listener.lease),
+                admission: listener.owner,
             },
             attached.first,
         ))

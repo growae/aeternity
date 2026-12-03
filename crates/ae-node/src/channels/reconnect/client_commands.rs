@@ -15,8 +15,8 @@ impl Session {
         input: Input,
         deadline: Instant,
     ) -> Result<(), Error> {
-        let command = match input {
-            Input::Command(command) => command,
+        match input {
+            Input::Command(command) => self.command = Some(command),
             Input::Peer(frame) if self.stage == Stage::Receive => {
                 self.frame = Some(frame);
                 return Ok(());
@@ -32,9 +32,17 @@ impl Session {
                     .map_err(|_| Error::Capacity)?;
                 return Err(Error::Binding);
             }
-        };
+        }
+        self.finish_client_command(deadline).await
+    }
+    pub(super) async fn finish_client_command(&mut self, deadline: Instant) -> Result<(), Error> {
+        let name = self.waiting_state();
+        let command = self.command.as_ref().expect("owned client callback");
         if command.deadline <= Instant::now() {
-            command.answer(Err(CommandError::Timeout));
+            self.command
+                .take()
+                .unwrap()
+                .answer(Err(CommandError::Timeout));
             return Ok(());
         }
         let deadline = command.deadline.min(deadline);
@@ -44,7 +52,7 @@ impl Session {
                 restored
                     .inbox
                     .events
-                    .postpone(name, Input::Command(command))
+                    .postpone(name, Input::Command(self.command.take().unwrap()))
                     .map_err(|_| Error::Capacity)?;
                 return Ok(());
             }
@@ -70,7 +78,7 @@ impl Session {
                     restored
                         .inbox
                         .events
-                        .postpone(name, Input::Command(command))
+                        .postpone(name, Input::Command(self.command.take().unwrap()))
                         .map_err(|_| Error::Capacity)?;
                     return Ok(());
                 }
@@ -105,7 +113,7 @@ impl Session {
                 return Err(Error::Binding);
             }
         };
-        command.answer(result);
+        self.command.take().unwrap().answer(result);
         Ok(())
     }
 }

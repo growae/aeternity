@@ -202,6 +202,16 @@ impl Session {
         self.commit_history(prepared);
         Ok(())
     }
+    pub(in crate::channels) fn log_close_timeout(&mut self, state: &str) -> Result<(), Error> {
+        let prepared = self.prepare_history(
+            "evt",
+            "close",
+            HistoryValue::Event(Event::CloseTimeout(state.into())),
+            state.len() + 256,
+        )?;
+        self.commit_history(prepared);
+        Ok(())
+    }
     pub(in crate::channels) fn log_opening_stop(
         &mut self,
         state: ae_channels::opening::events::State,

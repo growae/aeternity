@@ -1,3 +1,4 @@
+use super::run_limit::RunLimit;
 // aesc_fsm:prepare_initial_state / check_chain_before_reestablish, fa2a6d7.
 // Copyright (c) Aeternity developers. ISC notice: repository LICENSE.
 use super::{authentication, client, execution, restore::Restored, watch};
@@ -181,6 +182,15 @@ impl runtime::Handle {
         config: Config,
         deadline: Instant,
     ) -> Result<Running, Error> {
+        self.start_recovery_with_limit(owner, config, RunLimit::Until(deadline))
+    }
+    pub(super) fn start_recovery_with_limit(
+        &self,
+        owner: &mut Option<Restored>,
+        config: Config,
+        limit: RunLimit,
+    ) -> Result<Running, Error> {
+        let deadline = limit.deadline();
         let restored = owner.as_ref().ok_or(Error::Binding)?;
         if self.information.channel_cache.is_closed() {
             return Err(Error::Cache(super::cache::Error::Closed));
@@ -235,7 +245,7 @@ impl runtime::Handle {
             done: false,
             slot: Arc::new(slot),
         }
-        .spawn(executor, deadline))
+        .spawn(executor, limit))
     }
 }
 impl Session {
@@ -248,16 +258,55 @@ impl Session {
     pub fn replayed(&self) -> usize {
         self.replayed
     }
-    pub fn resume(self, deadline: Instant) -> Running {
-        self.spawn(tokio::runtime::Handle::current(), deadline)
+    pub fn resume(self, deadline: Instant) -> Result<Running, Box<ResumeFailure>> {
+        let mut owner = Some(self);
+        Self::resume_retained(&mut owner, deadline).map_err(|error| {
+            Box::new(ResumeFailure {
+                error,
+                session: owner.expect("rejected resume retains its owner"),
+            })
+        })
     }
-    fn spawn(mut self, executor: tokio::runtime::Handle, deadline: Instant) -> Running {
+    pub fn resume_retained(owner: &mut Option<Self>, deadline: Instant) -> Result<Running, Error> {
+        let executor = tokio::runtime::Handle::try_current().map_err(|_| Error::Stopped)?;
+        if deadline <= Instant::now() {
+            return Err(Error::Timeout);
+        }
+        owner
+            .as_ref()
+            .ok_or(Error::Completed)?
+            .check_resume(deadline)?;
+        Ok(owner
+            .take()
+            .expect("validated resume")
+            .spawn(executor, RunLimit::Until(deadline)))
+    }
+    fn check_resume(&self, deadline: Instant) -> Result<(), Error> {
+        if deadline <= Instant::now() {
+            return Err(Error::Timeout);
+        }
+        watch::live(&self.parent, &self.importer).map_err(Error::Node)?;
+        self.restored
+            .owner
+            .observe()
+            .check()
+            .map_err(Error::Cache)?;
+        Ok(())
+    }
+    pub(super) fn resume_service(self, duration: std::time::Duration) -> Running {
+        self.spawn(
+            tokio::runtime::Handle::current(),
+            RunLimit::Service(duration),
+        )
+    }
+    fn spawn(mut self, executor: tokio::runtime::Handle, limit: RunLimit) -> Running {
         let (stop, mut stopped) = signal::channel(false);
         let task = executor.spawn(async move {
             let result = tokio::select! {
                 biased;
                 _ = stopped.changed() => Err(Error::Stopped),
-                result = self.run(deadline) => result,
+                _ = limit.expired() => Err(Error::Timeout),
+                result = self.run(limit) => result,
             };
             match result {
                 Ok(()) => {
@@ -340,11 +389,11 @@ impl Session {
         }
         Ok(result)
     }
-    async fn run(&mut self, deadline: Instant) -> Result<(), Error> {
-        self.check_cache(deadline).await?;
+    async fn run(&mut self, limit: RunLimit) -> Result<(), Error> {
+        self.check_cache(limit.deadline()).await?;
         if let Some(prepared) = &self.prepared {
             let anchor = prepared.anchor;
-            self.query(deadline, move |view, _, _, _| anchor.check(view))
+            self.query(limit.deadline(), move |view, _, _, _| anchor.check(view))
                 .await?;
         }
         if self.prepared.is_none() {
@@ -359,7 +408,7 @@ impl Session {
                 .map_or(history::Stop::Block(None), |h| {
                     history::Stop::Transaction(Hash256(h))
                 });
-            self.prepared = Some(self.query(deadline, move |view, _, _, _| {
+            self.prepared = Some(self.query(limit.deadline(), move |view, _, _, _| {
                 state.serialize(limits.state).map_err(Error::State)?;
                 state.latest_signed().map_err(Error::State)?;
                 let channel = reader(view, limits)?.query(id.channel).map_err(Error::Channel)?;
@@ -385,7 +434,7 @@ impl Session {
                 results: self.config.page_results.min(room.max(1)),
             };
             let (next, page) = self
-                .query(deadline, move |view, _, _, _| {
+                .query(limit.deadline(), move |view, _, _, _| {
                     let page = cursor.next_page(view, limits).map_err(Error::History)?;
                     if page.entries.len() > room {
                         return Err(Error::Capacity);
@@ -412,89 +461,95 @@ impl Session {
                 let channel = self.restored.owner.id().channel;
                 let limits = self.config.execution;
                 let pending = self
-                    .query(deadline, move |view, execution, identity, control| {
-                        anchor.check(view)?;
-                        if view
-                            .location(entry.transaction)
-                            .map_err(Error::Repository)?
-                            != Some(entry.block)
-                        {
-                            return Err(Error::SnapshotChanged);
-                        }
-                        let signed = view
-                            .transaction(entry.transaction)
-                            .map_err(Error::Repository)?
-                            .ok_or(Error::Repository(repo::Error::Missing(entry.transaction)))?;
-                        if ae_execution::channels::channel_key(&signed).map_err(Error::Payload)?
-                            != channel
-                        {
-                            return Err(Error::Binding);
-                        }
-                        let latest = state.latest_signed().map_err(Error::State)?.0;
-                        let plan = core::plan(
-                            &signed,
-                            &latest,
-                            ae_execution::channels::unilateral::Limits {
-                                transaction: limits.transaction,
-                                state: limits.state,
-                            },
-                            |id| {
-                                reader(view, limits)?
-                                    .query_at(id, entry.block)
-                                    .map(|c| c.round)
-                                    .map_err(Error::Channel)
-                            },
-                        )
-                        .map_err(|e| match e {
-                            core::Error::NativeException => Error::NativeException,
-                            core::Error::Payload(e) => Error::Payload(e),
-                            core::Error::Backend(e) => e,
-                        })?;
-                        let (state, report, stop) = match plan {
-                            core::Plan::Keep => (state, "channel_changed", false),
-                            core::Plan::Malicious => {
-                                let current = reader(view, limits)?
-                                    .query(channel)
-                                    .map_err(Error::Channel)?;
-                                (
-                                    state,
-                                    if current.is_active() {
-                                        "can_snapshot"
-                                    } else {
-                                        "can_slash"
-                                    },
-                                    true,
-                                )
+                    .query(
+                        limit.deadline(),
+                        move |view, execution, identity, control| {
+                            anchor.check(view)?;
+                            if view
+                                .location(entry.transaction)
+                                .map_err(Error::Repository)?
+                                != Some(entry.block)
+                            {
+                                return Err(Error::SnapshotChanged);
                             }
-                            core::Plan::Force(update) => {
-                                let applied = ledger::Runner {
-                                    identity,
-                                    execution: &execution.execution,
-                                    block_gas_limit: &execution.gas_limit,
-                                    limits,
-                                    control: Some(control),
+                            let signed = view
+                                .transaction(entry.transaction)
+                                .map_err(Error::Repository)?
+                                .ok_or(Error::Repository(repo::Error::Missing(
+                                    entry.transaction,
+                                )))?;
+                            if ae_execution::channels::channel_key(&signed)
+                                .map_err(Error::Payload)?
+                                != channel
+                            {
+                                return Err(Error::Binding);
+                            }
+                            let latest = state.latest_signed().map_err(Error::State)?.0;
+                            let plan = core::plan(
+                                &signed,
+                                &latest,
+                                ae_execution::channels::unilateral::Limits {
+                                    transaction: limits.transaction,
+                                    state: limits.state,
+                                },
+                                |id| {
+                                    reader(view, limits)?
+                                        .query_at(id, entry.block)
+                                        .map(|c| c.round)
+                                        .map_err(Error::Channel)
+                                },
+                            )
+                            .map_err(|e| match e {
+                                core::Error::NativeException => Error::NativeException,
+                                core::Error::Payload(e) => Error::Payload(e),
+                                core::Error::Backend(e) => e,
+                            })?;
+                            let (state, report, stop) = match plan {
+                                core::Plan::Keep => (state, "channel_changed", false),
+                                core::Plan::Malicious => {
+                                    let current = reader(view, limits)?
+                                        .query(channel)
+                                        .map_err(Error::Channel)?;
+                                    (
+                                        state,
+                                        if current.is_active() {
+                                            "can_snapshot"
+                                        } else {
+                                            "can_slash"
+                                        },
+                                        true,
+                                    )
                                 }
-                                .apply(
-                                    view,
-                                    ledger::Transition {
-                                        state: &state,
-                                        signed: &signed,
-                                        updates: std::slice::from_ref(update),
-                                        block_hash: entry.block,
-                                        reserve: &reserve,
-                                    },
-                                )
-                                .map_err(Error::Execution)?;
-                                (Arc::new(applied.state), "channel_changed", false)
-                            }
-                        };
-                        Ok(Pending {
-                            signed: Arc::new(signed),
-                            state,
-                            report,
-                            stop,
-                        })
-                    })
+                                core::Plan::Force(update) => {
+                                    let applied = ledger::Runner {
+                                        identity,
+                                        execution: &execution.execution,
+                                        block_gas_limit: &execution.gas_limit,
+                                        limits,
+                                        control: Some(control),
+                                    }
+                                    .apply(
+                                        view,
+                                        ledger::Transition {
+                                            state: &state,
+                                            signed: &signed,
+                                            updates: std::slice::from_ref(update),
+                                            block_hash: entry.block,
+                                            reserve: &reserve,
+                                        },
+                                    )
+                                    .map_err(Error::Execution)?;
+                                    (Arc::new(applied.state), "channel_changed", false)
+                                }
+                            };
+                            Ok(Pending {
+                                signed: Arc::new(signed),
+                                state,
+                                report,
+                                stop,
+                            })
+                        },
+                    )
                     .await?;
                 self.restored.state = pending.state.clone();
                 self.pending = Some(pending);
@@ -504,7 +559,7 @@ impl Session {
                 client::onchain_payload(&pending.signed, pending.report).map_err(Error::Client)?;
             self.restored
                 .reports
-                .transient_report("on_chain_tx", payload, deadline)
+                .transient_report("on_chain_tx", payload, limit.deadline())
                 .await
                 .map_err(Error::Client)?;
             self.done = self.pending.take().unwrap().stop;
@@ -512,9 +567,9 @@ impl Session {
             self.replayed += 1;
         }
         let anchor = self.prepared.as_ref().unwrap().anchor;
-        self.query(deadline, move |view, _, _, _| anchor.check(view))
+        self.query(limit.deadline(), move |view, _, _, _| anchor.check(view))
             .await?;
-        self.check_cache(deadline).await
+        self.check_cache(limit.deadline()).await
     }
     async fn check_cache(&self, deadline: Instant) -> Result<(), Error> {
         let fetched = self
@@ -554,6 +609,18 @@ pub struct StartFailure {
 impl std::fmt::Debug for StartFailure {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("ChannelRecoveryStartFailure")
+            .field("error", &self.error)
+            .finish_non_exhaustive()
+    }
+}
+
+pub struct ResumeFailure {
+    pub error: Error,
+    pub session: Session,
+}
+impl std::fmt::Debug for ResumeFailure {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ChannelResumeFailure")
             .field("error", &self.error)
             .finish_non_exhaustive()
     }

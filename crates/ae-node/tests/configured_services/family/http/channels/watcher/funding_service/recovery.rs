@@ -202,8 +202,25 @@ pub(super) async fn run(
         session.state().serialize(Default::default()).unwrap(),
         bytes
     );
+    let state = session.state().clone();
+    let mut owner = Some(*session);
+    assert!(matches!(
+        replay::Session::resume_retained(&mut owner, Instant::now()),
+        Err(replay::Error::Timeout)
+    ));
+    assert!(Arc::ptr_eq(owner.as_ref().unwrap().state(), &state));
+    let failure = owner
+        .take()
+        .unwrap()
+        .resume(Instant::now())
+        .err()
+        .expect("expired recovery retry");
+    assert!(matches!(failure.error, replay::Error::Timeout));
+    owner = Some(failure.session);
+    assert!(Arc::ptr_eq(owner.as_ref().unwrap().state(), &state));
     drop(held);
-    let mut running = session.resume(deadline());
+    let mut running = replay::Session::resume_retained(&mut owner, deadline()).unwrap();
+    assert!(owner.is_none());
     // Forty reports exceed the client's mailbox. Its slow observer does
     // not restart the owner, repeat delivered reports or advance the cache.
     assert!(matches!(
@@ -338,7 +355,7 @@ pub(super) async fn run(
             Default::default(),
         )
         .unwrap();
-    let mut running = session.resume(deadline());
+    let mut running = session.resume(deadline()).unwrap();
     let Outcome::Interrupted { session, error } = running.finish(deadline()).await.unwrap() else {
         panic!("changed branch");
     };

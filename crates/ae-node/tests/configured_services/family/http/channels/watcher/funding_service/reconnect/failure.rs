@@ -133,7 +133,7 @@ pub(super) async fn interrupted_after_close(running: &mut owner::Running) -> Box
             let reports = session.reports().unwrap();
             let closes = reports.history(100, Some(&["evt".into()]), Some(&["close".into()]));
             if closes.is_empty() {
-                *running = session.resume(deadline());
+                *running = session.resume(deadline()).unwrap();
                 continue;
             }
             assert_eq!(closes.len(), 1);

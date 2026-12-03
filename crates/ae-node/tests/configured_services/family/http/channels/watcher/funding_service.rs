@@ -550,6 +550,10 @@ async fn run(case: Case) {
         if let Case::FundingTimer(which) = case {
             which.configure(&mut initiator_config, &mut responder_config);
         }
+        if let Case::Reconnect(reconnect::Case::Owned(reconnect::owned::Case::Timer(which))) = case
+        {
+            which.configure(&mut initiator_config, &mut responder_config);
+        }
         let (mut initiator, mut a_client) = handle
             .start_channel_funding(initiator, initiator_config)
             .unwrap();

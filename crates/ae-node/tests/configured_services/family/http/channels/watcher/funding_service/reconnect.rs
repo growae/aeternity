@@ -322,7 +322,7 @@ pub(super) async fn run(
                     Err((session, owner::Error::Terminal)) => session,
                     _ => panic!("a native rejection cannot restart before completing close"),
                 };
-                running = session.resume(deadline());
+                running = session.resume(deadline()).unwrap();
             }
             assert!(matches!(
                 transport
@@ -333,7 +333,7 @@ pub(super) async fn run(
             if matches!(case, Case::BadAckFullHistory) {
                 let mut session = failure::interrupted_after_close(&mut running).await;
                 failure::fill_history(session.reports().unwrap()).await;
-                running = session.resume(deadline());
+                running = session.resume(deadline()).unwrap();
             }
             for _ in 0..31 {
                 assert_eq!(
@@ -406,7 +406,7 @@ pub(super) async fn run(
                 panic!("retained listener");
             };
             assert!(matches!(error, owner::Error::Stopped));
-            br = session.resume(deadline());
+            br = session.resume(deadline()).unwrap();
         }
         let mut ar = handle
             .start_channel_reconnect(a, peer, at.clone(), config, deadline())

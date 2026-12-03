@@ -1,3 +1,4 @@
+use super::run_limit::RunLimit;
 // Owned restart reconnect, aesc_fsm awaiting_reestablish/reestablish_init.
 // Copyright (c) Aeternity developers. ISC notice: repository LICENSE.
 use super::inbox::Input;
@@ -7,6 +8,7 @@ use super::{
 };
 mod client_commands;
 mod ownership;
+mod waiting;
 use crate::runtime;
 use ae_chain::{
     channel::{history::index::Index, report::replay},
@@ -44,6 +46,8 @@ use tokio::{
 #[derive(Debug)]
 pub enum Error {
     ClientDisconnected,
+    EventTimeout(&'static str),
+    Timer(ae_channels::timers::Error),
     Configuration,
     Capacity,
     Timeout,
@@ -130,6 +134,7 @@ enum Stage {
     Close,
     Retire,
     Failed,
+    TimeoutReport,
 }
 type Connecting =
     Pin<Box<dyn Future<Output = Result<(Transport, Option<Received>), opening::Error>> + Send>>;
@@ -153,6 +158,11 @@ pub struct Session {
     binding: Binding,
     role: Role,
     stage: Stage,
+    clock: ae_channels::timers::Clock,
+    initial_action: Option<ae_channels::timers::Action>,
+    timeout_state: Option<&'static str>,
+    timeout_logged: bool,
+    command: Option<super::update_service::Command>,
     validated: Option<reestablish::Validated>,
     watcher: Option<watcher::Client>,
     checkpoint: Option<watcher::Checkpoint>,
@@ -227,9 +237,18 @@ impl runtime::Handle {
     pub fn start_channel_reconnect_retained(
         &self,
         owner: &mut Option<Start>,
-        mut config: Config,
+        config: Config,
         deadline: Instant,
     ) -> Result<Running, Error> {
+        self.start_reconnect_with_limit(owner, config, RunLimit::Until(deadline))
+    }
+    pub(super) fn start_reconnect_with_limit(
+        &self,
+        owner: &mut Option<Start>,
+        mut config: Config,
+        limit: RunLimit,
+    ) -> Result<Running, Error> {
+        let deadline = limit.deadline();
         let start = owner.as_ref().ok_or(Error::Binding)?;
         let recovered = &start.recovered;
         let peer = &start.peer;
@@ -318,6 +337,11 @@ impl runtime::Handle {
             binding,
             role,
             stage: Stage::Initial,
+            clock: Default::default(),
+            initial_action: None,
+            timeout_state: None,
+            timeout_logged: false,
+            command: None,
             validated: None,
             watcher: None,
             checkpoint: None,
@@ -331,7 +355,7 @@ impl runtime::Handle {
             live: None,
             slot: Arc::new(slot),
         }
-        .spawn(executor, deadline))
+        .spawn(executor, limit))
     }
 }
 impl Session {
@@ -361,6 +385,11 @@ impl Session {
             Ok(options) => options,
             Err(error) => return Err((Box::new(self), Error::Options(error))),
         };
+        // Reject before resetting reports: the returned Session must retain
+        // its history and token if the pending command cannot be requeued.
+        if self.command.is_some() && !recovered.restored.inbox.events.has_capacity() {
+            return Err((Box::new(self), Error::Capacity));
+        }
         if let Err(error) = recovered
             .restored
             .reports
@@ -369,36 +398,81 @@ impl Session {
             return Err((Box::new(self), Error::Client(Box::new(error))));
         }
         let mut recovered = self.recovered.take().unwrap();
+        if let Some(command) = self.command.take() {
+            recovered
+                .restored
+                .inbox
+                .events
+                .push_front(Input::Command(command))
+                .expect("checked command capacity");
+        }
         recovered.restored.inbox.retire_peers();
         recovered.restored.state = fetched.state;
         recovered.restored.options = options;
         Ok(recovered.restored)
     }
-    pub fn resume(self, deadline: Instant) -> Running {
-        self.spawn(tokio::runtime::Handle::current(), deadline)
+    pub fn resume(self, deadline: Instant) -> Result<Running, Box<ResumeFailure>> {
+        let mut owner = Some(self);
+        Self::resume_retained(&mut owner, deadline).map_err(|error| {
+            Box::new(ResumeFailure {
+                error,
+                session: owner.expect("rejected resume retains its owner"),
+            })
+        })
     }
-    fn spawn(mut self, executor: tokio::runtime::Handle, deadline: Instant) -> Running {
+    pub fn resume_retained(owner: &mut Option<Self>, deadline: Instant) -> Result<Running, Error> {
+        let executor = tokio::runtime::Handle::try_current().map_err(|_| Error::Stopped)?;
+        if deadline <= Instant::now() {
+            return Err(Error::Timeout);
+        }
+        owner
+            .as_ref()
+            .ok_or(Error::Completed)?
+            .check_resume(deadline)?;
+        Ok(owner
+            .take()
+            .expect("validated resume")
+            .spawn(executor, RunLimit::Until(deadline)))
+    }
+    fn check_resume(&self, deadline: Instant) -> Result<(), Error> {
+        if deadline <= Instant::now() {
+            return Err(Error::Timeout);
+        }
+        if !matches!(
+            self.stage,
+            Stage::Close | Stage::Retire | Stage::TimeoutReport
+        ) {
+            self.check(deadline)?;
+        }
+        Ok(())
+    }
+    pub(super) fn resume_service(self, duration: std::time::Duration) -> Running {
+        self.spawn(
+            tokio::runtime::Handle::current(),
+            RunLimit::Service(duration),
+        )
+    }
+    fn spawn(mut self, executor: tokio::runtime::Handle, limit: RunLimit) -> Running {
         let (stop, mut stopped) = signal::channel(false);
         let task = executor.spawn(async move {
             let result = tokio::select! {
                 biased;
                 _ = stopped.changed() => Err(Error::Stopped),
-                result = self.run(deadline) => result,
+                _ = limit.expired() => Err(Error::Timeout),
+                result = self.run(limit) => result,
             };
             match result {
                 Ok(()) => Outcome::Reconnected(Box::new(
                     self.live.take().expect("completed live channel"),
                 )),
-                Err(
-                    error @ (Error::Registry(super::registry::Error::Duplicate)
-                    | Error::ClientDisconnected),
-                ) => {
-                    let reason = if matches!(error, Error::ClientDisconnected) {
-                        client::ExitReason::Atom("client_disconnected".into())
-                    } else {
-                        client::ExitReason::Exception("badarg".into())
-                    };
-                    self.terminate(reason, deadline).await;
+                // OTP does not invoke terminate/3 when init itself raises.
+                // Timer selection precedes FsmUp and application of actions.
+                Err(error @ Error::Timer(_)) if self.stage == Stage::Initial => {
+                    Outcome::Failed(error)
+                }
+                Err(error) if Self::fatal_reason(&error).is_some() => {
+                    let reason = Self::fatal_reason(&error).unwrap();
+                    self.terminate(reason, limit.deadline()).await;
                     Outcome::Failed(error)
                 }
                 Err(error) if self.live.is_none() && self.recovered.is_none() => {
@@ -476,8 +550,14 @@ impl Session {
         self.check(deadline)?;
         Ok(result)
     }
-    async fn run(&mut self, deadline: Instant) -> Result<(), Error> {
+    async fn run(&mut self, limit: RunLimit) -> Result<(), Error> {
         loop {
+            let deadline = limit.deadline();
+            if self.command.is_some() {
+                self.finish_client_command(deadline).await?;
+                self.arm_waiting()?;
+                continue;
+            }
             if matches!(self.stage, Stage::Close | Stage::Retire) {
                 // A terminal peer failure must still release the transport if
                 // its node/watch registration has since gone away.
@@ -504,6 +584,16 @@ impl Session {
                         anchor.check(view).map_err(|e| Error::Recovery(Box::new(e)))
                     })
                     .await?;
+                    self.initial_action = Some(
+                        self.recovered
+                            .as_ref()
+                            .unwrap()
+                            .restored
+                            .options
+                            .timeouts
+                            .action(self.initial_state())
+                            .map_err(Error::Timer)?,
+                    );
                     self.stage = Stage::Up;
                 }
                 Stage::Up => {
@@ -518,74 +608,12 @@ impl Session {
                         )
                         .await
                         .map_err(|e| Error::Client(Box::new(e)))?;
+                    self.clock
+                        .arm(self.initial_action.take().expect("selected initial timer"))
+                        .map_err(Error::Timer)?;
                     self.stage = Stage::Connect;
                 }
-                Stage::Connect => {
-                    if self.connecting.is_none() {
-                        let peer = self.peer.take().ok_or(Error::Terminal)?;
-                        let binding = self.binding;
-                        self.connecting = Some(Box::pin(async move {
-                            match peer {
-                                Peer::Connect {
-                                    address,
-                                    admission,
-                                    budget,
-                                    config,
-                                } => transport::connect(
-                                    address, binding, &admission, budget, config, deadline,
-                                )
-                                .await
-                                .map(|peer| (peer, None)),
-                                Peer::Accept(listener) => listener
-                                    .wait(deadline)
-                                    .await
-                                    .map(|(peer, first)| (peer, Some(first))),
-                            }
-                        }));
-                    }
-                    let name = self.waiting_state();
-                    if let Some(input) = self
-                        .recovered
-                        .as_mut()
-                        .unwrap()
-                        .restored
-                        .inbox
-                        .events
-                        .replay(name)
-                    {
-                        self.client_input(name, input, deadline).await?;
-                        continue;
-                    }
-                    let restored = &mut self.recovered.as_mut().unwrap().restored;
-                    let monitor = restored.reports.monitor();
-                    // Observe an attached client even if its receiver closed
-                    // before this select was first polled.
-                    let attached = restored.reports.client_id().is_some();
-                    let result = tokio::select! {
-                        input=restored.inbox.control.as_mut().expect("restored command owner").receiver.recv()=>{
-                            self.client_input(name,input.ok_or(Error::Stopped)?,deadline).await?;
-                            continue;
-                        },
-                        _=monitor.closed(),if attached=>return Err(Error::ClientDisconnected),
-                        result=self.connecting.as_mut().unwrap()=>result,
-                    };
-                    self.connecting = None;
-                    match result {
-                        Ok((peer, first)) => {
-                            self.transport = Some(peer);
-                            self.frame = first;
-                        }
-                        Err(error) => {
-                            self.stage = Stage::Failed;
-                            return Err(Error::Opening(error));
-                        }
-                    }
-                    self.stage = if self.role == Role::Initiator {
-                        Stage::Send
-                    } else {
-                        Stage::Receive
-                    };
-                }
+                Stage::Connect => self.connect(limit).await?,
                 Stage::Send | Stage::Ack => {
                     self.send(deadline).await?;
                     self.stage = if self.role == Role::Initiator {
@@ -593,8 +621,11 @@ impl Session {
                     } else {
                         Stage::Select
                     };
+                    if self.stage == Stage::Receive {
+                        self.arm_waiting()?;
+                    }
                 }
-                Stage::Receive => self.receive(deadline).await?,
+                Stage::Receive => self.receive(limit).await?,
                 Stage::Validate => {
                     let recovered = self.recovered.as_ref().unwrap();
                     let options = &recovered.restored.options;
@@ -854,6 +885,7 @@ impl Session {
                         None => Error::Validation(validation),
                     });
                 }
+                Stage::TimeoutReport => self.timeout_report(deadline).await?,
                 Stage::Failed => return Err(Error::Terminal),
             }
         }
@@ -929,33 +961,14 @@ impl Session {
         }
         Ok(())
     }
-    async fn receive(&mut self, deadline: Instant) -> Result<(), Error> {
+    async fn receive(&mut self, limit: RunLimit) -> Result<(), Error> {
         if self.frame.is_none() {
-            let name = self.waiting_state();
-            if let Some(input) = self
-                .recovered
-                .as_mut()
-                .unwrap()
-                .restored
-                .inbox
-                .events
-                .replay(name)
-            {
-                self.client_input(name, input, deadline).await?;
+            self.receive_event(limit).await?;
+            if self.frame.is_none() {
                 return Ok(());
             }
-            let restored = &mut self.recovered.as_mut().unwrap().restored;
-            let monitor = restored.reports.monitor();
-            let attached = restored.reports.client_id().is_some();
-            self.frame = Some(tokio::select! {
-                input=restored.inbox.control.as_mut().expect("restored command owner").receiver.recv()=>{
-                    self.client_input(name,input.ok_or(Error::Stopped)?,deadline).await?;
-                    return Ok(());
-                },
-                _=monitor.closed(),if attached=>return Err(Error::ClientDisconnected),
-                result=self.transport.as_mut().unwrap().receive(deadline)=>result.map_err(Error::Opening)?,
-            });
         }
+        let deadline = limit.deadline();
         let frame = self.frame.as_ref().unwrap();
         if frame.generation() != self.transport.as_ref().unwrap().sender().generation() {
             return Err(Error::Binding);
@@ -1016,6 +1029,7 @@ impl Session {
                 .postpone(name, Input::Peer(self.frame.take().unwrap()))
                 .map_err(|_| Error::Capacity)?;
         }
+        self.arm_waiting()?;
         Ok(())
     }
     async fn collect(&mut self, deadline: Instant) -> Result<(), Error> {
@@ -1258,5 +1272,17 @@ impl Config {
             return Err(Error::Configuration);
         }
         Ok(self)
+    }
+}
+
+pub struct ResumeFailure {
+    pub error: Error,
+    pub session: Session,
+}
+impl std::fmt::Debug for ResumeFailure {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ChannelResumeFailure")
+            .field("error", &self.error)
+            .finish_non_exhaustive()
     }
 }

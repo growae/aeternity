@@ -1,4 +1,5 @@
 use super::*;
+use crate::channels::run_limit::RunLimit;
 use crate::channels::{cache, reconnect, recovery, restore::Restored};
 
 #[derive(Clone, Default)]
@@ -36,10 +37,10 @@ impl runtime::Handle {
         } = owner.take().expect("checked restored request");
         let operation_timeout = config.updates.operation_timeout;
         let mut restored = Some(restored);
-        let recovery = match self.start_channel_recovery_retained(
+        let recovery = match self.start_recovery_with_limit(
             &mut restored,
             config.recovery,
-            Instant::now() + operation_timeout,
+            RunLimit::Service(operation_timeout),
         ) {
             Ok(running) => running,
             Err(error) => {
@@ -127,22 +128,32 @@ async fn drive(
     publish: &watch::Sender<State>,
 ) -> Result<updates::Outcome, Error> {
     let duration = config.updates.operation_timeout;
-    let outcome = tokio::select! {
-        biased;
-        _=cancelled(&mut stopped)=>{
-            recovery.stop();
-            if let Ok(outcome)=recovery.join().await{retire_recovery(outcome,stopped_reason(),Instant::now()+duration).await;}
-            return Err(Error::Stopped);
-        },
-        result=recovery.join()=>result.map_err(|e|Error::Recovery(Box::new(e)))?,
-    };
-    let recovered = match outcome {
-        recovery::Outcome::Recovered(recovered) => recovered,
-        recovery::Outcome::Interrupted { session, error } => {
-            session
-                .terminate(failure_reason(), Instant::now() + duration)
-                .await;
-            return Err(Error::Recovery(Box::new(error)));
+    let recovered = loop {
+        let outcome = tokio::select! {
+            biased;
+            _=cancelled(&mut stopped)=>{
+                recovery.stop();
+                if let Ok(outcome)=recovery.join().await{retire_recovery(outcome,stopped_reason(),Instant::now()+duration).await;}
+                return Err(Error::Stopped);
+            },
+            result=recovery.join()=>result.map_err(|e|Error::Recovery(Box::new(e)))?,
+        };
+        match outcome {
+            recovery::Outcome::Recovered(recovered) => break recovered,
+            recovery::Outcome::Interrupted { session, error } => {
+                if matches!(
+                    error,
+                    recovery::Error::Timeout | recovery::Error::Client(client::Error::Timeout)
+                ) {
+                    recovery = session.resume_service(duration);
+                    tokio::task::yield_now().await;
+                    continue;
+                }
+                session
+                    .terminate(failure_reason(), Instant::now() + duration)
+                    .await;
+                return Err(Error::Recovery(Box::new(error)));
+            }
         }
     };
     let mut start = Some(reconnect::Start {
@@ -150,10 +161,10 @@ async fn drive(
         peer,
         token,
     });
-    let mut reconnect = match parent.start_channel_reconnect_retained(
+    let mut reconnect = match parent.start_reconnect_with_limit(
         &mut start,
         config.reconnect,
-        Instant::now() + duration,
+        RunLimit::Service(duration),
     ) {
         Ok(running) => running,
         Err(error) => {
@@ -170,24 +181,33 @@ async fn drive(
         phase: Phase::Reconnect,
         updates: None,
     });
-    let outcome = tokio::select! {
-        biased;
-        _=cancelled(&mut stopped)=>{
-            reconnect.stop();
-            if let Ok(outcome)=reconnect.join().await{retire_reconnect(outcome,stopped_reason(),Instant::now()+duration).await;}
-            return Err(Error::Stopped);
-        },
-        result=reconnect.join()=>result.map_err(|e|Error::Reconnect(Box::new(e)))?,
-    };
-    let session = match outcome {
-        reconnect::Outcome::Reconnected(session) => session,
-        reconnect::Outcome::Interrupted { session, error } => {
-            session
-                .terminate(failure_reason(), Instant::now() + duration)
-                .await;
-            return Err(Error::Reconnect(Box::new(error)));
+    let session = loop {
+        let outcome = tokio::select! {
+            biased;
+            _=cancelled(&mut stopped)=>{
+                reconnect.stop();
+                if let Ok(outcome)=reconnect.join().await{retire_reconnect(outcome,stopped_reason(),Instant::now()+duration).await;}
+                return Err(Error::Stopped);
+            },
+            result=reconnect.join()=>result.map_err(|e|Error::Reconnect(Box::new(e)))?,
+        };
+        match outcome {
+            reconnect::Outcome::Reconnected(session) => break session,
+            reconnect::Outcome::Interrupted { session, error } => {
+                if matches!(&error, reconnect::Error::Timeout)
+                    || matches!(&error,reconnect::Error::Client(e) if matches!(e.as_ref(),client::Error::Timeout))
+                {
+                    reconnect = session.resume_service(duration);
+                    tokio::task::yield_now().await;
+                    continue;
+                }
+                session
+                    .terminate(failure_reason(), Instant::now() + duration)
+                    .await;
+                return Err(Error::Reconnect(Box::new(error)));
+            }
+            reconnect::Outcome::Failed(error) => return Err(Error::Reconnect(Box::new(error))),
         }
-        reconnect::Outcome::Failed(error) => return Err(Error::Reconnect(Box::new(error))),
     };
     drive_updates(&parent, Some(*session), config.updates, stopped, publish).await
 }

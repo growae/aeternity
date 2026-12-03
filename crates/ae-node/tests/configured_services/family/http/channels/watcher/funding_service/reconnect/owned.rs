@@ -1,10 +1,13 @@
 use super::*;
+#[path = "owned/timers.rs"]
+mod timers;
 use ae_node::channels::{
     registry::{Resident, Status},
     service, update_service as updates,
 };
 #[derive(Clone, Copy)]
 pub enum Case {
+    Timer(timers::Case),
     Pair,
     Admission,
     StopWaiting,
@@ -304,6 +307,10 @@ pub(super) async fn run(
         .restore_channel_session(ids[1], old.clone(), deadline())
         .await
         .unwrap();
+    if let Case::Timer(case) = case {
+        timers::run(case, handle, network, binding, (a, b, ac, bc)).await;
+        return;
+    }
     let commands = a.commands(1 << 20);
     let bcommands = b.commands(1 << 20);
     let mut query = commands
