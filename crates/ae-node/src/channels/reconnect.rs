@@ -997,8 +997,8 @@ impl Session {
         let mut live = Established {
             funding,
             reports: recovered.restored.reports,
-            postponed: VecDeque::new(),
-            signatures: None,
+            inbox: Default::default(),
+            continuation: None,
         }
         .updates(&self.parent, self.config.updates.clone())
         .map_err(|e| Error::Live(Box::new(e)))?;

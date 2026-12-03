@@ -1,5 +1,5 @@
 use super::*;
-fn mailbox(bytes: usize) -> (Handle, mpsc::Receiver<Command>) {
+fn mailbox(bytes: usize) -> (Handle, mpsc::Receiver<Input>) {
     let (sender, commands) = mpsc::channel(MAILBOX);
     let (_, status) = signal::channel(Status {
         peer_connected: true,
@@ -33,7 +33,9 @@ async fn receipts_hold_credits_until_consumed_and_wait_timeout_keeps_work() {
         handle.handoff(deadline()),
         Err(CommandError::Capacity)
     ));
-    let command = commands.recv().await.unwrap();
+    let Input::Command(command) = commands.recv().await.unwrap() else {
+        panic!("update command")
+    };
     assert!(!command.reply.is_closed());
     Driver::answer(command, Ok(Reply::Done));
     assert_eq!(handle.bytes.available_permits(), 0);
@@ -44,7 +46,10 @@ async fn receipts_hold_credits_until_consumed_and_wait_timeout_keeps_work() {
         Err(CommandError::Completed)
     ));
     let ticket = handle.handoff(deadline()).unwrap();
-    Driver::answer(commands.recv().await.unwrap(), Ok(Reply::Done));
+    let Input::Command(command) = commands.recv().await.unwrap() else {
+        panic!("update command")
+    };
+    Driver::answer(command, Ok(Reply::Done));
     assert_eq!(handle.bytes.available_permits(), 0);
     drop(ticket);
     assert_eq!(handle.bytes.available_permits(), 512);
@@ -62,7 +67,9 @@ async fn dropped_receipts_do_not_cancel_commands_and_mailbox_rejects_without_lea
     ));
     assert_eq!(handle.bytes.available_permits(), BYTES - MAILBOX * 512);
     for _ in 0..MAILBOX {
-        let command = commands.recv().await.unwrap();
+        let Input::Command(command) = commands.recv().await.unwrap() else {
+            panic!("update command")
+        };
         assert!(command.reply.is_closed());
         Driver::answer(command, Ok(Reply::Done));
     }

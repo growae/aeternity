@@ -202,7 +202,7 @@ async fn take(mut running: service::Running) -> service::Handoff {
         .into_handoff()
         .unwrap();
     assert!(matches!(handoff.reason, service::Reason::Requested));
-    assert!(handoff.postponed.is_empty());
+    assert_eq!(handoff.session.pending_inputs(), 0);
     handoff
 }
 fn start(handle: &node::Handle, handoff: service::Handoff) -> service::Running {

@@ -49,23 +49,12 @@ impl Driver {
         result: Result<(), Error>,
     ) -> Result<Established, Error> {
         match result {
-            Ok(()) => {
-                let (postponed, mut signatures) = self
-                    .opening_events
-                    .handoff(self.deferred.into_iter().map(|(_, frame)| frame).collect());
-                let mut retained: VecDeque<_> = self
-                    .signatures
-                    .into_iter()
-                    .map(|(_, command)| command)
-                    .collect();
-                retained.append(&mut signatures);
-                Ok(Established {
-                    funding: owned.funding.take().expect("completed funding"),
-                    reports: self.reports,
-                    postponed,
-                    signatures: Some(signatures::Inbox::new(self.commands, retained)),
-                })
-            }
+            Ok(()) => Ok(Established {
+                funding: owned.funding.take().expect("completed funding"),
+                reports: self.reports,
+                inbox: self.inbox,
+                continuation: None,
+            }),
             Err(error) => {
                 let reason = match &error {
                     Error::EventTimeout(_) => client::ExitReason::Atom("normal".into()),

@@ -1,5 +1,6 @@
 // Owned updates, unilateral commands and closing lifecycle. Other client protocols
 // leave with their exact live session and postponed inputs.
+use super::inbox::{Inbox, Input};
 use super::{
     client, execution, funding,
     funding_service::Established,
@@ -16,14 +17,16 @@ use ae_channels::{
 use ae_execution::channels::state::Signed;
 use ae_tx::channels::Update;
 use ae_types::Unsigned;
-use std::{collections::VecDeque, sync::Arc, time::Duration};
+use std::{sync::Arc, time::Duration};
 use tokio::{
     sync::{OwnedSemaphorePermit, Semaphore, mpsc, oneshot, watch as signal},
     task::JoinHandle,
     time::{Instant, timeout_at},
 };
 
+#[cfg(test)]
 const MAILBOX: usize = 32;
+#[cfg(test)]
 const BYTES: usize = 16 << 20;
 #[derive(Clone)]
 pub struct Config {
@@ -125,7 +128,7 @@ enum Kind {
     },
     Handoff,
 }
-struct Command {
+pub(super) struct Command {
     kind: Kind,
     deadline: Instant,
     reply: oneshot::Sender<Receipt>,
@@ -140,7 +143,7 @@ pub struct Status {
 }
 #[derive(Clone)]
 pub struct Handle {
-    sender: mpsc::Sender<Command>,
+    sender: mpsc::Sender<Input>,
     bytes: Arc<Semaphore>,
     status: signal::Receiver<Status>,
     call_bytes: usize,
@@ -283,12 +286,12 @@ impl Handle {
             .map_err(|_| CommandError::Capacity)?;
         let (reply, rx) = oneshot::channel();
         self.sender
-            .try_send(Command {
+            .try_send(Input::Command(Command {
                 kind,
                 deadline,
                 reply,
                 bytes,
-            })
+            }))
             .map_err(|e| match e {
                 mpsc::error::TrySendError::Full(_) => CommandError::Capacity,
                 mpsc::error::TrySendError::Closed(_) => CommandError::Closed,
@@ -377,7 +380,6 @@ pub enum Reason {
 pub struct Handoff {
     pub session: Session,
     pub reason: Reason,
-    pub postponed: VecDeque<funding::Event>,
 }
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Stopped {
@@ -435,7 +437,7 @@ impl runtime::Handle {
         let session = established
             .updates(self, config.updates.clone())
             .map_err(|e| Error::Round(Box::new(e)))?;
-        self.start_update_session(session, VecDeque::new(), config)
+        self.start_update_session(session, config)
     }
     pub fn resume_channel_updates(
         &self,
@@ -443,28 +445,23 @@ impl runtime::Handle {
         mut config: Config,
     ) -> Result<Running, Error> {
         let Handoff {
-            session,
+            mut session,
             reason,
-            mut postponed,
         } = handoff;
         if let Reason::Event(event)
         | Reason::Operational {
             event: Some(event), ..
         } = reason
         {
-            postponed.push_front(event);
+            session
+                .prepend_event(event)
+                .map_err(|e| Error::Round(Box::new(e)))?;
         }
         config.updates = session.configuration();
-        self.start_update_session(session, postponed, config)
+        self.start_update_session(session, config)
     }
-    fn start_update_session(
-        &self,
-        mut session: Session,
-        queued: VecDeque<funding::Event>,
-        config: Config,
-    ) -> Result<Running, Error> {
-        if queued.len() > MAILBOX
-            || config.operation_timeout.is_zero()
+    fn start_update_session(&self, mut session: Session, config: Config) -> Result<Running, Error> {
+        if config.operation_timeout.is_zero()
             || config.operation_timeout > Duration::from_secs(3600)
         {
             return Err(Error::Configuration);
@@ -476,33 +473,47 @@ impl runtime::Handle {
         let keep_running = session.reports().policy().keep_running == Some(true);
         let monitor = session.reports().monitor();
         let timeouts = session.timeouts().clone();
-        let (status, status_receiver) = signal::channel(status_of(&mut session)?);
-        let (sender, commands) = mpsc::channel(MAILBOX);
+        let (mut inbox, continuation) = session.take_dispatcher();
+        let Continuation {
+            status,
+            clock,
+            client_down,
+            rejection,
+        } = match continuation {
+            Some(continuation) => continuation,
+            None => {
+                let (status, _) = signal::channel(status_of(&mut session)?);
+                Continuation {
+                    status,
+                    clock: Default::default(),
+                    client_down: false,
+                    rejection: None,
+                }
+            }
+        };
+        status.send_replace(status_of(&mut session)?);
+        let control = inbox.control.get_or_insert_with(Default::default);
         let handle = Handle {
-            sender,
-            bytes: Arc::new(Semaphore::new(BYTES)),
-            status: status_receiver,
+            sender: control.sender.clone(),
+            bytes: control.bytes.clone(),
+            status: status.subscribe(),
             call_bytes: config.updates.execution.state.max_input_bytes,
         };
         let (stop, mut cancelled) = signal::channel(false);
         let mut parent = self.clone().without_http();
         let importer = Arc::downgrade(&parent.importer().ok_or(Error::Closed)?);
-        let funding_signatures = session.take_funding_signatures();
         let mut driver = Driver {
-            funding_signatures,
+            inbox,
             session,
             config,
-            commands,
             status,
             monitor,
-            client_down: false,
+            client_down,
             role,
             keep_running,
             timeouts,
-            clock: Default::default(),
-            deferred: VecDeque::new(),
-            rejection: None,
-            queued,
+            clock,
+            rejection,
         };
         let task = tokio::spawn(async move {
             let result = tokio::select! {
@@ -549,14 +560,6 @@ fn status_of(session: &mut Session) -> Result<Status, Error> {
         peer_connected: session.peer_connected(),
     })
 }
-enum Input {
-    FundingSignature(super::funding_service::Command),
-    Command(Command),
-    Peer(Received),
-    Event(funding::Event),
-    Down,
-    Timeout(String),
-}
 struct Rejected {
     reason: &'static str,
     tag: signing::Tag,
@@ -566,11 +569,16 @@ enum Exit {
     Handoff(Reason),
     Stopped(Stopped),
 }
+pub(super) struct Continuation {
+    status: signal::Sender<Status>,
+    clock: timers::Clock,
+    client_down: bool,
+    rejection: Option<Rejected>,
+}
 struct Driver {
-    funding_signatures: Option<super::funding_service::signatures::Inbox>,
+    inbox: Inbox,
     session: Session,
     config: Config,
-    commands: mpsc::Receiver<Command>,
     status: signal::Sender<Status>,
     monitor: client::Monitor,
     client_down: bool,
@@ -578,9 +586,7 @@ struct Driver {
     keep_running: bool,
     timeouts: timers::Policy,
     clock: timers::Clock,
-    deferred: VecDeque<(State, Input)>,
     rejection: Option<Rejected>,
-    queued: VecDeque<funding::Event>,
 }
 impl Driver {
     fn deadline(&self) -> Instant {
@@ -606,18 +612,13 @@ impl Driver {
         });
     }
     fn postpone(&mut self, state: State, input: Input) -> Result<(), Error> {
-        if self.deferred.len() == MAILBOX {
-            return Err(Error::Capacity);
-        }
-        self.deferred.push_back((state, input));
-        Ok(())
+        self.inbox
+            .events
+            .postpone(state.name(), input)
+            .map_err(|_| Error::Capacity)
     }
     fn replay(&mut self, state: State) -> Option<Input> {
-        let i = self
-            .deferred
-            .iter()
-            .position(|(previous, _)| previous.name() != state.name())?;
-        Some(self.deferred.remove(i).unwrap().1)
+        self.inbox.events.replay(state.name())
     }
     async fn finish(self, result: Result<Exit, Error>) -> Result<Outcome, Error> {
         let deadline = self.deadline();
@@ -664,22 +665,18 @@ impl Driver {
         }
     }
     fn handoff(mut self, reason: Reason) -> Outcome {
-        self.session
-            .restore_funding_signatures(self.funding_signatures.take());
-        let mut postponed = VecDeque::new();
-        for (_, input) in self.deferred.drain(..) {
-            match input {
-                Input::Peer(frame) => postponed.push_back(funding::Event::Peer(frame)),
-                Input::Event(event) => postponed.push_back(event),
-                Input::Command(command) => Self::answer(command, Err(CommandError::Closed)),
-                _ => unreachable!("only commands and received events are postponed"),
-            }
-        }
-        postponed.append(&mut self.queued);
+        self.session.restore_dispatcher(
+            self.inbox,
+            Continuation {
+                status: self.status,
+                clock: self.clock,
+                client_down: self.client_down,
+                rejection: self.rejection,
+            },
+        );
         Outcome::Handoff(Box::new(Handoff {
             session: self.session,
             reason,
-            postponed,
         }))
     }
     async fn signature(
@@ -869,34 +866,28 @@ impl Driver {
                 };
                 return Ok(Exit::Stopped(stopped));
             }
+            let session = &self.session;
+            self.inbox.events.retain(|input| match input {
+                Input::Peer(frame) | Input::Event(funding::Event::Peer(frame)) => {
+                    session.current_frame(frame)
+                }
+                _ => true,
+            });
             self.publish()?;
             let state = self.session.flow().ok_or(Error::Configuration)?;
-            if self.clock.state().is_none() {
+            if self.clock.state() != Some(state.name()) {
                 self.clock
                     .arm(self.timeouts.action(state.name()).map_err(Error::Timer)?)
                     .map_err(Error::Timer)?;
             }
             let input = if let Some(input) = self.replay(state) {
                 input
-            } else if let Some(command) = self
-                .funding_signatures
-                .as_mut()
-                .and_then(|inbox| inbox.replay(state.name()))
-            {
-                // Native postponed casts precede a new state's zero event timer.
-                Input::FundingSignature(command)
-            } else if let Some(event) = self.queued.pop_front() {
-                match event {
-                    funding::Event::Peer(frame) => Input::Peer(frame),
-                    event => Input::Event(event),
-                }
             } else if let Some(state) = self.clock.zero() {
                 Input::Timeout(state.into())
             } else {
                 let deadline = self.deadline();
                 tokio::select! {
-                    command=self.commands.recv()=>Input::Command(command.ok_or(Error::Closed)?),
-                    command=super::funding_service::signatures::receive(&mut self.funding_signatures,state.name())=>Input::FundingSignature(command),
+                    command=self.inbox.control.as_mut().expect("command owner").receiver.recv()=>command.ok_or(Error::Closed)?,
                     _=self.monitor.closed(),if !self.client_down=>Input::Down,
                     event=self.session.next_event(deadline)=>match event{
                         Ok(funding::Event::Peer(frame))=>Input::Peer(frame),
@@ -917,7 +908,17 @@ impl Driver {
                     state=self.clock.wait()=>Input::Timeout(state.into()),
                 }
             };
-            self.clock.on_event();
+            // Handoff is out-of-band ownership transfer, not a native FSM
+            // event. Preserve its absolute event timer through the pause.
+            if !matches!(
+                &input,
+                Input::Command(Command {
+                    kind: Kind::Handoff,
+                    ..
+                })
+            ) {
+                self.clock.on_event();
+            }
             match input {
                 Input::Down => {
                     self.session.reports().disconnect();
@@ -975,11 +976,7 @@ impl Driver {
                             })?;
                         let _ = command.reply.send(Ok(()));
                     } else {
-                        self.funding_signatures
-                            .as_mut()
-                            .expect("inherited signature inbox")
-                            .postpone(state.name(), command)
-                            .map_err(|_| Error::Capacity)?;
+                        self.postpone(state, Input::FundingSignature(command))?;
                     }
                 }
                 Input::Command(mut command) => {
@@ -1221,11 +1218,8 @@ impl Driver {
                             Self::answer(command, result);
                         }
                         Kind::Handoff => {
-                            if matches!(state, State::Open | State::Closing | State::Closed) {
-                                Self::answer(command, Ok(Reply::Done));
-                                return Ok(Exit::Handoff(Reason::Requested));
-                            }
-                            Self::answer(command, Err(CommandError::UnknownRequest));
+                            Self::answer(command, Ok(Reply::Done));
+                            return Ok(Exit::Handoff(Reason::Requested));
                         }
                         Kind::History(_) => {
                             unreachable!("history handled before state-specific commands")
@@ -1339,7 +1333,10 @@ impl Driver {
                                     self.session.phase(),
                                     Phase::MutualWork | Phase::AwaitingSignature
                                 ) {
-                                    self.queued.push_front(funding::Event::Peer(frame));
+                                    self.inbox
+                                        .events
+                                        .push_front(Input::Peer(frame))
+                                        .map_err(|_| Error::Capacity)?;
                                     tokio::time::sleep(Duration::from_millis(1)).await;
                                 }
                                 continue;
@@ -1422,7 +1419,10 @@ impl Driver {
                                             | Phase::AwaitingSignature
                                             | Phase::Recovering
                                     ) {
-                                        self.queued.push_front(funding::Event::Peer(frame));
+                                        self.inbox
+                                            .events
+                                            .push_front(Input::Peer(frame))
+                                            .map_err(|_| Error::Capacity)?;
                                         tokio::time::sleep(Duration::from_millis(1)).await;
                                     }
                                     continue;

@@ -28,6 +28,7 @@ pub use ae_channels::lifecycle::Stop;
 
 #[derive(Debug)]
 pub enum Error {
+    PendingInput,
     Phase,
     Binding,
     Capacity,
@@ -214,18 +215,36 @@ impl Established {
     }
 }
 impl Session {
-    pub(super) fn take_funding_signatures(
-        &mut self,
-    ) -> Option<super::funding_service::signatures::Inbox> {
-        self.established.signatures.take()
+    pub fn pending_inputs(&self) -> usize {
+        self.established.pending_inputs()
     }
-    pub(super) fn restore_funding_signatures(
+    pub(super) fn take_dispatcher(
         &mut self,
-        signatures: Option<super::funding_service::signatures::Inbox>,
+    ) -> (
+        super::inbox::Inbox,
+        Option<super::update_service::Continuation>,
     ) {
-        assert!(self.established.signatures.is_none());
-        self.established.signatures = signatures;
+        (
+            std::mem::take(&mut self.established.inbox),
+            self.established.continuation.take(),
+        )
     }
+    pub(super) fn restore_dispatcher(
+        &mut self,
+        inbox: super::inbox::Inbox,
+        continuation: super::update_service::Continuation,
+    ) {
+        self.established.inbox = inbox;
+        self.established.continuation = Some(continuation);
+    }
+    pub(super) fn prepend_event(&mut self, event: funding::Event) -> Result<(), Error> {
+        self.established
+            .inbox
+            .events
+            .push_front(super::inbox::Input::event(event))
+            .map_err(|_| Error::Capacity)
+    }
+
     pub(super) fn restored_phase(&mut self, closing: bool) {
         self.channel_closing = closing;
         self.lifecycle = if closing {
@@ -1240,8 +1259,14 @@ impl Session {
     // dispatcher owns the native per-state timers after this handoff.
     pub async fn next_event(&mut self, deadline: Instant) -> Result<funding::Event, Error> {
         self.check(deadline)?;
-        if let Some(frame) = self.established.postponed.pop_front() {
-            return Ok(funding::Event::Peer(frame));
+        let state = self.flow().map(|state| state.name());
+        if let Some(event) = self
+            .established
+            .inbox
+            .event(state)
+            .map_err(|_| Error::PendingInput)?
+        {
+            return Ok(event);
         }
         self.established
             .funding

@@ -85,7 +85,7 @@ impl Session {
             .exchange_mut()
             .replace_open_transport(transport)
             .map_err(|_| Error::Binding)?;
-        self.established.postponed.clear();
+        self.established.inbox.retire_peers();
         self.peer_disconnected = false;
         self.reconnect = Some(Pending {
             stage: Stage::Retire,

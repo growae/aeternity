@@ -53,7 +53,8 @@ pub(super) async fn finish(mut a: service::Running, mut b: service::Running, rou
     let b = b.ok().unwrap().into_handoff().unwrap();
     assert!(matches!(a.reason, service::Reason::Requested));
     assert!(matches!(b.reason, service::Reason::Requested));
-    assert!(a.postponed.is_empty() && b.postponed.is_empty());
+    assert_eq!(a.session.pending_inputs(), 0);
+    assert_eq!(b.session.pending_inputs(), 0);
     assert_eq!(a.session.state().hash(), b.session.state().hash());
     for side in [&a, &b] {
         assert_eq!(
@@ -102,7 +103,7 @@ async fn backpressure_handoff(
         ae_node::channels::client::Error::Timeout
     ));
     assert_eq!(handoff.session.phase(), Phase::Open);
-    assert!(handoff.postponed.is_empty());
+    assert_eq!(handoff.session.pending_inputs(), 0);
     let before = handoff
         .session
         .reports()

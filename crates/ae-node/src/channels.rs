@@ -22,3 +22,5 @@ pub mod update_session;
 pub mod updates;
 pub mod watch;
 pub mod watcher;
+
+mod inbox;

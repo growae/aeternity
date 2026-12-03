@@ -3,9 +3,7 @@ use ae_channels::{admission::Admission, noise::session::Budget, opening as core}
 use core::events::{self, Action, Event, State, Stop};
 use std::{future::Future, net::SocketAddr};
 
-mod queue;
-pub(super) use queue::Events;
-use queue::Queued;
+use super::super::inbox::Input as Queued;
 
 pub struct Connect {
     pub address: SocketAddr,
@@ -84,12 +82,22 @@ impl Driver {
         tokio::task::yield_now().await;
         Ok(())
     }
+    async fn opening_input(&mut self, state: State, input: Input) -> Result<(), Error> {
+        match input {
+            Input::FundingSignature(command) => self.opening_command(state, command).await,
+            _ => Err(Error::Configuration),
+        }
+    }
     async fn opening_command(&mut self, state: State, command: Command) -> Result<(), Error> {
         if command.deadline <= Instant::now() {
             let _ = command.reply.send(Err(CommandError::Timeout));
         } else {
             match events::action(state, Event::Signature, self.keep_running()) {
-                Action::Postpone => self.opening_events.push(state, Queued::Command(command))?,
+                Action::Postpone => self
+                    .inbox
+                    .events
+                    .postpone(state.name(), Queued::FundingSignature(command))
+                    .map_err(|_| Error::Capacity)?,
                 Action::Stop(reason) => {
                     let _ = command.reply.send(Err(CommandError::Protocol));
                     return Err(self.stop_opening(state, reason).await);
@@ -115,9 +123,9 @@ impl Driver {
                     self.clock.on_event();
                     return result.map_err(Error::Opening);
                 },
-                command=self.commands.recv()=>{
+                command=self.inbox.control.as_mut().expect("command owner").receiver.recv()=>{
                     self.clock.on_event();
-                    self.opening_command(state, command.ok_or(Error::Closed)?).await?;
+                    self.opening_input(state, command.ok_or(Error::Closed)?).await?;
                 },
                 _=self.reports.client_closed()=>return Err(self.stop_opening(state, Stop::ClientDisconnected).await),
                 _=self.clock.wait()=> {
@@ -180,13 +188,26 @@ impl Driver {
             // A peer forwards its first open only after the attach reply. Any
             // already-queued client command precedes that forwarding event.
             if self.clock.zero().is_none() {
-                let ready = self.commands.len();
+                let ready = self
+                    .inbox
+                    .control
+                    .as_ref()
+                    .expect("command owner")
+                    .receiver
+                    .len();
                 for _ in 0..ready {
-                    let Ok(command) = self.commands.try_recv() else {
+                    let Ok(command) = self
+                        .inbox
+                        .control
+                        .as_mut()
+                        .expect("command owner")
+                        .receiver
+                        .try_recv()
+                    else {
                         break;
                     };
                     self.clock.on_event();
-                    self.opening_command(State::AwaitingOpen, command).await?;
+                    self.opening_input(State::AwaitingOpen, command).await?;
                 }
                 if !self.reports.connected() {
                     return Err(self
@@ -271,7 +292,7 @@ impl Driver {
                     budget,
                     transport,
                 } = *connect;
-                self.opening_events.limit(transport.postponed_messages);
+                self.inbox.events.limit(transport.postponed_messages);
                 let deadline = self.deadline();
                 owned.connecting = Some(Box::pin(async move {
                     core::connect_pending(address, setup, &admission, budget, transport, deadline)
@@ -301,7 +322,7 @@ impl Driver {
             Role::Responder => State::AwaitingOpen,
         };
         loop {
-            let input = if let Some(input) = self.opening_events.replay(state) {
+            let input = if let Some(input) = self.inbox.events.replay(state.name()) {
                 input
             } else if self.clock.zero().is_some() {
                 self.clock.on_event();
@@ -313,7 +334,7 @@ impl Driver {
                         Some(frame)=>Queued::Peer(frame),
                         None=>return Err(self.stop_opening(state, Stop::PeerDisconnected).await),
                     },
-                    command=self.commands.recv()=>Queued::Command(command.ok_or(Error::Closed)?),
+                    command=self.inbox.control.as_mut().expect("command owner").receiver.recv()=>command.ok_or(Error::Closed)?,
                     _=self.reports.client_closed()=>return Err(self.stop_opening(state, Stop::ClientDisconnected).await),
                     _=self.clock.wait()=>{
                         self.clock.on_event();
@@ -324,11 +345,12 @@ impl Driver {
             };
             self.clock.on_event();
             let frame = match input {
-                Queued::Command(command) => {
+                Queued::FundingSignature(command) => {
                     self.opening_command(state, command).await?;
                     continue;
                 }
                 Queued::Peer(frame) => frame,
+                _ => return Err(Error::Configuration),
             };
             match (self.role, frame.message().map_err(Error::Codec)?) {
                 (Role::Initiator, codec::Message::ChannelAccept(message)) => {
@@ -371,7 +393,11 @@ impl Driver {
                 }
                 (_, codec::Message::Inband { .. }) => (),
                 _ => match events::action(state, Event::OtherPeer, self.keep_running()) {
-                    Action::Postpone => self.opening_events.push(state, Queued::Peer(frame))?,
+                    Action::Postpone => self
+                        .inbox
+                        .events
+                        .postpone(state.name(), Queued::Peer(frame))
+                        .map_err(|_| Error::Capacity)?,
                     Action::Stop(reason) => return Err(self.stop_opening(state, reason).await),
                     Action::Keep => unreachable!("opening peer disposition"),
                 },

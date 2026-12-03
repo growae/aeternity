@@ -9,6 +9,8 @@ mod chain_events;
 mod funding_termination;
 #[path = "funding_service/history.rs"]
 mod history;
+#[path = "funding_service/inbox.rs"]
+mod inbox;
 #[path = "funding_service/leave.rs"]
 mod leave;
 #[path = "funding_service/mutual.rs"]
@@ -88,6 +90,7 @@ fn sign(
 }
 #[derive(Clone, Copy)]
 enum Case {
+    Inbox(inbox::Case),
     SignatureZero,
     SignatureProtocol,
     SignatureMailbox,
@@ -455,6 +458,14 @@ async fn run(case: Case) {
         config.reports.log_keep = 64;
     }
     config.create.fee = Some(100_000_000_000_000u64.into());
+    if matches!(case, Case::Inbox(inbox::Case::Timer)) {
+        config.timeouts =
+            ae_channels::timers::Policy::normalize(std::collections::BTreeMap::from([(
+                "open".into(),
+                ae_channels::timers::Value::Milliseconds(1500.into()),
+            )]))
+            .unwrap();
+    }
     if matches!(case, Case::SignatureZero) {
         config.timeouts =
             ae_channels::timers::Policy::normalize(std::collections::BTreeMap::from([(
@@ -470,7 +481,7 @@ async fn run(case: Case) {
     }
     if matches!(
         case,
-        Case::Complete | Case::FundingHistoryBackpressure | Case::SignatureMailbox
+        Case::Complete | Case::FundingHistoryBackpressure | Case::SignatureMailbox | Case::Inbox(_)
     ) {
         config.reports.log_keep = 64;
     }
@@ -613,7 +624,8 @@ async fn run(case: Case) {
                 ));
                 let _ = responder.finish(deadline()).await;
             }
-            Case::SignatureMailbox
+            Case::Inbox(_)
+            | Case::SignatureMailbox
             | Case::Termination(_)
             | Case::Complete
             | Case::FundingHistoryBackpressure
@@ -719,7 +731,10 @@ async fn run(case: Case) {
                 let b = b.unwrap();
                 if matches!(
                     case,
-                    Case::Complete | Case::FundingHistoryBackpressure | Case::SignatureMailbox
+                    Case::Complete
+                        | Case::FundingHistoryBackpressure
+                        | Case::SignatureMailbox
+                        | Case::Inbox(_)
                 ) {
                     history::check(&a, "initiator", &one_signed, &signed, block_hash);
                     history::check(&b, "responder", &one_signed, &signed, block_hash);
@@ -729,7 +744,7 @@ async fn run(case: Case) {
                         established.funding.exchange().phase(),
                         ae_channels::funding::exchange::Phase::Open
                     );
-                    assert!(established.postponed.is_empty());
+                    assert_eq!(established.pending_inputs(), 0);
                     let cached = established
                         .funding
                         .cache()
@@ -759,7 +774,17 @@ async fn run(case: Case) {
                     assert_eq!(infos, vec!["own_funding_locked", "funding_locked", "open"]);
                 }
                 let channel = a.funding.exchange().channel().unwrap();
-                if matches!(case, Case::SignatureMailbox) {
+                if let Case::Inbox(which) = case {
+                    inbox::run(
+                        which,
+                        &handle,
+                        &network,
+                        (a, b, a_client, b_client),
+                        initiator.handle.clone(),
+                        signed,
+                    )
+                    .await;
+                } else if matches!(case, Case::SignatureMailbox) {
                     signatures::mailbox(
                         &handle,
                         &network,

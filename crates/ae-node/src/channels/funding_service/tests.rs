@@ -31,7 +31,9 @@ async fn command_mailbox_bounds_owned_work_and_releases_credits() {
     ));
     assert_eq!(bytes.available_permits(), COMMAND_BYTES - weight * MAILBOX);
     for _ in 0..MAILBOX {
-        let command = commands.recv().await.unwrap();
+        let Input::FundingSignature(command) = commands.recv().await.unwrap() else {
+            panic!("signature command")
+        };
         assert!(command.reply.is_closed());
         drop(command);
     }
@@ -64,7 +66,9 @@ async fn command_bytes_are_reserved_before_queue_admission() {
         .submit_signature(SignTag::Create, tx, deadline)
         .unwrap();
     assert_eq!(bytes.available_permits(), 0);
-    let command = commands.recv().await.unwrap();
+    let Input::FundingSignature(command) = commands.recv().await.unwrap() else {
+        panic!("signature command")
+    };
     let _ = command.reply.send(Ok(()));
     drop(command._bytes);
     ticket.wait(deadline).await.unwrap();

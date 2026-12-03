@@ -248,8 +248,8 @@ pub(super) async fn run(
     let (a, b) = tokio::join!(service.finish(deadline()), other.finish(deadline()));
     let mut a = a.unwrap();
     let b = b.unwrap();
-    assert_eq!(a.postponed.len(), 1);
-    let frame = a.postponed.pop_front().unwrap();
+    assert_eq!(a.pending_inputs(), 1);
+    let frame = a.take_postponed_peer().unwrap().unwrap();
     assert_eq!(
         frame.message().unwrap().encode(Default::default()).unwrap(),
         unexpected.encode(Default::default()).unwrap()
