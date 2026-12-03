@@ -106,6 +106,105 @@ async fn finish(task: JoinHandle<Result<(), ws::Error>>) {
         .unwrap();
 }
 
+async fn queued_listener(
+    parent: node::Handle,
+    settings: Arc<Settings>,
+    jobs: ws::jobs::Handle,
+) -> (std::net::SocketAddr, JoinHandle<Result<(), ws::Error>>) {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let task = tokio::spawn(async move {
+        let (stream, _) = listener.accept().await.unwrap();
+        ws::serve_queued(stream, parent, settings, Default::default(), jobs).await
+    });
+    (address, task)
+}
+async fn waiting(jobs: &ws::jobs::Handle, count: usize) {
+    timeout_at(deadline(), async {
+        while jobs.status().waiting != count {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
+async fn websocket_jobs_queue_gates_startup_and_releases_on_ack_rejection_and_cancel() {
+    let lab = Lab::new();
+    let (running, _, _) = launch(&lab).await;
+    let node = running.handle();
+    let (manager, settings) = settings();
+    let settings = Arc::new(settings);
+    let owner = ws::jobs::Owner::new(
+        ws::jobs::Policy {
+            counter: Some(1.into()),
+            max_size: Some(1.into()),
+            ..Default::default()
+        },
+        Default::default(),
+    )
+    .unwrap();
+    let jobs = owner.handle();
+    let occupied = jobs.ask().await.unwrap();
+    let (address, first) = queued_listener(node.clone(), settings.clone(), jobs.clone()).await;
+    let mut socket = connect(
+        address,
+        &query_string("responder", 0, "&keep_running=false"),
+    )
+    .await;
+    waiting(&jobs, 1).await;
+    assert_eq!(settings.admission.admitted().unwrap(), 0);
+
+    let (address, rejected) = queued_listener(node.clone(), settings.clone(), jobs.clone()).await;
+    let rejected_socket = connect(address, &query_string("responder", 0, "")).await;
+    assert!(matches!(
+        timeout_at(deadline(), rejected).await.unwrap().unwrap(),
+        Err(ws::Error::Startup)
+    ));
+    drop(rejected_socket);
+    assert_eq!(jobs.status().waiting, 1);
+    drop(occupied);
+    assert_eq!(next(&mut socket).await["params"]["data"]["event"], "fsm_up");
+    assert_eq!(
+        jobs.status().active,
+        0,
+        "FSM acknowledgement releases job while WebSocket remains connected"
+    );
+    assert_eq!(settings.admission.admitted().unwrap(), 1);
+
+    let occupied = jobs.ask().await.unwrap();
+    let (address, cancelled) = queued_listener(node.clone(), settings.clone(), jobs.clone()).await;
+    let cancelled_socket = connect(address, &query_string("responder", 0, "")).await;
+    waiting(&jobs, 1).await;
+    cancelled.abort();
+    assert!(cancelled.await.unwrap_err().is_cancelled());
+    assert_eq!(jobs.status().waiting, 0);
+    assert_eq!(settings.admission.admitted().unwrap(), 1);
+    drop(cancelled_socket);
+    drop(occupied);
+
+    let (address, bad) = queued_listener(node.clone(), settings.clone(), jobs.clone()).await;
+    let invalid = query_string("responder", 0, "")
+        .replace("initiator_amount=1000000000000000", "initiator_amount=-1");
+    let bad_socket = connect(address, &invalid).await;
+    assert!(matches!(
+        timeout_at(deadline(), bad).await.unwrap().unwrap(),
+        Err(ws::Error::Fresh(_))
+    ));
+    drop(bad_socket);
+    assert_eq!(jobs.status().active, 0);
+    socket.close(None).await.unwrap();
+    finish(first).await;
+    node.request_shutdown();
+    running.wait().await.unwrap();
+    manager.shutdown().await;
+    owner.shutdown().await;
+    assert_eq!(jobs.status().active, 0);
+    assert_eq!(jobs.status().waiting, 0);
+    assert_eq!(settings.admission.admitted().unwrap(), 0);
+}
+
 #[tokio::test]
 async fn websocket_clients_fund_and_update_using_only_jsonrpc_frames() {
     let lab = Lab::new();

@@ -17,6 +17,7 @@ use tokio_tungstenite::{
 
 mod commands;
 mod handshake;
+pub mod jobs;
 mod reports;
 
 // Operational limits are separate from the native channel options. The caller
@@ -84,6 +85,21 @@ impl From<tungstenite::Error> for Error {
     }
 }
 type Socket = WebSocketStream<handshake::Stream>;
+
+// The application owns the queue. The job lease follows the existing startup
+// guard through actor acknowledgement, including rejected and cancelled starts.
+pub async fn serve_queued(
+    stream: TcpStream,
+    parent: runtime::Handle,
+    settings: Arc<startup::fresh::Settings>,
+    config: Config,
+    jobs: jobs::Handle,
+) -> Result<(), Error> {
+    serve_fresh(stream, parent, settings, config, || async move {
+        jobs.ask().await.map(Some)
+    })
+    .await
+}
 
 // Run on the listener's owned connection task. No detached socket/actor work is
 // spawned here. Cancellation drops the client receiver; the retained actor's
