@@ -22,11 +22,11 @@ zeroize.workspace = true
 crypto_secretbox.workspace = true
 subtle.workspace = true
 rand.workspace = true
+serde_json.workspace = true
 
 [dev-dependencies]
 ae-crypto.workspace = true
 hex.workspace = true
-serde_json.workspace = true
 tokio = { workspace = true, features = ["test-util"] }
 
 [lints]

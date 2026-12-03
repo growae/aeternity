@@ -8,6 +8,7 @@ use serde_json::{Value, json};
 use std::{collections::BTreeSet, net::IpAddr};
 
 mod address;
+pub mod channel;
 #[cfg(test)]
 mod tests;
 
