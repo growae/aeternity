@@ -37,6 +37,7 @@ use ownership::Owned;
 
 #[derive(Debug)]
 pub enum Error {
+    Registry(super::registry::Error),
     NativeException(&'static str),
     PendingInput,
     Configuration,
@@ -196,6 +197,7 @@ impl Established {
     }
 }
 pub struct Running {
+    pub(super) id: super::registry::Id,
     pub handle: Handle,
     stop: status::Sender<bool>,
     task: Option<JoinHandle<Result<Established, Error>>>,
@@ -227,19 +229,28 @@ impl runtime::Handle {
         opening: Accepted,
         config: Config,
     ) -> Result<(Running, client::Receiver), Error> {
-        self.start_channel(opening::Start::Accepted(Box::new(opening)), config)
+        self.start_channel(opening::Start::Accepted(Box::new(opening)), config, None)
     }
     pub fn start_channel_opening(
         &self,
         opening: opening::Request,
         config: Config,
     ) -> Result<(Running, client::Receiver), Error> {
-        self.start_channel(opening::Start::Opening(opening), config)
+        self.start_channel(opening::Start::Opening(opening), config, None)
+    }
+    pub(super) fn start_channel_opening_with_commands(
+        &self,
+        opening: opening::Request,
+        config: Config,
+        call_bytes: usize,
+    ) -> Result<(Running, client::Receiver), Error> {
+        self.start_channel(opening::Start::Opening(opening), config, Some(call_bytes))
     }
     fn start_channel(
         &self,
         opening: opening::Start,
         mut config: Config,
+        call_bytes: Option<usize>,
     ) -> Result<(Running, client::Receiver), Error> {
         if config.operation_timeout.is_zero()
             || config.operation_timeout > Duration::from_secs(3600)
@@ -261,13 +272,24 @@ impl runtime::Handle {
         )
         .map_err(|_| Error::Configuration)?;
         let token = cache::Token::generate().map_err(|_| Error::Configuration)?;
-        let (reports, receiver) = client::Session::new(config.reports.clone(), Some(token.clone()))
-            .map_err(|e| Error::Client(Box::new(e)))?;
+        let (mut reports, receiver) =
+            client::Session::new(config.reports.clone(), Some(token.clone()))
+                .map_err(|e| Error::Client(Box::new(e)))?;
         let control = inbox::Control::default();
         let handle = Handle {
             sender: control.sender.clone(),
             bytes: control.bytes.clone(),
         };
+        let registration = parent
+            .information
+            .channel_registry
+            .reserve(
+                role,
+                handle.commands(call_bytes.unwrap_or(config.execution.state.max_input_bytes)),
+            )
+            .map_err(Error::Registry)?;
+        let id = registration.id();
+        reports.registration = Some(registration);
         let (stop, mut cancelled) = status::channel(false);
         let mut monitor = parent.clone();
         let mut driver = Driver {
@@ -309,6 +331,7 @@ impl runtime::Handle {
         });
         Ok((
             Running {
+                id,
                 handle,
                 stop,
                 task: Some(task),
@@ -331,6 +354,29 @@ struct Driver {
     clock: timers::Clock,
 }
 impl Driver {
+    fn register_identity(
+        &self,
+        channel: [u8; 32],
+        negotiation: &ae_channels::opening::Negotiation,
+    ) -> Result<(), Error> {
+        let parameters = negotiation.parameters();
+        let account = match self.role {
+            Role::Initiator => parameters.initiator,
+            Role::Responder => parameters.responder,
+        };
+        self.reports
+            .register_channel(channel, account)
+            .map_err(Error::Registry)
+    }
+    fn register_opening(
+        &self,
+        negotiation: &ae_channels::opening::Negotiation,
+    ) -> Result<(), Error> {
+        self.register_identity(
+            negotiation.temporary_id().ok_or(Error::Configuration)?,
+            negotiation,
+        )
+    }
     fn deadline(&self) -> Instant {
         Instant::now() + self.config.operation_timeout
     }
@@ -482,6 +528,7 @@ impl Driver {
         }
         match owned.start.take().expect("initial phase") {
             opening::Start::Accepted(opening) => {
+                self.register_opening(opening.negotiation())?;
                 owned.accepted = Some(*opening);
                 if self.role == Role::Initiator {
                     self.info("channel_accept").await?;
@@ -690,6 +737,11 @@ impl Driver {
             )
             .await
             .map_err(|e| Error::Client(Box::new(e)))?;
+        let exchange = funding.exchange();
+        self.register_identity(
+            exchange.channel().ok_or(Error::Configuration)?,
+            exchange.opening().negotiation(),
+        )?;
         // The native callback reports the watched transaction before selecting
         // the next state's timer, including when that timer is invalid or zero.
         funding

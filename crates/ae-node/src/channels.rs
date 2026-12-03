@@ -25,4 +25,5 @@ pub mod watcher;
 
 mod inbox;
 
+pub mod registry;
 pub mod service;

@@ -25,6 +25,7 @@ mod configuration;
 mod launch;
 mod metrics;
 pub(crate) struct Information {
+    pub channel_registry: Arc<crate::channels::registry::Hub>,
     pub channel_authentication: Arc<crate::channels::authentication::Bound>,
     pub channel_watches: Arc<crate::channels::watch::Bound>,
     pub channel_cache: Arc<crate::channels::cache::Hub>,
@@ -400,6 +401,7 @@ impl Handle {
         Ok(self.status())
     }
     pub fn request_shutdown(&self) {
+        self.information.channel_registry.close();
         self.information.channel_cache.close();
         self.information.channel_watches.hub.close();
         self.information.gas_cache.close();
@@ -526,6 +528,7 @@ enum RunningInner {
     Hyperchain(hyperchain::Running<Otp26>),
 }
 pub struct Running {
+    channel_registry_owner: crate::channels::registry::Owner,
     http_handle: tokio::sync::watch::Sender<Option<http::Handle>>,
     gas_cache_owner: http::gas::Owner,
     channel_watcher_owner: crate::channels::watcher::Owner,
@@ -597,6 +600,7 @@ impl Running {
     }
     pub async fn wait(self) -> Result<Exit, Error> {
         // This guard also closes the cache if the waiting future is dropped.
+        let _channel_registry_owner = self.channel_registry_owner;
         let _gas_cache_owner = self.gas_cache_owner;
         let _channel_watcher_owner = self.channel_watcher_owner;
         let _channel_cache_owner = self.channel_cache_owner;
@@ -620,6 +624,7 @@ impl Running {
                 .map_err(|error| Error::Hyperchain(Box::new(error))),
         };
         self.information.gas_cache.close();
+        self.information.channel_registry.finish().await;
         let cache = self.information.channel_cache.finish().await;
         self.information.channel_watches.hub.finish().await;
         if let Some(metrics) = &mut metrics {

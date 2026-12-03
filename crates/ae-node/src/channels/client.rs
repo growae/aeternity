@@ -225,6 +225,7 @@ struct Signing {
     dispatched: bool,
 }
 pub struct Session {
+    pub(super) registration: Option<super::registry::Registration>,
     policy: Policy,
     sender: mpsc::Sender<Received>,
     connected: bool,
@@ -345,6 +346,7 @@ impl Session {
                 sender,
                 connected: true,
                 client_id,
+                registration: None,
                 bytes: Arc::new(Semaphore::new(BYTES)),
                 history_bytes: Arc::new(Semaphore::new(BYTES)),
                 log,

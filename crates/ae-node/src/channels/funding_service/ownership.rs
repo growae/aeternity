@@ -57,6 +57,9 @@ impl Driver {
             }),
             Err(error) => {
                 let reason = match &error {
+                    Error::Registry(super::super::registry::Error::Duplicate) => {
+                        client::ExitReason::Exception("badarg".into())
+                    }
                     Error::NativeException(reason) => {
                         client::ExitReason::Exception((*reason).into())
                     }

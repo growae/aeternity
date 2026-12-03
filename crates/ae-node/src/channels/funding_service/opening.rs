@@ -368,6 +368,7 @@ impl Driver {
                     }
                     self.received_opening(&codec::Message::ChannelAccept(message))?;
                     drop(frame);
+                    self.register_opening(pending.negotiation())?;
                     self.info("channel_accept").await?;
                     owned.accepted = Some(
                         owned
@@ -386,6 +387,7 @@ impl Driver {
                     self.received_opening(&codec::Message::ChannelOpen(message))?;
                     drop(frame);
                     self.info("channel_open").await?;
+                    self.register_opening(pending.negotiation())?;
                     self.sent_opening(
                         &pending.sender(),
                         &pending.accept().map_err(Error::Opening)?,

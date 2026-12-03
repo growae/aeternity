@@ -5,9 +5,12 @@ mod early;
 mod queries;
 #[path = "owner/reattach.rs"]
 mod reattach;
+#[path = "owner/registry.rs"]
+mod registry;
 use ae_node::channels::{service, update_service as updates, updates::Block};
 #[derive(Clone, Copy)]
 pub enum Case {
+    Registry(registry::Case),
     Early(early::Case),
     Queries,
     Reattach(reattach::Case),
@@ -86,6 +89,10 @@ pub(super) async fn run(
         .start_channel_service(Request::Accept(Box::new(listener)), config.clone())
         .unwrap();
     let b_token = up(&mut bc).await;
+    if let Case::Registry(which @ (registry::Case::Opening | registry::Case::RetainClosed)) = case {
+        registry::opening(which, node, b, &mut bc).await;
+        return;
+    }
     assert_eq!(b.handle.phase(), service::Phase::Funding);
     assert!(b.handle.updates().is_none());
     if let Case::Early(which) = case
@@ -138,6 +145,10 @@ pub(super) async fn run(
         .unwrap();
     let a_token = up(&mut ac).await;
     let request = signing(&mut ac, Tag::Create).await;
+    if matches!(case, Case::Registry(_)) {
+        registry::initial(node, &a.handle, &b.handle);
+        registry::unfunded(node, &request);
+    }
     if matches!(case, Case::StopFunding) {
         a.stop();
         assert!(matches!(
@@ -189,6 +200,9 @@ pub(super) async fn run(
         reattach::replace(which, a.handle.commands(), &mut ac, &a_token).await;
     }
     let request = signing(&mut bc, Tag::FundingCreated).await;
+    if matches!(case, Case::Registry(_)) {
+        registry::unfunded(node, &request);
+    }
     if matches!(case, Case::Early(early::Case::RejectResponder)) {
         early::reject(&mut b, &mut bc, Tag::FundingCreated).await;
         a.stop();
@@ -225,16 +239,30 @@ pub(super) async fn run(
     mine(node, Kind::Key).await;
     let ah = ready(&mut a.handle).await;
     let bh = ready(&mut b.handle).await;
+    let mut registered_channel = None;
     for receiver in [&mut ac, &mut bc] {
         loop {
-            if matches!(
-                receiver.recv(deadline()).await.unwrap().message.info,
-                Payload::Signed(_)
-            ) {
+            let report = receiver.recv(deadline()).await.unwrap();
+            if matches!(report.message.info, Payload::Signed(_)) {
+                registered_channel = report.message.channel;
                 break;
             }
         }
     }
+    if let Case::Registry(which) = case {
+        registry::established(
+            which,
+            node,
+            network,
+            (a, b),
+            (&mut ac, &mut bc),
+            &a_token,
+            registered_channel.unwrap(),
+        )
+        .await;
+        return;
+    }
+
     if let Case::Reattach(which) = case {
         reattach::cross_role(b.handle.commands(), &a_token).await;
         reattach::existing(b.handle.commands(), bc.id(), &b_token).await;

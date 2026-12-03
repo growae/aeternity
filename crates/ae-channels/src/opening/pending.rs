@@ -10,6 +10,9 @@ pub struct Pending {
     pub(super) maximum: usize,
 }
 impl Pending {
+    pub fn negotiation(&self) -> &Negotiation {
+        self.channel.negotiation()
+    }
     pub async fn shutdown(self) {
         let Self { channel, first, .. } = self;
         drop(first);

@@ -39,12 +39,22 @@ struct State {
 }
 #[derive(Clone)]
 pub struct Handle {
+    id: super::registry::Id,
     funding: funding::Handle,
     commands: updates::Commands,
     state: watch::Receiver<State>,
     stop: watch::Sender<bool>,
 }
 impl Handle {
+    pub(super) fn stopped(&self) -> watch::Receiver<bool> {
+        self.stop.subscribe()
+    }
+    pub(super) fn stopping(&self) -> bool {
+        *self.stop.borrow()
+    }
+    pub fn id(&self) -> super::registry::Id {
+        self.id
+    }
     pub fn commands(&self) -> &updates::Commands {
         &self.commands
     }
@@ -65,17 +75,24 @@ impl Handle {
     }
 }
 pub struct Running {
+    operation_timeout: Duration,
     pub handle: Handle,
     task: Option<JoinHandle<Result<updates::Outcome, Error>>>,
 }
 impl Running {
+    pub(super) fn operation_timeout(&self) -> Duration {
+        self.operation_timeout
+    }
     pub fn stop(&self) {
         self.handle.stop();
     }
     pub async fn finish(&mut self, deadline: Instant) -> Result<updates::Outcome, Error> {
-        let result = timeout_at(deadline, self.task.as_mut().ok_or(Error::Completed)?)
+        timeout_at(deadline, self.join())
             .await
-            .map_err(|_| Error::Timeout)?;
+            .map_err(|_| Error::Timeout)?
+    }
+    pub(super) async fn join(&mut self) -> Result<updates::Outcome, Error> {
+        let result = self.task.as_mut().ok_or(Error::Completed)?.await;
         self.task = None;
         result.map_err(|_| Error::Task)?
     }
@@ -116,7 +133,11 @@ impl runtime::Handle {
             .normalize()
             .map_err(|_| Error::Configuration)?;
         let (funding, receiver) = self
-            .start_channel_opening(request, config.funding)
+            .start_channel_opening_with_commands(
+                request,
+                config.funding,
+                config.updates.updates.execution.state.max_input_bytes,
+            )
             .map_err(Error::Funding)?;
         let (publish, state) = watch::channel(State {
             phase: Phase::Funding,
@@ -124,6 +145,7 @@ impl runtime::Handle {
         });
         let (stop, stopped) = watch::channel(false);
         let handle = Handle {
+            id: funding.id,
             funding: funding.handle.clone(),
             commands: funding
                 .handle
@@ -132,6 +154,7 @@ impl runtime::Handle {
             stop,
         };
         let parent = self.clone().without_http();
+        let operation_timeout = config.updates.operation_timeout;
         let task = tokio::spawn(async move {
             let result = drive(parent, funding, config.updates, stopped, &publish).await;
             let phase = if matches!(result, Ok(updates::Outcome::Handoff(_))) {
@@ -147,6 +170,7 @@ impl runtime::Handle {
         });
         Ok((
             Running {
+                operation_timeout,
                 handle,
                 task: Some(task),
             },

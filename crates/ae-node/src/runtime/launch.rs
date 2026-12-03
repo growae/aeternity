@@ -68,6 +68,7 @@ impl Prepared {
         }
         let metrics_config = self.1.clone();
         let information = Arc::new(Information {
+            channel_registry: Arc::new(crate::channels::registry::Hub::default()),
             channel_authentication: Arc::new(crate::channels::authentication::Bound::capture(
                 &self,
             )),
@@ -247,6 +248,9 @@ impl Prepared {
             _ => unreachable!("checked family and prepared identity"),
         };
         let mut running = Running {
+            channel_registry_owner: crate::channels::registry::Owner(
+                information.channel_registry.clone(),
+            ),
             http_handle: tokio::sync::watch::channel(None).0,
             gas_cache_owner: http::gas::Owner(information.gas_cache.clone()),
             channel_cache_owner: crate::channels::cache::Owner(information.channel_cache.clone()),
