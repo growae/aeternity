@@ -6,6 +6,18 @@ fn original_early_calls_and_rejection_casts_preserve_reply_postpone_and_fatal_di
     ))
     .unwrap();
     assert_eq!(rows.len(), 106);
+    check(rows);
+}
+#[test]
+fn restored_calls_and_signature_casts_match_original_state_admission() {
+    let rows: Vec<serde_json::Value> = serde_json::from_str(include_str!(
+        "../../../tests/fixtures/erlang_channel_restored_calls.json"
+    ))
+    .unwrap();
+    assert_eq!(rows.len(), 26);
+    check(rows);
+}
+fn check(rows: Vec<serde_json::Value>) {
     for row in rows {
         let state = State::from_name(row["state"].as_str().unwrap()).unwrap();
         let name = row["request"].as_str().unwrap();

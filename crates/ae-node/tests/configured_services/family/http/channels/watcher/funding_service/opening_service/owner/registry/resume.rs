@@ -110,7 +110,14 @@ pub(super) async fn established(
         status(&mut ar, false).await;
         status(br, false).await;
         assert_eq!(handle.phase(), service::Phase::Finished);
-        assert!(queued.wait(deadline()).await.is_err());
+        // The accepted worker may answer before it observes node shutdown.
+        match queued.wait(deadline()).await {
+            Ok(updates::Reply::Query(ae_channels::query::Reply::Round(round))) => {
+                assert_eq!(round, 1u64.into());
+            }
+            Err(updates::CommandError::Closed) => (),
+            other => panic!("unexpected shutdown query receipt: {other:?}"),
+        }
         return true;
     }
     if matches!(case, Case::Drop) {

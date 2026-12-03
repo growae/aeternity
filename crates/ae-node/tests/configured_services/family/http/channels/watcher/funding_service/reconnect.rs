@@ -13,9 +13,12 @@ use ae_node::channels::{
 mod failure;
 #[path = "reconnect/history.rs"]
 pub(super) mod history;
+#[path = "reconnect/owned.rs"]
+pub(super) mod owned;
 
 #[derive(Clone, Copy)]
 pub(super) enum Case {
+    Owned(owned::Case),
     Pair,
     Stopped,
     Gap,
@@ -99,6 +102,24 @@ pub(super) async fn run(
             .change_token(old.clone(), deadline())
             .await
             .unwrap();
+    }
+    if let Case::Owned(which) = case {
+        let blocker = if matches!(which, owned::Case::Duplicate) {
+            let id = handle
+                .channel_by_role(binding.channel, ae_channels::noise::Role::Responder)
+                .unwrap()
+                .unwrap()
+                .id;
+            let reports = b.reports;
+            b.funding.shutdown().await;
+            Some((reports, id))
+        } else {
+            b.shutdown().await;
+            None
+        };
+        a.shutdown().await;
+        owned::run(which, handle, network, binding, ids, old, blocker).await;
+        return;
     }
     tokio::join!(a.shutdown(), b.shutdown());
     let (mut a, mut ac) = recovered(handle, ids[0], old.clone()).await;

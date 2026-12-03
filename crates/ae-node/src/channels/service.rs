@@ -19,6 +19,8 @@ pub struct Config {
 pub enum Error {
     Configuration,
     Funding(funding::Error),
+    Recovery(Box<super::recovery::Error>),
+    Reconnect(Box<super::reconnect::Error>),
     Updates(updates::Error),
     Stopped,
     Timeout,
@@ -28,6 +30,8 @@ pub enum Error {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Phase {
     Funding,
+    Recovery,
+    Reconnect,
     Updates,
     Handoff,
     Finished,
@@ -40,7 +44,7 @@ struct State {
 #[derive(Clone)]
 pub struct Handle {
     id: super::registry::Id,
-    funding: funding::Handle,
+    funding: Option<funding::Handle>,
     commands: updates::Commands,
     state: watch::Receiver<State>,
     stop: watch::Sender<bool>,
@@ -58,8 +62,8 @@ impl Handle {
     pub fn commands(&self) -> &updates::Commands {
         &self.commands
     }
-    pub fn funding(&self) -> &funding::Handle {
-        &self.funding
+    pub fn funding(&self) -> Option<&funding::Handle> {
+        self.funding.as_ref()
     }
     pub fn phase(&self) -> Phase {
         self.state.borrow().phase
@@ -150,22 +154,7 @@ impl runtime::Handle {
                 return Err(Error::Configuration);
             }
         }
-        // Validate later-phase resource policy before starting the opening.
-        super::execution::weight(config.updates.updates.execution)
-            .map_err(|_| Error::Configuration)?;
-        config
-            .updates
-            .updates
-            .authentication
-            .weight()
-            .map_err(|_| Error::Configuration)?;
-        config
-            .updates
-            .updates
-            .pin
-            .clone()
-            .normalize()
-            .map_err(|_| Error::Configuration)?;
+        validate_updates(&config.updates)?;
         let (funding, receiver) = self
             .start_channel_opening_with_commands(
                 request,
@@ -180,7 +169,7 @@ impl runtime::Handle {
         let (stop, stopped) = watch::channel(false);
         let handle = Handle {
             id: funding.id,
-            funding: funding.handle.clone(),
+            funding: Some(funding.handle.clone()),
             commands: funding
                 .handle
                 .commands(config.updates.updates.execution.state.max_input_bytes),
@@ -240,7 +229,7 @@ async fn drive(
     };
     drop(funding);
     let mut established = Some(established);
-    let mut session = match funding::Established::updates_retained(
+    let session = match funding::Established::updates_retained(
         &mut established,
         &parent,
         config.updates.clone(),
@@ -258,6 +247,15 @@ async fn drive(
             return Err(Error::Updates(updates::Error::Round(Box::new(error))));
         }
     };
+    drive_updates(&parent, session, config, stopped, publish).await
+}
+async fn drive_updates(
+    parent: &runtime::Handle,
+    mut session: Option<super::update_session::Session>,
+    config: updates::Config,
+    mut stopped: watch::Receiver<bool>,
+    publish: &watch::Sender<State>,
+) -> Result<updates::Outcome, Error> {
     let mut running = match parent.start_update_session_retained(&mut session, config.clone()) {
         Ok(running) => running,
         Err(error) => {
@@ -289,4 +287,25 @@ async fn drive(
         },
         result=running.join()=>result.map_err(Error::Updates),
     }
+}
+
+pub mod restored;
+fn validate_updates(config: &updates::Config) -> Result<(), Error> {
+    if config.operation_timeout.is_zero() || config.operation_timeout > Duration::from_secs(3600) {
+        return Err(Error::Configuration);
+    }
+    // Validate later-phase resource policy before starting the opening.
+    super::execution::weight(config.updates.execution).map_err(|_| Error::Configuration)?;
+    config
+        .updates
+        .authentication
+        .weight()
+        .map_err(|_| Error::Configuration)?;
+    config
+        .updates
+        .pin
+        .clone()
+        .normalize()
+        .map_err(|_| Error::Configuration)?;
+    Ok(())
 }

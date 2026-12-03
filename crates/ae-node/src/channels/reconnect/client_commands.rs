@@ -1,0 +1,111 @@
+use super::*;
+use crate::channels::update_service::{CommandError, Kind, Reply};
+use ae_channels::{client::early, query};
+impl Session {
+    pub(super) fn waiting_state(&self) -> &'static str {
+        match (self.stage, self.role) {
+            (Stage::Connect, Role::Initiator) => "awaiting_connect",
+            (_, Role::Initiator) => "reestablish_init",
+            (_, Role::Responder) => "awaiting_reestablish",
+        }
+    }
+    pub(super) async fn client_input(
+        &mut self,
+        name: &'static str,
+        input: Input,
+        deadline: Instant,
+    ) -> Result<(), Error> {
+        let command = match input {
+            Input::Command(command) => command,
+            Input::Peer(frame) if self.stage == Stage::Receive => {
+                self.frame = Some(frame);
+                return Ok(());
+            }
+            input => {
+                self.recovered
+                    .as_mut()
+                    .unwrap()
+                    .restored
+                    .inbox
+                    .events
+                    .postpone(name, input)
+                    .map_err(|_| Error::Capacity)?;
+                return Err(Error::Binding);
+            }
+        };
+        if command.deadline <= Instant::now() {
+            command.answer(Err(CommandError::Timeout));
+            return Ok(());
+        }
+        let deadline = command.deadline.min(deadline);
+        let restored = &mut self.recovered.as_mut().unwrap().restored;
+        let result = match &command.kind {
+            Kind::Signature { .. } | Kind::Rejection { .. } => {
+                restored
+                    .inbox
+                    .events
+                    .postpone(name, Input::Command(command))
+                    .map_err(|_| Error::Capacity)?;
+                return Ok(());
+            }
+            Kind::Reattach { attachment, token } => restored
+                .reports
+                .reattach(
+                    name,
+                    Some(&restored.owner),
+                    attachment.clone(),
+                    token.clone(),
+                    deadline,
+                )
+                .await
+                .map(|()| Reply::Done)
+                .map_err(|e| CommandError::Client(Box::new(e))),
+            Kind::Query { request, maximum } => match query::admission(name, request) {
+                query::Admission::Ready => query::read(&restored.state, request, *maximum)
+                    .map(Reply::Query)
+                    .map_err(CommandError::Query),
+                query::Admission::UnknownRequest => Err(CommandError::UnknownRequest),
+                query::Admission::NotReady => Err(CommandError::NotReady),
+                query::Admission::Postpone => {
+                    restored
+                        .inbox
+                        .events
+                        .postpone(name, Input::Command(command))
+                        .map_err(|_| Error::Capacity)?;
+                    return Ok(());
+                }
+            },
+            Kind::PruneCalls => {
+                Arc::make_mut(&mut restored.state).prune_calls();
+                Ok(Reply::Done)
+            }
+            Kind::LogKeep(keep) => restored
+                .reports
+                .change_log_keep(*keep)
+                .map(|()| Reply::Done)
+                .map_err(|e| CommandError::Client(Box::new(e))),
+            Kind::History(query) => restored
+                .reports
+                .history_snapshot(query)
+                .map(Reply::History)
+                .map_err(|e| CommandError::Client(Box::new(e))),
+            Kind::Update { .. }
+            | Kind::Adjustment(_)
+            | Kind::Mutual { .. }
+            | Kind::ForceProgress { .. }
+            | Kind::Leave => {
+                let state = early::State::from_name(name).ok_or(Error::Configuration)?;
+                match early::call(state, early::Call::Transition) {
+                    early::Action::Error("unknown_request") => Err(CommandError::UnknownRequest),
+                    _ => return Err(Error::Configuration),
+                }
+            }
+            // These constructors require an established update Handle.
+            Kind::Message { .. } | Kind::Unilateral { .. } | Kind::Attach(_) | Kind::Handoff => {
+                return Err(Error::Binding);
+            }
+        };
+        command.answer(result);
+        Ok(())
+    }
+}

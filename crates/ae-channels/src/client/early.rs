@@ -4,6 +4,8 @@ use crate::signing::Tag;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum State {
     AwaitingConnect,
+    AwaitingReestablish,
+    ReestablishInit,
     Initialized,
     AwaitingOpen,
     Accepted,
@@ -16,6 +18,8 @@ impl State {
     pub fn from_name(name: &str) -> Option<Self> {
         Some(match name {
             "awaiting_connect" => Self::AwaitingConnect,
+            "awaiting_reestablish" => Self::AwaitingReestablish,
+            "reestablish_init" => Self::ReestablishInit,
             "initialized" => Self::Initialized,
             "awaiting_open" => Self::AwaitingOpen,
             "accepted" => Self::Accepted,

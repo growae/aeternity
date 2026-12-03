@@ -1,6 +1,11 @@
 // sc_ws_handler maybe_reestablish / update_handler_for_reestablish, fa2a6d7.
 // Copyright (c) Aeternity developers. ISC notice: repository LICENSE.
-use super::{cache, client};
+use super::{
+    cache, client,
+    inbox::{Control, Inbox},
+    registry,
+    update_service::Commands,
+};
 use crate::runtime;
 use ae_channels::options;
 use ae_execution::channels::state::State;
@@ -14,6 +19,7 @@ pub enum Error {
     Client(client::Error),
     Account,
     MissingSignedState,
+    Registry(registry::Error),
 }
 // Retains the restored cache owner while the handler/peer FSM is established.
 // Merely restoring does not report Open or rotate the recovery token. The
@@ -24,6 +30,30 @@ pub struct Restored {
     pub options: options::Cached,
     pub handler: options::Handler,
     pub reports: client::Session,
+    pub(super) inbox: Inbox,
+    pub(super) registered: bool,
+}
+impl Restored {
+    pub fn commands(&self, maximum: usize) -> Commands {
+        let control = self.inbox.control.as_ref().expect("restored command owner");
+        Commands::new(control.sender.clone(), control.bytes.clone(), maximum)
+    }
+    pub fn pending_inputs(&self) -> usize {
+        self.inbox.pending()
+    }
+    pub fn id(&self) -> Option<registry::Id> {
+        self.reports.registration.as_ref().map(|r| r.id())
+    }
+    pub(super) async fn terminate(self, reason: client::ExitReason, deadline: Instant) {
+        let Self {
+            reports,
+            owner,
+            inbox,
+            ..
+        } = self;
+        let _ = reports.terminate(reason, deadline).await;
+        drop((owner, inbox));
+    }
 }
 impl runtime::Handle {
     pub async fn restore_channel_session(
@@ -45,9 +75,21 @@ impl runtime::Handle {
             .state
             .latest_signed()
             .map_err(|_| Error::MissingSignedState)?;
-        let (reports, receiver) =
+        let (mut reports, receiver) =
             client::Session::restored(&owner, options.report.clone(), &fetched.options)
                 .map_err(Error::Client)?;
+        let control = Control::default();
+        let commands = Commands::new(
+            control.sender.clone(),
+            control.bytes.clone(),
+            super::inbox::BYTES,
+        );
+        reports.registration = Some(
+            self.information
+                .channel_registry
+                .reserve(options.role, commands)
+                .map_err(Error::Registry)?,
+        );
         Ok((
             Restored {
                 owner,
@@ -55,6 +97,11 @@ impl runtime::Handle {
                 options,
                 handler,
                 reports,
+                inbox: Inbox {
+                    control: Some(control),
+                    ..Default::default()
+                },
+                registered: false,
             },
             receiver,
         ))

@@ -293,6 +293,7 @@ pub(super) async fn run(
     // The original funding handle still targets this same actor inbox.
     a.handle
         .funding()
+        .unwrap()
         .submit_signature(SignTag::Create, signed, deadline())
         .unwrap()
         .wait(deadline())

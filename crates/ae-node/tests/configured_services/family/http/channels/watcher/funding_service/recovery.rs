@@ -135,7 +135,7 @@ pub(super) async fn run(
         .unwrap();
     assert!(matches!(
         foreign_handle.start_channel_recovery(restored, Default::default(), deadline()),
-        Err(replay::Error::Binding)
+        Err(failure) if matches!(failure.error,replay::Error::Binding)
     ));
     assert!(foreign.shutdown().await.unwrap().status().joined);
     let (mut restored, _receiver) = handle
@@ -147,7 +147,7 @@ pub(super) async fn run(
     restored.reports = unbound;
     assert!(matches!(
         handle.start_channel_recovery(restored, Default::default(), deadline()),
-        Err(replay::Error::Binding)
+        Err(failure) if matches!(failure.error,replay::Error::Binding)
     ));
     let mut signed = vec![];
     for n in 2..=41 {

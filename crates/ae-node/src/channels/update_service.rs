@@ -45,6 +45,7 @@ impl Default for Config {
 }
 #[derive(Debug)]
 pub enum Error {
+    ClientDisconnected,
     Configuration,
     Capacity,
     Closed,
@@ -714,6 +715,9 @@ impl Driver {
             }
             Err(error) => {
                 let reason = match &error {
+                    Error::ClientDisconnected => {
+                        client::ExitReason::Atom("client_disconnected".into())
+                    }
                     Error::EventTimeout(state) => client::ExitReason::Atom(
                         if state == "mutual_closed" {
                             "timeout"
@@ -993,6 +997,9 @@ impl Driver {
             }
             match input {
                 Input::Down => {
+                    if !self.session.client_may_disconnect() {
+                        return Err(Error::ClientDisconnected);
+                    }
                     self.session.reports().disconnect();
                     self.client_down = true;
                 }

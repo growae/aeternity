@@ -314,6 +314,34 @@ fn deadline() -> Instant {
     Instant::now() + Duration::from_secs(5)
 }
 #[tokio::test]
+async fn receiver_loss_during_blocked_report_keeps_disconnect_observable() {
+    let (mut session, receiver) = Session::new(Policy::default(), None).unwrap();
+    let id = session.client_id();
+    for n in 0..MAILBOX {
+        session
+            .report("info", Payload::Info(n.to_string()), None, deadline())
+            .await
+            .unwrap();
+    }
+    let mut blocked =
+        Box::pin(session.report("info", Payload::Info("blocked".into()), None, deadline()));
+    tokio::select! {
+        biased;
+        result=blocked.as_mut()=>panic!("full report queue accepted work: {result:?}"),
+        _=tokio::task::yield_now()=>(),
+    }
+    drop(receiver);
+    assert!(!blocked.await.unwrap());
+    assert!(!session.connected());
+    assert_eq!(session.client_id(), id);
+    tokio::time::timeout_at(deadline(), session.monitor().closed())
+        .await
+        .unwrap();
+    assert_eq!(session.bytes.available_permits(), BYTES);
+    session.disconnect();
+    assert_eq!(session.client_id(), None);
+}
+#[tokio::test]
 async fn report_delivery_bounds_cancellation_and_disconnected_history() {
     let token = cache::Token::from_bytes([9; 32]);
     let (mut session, mut receiver) = Session::new(Policy::default(), Some(token.clone())).unwrap();

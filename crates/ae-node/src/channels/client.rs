@@ -520,17 +520,14 @@ impl Session {
                 .await
                 .map_err(|_| Error::Timeout)?;
             self.check_owner()?;
-            match reserved {
-                Ok(slot) => {
-                    slot.send(Received {
-                        message: report,
-                        _bytes: bytes,
-                    });
-                    sent = true;
-                }
-                Err(_) => {
-                    self.connected = false;
-                }
+            // A failed report send does not consume the native client monitor.
+            // Keep its identity until the lifecycle handles the disconnect.
+            if let Ok(slot) = reserved {
+                slot.send(Received {
+                    message: report,
+                    _bytes: bytes,
+                });
+                sent = true;
             }
         }
         self.log = next;

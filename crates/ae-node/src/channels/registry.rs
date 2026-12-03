@@ -143,6 +143,19 @@ pub(super) struct Registration {
     id: Id,
 }
 impl Registration {
+    pub(super) fn commands(&self, commands: Commands) -> Result<(), Error> {
+        let hub = self.hub.upgrade().ok_or(Error::Closed)?;
+        let mut state = hub.0.lock().unwrap_or_else(|e| e.into_inner());
+        if state.closed {
+            return Err(Error::Closed);
+        }
+        state
+            .entries
+            .get_mut(&self.id)
+            .ok_or(Error::Closed)?
+            .commands = commands;
+        Ok(())
+    }
     pub(super) fn id(&self) -> Id {
         self.id
     }

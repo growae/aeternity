@@ -1,0 +1,193 @@
+use super::*;
+use crate::channels::{cache, reconnect, recovery, restore::Restored};
+
+#[derive(Clone, Default)]
+pub struct Config {
+    pub recovery: recovery::Config,
+    pub reconnect: reconnect::Config,
+    pub updates: updates::Config,
+}
+pub struct Request {
+    pub restored: Restored,
+    pub peer: reconnect::Peer,
+    pub token: cache::Token,
+}
+impl runtime::Handle {
+    pub fn start_restored_channel_service(
+        &self,
+        owner: &mut Option<Request>,
+        mut config: Config,
+    ) -> Result<Running, Error> {
+        validate_updates(&config.updates)?;
+        config.reconnect.updates = config.updates.updates.clone();
+        config.reconnect = config
+            .reconnect
+            .normalize()
+            .map_err(|e| Error::Reconnect(Box::new(e)))?;
+        let request = owner.as_ref().ok_or(Error::Configuration)?;
+        let id = request.restored.id().ok_or(Error::Configuration)?;
+        let commands = request
+            .restored
+            .commands(config.updates.updates.execution.state.max_input_bytes);
+        let Request {
+            restored,
+            peer,
+            token,
+        } = owner.take().expect("checked restored request");
+        let operation_timeout = config.updates.operation_timeout;
+        let mut restored = Some(restored);
+        let recovery = match self.start_channel_recovery_retained(
+            &mut restored,
+            config.recovery,
+            Instant::now() + operation_timeout,
+        ) {
+            Ok(running) => running,
+            Err(error) => {
+                *owner = Some(Request {
+                    restored: restored.expect("rejected recovery retains its owner"),
+                    peer,
+                    token,
+                });
+                return Err(Error::Recovery(Box::new(error)));
+            }
+        };
+        let (publish, state) = watch::channel(State {
+            phase: Phase::Recovery,
+            updates: None,
+        });
+        let (stop, stopped) = watch::channel(false);
+        let handle = Handle {
+            id,
+            funding: None,
+            commands,
+            state,
+            stop,
+        };
+        let service_publish = publish.clone();
+        let parent = self.clone().without_http();
+        let task = tokio::spawn(async move {
+            let result = drive(parent, recovery, peer, token, config, stopped, &publish).await;
+            let phase = if matches!(result, Ok(updates::Outcome::Handoff(_))) {
+                Phase::Handoff
+            } else {
+                Phase::Finished
+            };
+            publish.send_replace(State {
+                phase,
+                updates: None,
+            });
+            result
+        });
+        Ok(Running {
+            publish: Some(service_publish),
+            operation_timeout,
+            handle,
+            task: Some(task),
+        })
+    }
+}
+fn stopped_reason() -> client::ExitReason {
+    client::ExitReason::Local("stopped".into())
+}
+fn failure_reason() -> client::ExitReason {
+    client::ExitReason::Local("service_failure".into())
+}
+async fn retire_recovery(
+    outcome: recovery::Outcome,
+    reason: client::ExitReason,
+    deadline: Instant,
+) {
+    match outcome {
+        recovery::Outcome::Recovered(recovered) => {
+            recovered.restored.terminate(reason, deadline).await
+        }
+        recovery::Outcome::Interrupted { session, .. } => session.terminate(reason, deadline).await,
+    }
+}
+async fn retire_reconnect(
+    outcome: reconnect::Outcome,
+    reason: client::ExitReason,
+    deadline: Instant,
+) {
+    match outcome {
+        reconnect::Outcome::Reconnected(session) => session.terminate(reason, deadline).await,
+        reconnect::Outcome::Interrupted { session, .. } => {
+            session.terminate(reason, deadline).await
+        }
+        reconnect::Outcome::Failed(_) => (),
+    }
+}
+async fn drive(
+    parent: runtime::Handle,
+    mut recovery: recovery::Running,
+    peer: reconnect::Peer,
+    token: cache::Token,
+    config: Config,
+    mut stopped: watch::Receiver<bool>,
+    publish: &watch::Sender<State>,
+) -> Result<updates::Outcome, Error> {
+    let duration = config.updates.operation_timeout;
+    let outcome = tokio::select! {
+        biased;
+        _=cancelled(&mut stopped)=>{
+            recovery.stop();
+            if let Ok(outcome)=recovery.join().await{retire_recovery(outcome,stopped_reason(),Instant::now()+duration).await;}
+            return Err(Error::Stopped);
+        },
+        result=recovery.join()=>result.map_err(|e|Error::Recovery(Box::new(e)))?,
+    };
+    let recovered = match outcome {
+        recovery::Outcome::Recovered(recovered) => recovered,
+        recovery::Outcome::Interrupted { session, error } => {
+            session
+                .terminate(failure_reason(), Instant::now() + duration)
+                .await;
+            return Err(Error::Recovery(Box::new(error)));
+        }
+    };
+    let mut start = Some(reconnect::Start {
+        recovered,
+        peer,
+        token,
+    });
+    let mut reconnect = match parent.start_channel_reconnect_retained(
+        &mut start,
+        config.reconnect,
+        Instant::now() + duration,
+    ) {
+        Ok(running) => running,
+        Err(error) => {
+            let start = start.expect("rejected reconnect retains its inputs");
+            start
+                .recovered
+                .restored
+                .terminate(failure_reason(), Instant::now() + duration)
+                .await;
+            return Err(Error::Reconnect(Box::new(error)));
+        }
+    };
+    publish.send_replace(State {
+        phase: Phase::Reconnect,
+        updates: None,
+    });
+    let outcome = tokio::select! {
+        biased;
+        _=cancelled(&mut stopped)=>{
+            reconnect.stop();
+            if let Ok(outcome)=reconnect.join().await{retire_reconnect(outcome,stopped_reason(),Instant::now()+duration).await;}
+            return Err(Error::Stopped);
+        },
+        result=reconnect.join()=>result.map_err(|e|Error::Reconnect(Box::new(e)))?,
+    };
+    let session = match outcome {
+        reconnect::Outcome::Reconnected(session) => session,
+        reconnect::Outcome::Interrupted { session, error } => {
+            session
+                .terminate(failure_reason(), Instant::now() + duration)
+                .await;
+            return Err(Error::Reconnect(Box::new(error)));
+        }
+        reconnect::Outcome::Failed(error) => return Err(Error::Reconnect(Box::new(error))),
+    };
+    drive_updates(&parent, Some(*session), config.updates, stopped, publish).await
+}

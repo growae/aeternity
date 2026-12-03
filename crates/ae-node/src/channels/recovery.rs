@@ -137,10 +137,13 @@ impl Running {
     }
     // Observation timeout does not cancel or restart accepted replay work.
     pub async fn finish(&mut self, deadline: Instant) -> Result<Outcome, Error> {
-        let task = self.task.as_mut().ok_or(Error::Completed)?;
-        let result = timeout_at(deadline, task)
+        timeout_at(deadline, self.join())
             .await
-            .map_err(|_| Error::Timeout)?;
+            .map_err(|_| Error::Timeout)?
+    }
+    pub(super) async fn join(&mut self) -> Result<Outcome, Error> {
+        let task = self.task.as_mut().ok_or(Error::Completed)?;
+        let result = task.await;
         self.task = None;
         result.map_err(|_| Error::Task)
     }
@@ -162,7 +165,27 @@ impl runtime::Handle {
         restored: Restored,
         config: Config,
         deadline: Instant,
+    ) -> Result<Running, Box<StartFailure>> {
+        let mut owner = Some(restored);
+        self.start_channel_recovery_retained(&mut owner, config, deadline)
+            .map_err(|error| {
+                Box::new(StartFailure {
+                    error,
+                    restored: owner.expect("rejected recovery retains its owner"),
+                })
+            })
+    }
+    pub fn start_channel_recovery_retained(
+        &self,
+        owner: &mut Option<Restored>,
+        config: Config,
+        deadline: Instant,
     ) -> Result<Running, Error> {
+        let restored = owner.as_ref().ok_or(Error::Binding)?;
+        if self.information.channel_cache.is_closed() {
+            return Err(Error::Cache(super::cache::Error::Closed));
+        }
+        let executor = tokio::runtime::Handle::try_current().map_err(|_| Error::Stopped)?;
         if deadline <= Instant::now() {
             return Err(Error::Timeout);
         }
@@ -200,7 +223,7 @@ impl runtime::Handle {
         Ok(Session {
             parent,
             importer,
-            restored,
+            restored: owner.take().expect("validated restored owner"),
             cached_base,
             config,
             weight,
@@ -212,19 +235,25 @@ impl runtime::Handle {
             done: false,
             slot: Arc::new(slot),
         }
-        .resume(deadline))
+        .spawn(executor, deadline))
     }
 }
 impl Session {
+    pub(super) async fn terminate(self, reason: client::ExitReason, deadline: Instant) {
+        self.restored.terminate(reason, deadline).await;
+    }
     pub fn state(&self) -> &Arc<State> {
         &self.restored.state
     }
     pub fn replayed(&self) -> usize {
         self.replayed
     }
-    pub fn resume(mut self, deadline: Instant) -> Running {
+    pub fn resume(self, deadline: Instant) -> Running {
+        self.spawn(tokio::runtime::Handle::current(), deadline)
+    }
+    fn spawn(mut self, executor: tokio::runtime::Handle, deadline: Instant) -> Running {
         let (stop, mut stopped) = signal::channel(false);
-        let task = tokio::spawn(async move {
+        let task = executor.spawn(async move {
             let result = tokio::select! {
                 biased;
                 _ = stopped.changed() => Err(Error::Stopped),
@@ -516,4 +545,16 @@ fn reader<S: Read>(view: &View<S>, limits: execution::Limits) -> Result<channel:
         },
     )
     .map_err(Error::Channel)
+}
+
+pub struct StartFailure {
+    pub error: Error,
+    pub restored: Restored,
+}
+impl std::fmt::Debug for StartFailure {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ChannelRecoveryStartFailure")
+            .field("error", &self.error)
+            .finish_non_exhaustive()
+    }
 }

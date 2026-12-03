@@ -1,9 +1,12 @@
 // Owned restart reconnect, aesc_fsm awaiting_reestablish/reestablish_init.
 // Copyright (c) Aeternity developers. ISC notice: repository LICENSE.
+use super::inbox::Input;
 use super::{
     cache, client, execution, funding, funding_service::Established, history, recovery,
     reestablish, restore::Restored, update_session, watch, watcher,
 };
+mod client_commands;
+mod ownership;
 use crate::runtime;
 use ae_chain::{
     channel::{history::index::Index, report::replay},
@@ -40,6 +43,7 @@ use tokio::{
 
 #[derive(Debug)]
 pub enum Error {
+    ClientDisconnected,
     Configuration,
     Capacity,
     Timeout,
@@ -68,6 +72,7 @@ pub enum Error {
     Funding(Box<funding::Error>),
     Live(Box<update_session::Error>),
     Options(ae_channels::options::Error),
+    Registry(super::registry::Error),
 }
 pub enum Peer {
     Connect {
@@ -112,6 +117,7 @@ enum Stage {
     Receive,
     Validate,
     Report,
+    Register,
     Watch,
     Ack,
     Select,
@@ -142,7 +148,6 @@ pub struct Session {
     close: Option<client::PeerClose>,
     close_delivery: Option<Box<client::Error>>,
     retiring: Option<Retiring>,
-    postponed: VecDeque<Received>,
     token: cache::Token,
     config: Config,
     binding: Binding,
@@ -175,10 +180,13 @@ impl Running {
         self.stop.send_replace(true);
     }
     pub async fn finish(&mut self, deadline: Instant) -> Result<Outcome, Error> {
-        let task = self.task.as_mut().ok_or(Error::Completed)?;
-        let result = timeout_at(deadline, task)
+        timeout_at(deadline, self.join())
             .await
-            .map_err(|_| Error::Timeout)?;
+            .map_err(|_| Error::Timeout)?
+    }
+    pub(super) async fn join(&mut self) -> Result<Outcome, Error> {
+        let task = self.task.as_mut().ok_or(Error::Completed)?;
+        let result = task.await;
         self.task = None;
         result.map_err(|_| Error::Task)
     }
@@ -200,35 +208,43 @@ impl runtime::Handle {
         recovered: Box<recovery::Recovered>,
         peer: Peer,
         token: cache::Token,
+        config: Config,
+        deadline: Instant,
+    ) -> Result<Running, Box<StartFailure>> {
+        let mut owner = Some(Start {
+            recovered,
+            peer,
+            token,
+        });
+        self.start_channel_reconnect_retained(&mut owner, config, deadline)
+            .map_err(|error| {
+                Box::new(StartFailure {
+                    error,
+                    start: owner.expect("rejected reconnect retains its inputs"),
+                })
+            })
+    }
+    pub fn start_channel_reconnect_retained(
+        &self,
+        owner: &mut Option<Start>,
         mut config: Config,
         deadline: Instant,
     ) -> Result<Running, Error> {
+        let start = owner.as_ref().ok_or(Error::Binding)?;
+        let recovered = &start.recovered;
+        let peer = &start.peer;
+        let executor = tokio::runtime::Handle::try_current().map_err(|_| Error::Stopped)?;
         if deadline <= Instant::now() {
             return Err(Error::Timeout);
         }
-        execution::weight(config.updates.execution).map_err(|_| Error::Configuration)?;
-        config
-            .updates
-            .authentication
-            .weight()
-            .map_err(|_| Error::Configuration)?;
-        config.updates.pin = config
-            .updates
-            .pin
-            .normalize()
-            .map_err(|_| Error::Configuration)?;
-        if [
-            config.page_blocks,
-            config.page_transactions,
-            config.page_results,
-            config.maximum_entries,
-            config.maximum_pages,
-            config.maximum_postponed,
-        ]
-        .iter()
-        .any(|n| *n == 0 || *n > 65536)
+        config = config.normalize()?;
+        if self.information.channel_cache.is_closed() {
+            return Err(Error::Cache(cache::Error::Closed));
+        }
+        if recovered.restored.inbox.events.len()
+            > config.maximum_postponed.min(super::inbox::MAILBOX)
         {
-            return Err(Error::Configuration);
+            return Err(Error::Capacity);
         }
         if !recovered.restored.owner.belongs_to(self)
             || !recovered
@@ -243,7 +259,7 @@ impl runtime::Handle {
             channel: recovered.restored.owner.id().channel,
         };
         let role = recovered.restored.options.role;
-        match (&peer, role, recovered.next) {
+        match (peer, role, recovered.next) {
             (Peer::Connect { config, .. }, Role::Initiator, recovery::Next::AwaitingConnect) => {
                 config.validate().map_err(Error::Opening)?
             }
@@ -265,6 +281,25 @@ impl runtime::Handle {
             .clone()
             .try_acquire_owned()
             .map_err(|_| Error::Capacity)?;
+        if let Some(registration) = &recovered.restored.reports.registration {
+            registration
+                .commands(
+                    recovered
+                        .restored
+                        .commands(config.updates.execution.state.max_input_bytes),
+                )
+                .map_err(Error::Registry)?;
+        }
+        let Start {
+            mut recovered,
+            peer,
+            token,
+        } = owner.take().expect("validated reconnect inputs");
+        recovered
+            .restored
+            .inbox
+            .events
+            .limit(config.maximum_postponed);
         Ok(Session {
             parent,
             importer,
@@ -278,7 +313,6 @@ impl runtime::Handle {
             close: None,
             close_delivery: None,
             retiring: None,
-            postponed: VecDeque::new(),
             token,
             config,
             binding,
@@ -297,7 +331,7 @@ impl runtime::Handle {
             live: None,
             slot: Arc::new(slot),
         }
-        .resume(deadline))
+        .spawn(executor, deadline))
     }
 }
 impl Session {
@@ -335,13 +369,17 @@ impl Session {
             return Err((Box::new(self), Error::Client(Box::new(error))));
         }
         let mut recovered = self.recovered.take().unwrap();
+        recovered.restored.inbox.retire_peers();
         recovered.restored.state = fetched.state;
         recovered.restored.options = options;
         Ok(recovered.restored)
     }
-    pub fn resume(mut self, deadline: Instant) -> Running {
+    pub fn resume(self, deadline: Instant) -> Running {
+        self.spawn(tokio::runtime::Handle::current(), deadline)
+    }
+    fn spawn(mut self, executor: tokio::runtime::Handle, deadline: Instant) -> Running {
         let (stop, mut stopped) = signal::channel(false);
-        let task = tokio::spawn(async move {
+        let task = executor.spawn(async move {
             let result = tokio::select! {
                 biased;
                 _ = stopped.changed() => Err(Error::Stopped),
@@ -351,6 +389,18 @@ impl Session {
                 Ok(()) => Outcome::Reconnected(Box::new(
                     self.live.take().expect("completed live channel"),
                 )),
+                Err(
+                    error @ (Error::Registry(super::registry::Error::Duplicate)
+                    | Error::ClientDisconnected),
+                ) => {
+                    let reason = if matches!(error, Error::ClientDisconnected) {
+                        client::ExitReason::Atom("client_disconnected".into())
+                    } else {
+                        client::ExitReason::Exception("badarg".into())
+                    };
+                    self.terminate(reason, deadline).await;
+                    Outcome::Failed(error)
+                }
                 Err(error) if self.live.is_none() && self.recovered.is_none() => {
                     Outcome::Failed(error)
                 }
@@ -493,7 +543,32 @@ impl Session {
                             }
                         }));
                     }
-                    let result = self.connecting.as_mut().unwrap().await;
+                    let name = self.waiting_state();
+                    if let Some(input) = self
+                        .recovered
+                        .as_mut()
+                        .unwrap()
+                        .restored
+                        .inbox
+                        .events
+                        .replay(name)
+                    {
+                        self.client_input(name, input, deadline).await?;
+                        continue;
+                    }
+                    let restored = &mut self.recovered.as_mut().unwrap().restored;
+                    let monitor = restored.reports.monitor();
+                    // Observe an attached client even if its receiver closed
+                    // before this select was first polled.
+                    let attached = restored.reports.client_id().is_some();
+                    let result = tokio::select! {
+                        input=restored.inbox.control.as_mut().expect("restored command owner").receiver.recv()=>{
+                            self.client_input(name,input.ok_or(Error::Stopped)?,deadline).await?;
+                            continue;
+                        },
+                        _=monitor.closed(),if attached=>return Err(Error::ClientDisconnected),
+                        result=self.connecting.as_mut().unwrap()=>result,
+                    };
                     self.connecting = None;
                     match result {
                         Ok((peer, first)) => {
@@ -624,6 +699,17 @@ impl Session {
                         )
                         .await
                         .map_err(|e| Error::Client(Box::new(e)))?;
+                    self.stage = Stage::Register;
+                }
+                Stage::Register => {
+                    let restored = &mut self.recovered.as_mut().unwrap().restored;
+                    if self.role == Role::Responder && !restored.registered {
+                        restored
+                            .reports
+                            .register_channel(self.binding.channel, restored.owner.id().account.0)
+                            .map_err(Error::Registry)?;
+                        restored.registered = true;
+                    }
                     self.stage = Stage::Watch;
                 }
                 Stage::Watch => {
@@ -744,7 +830,12 @@ impl Session {
                     if self.retiring.is_none() {
                         let transport = self.transport.take().ok_or(Error::Binding)?;
                         self.frame = None;
-                        self.postponed.clear();
+                        self.recovered
+                            .as_mut()
+                            .unwrap()
+                            .restored
+                            .inbox
+                            .retire_peers();
                         self.close = None;
                         self.retiring = Some(Box::pin(transport.shutdown()));
                     }
@@ -840,14 +931,30 @@ impl Session {
     }
     async fn receive(&mut self, deadline: Instant) -> Result<(), Error> {
         if self.frame.is_none() {
-            self.frame = Some(
-                self.transport
-                    .as_mut()
-                    .unwrap()
-                    .receive(deadline)
-                    .await
-                    .map_err(Error::Opening)?,
-            );
+            let name = self.waiting_state();
+            if let Some(input) = self
+                .recovered
+                .as_mut()
+                .unwrap()
+                .restored
+                .inbox
+                .events
+                .replay(name)
+            {
+                self.client_input(name, input, deadline).await?;
+                return Ok(());
+            }
+            let restored = &mut self.recovered.as_mut().unwrap().restored;
+            let monitor = restored.reports.monitor();
+            let attached = restored.reports.client_id().is_some();
+            self.frame = Some(tokio::select! {
+                input=restored.inbox.control.as_mut().expect("restored command owner").receiver.recv()=>{
+                    self.client_input(name,input.ok_or(Error::Stopped)?,deadline).await?;
+                    return Ok(());
+                },
+                _=monitor.closed(),if attached=>return Err(Error::ClientDisconnected),
+                result=self.transport.as_mut().unwrap().receive(deadline)=>result.map_err(Error::Opening)?,
+            });
         }
         let frame = self.frame.as_ref().unwrap();
         if frame.generation() != self.transport.as_ref().unwrap().sender().generation() {
@@ -899,10 +1006,15 @@ impl Session {
             }
             self.frame = None;
         } else {
-            if self.postponed.len() >= self.config.maximum_postponed {
-                return Err(Error::Capacity);
-            }
-            self.postponed.push_back(self.frame.take().unwrap());
+            let name = self.waiting_state();
+            self.recovered
+                .as_mut()
+                .unwrap()
+                .restored
+                .inbox
+                .events
+                .postpone(name, Input::Peer(self.frame.take().unwrap()))
+                .map_err(|_| Error::Capacity)?;
         }
         Ok(())
     }
@@ -979,7 +1091,7 @@ impl Session {
                 parameters,
                 depth,
                 recovered.restored.state.clone(),
-                std::mem::take(&mut self.postponed),
+                VecDeque::new(),
             )
             .map_err(Error::Opening)?;
         let exchange = Exchange::reestablished(accepted).map_err(|_| Error::Binding)?;
@@ -997,8 +1109,9 @@ impl Session {
         let mut live = Established {
             funding,
             reports: recovered.restored.reports,
-            inbox: Default::default(),
+            inbox: recovered.restored.inbox,
             continuation: None,
+            client_may_disconnect: false,
         }
         .updates(&self.parent, self.config.updates.clone())
         .map_err(|e| Error::Live(Box::new(e)))?;
@@ -1099,5 +1212,51 @@ impl Session {
                 .collect();
             self.entries.drain(..count);
         }
+    }
+}
+
+pub struct Start {
+    pub recovered: Box<recovery::Recovered>,
+    pub peer: Peer,
+    pub token: cache::Token,
+}
+pub struct StartFailure {
+    pub error: Error,
+    pub start: Start,
+}
+impl std::fmt::Debug for StartFailure {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ChannelReconnectStartFailure")
+            .field("error", &self.error)
+            .finish_non_exhaustive()
+    }
+}
+
+impl Config {
+    pub(super) fn normalize(mut self) -> Result<Self, Error> {
+        execution::weight(self.updates.execution).map_err(|_| Error::Configuration)?;
+        self.updates
+            .authentication
+            .weight()
+            .map_err(|_| Error::Configuration)?;
+        self.updates.pin = self
+            .updates
+            .pin
+            .normalize()
+            .map_err(|_| Error::Configuration)?;
+        if [
+            self.page_blocks,
+            self.page_transactions,
+            self.page_results,
+            self.maximum_entries,
+            self.maximum_pages,
+            self.maximum_postponed,
+        ]
+        .iter()
+        .any(|n| *n == 0 || *n > 65536)
+        {
+            return Err(Error::Configuration);
+        }
+        Ok(self)
     }
 }

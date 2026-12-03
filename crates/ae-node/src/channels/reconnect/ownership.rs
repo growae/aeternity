@@ -1,0 +1,28 @@
+use super::*;
+impl Session {
+    pub(in crate::channels) async fn terminate(
+        mut self,
+        reason: client::ExitReason,
+        deadline: Instant,
+    ) {
+        if let Some(live) = self.live.take() {
+            live.terminate(reason, deadline).await;
+            return;
+        }
+        // Retain the cache and transport while terminal client reports are
+        // delivered. Owned pending connection/send work is cancelled afterwards.
+        if let Some(recovered) = self.recovered.take() {
+            recovered.restored.terminate(reason, deadline).await;
+        }
+        self.connecting = None;
+        self.sending = None;
+        self.peer = None;
+        self.frame = None;
+        if let Some(transport) = self.transport.take() {
+            transport.shutdown().await;
+        }
+        if let Some(retiring) = self.retiring.take() {
+            retiring.await;
+        }
+    }
+}

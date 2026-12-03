@@ -54,6 +54,7 @@ impl Driver {
                 reports: self.reports,
                 inbox: self.inbox,
                 continuation: None,
+                client_may_disconnect: self.may_disconnect,
             }),
             Err(error) => {
                 let reason = match &error {

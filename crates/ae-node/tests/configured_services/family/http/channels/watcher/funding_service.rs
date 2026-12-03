@@ -847,7 +847,11 @@ async fn run(case: Case) {
                 // Owner retirement persists both recoverable states and starts
                 // the cache's independent close watch. That watch belongs to
                 // the node and must survive the channel sessions shutting down.
-                if !matches!(case, Case::Termination(termination::Case::Runtime)) {
+                if !matches!(
+                    case,
+                    Case::Termination(termination::Case::Runtime)
+                        | Case::Reconnect(reconnect::Case::Owned(reconnect::owned::Case::Shutdown))
+                ) {
                     let cached = handle
                         .channel_cache_status(channel, deadline())
                         .await

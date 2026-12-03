@@ -40,10 +40,21 @@ fn original_queries_pruning_and_log_control_match_seventeen_native_phases() {
         "../../tests/fixtures/erlang_channel_queries.json"
     ))
     .unwrap();
+    check(fixture, 374);
+}
+#[test]
+fn restored_queries_and_local_controls_match_both_original_handshake_states() {
+    let fixture: Value = serde_json::from_str(include_str!(
+        "../../tests/fixtures/erlang_channel_restored_queries.json"
+    ))
+    .unwrap();
+    check(fixture, 44);
+}
+fn check(fixture: Value, count: usize) {
     let a = public(&fixture["initiator"]);
     let b = public(&fixture["responder"]);
     let rows = fixture["cases"].as_array().unwrap();
-    assert_eq!(rows.len(), 374);
+    assert_eq!(rows.len(), count);
     for row in rows {
         let phase = row["phase"].as_str().unwrap();
         let name = row["request"].as_str().unwrap();

@@ -163,6 +163,7 @@ pub struct Established {
     pub reports: client::Session,
     pub(super) inbox: Inbox,
     pub(super) continuation: Option<super::update_service::Continuation>,
+    pub(super) client_may_disconnect: bool,
 }
 impl Established {
     pub fn pending_inputs(&self) -> usize {
@@ -185,6 +186,7 @@ impl Established {
             reports,
             inbox,
             continuation,
+            client_may_disconnect: _,
         } = self;
         // Delivery is bounded. Even a full/dead client must not prevent the
         // owned transport and watches from being retired after the attempt.

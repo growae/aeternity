@@ -229,6 +229,9 @@ impl Established {
     }
 }
 impl Session {
+    pub(super) fn client_may_disconnect(&self) -> bool {
+        self.established.client_may_disconnect
+    }
     pub fn pending_inputs(&self) -> usize {
         self.established.pending_inputs()
     }
