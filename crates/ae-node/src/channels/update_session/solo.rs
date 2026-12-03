@@ -129,6 +129,7 @@ impl Session {
             Phase::Submitting
                 | Phase::Committing
                 | Phase::Recovering
+                | Phase::Aborting
                 | Phase::HandlingChain
                 | Phase::Stopped
                 | Phase::MutualWork

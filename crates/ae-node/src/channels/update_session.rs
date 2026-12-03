@@ -17,6 +17,7 @@ use ae_types::{AccountPublicKey, Hash256, Unsigned};
 use std::sync::{Arc, Weak};
 use tokio::time::Instant;
 
+mod abort;
 pub(super) mod adjustment;
 mod chain;
 mod history;
@@ -30,6 +31,8 @@ pub use ae_channels::lifecycle::Stop;
 pub enum Error {
     PendingInput,
     Phase,
+    AbortNotAllowed,
+    AbortChannelMissing,
     Binding,
     Capacity,
     Timeout,
@@ -77,6 +80,7 @@ pub enum Phase {
     Committing,
     Submitting,
     Recovering,
+    Aborting,
     HandlingChain,
     Closing,
     Closed,
@@ -139,6 +143,7 @@ pub struct Session {
     leave: Option<leave::Pending>,
     reconnect: Option<reconnect::Pending>,
     recovery: Option<Recovery>,
+    abort: Option<abort::Pending>,
     chain_pending: Option<chain::Pending>,
     lifecycle: chain::Lifecycle,
     channel_closing: bool,
@@ -220,6 +225,7 @@ impl Established {
             leave: None,
             reconnect: None,
             recovery: None,
+            abort: None,
             chain_pending: None,
             lifecycle: chain::Lifecycle::Open,
             channel_closing: false,
@@ -346,6 +352,7 @@ impl Session {
                 | Phase::AdjustmentWork
                 | Phase::LeaveWork
                 | Phase::Reconnecting
+                | Phase::Aborting
         ) {
             return Err(Error::AlreadyAccepted);
         }
@@ -427,6 +434,9 @@ impl Session {
         self.channel
     }
     pub fn phase(&self) -> Phase {
+        if self.abort.is_some() {
+            return Phase::Aborting;
+        }
         if self.reconnect.is_some()
             || self
                 .established
@@ -1237,7 +1247,7 @@ impl Session {
         deadline: Instant,
     ) -> Result<(), Error> {
         self.check(deadline)?;
-        if self.phase() == Phase::Committing
+        if matches!(self.phase(), Phase::Committing | Phase::Aborting)
             || self
                 .adjustment
                 .as_ref()

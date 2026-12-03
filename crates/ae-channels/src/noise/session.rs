@@ -135,7 +135,7 @@ struct Shared {
     terminal: watch::Sender<Option<Error>>,
 }
 struct Command {
-    bytes: Zeroizing<Vec<u8>>,
+    bytes: Result<Zeroizing<Vec<u8>>, codec::Error>,
     deadline: Instant,
     reply: Option<oneshot::Sender<Result<(), Error>>>,
     _credits: OwnedSemaphorePermit,
@@ -170,6 +170,44 @@ impl Sender {
     // Fire-and-forget posting is explicit; dropping a Ticket instead cancels it.
     pub fn post(&self, message: &Message<'_>, deadline: Instant) -> Result<(), Error> {
         self.enqueue(message, deadline, None)
+    }
+    // A native logical cast can be accepted before its encoder fails. Queue
+    // that failure behind earlier sends; it must not bypass their writes or
+    // manufacture a successful transport receipt.
+    pub fn post_encoding_failure(
+        &self,
+        error: codec::Error,
+        deadline: Instant,
+    ) -> Result<(), Error> {
+        if !self.is_running() {
+            return Err(Error::Closed);
+        }
+        if Instant::now() >= deadline {
+            return Err(Error::Timeout);
+        }
+        let slot = self.queue.try_reserve().map_err(|e| match e {
+            mpsc::error::TrySendError::Full(_) => Error::Capacity,
+            mpsc::error::TrySendError::Closed(_) => Error::Closed,
+        })?;
+        let credits = self
+            .budget
+            .outgoing
+            .clone()
+            .try_acquire_many_owned(outgoing_cost(0) as u32)
+            .map_err(|_| Error::Capacity)?;
+        if !self.is_running() {
+            return Err(Error::Closed);
+        }
+        if Instant::now() >= deadline {
+            return Err(Error::Timeout);
+        }
+        slot.send(Command {
+            bytes: Err(error),
+            deadline,
+            reply: None,
+            _credits: credits,
+        });
+        Ok(())
     }
     fn enqueue(
         &self,
@@ -206,7 +244,7 @@ impl Sender {
             return Err(Error::Timeout);
         }
         slot.send(Command {
-            bytes,
+            bytes: Ok(bytes),
             deadline,
             reply,
             _credits: credits,

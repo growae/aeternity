@@ -1,0 +1,274 @@
+[
+  {
+    "tag": "deposit_error",
+    "channel": "0000000000000000000000000000000000000000000000000000000000000009",
+    "round": 2,
+    "code": 42,
+    "expected": {
+      "info": {
+        "round": 2,
+        "channel_id": "ch_3TfDZwKFS49DoVc6P6jsZWeAKYMjwBW5s4reCDtkPgCZjrbgfdzZXuoxc1Brwe",
+        "error_code": 42
+      },
+      "tag": "deposit_error",
+      "type": "send",
+      "time": "2023-11-14T22:13:21.000001Z"
+    }
+  },
+  {
+    "tag": "deposit_error",
+    "channel": "0000000000000000000000000000000000000000000000000000000000000009",
+    "round": 2,
+    "code": 2,
+    "expected": {
+      "info": {
+        "round": 2,
+        "channel_id": "ch_3TfDZwKFS49DoVc6P6jsZWeAKYMjwBW5s4reCDtkPgCZjrbgfdzZXuoxc1Brwe",
+        "error_code": 2
+      },
+      "tag": "deposit_error",
+      "type": "send",
+      "time": "2023-11-14T22:13:21.000001Z"
+    }
+  },
+  {
+    "tag": "deposit_error",
+    "channel": "0000000000000000000000000000000000000000000000000000000000000009",
+    "round": 2,
+    "code": {
+      "binary": "3432"
+    },
+    "expected": {
+      "info": {
+        "round": 2,
+        "channel_id": "ch_3TfDZwKFS49DoVc6P6jsZWeAKYMjwBW5s4reCDtkPgCZjrbgfdzZXuoxc1Brwe",
+        "error_code": "ba_YmFfTkRJQnprSHZlUf+z"
+      },
+      "tag": "deposit_error",
+      "type": "send",
+      "time": "2023-11-14T22:13:21.000001Z"
+    }
+  },
+  {
+    "tag": "deposit_error",
+    "channel": "0000000000000000000000000000000000000000000000000000000000000009",
+    "round": 2,
+    "code": {
+      "binary": "32"
+    },
+    "expected": {
+      "info": {
+        "round": 2,
+        "channel_id": "ch_3TfDZwKFS49DoVc6P6jsZWeAKYMjwBW5s4reCDtkPgCZjrbgfdzZXuoxc1Brwe",
+        "error_code": "ba_YmFfTWd3SUZ6Zz3vxtXb"
+      },
+      "tag": "deposit_error",
+      "type": "send",
+      "time": "2023-11-14T22:13:21.000001Z"
+    }
+  },
+  {
+    "tag": "withdraw_error",
+    "channel": "0000000000000000000000000000000000000000000000000000000000000009",
+    "round": 2,
+    "code": 42,
+    "expected": {
+      "info": {
+        "round": 2,
+        "channel_id": "ch_3TfDZwKFS49DoVc6P6jsZWeAKYMjwBW5s4reCDtkPgCZjrbgfdzZXuoxc1Brwe",
+        "error_code": 42
+      },
+      "tag": "withdraw_error",
+      "type": "send",
+      "time": "2023-11-14T22:13:21.000001Z"
+    }
+  },
+  {
+    "tag": "withdraw_error",
+    "channel": "0000000000000000000000000000000000000000000000000000000000000009",
+    "round": 2,
+    "code": 2,
+    "expected": {
+      "info": {
+        "round": 2,
+        "channel_id": "ch_3TfDZwKFS49DoVc6P6jsZWeAKYMjwBW5s4reCDtkPgCZjrbgfdzZXuoxc1Brwe",
+        "error_code": 2
+      },
+      "tag": "withdraw_error",
+      "type": "send",
+      "time": "2023-11-14T22:13:21.000001Z"
+    }
+  },
+  {
+    "tag": "withdraw_error",
+    "channel": "0000000000000000000000000000000000000000000000000000000000000009",
+    "round": 2,
+    "code": {
+      "binary": "3432"
+    },
+    "expected": {
+      "info": {
+        "round": 2,
+        "channel_id": "ch_3TfDZwKFS49DoVc6P6jsZWeAKYMjwBW5s4reCDtkPgCZjrbgfdzZXuoxc1Brwe",
+        "error_code": "ba_YmFfTkRJQnprSHZlUf+z"
+      },
+      "tag": "withdraw_error",
+      "type": "send",
+      "time": "2023-11-14T22:13:21.000001Z"
+    }
+  },
+  {
+    "tag": "withdraw_error",
+    "channel": "0000000000000000000000000000000000000000000000000000000000000009",
+    "round": 2,
+    "code": {
+      "binary": "32"
+    },
+    "expected": {
+      "info": {
+        "round": 2,
+        "channel_id": "ch_3TfDZwKFS49DoVc6P6jsZWeAKYMjwBW5s4reCDtkPgCZjrbgfdzZXuoxc1Brwe",
+        "error_code": "ba_YmFfTWd3SUZ6Zz3vxtXb"
+      },
+      "tag": "withdraw_error",
+      "type": "send",
+      "time": "2023-11-14T22:13:21.000001Z"
+    }
+  },
+  {
+    "tag": "shutdown_error",
+    "channel": "0000000000000000000000000000000000000000000000000000000000000009",
+    "round": 2,
+    "code": 42,
+    "expected": {
+      "info": {
+        "round": 2,
+        "channel_id": "ch_3TfDZwKFS49DoVc6P6jsZWeAKYMjwBW5s4reCDtkPgCZjrbgfdzZXuoxc1Brwe",
+        "error_code": 42
+      },
+      "tag": "shutdown_error",
+      "type": "send",
+      "time": "2023-11-14T22:13:21.000001Z"
+    }
+  },
+  {
+    "tag": "shutdown_error",
+    "channel": "0000000000000000000000000000000000000000000000000000000000000009",
+    "round": 2,
+    "code": 2,
+    "expected": {
+      "info": {
+        "round": 2,
+        "channel_id": "ch_3TfDZwKFS49DoVc6P6jsZWeAKYMjwBW5s4reCDtkPgCZjrbgfdzZXuoxc1Brwe",
+        "error_code": 2
+      },
+      "tag": "shutdown_error",
+      "type": "send",
+      "time": "2023-11-14T22:13:21.000001Z"
+    }
+  },
+  {
+    "tag": "shutdown_error",
+    "channel": "0000000000000000000000000000000000000000000000000000000000000009",
+    "round": 2,
+    "code": {
+      "binary": "3432"
+    },
+    "expected": {
+      "info": {
+        "round": 2,
+        "channel_id": "ch_3TfDZwKFS49DoVc6P6jsZWeAKYMjwBW5s4reCDtkPgCZjrbgfdzZXuoxc1Brwe",
+        "error_code": "ba_YmFfTkRJQnprSHZlUf+z"
+      },
+      "tag": "shutdown_error",
+      "type": "send",
+      "time": "2023-11-14T22:13:21.000001Z"
+    }
+  },
+  {
+    "tag": "shutdown_error",
+    "channel": "0000000000000000000000000000000000000000000000000000000000000009",
+    "round": 2,
+    "code": {
+      "binary": "32"
+    },
+    "expected": {
+      "info": {
+        "round": 2,
+        "channel_id": "ch_3TfDZwKFS49DoVc6P6jsZWeAKYMjwBW5s4reCDtkPgCZjrbgfdzZXuoxc1Brwe",
+        "error_code": "ba_YmFfTWd3SUZ6Zz3vxtXb"
+      },
+      "tag": "shutdown_error",
+      "type": "send",
+      "time": "2023-11-14T22:13:21.000001Z"
+    }
+  },
+  {
+    "tag": "update_error",
+    "channel": "0000000000000000000000000000000000000000000000000000000000000009",
+    "round": 2,
+    "code": 42,
+    "expected": {
+      "info": {
+        "round": 2,
+        "channel_id": "ch_3TfDZwKFS49DoVc6P6jsZWeAKYMjwBW5s4reCDtkPgCZjrbgfdzZXuoxc1Brwe",
+        "error_code": 42
+      },
+      "tag": "update_error",
+      "type": "send",
+      "time": "2023-11-14T22:13:21.000001Z"
+    }
+  },
+  {
+    "tag": "update_error",
+    "channel": "0000000000000000000000000000000000000000000000000000000000000009",
+    "round": 2,
+    "code": 2,
+    "expected": {
+      "info": {
+        "round": 2,
+        "channel_id": "ch_3TfDZwKFS49DoVc6P6jsZWeAKYMjwBW5s4reCDtkPgCZjrbgfdzZXuoxc1Brwe",
+        "error_code": 2
+      },
+      "tag": "update_error",
+      "type": "send",
+      "time": "2023-11-14T22:13:21.000001Z"
+    }
+  },
+  {
+    "tag": "update_error",
+    "channel": "0000000000000000000000000000000000000000000000000000000000000009",
+    "round": 2,
+    "code": {
+      "binary": "3432"
+    },
+    "expected": {
+      "info": {
+        "round": 2,
+        "channel_id": "ch_3TfDZwKFS49DoVc6P6jsZWeAKYMjwBW5s4reCDtkPgCZjrbgfdzZXuoxc1Brwe",
+        "error_code": "ba_YmFfTkRJQnprSHZlUf+z"
+      },
+      "tag": "update_error",
+      "type": "send",
+      "time": "2023-11-14T22:13:21.000001Z"
+    }
+  },
+  {
+    "tag": "update_error",
+    "channel": "0000000000000000000000000000000000000000000000000000000000000009",
+    "round": 2,
+    "code": {
+      "binary": "32"
+    },
+    "expected": {
+      "info": {
+        "round": 2,
+        "channel_id": "ch_3TfDZwKFS49DoVc6P6jsZWeAKYMjwBW5s4reCDtkPgCZjrbgfdzZXuoxc1Brwe",
+        "error_code": "ba_YmFfTWd3SUZ6Zz3vxtXb"
+      },
+      "tag": "update_error",
+      "type": "send",
+      "time": "2023-11-14T22:13:21.000001Z"
+    }
+  }
+]

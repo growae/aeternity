@@ -195,22 +195,33 @@ impl Session {
                 commands.query(query::Request::Poi(items), self.query_bytes, deadline)
             }
             (M::Signature, [A::Atom(name), signed]) => {
-                let Some(tag) = signing::Tag::ALL
+                let tag = signing::Tag::ALL
                     .into_iter()
-                    .find(|tag| tag.name() == *name)
-                else {
-                    return Err(Error::Unsupported(method));
-                };
+                    .find(|tag| tag.name() == *name);
                 match signed {
-                    A::Signed(tx) => commands.submit_signature(tag, *tx.clone(), deadline),
+                    A::Signed(tx) => commands.submit_signature(
+                        tag.ok_or(Error::Unsupported(method))?,
+                        *tx.clone(),
+                        deadline,
+                    ),
                     A::Tuple(parts) => match parts.as_slice() {
                         [A::Atom("error"), A::Json(Value::Number(code))] => {
                             let code = code
                                 .as_u64()
                                 .and_then(|n| u16::try_from(n).ok())
                                 .ok_or(Error::Unsupported(method))?;
-                            commands.reject_signature(tag, code, deadline)
+                            commands.abort_signature(
+                                tag,
+                                signing::abort::Code::Integer(code),
+                                deadline,
+                            )
                         }
+                        [A::Atom("error"), A::Json(Value::String(code))] => commands
+                            .abort_signature(
+                                tag,
+                                signing::abort::Code::Binary(Arc::from(code.as_bytes())),
+                                deadline,
+                            ),
                         _ => return Err(Error::Unsupported(method)),
                     },
                     _ => return Err(Error::Unsupported(method)),
@@ -495,6 +506,7 @@ fn command_error(error: CommandError) -> Outcome {
     }
     rejected(match error {
         CommandError::NotReady => "not_ready",
+        CommandError::NotAllowedNow => "not_allowed_now",
         CommandError::UnknownRequest => "unknown_request",
         CommandError::Query(query::Error::NotFound) => "not_found",
         CommandError::Query(query::Error::CallNotFound) => "call_not_found",

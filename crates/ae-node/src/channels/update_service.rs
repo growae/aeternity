@@ -63,6 +63,7 @@ pub enum Error {
 #[derive(Debug)]
 pub enum CommandError {
     NotReady,
+    NotAllowedNow,
     Capacity,
     Closed,
     Timeout,
@@ -142,6 +143,10 @@ pub(super) enum Kind {
     Rejection {
         tag: signing::Tag,
         code: u16,
+    },
+    Abort {
+        tag: Option<signing::Tag>,
+        code: signing::abort::Code,
     },
     Message {
         from: Option<Arc<[u8]>>,
@@ -465,6 +470,19 @@ impl Commands {
         deadline: Instant,
     ) -> Result<Ticket, CommandError> {
         self.command(Kind::Rejection { tag, code }, 512, deadline)
+    }
+    pub fn abort_signature(
+        &self,
+        tag: Option<signing::Tag>,
+        code: signing::abort::Code,
+        deadline: Instant,
+    ) -> Result<Ticket, CommandError> {
+        let weight = code
+            .bytes()
+            .checked_add(512)
+            .filter(|n| *n <= signing::MAX_BYTES)
+            .ok_or(CommandError::Capacity)?;
+        self.command(Kind::Abort { tag, code }, weight, deadline)
     }
 }
 #[derive(Clone)]
@@ -888,7 +906,9 @@ impl Driver {
                 self.rejection = None;
                 continue;
             }
+            let aborting = self.session.phase() == Phase::Aborting;
             let result = match self.session.phase() {
+                Phase::Aborting => self.session.resume_abort(self.deadline()).await,
                 Phase::HandlingChain => self.session.resume_chain(self.deadline()).await,
                 Phase::Submitting => self.session.resume_solo(self.deadline()).await,
                 Phase::LeaveWork => self.session.resume_leave(self.deadline()).await,
@@ -958,6 +978,7 @@ impl Driver {
                             | Phase::AdjustmentWork
                             | Phase::LeaveWork
                             | Phase::Reconnecting
+                            | Phase::Aborting
                     ) {
                         continue;
                     }
@@ -975,6 +996,11 @@ impl Driver {
                 }
                 Err(e) if retryable(&e) => {
                     tokio::time::sleep(Duration::from_millis(1)).await;
+                }
+                Err(_) if aborting && self.session.phase() != Phase::Aborting => {
+                    // A retained call failed after its caller's deadline. The
+                    // native catch keeps the original FSM data and operation.
+                    continue;
                 }
                 Err(e) => return Ok(Some(e)),
             }
@@ -1400,6 +1426,18 @@ impl Driver {
                                     .map_err(|e| CommandError::Round(Box::new(e)));
                                 Self::answer(command, result);
                             }
+                        }
+                        Kind::Abort { tag, code } => {
+                            let result = self
+                                .session
+                                .abort_signature(*tag, code.clone(), deadline)
+                                .await
+                                .map(|()| Reply::Done)
+                                .map_err(|error| match error {
+                                    round::Error::AbortNotAllowed => CommandError::NotAllowedNow,
+                                    error => CommandError::Round(Box::new(error)),
+                                });
+                            Self::answer(command, result);
                         }
                         Kind::Rejection { tag, code } => {
                             if matches!(

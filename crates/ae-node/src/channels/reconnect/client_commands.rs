@@ -91,6 +91,7 @@ impl Session {
         }
         let restored = &mut self.recovered.as_mut().unwrap().restored;
         let result = match &command.kind {
+            Kind::Abort { .. } => Err(CommandError::NotAllowedNow),
             Kind::Signature { .. } | Kind::Rejection { .. } => {
                 restored
                     .inbox

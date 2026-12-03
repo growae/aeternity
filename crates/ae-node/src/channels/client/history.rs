@@ -59,6 +59,11 @@ pub enum HistoryValue {
         tag: signing::Tag,
         code: u16,
     },
+    AbortError {
+        channel: [u8; 32],
+        round: num_bigint::BigInt,
+        code: signing::abort::Code,
+    },
     Report(Arc<Report<Payload>>),
     Peer(PeerMessage),
     UnboundMessage {
@@ -79,6 +84,31 @@ impl HistoryValue {
 pub(in crate::channels) struct Prepared(Window<Logged>);
 
 impl Session {
+    pub(in crate::channels) fn history_checkpoint(&self) -> Prepared {
+        Prepared(self.log.clone())
+    }
+    pub(in crate::channels) fn prepare_abort_error(
+        &self,
+        tag: &str,
+        channel: [u8; 32],
+        round: num_bigint::BigInt,
+        code: signing::abort::Code,
+    ) -> Result<Prepared, Error> {
+        let bytes = 320 + round.to_signed_bytes_be().len() + code.bytes();
+        if bytes > MESSAGE {
+            return Err(Error::Capacity);
+        }
+        self.prepare_history(
+            "snd",
+            tag,
+            HistoryValue::AbortError {
+                channel,
+                round,
+                code,
+            },
+            bytes,
+        )
+    }
     pub(in crate::channels) fn log_dropped_noise_connected(&mut self) -> Result<(), Error> {
         let prepared =
             self.prepare_history("drop", "unknown", HistoryValue::NoiseConnected, 256)?;

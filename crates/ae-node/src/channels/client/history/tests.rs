@@ -1,5 +1,50 @@
 use super::*;
 
+#[test]
+fn abort_error_history_preserves_native_integer_and_binary_codes() {
+    let rows: serde_json::Value = serde_json::from_str(include_str!(
+        "../../../../tests/fixtures/channel_abort_history.json"
+    ))
+    .unwrap();
+    let rows = rows.as_array().unwrap();
+    assert_eq!(rows.len(), 16);
+    for row in rows {
+        let code = if let Some(n) = row["code"].as_u64() {
+            signing::abort::Code::Integer(n as u16)
+        } else {
+            signing::abort::Code::Binary(
+                hex::decode(row["code"]["binary"].as_str().unwrap())
+                    .unwrap()
+                    .into(),
+            )
+        };
+        let logged = Logged {
+            bytes: 512,
+            entry: Entry {
+                operation: "snd".into(),
+                tag: row["tag"].as_str().unwrap().into(),
+                timestamp: (1700, 1, 1),
+                value: Arc::new(HistoryValue::AbortError {
+                    channel: hex::decode(row["channel"].as_str().unwrap())
+                        .unwrap()
+                        .try_into()
+                        .unwrap(),
+                    round: row["round"].as_i64().unwrap().into(),
+                    code,
+                }),
+            },
+        };
+        assert_eq!(
+            json::entry(&logged, &mut (64 << 20)).unwrap().unwrap(),
+            row["expected"]
+        );
+        assert!(matches!(
+            json::entry(&logged, &mut 0),
+            Err(json::FormatError::Capacity)
+        ));
+    }
+}
+
 #[tokio::test]
 async fn peer_and_event_history_remains_distinct_from_client_reports() {
     let (mut session, mut receiver) = Session::new(Policy::default(), None).unwrap();

@@ -17,6 +17,7 @@ use ae_storage::pool::worker;
 use ae_sync::chain;
 pub use pending::PeerEvent;
 pub(super) use pending::Pending;
+pub(super) use send::Outgoing;
 use std::{
     collections::VecDeque,
     sync::{Arc, Weak},

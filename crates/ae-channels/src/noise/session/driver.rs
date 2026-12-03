@@ -192,7 +192,7 @@ impl Driver {
             }
             return Err(Error::Timeout);
         }
-        let bytes = self.crypto.seal(&command.bytes)?;
+        let bytes = self.crypto.seal(&command.bytes?)?;
         self.writing = Some(Writing {
             header: (bytes.len() as u16).to_be_bytes(),
             bytes,

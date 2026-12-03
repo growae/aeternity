@@ -55,7 +55,7 @@ async fn report(socket: &mut Client, name: &str) -> Value {
     assert_eq!(report["params"]["data"]["info"], name, "{report}");
     report
 }
-async fn transfer(world: &mut World) -> Value {
+pub(super) async fn transfer(world: &mut World) -> Value {
     let from = api::encode(ApiType::AccountPubkey, payer().public_key().as_ref());
     let to = api::encode(ApiType::AccountPubkey, responder().public_key().as_ref());
     assert_eq!(
@@ -245,6 +245,14 @@ async fn solo_websocket_snapshot_stale_close_slash_and_delayed_settle_complete_a
     }
     // Native watcher history orders same-height microblocks by hash.
     mine(&h, Kind::Key).await;
+    let before_abort = state(&mut world.b).await;
+    assert_eq!(
+        request(&mut world.b, "channels.slash", json!({})).await["result"],
+        "ok"
+    );
+    candidate(&mut world.b, "channels.sign.slash_tx", 777, 1).await;
+    super::abort::abort(&mut world.b, "channels.slash_sign", json!(42)).await;
+    assert_eq!(state(&mut world.b).await, before_abort);
     assert_eq!(
         request(&mut world.b, "channels.slash", json!({})).await["result"],
         "ok"
@@ -263,6 +271,14 @@ async fn solo_websocket_snapshot_stale_close_slash_and_delayed_settle_complete_a
     for socket in [&mut world.a, &mut world.b] {
         report(socket, "solo_closing").await;
     }
+    let before_abort = state(&mut world.b).await;
+    assert_eq!(
+        request(&mut world.b, "channels.settle", json!({})).await["result"],
+        "ok"
+    );
+    candidate(&mut world.b, "channels.sign.settle_sign", 777, 2).await;
+    super::abort::abort(&mut world.b, "channels.settle_sign", json!("42")).await;
+    assert_eq!(state(&mut world.b).await, before_abort);
     assert_eq!(
         request(&mut world.b, "channels.settle", json!({})).await["result"],
         "ok"

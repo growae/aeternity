@@ -1,4 +1,6 @@
 use super::*;
+#[path = "funding_service/abort.rs"]
+mod abort;
 #[path = "funding_service/adjustment.rs"]
 mod adjustment;
 #[path = "funding_service/adjustment_flow.rs"]
@@ -92,6 +94,7 @@ fn sign(
 }
 #[derive(Clone, Copy)]
 enum Case {
+    Abort(abort::Case),
     Inbox(inbox::Case),
     RetainedStart,
     SignatureZero,
@@ -636,7 +639,8 @@ async fn run(case: Case) {
                 ));
                 let _ = responder.finish(deadline()).await;
             }
-            Case::Inbox(_)
+            Case::Abort(_)
+            | Case::Inbox(_)
             | Case::RetainedStart
             | Case::SignatureMailbox
             | Case::Termination(_)
@@ -788,7 +792,16 @@ async fn run(case: Case) {
                     assert_eq!(infos, vec!["own_funding_locked", "funding_locked", "open"]);
                 }
                 let channel = a.channel.id();
-                if matches!(case, Case::RetainedStart) {
+                if let Case::Abort(which) = case {
+                    abort::run(
+                        which,
+                        &handle,
+                        &database,
+                        &network,
+                        (a, b, a_client, b_client),
+                    )
+                    .await;
+                } else if matches!(case, Case::RetainedStart) {
                     retained_start::run(&handle, a, b, initiator.handle.clone(), signed).await;
                 } else if let Case::Inbox(which) = case {
                     inbox::run(

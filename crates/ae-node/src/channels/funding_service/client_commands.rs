@@ -71,6 +71,10 @@ impl Driver {
             return Ok(());
         }
         let state = early::State::from_name(name).ok_or(Error::Configuration)?;
+        if matches!(command.kind, Kind::Abort { .. }) {
+            command.answer(Err(ClientError::NotAllowedNow));
+            return Ok(());
+        }
         if let Kind::Unilateral { kind, .. } = &command.kind {
             // The funding owner has not committed a stable signed state yet.
             // In particular, do not postpone solo calls behind create signing.
@@ -287,6 +291,7 @@ impl Driver {
                 unreachable!("established client method")
             }
             Kind::Reattach { .. }
+            | Kind::Abort { .. }
             | Kind::Unilateral { .. }
             | Kind::Message { .. }
             | Kind::Query { .. }

@@ -1,0 +1,302 @@
+[
+  {
+    "signing": "create_tx",
+    "requested": "create_tx",
+    "action": null
+  },
+  {
+    "signing": "create_tx",
+    "requested": "update",
+    "action": null
+  },
+  {
+    "signing": "funding_created",
+    "requested": "funding_created",
+    "action": null
+  },
+  {
+    "signing": "funding_created",
+    "requested": "update",
+    "action": null
+  },
+  {
+    "signing": "deposit_tx",
+    "requested": "deposit_tx",
+    "action": "clear"
+  },
+  {
+    "signing": "deposit_tx",
+    "requested": "update",
+    "action": null
+  },
+  {
+    "signing": "deposit_created",
+    "requested": "deposit_created",
+    "action": "deposit_error"
+  },
+  {
+    "signing": "deposit_created",
+    "requested": "update",
+    "action": null
+  },
+  {
+    "signing": "withdraw_tx",
+    "requested": "withdraw_tx",
+    "action": "clear"
+  },
+  {
+    "signing": "withdraw_tx",
+    "requested": "update",
+    "action": null
+  },
+  {
+    "signing": "withdraw_created",
+    "requested": "withdraw_created",
+    "action": "withdraw_error"
+  },
+  {
+    "signing": "withdraw_created",
+    "requested": "update",
+    "action": null
+  },
+  {
+    "signing": "snapshot_solo_tx",
+    "requested": "snapshot_solo_tx",
+    "action": "clear"
+  },
+  {
+    "signing": "snapshot_solo_tx",
+    "requested": "update",
+    "action": null
+  },
+  {
+    "signing": "shutdown",
+    "requested": "shutdown",
+    "action": "clear"
+  },
+  {
+    "signing": "shutdown",
+    "requested": "update",
+    "action": null
+  },
+  {
+    "signing": "shutdown_ack",
+    "requested": "shutdown_ack",
+    "action": "shutdown_error"
+  },
+  {
+    "signing": "shutdown_ack",
+    "requested": "update",
+    "action": null
+  },
+  {
+    "signing": "update",
+    "requested": "update",
+    "action": "clear"
+  },
+  {
+    "signing": "update",
+    "requested": "close_solo_tx",
+    "action": null
+  },
+  {
+    "signing": "update_ack",
+    "requested": "update_ack",
+    "action": "update_error"
+  },
+  {
+    "signing": "update_ack",
+    "requested": "update",
+    "action": null
+  },
+  {
+    "signing": "slash_tx",
+    "requested": "slash_tx",
+    "action": "clear"
+  },
+  {
+    "signing": "slash_tx",
+    "requested": "update",
+    "action": null
+  },
+  {
+    "signing": "close_solo_tx",
+    "requested": "close_solo_tx",
+    "action": "clear"
+  },
+  {
+    "signing": "close_solo_tx",
+    "requested": "update",
+    "action": null
+  },
+  {
+    "signing": "settle_tx",
+    "requested": "settle_tx",
+    "action": "clear"
+  },
+  {
+    "signing": "settle_tx",
+    "requested": "update",
+    "action": null
+  },
+  {
+    "signing": "force_progress_tx",
+    "requested": "force_progress_tx",
+    "action": "clear"
+  },
+  {
+    "signing": "force_progress_tx",
+    "requested": "update",
+    "action": null
+  },
+  {
+    "signing": null,
+    "requested": "create_tx",
+    "action": null
+  },
+  {
+    "signing": null,
+    "requested": "update",
+    "action": null
+  },
+  {
+    "signing": null,
+    "requested": "funding_created",
+    "action": null
+  },
+  {
+    "signing": null,
+    "requested": "update",
+    "action": null
+  },
+  {
+    "signing": null,
+    "requested": "deposit_tx",
+    "action": null
+  },
+  {
+    "signing": null,
+    "requested": "update",
+    "action": null
+  },
+  {
+    "signing": null,
+    "requested": "deposit_created",
+    "action": null
+  },
+  {
+    "signing": null,
+    "requested": "update",
+    "action": null
+  },
+  {
+    "signing": null,
+    "requested": "withdraw_tx",
+    "action": null
+  },
+  {
+    "signing": null,
+    "requested": "update",
+    "action": null
+  },
+  {
+    "signing": null,
+    "requested": "withdraw_created",
+    "action": null
+  },
+  {
+    "signing": null,
+    "requested": "update",
+    "action": null
+  },
+  {
+    "signing": null,
+    "requested": "snapshot_solo_tx",
+    "action": null
+  },
+  {
+    "signing": null,
+    "requested": "update",
+    "action": null
+  },
+  {
+    "signing": null,
+    "requested": "shutdown",
+    "action": null
+  },
+  {
+    "signing": null,
+    "requested": "update",
+    "action": null
+  },
+  {
+    "signing": null,
+    "requested": "shutdown_ack",
+    "action": null
+  },
+  {
+    "signing": null,
+    "requested": "update",
+    "action": null
+  },
+  {
+    "signing": null,
+    "requested": "update",
+    "action": null
+  },
+  {
+    "signing": null,
+    "requested": "close_solo_tx",
+    "action": null
+  },
+  {
+    "signing": null,
+    "requested": "update_ack",
+    "action": null
+  },
+  {
+    "signing": null,
+    "requested": "update",
+    "action": null
+  },
+  {
+    "signing": null,
+    "requested": "slash_tx",
+    "action": null
+  },
+  {
+    "signing": null,
+    "requested": "update",
+    "action": null
+  },
+  {
+    "signing": null,
+    "requested": "close_solo_tx",
+    "action": null
+  },
+  {
+    "signing": null,
+    "requested": "update",
+    "action": null
+  },
+  {
+    "signing": null,
+    "requested": "settle_tx",
+    "action": null
+  },
+  {
+    "signing": null,
+    "requested": "update",
+    "action": null
+  },
+  {
+    "signing": null,
+    "requested": "force_progress_tx",
+    "action": null
+  },
+  {
+    "signing": null,
+    "requested": "update",
+    "action": null
+  }
+]

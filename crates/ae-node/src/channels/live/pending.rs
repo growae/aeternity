@@ -1,5 +1,5 @@
 use super::*;
-use crate::channels::{client, reconnect, update_session};
+use crate::channels::{reconnect, update_session};
 use ae_channels::{
     opening::{
         self,
@@ -16,7 +16,7 @@ pub(in crate::channels) struct Pending {
     pub connecting: Option<reconnect::Connecting>,
     pub listener: Option<Listener>,
     pub attaching: Option<reconnect::Connecting>,
-    pub outgoing: VecDeque<(client::PeerMessage, usize)>,
+    pub outgoing: VecDeque<(super::Outgoing, usize)>,
     pub outgoing_bytes: usize,
     pub noise_notice: bool,
     pub first: Option<session::Received>,

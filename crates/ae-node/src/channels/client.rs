@@ -836,6 +836,7 @@ pub(super) fn signed_payload(signed: &SignedTransaction<Transaction>) -> Result<
 }
 
 mod history;
+pub(in crate::channels) use history::Prepared;
 pub use history::{
     Direction, Event, FormatError as HistoryFormatError, HistoryValue, PeerMessage,
     Query as HistoryQuery, QueryError as HistoryQueryError, Snapshot as HistorySnapshot,

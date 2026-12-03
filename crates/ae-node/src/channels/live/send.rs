@@ -5,6 +5,18 @@ use crate::channels::{client, update_session};
 use ae_channels::codec;
 use update_session::Error;
 
+pub(in crate::channels) enum Outgoing {
+    Message(client::PeerMessage),
+    EncodingFailure(codec::Error),
+}
+impl Outgoing {
+    fn post(&self, sender: &session::Sender, deadline: Instant) -> Result<(), session::Error> {
+        match self {
+            Self::Message(message) => sender.post(&message.message()?, deadline),
+            Self::EncodingFailure(error) => sender.post_encoding_failure(*error, deadline),
+        }
+    }
+}
 impl Pending {
     pub(super) fn flush(
         &mut self,
@@ -12,7 +24,7 @@ impl Pending {
         deadline: Instant,
     ) -> Result<(), session::Error> {
         while let Some((message, bytes)) = self.outgoing.front() {
-            match sender.post(&message.message()?, deadline) {
+            match message.post(sender, deadline) {
                 Ok(()) => (),
                 Err(session::Error::Closed) => {
                     self.outgoing.clear();
@@ -64,10 +76,44 @@ impl Channel {
             }
             let message =
                 client::PeerMessage::new(message).map_err(|e| Error::Client(Box::new(e)))?;
-            pending.outgoing.push_back((message, bytes));
+            pending
+                .outgoing
+                .push_back((Outgoing::Message(message), bytes));
             pending.outgoing_bytes += bytes;
         }
         // An undefined session acknowledges the cast and retains no delivery.
+        Ok(())
+    }
+    pub(in crate::channels) fn post_encoding_failure(
+        &mut self,
+        error: codec::Error,
+        deadline: Instant,
+    ) -> Result<(), Error> {
+        if deadline <= Instant::now() {
+            return Err(Error::Timeout);
+        }
+        if let Some(sender) = self.sender() {
+            self.flush_sends(&sender, deadline)?;
+            return match sender.post_encoding_failure(error, deadline) {
+                Ok(()) | Err(session::Error::Closed) => Ok(()),
+                Err(error) => Err(Error::Peer(error)),
+            };
+        }
+        if let Some(pending) = &mut self.pending
+            && pending.role == Role::Initiator
+            && pending.connecting.is_some()
+        {
+            let bytes = 256;
+            if pending.outgoing.len() >= crate::channels::inbox::MAILBOX
+                || bytes > crate::channels::inbox::BYTES.saturating_sub(pending.outgoing_bytes)
+            {
+                return Err(Error::Capacity);
+            }
+            pending
+                .outgoing
+                .push_back((Outgoing::EncodingFailure(error), bytes));
+            pending.outgoing_bytes += bytes;
+        }
         Ok(())
     }
     // Some is an actual transport receipt. None is an acknowledged cast to an

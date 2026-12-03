@@ -114,7 +114,9 @@ impl Session {
                 return Err(E::Capacity);
             }
             outgoing.push_back((
-                client::PeerMessage::new(&frame).map_err(|e| E::Client(Box::new(e)))?,
+                super::super::live::Outgoing::Message(
+                    client::PeerMessage::new(&frame).map_err(|e| E::Client(Box::new(e)))?,
+                ),
                 bytes,
             ));
             outgoing_bytes += bytes;

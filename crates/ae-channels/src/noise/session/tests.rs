@@ -10,10 +10,69 @@ use std::{
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
     net::TcpSocket,
-    time::timeout,
+    time::{timeout, timeout_at},
 };
 
 const MEMORY: usize = 8 * 1024 * 1024;
+
+#[tokio::test]
+async fn logical_encoding_failure_preserves_fifo_and_releases_queued_credits() {
+    let (a, b) = pair(false).await;
+    let budget = Budget::new(MEMORY, MEMORY).unwrap();
+    let mut a = Session::spawn(
+        a,
+        budget.clone(),
+        Config {
+            queued_messages: 3,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let sender = a.sender();
+    let (mut socket, mut crypto, _) = b.into_parts().unwrap();
+    let error = codec::Error::Malformed;
+    assert_eq!(
+        sender.post_encoding_failure(error, Instant::now()),
+        Err(Error::Timeout)
+    );
+    assert_eq!(budget.available(), (MEMORY, MEMORY));
+    let first = sender
+        .try_send(&message(&[7; 32], b"before"), deadline())
+        .unwrap();
+    sender.post_encoding_failure(error, deadline()).unwrap();
+    let later = sender
+        .try_send(&message(&[7; 32], b"after"), deadline())
+        .unwrap();
+    assert_eq!(
+        sender.post_encoding_failure(error, deadline()),
+        Err(Error::Capacity)
+    );
+    first.wait().await.unwrap();
+    assert!(timeout_at(deadline(), a.receive()).await.unwrap().is_none());
+    assert_eq!(a.status(), Some(Error::Codec(error)));
+    assert_eq!(later.wait().await, Err(Error::Closed));
+    let raw = read_packet(&mut socket, &mut crypto).await;
+    assert_eq!(
+        raw,
+        message(&[7; 32], b"before")
+            .encode(Default::default())
+            .unwrap()
+    );
+    assert_eq!(
+        timeout_at(deadline(), socket.read_u8())
+            .await
+            .unwrap()
+            .unwrap_err()
+            .kind(),
+        std::io::ErrorKind::UnexpectedEof
+    );
+    assert_eq!(
+        sender.post_encoding_failure(error, deadline()),
+        Err(Error::Closed)
+    );
+    assert_eq!(a.shutdown().await, Error::Codec(error));
+    assert_eq!(budget.available(), (MEMORY, MEMORY));
+}
 fn deadline() -> Instant {
     Instant::now() + Duration::from_secs(5)
 }

@@ -491,6 +491,39 @@ pub(super) fn entry(logged: &Logged, work: &mut usize) -> Result<Option<Value>, 
             map([("tx_type", atom(tag.name())), ("tx", Term::Invalid)]).encode_info(),
         ),
         ("req", HistoryValue::Report(message)) => ("request", request(message)?.encode_info()),
+        (
+            "snd",
+            HistoryValue::AbortError {
+                channel,
+                round,
+                code,
+            },
+        ) => {
+            peer_work(
+                &codec::Message::UpdateError(codec::Rejected {
+                    channel_id: channel,
+                    round: round.clone(),
+                    error_code: 0.into(),
+                }),
+                work,
+            )?;
+            *work = work
+                .checked_sub(code.bytes().saturating_mul(8))
+                .ok_or(FormatError::Capacity)?;
+            let code = match code {
+                signing::abort::Code::Integer(n) => number(n),
+                signing::abort::Code::Binary(bytes) => binary(bytes),
+            };
+            (
+                "send",
+                map([
+                    ("channel_id", binary(channel)),
+                    ("round", number(round)),
+                    ("error_code", code),
+                ])
+                .encode_info(),
+            )
+        }
         ("snd", HistoryValue::UnboundMessage { from, to, info }) => {
             // Charge the same conversion work as a bound peer message; the
             // undefined channel atom needs no more work than this fixed ID.

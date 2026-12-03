@@ -79,6 +79,15 @@ async fn sign(
     both: bool,
 ) {
     let report = event(socket, method).await;
+    sign_report(socket, report, response, profile, both).await;
+}
+async fn sign_report(
+    socket: &mut Client,
+    report: Value,
+    response: &str,
+    profile: &ae_protocol::NetworkProfile,
+    both: bool,
+) {
     let bytes = api::decode_as(
         ApiType::Transaction,
         report["params"]["data"]["signed_tx"].as_str().unwrap(),
