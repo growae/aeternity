@@ -20,6 +20,9 @@ impl runtime::Handle {
         let genesis = *opening.negotiation().chain_hash();
         let owner = AccountPublicKey(opening.negotiation().parameters().initiator);
         let mut dependencies = Dependencies::new(self, genesis, limits, deadline)?;
+        // The native delegate encoding is selected before default_nonce, not
+        // from the later signing pin or any subsequent pricing observation.
+        let delegates = dependencies.current().await?.protocol;
         let nonce = if options.nonce.is_none() {
             Some(dependencies.nonce(owner).await?)
         } else {
@@ -28,10 +31,11 @@ impl runtime::Handle {
         let captured = dependencies
             .capture(updates::Block::Policy(policy.clone()), None)
             .await?;
-        let mut progress = funding::prepare_raw(
+        let mut progress = funding::prepare_raw_with_delegate_protocol(
             opening.negotiation(),
             options,
             &captured.context,
+            delegates,
             |_| nonce.ok_or(funding::Error::NonceUnavailable),
             limits.create,
         )
@@ -41,8 +45,12 @@ impl runtime::Handle {
             progress = match progress {
                 funding::CreateProgress::Complete(request) => return Ok(*request),
                 funding::CreateProgress::Price(pricing) => {
+                    let before = dependencies.current().await?;
                     let price = dependencies.pool_price().await?;
-                    pricing.resume(&price).map_err(Error::Create)?
+                    dependencies.current().await?;
+                    pricing
+                        .resume_at(&price, &before.height.into(), before.protocol)
+                        .map_err(Error::Create)?
                 }
             };
         }

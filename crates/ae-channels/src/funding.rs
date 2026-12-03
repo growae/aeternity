@@ -44,9 +44,9 @@ pub struct Options {
     pub gas_price: Option<Unsigned>,
 }
 
-// One explicitly supplied chain snapshot keeps this preparation deterministic.
-// Selecting/loading the pinned block and acquiring account/pool inputs belong
-// to the node owner; this module does not perform chain I/O.
+// Initial observations and the signing pin are explicit deterministic inputs.
+// Async owners supply fresh pricing observations to resume_at; fixed-context
+// callers may use resume. This module does not perform chain I/O.
 #[derive(Debug, Clone)]
 pub struct Context {
     pub current_height: Unsigned,
@@ -141,6 +141,7 @@ pub enum CreateProgress {
     Price(Box<CreatePricing>),
 }
 struct CreateBuilder {
+    delegate_protocol: Protocol,
     terms: opening::Terms,
     nonce: BigInt,
     state_hash: [u8; 32],
@@ -158,6 +159,25 @@ pub fn prepare_raw(
     negotiation: &opening::Negotiation,
     options: &RawOptions,
     context: &Context,
+    next_nonce: impl FnOnce(AccountPublicKey) -> Result<NextNonce, Error>,
+    limits: Limits,
+) -> Result<CreateProgress, Error> {
+    prepare_raw_with_delegate_protocol(
+        negotiation,
+        options,
+        context,
+        context.current_protocol,
+        next_nonce,
+        limits,
+    )
+}
+// create_tx_for_signing selects the delegate shape before nonce and pin reads.
+// Keep that observation separate from both the signing pin and later pricing.
+pub fn prepare_raw_with_delegate_protocol(
+    negotiation: &opening::Negotiation,
+    options: &RawOptions,
+    context: &Context,
+    delegate_protocol: Protocol,
     next_nonce: impl FnOnce(AccountPublicKey) -> Result<NextNonce, Error>,
     limits: Limits,
 ) -> Result<CreateProgress, Error> {
@@ -185,6 +205,7 @@ pub fn prepare_raw(
     }
     let state_hash = negotiation.ledger().hash().0;
     let builder = CreateBuilder {
+        delegate_protocol,
         terms,
         nonce,
         state_hash,
@@ -228,7 +249,7 @@ impl CreateBuilder {
                 responder_amount,
                 reserve: self.terms.channel_reserve.clone(),
                 lock_period: self.terms.lock_period.clone(),
-                delegates: if self.context.current_protocol < Protocol::Iris {
+                delegates: if self.delegate_protocol < Protocol::Iris {
                     CreateDelegates::Shared(vec![])
                 } else {
                     CreateDelegates::Separate {
@@ -262,26 +283,24 @@ impl CreateBuilder {
     }
 }
 impl CreatePricing {
-    pub fn resume(mut self, pool_price: &Unsigned) -> Result<CreateProgress, Error> {
-        let price = self.gas_price.clone().unwrap_or_else(|| {
-            number(pool_price).max(
-                self.builder
-                    .context
-                    .current_protocol
-                    .minimum_gas_price()
-                    .into(),
-            )
-        });
+    pub fn resume(self, pool_price: &Unsigned) -> Result<CreateProgress, Error> {
+        let height = self.builder.context.current_height.clone();
+        let protocol = self.builder.context.current_protocol;
+        self.resume_at(pool_price, &height, protocol)
+    }
+    pub fn resume_at(
+        mut self,
+        pool_price: &Unsigned,
+        height: &Unsigned,
+        protocol: Protocol,
+    ) -> Result<CreateProgress, Error> {
+        self.builder.limits.check(height)?;
+        let price = self
+            .gas_price
+            .clone()
+            .unwrap_or_else(|| number(pool_price).max(protocol.minimum_gas_price().into()));
         raw::check(&price, self.builder.limits)?;
-        let fee = self
-            .candidate
-            .view()
-            .pricing(
-                &self.builder.context.current_height,
-                self.builder.context.current_protocol,
-            )
-            .fee_gas
-            * price;
+        let fee = self.candidate.view().pricing(height, protocol).fee_gas * price;
         if fee <= number(self.candidate.view().fee()) {
             let transaction = match self.preset {
                 Some(tx) if tx.view().fee() > self.candidate.view().fee() => tx,

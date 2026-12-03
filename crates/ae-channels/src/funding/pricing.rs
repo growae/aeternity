@@ -47,17 +47,26 @@ pub(crate) fn prepare(
     })))
 }
 impl Pricing {
-    pub fn resume(mut self, pool_price: &Unsigned) -> Result<Progress, Error> {
-        let price = self.gas_price.clone().unwrap_or_else(|| {
-            number(pool_price).max(self.context.current_protocol.minimum_gas_price().into())
-        });
+    pub fn resume(self, pool_price: &Unsigned) -> Result<Progress, Error> {
+        let height = self.context.current_height.clone();
+        let protocol = self.context.current_protocol;
+        self.resume_at(pool_price, &height, protocol)
+    }
+    // min_tx_fee observes the top header anew for each constructed candidate,
+    // before reading the pool. A fixed-context caller can still use resume.
+    pub fn resume_at(
+        mut self,
+        pool_price: &Unsigned,
+        height: &Unsigned,
+        protocol: Protocol,
+    ) -> Result<Progress, Error> {
+        self.limits.check(height)?;
+        let price = self
+            .gas_price
+            .clone()
+            .unwrap_or_else(|| number(pool_price).max(protocol.minimum_gas_price().into()));
         raw::check(&price, self.limits)?;
-        let fee = self
-            .candidate
-            .view()
-            .pricing(&self.context.current_height, self.context.current_protocol)
-            .fee_gas
-            * price;
+        let fee = self.candidate.view().pricing(height, protocol).fee_gas * price;
         if fee <= number(self.candidate.view().fee()) {
             return Ok(Progress::Complete(Box::new(match self.preset {
                 Some(tx) if tx.view().fee() > self.candidate.view().fee() => tx,
@@ -73,7 +82,7 @@ impl Pricing {
             return Err(Error::WrongPhase);
         };
         // These constructors change only fee between iterations. Force progress
-        // also rewrites its update gas price and uses its separate pricing path.
+        // executes its original call again through a separate preparation path.
         let tx = ChannelTransaction::new(
             old.operation().clone(),
             old.nonce().clone(),

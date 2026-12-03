@@ -220,10 +220,17 @@ impl Dependencies {
             progress = match progress {
                 funding::pricing::Progress::Complete(tx) => return Ok(*tx),
                 funding::pricing::Progress::Price(pricing) => {
+                    let before = self.current().await?;
                     let value = self.pool_price().await?;
-                    self.work(move || pricing.resume(&value))
-                        .await?
-                        .map_err(Error::Create)?
+                    // Native also reads the top for its fee-gas divisor after
+                    // the pool reply, even though plain transactions do not use
+                    // the resulting update gas price. Preserve read failures.
+                    self.current().await?;
+                    self.work(move || {
+                        pricing.resume_at(&value, &before.height.into(), before.protocol)
+                    })
+                    .await?
+                    .map_err(Error::Create)?
                 }
             };
         }

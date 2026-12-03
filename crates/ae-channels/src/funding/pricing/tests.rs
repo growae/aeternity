@@ -3,6 +3,7 @@ use crate::{adjustment, mutual, unilateral};
 use ae_execution::channels::state::{Signed, State};
 use ae_tx::CanonicalTransaction;
 use serde_json::{Value, json};
+mod context;
 
 fn key(n: u8) -> AccountPublicKey {
     let mut key = [0; 32];
