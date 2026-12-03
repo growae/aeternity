@@ -82,6 +82,7 @@ async fn admin_mutations_preserve_native_reentry_force_and_confirmed_transaction
         }
         assert_eq!(pool.info().submitted, before + 4);
         let generation = h.commands().map(|c| c.number);
+        let production = h.pow().unwrap().status().production_starts;
         workers
             .restart(
                 ae_sync::runtime::workers::Child::Admission,
@@ -91,7 +92,7 @@ async fn admin_mutations_preserve_native_reentry_force_and_confirmed_transaction
             .wait()
             .await
             .unwrap();
-        ready(&mut h).await;
+        after_admission_restart(&mut h, production).await;
         let old_count = pool.info().submitted;
         assert!(pool.delete(tx.hash()).is_err());
         assert_eq!(read(&path, &["delete", &hash]).await, deleted);

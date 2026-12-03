@@ -92,6 +92,12 @@ pub struct Connecting {
     data: Negotiation,
 }
 impl Connecting {
+    pub fn participants(&self) -> ([u8; 32], [u8; 32]) {
+        (
+            self.data.parameters.initiator,
+            self.data.parameters.responder,
+        )
+    }
     pub fn new(
         setup: Setup,
         admission: &admission::Admission,

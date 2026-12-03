@@ -59,6 +59,11 @@ pub enum HistoryValue {
     },
     Report(Arc<Report<Payload>>),
     Peer(PeerMessage),
+    UnboundMessage {
+        from: Arc<[u8]>,
+        to: Arc<[u8]>,
+        info: Arc<[u8]>,
+    },
     Event(Event),
 }
 impl HistoryValue {
@@ -72,6 +77,21 @@ impl HistoryValue {
 pub(in crate::channels) struct Prepared(Window<Logged>);
 
 impl Session {
+    pub(in crate::channels) fn prepare_unbound_message(
+        &self,
+        from: Arc<[u8]>,
+        to: Arc<[u8]>,
+        info: Arc<[u8]>,
+    ) -> Result<Prepared, Error> {
+        self.check_owner()?;
+        let weight = from.len() + to.len() + info.len() + 256;
+        self.prepare_history(
+            "snd",
+            "inband_msg",
+            HistoryValue::UnboundMessage { from, to, info },
+            weight,
+        )
+    }
     pub(super) fn prepare_reattachment(&self, request: Reattachment) -> Result<Prepared, Error> {
         self.prepare_history(
             "rcv",

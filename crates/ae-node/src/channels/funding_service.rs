@@ -73,6 +73,7 @@ pub enum CommandError {
 
 #[derive(Clone)]
 pub struct Config {
+    pub message_forwarding: bool,
     pub create: core::RawOptions,
     pub pin: core::pin::Policy,
     pub reports: ae_channels::client::Policy,
@@ -85,6 +86,7 @@ pub struct Config {
 impl Default for Config {
     fn default() -> Self {
         Self {
+            message_forwarding: false,
             create: Default::default(),
             pin: Default::default(),
             reports: Default::default(),
@@ -279,6 +281,7 @@ impl runtime::Handle {
             return Err(Error::Configuration);
         }
         let role = opening.role();
+        let participants = opening.participants();
         config.reports = ae_channels::client::Policy::normalize(
             role,
             config.reports.flags,
@@ -324,6 +327,10 @@ impl runtime::Handle {
             may_disconnect: false,
             client_down: false,
             opening_ledger: None,
+            participants,
+            opening_sender: None,
+            opening_channel: None,
+            unbound_message: false,
 
             clock: Default::default(),
         };
@@ -372,6 +379,10 @@ struct Driver {
     may_disconnect: bool,
     client_down: bool,
     opening_ledger: Option<Arc<ae_execution::channels::state::State>>,
+    participants: Option<([u8; 32], [u8; 32])>,
+    opening_sender: Option<ae_channels::noise::session::Sender>,
+    opening_channel: Option<[u8; 32]>,
+    unbound_message: bool,
 
     clock: timers::Clock,
 }
@@ -688,6 +699,7 @@ impl Driver {
                             .map_err(|e| Error::Client(Box::new(e)))?;
                         self.reports.commit_history(logged);
                     }
+                    (_, codec::Message::Inband { .. }) => (),
                     _ => self.postpone(phase, Input::Peer(frame))?,
                 },
                 Input::Event(_) => unreachable!("funding input"),
@@ -862,6 +874,18 @@ impl Driver {
                     return Err(Error::UnexpectedChainChange);
                 }
                 Input::Peer(frame) | Input::Event(funding::Event::Peer(frame)) => {
+                    if matches!(
+                        frame.message().map_err(Error::Codec)?,
+                        codec::Message::Inband { .. }
+                    ) {
+                        if phase == Phase::Signed {
+                            self.incoming_message(funding.exchange(), &frame).await?;
+                        }
+                        funding
+                            .client_event()
+                            .map_err(|e| Error::Funding(Box::new(e)))?;
+                        continue;
+                    }
                     if let codec::Message::FundingLocked {
                         temporary_channel_id,
                         channel_id,

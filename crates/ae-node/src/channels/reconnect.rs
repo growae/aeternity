@@ -171,6 +171,8 @@ pub struct Session {
     timeout_state: Option<&'static str>,
     timeout_logged: bool,
     command: Option<super::update_service::Command>,
+    pending_messages: VecDeque<super::message::Outgoing>,
+    inband_notice: Option<ae_channels::inband::Notice>,
     validated: Option<reestablish::Validated>,
     watcher: Option<watcher::Client>,
     checkpoint: Option<watcher::Checkpoint>,
@@ -355,6 +357,8 @@ impl runtime::Handle {
             timeout_state: None,
             timeout_logged: false,
             command: None,
+            pending_messages: VecDeque::new(),
+            inband_notice: None,
             validated: None,
             watcher: None,
             checkpoint: None,
@@ -928,6 +932,15 @@ impl Session {
         .await
     }
     async fn send(&mut self, deadline: Instant) -> Result<(), Error> {
+        // The completed connection is already in Send. If posting hits a
+        // local limit, a retained Session retries only its unsent tail here.
+        super::message::flush(
+            &mut self.pending_messages,
+            &self.transport.as_ref().unwrap().sender(),
+            &self.binding.channel,
+            deadline,
+        )
+        .map_err(Error::Peer)?;
         if self.sending.is_none() {
             let recovered = self.recovered.as_ref().unwrap();
             let raw = recovered
@@ -1011,16 +1024,37 @@ impl Session {
             } else {
                 (recovered.channel.responder, recovered.channel.initiator)
             };
-            if let Ok(notice) = ae_channels::inband::incoming(
-                recovered.restored.reports.connected(),
-                &self.binding.channel,
-                channel_id,
-                &me.0,
-                &other.0,
-                from,
-                to,
-                self.config.forwarding,
-            ) {
+            let notice = self.inband_notice.or_else(|| {
+                ae_channels::inband::incoming(
+                    recovered.restored.reports.connected(),
+                    &self.binding.channel,
+                    channel_id,
+                    &me.0,
+                    &other.0,
+                    from,
+                    to,
+                    self.config.forwarding,
+                )
+                .ok()
+            });
+            if let Some(notice) = notice {
+                if self.inband_notice.is_none() {
+                    let logged = recovered
+                        .restored
+                        .reports
+                        .prepare_peer(
+                            client::Direction::Received,
+                            &codec::Message::Inband {
+                                channel_id,
+                                from,
+                                to,
+                                info,
+                            },
+                        )
+                        .map_err(|e| Error::Client(Box::new(e)))?;
+                    recovered.restored.reports.commit_history(logged);
+                    self.inband_notice = Some(notice);
+                }
                 let payload = client::Payload::Message {
                     from: Arc::from(from),
                     to: Arc::from(to),
@@ -1034,6 +1068,7 @@ impl Session {
                     .map_err(|e| Error::Client(Box::new(e)))?;
             }
             self.frame = None;
+            self.inband_notice = None;
         } else {
             let name = self.waiting_state();
             self.recovered

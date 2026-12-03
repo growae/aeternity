@@ -174,6 +174,22 @@ impl Commands {
             call_bytes,
         }
     }
+    pub fn message(
+        &self,
+        from: Option<Arc<[u8]>>,
+        to: Arc<[u8]>,
+        info: Arc<[u8]>,
+        deadline: Instant,
+    ) -> Result<Ticket, CommandError> {
+        if info.len() > codec::MAX_INBAND_MESSAGE
+            || to.len() > 255
+            || from.as_ref().is_some_and(|x| x.len() > 255)
+        {
+            return Err(CommandError::Capacity);
+        }
+        let weight = 512 + 2 * (info.len() + to.len() + from.as_ref().map_or(0, |x| x.len()));
+        self.command(Kind::Message { from, to, info }, weight, deadline)
+    }
     pub fn reconnect_client(
         &self,
         attachment: client::Attachment,
@@ -414,22 +430,6 @@ impl Handle {
     }
     pub fn status(&self) -> Status {
         self.status.borrow().clone()
-    }
-    pub fn message(
-        &self,
-        from: Option<Arc<[u8]>>,
-        to: Arc<[u8]>,
-        info: Arc<[u8]>,
-        deadline: Instant,
-    ) -> Result<Ticket, CommandError> {
-        if info.len() > codec::MAX_INBAND_MESSAGE
-            || to.len() > 255
-            || from.as_ref().is_some_and(|x| x.len() > 255)
-        {
-            return Err(CommandError::Capacity);
-        }
-        let weight = 512 + 2 * (info.len() + to.len() + from.as_ref().map_or(0, |x| x.len()));
-        self.command(Kind::Message { from, to, info }, weight, deadline)
     }
     pub fn handoff(&self, deadline: Instant) -> Result<Ticket, CommandError> {
         self.command(Kind::Handoff, 512, deadline)

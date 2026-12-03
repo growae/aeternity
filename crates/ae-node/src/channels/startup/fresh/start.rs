@@ -268,6 +268,7 @@ pub(in crate::channels::startup) fn configure(
     config.funding.pin = pin.clone();
     config.updates.updates.pin = pin;
     config.updates.message_forwarding = values.get("msg_forwarding") == Some(&Value::atom("true"));
+    config.funding.message_forwarding = config.updates.message_forwarding;
     Ok(config)
 }
 fn host(value: &Value) -> Result<String, StartError> {

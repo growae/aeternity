@@ -44,6 +44,20 @@ pub(super) enum Start {
     Opening(Request),
 }
 impl Start {
+    pub(super) fn participants(&self) -> Option<([u8; 32], [u8; 32])> {
+        Some(match self {
+            Self::Accepted(opening) => {
+                let p = opening.negotiation().parameters();
+                (p.initiator, p.responder)
+            }
+            Self::Opening(Request::Connect(c)) => {
+                (c.setup.terms.initiator, c.setup.terms.responder)
+            }
+            Self::Opening(Request::AdmittedConnect(c)) => c.connecting.participants(),
+            Self::Opening(Request::FreshConnect(c)) => c.connecting.participants(),
+            Self::Opening(Request::Accept(_)) => return None,
+        })
+    }
     pub(super) fn role(&self) -> Role {
         match self {
             Self::Accepted(opening) => opening.role(),
@@ -498,7 +512,14 @@ impl Driver {
         );
         owned.connecting = None;
         let pending = owned.pending.as_mut().expect("connected opening");
+        // Native Noise queues casts during connect. A fresh FSM has no
+        // channel ID yet, so that queued message fails encoding on connect.
+        if self.unbound_message {
+            return Err(Error::PeerClosed);
+        }
         let sender = pending.sender();
+        self.opening_sender = Some(sender.clone());
+        self.opening_channel = Some(temporary);
         self.sent_opening(&sender, &pending.open(temporary).map_err(Error::Opening)?)?;
         self.arm_opening(State::Initialized)
     }

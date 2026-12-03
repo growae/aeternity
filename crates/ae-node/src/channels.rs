@@ -26,6 +26,7 @@ pub mod watcher;
 
 mod inbox;
 mod initialization;
+mod message;
 mod run_limit;
 
 pub mod registry;

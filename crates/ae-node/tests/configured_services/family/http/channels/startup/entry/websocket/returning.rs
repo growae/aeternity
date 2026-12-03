@@ -1,5 +1,7 @@
 use super::*;
 use ae_channels::noise::Role;
+#[path = "returning/messages.rs"]
+mod messages;
 
 struct World {
     _lab: Lab,
@@ -62,6 +64,9 @@ async fn ping(socket: &mut Client) {
 }
 impl World {
     async fn new(keep: bool) -> Self {
+        Self::with_options(keep, "").await
+    }
+    async fn with_options(keep: bool, options: &str) -> Self {
         let lab = Lab::new();
         let (mut running, profile, _) = launch_mode(&lab, true).await;
         let reserved = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -73,7 +78,7 @@ impl World {
             .unwrap()[4]
             .status()
             .address;
-        let extra = format!("&keep_running={keep}");
+        let extra = format!("&keep_running={keep}{options}");
         let mut b = connect(address, &query_string("responder", port, &extra)).await;
         let b_token = token(&next(&mut b).await);
         let mut a = connect(address, &query_string("initiator", port, &extra)).await;
@@ -245,6 +250,7 @@ async fn configured_live_reconnect_authenticates_takeover_retains_jobs_and_prese
     .await;
     assert_eq!(token(&next(&mut world.a).await), world.a_token);
     assert_eq!(h.channels().unwrap().jobs.active, 1);
+    messages::exchange(&mut world).await;
     world.update().await;
     world.stop().await;
 }
@@ -293,6 +299,7 @@ async fn configured_cached_reestablishment_rotates_tokens_uses_cached_ports_and_
     assert_eq!(next(&mut denied).await["error"]["data"][0]["code"], 1016);
     closed(&mut denied).await;
     assert_eq!(h.channels().unwrap().jobs.active, 0);
+    messages::exchange(&mut world).await;
     world.update().await;
     world.leave().await;
     // Once the anonymous initiator retires, its cache is available again;

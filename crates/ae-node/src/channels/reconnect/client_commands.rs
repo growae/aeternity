@@ -46,6 +46,46 @@ impl Session {
             return Ok(());
         }
         let deadline = command.deadline.min(deadline);
+        if let Kind::Message { from, to, info } = &command.kind {
+            let recovered = self.recovered.as_mut().unwrap();
+            let (me, other) = if self.role == Role::Initiator {
+                (recovered.channel.initiator.0, recovered.channel.responder.0)
+            } else {
+                (recovered.channel.responder.0, recovered.channel.initiator.0)
+            };
+            let sender = self.transport.as_ref().map(|t| t.sender());
+            let queue = sender.is_none() && self.role == Role::Initiator;
+            let result = if queue && self.pending_messages.len() >= super::super::inbox::MAILBOX {
+                Err(CommandError::Capacity)
+            } else {
+                super::super::message::Outgoing::new(
+                    &me,
+                    &other,
+                    from.as_ref(),
+                    to,
+                    info,
+                    self.config.forwarding,
+                )
+                .and_then(|message| {
+                    message.send(
+                        &mut recovered.restored.reports,
+                        Some(&self.binding.channel),
+                        sender.as_ref(),
+                        deadline,
+                    )?;
+                    if queue {
+                        self.pending_messages.push_back(message);
+                    }
+                    Ok(Reply::Done)
+                })
+                .map_err(|e| CommandError::Round(Box::new(e)))
+            };
+            // A responder without an attached Noise session sends a cast to
+            // undefined in the reference: it logs and acknowledges, but does
+            // not retain that message for a future peer.
+            self.command.take().unwrap().answer(result);
+            return Ok(());
+        }
         let restored = &mut self.recovered.as_mut().unwrap().restored;
         let result = match &command.kind {
             Kind::Signature { .. } | Kind::Rejection { .. } => {
@@ -109,9 +149,10 @@ impl Session {
                 }
             }
             // These constructors require an established update Handle.
-            Kind::Message { .. } | Kind::Unilateral { .. } | Kind::Attach(_) | Kind::Handoff => {
+            Kind::Unilateral { .. } | Kind::Attach(_) | Kind::Handoff => {
                 return Err(Error::Binding);
             }
+            Kind::Message { .. } => unreachable!(),
         };
         self.command.take().unwrap().answer(result);
         Ok(())

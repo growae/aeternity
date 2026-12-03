@@ -5,6 +5,61 @@ use crate::channels::{
 };
 use ae_channels::client::early;
 impl Driver {
+    pub(super) async fn incoming_message(
+        &mut self,
+        exchange: &Exchange,
+        frame: &Received,
+    ) -> Result<(), Error> {
+        let codec::Message::Inband {
+            channel_id,
+            from,
+            to,
+            info,
+        } = frame.message().map_err(Error::Codec)?
+        else {
+            return Err(Error::Configuration);
+        };
+        let p = exchange.opening().negotiation().parameters();
+        let (me, other) = if self.role == Role::Initiator {
+            (p.initiator, p.responder)
+        } else {
+            (p.responder, p.initiator)
+        };
+        let channel = exchange.channel().ok_or(Error::Configuration)?;
+        if let Ok(notice) = ae_channels::inband::incoming(
+            self.reports.connected(),
+            &channel,
+            channel_id,
+            &me,
+            &other,
+            from,
+            to,
+            self.config.message_forwarding,
+        ) {
+            let logged = self
+                .reports
+                .prepare_peer(
+                    client::Direction::Received,
+                    &frame.message().map_err(Error::Codec)?,
+                )
+                .map_err(|e| Error::Client(Box::new(e)))?;
+            self.reports.commit_history(logged);
+            self.reports
+                .report(
+                    "message",
+                    client::Payload::Message {
+                        from: Arc::from(from),
+                        to: Arc::from(to),
+                        info: Arc::from(info),
+                    },
+                    Some(notice.name().into()),
+                    self.deadline(),
+                )
+                .await
+                .map_err(|e| Error::Client(Box::new(e)))?;
+        }
+        Ok(())
+    }
     pub(super) async fn client_command(
         &mut self,
         name: &'static str,
@@ -16,6 +71,59 @@ impl Driver {
             return Ok(());
         }
         let state = early::State::from_name(name).ok_or(Error::Configuration)?;
+        if let Kind::Message { from, to, info } = &command.kind {
+            if state == early::State::AwaitingOpen {
+                command.answer(Err(ClientError::NotReady));
+                return Ok(());
+            }
+            let (participants, channel, sender) = if let Some(exchange) = exchange.as_ref() {
+                let p = exchange.opening().negotiation().parameters();
+                let channel = if state == early::State::Signed {
+                    exchange.channel()
+                } else {
+                    exchange.opening().negotiation().temporary_id()
+                };
+                (
+                    (p.initiator, p.responder),
+                    channel,
+                    Some(exchange.opening().sender()),
+                )
+            } else {
+                (
+                    self.participants.ok_or(Error::Configuration)?,
+                    self.opening_channel,
+                    self.opening_sender.clone(),
+                )
+            };
+            let (me, other) = if self.role == Role::Initiator {
+                participants
+            } else {
+                (participants.1, participants.0)
+            };
+            let result = super::super::message::Outgoing::new(
+                &me,
+                &other,
+                from.as_ref(),
+                to,
+                info,
+                self.config.message_forwarding,
+            )
+            .and_then(|message| {
+                message.send(
+                    &mut self.reports,
+                    channel.as_ref(),
+                    sender.as_ref(),
+                    command.deadline,
+                )
+            })
+            .map(|()| Reply::Done)
+            .map_err(|e| ClientError::Round(Box::new(e)));
+            if result.is_ok() && channel.is_none() {
+                self.unbound_message = true;
+            }
+            command.answer(result);
+            return Ok(());
+        }
         if let Kind::Reattach { attachment, token } = &command.kind {
             let result = self
                 .reports
@@ -160,10 +268,11 @@ impl Driver {
             | Kind::Leave => early::Call::Transition,
             // These constructors are only on an established Handle, which is
             // published after funding transfers ownership of this receiver.
-            Kind::Message { .. } | Kind::Unilateral { .. } | Kind::Attach(_) | Kind::Handoff => {
+            Kind::Unilateral { .. } | Kind::Attach(_) | Kind::Handoff => {
                 unreachable!("established client method")
             }
             Kind::Reattach { .. }
+            | Kind::Message { .. }
             | Kind::Query { .. }
             | Kind::PruneCalls
             | Kind::LogKeep(_)

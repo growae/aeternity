@@ -489,6 +489,29 @@ pub(super) fn entry(logged: &Logged, work: &mut usize) -> Result<Option<Value>, 
             map([("tx_type", atom(tag.name())), ("tx", Term::Invalid)]).encode_info(),
         ),
         ("req", HistoryValue::Report(message)) => ("request", request(message)?.encode_info()),
+        ("snd", HistoryValue::UnboundMessage { from, to, info }) => {
+            // Charge the same conversion work as a bound peer message; the
+            // undefined channel atom needs no more work than this fixed ID.
+            peer_work(
+                &codec::Message::Inband {
+                    channel_id: &[0; 32],
+                    from,
+                    to,
+                    info,
+                },
+                work,
+            )?;
+            (
+                "send",
+                map([
+                    ("channel_id", atom("undefined")),
+                    ("from", binary(from)),
+                    ("to", binary(to)),
+                    ("info", binary(info)),
+                ])
+                .encode_info(),
+            )
+        }
         ("snd" | "rcv", HistoryValue::Peer(message)) => (
             if logged.entry.operation == "snd" {
                 "send"

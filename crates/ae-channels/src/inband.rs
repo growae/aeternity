@@ -1,6 +1,46 @@
 // aesc_fsm check_inband_msg / handle_call_(inband_msg), aeternity fa2a6d7.
 // Copyright (c) Aeternity developers. ISC: repository LICENSE.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct InvalidPayload;
+
+// aesc_fsm:inband_msg converts JSON-decoded iodata before calling the FSM.
+// Strings are UTF-8 binaries; only list elements may be integer bytes.
+pub fn json_payload(value: &serde_json::Value) -> Result<Vec<u8>, InvalidPayload> {
+    use serde_json::Value;
+    if !matches!(value, Value::String(_) | Value::Array(_)) {
+        return Err(InvalidPayload);
+    }
+    let mut output = Vec::new();
+    let mut stack = vec![std::slice::from_ref(value).iter()];
+    while let Some(items) = stack.last_mut() {
+        match items.next() {
+            None => {
+                stack.pop();
+            }
+            Some(Value::Array(items)) => stack.push(items.iter()),
+            Some(Value::String(text)) => {
+                if text.len() > crate::codec::MAX_INBAND_MESSAGE - output.len() {
+                    return Err(InvalidPayload);
+                }
+                output.extend_from_slice(text.as_bytes());
+            }
+            Some(Value::Number(n)) => {
+                let byte = n
+                    .as_u64()
+                    .and_then(|n| u8::try_from(n).ok())
+                    .ok_or(InvalidPayload)?;
+                if output.len() == crate::codec::MAX_INBAND_MESSAGE {
+                    return Err(InvalidPayload);
+                }
+                output.push(byte);
+            }
+            _ => return Err(InvalidPayload),
+        }
+    }
+    Ok(output)
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Error {
     Disconnected,
     Channel,
@@ -79,6 +119,45 @@ pub fn outgoing(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn native_json_iodata_and_payload_limits_match_public_fsm_wrapper() {
+        use serde_json::json;
+        let fixture: serde_json::Value = serde_json::from_str(include_str!(
+            "../tests/fixtures/erlang_channel_messages.json"
+        ))
+        .unwrap();
+        for row in fixture["payloads"].as_array().unwrap() {
+            let input = match row["name"].as_str().unwrap() {
+                "text" => json!("hello"),
+                "unicode" => json!("hé"),
+                "empty" => json!([]),
+                "nested" => json!(["a", [0, 255, [98]], "z"]),
+                "integer" => json!(65),
+                "float" => json!(1.0),
+                "map" => json!({"a":1}),
+                "null" => json!(null),
+                "boolean" => json!(true),
+                "negative" => json!([-1]),
+                "wide" => json!([256]),
+                "float_byte" => json!([1.0]),
+                "max" => json!("a".repeat(65000)),
+                "over" => json!("a".repeat(65001)),
+                _ => panic!("unknown case"),
+            };
+            match json_payload(&input) {
+                Ok(bytes) => {
+                    assert_eq!(row["result"], "ok", "{row}");
+                    assert_eq!(row["output"]["bytes"], bytes.len());
+                    assert_eq!(
+                        row["output"]["sha256"],
+                        hex::encode(ae_crypto::sha256(&bytes).0)
+                    );
+                }
+                Err(_) => assert_eq!(row["result"], json!(["error", "invalid_request"]), "{row}"),
+            }
+        }
+        assert_eq!(fixture["payloads"].as_array().unwrap().len(), 14);
+    }
     fn key(n: u64) -> [u8; 32] {
         let mut k = [0; 32];
         k[24..].copy_from_slice(&n.to_be_bytes());

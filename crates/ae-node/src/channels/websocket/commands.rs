@@ -131,6 +131,17 @@ impl Session {
                 commands.history(query, deadline)
             }
             (M::PruneCalls, []) => commands.prune_local_calls(deadline),
+            (M::Message, [from, to, A::Json(info)]) => {
+                let Ok(info) = ae_channels::inband::json_payload(info) else {
+                    return Ok(rejected("invalid_request"));
+                };
+                let from = if matches!(from, A::Atom("me")) {
+                    None
+                } else {
+                    Some(Arc::from(key(from)?.as_slice()))
+                };
+                commands.message(from, Arc::from(key(to)?.as_slice()), info.into(), deadline)
+            }
             (M::Leave, []) => commands.leave(deadline),
             (M::Balances, [A::List(accounts)]) => {
                 let accounts = accounts
