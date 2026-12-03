@@ -6,7 +6,7 @@ use ae_channels::{funding, signing, unilateral as core};
 use ae_execution::channels::state::State;
 use ae_types::AccountPublicKey;
 use std::sync::Arc;
-use tokio::time::{Instant, timeout_at};
+use tokio::time::Instant;
 
 #[derive(Clone)]
 pub struct Input<O = Options> {
@@ -64,42 +64,42 @@ impl runtime::Handle {
             .options
             .validate_ttl(limits.create)
             .map_err(|e| Error::Prepare(core::Error::Funding(e)))?;
-        let parent = self.clone().without_http();
-        let importer = parent
-            .importer()
-            .ok_or(Error::Node(watch::Error::Unavailable))?;
-        let expected = Arc::downgrade(&importer);
-        watch::live(&parent, &expected).map_err(Error::Node)?;
-        let captured = parent
-            .capture_channel_inputs(
-                inputs::Capture {
-                    genesis,
-                    owner: input.account,
-                    need_nonce: input.kind.needs_raw_nonce(&input.options),
-                    need_price: input.options.pricing.fee.is_none()
-                        && input.options.pricing.gas_price.is_none(),
-                    block: input.block,
-                    channel: matches!(input.kind, Kind::CloseSolo | Kind::SnapshotSolo)
-                        .then_some(input.channel),
-                },
-                limits,
-                deadline,
+        let mut dependencies =
+            inputs::Dependencies::new(self, genesis, limits, deadline).map_err(Error::Inputs)?;
+        let mut nonces = Vec::new();
+        if input.options.pricing.nonce.is_none() {
+            nonces.push(
+                dependencies
+                    .nonce(input.account)
+                    .await
+                    .map_err(Error::Inputs)?,
+            );
+        }
+        let captured = dependencies
+            .capture(
+                input.block,
+                matches!(input.kind, Kind::CloseSolo | Kind::SnapshotSolo).then_some(input.channel),
             )
             .await
             .map_err(Error::Inputs)?;
-        // Proof construction/serialization runs off the async reactor. State
-        // objects entering the session already carry bounded tree inputs.
-        let work = timeout_at(deadline, importer.service_work_wait(64 << 20))
-            .await
-            .map_err(|_| Error::Timeout)?
-            .map_err(|e| Error::Node(watch::Error::Importer(e)))?;
-        let pending = work
-            .submit(move || {
-                if deadline <= Instant::now() {
-                    return Err(Error::Timeout);
-                }
-                let prepared = core::prepare_raw(
-                    input.kind,
+        // Native inner slash/settle defaults perform another real lookup after
+        // the pinned environment is loaded; its result is discarded, errors are not.
+        if matches!(input.kind, Kind::Slash | Kind::Settle) {
+            nonces.push(
+                dependencies
+                    .nonce(input.account)
+                    .await
+                    .map_err(Error::Inputs)?,
+            );
+        }
+        let kind = input.kind;
+        let context = captured.context;
+        let start_context = context.clone();
+        let progress = dependencies
+            .work(move || {
+                let mut nonces = nonces.into_iter();
+                core::start_raw(
+                    kind,
                     core::Input {
                         channel: input.channel,
                         account: input.account,
@@ -108,29 +108,27 @@ impl runtime::Handle {
                         onchain_round: captured.onchain_round.as_ref(),
                     },
                     &input.options,
-                    &captured.context,
-                    |_| {
-                        captured
-                            .nonce
-                            .clone()
-                            .ok_or(funding::Error::NonceUnavailable)
-                    },
+                    &start_context,
+                    |_| nonces.next().ok_or(funding::Error::NonceUnavailable),
                     limits.create,
                 )
-                .map_err(Error::Prepare)?;
-                if deadline <= Instant::now() {
-                    return Err(Error::Timeout);
-                }
-                signing::Request::new(input.kind.tag(), &prepared.signed, &[], prepared.block_hash)
+            })
+            .await
+            .map_err(Error::Inputs)?
+            .map_err(Error::Prepare)?;
+        let transaction = dependencies.price(progress).await.map_err(|e| match e {
+            inputs::Error::Create(e) => Error::Prepare(core::Error::Funding(e)),
+            other => Error::Inputs(other),
+        })?;
+        dependencies
+            .work(move || {
+                let prepared =
+                    core::finish(transaction, &context, limits.create).map_err(Error::Prepare)?;
+                signing::Request::new(kind.tag(), &prepared.signed, &[], prepared.block_hash)
                     .map_err(Error::Signing)
             })
-            .map_err(|e| Error::Node(watch::Error::Importer(e)))?;
-        let result = timeout_at(deadline, pending.wait())
             .await
-            .map_err(|_| Error::Timeout)?
-            .map_err(|e| Error::Node(watch::Error::Importer(e)))?;
-        watch::live(&parent, &expected).map_err(Error::Node)?;
-        result
+            .map_err(Error::Inputs)?
     }
 }
 impl<O> Input<O> {

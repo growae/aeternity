@@ -12,6 +12,7 @@ use num_bigint::{BigInt, Sign};
 pub mod depth;
 pub mod exchange;
 pub mod pin;
+pub mod pricing;
 pub(crate) mod raw;
 pub use raw::RawOptions;
 

@@ -7,7 +7,7 @@ use ae_execution::channels::state::State;
 use ae_tx::channels::Update;
 use ae_types::{AccountPublicKey, Hash256, Unsigned};
 use std::sync::Arc;
-use tokio::time::{Instant, timeout_at};
+use tokio::time::Instant;
 
 #[derive(Clone)]
 pub struct Input<O = Options> {
@@ -91,25 +91,21 @@ impl runtime::Handle {
             .validate_ttl(Default::default())
             .map_err(|e| Error::Prepare(core::Error::Funding(e)))?;
         let parent = self.clone().without_http();
-        let importer = parent
-            .importer()
-            .ok_or(Error::Node(watch::Error::Unavailable))?;
-        let expected = Arc::downgrade(&importer);
-        watch::live(&parent, &expected).map_err(Error::Node)?;
-        let captured = parent
-            .capture_channel_inputs(
-                inputs::Capture {
-                    genesis,
-                    owner: input.account,
-                    need_nonce: input.options.pricing.nonce.is_none(),
-                    need_price: input.options.pricing.fee.is_none()
-                        && input.options.pricing.gas_price.is_none(),
-                    block: input.block,
-                    channel: None,
-                },
-                Default::default(),
-                deadline,
+        let mut dependencies =
+            inputs::Dependencies::new(&parent, genesis, Default::default(), deadline)
+                .map_err(Error::Inputs)?;
+        let nonce = if input.options.pricing.nonce.is_none() {
+            Some(
+                dependencies
+                    .nonce(input.account)
+                    .await
+                    .map_err(Error::Inputs)?,
             )
+        } else {
+            None
+        };
+        let captured = dependencies
+            .capture(input.block, None)
             .await
             .map_err(Error::Inputs)?;
         let mut changes = Vec::with_capacity(input.metadata.len() + 1);
@@ -151,50 +147,41 @@ impl runtime::Handle {
         else {
             return Err(Error::Prepare(core::Error::Candidate));
         };
-        let work = timeout_at(deadline, importer.service_work_wait(64 << 20))
-            .await
-            .map_err(|_| Error::Timeout)?
-            .map_err(|e| Error::Node(watch::Error::Importer(e)))?;
-        let pending = work
-            .submit(move || {
-                if deadline <= Instant::now() {
-                    return Err(Error::Timeout);
-                }
-                let prepared = core::prepare_raw(
+        let context = captured.context;
+        let start_context = context.clone();
+        let kind = input.kind;
+        let progress = dependencies
+            .work(move || {
+                core::start_raw(
                     core::Input {
-                        kind: input.kind,
+                        kind,
                         channel: input.channel,
                         account: input.account,
                         amount: &input.amount,
                         candidate: &candidate,
                     },
                     &input.options,
-                    &captured.context,
-                    |_| captured.nonce.ok_or(funding::Error::NonceUnavailable),
+                    &start_context,
+                    |_| nonce.ok_or(funding::Error::NonceUnavailable),
                     Default::default(),
                 )
-                .map_err(Error::Prepare)?;
-                if deadline <= Instant::now() {
-                    return Err(Error::Timeout);
-                }
-                signing::Request::new(
-                    input.kind.tag(),
-                    &prepared.signed,
-                    &changes,
-                    prepared.block_hash,
-                )
-                .map_err(Error::Signing)
             })
-            .map_err(|e| Error::Node(watch::Error::Importer(e)))?;
-        let result = timeout_at(deadline, pending.wait())
             .await
-            .map_err(|_| Error::Timeout)?
-            .map_err(|e| Error::Node(watch::Error::Importer(e)))?;
-        watch::live(&parent, &expected).map_err(Error::Node)?;
-        if deadline <= Instant::now() {
-            return Err(Error::Timeout);
-        }
-        result
+            .map_err(Error::Inputs)?
+            .map_err(Error::Prepare)?;
+        let transaction = dependencies.price(progress).await.map_err(|e| match e {
+            inputs::Error::Create(e) => Error::Prepare(core::Error::Funding(e)),
+            other => Error::Inputs(other),
+        })?;
+        dependencies
+            .work(move || {
+                let prepared = core::finish(transaction, &context, Default::default())
+                    .map_err(Error::Prepare)?;
+                signing::Request::new(kind.tag(), &prepared.signed, &changes, prepared.block_hash)
+                    .map_err(Error::Signing)
+            })
+            .await
+            .map_err(Error::Inputs)?
     }
 }
 

@@ -69,40 +69,27 @@ impl runtime::Handle {
             .options
             .validate_ttl(Default::default())
             .map_err(|e| Error::Prepare(core::Error::Funding(e)))?;
-        let parent = self.clone().without_http();
-        let importer = parent
-            .importer()
-            .ok_or(Error::Node(watch::Error::Unavailable))?;
-        let expected = Arc::downgrade(&importer);
-        watch::live(&parent, &expected).map_err(Error::Node)?;
-        let captured = parent
-            .capture_channel_inputs(
-                inputs::Capture {
-                    genesis,
-                    owner: input.account,
-                    need_nonce: input.options.pricing.nonce.is_none(),
-                    need_price: input.options.pricing.fee.is_none()
-                        && input.options.pricing.gas_price.is_none(),
-                    block: input.block,
-                    channel: None,
-                },
-                limits,
-                deadline,
-            )
+        let mut dependencies =
+            inputs::Dependencies::new(self, genesis, limits, deadline).map_err(Error::Inputs)?;
+        let mut nonces = Vec::new();
+        if input.options.pricing.nonce.is_none() {
+            nonces.push(
+                dependencies
+                    .nonce(input.account)
+                    .await
+                    .map_err(Error::Inputs)?,
+            );
+        }
+        let captured = dependencies
+            .capture(input.block, None)
             .await
             .map_err(Error::Inputs)?;
-        // State reads and serialization run off the async reactor. State
-        // objects entering the session already carry bounded tree inputs.
-        let work = timeout_at(deadline, importer.service_work_wait(64 << 20))
-            .await
-            .map_err(|_| Error::Timeout)?
-            .map_err(|e| Error::Node(watch::Error::Importer(e)))?;
-        let pending = work
-            .submit(move || {
-                if deadline <= Instant::now() {
-                    return Err(Error::Timeout);
-                }
-                let prepared = core::prepare_raw(
+        let context = captured.context;
+        let start_context = context.clone();
+        let progress = dependencies
+            .work(move || {
+                let mut nonces = nonces.into_iter();
+                core::start_raw(
                     core::Input {
                         channel: input.channel,
                         account: input.account,
@@ -110,14 +97,22 @@ impl runtime::Handle {
                         state: &input.state,
                     },
                     &input.options,
-                    &captured.context,
-                    |_| captured.nonce.ok_or(funding::Error::NonceUnavailable),
+                    &start_context,
+                    |_| nonces.next().ok_or(funding::Error::NonceUnavailable),
                     limits.create,
                 )
-                .map_err(Error::Prepare)?;
-                if deadline <= Instant::now() {
-                    return Err(Error::Timeout);
-                }
+            })
+            .await
+            .map_err(Error::Inputs)?
+            .map_err(Error::Prepare)?;
+        let transaction = dependencies.price(progress).await.map_err(|e| match e {
+            inputs::Error::Create(e) => Error::Prepare(core::Error::Funding(e)),
+            other => Error::Inputs(other),
+        })?;
+        dependencies
+            .work(move || {
+                let prepared =
+                    core::finish(transaction, &context, limits.create).map_err(Error::Prepare)?;
                 signing::Request::new(
                     signing::Tag::Shutdown,
                     &prepared.signed,
@@ -126,13 +121,8 @@ impl runtime::Handle {
                 )
                 .map_err(Error::Signing)
             })
-            .map_err(|e| Error::Node(watch::Error::Importer(e)))?;
-        let result = timeout_at(deadline, pending.wait())
             .await
-            .map_err(|_| Error::Timeout)?
-            .map_err(|e| Error::Node(watch::Error::Importer(e)))?;
-        watch::live(&parent, &expected).map_err(Error::Node)?;
-        result
+            .map_err(Error::Inputs)?
     }
 }
 

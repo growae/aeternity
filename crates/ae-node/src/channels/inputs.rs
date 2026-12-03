@@ -11,6 +11,9 @@ use std::sync::Arc;
 use tokio::time::{Instant, timeout_at};
 
 mod create;
+mod dependencies;
+pub(super) use dependencies::Dependencies;
+use dependencies::{check_pool, pool};
 
 #[derive(Debug)]
 pub enum Error {

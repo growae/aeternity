@@ -17,6 +17,8 @@ mod inbox;
 mod leave;
 #[path = "funding_service/mutual.rs"]
 mod mutual;
+#[path = "funding_service/onchain_inputs.rs"]
+mod onchain_inputs;
 #[path = "funding_service/opening_service.rs"]
 mod opening_service;
 #[path = "funding_service/reconnect.rs"]
@@ -116,6 +118,7 @@ enum Case {
     ClosedZombie,
     UnilateralPreparation,
     AdjustmentPreparation,
+    OnchainInputs,
     ReestablishChecks,
     RecoveryReplay,
     RecoveryHalf(bool),
@@ -660,6 +663,7 @@ async fn run(case: Case) {
             | Case::RecoveryReplay
             | Case::Reconnect(_)
             | Case::Retained(_)
+            | Case::OnchainInputs
             | Case::AdjustmentPreparation
             | Case::Leave(_)
             | Case::AdjustmentFlow
@@ -835,6 +839,10 @@ async fn run(case: Case) {
                 } else if matches!(case, Case::FundingHistoryBackpressure) {
                     a.shutdown().await;
                     b.shutdown().await;
+                } else if matches!(case, Case::OnchainInputs) {
+                    let (a, b) =
+                        updates::run(&handle, &network, a, b, &mut a_client, &mut b_client).await;
+                    onchain_inputs::run(&handle, a, b).await;
                 } else if matches!(case, Case::AdjustmentPreparation) {
                     adjustment::run(&handle, &database, &network, a, b).await;
                 } else if matches!(case, Case::ReestablishChecks) {

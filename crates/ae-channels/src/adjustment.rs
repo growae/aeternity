@@ -99,6 +99,17 @@ pub fn prepare_raw(
     next_nonce: impl FnOnce(AccountPublicKey) -> Result<funding::NextNonce, funding::Error>,
     limits: funding::Limits,
 ) -> Result<Prepared, Error> {
+    let progress = start_raw(input, options, context, next_nonce, limits)?;
+    let transaction = funding::pricing::resolve(progress, &context.minimum_miner_gas_price)?;
+    finish(transaction, context, limits)
+}
+pub fn start_raw(
+    input: Input<'_>,
+    options: &RawOptions,
+    context: &funding::Context,
+    next_nonce: impl FnOnce(AccountPublicKey) -> Result<funding::NextNonce, funding::Error>,
+    limits: funding::Limits,
+) -> Result<funding::pricing::Progress, Error> {
     let ttl = options.ttl(&context.current_height, limits)?;
     let nonce = match &options.pricing.nonce {
         Some(n) => {
@@ -137,7 +148,7 @@ pub fn prepare_raw(
         .map_err(|_| Error::Candidate)?;
     let round = candidate.nonce();
     limits.check(round)?;
-    let transaction = funding::raw::priced(&options.pricing, context, limits, |fee| {
+    let progress = funding::pricing::prepare(&options.pricing, context, limits, |fee| {
         let fee = funding::raw::unsigned(&fee, "fee")?;
         let nonce = funding::raw::unsigned(&nonce, "nonce")?;
         let operation = match input.kind {
@@ -169,6 +180,14 @@ pub fn prepare_raw(
         }
         Ok(Transaction::new(TransactionLeaf::Channel(Box::new(tx))))
     })?;
+    Ok(progress)
+}
+pub fn finish(
+    transaction: Transaction,
+    context: &funding::Context,
+    limits: funding::Limits,
+) -> Result<Prepared, Error> {
+    funding::check_fee(&transaction, context)?;
     let signed = Signed::new(transaction, vec![]);
     if signed.encode().len() > limits.transaction_bytes {
         return Err(funding::Error::Capacity.into());

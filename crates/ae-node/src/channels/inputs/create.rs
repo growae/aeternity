@@ -1,32 +1,5 @@
 use super::*;
 
-fn pool<'a>(
-    parent: &runtime::Handle,
-    source: &'a mut Option<worker::Client>,
-) -> Result<&'a worker::Client, Error> {
-    if source.is_none() {
-        *source = Some(
-            parent
-                .worker_bindings()
-                .and_then(|b| b.admission.current())
-                .ok_or(Error::Node(watch::Error::Unavailable))?
-                .client,
-        );
-    }
-    check_pool(parent, source)?;
-    Ok(source.as_ref().unwrap())
-}
-fn check_pool(parent: &runtime::Handle, source: &Option<worker::Client>) -> Result<(), Error> {
-    if let Some(source) = source
-        && parent
-            .worker_bindings()
-            .and_then(|b| b.admission.current())
-            .is_none_or(|p| !p.client.same_worker(source))
-    {
-        return Err(Error::Node(watch::Error::Unavailable));
-    }
-    Ok(())
-}
 impl runtime::Handle {
     pub async fn prepare_channel_create_raw(
         &self,

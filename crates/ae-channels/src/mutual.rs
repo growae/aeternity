@@ -85,6 +85,17 @@ pub fn prepare_raw(
     next_nonce: impl FnOnce(AccountPublicKey) -> Result<funding::NextNonce, funding::Error>,
     limits: funding::Limits,
 ) -> Result<Prepared, Error> {
+    let progress = start_raw(input, options, context, next_nonce, limits)?;
+    let transaction = funding::pricing::resolve(progress, &context.minimum_miner_gas_price)?;
+    finish(transaction, context, limits)
+}
+pub fn start_raw(
+    input: Input<'_>,
+    options: &RawOptions,
+    context: &funding::Context,
+    next_nonce: impl FnOnce(AccountPublicKey) -> Result<funding::NextNonce, funding::Error>,
+    limits: funding::Limits,
+) -> Result<funding::pricing::Progress, Error> {
     let ttl = options.ttl(&context.current_height, limits)?;
     let nonce = match &options.pricing.nonce {
         Some(n) => {
@@ -136,12 +147,46 @@ pub fn prepare_raw(
         }
         Ok(Transaction::new(TransactionLeaf::Channel(Box::new(tx))))
     };
-    let initial = funding::raw::price(&options.pricing, context, limits, |fee| {
+    let progress = funding::pricing::prepare(&options.pricing, context, limits, |fee| {
         build(i.clone(), r.clone(), fee)
     })?;
-    let fee = initial.view().fee();
-    let [i, r] = split_fee(fee, &i, &r, limits)?;
-    let transaction = build(i, r, funding::number(fee))?;
+    Ok(progress)
+}
+pub fn finish(
+    initial: Transaction,
+    context: &funding::Context,
+    limits: funding::Limits,
+) -> Result<Prepared, Error> {
+    let TransactionLeaf::Channel(tx) = initial.leaf() else {
+        return Err(funding::Error::WrongPhase.into());
+    };
+    let Operation::CloseMutual {
+        channel,
+        from,
+        initiator_amount,
+        responder_amount,
+    } = tx.operation()
+    else {
+        return Err(funding::Error::WrongPhase.into());
+    };
+    let [i, r] = split_fee(tx.fee(), initiator_amount, responder_amount, limits)?;
+    let tx = ChannelTransaction::new(
+        Operation::CloseMutual {
+            channel: *channel,
+            from: *from,
+            initiator_amount: i,
+            responder_amount: r,
+        },
+        tx.nonce().clone(),
+        tx.fee().clone(),
+        tx.ttl().clone(),
+        Default::default(),
+    )
+    .map_err(funding::Error::Transaction)?;
+    if tx.wire_size() > limits.transaction_bytes {
+        return Err(funding::Error::Capacity.into());
+    }
+    let transaction = Transaction::new(TransactionLeaf::Channel(Box::new(tx)));
     funding::check_fee(&transaction, context)?;
     let signed = Signed::new(transaction, vec![]);
     if signed.encode().len() > limits.transaction_bytes {
