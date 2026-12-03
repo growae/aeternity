@@ -159,9 +159,7 @@ impl Session {
         if command.account.is_some_and(|account| account != self.me) {
             return Err(node_error(node::Error::ConflictingAccount));
         }
-        if command.options.ttl.is_none() {
-            command.options.ttl = Some(self.onchain_ttl());
-        }
+        command.options.default_ttl = self.onchain_ttl();
         let kind = command.kind;
         let request = self
             .parent

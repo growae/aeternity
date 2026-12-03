@@ -1,5 +1,8 @@
 use super::*;
-use ae_channels::{funding, unilateral::RawOptions};
+use ae_channels::{
+    funding,
+    unilateral::{RawOptions, RawTtl},
+};
 use ae_node::channels::{
     adjustment as adj, inputs, mutual as close, unilateral as solo, updates::Block,
 };
@@ -168,6 +171,7 @@ pub(super) async fn run(
             gas_price: None,
         },
         ttl: None,
+        default_ttl: Default::default(),
     };
     let missing = AccountPublicKey([201; 32]);
     for op in 0..7 {
@@ -189,6 +193,131 @@ pub(super) async fn run(
             inner_reads,
             "fixed fee op {op}"
         );
+        let mut inherited = fixed.clone();
+        inherited.default_ttl = RawTtl::Undefined;
+        let request = harness
+            .prepare(
+                op,
+                payer().public_key(),
+                inherited,
+                top.clone(),
+                Default::default(),
+            )
+            .await
+            .unwrap();
+        assert!(request.signed().transaction().view().ttl().unwrap() >= &100.into());
+
+        let mut explicit = fixed.clone();
+        explicit.ttl = Some(RawTtl::Undefined);
+        let before = pool.info().submitted;
+        let result = harness
+            .prepare(
+                op,
+                payer().public_key(),
+                explicit.clone(),
+                top.clone(),
+                Default::default(),
+            )
+            .await;
+        if op <= 2 {
+            assert!(
+                matches!(result, Err(Failure::Funding(ref e)) if matches!(**e, funding::Error::IllegalAtom {field:"ttl",value:"undefined"})),
+                "op {op}: {result:?}"
+            );
+        } else {
+            assert!(result.unwrap().signed().transaction().view().ttl().unwrap() >= &100.into());
+        }
+        assert_eq!(pool.info().submitted - before, inner_reads);
+        // A caller undefined is a late constructor error for deposit/withdraw/
+        // mutual; it cannot hide a missing pin or an earlier nonce failure.
+        missing_block(
+            harness
+                .prepare(
+                    op,
+                    payer().public_key(),
+                    explicit.clone(),
+                    absent.clone(),
+                    Default::default(),
+                )
+                .await
+                .err()
+                .unwrap(),
+        );
+        explicit.pricing.nonce = None;
+        missing_account(
+            harness
+                .prepare(op, missing, explicit, absent.clone(), Default::default())
+                .await
+                .err()
+                .unwrap(),
+        );
+
+        let mut negative = fixed.clone();
+        negative.ttl = Some(RawTtl::Integer((-1).into()));
+        negative.pricing.fee = Some((-1).into());
+        let error = harness
+            .prepare(
+                op,
+                payer().public_key(),
+                negative,
+                top.clone(),
+                Default::default(),
+            )
+            .await
+            .err()
+            .unwrap();
+        assert!(
+            matches!(error, Failure::Funding(ref e) if if op<=1 {
+            matches!(**e, funding::Error::IllegalInteger {field:"ttl",..})
+        } else {matches!(**e, funding::Error::TtlFunctionClause)}),
+            "op {op}: {error:?}"
+        );
+
+        let mut inherited = fixed.clone();
+        inherited.default_ttl = RawTtl::Integer((-1).into());
+        inherited.ttl = Some(RawTtl::Zero);
+        let before = pool.info().submitted;
+        let result = harness
+            .prepare(
+                op,
+                payer().public_key(),
+                inherited.clone(),
+                top.clone(),
+                Default::default(),
+            )
+            .await;
+        if op <= 1 || op >= 5 {
+            assert!(
+                matches!(result, Err(Failure::Funding(ref e)) if matches!(**e, funding::Error::TtlFunctionClause)),
+                "op {op}: {result:?}"
+            );
+            assert_eq!(
+                pool.info().submitted,
+                before,
+                "inner TTL precedes nonce for op {op}"
+            );
+        } else {
+            assert_eq!(result.unwrap().signed().transaction().view().ttl(), None);
+        }
+        let error = harness
+            .prepare(
+                op,
+                payer().public_key(),
+                inherited,
+                absent.clone(),
+                Default::default(),
+            )
+            .await
+            .err()
+            .unwrap();
+        if op <= 1 {
+            assert!(
+                matches!(error, Failure::Funding(ref e) if matches!(**e, funding::Error::TtlFunctionClause)),
+                "op {op}: {error:?}"
+            );
+        } else {
+            missing_block(error);
+        }
         let mut automatic_nonce = fixed.clone();
         automatic_nonce.pricing.nonce = None;
         let before = pool.info().submitted;

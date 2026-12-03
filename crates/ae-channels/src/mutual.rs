@@ -96,7 +96,7 @@ pub fn start_raw(
     next_nonce: impl FnOnce(AccountPublicKey) -> Result<funding::NextNonce, funding::Error>,
     limits: funding::Limits,
 ) -> Result<funding::pricing::Progress, Error> {
-    let ttl = options.ttl(&context.current_height, limits)?;
+    let ttl = unilateral::ttl::resolve(options.defaults(limits)?, &context.current_height)?;
     let nonce = match &options.pricing.nonce {
         Some(n) => {
             funding::raw::check(n, limits)?;
@@ -108,7 +108,7 @@ pub fn start_raw(
         },
     };
     funding::raw::check(&nonce, limits)?;
-    for n in [&ttl, &context.current_height, &context.pinned_height] {
+    for n in [&context.current_height, &context.pinned_height] {
         limits.check(n)?;
     }
     let balance = |key| -> Result<Unsigned, Error> {
@@ -127,6 +127,7 @@ pub fn start_raw(
                  fee: num_bigint::BigInt|
      -> Result<Transaction, funding::Error> {
         funding::raw::check(&fee, limits)?;
+        let ttl = ttl.constructor(limits)?;
         let fee = funding::raw::unsigned(&fee, "fee")?;
         let nonce = funding::raw::unsigned(&nonce, "nonce")?;
         let tx = ChannelTransaction::new(

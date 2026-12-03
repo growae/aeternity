@@ -53,19 +53,23 @@ impl runtime::Handle {
     pub async fn prepare_channel_unilateral_raw(
         &self,
         genesis: [u8; 32],
-        input: Input<RawOptions>,
+        mut input: Input<RawOptions>,
         limits: inputs::Limits,
         deadline: Instant,
     ) -> Result<Arc<signing::Request>, Error> {
         if !input.options.bounded() {
             return Err(Error::Capacity);
         }
-        input
+        let ttl = input
             .options
-            .validate_ttl(limits.create)
+            .defaults(limits.create)
             .map_err(|e| Error::Prepare(core::Error::Funding(e)))?;
         let mut dependencies =
             inputs::Dependencies::new(self, genesis, limits, deadline).map_err(Error::Inputs)?;
+        let ttl = dependencies.ttl(ttl).await.map_err(|e| match e {
+            inputs::Error::Create(e) => Error::Prepare(core::Error::Funding(e)),
+            other => Error::Inputs(other),
+        })?;
         let mut nonces = Vec::new();
         if input.options.pricing.nonce.is_none() {
             nonces.push(
@@ -76,15 +80,18 @@ impl runtime::Handle {
             );
         }
         let captured = dependencies
-            .capture(
-                input.block,
-                matches!(input.kind, Kind::CloseSolo | Kind::SnapshotSolo).then_some(input.channel),
-            )
+            .capture(input.block)
             .await
             .map_err(Error::Inputs)?;
         // Native inner slash/settle defaults perform another real lookup after
         // the pinned environment is loaded; its result is discarded, errors are not.
         if matches!(input.kind, Kind::Slash | Kind::Settle) {
+            let inner = core::ttl::adjust(&input.options.default_ttl, limits.create)
+                .map_err(|e| Error::Prepare(core::Error::Funding(e)))?;
+            dependencies.ttl(inner).await.map_err(|e| match e {
+                inputs::Error::Create(e) => Error::Prepare(core::Error::Funding(e)),
+                other => Error::Inputs(other),
+            })?;
             nonces.push(
                 dependencies
                     .nonce(input.account)
@@ -92,7 +99,36 @@ impl runtime::Handle {
                     .map_err(Error::Inputs)?,
             );
         }
+        let state = input.state.clone();
         let kind = input.kind;
+        let participants = input.participants;
+        dependencies
+            .work(move || core::before_final_ttl(kind, &state, participants))
+            .await
+            .map_err(Error::Inputs)?
+            .map_err(Error::Prepare)?;
+        let final_ttl = core::ttl::adjust(&ttl, limits.create)
+            .map_err(|e| Error::Prepare(core::Error::Funding(e)))?;
+        input.options.ttl = Some(dependencies.ttl(final_ttl).await.map_err(|e| match e {
+            inputs::Error::Create(e) => Error::Prepare(core::Error::Funding(e)),
+            other => Error::Inputs(other),
+        })?);
+        input.options.default_ttl = Default::default();
+        let onchain_round = if matches!(kind, Kind::CloseSolo | Kind::SnapshotSolo) {
+            let state = input.state.clone();
+            dependencies
+                .work(move || core::before_channel_read(kind, &state))
+                .await
+                .map_err(Error::Inputs)?
+                .map_err(Error::Prepare)?;
+            dependencies
+                .channel_round(input.channel)
+                .await
+                .map_err(Error::Inputs)?
+        } else {
+            None
+        };
+
         let context = captured.context;
         let start_context = context.clone();
         let progress = dependencies
@@ -105,7 +141,7 @@ impl runtime::Handle {
                         account: input.account,
                         participants: input.participants,
                         state: &input.state,
-                        onchain_round: captured.onchain_round.as_ref(),
+                        onchain_round: onchain_round.as_ref(),
                     },
                     &input.options,
                     &start_context,

@@ -36,10 +36,11 @@ fn raw_solo_builders_match_native_bytes_errors_and_nonce_reads_across_protocols(
                 fee: get("fee"),
                 gas_price: get("gas_price"),
             },
-            ttl: match row["ttl"].as_str().unwrap() {
-                "undefined" => Some(RawTtl::Undefined),
-                "0" => None,
-                s => Some(RawTtl::Integer(s.parse().unwrap())),
+            ttl: None,
+            default_ttl: match row["ttl"].as_str().unwrap() {
+                "undefined" => RawTtl::Undefined,
+                "0" => RawTtl::Zero,
+                s => RawTtl::Integer(s.parse().unwrap()),
             },
         };
         let kind = match row["kind"].as_str().unwrap() {

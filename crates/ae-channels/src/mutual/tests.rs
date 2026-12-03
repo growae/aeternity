@@ -99,14 +99,18 @@ fn native_mutual_builders_match_all_protocols_balances_fees_nonces_and_ttls() {
             _ => (),
         }
         let account = key(row["account"].as_u64().unwrap() as u8);
-        let result = prepare(
+        let mut raw = RawOptions::from(&options);
+        if matches!(option, "inherit_ttl" | "inherit_undefined") {
+            raw.default_ttl = raw.ttl.take().unwrap();
+        }
+        let result = prepare_raw(
             Input {
                 channel: key(9).0,
                 account,
                 participants: [key(1), key(2)],
                 state: &state,
             },
-            &options,
+            &raw,
             &funding::Context {
                 current_height: 50.into(),
                 current_protocol: p.try_into().unwrap(),

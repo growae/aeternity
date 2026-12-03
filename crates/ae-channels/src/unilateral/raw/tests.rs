@@ -11,6 +11,7 @@ fn key(n: u8) -> AccountPublicKey {
 }
 fn error(error: funding::Error) -> String {
     match error {
+        funding::Error::TtlFunctionClause => "ttl:-1".into(),
         funding::Error::TooLowFee => "too_low_fee".into(),
         funding::Error::IllegalInteger { field, value } => format!("{field}:{value}"),
         e => panic!("unexpected error {e:?}"),
@@ -70,10 +71,11 @@ fn raw_onchain_defaults_pricing_and_signed_bytes_match_all_native_protocols() {
                 fee: get("fee"),
                 gas_price: get("gas_price"),
             },
-            ttl: match row["ttl"].as_str().unwrap() {
-                "undefined" => Some(RawTtl::Undefined),
-                "0" => None,
-                s => Some(RawTtl::Integer(s.parse().unwrap())),
+            ttl: None,
+            default_ttl: match row["ttl"].as_str().unwrap() {
+                "undefined" => RawTtl::Undefined,
+                "0" => RawTtl::Zero,
+                s => RawTtl::Integer(s.parse().unwrap()),
             },
         };
         let context = funding::Context {

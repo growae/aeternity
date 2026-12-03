@@ -133,6 +133,7 @@ fn original_current_header_changes_preserve_pricing_order_and_initial_delegate_e
         let options = unilateral::RawOptions {
             pricing: raw.clone(),
             ttl: None,
+            default_ttl: Default::default(),
         };
         let price = if option == "low_price" { 1 } else { 2_000_000 };
         let force = data["force"]
@@ -183,6 +184,7 @@ fn original_current_header_changes_preserve_pricing_order_and_initial_delegate_e
                         nonce: raw.nonce.clone(),
                         fee: raw.fee.clone(),
                         ttl: None,
+                        default_ttl: Default::default(),
                     },
                     &context,
                     key(1),

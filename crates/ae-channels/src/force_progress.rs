@@ -21,6 +21,7 @@ pub struct RawOptions {
     pub nonce: Option<BigInt>,
     pub fee: Option<BigInt>,
     pub ttl: Option<crate::unilateral::RawTtl>,
+    pub default_ttl: crate::unilateral::RawTtl,
 }
 impl From<&Options> for RawOptions {
     fn from(options: &Options) -> Self {
@@ -28,6 +29,7 @@ impl From<&Options> for RawOptions {
             nonce: options.nonce.as_ref().map(number),
             fee: options.fee.as_ref().map(number),
             ttl: Some((&options.ttl).into()),
+            default_ttl: Default::default(),
         }
     }
 }
@@ -41,12 +43,17 @@ impl RawOptions {
                 .ttl
                 .as_ref()
                 .is_none_or(crate::unilateral::RawTtl::bounded)
+            && self.default_ttl.bounded()
     }
-    pub fn validate_ttl(&self, limits: funding::Limits) -> Result<(), funding::Error> {
-        if let Some(ttl) = &self.ttl {
-            ttl.validate(limits)?;
-        }
-        Ok(())
+    pub fn defaults(
+        &self,
+        limits: funding::Limits,
+    ) -> Result<crate::unilateral::ttl::Progress, funding::Error> {
+        crate::unilateral::ttl::defaults(
+            self.ttl.as_ref().unwrap_or(&self.default_ttl),
+            self.ttl.as_ref(),
+            limits,
+        )
     }
 }
 
@@ -119,7 +126,7 @@ pub fn prepare_raw(
     next_nonce: impl FnOnce(AccountPublicKey) -> Result<funding::NextNonce, funding::Error>,
     limits: funding::Limits,
 ) -> Result<Signed, Error> {
-    options.validate_ttl(limits)?;
+    crate::unilateral::ttl::resolve(options.defaults(limits)?, &context.current_height)?;
     limits.check(call(input.update, input.account)?)?;
     let mut progress = preparation::start(options, context, input.account, next_nonce, limits)?;
     loop {

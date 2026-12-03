@@ -179,9 +179,7 @@ impl Session {
         {
             return Err(error(node::Error::UnknownRequest));
         }
-        if options.ttl.is_none() {
-            options.ttl = Some(self.onchain_ttl());
-        }
+        options.default_ttl = self.onchain_ttl();
         let request = self
             .parent
             .prepare_channel_mutual_close_raw(
@@ -360,7 +358,8 @@ impl Session {
                             )),
                             gas_price: None,
                         },
-                        ttl: Some(self.onchain_ttl()),
+                        ttl: None,
+                        default_ttl: self.onchain_ttl(),
                     },
                     block: updates::Block::Policy(self.config.pin.clone()),
                 },

@@ -93,9 +93,7 @@ impl Session {
         if !matches!(self.phase(), Phase::Open | Phase::Closing) {
             return Err(Error::Phase);
         }
-        if options.ttl.is_none() {
-            options.ttl = Some(self.onchain_ttl());
-        }
+        options.default_ttl = self.onchain_ttl();
         let request = self
             .parent
             .prepare_channel_force_progress_raw(
@@ -161,9 +159,7 @@ impl Session {
             .then(|| self.established.reports.prepare_snapshot_solo())
             .transpose()
             .map_err(|e| Error::Client(Box::new(e)))?;
-        if options.ttl.is_none() {
-            options.ttl = Some(self.onchain_ttl());
-        }
+        options.default_ttl = self.onchain_ttl();
         let request = self
             .parent
             .prepare_channel_unilateral_raw(

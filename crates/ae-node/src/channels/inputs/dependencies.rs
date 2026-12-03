@@ -121,7 +121,6 @@ impl Dependencies {
     pub(in crate::channels) async fn capture(
         &self,
         block: updates::Block,
-        channel: Option<[u8; 32]>,
     ) -> Result<Inputs, Error> {
         self.check()?;
         let captured = self
@@ -130,7 +129,6 @@ impl Dependencies {
                 Capture {
                     genesis: self.genesis,
                     block,
-                    channel,
                 },
                 self.limits,
                 self.deadline,
@@ -175,6 +173,18 @@ impl Dependencies {
         match self.read(Read::Current).await? {
             ReadReply::Current(block) => Ok(block),
             _ => unreachable!(),
+        }
+    }
+    pub(in crate::channels) async fn ttl(
+        &self,
+        progress: ae_channels::unilateral::ttl::Progress,
+    ) -> Result<ae_channels::unilateral::RawTtl, Error> {
+        use ae_channels::unilateral::ttl::Progress;
+        match progress {
+            Progress::Ready(value) => Ok(value),
+            Progress::Height(next) => next
+                .resume(&self.current().await?.height.into())
+                .map_err(Error::Create),
         }
     }
     pub(in crate::channels) async fn channel_round(

@@ -48,15 +48,12 @@ impl Session {
             .then(|| recovered.restored.reports.prepare_snapshot_solo())
             .transpose()
             .map_err(|e| E::Client(Box::new(e)))?;
-        if options.ttl.is_none() {
-            options.ttl = Some(
-                self.config
-                    .updates
-                    .onchain_ttl
-                    .clone()
-                    .unwrap_or_else(|| (&self.config.updates.mutual_ttl).into()),
-            );
-        }
+        options.default_ttl = self
+            .config
+            .updates
+            .onchain_ttl
+            .clone()
+            .unwrap_or_else(|| (&self.config.updates.mutual_ttl).into());
         let request = self
             .parent
             .prepare_channel_unilateral_raw(

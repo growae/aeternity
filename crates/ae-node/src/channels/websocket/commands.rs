@@ -289,6 +289,7 @@ impl Session {
                         nonce: pricing.pricing.nonce,
                         fee: pricing.pricing.fee,
                         ttl: None,
+                        default_ttl: Default::default(),
                     },
                     self.block(options)?,
                     deadline,
@@ -455,6 +456,7 @@ fn pricing(
             gas_price: get("gas_price")?,
         },
         ttl: None,
+        default_ttl: Default::default(),
     })
 }
 fn metadata(options: &std::collections::BTreeMap<&'static str, A>) -> Result<Vec<Update>, Error> {

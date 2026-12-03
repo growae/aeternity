@@ -35,7 +35,7 @@ pub fn start(
     next_nonce: impl FnOnce(AccountPublicKey) -> Result<funding::NextNonce, funding::Error>,
     limits: funding::Limits,
 ) -> Result<Progress, Error> {
-    options.validate_ttl(limits)?;
+    crate::unilateral::ttl::resolve(options.defaults(limits)?, &context.current_height)?;
     let nonce = match &options.nonce {
         Some(n) => n.clone(),
         None => match next_nonce(account)? {

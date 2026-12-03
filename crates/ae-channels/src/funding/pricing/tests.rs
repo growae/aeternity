@@ -57,6 +57,7 @@ fn original_onchain_constructor_dependency_and_price_traces_match() {
                 gas_price: get("gas_price"),
             },
             ttl: None,
+            default_ttl: Default::default(),
         };
         let mut events = vec![];
         let mut reads = 0;

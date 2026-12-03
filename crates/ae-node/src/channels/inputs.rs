@@ -76,18 +76,15 @@ impl Limits {
 struct Captured {
     current: preparation::Block,
     pinned: preparation::Block,
-    onchain_round: Option<Unsigned>,
     hash: Hash256,
 }
 pub(super) struct Capture {
     pub genesis: [u8; 32],
     pub block: updates::Block,
-    pub channel: Option<[u8; 32]>,
 }
 pub(super) struct Inputs {
     pub current_hash: Hash256,
     pub context: funding::Context,
-    pub onchain_round: Option<Unsigned>,
 }
 
 impl runtime::Handle {
@@ -241,17 +238,9 @@ impl runtime::Handle {
                         hash,
                     ),
                 };
-                let onchain_round = match input.channel {
-                    Some(channel) => reader
-                        .channel(channel)
-                        .map_err(Error::Read)?
-                        .map(|c| c.round),
-                    None => None,
-                };
                 Ok(Captured {
                     current,
                     pinned,
-                    onchain_round,
                     hash,
                 })
             })
@@ -274,7 +263,6 @@ impl runtime::Handle {
                 block_hash: captured.hash.0,
                 minimum_miner_gas_price: 0.into(),
             },
-            onchain_round: captured.onchain_round,
         })
     }
 }

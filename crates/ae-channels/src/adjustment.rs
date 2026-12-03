@@ -110,7 +110,10 @@ pub fn start_raw(
     next_nonce: impl FnOnce(AccountPublicKey) -> Result<funding::NextNonce, funding::Error>,
     limits: funding::Limits,
 ) -> Result<funding::pricing::Progress, Error> {
-    let ttl = options.ttl(&context.current_height, limits)?;
+    let ttl = unilateral::ttl::resolve(
+        options.adjustment_defaults(limits)?,
+        &context.current_height,
+    )?;
     let nonce = match &options.pricing.nonce {
         Some(n) => {
             funding::raw::check(n, limits)?;
@@ -122,9 +125,7 @@ pub fn start_raw(
         },
     };
     funding::raw::check(&nonce, limits)?;
-    for n in [&ttl, input.amount] {
-        limits.check(n)?;
-    }
+    limits.check(input.amount)?;
     if !input.candidate.transaction().layers().is_empty() {
         return Err(Error::Candidate);
     }
@@ -149,6 +150,7 @@ pub fn start_raw(
     let round = candidate.nonce();
     limits.check(round)?;
     let progress = funding::pricing::prepare(&options.pricing, context, limits, |fee| {
+        let ttl = ttl.constructor(limits)?;
         let fee = funding::raw::unsigned(&fee, "fee")?;
         let nonce = funding::raw::unsigned(&nonce, "nonce")?;
         let operation = match input.kind {

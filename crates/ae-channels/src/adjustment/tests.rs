@@ -369,7 +369,11 @@ fn native_adjustment_preparation_matches_ledger_roots_fees_reserves_and_all_prot
             }
             _ => (),
         }
-        let result = prepare(
+        let mut raw = RawOptions::from(&options);
+        if matches!(option, "inherit_ttl" | "inherit_undefined") {
+            raw.default_ttl = raw.ttl.take().unwrap();
+        }
+        let result = prepare_raw(
             Input {
                 kind,
                 channel: key(9).0,
@@ -377,7 +381,7 @@ fn native_adjustment_preparation_matches_ledger_roots_fees_reserves_and_all_prot
                 amount: &amount,
                 candidate: &candidate,
             },
-            &options,
+            &raw,
             &funding::Context {
                 current_height: 50.into(),
                 current_protocol: protocol,

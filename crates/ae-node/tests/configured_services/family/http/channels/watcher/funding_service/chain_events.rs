@@ -311,15 +311,20 @@ async fn mutual_preparation(
         account: participants[0],
         participants,
         state: state.clone(),
-        options: mutual::Options {
-            ttl: core::Ttl::Undefined,
+        options: mutual::RawOptions {
+            default_ttl: core::RawTtl::Undefined,
             ..Default::default()
         },
         block: Block::Hash(pinned),
     };
     assert!(matches!(
         handle
-            .prepare_channel_mutual_close([0xff; 32], input.clone(), Default::default(), deadline())
+            .prepare_channel_mutual_close_raw(
+                [0xff; 32],
+                input.clone(),
+                Default::default(),
+                deadline()
+            )
             .await,
         Err(Error::Inputs(inputs::Error::Genesis))
     ));
@@ -331,7 +336,7 @@ async fn mutual_preparation(
         .unwrap();
     assert!(matches!(
         handle
-            .prepare_channel_mutual_close(
+            .prepare_channel_mutual_close_raw(
                 genesis,
                 input.clone(),
                 Default::default(),
@@ -342,7 +347,7 @@ async fn mutual_preparation(
     ));
     drop(held);
     let request = handle
-        .prepare_channel_mutual_close(genesis, input.clone(), Default::default(), deadline())
+        .prepare_channel_mutual_close_raw(genesis, input.clone(), Default::default(), deadline())
         .await
         .unwrap();
     assert_eq!(request.tag, Tag::Shutdown);
@@ -386,11 +391,13 @@ async fn mutual_preparation(
         .await
         .unwrap();
     let mut oversized = input.clone();
-    oversized.options.pricing.fee =
-        Some(ae_types::Unsigned::from_field_bytes(&vec![1; 4097]).unwrap());
+    oversized.options.pricing.fee = Some(num_bigint::BigInt::from_bytes_be(
+        num_bigint::Sign::Plus,
+        &vec![1; 4097],
+    ));
     assert!(matches!(
         handle
-            .prepare_channel_mutual_close(genesis, oversized, Default::default(), deadline())
+            .prepare_channel_mutual_close_raw(genesis, oversized, Default::default(), deadline())
             .await,
         Err(Error::Capacity)
     ));
@@ -403,7 +410,7 @@ async fn mutual_preparation(
     };
     assert!(matches!(
         handle
-            .prepare_channel_mutual_close(genesis, input.clone(), limits, deadline())
+            .prepare_channel_mutual_close_raw(genesis, input.clone(), limits, deadline())
             .await,
         Err(Error::Prepare(core::Error::Funding(
             funding::Error::Capacity
@@ -413,7 +420,7 @@ async fn mutual_preparation(
     unavailable.participants[1] = ae_types::AccountPublicKey([0xff; 32]);
     assert!(matches!(
         handle
-            .prepare_channel_mutual_close(genesis, unavailable, Default::default(), deadline())
+            .prepare_channel_mutual_close_raw(genesis, unavailable, Default::default(), deadline())
             .await,
         Err(Error::Prepare(core::Error::AccountUnavailable))
     ));

@@ -29,7 +29,7 @@ impl runtime::Handle {
             None
         };
         let captured = dependencies
-            .capture(updates::Block::Policy(policy.clone()), None)
+            .capture(updates::Block::Policy(policy.clone()))
             .await?;
         let mut progress = funding::prepare_raw_with_delegate_protocol(
             opening.negotiation(),

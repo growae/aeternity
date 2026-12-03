@@ -58,19 +58,23 @@ impl runtime::Handle {
     pub async fn prepare_channel_mutual_close_raw(
         &self,
         genesis: [u8; 32],
-        input: Input<RawOptions>,
+        mut input: Input<RawOptions>,
         limits: inputs::Limits,
         deadline: Instant,
     ) -> Result<Arc<signing::Request>, Error> {
         if !input.options.bounded() {
             return Err(Error::Capacity);
         }
-        input
+        let ttl = input
             .options
-            .validate_ttl(Default::default())
+            .defaults(limits.create)
             .map_err(|e| Error::Prepare(core::Error::Funding(e)))?;
         let mut dependencies =
             inputs::Dependencies::new(self, genesis, limits, deadline).map_err(Error::Inputs)?;
+        let ttl = dependencies.ttl(ttl).await.map_err(|e| match e {
+            inputs::Error::Create(e) => Error::Prepare(core::Error::Funding(e)),
+            other => Error::Inputs(other),
+        })?;
         let mut nonces = Vec::new();
         if input.options.pricing.nonce.is_none() {
             nonces.push(
@@ -80,8 +84,10 @@ impl runtime::Handle {
                     .map_err(Error::Inputs)?,
             );
         }
+        input.options.ttl = Some(ttl);
+        input.options.default_ttl = Default::default();
         let captured = dependencies
-            .capture(input.block, None)
+            .capture(input.block)
             .await
             .map_err(Error::Inputs)?;
         let context = captured.context;

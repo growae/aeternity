@@ -1,5 +1,5 @@
 use super::*;
-use ae_channels::adjustment::{Kind as Change, Options, Ttl};
+use ae_channels::adjustment::{Kind as Change, RawOptions, RawTtl};
 use ae_node::channels::{
     adjustment::{Error, Input},
     funding_service::Established,
@@ -83,21 +83,31 @@ pub(super) async fn run(
         metadata: vec![b"adjustment".to_vec(), vec![0, 255]].into(),
         state: state.clone(),
         reserve: 10.into(),
-        options: Options {
-            ttl: Ttl::Undefined,
+        options: RawOptions {
+            default_ttl: RawTtl::Undefined,
             ..Default::default()
         },
         block: Block::Hash(pinned),
     };
     assert!(matches!(
         handle
-            .prepare_channel_adjustment([255; 32], input.clone(), Default::default(), deadline())
+            .prepare_channel_adjustment_raw(
+                [255; 32],
+                input.clone(),
+                Default::default(),
+                deadline()
+            )
             .await,
         Err(Error::Inputs(ae_node::channels::inputs::Error::Genesis))
     ));
     assert!(matches!(
         handle
-            .prepare_channel_adjustment(genesis, input.clone(), Default::default(), Instant::now())
+            .prepare_channel_adjustment_raw(
+                genesis,
+                input.clone(),
+                Default::default(),
+                Instant::now()
+            )
             .await,
         Err(Error::Timeout)
     ));
@@ -109,7 +119,7 @@ pub(super) async fn run(
         .unwrap();
     assert!(matches!(
         handle
-            .prepare_channel_adjustment(
+            .prepare_channel_adjustment_raw(
                 genesis,
                 input.clone(),
                 Default::default(),
@@ -123,7 +133,7 @@ pub(super) async fn run(
     oversized.metadata = vec![vec![0; 1 << 20]].into();
     assert!(matches!(
         handle
-            .prepare_channel_adjustment(genesis, oversized, Default::default(), deadline())
+            .prepare_channel_adjustment_raw(genesis, oversized, Default::default(), deadline())
             .await,
         Err(Error::Capacity)
     ));
@@ -131,7 +141,7 @@ pub(super) async fn run(
     low.options.pricing.fee = Some(0.into());
     assert!(matches!(
         handle
-            .prepare_channel_adjustment(genesis, low, Default::default(), deadline())
+            .prepare_channel_adjustment_raw(genesis, low, Default::default(), deadline())
             .await,
         Err(Error::Prepare(ae_channels::adjustment::Error::Funding(
             ae_channels::funding::Error::TooLowFee
@@ -142,7 +152,7 @@ pub(super) async fn run(
     excessive.amount = state.balance(input.account).unwrap().unwrap();
     assert!(matches!(
         handle
-            .prepare_channel_adjustment(genesis, excessive, Default::default(), deadline())
+            .prepare_channel_adjustment_raw(genesis, excessive, Default::default(), deadline())
             .await,
         Err(Error::Execution(_))
     ));
@@ -150,7 +160,7 @@ pub(super) async fn run(
     missing.block = Block::Hash(Hash256([255; 32]));
     assert!(matches!(
         handle
-            .prepare_channel_adjustment(genesis, missing, Default::default(), deadline())
+            .prepare_channel_adjustment_raw(genesis, missing, Default::default(), deadline())
             .await,
         Err(Error::Inputs(_))
     ));
@@ -178,7 +188,7 @@ pub(super) async fn run(
                 .height
         };
         let request = handle
-            .prepare_channel_adjustment(genesis, input.clone(), Default::default(), deadline())
+            .prepare_channel_adjustment_raw(genesis, input.clone(), Default::default(), deadline())
             .await
             .unwrap();
         assert_eq!(request.tag, kind.tag());
@@ -213,7 +223,7 @@ pub(super) async fn run(
         admit(handle, signed.clone()).await;
         // Preparing another request sees the pending nonce, without mutating either ledger.
         let pending = handle
-            .prepare_channel_adjustment(genesis, input.clone(), Default::default(), deadline())
+            .prepare_channel_adjustment_raw(genesis, input.clone(), Default::default(), deadline())
             .await
             .unwrap();
         assert_eq!(

@@ -8,6 +8,7 @@ use ae_tx::{
 use ae_types::{AccountPublicKey, Unsigned};
 pub mod flow;
 mod raw;
+pub mod ttl;
 pub use raw::{RawOptions, RawTtl};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -133,7 +134,7 @@ pub fn start_raw(
     mut next_nonce: impl FnMut(AccountPublicKey) -> Result<funding::NextNonce, funding::Error>,
     limits: funding::Limits,
 ) -> Result<funding::pricing::Progress, Error> {
-    let ttl = options.ttl(&context.current_height, limits)?;
+    let ttl = ttl::resolve(options.defaults(limits)?, &context.current_height)?;
     let default_nonce = if options.pricing.nonce.is_none() {
         Some(match next_nonce(input.account)? {
             funding::NextNonce::Basic(n) => funding::number(&n),
@@ -152,8 +153,15 @@ pub fn start_raw(
     // The inner slash/settle defaults read the account even though the merged
     // outer nonce wins. Preserve errors from that otherwise discarded read.
     if matches!(kind, Kind::Slash | Kind::Settle) {
+        ttl::resolve(
+            ttl::adjust(&options.default_ttl, limits)?,
+            &context.current_height,
+        )?;
         next_nonce(input.account)?;
     }
+    before_final_ttl(kind, input.state, input.participants)?;
+    let ttl =
+        ttl::resolve(ttl::adjust(&ttl, limits)?, &context.current_height)?.constructor(limits)?;
     for n in [&ttl, &context.current_height, &context.pinned_height] {
         limits.check(n)?;
     }
@@ -186,16 +194,8 @@ pub fn start_raw(
             proof: proof()?,
         },
         Kind::CloseSolo | Kind::SnapshotSolo => {
+            before_channel_read(kind, input.state)?;
             let (round, signed) = input.state.latest_signed()?;
-            if kind == Kind::SnapshotSolo {
-                let mut inner = signed.transaction().view();
-                while matches!(inner.layer().map(|l| l.wrapper()), Some(Wrapper::GaMeta(_))) {
-                    inner = inner.inner().expect("GA inner");
-                }
-                if inner.kind() != TransactionKind::ChannelOffchain {
-                    return Err(Error::NotOffchain);
-                }
-            }
             let onchain = input.onchain_round.ok_or(Error::ChannelUnavailable)?;
             if kind == Kind::SnapshotSolo {
                 if &round <= onchain {
@@ -238,6 +238,31 @@ pub fn start_raw(
         Ok(Transaction::new(TransactionLeaf::Channel(Box::new(tx))))
     })?;
     Ok(progress)
+}
+pub fn before_final_ttl(
+    kind: Kind,
+    state: &State,
+    participants: [AccountPublicKey; 2],
+) -> Result<(), Error> {
+    if kind == Kind::Settle {
+        for key in participants {
+            state.balance(key)?.ok_or(Error::AccountUnavailable)?;
+        }
+    }
+    Ok(())
+}
+pub fn before_channel_read(kind: Kind, state: &State) -> Result<(), Error> {
+    let (_, signed) = state.latest_signed()?;
+    if kind == Kind::SnapshotSolo {
+        let mut inner = signed.transaction().view();
+        while matches!(inner.layer().map(|l| l.wrapper()), Some(Wrapper::GaMeta(_))) {
+            inner = inner.inner().expect("GA inner");
+        }
+        if inner.kind() != TransactionKind::ChannelOffchain {
+            return Err(Error::NotOffchain);
+        }
+    }
+    Ok(())
 }
 pub fn finish(
     transaction: Transaction,

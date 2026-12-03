@@ -23,11 +23,13 @@ impl RawTtl {
     pub fn bounded(&self) -> bool {
         !matches!(self,Self::Integer(n) if n.bits() > 32768)
     }
-    // adjust_ttl runs before default_nonce and before selecting the pinned block.
+    // Native adjust_ttl rejects negative integers before default_nonce.
     pub fn validate(&self, limits: funding::Limits) -> Result<(), funding::Error> {
         if let Self::Integer(n) = self {
             funding::raw::check(n, limits)?;
-            funding::raw::unsigned(n, "ttl")?;
+            if n.sign() == num_bigint::Sign::Minus {
+                return Err(funding::Error::TtlFunctionClause);
+            }
         }
         Ok(())
     }
@@ -43,19 +45,38 @@ impl RawTtl {
             Self::Undefined => height.add(&100.into()),
         })
     }
+    pub fn constructor(&self, limits: funding::Limits) -> Result<Unsigned, funding::Error> {
+        let value = match self {
+            Self::Zero => 0.into(),
+            Self::Integer(n) => {
+                funding::raw::check(n, limits)?;
+                funding::raw::unsigned(n, "ttl")?
+            }
+            Self::Undefined => {
+                return Err(funding::Error::IllegalAtom {
+                    field: "ttl",
+                    value: "undefined",
+                });
+            }
+        };
+        limits.check(&value)?;
+        Ok(value)
+    }
 }
 #[derive(Debug, Clone, Default)]
 pub struct RawOptions {
     pub pricing: funding::RawOptions,
-    // None lets the owning FSM supply its original TTL. Direct preparation,
-    // which has no FSM defaults, uses native zero. Typed options stay explicit.
+    // Keep caller options separate from the owner's defaults: the native merge
+    // restores explicit values after evaluating defaults, even undefined.
     pub ttl: Option<RawTtl>,
+    pub default_ttl: RawTtl,
 }
 impl From<&Options> for RawOptions {
     fn from(value: &Options) -> Self {
         Self {
             pricing: (&value.pricing).into(),
             ttl: Some((&value.ttl).into()),
+            default_ttl: RawTtl::Zero,
         }
     }
 }
@@ -70,22 +91,23 @@ impl RawOptions {
         .flatten()
         .all(|n| n.bits() <= 32768)
             && self.ttl.as_ref().is_none_or(RawTtl::bounded)
+            && self.default_ttl.bounded()
     }
-    pub fn validate_ttl(&self, limits: funding::Limits) -> Result<(), funding::Error> {
-        if let Some(ttl) = &self.ttl {
-            ttl.validate(limits)?;
-        }
-        Ok(())
-    }
-    pub(crate) fn ttl(
+    pub fn defaults(
         &self,
-        height: &Unsigned,
         limits: funding::Limits,
-    ) -> Result<Unsigned, funding::Error> {
-        self.ttl
-            .as_ref()
-            .unwrap_or(&RawTtl::Zero)
-            .resolve(height, limits)
+    ) -> Result<super::ttl::Progress, funding::Error> {
+        super::ttl::defaults(
+            self.ttl.as_ref().unwrap_or(&self.default_ttl),
+            self.ttl.as_ref(),
+            limits,
+        )
+    }
+    pub fn adjustment_defaults(
+        &self,
+        limits: funding::Limits,
+    ) -> Result<super::ttl::Progress, funding::Error> {
+        super::ttl::defaults(&self.default_ttl, self.ttl.as_ref(), limits)
     }
 }
 

@@ -26,7 +26,15 @@ pub enum Error {
     WrongRole,
     WrongPhase,
     Transaction(ae_tx::Error),
-    IllegalInteger { field: &'static str, value: BigInt },
+    IllegalInteger {
+        field: &'static str,
+        value: BigInt,
+    },
+    IllegalAtom {
+        field: &'static str,
+        value: &'static str,
+    },
+    TtlFunctionClause,
 }
 
 // The basic value is the selected next nonce, not the on-chain account nonce.

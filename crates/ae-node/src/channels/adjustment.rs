@@ -57,7 +57,7 @@ impl runtime::Handle {
     pub async fn prepare_channel_adjustment_raw(
         &self,
         genesis: [u8; 32],
-        input: Input<RawOptions>,
+        mut input: Input<RawOptions>,
         limits: execution::Limits,
         deadline: Instant,
     ) -> Result<Arc<signing::Request>, Error> {
@@ -86,14 +86,18 @@ impl runtime::Handle {
             return Err(Error::Capacity);
         }
         execution::weight(limits).map_err(|_| Error::Capacity)?;
-        input
+        let ttl = input
             .options
-            .validate_ttl(Default::default())
+            .adjustment_defaults(Default::default())
             .map_err(|e| Error::Prepare(core::Error::Funding(e)))?;
         let parent = self.clone().without_http();
         let mut dependencies =
             inputs::Dependencies::new(&parent, genesis, Default::default(), deadline)
                 .map_err(Error::Inputs)?;
+        let ttl = dependencies.ttl(ttl).await.map_err(|e| match e {
+            inputs::Error::Create(e) => Error::Prepare(core::Error::Funding(e)),
+            other => Error::Inputs(other),
+        })?;
         let nonce = if input.options.pricing.nonce.is_none() {
             Some(
                 dependencies
@@ -104,8 +108,10 @@ impl runtime::Handle {
         } else {
             None
         };
+        input.options.ttl = Some(ttl);
+        input.options.default_ttl = Default::default();
         let captured = dependencies
-            .capture(input.block, None)
+            .capture(input.block)
             .await
             .map_err(Error::Inputs)?;
         let mut changes = Vec::with_capacity(input.metadata.len() + 1);
