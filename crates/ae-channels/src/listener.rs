@@ -25,6 +25,7 @@ use tokio::{
     time::{Instant, timeout_at},
 };
 
+mod acceptors;
 pub mod manager;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -110,6 +111,11 @@ pub struct Stats {
     pub handed_off: u64,
     pub rejected: u64,
     pub pending: usize,
+    // Failed accepts do not count as accepted or rejected connections.
+    pub accept_errors: u64,
+    // Retired accept or handshake/routing futures; their siblings remain live.
+    pub panics: u64,
+    pub last_accept_error: Option<std::io::ErrorKind>,
 }
 struct Lifecycle {
     stats: Stats,
@@ -246,9 +252,7 @@ impl Listener {
             }),
         });
         let listener = Arc::new(listener);
-        let accepting = (0..config.acceptors)
-            .map(|_| accept(listener.clone()))
-            .collect();
+        let accepting = acceptors::Acceptors::new(config.acceptors, &listener);
         let worker = Worker {
             listener,
             accepting,
@@ -327,13 +331,9 @@ impl Drop for Terminal {
     }
 }
 type Pending = Pin<Box<dyn Future<Output = ()> + Send>>;
-type Accept = Pin<Box<dyn Future<Output = std::io::Result<(TcpStream, SocketAddr)>> + Send>>;
-fn accept(listener: Arc<TcpListener>) -> Accept {
-    Box::pin(async move { listener.accept().await })
-}
 struct Worker {
     listener: Arc<TcpListener>,
-    accepting: Vec<Accept>,
+    accepting: acceptors::Acceptors,
     pending: Vec<Pending>,
     router: Router,
     budget: Budget,
@@ -358,17 +358,27 @@ impl Worker {
             }
             tokio::select! {
                 _ = self.stopping.changed() => return Error::Requested,
-                _ = poll_fn(|cx| poll_pending(&mut self.pending,cx)), if !self.pending.is_empty() => {},
-                accepted = poll_fn(|cx| {
-                    for future in &mut self.accepting {
-                        if let Poll::Ready(result) = future.as_mut().poll(cx) {
-                            *future = accept(self.listener.clone());
-                            return Poll::Ready(result);
-                        }
+                panicked = poll_fn(|cx| poll_pending(&mut self.pending,cx)), if !self.pending.is_empty() => {
+                    if panicked {
+                        let mut state = self.shared.lifecycle.lock().unwrap_or_else(|e|e.into_inner());
+                        state.stats.panics = state.stats.panics.saturating_add(1);
                     }
-                    Poll::Pending
-                }), if !self.accepting.is_empty() => {
-                    let (socket,_) = match accepted { Ok(v)=>v,Err(e)=>return e.into() };
+                },
+                accepted = poll_fn(|cx| self.accepting.poll(&self.listener,cx)), if !self.accepting.is_empty() => {
+                    let (socket,_) = match accepted {
+                        Ok(v)=>v,
+                        Err(error)=> {
+                            let mut state = self.shared.lifecycle.lock().unwrap_or_else(|e|e.into_inner());
+                            match error {
+                                acceptors::Failure::Io(kind) => {
+                                    state.stats.accept_errors = state.stats.accept_errors.saturating_add(1);
+                                    state.stats.last_accept_error = Some(kind);
+                                }
+                                acceptors::Failure::Panic => state.stats.panics = state.stats.panics.saturating_add(1),
+                            }
+                            continue;
+                        }
+                    };
                     if !self.shared.live.load(Ordering::Acquire) { return Error::Requested; }
                     let mut state = self.shared.lifecycle.lock().unwrap_or_else(|e|e.into_inner());
                     state.stats.accepted = state.stats.accepted.saturating_add(1);
@@ -386,12 +396,18 @@ impl Worker {
         }
     }
 }
-fn poll_pending(pending: &mut Vec<Pending>, cx: &mut Context<'_>) -> Poll<()> {
+fn poll_pending(pending: &mut Vec<Pending>, cx: &mut Context<'_>) -> Poll<bool> {
+    use std::panic::{AssertUnwindSafe, catch_unwind};
     for i in 0..pending.len() {
-        if pending[i].as_mut().poll(cx).is_ready() {
-            drop(pending.swap_remove(i));
-            return Poll::Ready(());
-        }
+        let panicked = match catch_unwind(AssertUnwindSafe(|| pending[i].as_mut().poll(cx))) {
+            Ok(Poll::Pending) => continue,
+            Ok(Poll::Ready(())) => false,
+            Err(_) => true,
+        };
+        // Drop the failed connection, including its retained session/lease,
+        // without terminating other handshakes or the listening socket.
+        drop(pending.swap_remove(i));
+        return Poll::Ready(panicked);
     }
     Poll::Pending
 }

@@ -10,6 +10,7 @@ use tokio::{
 };
 
 const MEMORY: usize = 8 * 1024 * 1024;
+mod recovery;
 
 #[tokio::test]
 async fn unactivated_initial_sockets_close_without_advancing_the_executor() {

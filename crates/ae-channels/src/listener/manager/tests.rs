@@ -246,6 +246,78 @@ async fn stale_owner_from_a_failed_binding_cannot_retire_its_replacement() {
 }
 
 #[tokio::test]
+async fn failed_accept_worker_preserves_live_owners_and_binding_generation() {
+    for panic in [false, true] {
+        let (manager, router, budget, intake) = setup(Config::default());
+        let addr = manager.prepare_initial(&[(address(), 2)]).unwrap()[0];
+        let (fail, failure) = tokio::sync::oneshot::channel::<()>();
+        {
+            let mut state = manager.shared.registry.lock().unwrap();
+            state
+                .entries
+                .get_mut(&addr)
+                .unwrap()
+                .pending
+                .as_mut()
+                .unwrap()
+                .worker
+                .accepting
+                .inject(0, async move {
+                    failure.await.unwrap();
+                    assert!(!panic, "isolated accept worker");
+                    Err(std::io::Error::from(std::io::ErrorKind::ConnectionAborted))
+                });
+        }
+        manager.activate().unwrap();
+        let handle = manager.handle();
+        let first = handle.acquire(addr).unwrap();
+        fail.send(()).unwrap();
+        until(|| {
+            let state = manager.shared.registry.lock().unwrap();
+            let stats = state.entries[&addr].listener.as_ref().unwrap().stats();
+            if panic {
+                stats.panics == 1
+            } else {
+                stats.accept_errors == 1
+            }
+        })
+        .await;
+        assert!(first.is_live());
+        assert!(
+            timeout(Duration::from_millis(20), first.closed())
+                .await
+                .is_err()
+        );
+        let second = handle.acquire(addr).unwrap();
+        assert!(Arc::ptr_eq(&first.generation, &second.generation));
+        let snapshot = handle.snapshot().unwrap();
+        assert_eq!(snapshot.bindings.len(), 1);
+        assert_eq!(snapshot.bindings[0].status, Status::Listening);
+        assert_eq!(snapshot.bindings[0].acceptors, 2);
+        assert_eq!(snapshot.bindings[0].owners, 2);
+        drop(first);
+        assert!(second.is_live());
+        let mut reg = register(&router, addr.port());
+        let mut peer = client(addr).await;
+        peer.send(&open(), deadline()).await.unwrap();
+        let request = timeout(Duration::from_secs(5), reg.receive())
+            .await
+            .unwrap()
+            .unwrap();
+        let attached = reg.accept(request).unwrap().wait().await.unwrap();
+        assert_eq!(attached.first.message().unwrap(), open());
+        drop((attached, peer, reg));
+        manager.shutdown().await;
+        assert!(!second.is_live());
+        drop(second);
+        assert_eq!(handle.snapshot().unwrap().owned_leases, 0);
+        assert_eq!(intake.available(), 4);
+        until(|| budget.available() == (MEMORY, MEMORY)).await;
+        drop(TcpListener::bind(addr).await.unwrap());
+    }
+}
+
+#[tokio::test]
 async fn last_owner_release_cancels_pending_attachment_before_port_capacity_is_reused() {
     let (manager, router, budget, intake) = setup(Config {
         listeners: 1,
