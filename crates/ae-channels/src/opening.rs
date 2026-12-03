@@ -23,7 +23,7 @@ mod attachment;
 pub mod events;
 pub use attachment::{AcceptedAttachment, AttachmentOutcome};
 mod pending;
-pub use pending::{Pending, connect as connect_pending};
+pub use pending::{Connecting, Pending, connect as connect_pending};
 pub mod reconnect;
 
 #[derive(Debug)]

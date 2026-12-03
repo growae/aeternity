@@ -430,6 +430,9 @@ impl Exchange {
         self.opening.negotiation_mut().replace_ledger(state);
         Ok(())
     }
+    pub fn prune_local_calls(&mut self) {
+        self.opening.negotiation_mut().ledger_mut().prune_calls();
+    }
     pub fn pending(&self) -> Option<&Pending> {
         self.pending.as_ref()
     }

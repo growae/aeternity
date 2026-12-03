@@ -281,6 +281,7 @@ impl runtime::Handle {
             role,
             may_disconnect: false,
             client_down: false,
+            opening_ledger: None,
 
             clock: Default::default(),
         };
@@ -325,6 +326,7 @@ struct Driver {
     role: Role,
     may_disconnect: bool,
     client_down: bool,
+    opening_ledger: Option<Arc<ae_execution::channels::state::State>>,
 
     clock: timers::Clock,
 }
@@ -509,6 +511,7 @@ impl Driver {
                 Exchange::responder_retained(&mut owned.accepted).map_err(Error::Exchange)?
             }
         });
+        self.opening_ledger = None;
         let exchange = owned.exchange.as_mut().expect("funding exchange");
         loop {
             if !self.client_down && !self.reports.connected() {

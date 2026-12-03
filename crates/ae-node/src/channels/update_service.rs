@@ -67,10 +67,12 @@ pub enum CommandError {
     Timeout,
     Completed,
     UnknownRequest,
+    Query(ae_channels::query::Error),
     Round(Box<round::Error>),
 }
 #[derive(Debug)]
 pub enum Reply {
+    Query(ae_channels::query::Reply),
     Done,
     History(client::HistorySnapshot),
     Prepared(round::Prepared),
@@ -92,6 +94,12 @@ impl Ticket {
     }
 }
 pub(super) enum Kind {
+    Query {
+        request: ae_channels::query::Request,
+        maximum: usize,
+    },
+    LogKeep(usize),
+    PruneCalls,
     History(client::HistoryQuery),
     Attach(Option<Box<(ae_channels::opening::reconnect::Transport, Received)>>),
     Leave,
@@ -159,6 +167,27 @@ impl Commands {
             bytes,
             call_bytes,
         }
+    }
+    pub fn query(
+        &self,
+        request: ae_channels::query::Request,
+        maximum: usize,
+        deadline: Instant,
+    ) -> Result<Ticket, CommandError> {
+        let input = request.input_bytes().map_err(CommandError::Query)?;
+        if maximum == 0 || maximum > 16 << 20 {
+            return Err(CommandError::Capacity);
+        }
+        self.command(Kind::Query { request, maximum }, input + maximum, deadline)
+    }
+    pub fn change_log_keep(&self, keep: usize, deadline: Instant) -> Result<Ticket, CommandError> {
+        if keep > ae_channels::client::MAXIMUM_KEEP {
+            return Err(CommandError::Capacity);
+        }
+        self.command(Kind::LogKeep(keep), 512, deadline)
+    }
+    pub fn prune_local_calls(&self, deadline: Instant) -> Result<Ticket, CommandError> {
+        self.command(Kind::PruneCalls, 512, deadline)
     }
     pub fn history(
         &self,
@@ -1029,6 +1058,43 @@ impl Driver {
                         continue;
                     }
                     let deadline = command.deadline.min(self.deadline());
+                    if let Kind::Query { request, maximum } = &command.kind {
+                        use ae_channels::query::{self, Admission};
+                        match query::admission(state.name(), request) {
+                            Admission::Postpone => self.postpone(state, Input::Command(command))?,
+                            Admission::NotReady => {
+                                Self::answer(command, Err(CommandError::NotReady))
+                            }
+                            Admission::UnknownRequest => {
+                                Self::answer(command, Err(CommandError::UnknownRequest))
+                            }
+                            Admission::Ready => {
+                                let result =
+                                    query::read(&self.session.client_state(), request, *maximum)
+                                        .map(Reply::Query)
+                                        .map_err(CommandError::Query);
+                                Self::answer(command, result);
+                            }
+                        }
+                        continue;
+                    }
+                    if let Kind::PruneCalls = command.kind {
+                        self.session.prune_local_calls();
+                        Self::answer(command, Ok(Reply::Done));
+                        continue;
+                    }
+                    if let Kind::LogKeep(keep) = command.kind {
+                        let result = self
+                            .session
+                            .reports()
+                            .change_log_keep(keep)
+                            .map(|()| Reply::Done)
+                            .map_err(|e| {
+                                CommandError::Round(Box::new(round::Error::Client(Box::new(e))))
+                            });
+                        Self::answer(command, result);
+                        continue;
+                    }
                     if let Kind::History(query) = &command.kind {
                         let result = self
                             .session
@@ -1265,7 +1331,10 @@ impl Driver {
                             Self::answer(command, Ok(Reply::Done));
                             return Ok(Exit::Handoff(Reason::Requested));
                         }
-                        Kind::History(_) => {
+                        Kind::Query { .. }
+                        | Kind::PruneCalls
+                        | Kind::LogKeep(_)
+                        | Kind::History(_) => {
                             unreachable!("history handled before state-specific commands")
                         }
                     }

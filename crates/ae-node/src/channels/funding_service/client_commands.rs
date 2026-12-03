@@ -74,6 +74,58 @@ impl Driver {
             command.answer(result);
             return Ok(());
         }
+        if matches!(
+            command.kind,
+            Kind::Query { .. } | Kind::PruneCalls | Kind::LogKeep(_)
+        ) {
+            if state == early::State::AwaitingOpen {
+                command.answer(Err(ClientError::NotReady));
+                return Ok(());
+            }
+            let result = match &command.kind {
+                Kind::Query { request, maximum } => {
+                    use ae_channels::query::{self, Admission};
+                    match query::admission(name, request) {
+                        Admission::Postpone => {
+                            return self
+                                .inbox
+                                .events
+                                .postpone(name, Input::Command(command))
+                                .map_err(|_| Error::Capacity);
+                        }
+                        Admission::UnknownRequest => Err(ClientError::UnknownRequest),
+                        Admission::NotReady => Err(ClientError::NotReady),
+                        Admission::Ready => {
+                            let ledger = exchange
+                                .as_ref()
+                                .map(|e| e.opening().negotiation().ledger())
+                                .or(self.opening_ledger.as_deref())
+                                .ok_or(Error::Configuration)?;
+                            query::read(ledger, request, *maximum)
+                                .map(Reply::Query)
+                                .map_err(ClientError::Query)
+                        }
+                    }
+                }
+                Kind::PruneCalls => {
+                    if let Some(exchange) = exchange {
+                        exchange.prune_local_calls();
+                    }
+                    // Before the exchange exists the brand-new ledger's call cache is empty.
+                    Ok(Reply::Done)
+                }
+                Kind::LogKeep(keep) => self
+                    .reports
+                    .change_log_keep(*keep)
+                    .map(|()| Reply::Done)
+                    .map_err(|e| {
+                        ClientError::Round(Box::new(update_session::Error::Client(Box::new(e))))
+                    }),
+                _ => unreachable!(),
+            };
+            command.answer(result);
+            return Ok(());
+        }
         let request = match &command.kind {
             Kind::History(_) => early::Call::History,
             Kind::Update { .. }
@@ -86,7 +138,11 @@ impl Driver {
             Kind::Message { .. } | Kind::Unilateral { .. } | Kind::Attach(_) | Kind::Handoff => {
                 unreachable!("established client method")
             }
-            Kind::Signature { .. } | Kind::Rejection { .. } => unreachable!(),
+            Kind::Query { .. }
+            | Kind::PruneCalls
+            | Kind::LogKeep(_)
+            | Kind::Signature { .. }
+            | Kind::Rejection { .. } => unreachable!(),
         };
         match early::call(state, request) {
             early::Action::Postpone => self

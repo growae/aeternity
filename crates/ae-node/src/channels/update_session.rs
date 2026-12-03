@@ -431,6 +431,24 @@ impl Session {
             Some(_) => Phase::AwaitingSignature,
         }
     }
+    pub fn client_state(&self) -> Arc<State> {
+        self.pending
+            .as_ref()
+            .and_then(|p| p.half.clone())
+            .unwrap_or_else(|| self.state())
+    }
+    pub(super) fn prune_local_calls(&mut self) {
+        self.established.funding.exchange_mut().prune_local_calls();
+        if let Some(p) = &mut self.pending {
+            Arc::make_mut(&mut p.input.state).prune_calls();
+            for state in [&mut p.half, &mut p.next].into_iter().flatten() {
+                Arc::make_mut(state).prune_calls();
+            }
+        }
+        if let Some(p) = &mut self.adjustment {
+            p.prune_calls();
+        }
+    }
     pub fn state(&self) -> Arc<State> {
         self.established
             .funding

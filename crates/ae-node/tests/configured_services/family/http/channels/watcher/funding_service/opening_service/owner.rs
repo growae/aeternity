@@ -1,10 +1,14 @@
 use super::*;
 #[path = "owner/early.rs"]
 mod early;
+#[path = "owner/queries.rs"]
+mod queries;
 use ae_node::channels::{service, update_service as updates, updates::Block};
 #[derive(Clone, Copy)]
 pub enum Case {
     Early(early::Case),
+    Queries,
+    QueryConnecting,
     Pair,
     StopOpening,
     StopFunding,
@@ -68,6 +72,7 @@ pub(super) async fn run(
         budget,
     } = input;
     let address = listener.local_addr();
+    let query_terms = setup.terms.clone();
     let mut config = service::Config::default();
     config.funding.create.fee = Some(100_000_000_000_000u64.into());
     config.funding.reports.log_keep = 64;
@@ -83,6 +88,15 @@ pub(super) async fn run(
     if let Case::Early(which) = case
         && early::before_connect(which, &mut b, &mut bc).await
     {
+        return;
+    }
+    if matches!(case, Case::Queries | Case::QueryConnecting) {
+        queries::not_ready(b.handle.commands()).await;
+    }
+    if matches!(case, Case::QueryConnecting) {
+        queries::connecting(node, setup, admission, budget, config).await;
+        b.stop();
+        let _ = b.finish(deadline()).await;
         return;
     }
     if matches!(case, Case::StopOpening) {
@@ -140,6 +154,9 @@ pub(super) async fn run(
     } else {
         vec![]
     };
+    if matches!(case, Case::Queries) {
+        queries::initial(a.handle.commands(), &query_terms).await;
+    }
     let signed = sign(&request, network, false);
     a.handle
         .commands()
@@ -155,6 +172,9 @@ pub(super) async fn run(
                 Err(updates::CommandError::UnknownRequest)
             ));
         }
+    }
+    if matches!(case, Case::Queries) {
+        queries::initial(a.handle.commands(), &query_terms).await;
     }
     let request = signing(&mut bc, Tag::FundingCreated).await;
     if matches!(case, Case::Early(early::Case::RejectResponder)) {
@@ -222,6 +242,9 @@ pub(super) async fn run(
         let _ = b.finish(deadline()).await;
         return;
     }
+    if matches!(case, Case::Queries) {
+        queries::round(a.handle.commands(), 1).await;
+    }
     // The original funding handle still targets this same actor inbox.
     a.handle
         .funding()
@@ -249,6 +272,11 @@ pub(super) async fn run(
         .wait(deadline())
         .await
         .unwrap();
+    let mut pending_query = if matches!(case, Case::Queries) {
+        Some(queries::half(a.handle.commands()).await)
+    } else {
+        None
+    };
     let request = signing(&mut bc, Tag::UpdateAck).await;
     b.handle
         .commands()
@@ -261,6 +289,29 @@ pub(super) async fn run(
     update_service::update(&mut bc, 2).await;
     update_service::open(&ah, 2).await;
     update_service::open(&bh, 2).await;
+    if let Some(ticket) = &mut pending_query {
+        assert!(matches!(
+            ticket.wait(deadline()).await,
+            Err(updates::CommandError::Query(
+                ae_channels::query::Error::CallNotFound
+            ))
+        ));
+    }
+    let final_round = if matches!(case, Case::Queries) {
+        queries::contract_and_prune(
+            network,
+            a.handle.commands(),
+            b.handle.commands(),
+            &ah,
+            &bh,
+            &mut ac,
+            &mut bc,
+        )
+        .await;
+        4
+    } else {
+        2
+    };
     for handle in [&ah, &bh] {
         handle
             .handoff(deadline())
@@ -275,7 +326,10 @@ pub(super) async fn run(
     assert_eq!(a.handle.phase(), service::Phase::Handoff);
     assert_eq!(b.handle.phase(), service::Phase::Handoff);
     assert_eq!(ao.session.state().hash(), bo.session.state().hash());
-    assert_eq!(ao.session.state().latest_signed().unwrap().0, 2.into());
+    assert_eq!(
+        ao.session.state().latest_signed().unwrap().0,
+        final_round.into()
+    );
     assert!(matches!(ao.reason, updates::Reason::Requested));
     tokio::join!(ao.session.shutdown(), bo.session.shutdown());
 }

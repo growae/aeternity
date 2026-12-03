@@ -57,6 +57,13 @@ pub(super) struct Pending {
     error_sent: bool,
 }
 impl Pending {
+    pub(super) fn prune_calls(&mut self) {
+        Arc::make_mut(&mut self.input.state).prune_calls();
+        if let Some(next) = &mut self.next {
+            Arc::make_mut(next).prune_calls();
+        }
+    }
+
     fn new(
         kind: Kind,
         peer: bool,

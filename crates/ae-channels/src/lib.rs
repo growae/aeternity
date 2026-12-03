@@ -15,6 +15,7 @@ pub mod mutual;
 pub mod noise;
 pub mod opening;
 pub mod options;
+pub mod query;
 pub mod routing;
 pub mod signing;
 pub mod timers;

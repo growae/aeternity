@@ -298,10 +298,10 @@ impl Driver {
                 } = *connect;
                 self.inbox.events.limit(transport.postponed_messages);
                 let deadline = self.deadline();
-                owned.connecting = Some(Box::pin(async move {
-                    core::connect_pending(address, setup, &admission, budget, transport, deadline)
-                        .await
-                }));
+                let connecting =
+                    core::Connecting::new(setup, &admission, transport).map_err(Error::Opening)?;
+                self.opening_ledger = Some(connecting.ledger());
+                owned.connecting = Some(Box::pin(connecting.connect(address, budget, deadline)));
                 owned.pending = Some(
                     self.wait_opening(
                         State::AwaitingConnect,

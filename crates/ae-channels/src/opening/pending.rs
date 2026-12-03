@@ -79,41 +79,77 @@ pub async fn connect(
     config: Config,
     deadline: Instant,
 ) -> Result<Pending, Error> {
-    let owner = admit(admission)?;
-    config.validate()?;
-    let data = Negotiation::new(setup, noise::Role::Initiator)?;
-    let connect_deadline = until(config.connect_timeout, deadline);
-    let socket = timeout_at(connect_deadline, TcpStream::connect(address))
+    Connecting::new(setup, admission, config)?
+        .connect(address, budget, deadline)
         .await
-        .map_err(|_| Error::Timeout)?
-        .map_err(Error::Io)?;
-    let connection = Connection::handshake(
-        socket,
-        noise::Role::Initiator,
-        &config.prologue,
-        config.codec,
-        connect_deadline,
-    )
-    .await
-    .map_err(Error::Connection)?;
-    let session = Session::spawn(connection, budget, config.session).map_err(Error::Session)?;
-    Ok(Pending {
-        first: None,
-        checked: false,
-        deadline,
-        maximum: config.postponed_messages,
-        channel: Accepted {
-            session,
+}
+pub struct Connecting {
+    owner: admission::Owner,
+    config: Config,
+    data: Negotiation,
+}
+impl Connecting {
+    pub fn new(
+        setup: Setup,
+        admission: &admission::Admission,
+        config: Config,
+    ) -> Result<Self, Error> {
+        let owner = admit(admission)?;
+        config.validate()?;
+        let data = Negotiation::new(setup, noise::Role::Initiator)?;
+        Ok(Self {
+            owner,
+            config,
             data,
-            postponed: VecDeque::new(),
-            role: noise::Role::Initiator,
-            connection_options: crate::options::Connection::for_socket(
-                address,
-                noise::Role::Initiator,
-                &config.prologue,
-            ),
-            _listener: None,
-            _admission: owner,
-        },
-    })
+        })
+    }
+    pub fn ledger(&self) -> Arc<State> {
+        self.data.ledger_snapshot()
+    }
+    pub async fn connect(
+        self,
+        address: SocketAddr,
+        budget: Budget,
+        deadline: Instant,
+    ) -> Result<Pending, Error> {
+        let Self {
+            owner,
+            config,
+            data,
+        } = self;
+        let connect_deadline = until(config.connect_timeout, deadline);
+        let socket = timeout_at(connect_deadline, TcpStream::connect(address))
+            .await
+            .map_err(|_| Error::Timeout)?
+            .map_err(Error::Io)?;
+        let connection = Connection::handshake(
+            socket,
+            noise::Role::Initiator,
+            &config.prologue,
+            config.codec,
+            connect_deadline,
+        )
+        .await
+        .map_err(Error::Connection)?;
+        let session = Session::spawn(connection, budget, config.session).map_err(Error::Session)?;
+        Ok(Pending {
+            first: None,
+            checked: false,
+            deadline,
+            maximum: config.postponed_messages,
+            channel: Accepted {
+                session,
+                data,
+                postponed: VecDeque::new(),
+                role: noise::Role::Initiator,
+                connection_options: crate::options::Connection::for_socket(
+                    address,
+                    noise::Role::Initiator,
+                    &config.prologue,
+                ),
+                _listener: None,
+                _admission: owner,
+            },
+        })
+    }
 }
