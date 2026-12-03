@@ -1,7 +1,7 @@
 // Node-owned preparation for deposits and withdrawals; no state mutation or push.
-use super::{execution, inputs, unilateral, updates, watch};
+use super::{execution, inputs, updates, watch};
 use crate::runtime;
-pub use ae_channels::adjustment::{Kind, Options, Ttl};
+pub use ae_channels::adjustment::{Kind, Options, RawOptions, Ttl};
 use ae_channels::{adjustment as core, funding, signing};
 use ae_execution::channels::state::State;
 use ae_tx::channels::Update;
@@ -10,7 +10,7 @@ use std::sync::Arc;
 use tokio::time::{Instant, timeout_at};
 
 #[derive(Clone)]
-pub struct Input {
+pub struct Input<O = Options> {
     pub kind: Kind,
     pub channel: [u8; 32],
     pub account: AccountPublicKey,
@@ -18,16 +18,16 @@ pub struct Input {
     pub metadata: Arc<[Vec<u8>]>,
     pub state: Arc<State>,
     pub reserve: Unsigned,
-    pub options: Options,
+    pub options: O,
     pub block: updates::Block,
 }
 #[derive(Clone)]
-pub struct Command {
+pub struct Command<O = Options> {
     pub kind: Kind,
     pub account: Option<AccountPublicKey>,
     pub amount: Unsigned,
     pub metadata: Arc<[Vec<u8>]>,
-    pub options: Options,
+    pub options: O,
     pub block: updates::Block,
 }
 #[derive(Debug)]
@@ -50,10 +50,21 @@ impl runtime::Handle {
         limits: execution::Limits,
         deadline: Instant,
     ) -> Result<Arc<signing::Request>, Error> {
+        let options = (&input.options).into();
+        self.prepare_channel_adjustment_raw(genesis, input.with_options(options), limits, deadline)
+            .await
+    }
+    pub async fn prepare_channel_adjustment_raw(
+        &self,
+        genesis: [u8; 32],
+        input: Input<RawOptions>,
+        limits: execution::Limits,
+        deadline: Instant,
+    ) -> Result<Arc<signing::Request>, Error> {
         if deadline <= Instant::now() {
             return Err(Error::Timeout);
         }
-        if !unilateral::bounded(&input.options)
+        if !input.options.bounded()
             || input.amount.as_bytes().len() > 4096
             || input.reserve.as_bytes().len() > 4096
             || input.metadata.len() > 1023
@@ -75,6 +86,10 @@ impl runtime::Handle {
             return Err(Error::Capacity);
         }
         execution::weight(limits).map_err(|_| Error::Capacity)?;
+        input
+            .options
+            .validate_ttl(Default::default())
+            .map_err(|e| Error::Prepare(core::Error::Funding(e)))?;
         let parent = self.clone().without_http();
         let importer = parent
             .importer()
@@ -145,7 +160,7 @@ impl runtime::Handle {
                 if deadline <= Instant::now() {
                     return Err(Error::Timeout);
                 }
-                let prepared = core::prepare(
+                let prepared = core::prepare_raw(
                     core::Input {
                         kind: input.kind,
                         channel: input.channel,
@@ -180,5 +195,33 @@ impl runtime::Handle {
             return Err(Error::Timeout);
         }
         result
+    }
+}
+
+impl<O> Input<O> {
+    fn with_options<P>(self, options: P) -> Input<P> {
+        Input {
+            options,
+            kind: self.kind,
+            channel: self.channel,
+            account: self.account,
+            amount: self.amount,
+            metadata: self.metadata,
+            state: self.state,
+            reserve: self.reserve,
+            block: self.block,
+        }
+    }
+}
+impl<O> Command<O> {
+    pub fn with_options<P>(self, options: P) -> Command<P> {
+        Command {
+            options,
+            kind: self.kind,
+            account: self.account,
+            amount: self.amount,
+            metadata: self.metadata,
+            block: self.block,
+        }
     }
 }

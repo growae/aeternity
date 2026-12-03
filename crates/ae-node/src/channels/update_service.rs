@@ -110,9 +110,9 @@ pub(super) enum Kind {
     History(client::HistoryQuery),
     Attach(Option<Box<(ae_channels::opening::reconnect::Transport, Received)>>),
     Leave,
-    Adjustment(Box<super::adjustment::Command>),
+    Adjustment(Box<super::adjustment::Command<ae_channels::unilateral::RawOptions>>),
     Mutual {
-        options: ae_channels::mutual::Options,
+        options: ae_channels::mutual::RawOptions,
         block: updates::Block,
     },
     ForceProgress {
@@ -241,7 +241,15 @@ impl Commands {
         command: super::adjustment::Command,
         deadline: Instant,
     ) -> Result<Ticket, CommandError> {
-        if !super::unilateral::bounded(&command.options)
+        let options = (&command.options).into();
+        self.adjustment_raw(command.with_options(options), deadline)
+    }
+    pub fn adjustment_raw(
+        &self,
+        command: super::adjustment::Command<ae_channels::unilateral::RawOptions>,
+        deadline: Instant,
+    ) -> Result<Ticket, CommandError> {
+        if !command.options.bounded()
             || command.amount.as_bytes().len() > 4096
             || command.metadata.len() > 1023
         {
@@ -272,7 +280,15 @@ impl Commands {
         block: updates::Block,
         deadline: Instant,
     ) -> Result<Ticket, CommandError> {
-        if !super::unilateral::bounded(&options) {
+        self.mutual_close_raw((&options).into(), block, deadline)
+    }
+    pub fn mutual_close_raw(
+        &self,
+        options: ae_channels::mutual::RawOptions,
+        block: updates::Block,
+        deadline: Instant,
+    ) -> Result<Ticket, CommandError> {
+        if !options.bounded() {
             return Err(CommandError::Capacity);
         }
         if let updates::Block::Policy(policy) = &block {
@@ -1211,7 +1227,7 @@ impl Driver {
                             flow::LocalUpdate::Begin => {
                                 let result = self
                                     .session
-                                    .prepare_adjustment(input.as_ref().clone(), deadline)
+                                    .prepare_adjustment_raw(input.as_ref().clone(), deadline)
                                     .await
                                     .map(Reply::Prepared)
                                     .map_err(|e| match &e {
@@ -1248,7 +1264,7 @@ impl Driver {
                         Kind::Mutual { options, block } => {
                             let result = self
                                 .session
-                                .prepare_mutual_close(options.clone(), block.clone(), deadline)
+                                .prepare_mutual_close_raw(options.clone(), block.clone(), deadline)
                                 .await
                                 .map(Reply::Prepared)
                                 .map_err(|e| CommandError::Round(Box::new(e)));

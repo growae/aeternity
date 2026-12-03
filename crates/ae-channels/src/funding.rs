@@ -12,7 +12,7 @@ use num_bigint::{BigInt, Sign};
 pub mod depth;
 pub mod exchange;
 pub mod pin;
-mod raw;
+pub(crate) mod raw;
 pub use raw::RawOptions;
 
 #[derive(Debug)]
@@ -96,7 +96,7 @@ impl CreateRequest {
     }
 }
 
-fn number(n: &Unsigned) -> BigInt {
+pub(crate) fn number(n: &Unsigned) -> BigInt {
     BigInt::from_bytes_be(Sign::Plus, n.as_bytes())
 }
 

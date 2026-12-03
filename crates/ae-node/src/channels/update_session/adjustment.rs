@@ -143,6 +143,15 @@ impl Session {
         command: node::Command,
         deadline: Instant,
     ) -> Result<Prepared, Error> {
+        let options = (&command.options).into();
+        self.prepare_adjustment_raw(command.with_options(options), deadline)
+            .await
+    }
+    pub async fn prepare_adjustment_raw(
+        &mut self,
+        mut command: node::Command<node::RawOptions>,
+        deadline: Instant,
+    ) -> Result<Prepared, Error> {
         self.check(deadline)?;
         if self.phase() != Phase::Open || command.amount == 0.into() {
             return Err(node_error(node::Error::UnknownRequest));
@@ -150,10 +159,13 @@ impl Session {
         if command.account.is_some_and(|account| account != self.me) {
             return Err(node_error(node::Error::ConflictingAccount));
         }
+        if command.options.ttl.is_none() {
+            command.options.ttl = Some(self.onchain_ttl());
+        }
         let kind = command.kind;
         let request = self
             .parent
-            .prepare_channel_adjustment(
+            .prepare_channel_adjustment_raw(
                 self.genesis,
                 node::Input {
                     kind,

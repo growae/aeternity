@@ -216,6 +216,37 @@ impl Session {
                     _ => return Err(Error::Unsupported(method)),
                 }
             }
+            (M::Deposit | M::Withdraw, [A::Options(options)]) => {
+                let Some(amount) = unsigned(options.get("amount").ok_or(Error::Report)?) else {
+                    return Ok(rejected("negative_amount"));
+                };
+                let metadata = metadata(options)?
+                    .into_iter()
+                    .map(|update| match update {
+                        Update::Meta { data } => data,
+                        _ => unreachable!(),
+                    })
+                    .collect::<Vec<_>>()
+                    .into();
+                commands.adjustment_raw(
+                    crate::channels::adjustment::Command {
+                        kind: if method == M::Deposit {
+                            ae_channels::adjustment::Kind::Deposit
+                        } else {
+                            ae_channels::adjustment::Kind::Withdraw
+                        },
+                        account: None,
+                        amount,
+                        metadata,
+                        options: pricing(options)?,
+                        block: self.block(options)?,
+                    },
+                    deadline,
+                )
+            }
+            (M::Shutdown, [A::Options(options)]) => {
+                commands.mutual_close_raw(pricing(options)?, self.block(options)?, deadline)
+            }
             (M::CreateContract | M::CallContract | M::DryRun, [A::Options(options)]) => {
                 let get = |name| options.get(name).ok_or(Error::Report);
                 let contract = if method == M::CreateContract {
@@ -352,6 +383,19 @@ impl Session {
         }
     }
 }
+fn pricing(
+    options: &std::collections::BTreeMap<&'static str, A>,
+) -> Result<ae_channels::unilateral::RawOptions, Error> {
+    let get = |field| options.get(field).map(integer).transpose();
+    Ok(ae_channels::unilateral::RawOptions {
+        pricing: ae_channels::funding::RawOptions {
+            nonce: get("nonce")?,
+            fee: get("fee")?,
+            gas_price: get("gas_price")?,
+        },
+        ttl: None,
+    })
+}
 fn metadata(options: &std::collections::BTreeMap<&'static str, A>) -> Result<Vec<Update>, Error> {
     match options.get("meta") {
         None => Ok(vec![]),
@@ -416,6 +460,17 @@ fn command_error(error: CommandError) -> Outcome {
             }
             _ => (),
         }
+    }
+    if let CommandError::Round(error) = &error
+        && let crate::channels::update_session::Error::Mutual(error) = error.as_ref()
+        && matches!(
+            error.as_ref(),
+            crate::channels::mutual::Error::Prepare(
+                ae_channels::mutual::Error::InsufficientBalance
+            )
+        )
+    {
+        return rejected("insufficient_balance");
     }
     rejected(match error {
         CommandError::NotReady => "not_ready",

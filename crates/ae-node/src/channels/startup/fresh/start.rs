@@ -251,6 +251,13 @@ pub(in crate::channels::startup) fn configure(
         fee: raw("fee")?,
         gas_price: raw("gas_price")?,
     };
+    use ae_channels::unilateral::RawTtl;
+    config.updates.updates.onchain_ttl = Some(match values.get("ttl") {
+        None => RawTtl::Zero,
+        Some(Value::Integer(n)) => RawTtl::Integer(n.clone()),
+        Some(Value::Atom(atom)) if atom == "undefined" => RawTtl::Undefined,
+        _ => return Err(StartError::Malformed("ttl")),
+    });
     let Some(Value::Tuple(delta)) = values.get("block_hash_delta") else {
         return Err(StartError::Malformed("block_hash_delta"));
     };

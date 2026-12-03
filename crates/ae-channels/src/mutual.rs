@@ -9,7 +9,7 @@ use ae_types::{AccountPublicKey, Id, IdTag, Unsigned};
 use num_bigint::BigUint;
 use num_traits::{FromPrimitive, ToPrimitive};
 
-pub use unilateral::{Options, Prepared, Ttl};
+pub use unilateral::{Options, Prepared, RawOptions, RawTtl, Ttl};
 
 pub struct Input<'a> {
     pub channel: [u8; 32],
@@ -76,20 +76,28 @@ pub fn prepare(
     next_nonce: impl FnOnce(AccountPublicKey) -> Result<funding::NextNonce, funding::Error>,
     limits: funding::Limits,
 ) -> Result<Prepared, Error> {
+    prepare_raw(input, &options.into(), context, next_nonce, limits)
+}
+pub fn prepare_raw(
+    input: Input<'_>,
+    options: &RawOptions,
+    context: &funding::Context,
+    next_nonce: impl FnOnce(AccountPublicKey) -> Result<funding::NextNonce, funding::Error>,
+    limits: funding::Limits,
+) -> Result<Prepared, Error> {
+    let ttl = options.ttl(&context.current_height, limits)?;
     let nonce = match &options.pricing.nonce {
-        Some(n) => n.clone(),
+        Some(n) => {
+            funding::raw::check(n, limits)?;
+            n.clone()
+        }
         None => match next_nonce(input.account)? {
-            funding::NextNonce::Basic(n) => n,
+            funding::NextNonce::Basic(n) => funding::number(&n),
             funding::NextNonce::Generalized => 0.into(),
         },
     };
-    let ttl = options.ttl.resolve(&context.current_height);
-    for n in [
-        &nonce,
-        &ttl,
-        &context.current_height,
-        &context.pinned_height,
-    ] {
+    funding::raw::check(&nonce, limits)?;
+    for n in [&ttl, &context.current_height, &context.pinned_height] {
         limits.check(n)?;
     }
     let balance = |key| -> Result<Unsigned, Error> {
@@ -103,8 +111,13 @@ pub fn prepare(
     let r = balance(input.participants[1])?;
     limits.check(&i)?;
     limits.check(&r)?;
-    let build = |i: Unsigned, r: Unsigned, fee: Unsigned| -> Result<Transaction, funding::Error> {
-        limits.check(&fee)?;
+    let build = |i: Unsigned,
+                 r: Unsigned,
+                 fee: num_bigint::BigInt|
+     -> Result<Transaction, funding::Error> {
+        funding::raw::check(&fee, limits)?;
+        let fee = funding::raw::unsigned(&fee, "fee")?;
+        let nonce = funding::raw::unsigned(&nonce, "nonce")?;
         let tx = ChannelTransaction::new(
             Operation::CloseMutual {
                 channel: input.channel,
@@ -123,12 +136,12 @@ pub fn prepare(
         }
         Ok(Transaction::new(TransactionLeaf::Channel(Box::new(tx))))
     };
-    let initial = funding::price(&options.pricing, context, limits, |fee| {
+    let initial = funding::raw::price(&options.pricing, context, limits, |fee| {
         build(i.clone(), r.clone(), fee)
     })?;
     let fee = initial.view().fee();
     let [i, r] = split_fee(fee, &i, &r, limits)?;
-    let transaction = build(i, r, fee.clone())?;
+    let transaction = build(i, r, funding::number(fee))?;
     funding::check_fee(&transaction, context)?;
     let signed = Signed::new(transaction, vec![]);
     if signed.encode().len() > limits.transaction_bytes {

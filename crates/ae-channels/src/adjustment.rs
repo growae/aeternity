@@ -7,7 +7,7 @@ use ae_tx::{
     channels::{Operation, Update},
 };
 use ae_types::{AccountPublicKey, Unsigned};
-pub use unilateral::{Options, Prepared, Ttl};
+pub use unilateral::{Options, Prepared, RawOptions, RawTtl, Ttl};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Kind {
@@ -90,15 +90,28 @@ pub fn prepare(
     next_nonce: impl FnOnce(AccountPublicKey) -> Result<funding::NextNonce, funding::Error>,
     limits: funding::Limits,
 ) -> Result<Prepared, Error> {
+    prepare_raw(input, &options.into(), context, next_nonce, limits)
+}
+pub fn prepare_raw(
+    input: Input<'_>,
+    options: &RawOptions,
+    context: &funding::Context,
+    next_nonce: impl FnOnce(AccountPublicKey) -> Result<funding::NextNonce, funding::Error>,
+    limits: funding::Limits,
+) -> Result<Prepared, Error> {
+    let ttl = options.ttl(&context.current_height, limits)?;
     let nonce = match &options.pricing.nonce {
-        Some(n) => n.clone(),
+        Some(n) => {
+            funding::raw::check(n, limits)?;
+            n.clone()
+        }
         None => match next_nonce(input.account)? {
-            funding::NextNonce::Basic(n) => n,
+            funding::NextNonce::Basic(n) => funding::number(&n),
             funding::NextNonce::Generalized => 0.into(),
         },
     };
-    let ttl = options.ttl.resolve(&context.current_height);
-    for n in [&nonce, &ttl, input.amount] {
+    funding::raw::check(&nonce, limits)?;
+    for n in [&ttl, input.amount] {
         limits.check(n)?;
     }
     if !input.candidate.transaction().layers().is_empty() {
@@ -124,7 +137,9 @@ pub fn prepare(
         .map_err(|_| Error::Candidate)?;
     let round = candidate.nonce();
     limits.check(round)?;
-    let transaction = funding::priced(&options.pricing, context, limits, |fee| {
+    let transaction = funding::raw::priced(&options.pricing, context, limits, |fee| {
+        let fee = funding::raw::unsigned(&fee, "fee")?;
+        let nonce = funding::raw::unsigned(&nonce, "nonce")?;
         let operation = match input.kind {
             Kind::Deposit => Operation::Deposit {
                 channel: input.channel,

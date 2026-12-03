@@ -324,6 +324,14 @@ fn validate_updates(config: &updates::Config) -> Result<(), Error> {
     if config.operation_timeout.is_zero() || config.operation_timeout > Duration::from_secs(3600) {
         return Err(Error::Configuration);
     }
+    if config
+        .updates
+        .onchain_ttl
+        .as_ref()
+        .is_some_and(|ttl| !ttl.bounded())
+    {
+        return Err(Error::Configuration);
+    }
     // Validate later-phase resource policy before starting the opening.
     super::execution::weight(config.updates.execution).map_err(|_| Error::Configuration)?;
     config

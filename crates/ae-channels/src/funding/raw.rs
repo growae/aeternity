@@ -17,14 +17,14 @@ impl From<&Options> for RawOptions {
         }
     }
 }
-pub(super) fn check(value: &BigInt, limits: Limits) -> Result<(), Error> {
+pub(crate) fn check(value: &BigInt, limits: Limits) -> Result<(), Error> {
     if value.bits().div_ceil(8) > limits.integer_bytes as u64 {
         Err(Error::Capacity)
     } else {
         Ok(())
     }
 }
-pub(super) fn unsigned(value: &BigInt, field: &'static str) -> Result<Unsigned, Error> {
+pub(crate) fn unsigned(value: &BigInt, field: &'static str) -> Result<Unsigned, Error> {
     if value.sign() == Sign::Minus {
         return Err(Error::IllegalInteger {
             field,
@@ -33,7 +33,17 @@ pub(super) fn unsigned(value: &BigInt, field: &'static str) -> Result<Unsigned, 
     }
     Ok(Unsigned::from_field_bytes(&value.to_bytes_be().1).expect("nonnegative canonical integer"))
 }
-pub(super) fn priced(
+pub(crate) fn priced(
+    options: &RawOptions,
+    context: &Context,
+    limits: Limits,
+    build: impl Fn(BigInt) -> Result<Transaction, Error>,
+) -> Result<Transaction, Error> {
+    let tx = price(options, context, limits, build)?;
+    check_fee(&tx, context)?;
+    Ok(tx)
+}
+pub(crate) fn price(
     options: &RawOptions,
     context: &Context,
     limits: Limits,
@@ -81,7 +91,6 @@ pub(super) fn priced(
             }
         }
     };
-    check_fee(&transaction, context)?;
     Ok(transaction)
 }
 

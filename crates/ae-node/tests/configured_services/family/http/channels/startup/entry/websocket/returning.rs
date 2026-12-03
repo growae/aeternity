@@ -4,6 +4,8 @@ use ae_channels::noise::Role;
 mod contracts;
 #[path = "returning/messages.rs"]
 mod messages;
+#[path = "returning/onchain.rs"]
+mod onchain;
 
 struct World {
     _lab: Lab,

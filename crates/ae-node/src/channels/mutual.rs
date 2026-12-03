@@ -2,7 +2,7 @@
 // protocol owns peer exchange, authentication, submission and confirmation.
 use super::{inputs, updates, watch};
 use crate::runtime;
-pub use ae_channels::mutual::Options;
+pub use ae_channels::mutual::{Options, RawOptions};
 use ae_channels::{funding, mutual as core, signing};
 use ae_execution::channels::state::State;
 use ae_types::AccountPublicKey;
@@ -12,12 +12,12 @@ mod checks;
 pub(super) use checks::Check;
 
 #[derive(Clone)]
-pub struct Input {
+pub struct Input<O = Options> {
     pub channel: [u8; 32],
     pub account: AccountPublicKey,
     pub participants: [AccountPublicKey; 2],
     pub state: Arc<State>,
-    pub options: Options,
+    pub options: O,
     pub block: updates::Block,
 }
 #[derive(Debug)]
@@ -46,9 +46,29 @@ impl runtime::Handle {
         limits: inputs::Limits,
         deadline: Instant,
     ) -> Result<Arc<signing::Request>, Error> {
-        if !super::unilateral::bounded(&input.options) {
+        let options = (&input.options).into();
+        self.prepare_channel_mutual_close_raw(
+            genesis,
+            input.with_options(options),
+            limits,
+            deadline,
+        )
+        .await
+    }
+    pub async fn prepare_channel_mutual_close_raw(
+        &self,
+        genesis: [u8; 32],
+        input: Input<RawOptions>,
+        limits: inputs::Limits,
+        deadline: Instant,
+    ) -> Result<Arc<signing::Request>, Error> {
+        if !input.options.bounded() {
             return Err(Error::Capacity);
         }
+        input
+            .options
+            .validate_ttl(Default::default())
+            .map_err(|e| Error::Prepare(core::Error::Funding(e)))?;
         let parent = self.clone().without_http();
         let importer = parent
             .importer()
@@ -82,7 +102,7 @@ impl runtime::Handle {
                 if deadline <= Instant::now() {
                     return Err(Error::Timeout);
                 }
-                let prepared = core::prepare(
+                let prepared = core::prepare_raw(
                     core::Input {
                         channel: input.channel,
                         account: input.account,
@@ -113,5 +133,18 @@ impl runtime::Handle {
             .map_err(|e| Error::Node(watch::Error::Importer(e)))?;
         watch::live(&parent, &expected).map_err(Error::Node)?;
         result
+    }
+}
+
+impl<O> Input<O> {
+    fn with_options<P>(self, options: P) -> Input<P> {
+        Input {
+            options,
+            channel: self.channel,
+            account: self.account,
+            participants: self.participants,
+            state: self.state,
+            block: self.block,
+        }
     }
 }

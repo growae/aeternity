@@ -156,6 +156,15 @@ impl Session {
         block: updates::Block,
         deadline: Instant,
     ) -> Result<Prepared, Error> {
+        self.prepare_mutual_close_raw((&options).into(), block, deadline)
+            .await
+    }
+    pub async fn prepare_mutual_close_raw(
+        &mut self,
+        mut options: core::RawOptions,
+        block: updates::Block,
+        deadline: Instant,
+    ) -> Result<Prepared, Error> {
         self.check(deadline)?;
         if !matches!(self.phase(), Phase::Open | Phase::Closing) {
             return Err(Error::Phase);
@@ -170,9 +179,12 @@ impl Session {
         {
             return Err(error(node::Error::UnknownRequest));
         }
+        if options.ttl.is_none() {
+            options.ttl = Some(self.onchain_ttl());
+        }
         let request = self
             .parent
-            .prepare_channel_mutual_close(
+            .prepare_channel_mutual_close_raw(
                 self.genesis,
                 node::Input {
                     channel: self.channel,
@@ -329,20 +341,26 @@ impl Session {
         // copied fee/nonce/origin and the receiving session's default TTL.
         let fake = self
             .parent
-            .prepare_channel_mutual_close(
+            .prepare_channel_mutual_close_raw(
                 self.genesis,
                 node::Input {
                     channel: self.channel,
                     account: self.other,
                     participants: self.participants(),
                     state: self.state(),
-                    options: core::Options {
-                        pricing: ae_channels::funding::Options {
-                            nonce: Some(tx.nonce().clone()),
-                            fee: Some(tx.fee().clone()),
+                    options: core::RawOptions {
+                        pricing: ae_channels::funding::RawOptions {
+                            nonce: Some(num_bigint::BigInt::from_bytes_be(
+                                num_bigint::Sign::Plus,
+                                tx.nonce().as_bytes(),
+                            )),
+                            fee: Some(num_bigint::BigInt::from_bytes_be(
+                                num_bigint::Sign::Plus,
+                                tx.fee().as_bytes(),
+                            )),
                             gas_price: None,
                         },
-                        ttl: self.config.mutual_ttl.clone(),
+                        ttl: Some(self.onchain_ttl()),
                     },
                     block: updates::Block::Policy(self.config.pin.clone()),
                 },

@@ -67,6 +67,7 @@ pub struct Config {
     pub authentication: authentication::Limits,
     pub execution: execution::Limits,
     pub mutual_ttl: ae_channels::mutual::Ttl,
+    pub onchain_ttl: Option<ae_channels::unilateral::RawTtl>,
 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Phase {
@@ -162,6 +163,13 @@ impl Established {
         }
         if !established.funding.belongs_to(parent) {
             return Err(Error::Binding);
+        }
+        if config
+            .onchain_ttl
+            .as_ref()
+            .is_some_and(|ttl| !ttl.bounded())
+        {
+            return Err(Error::Capacity);
         }
         execution::weight(config.execution).map_err(|_| Error::Configuration)?;
         config
@@ -560,6 +568,12 @@ impl Session {
             return Err(Error::Binding);
         }
         Ok(())
+    }
+    fn onchain_ttl(&self) -> ae_channels::unilateral::RawTtl {
+        self.config
+            .onchain_ttl
+            .clone()
+            .unwrap_or_else(|| (&self.config.mutual_ttl).into())
     }
     fn input(&self, updates: Arc<[Update]>, block: updates::Block) -> updates::Input {
         updates::Input {

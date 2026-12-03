@@ -15,7 +15,7 @@ mod scheduling;
 fn deadline() -> Instant {
     Instant::now() + Duration::from_secs(20)
 }
-async fn mine(h: &node::Handle, kind: Kind) {
+pub(super) async fn mine(h: &node::Handle, kind: Kind) {
     within(async {
         loop {
             // Ticket completion also reaches the root's bounded observation
