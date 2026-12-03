@@ -2,6 +2,7 @@ use super::*;
 use ae_execution::{Context, channels::state, transactions};
 use ae_tx::{Transaction, TransactionLeaf};
 use serde_json::Value;
+mod solo;
 
 fn key(n: u8) -> AccountPublicKey {
     let mut key = [0; 32];

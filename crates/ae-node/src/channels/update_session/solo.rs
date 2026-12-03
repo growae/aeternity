@@ -4,7 +4,7 @@ use ae_chain::channel::authentication::ClientSigners;
 use ae_channels::{
     funding::depth,
     opening::Strategy,
-    unilateral::{Kind, Options, flow},
+    unilateral::{Kind, Options, RawOptions, flow},
 };
 use ae_execution::channels::authentication::authentication_count;
 use ae_storage::pool::{Submission, worker};
@@ -118,6 +118,16 @@ impl Session {
         block: updates::Block,
         deadline: Instant,
     ) -> Result<Prepared, Error> {
+        self.prepare_unilateral_raw(kind, (&options).into(), block, deadline)
+            .await
+    }
+    pub async fn prepare_unilateral_raw(
+        &mut self,
+        kind: Kind,
+        mut options: RawOptions,
+        block: updates::Block,
+        deadline: Instant,
+    ) -> Result<Prepared, Error> {
         self.check(deadline)?;
         let phase = self.phase();
         if matches!(
@@ -134,9 +144,16 @@ impl Session {
             return Err(Error::Phase);
         }
         flow::command(kind, phase == Phase::Closing).map_err(Error::UnilateralState)?;
+        let history = (kind == Kind::SnapshotSolo)
+            .then(|| self.established.reports.prepare_snapshot_solo())
+            .transpose()
+            .map_err(|e| Error::Client(Box::new(e)))?;
+        if options.ttl.is_none() {
+            options.ttl = Some(self.onchain_ttl());
+        }
         let request = self
             .parent
-            .prepare_channel_unilateral(
+            .prepare_channel_unilateral_raw(
                 self.genesis,
                 unilateral::Input {
                     kind,
@@ -150,8 +167,22 @@ impl Session {
                 Default::default(),
                 deadline,
             )
-            .await
-            .map_err(|e| Error::Unilateral(Box::new(e)))?;
+            .await;
+        // handle_call catches construction exceptions with its original Data.
+        // Returned snapshot eligibility errors keep the newly logged Data.
+        if (request.is_ok()
+            || matches!(
+                &request,
+                Err(unilateral::Error::Prepare(
+                    ae_channels::unilateral::Error::NotOffchain
+                        | ae_channels::unilateral::Error::AlreadyOnchain
+                ))
+            ))
+            && let Some(history) = history
+        {
+            self.established.reports.commit_history(history);
+        }
+        let request = request.map_err(|e| Error::Unilateral(Box::new(e)))?;
         self.stage_solo(request, deadline)
     }
     fn stage_solo(

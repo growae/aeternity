@@ -1,7 +1,7 @@
 // Node-bound input selection and bounded unilateral transaction preparation.
 use super::{inputs, updates, watch};
 use crate::runtime;
-pub use ae_channels::unilateral::{Kind, Options, Ttl};
+pub use ae_channels::unilateral::{Kind, Options, RawOptions, Ttl};
 use ae_channels::{funding, signing, unilateral as core};
 use ae_execution::channels::state::State;
 use ae_types::AccountPublicKey;
@@ -9,13 +9,13 @@ use std::sync::Arc;
 use tokio::time::{Instant, timeout_at};
 
 #[derive(Clone)]
-pub struct Input {
+pub struct Input<O = Options> {
     pub kind: Kind,
     pub channel: [u8; 32],
     pub account: AccountPublicKey,
     pub participants: [AccountPublicKey; 2],
     pub state: Arc<State>,
-    pub options: Options,
+    pub options: O,
     pub block: updates::Block,
 }
 #[derive(Debug)]
@@ -46,9 +46,24 @@ impl runtime::Handle {
         limits: inputs::Limits,
         deadline: Instant,
     ) -> Result<Arc<signing::Request>, Error> {
-        if !bounded(&input.options) {
+        let options = (&input.options).into();
+        self.prepare_channel_unilateral_raw(genesis, input.with_options(options), limits, deadline)
+            .await
+    }
+    pub async fn prepare_channel_unilateral_raw(
+        &self,
+        genesis: [u8; 32],
+        input: Input<RawOptions>,
+        limits: inputs::Limits,
+        deadline: Instant,
+    ) -> Result<Arc<signing::Request>, Error> {
+        if !input.options.bounded() {
             return Err(Error::Capacity);
         }
+        input
+            .options
+            .validate_ttl(limits.create)
+            .map_err(|e| Error::Prepare(core::Error::Funding(e)))?;
         let parent = self.clone().without_http();
         let importer = parent
             .importer()
@@ -60,7 +75,7 @@ impl runtime::Handle {
                 inputs::Capture {
                     genesis,
                     owner: input.account,
-                    need_nonce: input.kind.needs_nonce(&input.options),
+                    need_nonce: input.kind.needs_raw_nonce(&input.options),
                     need_price: input.options.pricing.fee.is_none()
                         && input.options.pricing.gas_price.is_none(),
                     block: input.block,
@@ -83,7 +98,7 @@ impl runtime::Handle {
                 if deadline <= Instant::now() {
                     return Err(Error::Timeout);
                 }
-                let prepared = core::prepare(
+                let prepared = core::prepare_raw(
                     input.kind,
                     core::Input {
                         channel: input.channel,
@@ -94,7 +109,12 @@ impl runtime::Handle {
                     },
                     &input.options,
                     &captured.context,
-                    |_| captured.nonce.ok_or(funding::Error::NonceUnavailable),
+                    |_| {
+                        captured
+                            .nonce
+                            .clone()
+                            .ok_or(funding::Error::NonceUnavailable)
+                    },
                     limits.create,
                 )
                 .map_err(Error::Prepare)?;
@@ -111,5 +131,18 @@ impl runtime::Handle {
             .map_err(|e| Error::Node(watch::Error::Importer(e)))?;
         watch::live(&parent, &expected).map_err(Error::Node)?;
         result
+    }
+}
+impl<O> Input<O> {
+    fn with_options<N>(self, options: N) -> Input<N> {
+        Input {
+            kind: self.kind,
+            channel: self.channel,
+            account: self.account,
+            participants: self.participants,
+            state: self.state,
+            options,
+            block: self.block,
+        }
     }
 }

@@ -6,6 +6,8 @@ mod contracts;
 mod messages;
 #[path = "returning/onchain.rs"]
 mod onchain;
+#[path = "returning/solo.rs"]
+mod solo;
 
 struct World {
     _lab: Lab,

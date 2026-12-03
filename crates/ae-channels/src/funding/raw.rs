@@ -43,6 +43,8 @@ pub(crate) fn priced(
     check_fee(&tx, context)?;
     Ok(tx)
 }
+// Mutual close prices the original balances, deducts the resulting fee, then
+// checks the minimum against the smaller final transaction.
 pub(crate) fn price(
     options: &RawOptions,
     context: &Context,

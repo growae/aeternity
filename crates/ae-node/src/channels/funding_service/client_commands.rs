@@ -71,6 +71,21 @@ impl Driver {
             return Ok(());
         }
         let state = early::State::from_name(name).ok_or(Error::Configuration)?;
+        if let Kind::Unilateral { kind, .. } = &command.kind {
+            // The funding owner has not committed a stable signed state yet.
+            // In particular, do not postpone solo calls behind create signing.
+            let error = if state == early::State::AwaitingOpen {
+                ClientError::NotReady
+            } else {
+                let error = ae_channels::unilateral::flow::command(*kind, false)
+                    .err()
+                    .map(update_session::Error::UnilateralState)
+                    .unwrap_or(update_session::Error::Phase);
+                ClientError::Round(Box::new(error))
+            };
+            command.answer(Err(error));
+            return Ok(());
+        }
         if let Kind::Message { from, to, info } = &command.kind {
             if state == early::State::AwaitingOpen {
                 command.answer(Err(ClientError::NotReady));
@@ -267,12 +282,12 @@ impl Driver {
             | Kind::Mutual { .. }
             | Kind::ForceProgress { .. }
             | Kind::Leave => early::Call::Transition,
-            // These constructors are only on an established Handle, which is
-            // published after funding transfers ownership of this receiver.
-            Kind::Unilateral { .. } | Kind::Attach(_) | Kind::Handoff => {
+            // These constructors are only on an established Handle.
+            Kind::Attach(_) | Kind::Handoff => {
                 unreachable!("established client method")
             }
             Kind::Reattach { .. }
+            | Kind::Unilateral { .. }
             | Kind::Message { .. }
             | Kind::Query { .. }
             | Kind::PruneCalls

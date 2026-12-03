@@ -122,7 +122,7 @@ pub(super) enum Kind {
     },
     Unilateral {
         kind: ae_channels::unilateral::Kind,
-        options: ae_channels::unilateral::Options,
+        options: ae_channels::unilateral::RawOptions,
         block: updates::Block,
     },
     Contract {
@@ -296,6 +296,38 @@ impl Commands {
         }
         self.command(Kind::Mutual { options, block }, (2 << 20) + 32768, deadline)
     }
+    pub fn unilateral(
+        &self,
+        kind: ae_channels::unilateral::Kind,
+        options: ae_channels::unilateral::Options,
+        block: updates::Block,
+        deadline: Instant,
+    ) -> Result<Ticket, CommandError> {
+        self.unilateral_raw(kind, (&options).into(), block, deadline)
+    }
+    pub fn unilateral_raw(
+        &self,
+        kind: ae_channels::unilateral::Kind,
+        options: ae_channels::unilateral::RawOptions,
+        block: updates::Block,
+        deadline: Instant,
+    ) -> Result<Ticket, CommandError> {
+        if !options.bounded() {
+            return Err(CommandError::Capacity);
+        }
+        if let updates::Block::Policy(policy) = &block {
+            policy.normalize().map_err(|_| CommandError::Capacity)?;
+        }
+        self.command(
+            Kind::Unilateral {
+                kind,
+                options,
+                block,
+            },
+            (2 << 20) + 32768,
+            deadline,
+        )
+    }
     pub fn force_progress(
         &self,
         update: Update,
@@ -456,29 +488,6 @@ impl Handle {
         self.command(
             Kind::Attach(Some(Box::new((transport, first)))),
             1024,
-            deadline,
-        )
-    }
-    pub fn unilateral(
-        &self,
-        kind: ae_channels::unilateral::Kind,
-        options: ae_channels::unilateral::Options,
-        block: updates::Block,
-        deadline: Instant,
-    ) -> Result<Ticket, CommandError> {
-        if !super::unilateral::bounded(&options) {
-            return Err(CommandError::Capacity);
-        }
-        if let updates::Block::Policy(policy) = &block {
-            policy.normalize().map_err(|_| CommandError::Capacity)?;
-        }
-        self.command(
-            Kind::Unilateral {
-                kind,
-                options,
-                block,
-            },
-            (2 << 20) + 32768,
             deadline,
         )
     }
@@ -1295,7 +1304,12 @@ impl Driver {
                         } => {
                             let result = self
                                 .session
-                                .prepare_unilateral(*kind, options.clone(), block.clone(), deadline)
+                                .prepare_unilateral_raw(
+                                    *kind,
+                                    options.clone(),
+                                    block.clone(),
+                                    deadline,
+                                )
                                 .await
                                 .map(Reply::Prepared)
                                 .map_err(|e| CommandError::Round(Box::new(e)));

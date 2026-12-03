@@ -48,6 +48,7 @@ impl PeerMessage {
 }
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum HistoryValue {
+    SnapshotSolo,
     ClientReconnect(Reattachment),
     Signature {
         tag: signing::Tag,
@@ -77,6 +78,10 @@ impl HistoryValue {
 pub(in crate::channels) struct Prepared(Window<Logged>);
 
 impl Session {
+    pub(in crate::channels) fn prepare_snapshot_solo(&self) -> Result<Prepared, Error> {
+        self.check_owner()?;
+        self.prepare_history("rcv", "snapshot_solo", HistoryValue::SnapshotSolo, 256)
+    }
     pub(in crate::channels) fn prepare_unbound_message(
         &self,
         from: Arc<[u8]>,

@@ -247,6 +247,17 @@ impl Session {
             (M::Shutdown, [A::Options(options)]) => {
                 commands.mutual_close_raw(pricing(options)?, self.block(options)?, deadline)
             }
+            (M::CloseSolo | M::SnapshotSolo | M::Slash | M::Settle, [A::Options(options)]) => {
+                use ae_channels::unilateral::Kind;
+                let kind = match method {
+                    M::CloseSolo => Kind::CloseSolo,
+                    M::SnapshotSolo => Kind::SnapshotSolo,
+                    M::Slash => Kind::Slash,
+                    M::Settle => Kind::Settle,
+                    _ => unreachable!(),
+                };
+                commands.unilateral_raw(kind, pricing(options)?, self.block(options)?, deadline)
+            }
             (M::CreateContract | M::CallContract | M::DryRun, [A::Options(options)]) => {
                 let get = |name| options.get(name).ok_or(Error::Report);
                 let contract = if method == M::CreateContract {
@@ -445,6 +456,16 @@ fn response(action: &str, tag: &str, payload: Value) -> Outcome {
     Outcome::Reply(message)
 }
 fn command_error(error: CommandError) -> Outcome {
+    if let CommandError::Round(error) = &error
+        && let crate::channels::update_session::Error::Unilateral(error) = error.as_ref()
+        && let crate::channels::unilateral::Error::Prepare(error) = error.as_ref()
+    {
+        match error {
+            ae_channels::unilateral::Error::NotOffchain => return rejected("not_offchain_tx"),
+            ae_channels::unilateral::Error::AlreadyOnchain => return rejected("already_onchain"),
+            _ => (),
+        }
+    }
     if let CommandError::Round(error) = &error
         && let crate::channels::update_session::Error::Execution(error) = error.as_ref()
         && let updates::Error::Execution(crate::channels::execution::Error::Execution(error)) =

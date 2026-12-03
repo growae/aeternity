@@ -149,8 +149,17 @@ impl Session {
                     _ => return Err(Error::Configuration),
                 }
             }
+            Kind::Unilateral { kind, .. } => {
+                // A restored owner cannot transfer into the live solo driver
+                // before its transport and watcher have been established.
+                let error = ae_channels::unilateral::flow::command(*kind, false)
+                    .err()
+                    .map(update_session::Error::UnilateralState)
+                    .unwrap_or(update_session::Error::Phase);
+                Err(CommandError::Round(Box::new(error)))
+            }
             // These constructors require an established update Handle.
-            Kind::Unilateral { .. } | Kind::Attach(_) | Kind::Handoff => {
+            Kind::Attach(_) | Kind::Handoff => {
                 return Err(Error::Binding);
             }
             Kind::Message { .. } => unreachable!(),

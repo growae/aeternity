@@ -1,0 +1,388 @@
+use super::onchain::{notice, request, state, takeover};
+use super::*;
+use crate::family::http::channels::watcher::mine;
+use ae_execution::channels::state::Signed;
+use ae_state::transport::Proofs;
+use ae_tx::{ChannelTransaction, Transaction, TransactionLeaf, channels::Operation};
+
+async fn candidate(socket: &mut Client, method: &str, ttl: u64, nonce: u64) -> ChannelTransaction {
+    eprintln!("waiting for solo signing request {method}");
+    let report = event(socket, method).await;
+    let signed = Signed::decode(
+        &api::decode_as(
+            ApiType::Transaction,
+            report["params"]["data"]["signed_tx"].as_str().unwrap(),
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    let TransactionLeaf::Channel(tx) = signed.transaction().leaf() else {
+        panic!()
+    };
+    assert_eq!(tx.ttl(), &ttl.into());
+    assert_eq!(tx.nonce(), &nonce.into());
+    assert_eq!(report["params"]["data"]["updates"], json!([]));
+    tx.as_ref().clone()
+}
+async fn submit(
+    socket: &mut Client,
+    method: &str,
+    tx: ChannelTransaction,
+    profile: &ae_protocol::NetworkProfile,
+    respondent: bool,
+) -> Signed {
+    let tx = Transaction::new(TransactionLeaf::Channel(Box::new(tx)));
+    let mut data = profile.signing_prefix(false);
+    data.extend(tx.encode());
+    let signature = if respondent {
+        responder().sign(&data)
+    } else {
+        payer().sign(&data)
+    };
+    let signed = Signed::new(tx, vec![signature]);
+    let reply = request(
+        socket,
+        method,
+        json!({"signed_tx":api::encode(ApiType::Transaction,&signed.encode())}),
+    )
+    .await;
+    assert_eq!(reply["result"], "ok", "{reply}");
+    signed
+}
+async fn report(socket: &mut Client, name: &str) -> Value {
+    eprintln!("waiting for solo chain report {name}");
+    let report = event(socket, "channels.on_chain_tx").await;
+    assert_eq!(report["params"]["data"]["info"], name, "{report}");
+    report
+}
+async fn transfer(world: &mut World) -> Value {
+    let from = api::encode(ApiType::AccountPubkey, payer().public_key().as_ref());
+    let to = api::encode(ApiType::AccountPubkey, responder().public_key().as_ref());
+    assert_eq!(
+        request(
+            &mut world.a,
+            "channels.update.new",
+            json!({"from":from,"to":to,"amount":1})
+        )
+        .await["result"],
+        "ok"
+    );
+    sign(
+        &mut world.a,
+        "channels.sign.update",
+        "channels.update",
+        &world.profile,
+        false,
+    )
+    .await;
+    sign(
+        &mut world.b,
+        "channels.sign.update_ack",
+        "channels.update_ack",
+        &world.profile,
+        true,
+    )
+    .await;
+    let a = event(&mut world.a, "channels.update").await;
+    let b = event(&mut world.b, "channels.update").await;
+    assert_eq!(a["params"]["data"], b["params"]["data"]);
+    a["params"]["data"]["state"].clone()
+}
+async fn pooled(h: &node::Handle, hash: ae_types::Hash256) -> bool {
+    h.pow()
+        .unwrap()
+        .workers()
+        .unwrap()
+        .bindings()
+        .admission
+        .current()
+        .unwrap()
+        .client
+        .peek(20, None, None)
+        .unwrap()
+        .await
+        .unwrap()
+        .iter()
+        .any(|tx| tx.hash() == hash)
+}
+
+#[tokio::test]
+async fn solo_websocket_calls_before_channel_open_report_not_ready_and_keep_the_owner() {
+    let lab = Lab::new();
+    let (mut running, _, _) = launch_mode(&lab, true).await;
+    let address = running
+        .listen_configured_http(Default::default(), None)
+        .await
+        .unwrap()[4]
+        .status()
+        .address;
+    let mut socket = connect(
+        address,
+        &query_string("responder", 0, "&keep_running=false"),
+    )
+    .await;
+    token(&next(&mut socket).await);
+    for method in [
+        "channels.close_solo",
+        "channels.snapshot_solo",
+        "channels.slash",
+        "channels.settle",
+    ] {
+        let reply = request(&mut socket, method, json!({})).await;
+        assert_eq!(reply["error"]["data"][0]["code"], 108, "{reply}");
+    }
+    ping(&mut socket).await;
+    let h = running.handle();
+    assert!(running.shutdown().await.unwrap().status().joined);
+    let status = h.channels().unwrap();
+    assert_eq!(
+        (status.admitted, status.websockets, status.jobs.active),
+        (0, 0, 0)
+    );
+}
+
+#[tokio::test]
+async fn solo_websocket_snapshot_stale_close_slash_and_delayed_settle_complete_after_takeover() {
+    let mut world = World::with_options(true, "&ttl=777").await;
+    takeover(&mut world).await;
+    let not_offchain = request(&mut world.a, "channels.snapshot_solo", json!({})).await;
+    assert_eq!(
+        not_offchain["error"]["data"][0]["code"], 1012,
+        "{not_offchain}"
+    );
+    world.update().await;
+    let accounts = [payer().public_key(), responder().public_key()]
+        .map(|key| api::encode(ApiType::AccountPubkey, key.as_ref()));
+    let poi = request(
+        &mut world.a,
+        "channels.get.poi",
+        json!({"accounts":accounts}),
+    )
+    .await;
+    let proof = Proofs::deserialize(
+        &api::decode_as(ApiType::Poi, poi["result"]["poi"].as_str().unwrap()).unwrap(),
+        Default::default(),
+    )
+    .unwrap();
+    let reply = request(
+        &mut world.a,
+        "channels.snapshot_solo",
+        json!({"ttl":-1,"block_hash":api::encode(ApiType::KeyBlockHash,&[99;32])}),
+    )
+    .await;
+    assert_eq!(
+        reply["result"], "ok",
+        "TTL and pin are not exposed by this JSON-RPC method: {reply}"
+    );
+    let tx = candidate(&mut world.a, "channels.sign.snapshot_solo_tx", 777, 2).await;
+    let snapshot = submit(
+        &mut world.a,
+        "channels.snapshot_solo_sign",
+        tx,
+        &world.profile,
+        false,
+    )
+    .await;
+    let h = world.running.handle();
+    mine(&h, Kind::Micro).await;
+    for socket in [&mut world.a, &mut world.b] {
+        report(socket, "channel_changed").await;
+    }
+    mine(&h, Kind::Key).await;
+    notice(&mut world.a, "min_depth_achieved").await;
+    let already = request(
+        &mut world.a,
+        "channels.snapshot_solo",
+        json!({"fee":"-1","nonce":"-1"}),
+    )
+    .await;
+    assert_eq!(already["error"]["data"][0]["code"], 1013, "{already}");
+    assert!(!pooled(&h, snapshot.hash()).await);
+    let latest = transfer(&mut world).await;
+    assert_eq!(
+        request(&mut world.a, "channels.close_solo", json!({})).await["result"],
+        "ok"
+    );
+    let tx = candidate(&mut world.a, "channels.sign.close_solo_sign", 777, 3).await;
+    let Operation::CloseSolo { channel, from, .. } = tx.operation() else {
+        panic!()
+    };
+    assert_eq!(*from, payer().public_key());
+    // Native accepts another signed close template. The old proof and empty
+    // payload close the snapshotted round, exercising the peer's real slash.
+    let stale = ChannelTransaction::new(
+        Operation::CloseSolo {
+            channel: *channel,
+            from: *from,
+            payload: vec![],
+            proof,
+        },
+        tx.nonce().clone(),
+        tx.fee().clone(),
+        tx.ttl().clone(),
+        Default::default(),
+    )
+    .unwrap();
+    submit(
+        &mut world.a,
+        "channels.close_solo_sign",
+        stale,
+        &world.profile,
+        false,
+    )
+    .await;
+    mine(&h, Kind::Micro).await;
+    for socket in [&mut world.a, &mut world.b] {
+        let r = report(socket, "can_slash").await;
+        assert_eq!(r["params"]["data"]["tx"], latest);
+        notice(socket, "closing").await;
+    }
+    for method in ["channels.close_solo", "channels.snapshot_solo"] {
+        assert_eq!(
+            request(&mut world.a, method, json!({})).await["error"]["code"],
+            -32603
+        );
+    }
+    // Native watcher history orders same-height microblocks by hash.
+    mine(&h, Kind::Key).await;
+    assert_eq!(
+        request(&mut world.b, "channels.slash", json!({})).await["result"],
+        "ok"
+    );
+    let tx = candidate(&mut world.b, "channels.sign.slash_tx", 777, 1).await;
+    assert!(matches!(tx.operation(),Operation::Slash{from,..} if *from==responder().public_key()));
+    submit(
+        &mut world.b,
+        "channels.slash_sign",
+        tx,
+        &world.profile,
+        true,
+    )
+    .await;
+    mine(&h, Kind::Micro).await;
+    for socket in [&mut world.a, &mut world.b] {
+        report(socket, "solo_closing").await;
+    }
+    assert_eq!(
+        request(&mut world.b, "channels.settle", json!({})).await["result"],
+        "ok"
+    );
+    let tx = candidate(&mut world.b, "channels.sign.settle_sign", 777, 2).await;
+    let settle = submit(
+        &mut world.b,
+        "channels.settle_sign",
+        tx,
+        &world.profile,
+        true,
+    )
+    .await;
+    assert!(
+        !pooled(&h, settle.hash()).await,
+        "settlement waits for unlock"
+    );
+    for _ in 0..6 {
+        mine(&h, Kind::Key).await;
+    }
+    timeout_at(deadline(), async {
+        while !pooled(&h, settle.hash()).await {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+    mine(&h, Kind::Micro).await;
+    for socket in [&mut world.a, &mut world.b] {
+        report(socket, "channel_closed").await;
+    }
+    mine(&h, Kind::Key).await;
+    for socket in [&mut world.a, &mut world.b] {
+        notice(socket, "closed_confirmed").await;
+        closed(socket).await;
+    }
+    world.stop().await;
+}
+
+#[tokio::test]
+async fn solo_websocket_raw_pricing_and_snapshot_errors_preserve_stable_state() {
+    let mut world = World::with_options(false, "&ttl=0").await;
+    let before = state(&mut world.a).await;
+    for method in ["channels.slash", "channels.settle"] {
+        let reply = request(&mut world.a, method, json!({"nonce":"-1"})).await;
+        assert_eq!(reply["error"]["code"], -32603, "{reply}");
+    }
+    let snap = request(
+        &mut world.a,
+        "channels.snapshot_solo",
+        json!({"fee":"-1","nonce":"-1"}),
+    )
+    .await;
+    assert_eq!(snap["error"]["data"][0]["code"], 1012, "{snap}");
+    // Native logs the snapshot request as an atom even when it is rejected.
+    // fold_history cannot encode that entry. The frontend catches it and
+    // falls back to the ordinary acknowledgement for a request with an ID.
+    assert_eq!(
+        request(&mut world.a, "channels.history.fetch", json!({})).await["result"],
+        "ok"
+    );
+    assert!(
+        request(
+            &mut world.a,
+            "channels.history.fetch",
+            json!({"type":["rpt"]})
+        )
+        .await["result"]
+            .is_array()
+    );
+    for params in [
+        json!({"fee":"-1"}),
+        json!({"nonce":"-1"}),
+        json!({"gas_price":"-1"}),
+    ] {
+        let reply = request(&mut world.a, "channels.close_solo", params).await;
+        assert_eq!(reply["error"]["code"], -32603, "{reply}");
+        assert_eq!(state(&mut world.a).await, before);
+    }
+    world.update().await;
+    let before = state(&mut world.a).await;
+    let history =
+        request(&mut world.a, "channels.history.fetch", json!({"n":1})).await["result"].clone();
+    assert!(history.is_array());
+    let invalid = request(
+        &mut world.a,
+        "channels.snapshot_solo",
+        json!({"nonce":"-1"}),
+    )
+    .await;
+    assert_eq!(invalid["error"]["code"], -32603, "{invalid}");
+    assert_eq!(state(&mut world.a).await, before);
+    assert_eq!(
+        request(&mut world.a, "channels.history.fetch", json!({"n":1})).await["result"],
+        history
+    );
+    world.stop().await;
+}
+
+#[tokio::test]
+async fn solo_websocket_invalid_actor_ttl_precedes_snapshot_eligibility_after_takeover() {
+    let mut world = World::new(true).await;
+    takeover(&mut world).await;
+    let before = state(&mut world.a).await;
+    let history =
+        request(&mut world.a, "channels.history.fetch", json!({"n":1})).await["result"].clone();
+    assert!(history.is_array());
+    for method in ["channels.snapshot_solo", "channels.close_solo"] {
+        let reply = request(
+            &mut world.a,
+            method,
+            json!({"ttl":777,"nonce":"-1","fee":"-1"}),
+        )
+        .await;
+        assert_eq!(reply["error"]["code"], -32603, "{reply}");
+        assert_eq!(state(&mut world.a).await, before);
+        assert_eq!(
+            request(&mut world.a, "channels.history.fetch", json!({"n":1})).await["result"],
+            history
+        );
+    }
+    world.stop().await;
+}

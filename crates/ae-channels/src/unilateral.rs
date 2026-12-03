@@ -31,6 +31,9 @@ impl Kind {
     pub fn needs_nonce(self, options: &Options) -> bool {
         options.pricing.nonce.is_none() || matches!(self, Self::Slash | Self::Settle)
     }
+    pub fn needs_raw_nonce(self, options: &RawOptions) -> bool {
+        options.pricing.nonce.is_none() || matches!(self, Self::Slash | Self::Settle)
+    }
 }
 #[derive(Debug, Clone, Default)]
 pub enum Ttl {
@@ -91,9 +94,37 @@ pub fn prepare(
     next_nonce: impl FnOnce(AccountPublicKey) -> Result<funding::NextNonce, funding::Error>,
     limits: funding::Limits,
 ) -> Result<Prepared, Error> {
-    let default_nonce = if kind.needs_nonce(options) {
+    // The typed API has always accepted a one-shot captured nonce provider.
+    let mut provider = Some(next_nonce);
+    let mut captured: Option<funding::NextNonce> = None;
+    prepare_raw(
+        kind,
+        input,
+        &options.into(),
+        context,
+        |account| {
+            if let Some(value) = &captured {
+                return Ok(value.clone());
+            }
+            let value = provider.take().expect("first nonce read")(account)?;
+            captured = Some(value.clone());
+            Ok(value)
+        },
+        limits,
+    )
+}
+pub fn prepare_raw(
+    kind: Kind,
+    input: Input<'_>,
+    options: &RawOptions,
+    context: &funding::Context,
+    mut next_nonce: impl FnMut(AccountPublicKey) -> Result<funding::NextNonce, funding::Error>,
+    limits: funding::Limits,
+) -> Result<Prepared, Error> {
+    let ttl = options.ttl(&context.current_height, limits)?;
+    let default_nonce = if options.pricing.nonce.is_none() {
         Some(match next_nonce(input.account)? {
-            funding::NextNonce::Basic(n) => n,
+            funding::NextNonce::Basic(n) => funding::number(&n),
             funding::NextNonce::Generalized => 0.into(),
         })
     } else {
@@ -105,13 +136,13 @@ pub fn prepare(
         .clone()
         .or(default_nonce)
         .ok_or(funding::Error::NonceUnavailable)?;
-    let ttl = options.ttl.resolve(&context.current_height);
-    for n in [
-        &nonce,
-        &ttl,
-        &context.current_height,
-        &context.pinned_height,
-    ] {
+    funding::raw::check(&nonce, limits)?;
+    // The inner slash/settle defaults read the account even though the merged
+    // outer nonce wins. Preserve errors from that otherwise discarded read.
+    if matches!(kind, Kind::Slash | Kind::Settle) {
+        next_nonce(input.account)?;
+    }
+    for n in [&ttl, &context.current_height, &context.pinned_height] {
         limits.check(n)?;
     }
     let proof = || {
@@ -177,8 +208,10 @@ pub fn prepare(
             }
         }
     };
-    let transaction = funding::priced(&options.pricing, context, limits, |fee| {
-        limits.check(&fee)?;
+    let transaction = funding::raw::priced(&options.pricing, context, limits, |fee| {
+        funding::raw::check(&fee, limits)?;
+        let fee = funding::raw::unsigned(&fee, "fee")?;
+        let nonce = funding::raw::unsigned(&nonce, "nonce")?;
         let tx = ChannelTransaction::new(
             operation.clone(),
             nonce.clone(),

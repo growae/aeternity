@@ -474,7 +474,9 @@ fn timestamp((mega, seconds, micros): (u64, u32, u32)) -> Result<String, FormatE
 }
 pub(super) fn entry(logged: &Logged, work: &mut usize) -> Result<Option<Value>, FormatError> {
     let (kind, info) = match (logged.entry.operation.as_str(), logged.entry.value.as_ref()) {
-        ("rcv", HistoryValue::ClientReconnect(_)) => return Err(FormatError::NativeCase),
+        ("rcv", HistoryValue::ClientReconnect(_) | HistoryValue::SnapshotSolo) => {
+            return Err(FormatError::NativeCase);
+        }
         ("rpt", HistoryValue::Report(message)) => ("report", report(message, work)?),
         ("rcv", HistoryValue::Signature { tag, transaction }) => (
             "receive",

@@ -2,7 +2,7 @@ use super::*;
 use crate::family::http::channels::watcher::mine;
 use ae_tx::{TransactionLeaf, channels::Operation};
 
-async fn request(socket: &mut Client, method: &str, params: Value) -> Value {
+pub(super) async fn request(socket: &mut Client, method: &str, params: Value) -> Value {
     send(
         socket,
         json!({"jsonrpc":"2.0","id":method,"method":method,"params":params}),
@@ -12,10 +12,10 @@ async fn request(socket: &mut Client, method: &str, params: Value) -> Value {
     assert_eq!(reply["id"], method, "{reply}");
     reply
 }
-async fn state(socket: &mut Client) -> Value {
+pub(super) async fn state(socket: &mut Client) -> Value {
     request(socket, "channels.get.offchain_state", json!({})).await["result"].clone()
 }
-async fn takeover(world: &mut World) {
+pub(super) async fn takeover(world: &mut World) {
     let mut replacement = connect(
         world.address,
         &returning(&world.channel, "initiator", &world.a_token),
@@ -86,7 +86,7 @@ async fn sign_onchain(world: &mut World, kind: &str, ttl: u64, nonce: u64) {
     )
     .await;
 }
-async fn notice(socket: &mut Client, name: &str) {
+pub(super) async fn notice(socket: &mut Client, name: &str) {
     eprintln!("waiting for channel notice {name}");
     loop {
         let report = event(socket, "channels.info").await;
