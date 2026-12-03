@@ -1,0 +1,225 @@
+// One runtime owner for opening, funding and the established channel lifecycle.
+// Client wire admission remains separate: an unavailable update handle does not
+// imply that a native early call should be postponed or rejected.
+use super::{client, funding_service as funding, update_service as updates};
+use crate::runtime;
+use std::time::Duration;
+use tokio::{
+    sync::watch,
+    task::JoinHandle,
+    time::{Instant, timeout_at},
+};
+
+#[derive(Clone, Default)]
+pub struct Config {
+    pub funding: funding::Config,
+    pub updates: updates::Config,
+}
+#[derive(Debug)]
+pub enum Error {
+    Configuration,
+    Funding(funding::Error),
+    Updates(updates::Error),
+    Stopped,
+    Timeout,
+    Completed,
+    Task,
+}
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Phase {
+    Funding,
+    Updates,
+    Handoff,
+    Finished,
+}
+#[derive(Clone)]
+struct State {
+    phase: Phase,
+    updates: Option<updates::Handle>,
+}
+#[derive(Clone)]
+pub struct Handle {
+    funding: funding::Handle,
+    state: watch::Receiver<State>,
+    stop: watch::Sender<bool>,
+}
+impl Handle {
+    pub fn funding(&self) -> &funding::Handle {
+        &self.funding
+    }
+    pub fn phase(&self) -> Phase {
+        self.state.borrow().phase
+    }
+    pub fn updates(&self) -> Option<updates::Handle> {
+        self.state.borrow().updates.clone()
+    }
+    pub async fn changed(&mut self) -> Result<(), Error> {
+        self.state.changed().await.map_err(|_| Error::Completed)
+    }
+    pub fn stop(&self) {
+        self.stop.send_replace(true);
+    }
+}
+pub struct Running {
+    pub handle: Handle,
+    task: Option<JoinHandle<Result<updates::Outcome, Error>>>,
+}
+impl Running {
+    pub fn stop(&self) {
+        self.handle.stop();
+    }
+    pub async fn finish(&mut self, deadline: Instant) -> Result<updates::Outcome, Error> {
+        let result = timeout_at(deadline, self.task.as_mut().ok_or(Error::Completed)?)
+            .await
+            .map_err(|_| Error::Timeout)?;
+        self.task = None;
+        result.map_err(|_| Error::Task)?
+    }
+}
+impl Drop for Running {
+    fn drop(&mut self) {
+        self.stop();
+    }
+}
+impl runtime::Handle {
+    pub fn start_channel_service(
+        &self,
+        request: funding::opening::Request,
+        config: Config,
+    ) -> Result<(Running, client::Receiver), Error> {
+        for timeout in [
+            config.funding.operation_timeout,
+            config.updates.operation_timeout,
+        ] {
+            if timeout.is_zero() || timeout > Duration::from_secs(3600) {
+                return Err(Error::Configuration);
+            }
+        }
+        // Validate later-phase resource policy before starting the opening.
+        super::execution::weight(config.updates.updates.execution)
+            .map_err(|_| Error::Configuration)?;
+        config
+            .updates
+            .updates
+            .authentication
+            .weight()
+            .map_err(|_| Error::Configuration)?;
+        config
+            .updates
+            .updates
+            .pin
+            .clone()
+            .normalize()
+            .map_err(|_| Error::Configuration)?;
+        let (funding, receiver) = self
+            .start_channel_opening(request, config.funding)
+            .map_err(Error::Funding)?;
+        let (publish, state) = watch::channel(State {
+            phase: Phase::Funding,
+            updates: None,
+        });
+        let (stop, stopped) = watch::channel(false);
+        let handle = Handle {
+            funding: funding.handle.clone(),
+            state,
+            stop,
+        };
+        let parent = self.clone().without_http();
+        let task = tokio::spawn(async move {
+            let result = drive(parent, funding, config.updates, stopped, &publish).await;
+            let phase = if matches!(result, Ok(updates::Outcome::Handoff(_))) {
+                Phase::Handoff
+            } else {
+                Phase::Finished
+            };
+            publish.send_replace(State {
+                phase,
+                updates: None,
+            });
+            result
+        });
+        Ok((
+            Running {
+                handle,
+                task: Some(task),
+            },
+            receiver,
+        ))
+    }
+}
+async fn cancelled(stopped: &mut watch::Receiver<bool>) {
+    if !*stopped.borrow() {
+        let _ = stopped.changed().await;
+    }
+}
+async fn drive(
+    parent: runtime::Handle,
+    mut funding: funding::Running,
+    config: updates::Config,
+    mut stopped: watch::Receiver<bool>,
+    publish: &watch::Sender<State>,
+) -> Result<updates::Outcome, Error> {
+    let established = tokio::select! {
+        biased;
+        _=cancelled(&mut stopped)=>{
+            funding.stop();
+            // On failure the funding owner has already reported and retired.
+            if let Ok(established) = funding.join().await {
+                established.terminate(client::ExitReason::Local("stopped".into()), Instant::now()+config.operation_timeout).await;
+            }
+            return Err(Error::Stopped);
+        },
+        result=funding.join()=>result.map_err(Error::Funding)?,
+    };
+    drop(funding);
+    let mut established = Some(established);
+    let mut session = match funding::Established::updates_retained(
+        &mut established,
+        &parent,
+        config.updates.clone(),
+    ) {
+        Ok(session) => Some(session),
+        Err(error) => {
+            established
+                .take()
+                .expect("retained funding owner")
+                .terminate(
+                    client::ExitReason::Local("update_start_failed".into()),
+                    Instant::now() + config.operation_timeout,
+                )
+                .await;
+            return Err(Error::Updates(updates::Error::Round(Box::new(error))));
+        }
+    };
+    let mut running = match parent.start_update_session_retained(&mut session, config.clone()) {
+        Ok(running) => running,
+        Err(error) => {
+            session
+                .take()
+                .expect("retained update owner")
+                .terminate(
+                    client::ExitReason::Local("update_start_failed".into()),
+                    Instant::now() + config.operation_timeout,
+                )
+                .await;
+            return Err(Error::Updates(error));
+        }
+    };
+    publish.send_replace(State {
+        phase: Phase::Updates,
+        updates: Some(running.handle.clone()),
+    });
+    tokio::select! {
+        biased;
+        _=cancelled(&mut stopped)=>{
+            running.stop();
+            if let Ok(updates::Outcome::Handoff(handoff))=running.join().await {
+                // Stop may race a completed management/operational handoff.
+                // Its live session still belongs to this composing owner.
+                handoff.session.terminate(client::ExitReason::Local("stopped".into()), Instant::now()+config.operation_timeout).await;
+            }
+            Err(Error::Stopped)
+        },
+        result=running.join()=>result.map_err(Error::Updates),
+    }
+}

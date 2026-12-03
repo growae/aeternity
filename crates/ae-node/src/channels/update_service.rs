@@ -410,10 +410,12 @@ impl Running {
         self.stop.send_replace(true);
     }
     pub async fn finish(&mut self, deadline: Instant) -> Result<Outcome, Error> {
-        let task = self.task.as_mut().ok_or(Error::Completed)?;
-        let result = timeout_at(deadline, task)
+        timeout_at(deadline, self.join())
             .await
-            .map_err(|_| Error::Timeout)?;
+            .map_err(|_| Error::Timeout)?
+    }
+    pub(super) async fn join(&mut self) -> Result<Outcome, Error> {
+        let result = self.task.as_mut().ok_or(Error::Completed)?.await;
         self.task = None;
         result.map_err(|_| Error::Task)?
     }
@@ -460,7 +462,15 @@ impl runtime::Handle {
         config.updates = session.configuration();
         self.start_update_session(session, config)
     }
-    fn start_update_session(&self, mut session: Session, config: Config) -> Result<Running, Error> {
+    fn start_update_session(&self, session: Session, config: Config) -> Result<Running, Error> {
+        self.start_update_session_retained(&mut Some(session), config)
+    }
+    pub(super) fn start_update_session_retained(
+        &self,
+        owner: &mut Option<Session>,
+        config: Config,
+    ) -> Result<Running, Error> {
+        let session = owner.as_mut().ok_or(Error::Configuration)?;
         if config.operation_timeout.is_zero()
             || config.operation_timeout > Duration::from_secs(3600)
         {
@@ -473,6 +483,10 @@ impl runtime::Handle {
         let keep_running = session.reports().policy().keep_running == Some(true);
         let monitor = session.reports().monitor();
         let timeouts = session.timeouts().clone();
+        let initial_status = status_of(session)?;
+        let mut parent = self.clone().without_http();
+        let importer = Arc::downgrade(&parent.importer().ok_or(Error::Closed)?);
+        // No fallible work remains after moving the dispatcher or phase owner.
         let (mut inbox, continuation) = session.take_dispatcher();
         let Continuation {
             status,
@@ -482,7 +496,7 @@ impl runtime::Handle {
         } = match continuation {
             Some(continuation) => continuation,
             None => {
-                let (status, _) = signal::channel(status_of(&mut session)?);
+                let (status, _) = signal::channel(initial_status.clone());
                 Continuation {
                     status,
                     clock: Default::default(),
@@ -491,7 +505,7 @@ impl runtime::Handle {
                 }
             }
         };
-        status.send_replace(status_of(&mut session)?);
+        status.send_replace(initial_status);
         let control = inbox.control.get_or_insert_with(Default::default);
         let handle = Handle {
             sender: control.sender.clone(),
@@ -500,11 +514,9 @@ impl runtime::Handle {
             call_bytes: config.updates.execution.state.max_input_bytes,
         };
         let (stop, mut cancelled) = signal::channel(false);
-        let mut parent = self.clone().without_http();
-        let importer = Arc::downgrade(&parent.importer().ok_or(Error::Closed)?);
         let mut driver = Driver {
             inbox,
-            session,
+            session: owner.take().expect("validated session owner"),
             config,
             status,
             monitor,

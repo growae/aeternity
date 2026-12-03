@@ -3,6 +3,8 @@ use super::*;
 mod attachment;
 #[path = "opening_service/events.rs"]
 mod events;
+#[path = "opening_service/owner.rs"]
+mod owner;
 use ae_node::channels::{
     client::HistoryValue,
     funding_service::{
@@ -13,6 +15,7 @@ use ae_node::channels::{
 
 #[derive(Clone, Copy)]
 pub(super) enum Case {
+    Owner(owner::Case),
     Pair,
     Wildcard,
     ClientDrop,
@@ -145,6 +148,10 @@ pub(super) async fn run(
     network: &ae_protocol::NetworkProfile,
     input: Input,
 ) {
+    if let Case::Owner(case) = case {
+        owner::run(case, handle, network, input).await;
+        return;
+    }
     if let Case::Attachment(case) = case {
         attachment::run(case, handle, input).await;
         return;
@@ -271,7 +278,7 @@ pub(super) async fn run(
             handle.request_shutdown();
             assert!(matches!(b.finish(deadline()).await, Err(Error::Runtime(_))));
         }
-        Case::BadAccept | Case::Events(_) | Case::Attachment(_) => unreachable!(),
+        Case::BadAccept | Case::Events(_) | Case::Attachment(_) | Case::Owner(_) => unreachable!(),
         Case::Pair | Case::Wildcard => {
             if matches!(case, Case::Wildcard) {
                 let mut missing = setup.clone();

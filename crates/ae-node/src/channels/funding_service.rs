@@ -199,10 +199,12 @@ impl Running {
         self.stop.send_replace(true);
     }
     pub async fn finish(&mut self, deadline: Instant) -> Result<Established, Error> {
-        let task = self.task.as_mut().ok_or(Error::Completed)?;
-        let result = timeout_at(deadline, task)
+        timeout_at(deadline, self.join())
             .await
-            .map_err(|_| Error::Timeout)?;
+            .map_err(|_| Error::Timeout)?
+    }
+    pub(super) async fn join(&mut self) -> Result<Established, Error> {
+        let result = self.task.as_mut().ok_or(Error::Completed)?.await;
         self.task = None;
         result.map_err(|_| Error::Task)?
     }

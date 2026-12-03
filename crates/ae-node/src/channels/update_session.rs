@@ -146,11 +146,21 @@ pub struct Session {
     inband: Option<history::Inband>,
 }
 impl Established {
-    pub fn updates(self, parent: &runtime::Handle, mut config: Config) -> Result<Session, Error> {
-        if self.funding.exchange().phase() != FundingPhase::Open {
+    pub fn updates(self, parent: &runtime::Handle, config: Config) -> Result<Session, Error> {
+        Self::updates_retained(&mut Some(self), parent, config)
+    }
+    // Validate before consuming the phase owner. A composing service can still
+    // report termination and retire its live transport/cache on startup failure.
+    pub fn updates_retained(
+        owner: &mut Option<Self>,
+        parent: &runtime::Handle,
+        mut config: Config,
+    ) -> Result<Session, Error> {
+        let established = owner.as_ref().ok_or(Error::Phase)?;
+        if established.funding.exchange().phase() != FundingPhase::Open {
             return Err(Error::Phase);
         }
-        if !self.funding.belongs_to(parent) {
+        if !established.funding.belongs_to(parent) {
             return Err(Error::Binding);
         }
         execution::weight(config.execution).map_err(|_| Error::Configuration)?;
@@ -159,20 +169,24 @@ impl Established {
             .weight()
             .map_err(|_| Error::Configuration)?;
         config.pin = config.pin.normalize().map_err(|_| Error::Capacity)?;
-        let opening = self.funding.exchange().opening();
+        let opening = established.funding.exchange().opening();
         let genesis = *opening.negotiation().chain_hash();
         if genesis != parent.information.channel_watches.identity.genesis.0 {
             return Err(Error::Binding);
         }
-        let channel = self.funding.exchange().channel().ok_or(Error::Binding)?;
+        let channel = established
+            .funding
+            .exchange()
+            .channel()
+            .ok_or(Error::Binding)?;
         let terms = opening.negotiation().parameters();
         let (me, other) = match opening.role() {
             Role::Initiator => (terms.initiator, terms.responder),
             Role::Responder => (terms.responder, terms.initiator),
         };
         let reserve = terms.channel_reserve.clone();
-        let owner = self.funding.cache().ok_or(Error::Binding)?;
-        if owner.id()
+        let lease = established.funding.cache().ok_or(Error::Binding)?;
+        if lease.id()
             != (cache::Id {
                 channel,
                 account: AccountPublicKey(me),
@@ -180,7 +194,7 @@ impl Established {
         {
             return Err(Error::Binding);
         }
-        owner.observe().check().map_err(Error::Cache)?;
+        lease.observe().check().map_err(Error::Cache)?;
         let parent = parent.clone().without_http();
         let importer = Arc::downgrade(
             &parent
@@ -191,7 +205,7 @@ impl Established {
         Ok(Session {
             parent,
             importer,
-            established: self,
+            established: owner.take().expect("validated phase owner"),
             config,
             genesis,
             channel,

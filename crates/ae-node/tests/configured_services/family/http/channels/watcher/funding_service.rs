@@ -25,6 +25,8 @@ mod recovery;
 mod reestablish;
 #[path = "funding_service/retained.rs"]
 mod retained;
+#[path = "funding_service/retained_start.rs"]
+mod retained_start;
 #[path = "funding_service/signatures.rs"]
 mod signatures;
 #[path = "funding_service/termination.rs"]
@@ -91,6 +93,7 @@ fn sign(
 #[derive(Clone, Copy)]
 enum Case {
     Inbox(inbox::Case),
+    RetainedStart,
     SignatureZero,
     SignatureProtocol,
     SignatureMailbox,
@@ -625,6 +628,7 @@ async fn run(case: Case) {
                 let _ = responder.finish(deadline()).await;
             }
             Case::Inbox(_)
+            | Case::RetainedStart
             | Case::SignatureMailbox
             | Case::Termination(_)
             | Case::Complete
@@ -774,7 +778,9 @@ async fn run(case: Case) {
                     assert_eq!(infos, vec!["own_funding_locked", "funding_locked", "open"]);
                 }
                 let channel = a.funding.exchange().channel().unwrap();
-                if let Case::Inbox(which) = case {
+                if matches!(case, Case::RetainedStart) {
+                    retained_start::run(&handle, a, b, initiator.handle.clone(), signed).await;
+                } else if let Case::Inbox(which) = case {
                     inbox::run(
                         which,
                         &handle,
