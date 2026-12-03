@@ -1,6 +1,7 @@
 // Resources of an already funded channel, independent of the funding exchange.
 use super::{cache, funding, watch, watcher};
 mod pending;
+mod send;
 use crate::runtime;
 use ae_channels::{
     funding::exchange,

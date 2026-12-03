@@ -1,4 +1,6 @@
 use super::*;
+#[path = "owned/peer_cast.rs"]
+mod peer_cast;
 #[path = "owned/prepeer.rs"]
 mod prepeer;
 #[path = "owned/timers.rs"]
@@ -10,6 +12,7 @@ use ae_node::channels::{
 #[derive(Clone, Copy)]
 pub enum Case {
     Prepeer(bool),
+    PeerCast(peer_cast::Case),
     Timer(timers::Case),
     Pair,
     Admission,
@@ -312,6 +315,10 @@ pub(super) async fn run(
         .unwrap();
     if let Case::Prepeer(connected) = case {
         prepeer::run(connected, handle, binding, (a, b, ac, bc)).await;
+        return;
+    }
+    if let Case::PeerCast(case) = case {
+        peer_cast::run(case, handle, network, binding, (a, b, ac, bc)).await;
         return;
     }
     if let Case::Timer(case) = case {

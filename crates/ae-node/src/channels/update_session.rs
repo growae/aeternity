@@ -835,12 +835,7 @@ impl Session {
                 .reports
                 .prepare_peer_after(Some(logged), client::Direction::Sent, &message)
                 .map_err(|e| Error::Client(Box::new(e)))?;
-            self.established
-                .channel
-                .sender()
-                .ok_or(Error::Peer(session::Error::Closed))?
-                .post(&message, deadline)
-                .map_err(Error::Peer)?;
+            self.established.channel.post(&message, deadline)?;
             self.established.reports.commit_history(logged);
             let p = self.pending.as_mut().unwrap();
             let mut half = (*p.input.state).clone();
@@ -1138,12 +1133,7 @@ impl Session {
                 .reports
                 .prepare_peer(client::Direction::Sent, &message)
                 .map_err(|e| Error::Client(Box::new(e)))?;
-            self.established
-                .channel
-                .sender()
-                .ok_or(Error::Peer(session::Error::Closed))?
-                .post(&message, deadline)
-                .map_err(Error::Peer)?;
+            self.established.channel.post(&message, deadline)?;
             self.established.reports.commit_history(logged);
             p.ack_sent = true;
         }

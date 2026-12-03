@@ -583,12 +583,7 @@ impl Session {
                         (Kind::Deposit, _) => codec::Message::DepositSigned(signed),
                         (Kind::Withdraw, _) => codec::Message::WithdrawSigned(signed),
                     };
-                    self.established
-                        .channel
-                        .sender()
-                        .ok_or(Error::Peer(session::Error::Closed))?
-                        .post(&message, deadline)
-                        .map_err(Error::Peer)?;
+                    history::post(&mut self.established, &message, deadline)?;
                     let p = self.adjustment.as_mut().unwrap();
                     p.stage = if stage == Stage::SendCreated {
                         Stage::Half
@@ -669,12 +664,7 @@ impl Session {
                         Kind::Deposit => codec::Message::DepositLocked(data),
                         Kind::Withdraw => codec::Message::WithdrawLocked(data),
                     };
-                    self.established
-                        .channel
-                        .sender()
-                        .ok_or(Error::Peer(session::Error::Closed))?
-                        .post(&message, deadline)
-                        .map_err(Error::Peer)?;
+                    history::post(&mut self.established, &message, deadline)?;
                     self.adjustment.as_mut().unwrap().stage = Stage::Locked;
                 }
                 Stage::Apply => {
@@ -874,23 +864,18 @@ impl Session {
             return Ok(());
         }
         if self.adjustment.as_ref().unwrap().error_send.is_none() {
-            match self
-                .established
-                .channel
-                .sender()
-                .ok_or(Error::Peer(session::Error::Closed))?
-                .try_send(
-                    &codec::Message::Error(codec::Data {
-                        channel_id: &self.channel,
-                        data: reason.as_bytes(),
-                    }),
-                    deadline,
-                ) {
-                Ok(ticket) => {
+            match self.established.channel.try_send(
+                &codec::Message::Error(codec::Data {
+                    channel_id: &self.channel,
+                    data: reason.as_bytes(),
+                }),
+                deadline,
+            ) {
+                Ok(Some(ticket)) => {
                     self.adjustment.as_mut().unwrap().error_send = Some(Box::pin(ticket.wait()))
                 }
                 // Native close catches failure to send the generic error.
-                Err(_) => {
+                Ok(None) | Err(_) => {
                     self.adjustment.as_mut().unwrap().error_sent = true;
                     return Ok(());
                 }

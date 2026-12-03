@@ -45,17 +45,13 @@ impl Session {
             return Err(Error::Phase);
         }
         // Native sends before replying to the local leave call.
-        self.established
-            .channel
-            .sender()
-            .ok_or(Error::Peer(session::Error::Closed))?
-            .post(
-                &codec::Message::Leave {
-                    channel_id: &self.channel,
-                },
-                deadline,
-            )
-            .map_err(Error::Peer)?;
+        history::post(
+            &mut self.established,
+            &codec::Message::Leave {
+                channel_id: &self.channel,
+            },
+            deadline,
+        )?;
         self.leave = Some(Pending::new(Stage::AwaitAck, false, false));
         Ok(())
     }
@@ -107,17 +103,13 @@ impl Session {
             match p.stage {
                 Stage::AwaitAck => return Ok(()),
                 Stage::Ack => {
-                    self.established
-                        .channel
-                        .sender()
-                        .ok_or(Error::Peer(session::Error::Closed))?
-                        .post(
-                            &codec::Message::LeaveAck {
-                                channel_id: &self.channel,
-                            },
-                            deadline,
-                        )
-                        .map_err(Error::Peer)?;
+                    history::post(
+                        &mut self.established,
+                        &codec::Message::LeaveAck {
+                            channel_id: &self.channel,
+                        },
+                        deadline,
+                    )?;
                     self.leave.as_mut().unwrap().stage = Stage::Report;
                 }
                 Stage::Report => {
@@ -183,23 +175,18 @@ impl Session {
                     let p = self.leave.as_ref().unwrap();
                     if !p.error_sent {
                         if p.error_send.is_none() {
-                            match self
-                                .established
-                                .channel
-                                .sender()
-                                .ok_or(Error::Peer(session::Error::Closed))?
-                                .try_send(
-                                    &codec::Message::Error(codec::Data {
-                                        channel_id: &self.channel,
-                                        data: b"channel_id_mismatch",
-                                    }),
-                                    deadline,
-                                ) {
-                                Ok(ticket) => {
+                            match self.established.channel.try_send(
+                                &codec::Message::Error(codec::Data {
+                                    channel_id: &self.channel,
+                                    data: b"channel_id_mismatch",
+                                }),
+                                deadline,
+                            ) {
+                                Ok(Some(ticket)) => {
                                     self.leave.as_mut().unwrap().error_send =
                                         Some(Box::pin(ticket.wait()))
                                 }
-                                Err(_) => {
+                                Ok(None) | Err(_) => {
                                     self.leave.as_mut().unwrap().error_sent = true;
                                     continue;
                                 }

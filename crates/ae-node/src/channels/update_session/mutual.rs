@@ -537,12 +537,7 @@ impl Session {
                         } else {
                             codec::Message::ShutdownAck(m)
                         };
-                        self.established
-                            .channel
-                            .sender()
-                            .ok_or(Error::Peer(session::Error::Closed))?
-                            .post(&m, deadline)
-                            .map_err(Error::Peer)?;
+                        history::post(&mut self.established, &m, deadline)?;
                         p.sent = true;
                     }
                     if !p.signature_finished {

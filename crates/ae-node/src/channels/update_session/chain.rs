@@ -558,23 +558,18 @@ impl Session {
             return Ok(());
         }
         if self.chain_pending.as_ref().unwrap().error_send.is_none() {
-            match self
-                .established
-                .channel
-                .sender()
-                .ok_or(Error::Peer(session::Error::Closed))?
-                .try_send(
-                    &codec::Message::Error(codec::Data {
-                        channel_id: &self.channel,
-                        data: reason.as_bytes(),
-                    }),
-                    deadline,
-                ) {
-                Ok(ticket) => {
+            match self.established.channel.try_send(
+                &codec::Message::Error(codec::Data {
+                    channel_id: &self.channel,
+                    data: reason.as_bytes(),
+                }),
+                deadline,
+            ) {
+                Ok(Some(ticket)) => {
                     self.chain_pending.as_mut().unwrap().error_send = Some(Box::pin(ticket.wait()))
                 }
                 // Native close catches failure to send the generic error.
-                Err(_) => {
+                Ok(None) | Err(_) => {
                     self.chain_pending.as_mut().unwrap().error_sent = true;
                     return Ok(());
                 }

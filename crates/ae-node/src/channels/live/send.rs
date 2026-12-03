@@ -1,0 +1,94 @@
+// Native protocol sends cast to a session PID, including absent/dead sessions.
+// A physical connection still reports its independent disconnect to the actor.
+use super::*;
+use crate::channels::{client, update_session};
+use ae_channels::codec;
+use update_session::Error;
+
+impl Pending {
+    pub(super) fn flush(
+        &mut self,
+        sender: &session::Sender,
+        deadline: Instant,
+    ) -> Result<(), session::Error> {
+        while let Some((message, bytes)) = self.outgoing.front() {
+            match sender.post(&message.message()?, deadline) {
+                Ok(()) => (),
+                Err(session::Error::Closed) => {
+                    self.outgoing.clear();
+                    self.outgoing_bytes = 0;
+                    return Ok(());
+                }
+                Err(error) => return Err(error),
+            }
+            self.outgoing_bytes -= bytes;
+            self.outgoing.pop_front();
+        }
+        Ok(())
+    }
+}
+impl Channel {
+    fn flush_sends(&mut self, sender: &session::Sender, deadline: Instant) -> Result<(), Error> {
+        if let Some(pending) = &mut self.pending {
+            pending.flush(sender, deadline).map_err(Error::Peer)?;
+        }
+        Ok(())
+    }
+    pub(in crate::channels) fn post(
+        &mut self,
+        message: &codec::Message<'_>,
+        deadline: Instant,
+    ) -> Result<(), Error> {
+        if deadline <= Instant::now() {
+            return Err(Error::Timeout);
+        }
+        if let Some(sender) = self.sender() {
+            self.flush_sends(&sender, deadline)?;
+            return match sender.post(message, deadline) {
+                Ok(()) | Err(session::Error::Closed) => Ok(()),
+                Err(error) => Err(Error::Peer(error)),
+            };
+        }
+        if let Some(pending) = &mut self.pending
+            && pending.role == Role::Initiator
+            && pending.connecting.is_some()
+        {
+            if pending.outgoing.len() >= crate::channels::inbox::MAILBOX {
+                return Err(Error::Capacity);
+            }
+            let bytes = message
+                .encoded_len(codec::Limits::default())
+                .map_err(Error::Codec)?;
+            if bytes > crate::channels::inbox::BYTES.saturating_sub(pending.outgoing_bytes) {
+                return Err(Error::Capacity);
+            }
+            let message =
+                client::PeerMessage::new(message).map_err(|e| Error::Client(Box::new(e)))?;
+            pending.outgoing.push_back((message, bytes));
+            pending.outgoing_bytes += bytes;
+        }
+        // An undefined session acknowledges the cast and retains no delivery.
+        Ok(())
+    }
+    // Some is an actual transport receipt. None is an acknowledged cast to an
+    // absent/dead session, or to the owned pending connector's bounded queue.
+    pub(in crate::channels) fn try_send(
+        &mut self,
+        message: &codec::Message<'_>,
+        deadline: Instant,
+    ) -> Result<Option<session::Ticket>, Error> {
+        if deadline <= Instant::now() {
+            return Err(Error::Timeout);
+        }
+        if let Some(sender) = self.sender() {
+            self.flush_sends(&sender, deadline)?;
+            return match sender.try_send(message, deadline) {
+                Ok(ticket) => Ok(Some(ticket)),
+                Err(session::Error::Closed) => Ok(None),
+                Err(error) => Err(Error::Peer(error)),
+            };
+        }
+        self.post(message, deadline)?;
+        Ok(None)
+    }
+}

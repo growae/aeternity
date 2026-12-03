@@ -169,3 +169,18 @@ impl Session {
         Ok(())
     }
 }
+
+// Prepare history before accepting the cast, and commit only after admission.
+pub(super) fn post(
+    established: &mut Established,
+    message: &codec::Message<'_>,
+    deadline: Instant,
+) -> Result<(), Error> {
+    let logged = established
+        .reports
+        .prepare_peer(client::Direction::Sent, message)
+        .map_err(|error| Error::Client(Box::new(error)))?;
+    established.channel.post(message, deadline)?;
+    established.reports.commit_history(logged);
+    Ok(())
+}
