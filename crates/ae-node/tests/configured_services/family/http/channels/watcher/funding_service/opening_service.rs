@@ -1,4 +1,6 @@
 use super::*;
+#[path = "opening_service/events.rs"]
+mod events;
 use ae_node::channels::{
     client::HistoryValue,
     funding_service::{
@@ -17,6 +19,7 @@ pub(super) enum Case {
     Stop,
     Shutdown,
     BadAccept,
+    Events(events::Case),
 }
 pub(super) struct Input {
     pub listener: opening::Responder,
@@ -134,6 +137,10 @@ pub(super) async fn run(
     network: &ae_protocol::NetworkProfile,
     input: Input,
 ) {
+    if let Case::Events(case) = case {
+        events::run(case, handle, network, input).await;
+        return;
+    }
     let Input {
         listener,
         setup,
@@ -252,7 +259,7 @@ pub(super) async fn run(
             handle.request_shutdown();
             assert!(matches!(b.finish(deadline()).await, Err(Error::Runtime(_))));
         }
-        Case::BadAccept => unreachable!(),
+        Case::BadAccept | Case::Events(_) => unreachable!(),
         Case::Pair | Case::Wildcard => {
             if matches!(case, Case::Wildcard) {
                 let mut missing = setup.clone();

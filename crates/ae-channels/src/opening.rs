@@ -19,6 +19,7 @@ use tokio::{
     net::TcpStream,
     time::{Instant, timeout_at},
 };
+pub mod events;
 mod pending;
 pub use pending::{Pending, connect as connect_pending};
 pub mod reconnect;

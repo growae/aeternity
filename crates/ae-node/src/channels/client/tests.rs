@@ -3,6 +3,75 @@ use ae_channels::signing::{Action, Request, Source, Tag};
 use ae_types::AccountPublicKey;
 use std::time::Duration;
 
+#[tokio::test]
+async fn opening_close_history_matches_original_peer_protocol_and_timeout_callbacks() {
+    use ae_channels::opening::events::{State, Stop};
+    use serde_json::{Value, json};
+    let rows: Vec<Value> = serde_json::from_str(include_str!(
+        "../../../../ae-channels/tests/fixtures/erlang_channel_opening_events.json"
+    ))
+    .unwrap();
+    let mut checked = 0;
+    for row in rows {
+        // Client DOWN also logs an OTP monitor/ref tuple. It is not fabricated
+        // from wire data, and is outside this transport/timeout projection.
+        if row["outcome"] != "stop" || row["event"] == "client_disconnect" {
+            continue;
+        }
+        let state = match row["state"].as_str().unwrap() {
+            "awaiting_connect" => State::AwaitingConnect,
+            "initialized" => State::Initialized,
+            "awaiting_open" => State::AwaitingOpen,
+            _ => unreachable!(),
+        };
+        let stop = match row["event"].as_str().unwrap() {
+            "timeout" => Stop::Timeout,
+            "peer_disconnect" => Stop::PeerDisconnected,
+            _ => Stop::Protocol,
+        };
+        let (mut session, mut receiver) = Session::new(Policy::default(), None).unwrap();
+        session.log_opening_stop(state, stop).unwrap();
+        if stop == Stop::Timeout {
+            session
+                .report("info", Payload::Info("timeout".into()), None, deadline())
+                .await
+                .unwrap();
+            assert_eq!(
+                receiver.recv(deadline()).await.unwrap().message.info,
+                Payload::Info("timeout".into())
+            );
+        }
+        let history: Vec<_> = session
+            .history(100, None, None)
+            .into_iter()
+            .map(|logged| {
+                let entry = &logged.entry;
+                let mut value = json!({"operation":entry.operation, "tag":entry.tag});
+                match entry.value.as_ref() {
+                    HistoryValue::Event(Event::CloseAtom(atom)) => {
+                        value["reason"] = json!({"kind":"atom", "value":atom})
+                    }
+                    HistoryValue::Event(Event::CloseTimeout(state)) => {
+                        value["reason"] = json!({"kind":"timeout", "state":state})
+                    }
+                    HistoryValue::Event(Event::PeerDisconnected) => (),
+                    HistoryValue::Report(report) => {
+                        let Payload::Info(info) = &report.info else {
+                            panic!("timeout info")
+                        };
+                        value["info"] = json!(info);
+                    }
+                    _ => panic!("unexpected opening log entry"),
+                }
+                value
+            })
+            .collect();
+        assert_eq!(json!(history), row["history"], "{row}");
+        checked += 1;
+    }
+    assert_eq!(checked, 17);
+}
+
 fn signing_request() -> Arc<Request> {
     let native: serde_json::Value = serde_json::from_str(include_str!(
         "../../../../ae-channels/tests/fixtures/erlang_channel_client_signing.json"

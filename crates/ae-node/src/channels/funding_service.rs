@@ -57,6 +57,7 @@ pub enum CommandError {
     Closed,
     Timeout,
     Completed,
+    Protocol,
     Signature(Box<client::Error>),
 }
 
@@ -236,6 +237,7 @@ impl runtime::Handle {
             may_disconnect: false,
             client_down: false,
             deferred: VecDeque::new(),
+            opening_events: Default::default(),
             clock: Default::default(),
         };
         let task = tokio::spawn(async move {
@@ -267,6 +269,7 @@ struct Driver {
     may_disconnect: bool,
     client_down: bool,
     deferred: VecDeque<(Phase, Received)>,
+    opening_events: opening::Events,
     clock: timers::Clock,
 }
 enum Input {
@@ -449,6 +452,8 @@ impl Driver {
                 .map_err(Error::Timer)?;
             let input = if let Some(frame) = self.replay(phase) {
                 Input::Peer(frame)
+            } else if let Some(input) = self.opening_events.pop() {
+                input
             } else if let Some(frame) = exchange.take_postponed() {
                 Input::Peer(frame)
             } else if let Some(state) = self.clock.zero() {
@@ -605,6 +610,8 @@ impl Driver {
             let deadline = self.deadline();
             let input = if let Some(frame) = self.replay(phase) {
                 Input::Peer(frame)
+            } else if let Some(input) = self.opening_events.pop() {
+                input
             } else {
                 tokio::select! {
                     biased;
@@ -716,7 +723,9 @@ impl Driver {
                         return Ok(Established {
                             funding,
                             reports: self.reports,
-                            postponed: self.deferred.into_iter().map(|(_, frame)| frame).collect(),
+                            postponed: self.opening_events.handoff(
+                                self.deferred.into_iter().map(|(_, frame)| frame).collect(),
+                            ),
                         });
                     }
                     self.postpone(phase, frame)?;

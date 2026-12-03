@@ -16,6 +16,9 @@ pub enum Direction {
 pub enum Event {
     // Native close({error, Reason}, Data), before the error report/send.
     CloseError(String),
+    CloseAtom(String),
+    CloseTimeout(String),
+    PeerDisconnected,
 }
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PeerMessage {
@@ -148,6 +151,30 @@ impl Session {
             HistoryValue::Event(Event::CloseError(reason.into())),
             reason.len() + 256,
         )?;
+        self.commit_history(prepared);
+        Ok(())
+    }
+    pub(in crate::channels) fn log_opening_stop(
+        &mut self,
+        state: ae_channels::opening::events::State,
+        reason: ae_channels::opening::events::Stop,
+    ) -> Result<(), Error> {
+        let previous = if reason == ae_channels::opening::events::Stop::PeerDisconnected {
+            Some(self.prepare_history(
+                "rcv",
+                "disconnect",
+                HistoryValue::Event(Event::PeerDisconnected),
+                256,
+            )?)
+        } else {
+            None
+        };
+        let event = match reason.atom() {
+            Some(atom) => Event::CloseAtom(atom.into()),
+            None => Event::CloseTimeout(state.name().into()),
+        };
+        let prepared =
+            self.prepare_history_after(previous, "evt", "close", HistoryValue::Event(event), 320)?;
         self.commit_history(prepared);
         Ok(())
     }

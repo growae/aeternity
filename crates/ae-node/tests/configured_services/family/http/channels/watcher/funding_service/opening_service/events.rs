@@ -1,0 +1,233 @@
+use super::*;
+use ae_channels::codec::Message;
+use ae_execution::channels::state::Signed;
+
+#[derive(Clone, Copy)]
+pub(in super::super) enum Case {
+    Replay,
+    Capacity,
+    PeerDisconnect,
+    ClientDisconnect,
+    ResponderSignature,
+    ResponderKeepSignature,
+}
+async fn check(case: Case) {
+    super::super::run(super::super::Case::Opening(super::Case::Events(case))).await;
+}
+#[tokio::test]
+async fn opening_early_commands_and_peer_frames_survive_funding_replay() {
+    check(Case::Replay).await;
+}
+#[tokio::test]
+async fn opening_commands_and_peer_frames_share_bounded_retention() {
+    check(Case::Capacity).await;
+}
+#[tokio::test]
+async fn opening_peer_loss_retires_queued_signature_work() {
+    check(Case::PeerDisconnect).await;
+}
+#[tokio::test]
+async fn opening_client_loss_retires_queued_signature_work() {
+    check(Case::ClientDisconnect).await;
+}
+#[tokio::test]
+async fn opening_responder_rejects_signature_before_any_peer() {
+    check(Case::ResponderSignature).await;
+}
+#[tokio::test]
+async fn opening_keep_running_responder_still_rejects_early_signature() {
+    check(Case::ResponderKeepSignature).await;
+}
+
+fn signed() -> Signed {
+    let native: serde_json::Value = serde_json::from_str(include_str!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../ae-channels/tests/fixtures/erlang_channel_client_signing.json"
+    )))
+    .unwrap();
+    Signed::decode(&hex::decode(native["cases"][0]["signed"].as_str().unwrap()).unwrap()).unwrap()
+}
+pub(super) async fn run(
+    case: Case,
+    handle: &ae_node::runtime::Handle,
+    network: &ae_protocol::NetworkProfile,
+    input: super::Input,
+) {
+    let super::Input {
+        listener,
+        setup,
+        admission,
+        budget,
+    } = input;
+    let mut config = Config::default();
+    config.create.fee = Some(100_000_000_000_000u64.into());
+    config.reports.log_keep = 64;
+    if matches!(
+        case,
+        Case::ResponderSignature | Case::ResponderKeepSignature
+    ) {
+        config.reports.keep_running = Some(matches!(case, Case::ResponderKeepSignature));
+        let (mut service, mut client) = handle
+            .start_channel_opening(Request::Accept(Box::new(listener)), config)
+            .unwrap();
+        up(&mut client).await;
+        let mut ticket = service
+            .handle
+            .submit_signature(SignTag::Create, signed(), deadline())
+            .unwrap();
+        assert!(matches!(
+            ticket.wait(deadline()).await,
+            Err(CommandError::Protocol)
+        ));
+        assert!(matches!(
+            service.finish(deadline()).await,
+            Err(Error::Opening(opening::Error::Protocol))
+        ));
+        // Native close(protocol_error) sends no error report or generic frame.
+        assert!(client.recv(deadline()).await.is_err());
+        return;
+    }
+    let transport = opening::Config {
+        postponed_messages: if matches!(case, Case::Capacity) { 1 } else { 8 },
+        ..Default::default()
+    };
+    let (mut service, mut client) = handle
+        .start_channel_opening(
+            Request::Connect(Box::new(Connect {
+                address: listener.local_addr(),
+                temporary: [9; 32],
+                setup: setup.clone(),
+                admission,
+                budget,
+                transport,
+            })),
+            config.clone(),
+        )
+        .unwrap();
+    // Submit before yielding to the spawned owner: the command is ready while
+    // TCP/Noise establishment still requires asynchronous work.
+    let mut first = service
+        .handle
+        .submit_signature(SignTag::FundingCreated, signed(), deadline())
+        .unwrap();
+    up(&mut client).await;
+    let mut peer = listener
+        .attach(|_| async { panic!("exact initiator") })
+        .await
+        .unwrap();
+    let frame = peer.receive().await.unwrap();
+    let Message::ChannelOpen(open) = frame.message().unwrap() else {
+        panic!("channel_open")
+    };
+    peer.check_open(&open).unwrap();
+    drop(frame);
+    if matches!(case, Case::PeerDisconnect) {
+        drop(peer);
+        assert!(matches!(
+            service.finish(deadline()).await,
+            Err(Error::PeerClosed)
+        ));
+        assert!(matches!(
+            first.wait(deadline()).await,
+            Err(CommandError::Closed)
+        ));
+        assert!(client.recv(deadline()).await.is_err());
+        return;
+    }
+    if matches!(case, Case::ClientDisconnect) {
+        drop(client);
+        assert!(matches!(
+            service.finish(deadline()).await,
+            Err(Error::ClientDisconnected)
+        ));
+        assert!(matches!(
+            first.wait(deadline()).await,
+            Err(CommandError::Closed)
+        ));
+        return;
+    }
+    let unexpected = Message::LeaveAck {
+        channel_id: &[9; 32],
+    };
+    peer.sender()
+        .try_send(&unexpected, deadline())
+        .unwrap()
+        .wait()
+        .await
+        .unwrap();
+    if matches!(case, Case::Capacity) {
+        assert!(matches!(
+            service.finish(deadline()).await,
+            Err(Error::Capacity)
+        ));
+        assert!(matches!(
+            first.wait(deadline()).await,
+            Err(CommandError::Closed)
+        ));
+        return;
+    }
+    let mut second = service
+        .handle
+        .submit_signature(SignTag::FundingCreated, signed(), deadline())
+        .unwrap();
+    for ticket in [&mut first, &mut second] {
+        assert!(matches!(
+            ticket
+                .wait(Instant::now() + Duration::from_millis(20))
+                .await,
+            Err(CommandError::Timeout)
+        ));
+    }
+    peer.sender()
+        .try_send(&peer.accept().unwrap(), deadline())
+        .unwrap()
+        .wait()
+        .await
+        .unwrap();
+    let accepted = peer.finish().unwrap();
+    let (mut other, mut other_client) = handle.start_channel_funding(accepted, config).unwrap();
+    let request = signing(&mut client, Tag::Create).await;
+    for ticket in [&mut first, &mut second] {
+        assert!(
+            matches!(ticket.wait(deadline()).await, Err(CommandError::Signature(error)) if matches!(*error, ae_node::channels::client::Error::Binding))
+        );
+    }
+    service
+        .handle
+        .submit_signature(SignTag::Create, sign(&request, network, false), deadline())
+        .unwrap()
+        .wait(deadline())
+        .await
+        .unwrap();
+    let request = signing(&mut other_client, Tag::FundingCreated).await;
+    let both = sign(&request, network, true);
+    other
+        .handle
+        .submit_signature(SignTag::FundingCreated, both.clone(), deadline())
+        .unwrap()
+        .wait(deadline())
+        .await
+        .unwrap();
+    assert_eq!(
+        transaction_report(&mut client, "funding_signed").await,
+        both.encode()
+    );
+    assert_eq!(
+        transaction_report(&mut other_client, "funding_created").await,
+        both.encode()
+    );
+    mine(handle, Kind::Micro).await;
+    mine(handle, Kind::Key).await;
+    let (a, b) = tokio::join!(service.finish(deadline()), other.finish(deadline()));
+    let mut a = a.unwrap();
+    let b = b.unwrap();
+    assert_eq!(a.postponed.len(), 1);
+    let frame = a.postponed.pop_front().unwrap();
+    assert_eq!(
+        frame.message().unwrap().encode(Default::default()).unwrap(),
+        unexpected.encode(Default::default()).unwrap()
+    );
+    drop(frame);
+    history(&a, "initiator", &setup);
+    tokio::join!(a.shutdown(), b.shutdown());
+}

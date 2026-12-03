@@ -1,6 +1,11 @@
 use super::*;
 use ae_channels::{admission::Admission, noise::session::Budget, opening as core};
+use core::events::{self, Action, Event, State, Stop};
 use std::{future::Future, net::SocketAddr};
+
+mod queue;
+pub(super) use queue::Events;
+use queue::Queued;
 
 pub struct Connect {
     pub address: SocketAddr,
@@ -10,6 +15,8 @@ pub struct Connect {
     pub budget: Budget,
     // Opening event timers come from funding_service::Config::timeouts.
     // accept_timeout/idle_timeout apply only to the core convenience helpers.
+    // postponed_messages also bounds the owner's combined opening event queue,
+    // with the service's MAILBOX limit as an upper bound.
     pub transport: core::Config,
 }
 pub enum Request {
@@ -45,28 +52,77 @@ impl Start {
 }
 
 impl Driver {
-    async fn wait_opening<F>(&mut self, future: F) -> Result<core::Pending, Error>
+    fn arm_opening(&mut self, state: State) -> Result<(), Error> {
+        self.clock
+            .arm(
+                self.config
+                    .timeouts
+                    .action(state.name())
+                    .map_err(Error::Timer)?,
+            )
+            .map_err(Error::Timer)
+    }
+    async fn stop_opening(&mut self, state: State, reason: Stop) -> Error {
+        if let Err(error) = self.reports.log_opening_stop(state, reason) {
+            return Error::Client(Box::new(error));
+        }
+        match reason {
+            Stop::Protocol => Error::Opening(core::Error::Protocol),
+            Stop::PeerDisconnected => Error::PeerClosed,
+            Stop::ClientDisconnected => Error::ClientDisconnected,
+            Stop::Timeout => match self.info("timeout").await {
+                Ok(()) => Error::EventTimeout(state.name().into()),
+                Err(error) => error,
+            },
+        }
+    }
+    async fn opening_timeout(&mut self, state: State) -> Result<(), Error> {
+        if let Action::Stop(reason) = events::action(state, Event::Timeout, self.keep_running()) {
+            return Err(self.stop_opening(state, reason).await);
+        }
+        self.arm_opening(state)?;
+        tokio::task::yield_now().await;
+        Ok(())
+    }
+    async fn opening_command(&mut self, state: State, command: Command) -> Result<(), Error> {
+        if command.deadline <= Instant::now() {
+            let _ = command.reply.send(Err(CommandError::Timeout));
+        } else {
+            match events::action(state, Event::Signature, self.keep_running()) {
+                Action::Postpone => self.opening_events.push(state, Queued::Command(command))?,
+                Action::Stop(reason) => {
+                    let _ = command.reply.send(Err(CommandError::Protocol));
+                    return Err(self.stop_opening(state, reason).await);
+                }
+                Action::Keep => unreachable!("opening signature disposition"),
+            }
+        }
+        self.arm_opening(state)
+    }
+    async fn wait_opening<F>(&mut self, state: State, future: F) -> Result<core::Pending, Error>
     where
         F: Future<Output = Result<core::Pending, core::Error>>,
     {
         tokio::pin!(future);
         loop {
+            if self.clock.zero().is_some() {
+                self.clock.on_event();
+                self.opening_timeout(state).await?;
+                continue;
+            }
             tokio::select! {
-                biased;
                 result=&mut future => {
                     self.clock.on_event();
                     return result.map_err(Error::Opening);
                 },
-                _=self.reports.client_closed()=>return Err(Error::ClientDisconnected),
-                state=self.clock.wait()=> {
-                    let state=state.to_owned();
-                    if !self.keep_running() {
-                        self.info("timeout").await?;
-                        return Err(Error::EventTimeout(state));
-                    }
+                command=self.commands.recv()=>{
                     self.clock.on_event();
-                    self.clock.arm(self.config.timeouts.action(&state).map_err(Error::Timer)?).map_err(Error::Timer)?;
-                    tokio::task::yield_now().await;
+                    self.opening_command(state, command.ok_or(Error::Closed)?).await?;
+                },
+                _=self.reports.client_closed()=>return Err(self.stop_opening(state, Stop::ClientDisconnected).await),
+                _=self.clock.wait()=> {
+                    self.clock.on_event();
+                    self.opening_timeout(state).await?;
                 },
             }
         }
@@ -137,22 +193,19 @@ impl Driver {
                     budget,
                     transport,
                 } = *connect;
+                self.opening_events.limit(transport.postponed_messages);
                 let deadline = self.deadline();
                 let mut pending = self
-                    .wait_opening(core::connect_pending(
-                        address, setup, &admission, budget, transport, deadline,
-                    ))
+                    .wait_opening(
+                        State::AwaitingConnect,
+                        core::connect_pending(
+                            address, setup, &admission, budget, transport, deadline,
+                        ),
+                    )
                     .await?;
                 let sender = pending.sender();
                 self.sent_opening(&sender, &pending.open(temporary).map_err(Error::Opening)?)?;
-                self.clock
-                    .arm(
-                        self.config
-                            .timeouts
-                            .action("initialized")
-                            .map_err(Error::Timer)?,
-                    )
-                    .map_err(Error::Timer)?;
+                self.arm_opening(State::Initialized)?;
                 pending
             }
             Request::Accept(responder) => {
@@ -174,21 +227,45 @@ impl Driver {
                             .map_err(|_| core::Error::Lookup)
                     }
                 });
-                self.wait_opening(future).await?
+                let pending = self.wait_opening(State::AwaitingOpen, future).await?;
+                self.arm_opening(State::AwaitingOpen)?;
+                pending
             }
         };
+        let state = match self.role {
+            Role::Initiator => State::Initialized,
+            Role::Responder => State::AwaitingOpen,
+        };
         loop {
-            let frame = tokio::select! {
-                biased;
-                frame=pending.receive()=>frame.ok_or(Error::PeerClosed)?,
-                _=self.reports.client_closed()=>return Err(Error::ClientDisconnected),
-                state=self.clock.wait()=>{
-                    let state=state.to_owned();
-                    self.info("timeout").await?;
-                    return Err(Error::EventTimeout(state));
-                },
+            let input = if let Some(input) = self.opening_events.replay(state) {
+                input
+            } else if self.clock.zero().is_some() {
+                self.clock.on_event();
+                self.opening_timeout(state).await?;
+                continue;
+            } else {
+                tokio::select! {
+                    frame=pending.receive()=>match frame {
+                        Some(frame)=>Queued::Peer(frame),
+                        None=>return Err(self.stop_opening(state, Stop::PeerDisconnected).await),
+                    },
+                    command=self.commands.recv()=>Queued::Command(command.ok_or(Error::Closed)?),
+                    _=self.reports.client_closed()=>return Err(self.stop_opening(state, Stop::ClientDisconnected).await),
+                    _=self.clock.wait()=>{
+                        self.clock.on_event();
+                        self.opening_timeout(state).await?;
+                        continue;
+                    },
+                }
             };
             self.clock.on_event();
+            let frame = match input {
+                Queued::Command(command) => {
+                    self.opening_command(state, command).await?;
+                    continue;
+                }
+                Queued::Peer(frame) => frame,
+            };
             match (self.role, frame.message().map_err(Error::Codec)?) {
                 (Role::Initiator, codec::Message::ChannelAccept(message)) => {
                     if let Err(error) = pending.check_accept(&message) {
@@ -213,17 +290,13 @@ impl Driver {
                     return pending.finish().map_err(Error::Opening);
                 }
                 (_, codec::Message::Inband { .. }) => (),
-                (Role::Initiator, _) => pending.postpone(frame).map_err(Error::Opening)?,
-                _ => return Err(Error::Opening(core::Error::Protocol)),
+                _ => match events::action(state, Event::OtherPeer, self.keep_running()) {
+                    Action::Postpone => self.opening_events.push(state, Queued::Peer(frame))?,
+                    Action::Stop(reason) => return Err(self.stop_opening(state, reason).await),
+                    Action::Keep => unreachable!("opening peer disposition"),
+                },
             }
-            self.clock
-                .arm(
-                    self.config
-                        .timeouts
-                        .action("initialized")
-                        .map_err(Error::Timer)?,
-                )
-                .map_err(Error::Timer)?;
+            self.arm_opening(state)?;
         }
     }
 }
