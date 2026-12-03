@@ -88,32 +88,13 @@ impl Transport {
         state: Arc<State>,
         postponed: VecDeque<Received>,
     ) -> Result<Accepted, Error> {
-        if parameters.channel_reserve.as_bytes().len() > 4096
-            || parameters.lock_period.as_bytes().len() > 4096
-            || depth
-                .as_ref()
-                .is_some_and(|d| d.value.as_bytes().len() > 4096)
-            || postponed.len() > 65536
-        {
+        if postponed.len() > 65536 {
             return Err(Error::Capacity);
         }
-        let (_, signed) = state.latest_signed().map_err(Error::State)?;
-        if ae_execution::channels::channel_key(signed).map_err(|_| Error::Protocol)?
-            != self.binding.channel
-        {
-            return Err(Error::Protocol);
-        }
+        let data = Negotiation::restored(self.binding, parameters, depth, state)?;
         Ok(Accepted {
             session: self.session,
-            data: Negotiation {
-                chain: self.binding.chain,
-                temporary: None,
-                terms: None,
-                parameters,
-                restored_channel: Some(self.binding.channel),
-                depth,
-                ledger: state,
-            },
+            data,
             postponed,
             role: self.role,
             connection_options: self.connection,

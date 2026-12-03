@@ -192,6 +192,36 @@ pub struct Negotiation {
     ledger: Arc<State>,
 }
 impl Negotiation {
+    pub fn restored(
+        binding: reconnect::Binding,
+        parameters: Parameters,
+        depth: Option<Depth>,
+        ledger: Arc<State>,
+    ) -> Result<Self, Error> {
+        if parameters.channel_reserve.as_bytes().len() > 4096
+            || parameters.lock_period.as_bytes().len() > 4096
+            || depth
+                .as_ref()
+                .is_some_and(|d| d.value.as_bytes().len() > 4096)
+        {
+            return Err(Error::Capacity);
+        }
+        let (_, signed) = ledger.latest_signed().map_err(Error::State)?;
+        if ae_execution::channels::channel_key(signed).map_err(|_| Error::Protocol)?
+            != binding.channel
+        {
+            return Err(Error::Protocol);
+        }
+        Ok(Self {
+            chain: binding.chain,
+            temporary: None,
+            terms: None,
+            parameters,
+            restored_channel: Some(binding.channel),
+            depth,
+            ledger,
+        })
+    }
     pub fn new(setup: Setup, role: noise::Role) -> Result<Self, Error> {
         let ledger = State::new(&setup.terms.initial()?).map_err(Error::State)?;
         Ok(Self {

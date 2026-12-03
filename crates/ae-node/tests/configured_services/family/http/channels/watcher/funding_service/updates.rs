@@ -13,7 +13,9 @@ async fn peer(session: &mut Session) -> ae_channels::noise::session::Received {
         match session.next_event(deadline()).await.unwrap() {
             Event::Peer(frame) => return frame,
             Event::Chain(_) => (),
-            Event::OwnLocked { .. } => panic!("funding has completed"),
+            Event::OwnLocked { .. } | Event::PendingPeer(_) => {
+                panic!("expected an established channel event")
+            }
         }
     }
 }

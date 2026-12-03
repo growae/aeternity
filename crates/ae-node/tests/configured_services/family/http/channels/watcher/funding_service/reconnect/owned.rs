@@ -1,4 +1,6 @@
 use super::*;
+#[path = "owned/prepeer.rs"]
+mod prepeer;
 #[path = "owned/timers.rs"]
 mod timers;
 use ae_node::channels::{
@@ -7,6 +9,7 @@ use ae_node::channels::{
 };
 #[derive(Clone, Copy)]
 pub enum Case {
+    Prepeer(bool),
     Timer(timers::Case),
     Pair,
     Admission,
@@ -307,6 +310,10 @@ pub(super) async fn run(
         .restore_channel_session(ids[1], old.clone(), deadline())
         .await
         .unwrap();
+    if let Case::Prepeer(connected) = case {
+        prepeer::run(connected, handle, binding, (a, b, ac, bc)).await;
+        return;
+    }
     if let Case::Timer(case) = case {
         timers::run(case, handle, network, binding, (a, b, ac, bc)).await;
         return;

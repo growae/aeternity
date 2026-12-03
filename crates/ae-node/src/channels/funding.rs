@@ -35,6 +35,7 @@ pub enum Error {
     Watcher(watcher::Error),
     Depth(depth::Error),
     Exchange(Failure),
+    Opening(Box<ae_channels::opening::Error>),
 }
 
 #[derive(Debug)]
@@ -45,6 +46,7 @@ pub enum CompletionError {
 }
 
 pub enum Event {
+    PendingPeer(super::live::PeerEvent),
     Peer(session::Received),
     Chain(watcher::Notification),
     OwnLocked {
@@ -158,6 +160,7 @@ impl Funding {
             frames: open.postponed,
             early_frames: self.early_locks,
             timeouts: self.timeouts,
+            pending: None,
         }
     }
     // Called after the reconnect owner has validated the peer, installed its

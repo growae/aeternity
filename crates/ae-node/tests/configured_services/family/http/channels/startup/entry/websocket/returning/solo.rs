@@ -386,3 +386,121 @@ async fn solo_websocket_invalid_actor_ttl_precedes_snapshot_eligibility_after_ta
     }
     world.stop().await;
 }
+
+async fn restart_responder(world: &mut World) {
+    world.leave().await;
+    world.b = connect(
+        world.address,
+        &returning(&world.channel, "responder", &world.b_token),
+    )
+    .await;
+    world.b_token = token(&next(&mut world.b).await);
+}
+
+#[tokio::test]
+async fn cached_responder_close_rejection_keeps_pending_attachment_and_reestablishes() {
+    let mut world = World::new(false).await;
+    restart_responder(&mut world).await;
+    let invalid = request(&mut world.b, "channels.snapshot_solo", json!({"fee":-1})).await;
+    assert_eq!(invalid["error"]["data"][0]["code"], 1012, "{invalid}");
+    assert_eq!(
+        request(&mut world.b, "channels.close_solo", json!({})).await["result"],
+        "ok"
+    );
+    candidate(&mut world.b, "channels.sign.close_solo_sign", 0, 1).await;
+    world.a = connect(
+        world.address,
+        &returning(&world.channel, "initiator", &world.a_token),
+    )
+    .await;
+    world.a_token = token(&next(&mut world.a).await);
+    assert!(
+        tokio::time::timeout(
+            Duration::from_millis(30),
+            event(&mut world.a, "channels.update")
+        )
+        .await
+        .is_err(),
+        "peer reestablished before signature rejection"
+    );
+    let reply = request(
+        &mut world.b,
+        "channels.close_solo_sign",
+        json!({"error":42}),
+    )
+    .await;
+    assert_eq!(reply["result"], "ok", "{reply}");
+    event(&mut world.a, "channels.update").await;
+    event(&mut world.b, "channels.update").await;
+    world.update().await;
+    world.stop().await;
+}
+
+#[tokio::test]
+async fn cached_responder_snapshot_submits_without_peer_and_keeps_restored_ledger() {
+    let mut world = World::new(false).await;
+    world.update().await;
+    restart_responder(&mut world).await;
+    let before = state(&mut world.b).await;
+    let bad = request(&mut world.b, "channels.snapshot_solo", json!({"fee":-1})).await;
+    assert!(bad.get("error").is_some(), "{bad}");
+    assert_eq!(state(&mut world.b).await, before);
+    assert_eq!(
+        request(&mut world.b, "channels.snapshot_solo", json!({})).await["result"],
+        "ok"
+    );
+    let tx = candidate(&mut world.b, "channels.sign.snapshot_solo_tx", 0, 1).await;
+    let signed = submit(
+        &mut world.b,
+        "channels.snapshot_solo_sign",
+        tx,
+        &world.profile,
+        true,
+    )
+    .await;
+    let h = world.running.handle();
+    until(|| h.channels().unwrap().admitted == 1).await;
+    assert!(pooled(&h, signed.hash()).await);
+    mine(&h, Kind::Micro).await;
+    assert_eq!(state(&mut world.b).await, before);
+    ping(&mut world.b).await;
+    world.stop().await;
+}
+
+#[tokio::test]
+async fn cached_responder_close_submits_without_peer_or_fabricated_watcher() {
+    let mut world = World::new(false).await;
+    restart_responder(&mut world).await;
+    let before = state(&mut world.b).await;
+    assert_eq!(
+        request(&mut world.b, "channels.close_solo", json!({})).await["result"],
+        "ok"
+    );
+    let tx = candidate(&mut world.b, "channels.sign.close_solo_sign", 0, 1).await;
+    let signed = submit(
+        &mut world.b,
+        "channels.close_solo_sign",
+        tx,
+        &world.profile,
+        true,
+    )
+    .await;
+    let h = world.running.handle();
+    assert!(pooled(&h, signed.hash()).await);
+    mine(&h, Kind::Micro).await;
+    assert_eq!(state(&mut world.b).await, before);
+    ping(&mut world.b).await;
+    world.stop().await;
+}
+
+#[tokio::test]
+async fn cached_responder_shutdown_joins_unsigned_solo_and_pending_listener() {
+    let mut world = World::new(false).await;
+    restart_responder(&mut world).await;
+    assert_eq!(
+        request(&mut world.b, "channels.close_solo", json!({})).await["result"],
+        "ok"
+    );
+    candidate(&mut world.b, "channels.sign.close_solo_sign", 0, 1).await;
+    world.stop().await;
+}

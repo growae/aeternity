@@ -1,5 +1,6 @@
 // Resources of an already funded channel, independent of the funding exchange.
 use super::{cache, funding, watch, watcher};
+mod pending;
 use crate::runtime;
 use ae_channels::{
     funding::exchange,
@@ -13,6 +14,8 @@ use ae_channels::{
 use ae_execution::channels::state::State;
 use ae_storage::pool::worker;
 use ae_sync::chain;
+pub use pending::PeerEvent;
+pub(super) use pending::Pending;
 use std::{
     collections::VecDeque,
     sync::{Arc, Weak},
@@ -20,6 +23,7 @@ use std::{
 use tokio::time::{Instant, timeout_at};
 
 pub struct Channel {
+    pub(super) pending: Option<Pending>,
     pub(super) parent: runtime::Handle,
     pub(super) importer: Weak<chain::Importer>,
     pub(super) id: [u8; 32],
@@ -110,12 +114,19 @@ impl Channel {
             return Ok(funding::Event::Peer(frame));
         }
         let incoming = async {
-            match self.transport.as_mut() {
-                Some(peer) => peer
-                    .receive_event()
-                    .await
-                    .map_err(|_| funding::Error::Closed),
-                None => std::future::pending().await,
+            if let Some(pending) = &mut self.pending {
+                pending.receive(&mut self.transport, deadline).await
+            } else if peer_open {
+                match self.transport.as_mut() {
+                    Some(peer) => peer
+                        .receive_event()
+                        .await
+                        .map(funding::Event::Peer)
+                        .map_err(|_| funding::Error::Closed),
+                    None => std::future::pending().await,
+                }
+            } else {
+                std::future::pending().await
             }
         };
         let notification = async {
@@ -130,7 +141,7 @@ impl Channel {
         tokio::select! {
             biased;
             event=notification=>Ok(funding::Event::Chain(event?)),
-            frame=timeout_at(deadline,incoming), if peer_open=>Ok(funding::Event::Peer(frame.map_err(|_|funding::Error::Timeout)??)),
+            frame=timeout_at(deadline,incoming)=>frame.map_err(|_|funding::Error::Timeout)?,
         }
     }
     pub async fn shutdown(self) {
@@ -138,9 +149,10 @@ impl Channel {
             transport,
             cache,
             watcher,
+            pending,
             ..
         } = self;
-        drop((cache, watcher));
+        drop((cache, watcher, pending));
         if let Some(transport) = transport {
             transport.shutdown().await;
         }

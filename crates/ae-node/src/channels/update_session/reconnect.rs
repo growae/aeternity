@@ -106,6 +106,17 @@ impl Session {
         &mut self,
         deadline: Instant,
     ) -> Result<(), Error> {
+        if let Some(pending) = &mut self.established.channel.pending
+            && let Some(attaching) = &mut pending.attaching
+        {
+            let result = tokio::time::timeout_at(deadline, attaching)
+                .await
+                .map_err(|_| Error::Timeout)?;
+            pending.attaching = None;
+            let (peer, first) = result
+                .map_err(|e| Error::Funding(Box::new(funding::Error::Opening(Box::new(e)))))?;
+            self.attach_responder(peer, first.ok_or(Error::Binding)?, deadline)?;
+        }
         loop {
             self.check(deadline)?;
             let stage = self.reconnect.as_ref().ok_or(Error::Phase)?.stage;

@@ -932,7 +932,9 @@ impl Driver {
                         .client_event()
                         .map_err(|e| Error::Funding(Box::new(e)))?;
                 }
-                Input::Timeout(_) => unreachable!("funding input"),
+                Input::Timeout(_) | Input::Event(funding::Event::PendingPeer(_)) => {
+                    unreachable!("funding input")
+                }
             }
         }
     }

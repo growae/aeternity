@@ -8,6 +8,7 @@ use super::{
 };
 mod client_commands;
 mod ownership;
+mod solo;
 mod waiting;
 use crate::runtime;
 use ae_chain::{
@@ -144,7 +145,7 @@ enum Stage {
     Failed,
     TimeoutReport,
 }
-type Connecting =
+pub(super) type Connecting =
     Pin<Box<dyn Future<Output = Result<(Transport, Option<Received>), opening::Error>> + Send>>;
 type Sending = Pin<Box<dyn Future<Output = Result<(), ae_channels::noise::session::Error>> + Send>>;
 type Retiring = Pin<Box<dyn Future<Output = ()> + Send>>;
@@ -184,6 +185,7 @@ pub struct Session {
     notifications: VecDeque<watcher::Notification>,
     handling_chain: bool,
     live: Option<update_session::Session>,
+    prepared_live: Option<Established>,
     slot: Arc<OwnedSemaphorePermit>,
 }
 pub enum Outcome {
@@ -370,6 +372,7 @@ impl runtime::Handle {
             notifications: VecDeque::new(),
             handling_chain: false,
             live: None,
+            prepared_live: None,
             slot: Arc::new(slot),
         }
         .spawn(executor, limit))
@@ -379,6 +382,8 @@ impl Session {
     pub fn reports(&mut self) -> Option<&mut client::Session> {
         if let Some(recovered) = &mut self.recovered {
             Some(&mut recovered.restored.reports)
+        } else if let Some(prepared) = &mut self.prepared_live {
+            Some(&mut prepared.reports)
         } else {
             self.live.as_mut().map(update_session::Session::reports)
         }
@@ -492,7 +497,11 @@ impl Session {
                     self.terminate(reason, limit.deadline()).await;
                     Outcome::Failed(error)
                 }
-                Err(error) if self.live.is_none() && self.recovered.is_none() => {
+                Err(error)
+                    if self.live.is_none()
+                        && self.recovered.is_none()
+                        && self.prepared_live.is_none() =>
+                {
                     Outcome::Failed(error)
                 }
                 Err(error) => Outcome::Interrupted {
@@ -572,7 +581,9 @@ impl Session {
             let deadline = limit.deadline();
             if self.command.is_some() {
                 self.finish_client_command(deadline).await?;
-                self.arm_waiting()?;
+                if self.stage != Stage::Done {
+                    self.arm_waiting()?;
+                }
                 continue;
             }
             if matches!(self.stage, Stage::Close | Stage::Retire) {

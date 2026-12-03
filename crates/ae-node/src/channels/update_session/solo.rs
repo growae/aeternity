@@ -192,6 +192,13 @@ impl Session {
             .reports
             .replace_unsigned_signing(request.clone(), self.genesis, self.me)
             .map_err(|e| Error::Client(Box::new(e)))?;
+        Ok(self.stage_prepared_solo(request, action))
+    }
+    pub(in crate::channels) fn stage_prepared_solo(
+        &mut self,
+        request: Arc<signing::Request>,
+        action: signing::Action,
+    ) -> Prepared {
         self.pending = None;
         self.mutual = None;
         self.adjustment = None;
@@ -216,11 +223,11 @@ impl Session {
             error_send: None,
             error_sent: false,
         });
-        Ok(Prepared {
+        Prepared {
             request,
             calls: Arc::from([]),
             action,
-        })
+        }
     }
     pub(super) async fn submit_solo_signature(
         &mut self,

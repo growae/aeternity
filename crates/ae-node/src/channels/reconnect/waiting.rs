@@ -100,7 +100,7 @@ impl Session {
     async fn input(&mut self, input: Input, deadline: Instant) -> Result<(), Error> {
         let name = self.waiting_state();
         self.client_input(name, input, deadline).await?;
-        if self.frame.is_none() {
+        if self.frame.is_none() && self.stage != Stage::Done {
             self.arm_waiting()?;
         }
         Ok(())

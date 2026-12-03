@@ -1452,6 +1452,32 @@ impl Driver {
                         }
                     }
                 }
+                Input::Event(funding::Event::PendingPeer(event)) => {
+                    use super::live::PeerEvent;
+                    match event {
+                        PeerEvent::NoiseConnected if state == State::Open || state.passive() => {
+                            self.session
+                                .reports()
+                                .log_dropped_noise_connected()
+                                .map_err(|e| {
+                                    Error::Round(Box::new(round::Error::Client(Box::new(e))))
+                                })?;
+                        }
+                        PeerEvent::Attach(request)
+                            if state == State::Open && !self.session.peer_connected() =>
+                        {
+                            self.session
+                                .begin_peer_attachment(*request, self.deadline())
+                                .map_err(|e| Error::Round(Box::new(e)))?;
+                        }
+                        PeerEvent::Attach(request) if state == State::Open || state.passive() => {
+                            request.reject(ae_channels::routing::Rejection::InvalidAttach)
+                        }
+                        event => {
+                            self.postpone(state, Input::Event(funding::Event::PendingPeer(event)))?
+                        }
+                    }
+                }
                 Input::Event(funding::Event::Chain(event)) => {
                     if self.session.postpone_chain(&event) {
                         self.postpone(state, Input::Event(funding::Event::Chain(event)))?;
@@ -1724,6 +1750,19 @@ impl Driver {
                     }
                     if state != State::Open {
                         self.postpone(state, Input::Peer(frame))?;
+                        continue;
+                    }
+                    if matches!(
+                        message,
+                        codec::Message::ChannelReestablish(_)
+                            | codec::Message::ChannelReestablishAck(_)
+                    ) {
+                        self.session
+                            .reports()
+                            .log_dropped_peer(&message)
+                            .map_err(|e| {
+                                Error::Round(Box::new(round::Error::Client(Box::new(e))))
+                            })?;
                         continue;
                     }
                     if matches!(

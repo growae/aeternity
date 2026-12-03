@@ -230,6 +230,16 @@ impl Established {
     }
 }
 impl Session {
+    pub(super) fn prepeer_connected(&mut self, connected: bool) {
+        self.peer_disconnected = !connected;
+    }
+    pub(in crate::channels) fn begin_peer_attachment(
+        &mut self,
+        request: ae_channels::routing::Request,
+        deadline: Instant,
+    ) -> Result<(), Error> {
+        self.established.channel.begin_attachment(request, deadline)
+    }
     pub(super) fn client_may_disconnect(&self) -> bool {
         self.established.client_may_disconnect
     }
@@ -417,7 +427,14 @@ impl Session {
         self.channel
     }
     pub fn phase(&self) -> Phase {
-        if self.reconnect.is_some() {
+        if self.reconnect.is_some()
+            || self
+                .established
+                .channel
+                .pending
+                .as_ref()
+                .is_some_and(|p| p.attaching.is_some())
+        {
             return Phase::Reconnecting;
         }
         if self.chain_pending.is_some() {
@@ -1296,12 +1313,7 @@ impl Session {
                     codec::Message::WithdrawError(message)
                 }
             };
-            self.established
-                .channel
-                .sender()
-                .ok_or(Error::Peer(session::Error::Closed))?
-                .post(&message, deadline)
-                .map_err(Error::Peer)?;
+            self.established.channel.post(&message, deadline)?;
             r.sent = true;
         }
         if !r.reported {

@@ -48,6 +48,7 @@ impl PeerMessage {
 }
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum HistoryValue {
+    NoiseConnected,
     SnapshotSolo,
     ClientReconnect(Reattachment),
     Signature {
@@ -78,6 +79,12 @@ impl HistoryValue {
 pub(in crate::channels) struct Prepared(Window<Logged>);
 
 impl Session {
+    pub(in crate::channels) fn log_dropped_noise_connected(&mut self) -> Result<(), Error> {
+        let prepared =
+            self.prepare_history("drop", "unknown", HistoryValue::NoiseConnected, 256)?;
+        self.commit_history(prepared);
+        Ok(())
+    }
     pub(in crate::channels) fn prepare_snapshot_solo(&self) -> Result<Prepared, Error> {
         self.check_owner()?;
         self.prepare_history("rcv", "snapshot_solo", HistoryValue::SnapshotSolo, 256)
@@ -113,6 +120,17 @@ impl Session {
         self.prepare_history("rpt", "info", HistoryValue::Report(report), weight)
     }
 
+    pub(in crate::channels) fn log_dropped_peer(
+        &mut self,
+        message: &codec::Message<'_>,
+    ) -> Result<(), Error> {
+        let peer = PeerMessage::new(message)?;
+        let weight = peer.logical.retained_bytes();
+        let prepared =
+            self.prepare_history("drop", message.name(), HistoryValue::Peer(peer), weight)?;
+        self.commit_history(prepared);
+        Ok(())
+    }
     pub(in crate::channels) fn prepare_peer(
         &self,
         direction: Direction,

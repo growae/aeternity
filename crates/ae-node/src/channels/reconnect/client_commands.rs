@@ -86,6 +86,9 @@ impl Session {
             self.command.take().unwrap().answer(result);
             return Ok(());
         }
+        if matches!(command.kind, Kind::Unilateral { .. }) {
+            return self.unilateral(deadline).await;
+        }
         let restored = &mut self.recovered.as_mut().unwrap().restored;
         let result = match &command.kind {
             Kind::Signature { .. } | Kind::Rejection { .. } => {
@@ -149,15 +152,7 @@ impl Session {
                     _ => return Err(Error::Configuration),
                 }
             }
-            Kind::Unilateral { kind, .. } => {
-                // A restored owner cannot transfer into the live solo driver
-                // before its transport and watcher have been established.
-                let error = ae_channels::unilateral::flow::command(*kind, false)
-                    .err()
-                    .map(update_session::Error::UnilateralState)
-                    .unwrap_or(update_session::Error::Phase);
-                Err(CommandError::Round(Box::new(error)))
-            }
+            Kind::Unilateral { .. } => unreachable!("handled before borrowing the restored owner"),
             // These constructors require an established update Handle.
             Kind::Attach(_) | Kind::Handoff => {
                 return Err(Error::Binding);

@@ -9,6 +9,10 @@ impl Session {
             live.terminate(reason, deadline).await;
             return;
         }
+        if let Some(prepared) = self.prepared_live.take() {
+            prepared.terminate(reason, deadline).await;
+            return;
+        }
         // Retain the cache and transport while terminal client reports are
         // delivered. Owned pending connection/send work is cancelled afterwards.
         if let Some(recovered) = self.recovered.take() {
