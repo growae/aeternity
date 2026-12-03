@@ -32,6 +32,7 @@ impl std::fmt::Display for Error {
 impl std::error::Error for Error {}
 #[derive(Debug, Clone)]
 pub struct Status {
+    pub websockets: usize,
     pub admitted: usize,
     pub jobs: jobs::Status,
     pub listeners: manager::Snapshot,
@@ -39,6 +40,7 @@ pub struct Status {
     pub joined: bool,
 }
 struct Shared {
+    clients: websocket::clients::Registry,
     manager: manager::Manager,
     jobs: jobs::Owner,
     settings: Arc<Settings>,
@@ -48,6 +50,7 @@ struct Shared {
 }
 impl Shared {
     fn close(&self) {
+        self.clients.close();
         self.closed.store(true, Ordering::Release);
         self.stopping.send_replace(true);
         self.settings.admission.close();
@@ -99,6 +102,7 @@ impl Owner {
         });
         Ok(Self(
             Arc::new(Shared {
+                clients: Default::default(),
                 manager,
                 jobs,
                 settings,
@@ -172,6 +176,9 @@ impl Drop for Owner {
     }
 }
 impl Handle {
+    pub(crate) fn clients(&self) -> websocket::clients::Registry {
+        self.0.clients.clone()
+    }
     pub fn live_policy(&self, enabled: bool) {
         if let Some(policy) = &self.0.settings.configuration {
             policy.set_enabled(enabled);
@@ -184,6 +191,7 @@ impl Handle {
         self.status().is_ok_and(|s| s.joined)
     }
     pub fn status(&self) -> Result<Status, Error> {
+        let websockets = self.0.clients.count();
         let admitted = self
             .0
             .settings
@@ -194,6 +202,7 @@ impl Handle {
         let listeners = self.0.manager.snapshot().map_err(Error::Listeners)?;
         let closed = self.0.closed.load(Ordering::Acquire);
         let joined = closed
+            && websockets == 0
             && self.0.watcher_done.load(Ordering::Acquire)
             && admitted == 0
             && jobs.active == 0
@@ -202,6 +211,7 @@ impl Handle {
             && listeners.bindings.is_empty()
             && listeners.owned_leases == 0;
         Ok(Status {
+            websockets,
             admitted,
             jobs,
             listeners,

@@ -14,6 +14,8 @@ use std::{
 use tokio::time::{Instant, sleep_until};
 
 pub mod fresh;
+mod ownership;
+pub mod returning;
 
 #[derive(Debug)]
 pub enum Fault<E> {
@@ -68,6 +70,53 @@ impl<L> std::fmt::Debug for Prepared<L> {
     }
 }
 impl<L> Prepared<L> {
+    pub(crate) fn refresh_returning(&mut self) -> Result<(), UseError> {
+        if !self.is_current() {
+            return Err(UseError::Unavailable);
+        }
+        let channel = match &self.target {
+            Target::Fresh => return Ok(()),
+            Target::Live { channel, .. } => *channel,
+            Target::Cached(id) => id.channel,
+        };
+        match self
+            .parent
+            .channel_by_role(channel, self.parsed.handler.role)
+            .map_err(UseError::Registry)?
+        {
+            Some(actor) => self.target = Target::Live { channel, actor },
+            None if matches!(self.target, Target::Live { .. }) => {
+                let name = match self.parsed.handler.role {
+                    Role::Initiator => "initiator",
+                    Role::Responder => "responder",
+                };
+                let Some(Value::Binary(account)) = self.parsed.options.get(name) else {
+                    return Err(UseError::Unavailable);
+                };
+                let account = account
+                    .as_slice()
+                    .try_into()
+                    .map_err(|_| UseError::Unavailable)?;
+                self.target = Target::Cached(cache::Id {
+                    channel,
+                    account: AccountPublicKey(account),
+                });
+            }
+            None => (),
+        }
+        Ok(())
+    }
+    pub(crate) fn resident(&self) -> Result<registry::Resident, UseError> {
+        let Target::Live { actor, .. } = &self.target else {
+            return Err(UseError::Route);
+        };
+        self.parent
+            .information
+            .channel_registry
+            .resident(actor.id)
+            .map_err(UseError::Registry)?
+            .ok_or(UseError::Unavailable)
+    }
     pub fn parsed(&self) -> &core::Prepared {
         &self.parsed
     }
@@ -138,6 +187,7 @@ pub enum UseError {
     Route,
     Command(update_service::CommandError),
     Restore(restore::Error),
+    Registry(registry::Error),
 }
 
 fn current(

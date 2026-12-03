@@ -390,6 +390,12 @@ impl Session {
         Ok(result)
     }
     async fn run(&mut self, limit: RunLimit) -> Result<(), Error> {
+        if let Some(initialization) = &mut self.restored.initialization {
+            timeout_at(limit.deadline(), initialization.activated())
+                .await
+                .map_err(|_| Error::Timeout)?
+                .map_err(|_| Error::Stopped)?;
+        }
         self.check_cache(limit.deadline()).await?;
         if let Some(prepared) = &self.prepared {
             let anchor = prepared.anchor;

@@ -55,6 +55,11 @@ impl Admission {
         owner.register(false, Some(limit))?;
         Ok(New(owner))
     }
+    pub fn admit_returning(&self) -> Result<Returning, Error> {
+        let owner = self.owner()?;
+        owner.register_returning()?;
+        Ok(Returning(owner))
+    }
     pub fn set_new_channel_limit(&self, limit: usize) -> Result<(), Error> {
         let mut s = self.0.lock().map_err(|_| Error::Closed)?;
         if s.closed {
@@ -83,6 +88,12 @@ pub struct Owner {
 // Proof that new-channel admission already succeeded. Normalization and
 // connection setup can transfer this permit without registering a second time.
 pub struct New(Owner);
+pub struct Returning(Owner);
+impl Returning {
+    pub(crate) fn into_owner(self) -> Owner {
+        self.0
+    }
+}
 impl New {
     pub(crate) fn into_owner(self) -> Owner {
         self.0

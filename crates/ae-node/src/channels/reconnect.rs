@@ -79,6 +79,7 @@ pub enum Error {
     Registry(super::registry::Error),
 }
 pub enum Peer {
+    ConnectConfigured(Box<Connect>),
     Connect {
         address: SocketAddr,
         admission: Admission,
@@ -86,6 +87,13 @@ pub enum Peer {
         config: opening::Config,
     },
     Accept(Listener),
+}
+pub struct Connect {
+    pub transport: transport::Connecting,
+    pub host: String,
+    pub port: num_bigint::BigInt,
+    pub options: ae_channels::options::Connection,
+    pub budget: Budget,
 }
 #[derive(Clone)]
 pub struct Config {
@@ -279,6 +287,11 @@ impl runtime::Handle {
         };
         let role = recovered.restored.options.role;
         match (peer, role, recovered.next) {
+            (
+                Peer::ConnectConfigured(connect),
+                Role::Initiator,
+                recovery::Next::AwaitingConnect,
+            ) if connect.transport.binding() == binding => {}
             (Peer::Connect { config, .. }, Role::Initiator, recovery::Next::AwaitingConnect) => {
                 config.validate().map_err(Error::Opening)?
             }
@@ -608,6 +621,9 @@ impl Session {
                         )
                         .await
                         .map_err(|e| Error::Client(Box::new(e)))?;
+                    if let Some(initialization) = &mut recovered.restored.initialization {
+                        initialization.acknowledge();
+                    }
                     self.clock
                         .arm(self.initial_action.take().expect("selected initial timer"))
                         .map_err(Error::Timer)?;

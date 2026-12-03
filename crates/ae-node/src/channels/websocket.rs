@@ -15,10 +15,12 @@ use tokio_tungstenite::{
     tungstenite::{self, Message},
 };
 
+pub(crate) mod clients;
 mod commands;
 mod handshake;
 pub mod jobs;
 mod reports;
+mod returning;
 
 // Operational limits are separate from the native channel options. The caller
 // owns the TCP listener, shared Noise services and jobs admission policy.
@@ -74,6 +76,9 @@ pub enum Error {
     Startup,
     NativeStartup(core::Failure),
     Fresh(Box<startup::fresh::StartError>),
+    Returning(Box<startup::returning::Error>),
+    Reconnect(Box<super::update_service::CommandError>),
+    StartupUse(Box<startup::UseError>),
     ReturningChannel,
     Unsupported(jsonrpc::Method),
     ChannelChanged,
@@ -88,6 +93,7 @@ type Socket = WebSocketStream<handshake::Stream>;
 
 // The application owns the queue. The job lease follows the existing startup
 // guard through actor acknowledgement, including rejected and cancelled starts.
+// Live reattachment retains its job through frontend termination instead.
 pub async fn serve_queued(
     stream: TcpStream,
     parent: runtime::Handle,
@@ -95,9 +101,14 @@ pub async fn serve_queued(
     config: Config,
     jobs: jobs::Handle,
 ) -> Result<(), Error> {
-    serve_fresh(stream, parent, settings, config, || async move {
-        jobs.ask().await.map(Some)
-    })
+    serve(
+        stream,
+        parent,
+        settings,
+        config,
+        || async move { jobs.ask().await.map(Some) },
+        true,
+    )
     .await
 }
 
@@ -120,6 +131,22 @@ where
     L: Send + 'static,
     E: Send,
 {
+    serve(stream, parent, settings, config, ask, false).await
+}
+async fn serve<A, F, L, E>(
+    stream: TcpStream,
+    parent: runtime::Handle,
+    settings: Arc<startup::fresh::Settings>,
+    config: Config,
+    ask: A,
+    returning: bool,
+) -> Result<(), Error>
+where
+    A: FnOnce() -> F + Send,
+    F: Future<Output = Result<Option<L>, E>> + Send,
+    L: Send + 'static,
+    E: Send,
+{
     config.validate()?;
     let (mut socket, query) = handshake::accept(stream, &config).await?;
     let params = core::Params::parse(
@@ -131,7 +158,7 @@ where
     )
     .map_err(Error::NativeStartup)?;
     let deadline = Instant::now() + config.operation_timeout;
-    let prepared = match parent.prepare_channel_startup(&params, ask, deadline).await {
+    let mut prepared = match parent.prepare_channel_startup(&params, ask, deadline).await {
         Ok(prepared) => prepared,
         Err(core::PrepareError::Native(core::Failure::Rejected(error))) => {
             // Only these parser errors are rendered by native init. Other
@@ -147,60 +174,100 @@ where
         Err(core::PrepareError::Native(error)) => return Err(Error::NativeStartup(error)),
         Err(_) => return Err(Error::Startup),
     };
-    if !matches!(prepared.target(), startup::Target::Fresh) {
+    if !returning && !matches!(prepared.target(), startup::Target::Fresh) {
         return Err(Error::ReturningChannel);
     }
-    let started = match prepared.start_fresh(&settings, deadline).await {
-        Ok(started) => started,
-        Err(error) => {
-            if let Some(error) = commands::startup_error(&error) {
-                startup_error(&mut socket, error, &config).await?;
+    prepared
+        .refresh_returning()
+        .map_err(|e| Error::StartupUse(Box::new(e)))?;
+    let clients = parent.information.channel_services.clients();
+    let (started, lease) = if !matches!(prepared.target(), startup::Target::Fresh) {
+        match returning::start(prepared, &settings, &clients, deadline).await {
+            Ok(started) => started,
+            Err(error) => {
+                if let Some(response) = returning::response(&error) {
+                    startup_error(&mut socket, response, &config).await?;
+                }
+                return Err(error);
             }
-            return Err(Error::Fresh(Box::new(error)));
+        }
+    } else {
+        let started = match prepared.start_fresh(&settings, deadline).await {
+            Ok(started) => started,
+            Err(error) => {
+                if let Some(error) = commands::startup_error(&error) {
+                    startup_error(&mut socket, error, &config).await?;
+                }
+                return Err(Error::Fresh(Box::new(error)));
+            }
+        };
+        (started, None)
+    };
+    let registration = clients.register(started.client.id())?;
+    // Fields retire in declaration order: close the client receiver and release
+    // the job before publishing frontend completion to an authenticated takeover.
+    struct Active {
+        session: commands::Session,
+        _lease: Option<Box<dyn Send>>,
+        registration: clients::Registration,
+    }
+    let mut active = Active {
+        session: commands::Session::new(started, config.output_bytes, config.query_bytes),
+        _lease: lease,
+        registration,
+    };
+    let session = &mut active.session;
+    let registration = &active.registration;
+    let mut idle = Instant::now() + config.idle_timeout;
+    let run = async {
+        loop {
+            tokio::select! {
+                incoming = socket.next() => {
+                    idle = Instant::now() + config.idle_timeout;
+                    match incoming {
+                        None => return Ok(()),
+                        Some(Err(tungstenite::Error::ConnectionClosed)) => return Ok(()),
+                        Some(Err(error)) => return Err(error.into()),
+                        Some(Ok(Message::Text(text))) => {
+                            registration.dispatched();
+                            let reply = session.frame(text.as_bytes(), &config).await?;
+                            if let Some(value) = reply { send(&mut socket, value, &config).await?; }
+                        }
+                        Some(Ok(Message::Close(_))) => {
+                            flush(&mut socket, &config).await?;
+                            return Ok(());
+                        }
+                        Some(Ok(Message::Ping(_))) => {
+                            registration.dispatched();
+                            flush(&mut socket, &config).await?;
+                        }
+                        Some(Ok(Message::Binary(_) | Message::Pong(_))) => registration.dispatched(),
+                        // Cowboy forwards ping/pong and binary frames to the
+                        // handler, which records dispatch before ignoring them.
+                        Some(Ok(_)) => (),
+                    }
+                }
+                report = session.client.recv(Instant::now() + config.idle_timeout) => {
+                    match report {
+                        Ok(report) => {
+                            if let Some(value) = session.report(&report.message)? {
+                                send(&mut socket, value, &config).await?;
+                            }
+                        }
+                        Err(client::Error::Timeout) => (),
+                        Err(_) => { let _ = timeout_at(Instant::now()+config.operation_timeout, socket.close(None)).await; return Ok(()); }
+                    }
+                }
+                _ = tokio::time::sleep_until(idle) => {
+                    // Cowboy resets on incoming TCP bytes, including partial
+                    // frames; outbound reports do not extend the idle deadline.
+                    idle = socket.get_ref().last_read() + config.idle_timeout;
+                    if idle <= Instant::now() { return Err(Error::Timeout); }
+                },
+            }
         }
     };
-    let mut session = commands::Session::new(started, config.output_bytes, config.query_bytes);
-    let mut idle = Instant::now() + config.idle_timeout;
-    loop {
-        tokio::select! {
-            incoming = socket.next() => {
-                idle = Instant::now() + config.idle_timeout;
-                match incoming {
-                    None => return Ok(()),
-                    Some(Err(tungstenite::Error::ConnectionClosed)) => return Ok(()),
-                    Some(Err(error)) => return Err(error.into()),
-                    Some(Ok(Message::Text(text))) => {
-                        let reply = session.frame(text.as_bytes(), &config).await?;
-                        if let Some(value) = reply { send(&mut socket, value, &config).await?; }
-                    }
-                    Some(Ok(Message::Close(_))) => {
-                        flush(&mut socket, &config).await?;
-                        return Ok(());
-                    }
-                    Some(Ok(Message::Ping(_))) => { flush(&mut socket, &config).await?; }
-                    // Cowboy consumes control frames and ignores binary input.
-                    Some(Ok(_)) => (),
-                }
-            }
-            report = session.client.recv(Instant::now() + config.idle_timeout) => {
-                match report {
-                    Ok(report) => {
-                        if let Some(value) = session.report(&report.message)? {
-                            send(&mut socket, value, &config).await?;
-                        }
-                    }
-                    Err(client::Error::Timeout) => (),
-                    Err(_) => { let _ = timeout_at(Instant::now()+config.operation_timeout, socket.close(None)).await; return Ok(()); }
-                }
-            }
-            _ = tokio::time::sleep_until(idle) => {
-                // Cowboy resets on incoming TCP bytes, including partial
-                // frames; outbound reports do not extend the idle deadline.
-                idle = socket.get_ref().last_read() + config.idle_timeout;
-                if idle <= Instant::now() { return Err(Error::Timeout); }
-            },
-        }
-    }
+    tokio::select! { biased; _ = registration.stopped() => Ok(()), result = run => result }
 }
 async fn startup_error(
     socket: &mut Socket,

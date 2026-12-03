@@ -8,6 +8,8 @@ use tokio::{
 };
 use tokio_tungstenite::{WebSocketStream, tungstenite::Message};
 type Client = WebSocketStream<TcpStream>;
+#[path = "websocket/returning.rs"]
+mod returning;
 
 fn query_string(role: &str, port: u16, extra: &str) -> String {
     format!(

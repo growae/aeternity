@@ -384,11 +384,6 @@ fn until(duration: Duration, overall: Instant) -> Instant {
         .unwrap_or(overall)
         .min(overall)
 }
-fn admit(admission: &admission::Admission) -> Result<admission::Owner, Error> {
-    let owner = admission.owner().map_err(Error::Admission)?;
-    owner.allow_new().map_err(Error::Admission)?;
-    Ok(owner)
-}
 
 // An Accepted value keeps all phase resources owned. Dropping the future or
 // this value closes its session and releases admission/listener ownership.

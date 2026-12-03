@@ -1,0 +1,361 @@
+use super::*;
+use ae_channels::noise::Role;
+
+struct World {
+    _lab: Lab,
+    running: node::Running,
+    profile: ae_protocol::NetworkProfile,
+    address: std::net::SocketAddr,
+    a: Client,
+    b: Client,
+    a_token: String,
+    b_token: String,
+    channel: String,
+}
+fn token(up: &Value) -> String {
+    assert_eq!(up["params"]["data"]["event"], "fsm_up", "{up}");
+    up["params"]["data"]["fsm_id"].as_str().unwrap().into()
+}
+fn returning(channel: &str, role: &str, token: &str) -> String {
+    // Reconnect must use the live actor or cached connection, not these new
+    // handler host/port values. They are deliberately unsuitable for dialing.
+    format!(
+        "protocol=json-rpc&role={role}&host=invalid.invalid&port=1&existing_channel_id={channel}&existing_fsm_id={}",
+        token.replace('+', "%2B").replace('=', "%3D")
+    )
+}
+async fn until(mut predicate: impl FnMut() -> bool) {
+    timeout_at(deadline(), async {
+        while !predicate() {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+}
+async fn closed(socket: &mut Client) {
+    timeout_at(deadline(), async {
+        loop {
+            match socket.next().await {
+                None | Some(Err(_)) | Some(Ok(Message::Close(_))) => break,
+                Some(Ok(Message::Text(_))) => (),
+                other => panic!("unexpected closing frame {other:?}"),
+            }
+        }
+    })
+    .await
+    .unwrap();
+}
+async fn ping(socket: &mut Client) {
+    send(
+        socket,
+        json!({"jsonrpc":"2.0","id":"alive","method":"channels.system","params":{"action":"ping"}}),
+    )
+    .await;
+    let reply = next(socket).await;
+    assert_eq!(reply["id"], "alive", "{reply}");
+    assert_eq!(
+        reply["result"],
+        json!({"action":"system", "tag":"pong"}),
+        "{reply}"
+    );
+}
+impl World {
+    async fn new(keep: bool) -> Self {
+        let lab = Lab::new();
+        let (mut running, profile, _) = launch_mode(&lab, true).await;
+        let reserved = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = reserved.local_addr().unwrap().port();
+        drop(reserved);
+        let address = running
+            .listen_configured_http(Default::default(), None)
+            .await
+            .unwrap()[4]
+            .status()
+            .address;
+        let extra = format!("&keep_running={keep}");
+        let mut b = connect(address, &query_string("responder", port, &extra)).await;
+        let b_token = token(&next(&mut b).await);
+        let mut a = connect(address, &query_string("initiator", port, &extra)).await;
+        let a_token = token(&next(&mut a).await);
+        sign(
+            &mut a,
+            "channels.sign.initiator_sign",
+            "channels.initiator_sign",
+            &profile,
+            false,
+        )
+        .await;
+        sign(
+            &mut b,
+            "channels.sign.responder_sign",
+            "channels.responder_sign",
+            &profile,
+            true,
+        )
+        .await;
+        event(&mut a, "channels.on_chain_tx").await;
+        event(&mut b, "channels.on_chain_tx").await;
+        let h = running.handle();
+        info::mine(&h, 1, Kind::Micro).await;
+        info::mine(&h, 1, Kind::Key).await;
+        let update = event(&mut a, "channels.update").await;
+        let channel = update["params"]["channel_id"].as_str().unwrap().to_owned();
+        event(&mut b, "channels.update").await;
+        Self {
+            _lab: lab,
+            running,
+            profile,
+            address,
+            a,
+            b,
+            a_token,
+            b_token,
+            channel,
+        }
+    }
+    async fn leave(&mut self) {
+        send(
+            &mut self.a,
+            json!({"jsonrpc":"2.0","id":"leave","method":"channels.leave"}),
+        )
+        .await;
+        let reply = next(&mut self.a).await;
+        assert_eq!(reply["id"], "leave", "{reply}");
+        assert_eq!(reply["result"], "ok", "{reply}");
+        event(&mut self.a, "channels.leave").await;
+        event(&mut self.b, "channels.leave").await;
+        closed(&mut self.a).await;
+        closed(&mut self.b).await;
+        let h = self.running.handle();
+        until(|| {
+            let s = h.channels().unwrap();
+            s.admitted == 0 && s.websockets == 0 && s.jobs.active == 0
+        })
+        .await;
+    }
+    async fn update(&mut self) {
+        let from = api::encode(ApiType::AccountPubkey, payer().public_key().as_ref());
+        let to = api::encode(ApiType::AccountPubkey, responder().public_key().as_ref());
+        send(&mut self.a, json!({"jsonrpc":"2.0","id":"transfer","method":"channels.update.new","params":{"from":from,"to":to,"amount":1}})).await;
+        assert_eq!(next(&mut self.a).await["result"], "ok");
+        sign(
+            &mut self.a,
+            "channels.sign.update",
+            "channels.update",
+            &self.profile,
+            false,
+        )
+        .await;
+        sign(
+            &mut self.b,
+            "channels.sign.update_ack",
+            "channels.update_ack",
+            &self.profile,
+            true,
+        )
+        .await;
+        event(&mut self.a, "channels.update").await;
+        event(&mut self.b, "channels.update").await;
+        send(&mut self.a, json!({"jsonrpc":"2.0","id":"balance","method":"channels.get.balances","params":{"accounts":[from,to]}})).await;
+        let reply = next(&mut self.a).await;
+        assert_eq!(reply["result"][0]["balance"], 999999999999989u64, "{reply}");
+        assert_eq!(
+            reply["result"][1]["balance"], 2000000000000011u64,
+            "{reply}"
+        );
+    }
+    async fn stop(self) {
+        let h = self.running.handle();
+        assert!(self.running.shutdown().await.unwrap().status().joined);
+        let s = h.channels().unwrap();
+        assert!(s.joined);
+        assert_eq!((s.admitted, s.websockets, s.jobs.active), (0, 0, 0));
+    }
+}
+
+#[tokio::test]
+async fn configured_live_reconnect_authenticates_takeover_retains_jobs_and_preserves_actor() {
+    let mut world = World::new(true).await;
+    let h = world.running.handle();
+    let key: [u8; 32] = api::decode_as(ApiType::Channel, &world.channel)
+        .unwrap()
+        .try_into()
+        .unwrap();
+    let actor = h.channel_by_role(key, Role::Initiator).unwrap().unwrap().id;
+    let bad = ae_channels::cache::Token::from_bytes([99; 32]).for_client();
+    let mut denied = connect(world.address, &returning(&world.channel, "initiator", &bad)).await;
+    assert_eq!(next(&mut denied).await["error"]["data"][0]["code"], 1016);
+    closed(&mut denied).await;
+    ping(&mut world.a).await;
+    let mut replacement = connect(
+        world.address,
+        &returning(&world.channel, "initiator", &world.a_token),
+    )
+    .await;
+    assert_eq!(token(&next(&mut replacement).await), world.a_token);
+    closed(&mut world.a).await;
+    assert_eq!(
+        h.channel_by_role(key, Role::Initiator).unwrap().unwrap().id,
+        actor
+    );
+    assert_eq!(
+        (
+            h.channels().unwrap().admitted,
+            h.channels().unwrap().jobs.active
+        ),
+        (2, 1)
+    );
+    // The newly attached WebSocket has never dispatched a client frame; native
+    // takeover leaves it alive even with a correctly authenticated competitor.
+    let mut untouched = connect(
+        world.address,
+        &returning(&world.channel, "initiator", &world.a_token),
+    )
+    .await;
+    closed(&mut untouched).await;
+    // Cowboy dispatches control frames too. A ping alone makes the old
+    // frontend eligible for authenticated takeover.
+    replacement
+        .send(Message::Ping(vec![1].into()))
+        .await
+        .unwrap();
+    assert!(
+        matches!(timeout_at(deadline(), replacement.next()).await.unwrap(), Some(Ok(Message::Pong(data))) if data.as_ref() == [1])
+    );
+    let mut after_ping = connect(
+        world.address,
+        &returning(&world.channel, "initiator", &world.a_token),
+    )
+    .await;
+    assert_eq!(token(&next(&mut after_ping).await), world.a_token);
+    closed(&mut replacement).await;
+    replacement = after_ping;
+    ping(&mut replacement).await;
+    replacement.close(None).await.unwrap();
+    until(|| {
+        let s = h.channels().unwrap();
+        s.websockets == 1 && s.jobs.active == 0
+    })
+    .await;
+    world.a = connect(
+        world.address,
+        &returning(&world.channel, "initiator", &world.a_token),
+    )
+    .await;
+    assert_eq!(token(&next(&mut world.a).await), world.a_token);
+    assert_eq!(h.channels().unwrap().jobs.active, 1);
+    world.update().await;
+    world.stop().await;
+}
+
+#[tokio::test]
+async fn configured_cached_reestablishment_rotates_tokens_uses_cached_ports_and_resumes_updates() {
+    let mut world = World::new(false).await;
+    world.leave().await;
+    let h = world.running.handle();
+    world.b = connect(
+        world.address,
+        &returning(&world.channel, "responder", &world.b_token),
+    )
+    .await;
+    let new_b = token(&next(&mut world.b).await);
+    assert_ne!(new_b, world.b_token);
+    assert_eq!(
+        (
+            h.channels().unwrap().admitted,
+            h.channels().unwrap().jobs.active
+        ),
+        (1, 0)
+    );
+    world.a = connect(
+        world.address,
+        &returning(&world.channel, "initiator", &world.a_token),
+    )
+    .await;
+    let new_a = token(&next(&mut world.a).await);
+    assert_ne!(new_a, world.a_token);
+    event(&mut world.a, "channels.update").await;
+    event(&mut world.b, "channels.update").await;
+    // Native restart only registers the responder's role/account aliases;
+    // the restarted initiator remains anonymous in gproc.
+    let key = api::decode_as(ApiType::Channel, &world.channel)
+        .unwrap()
+        .try_into()
+        .unwrap();
+    assert!(h.channel_by_role(key, Role::Initiator).unwrap().is_none());
+    assert!(h.channel_by_role(key, Role::Responder).unwrap().is_some());
+    let mut denied = connect(
+        world.address,
+        &returning(&world.channel, "responder", &world.b_token),
+    )
+    .await;
+    assert_eq!(next(&mut denied).await["error"]["data"][0]["code"], 1016);
+    closed(&mut denied).await;
+    assert_eq!(h.channels().unwrap().jobs.active, 0);
+    world.update().await;
+    world.leave().await;
+    // Once the anonymous initiator retires, its cache is available again;
+    // the old token must also fail this actual cached-start authentication.
+    let mut denied = connect(
+        world.address,
+        &returning(&world.channel, "initiator", &world.a_token),
+    )
+    .await;
+    assert_eq!(next(&mut denied).await["error"]["data"][0]["code"], 1016);
+    closed(&mut denied).await;
+    world.stop().await;
+}
+
+#[tokio::test]
+async fn node_shutdown_joins_cached_responder_waiting_for_its_returning_peer() {
+    let mut world = World::new(false).await;
+    world.leave().await;
+    world.b = connect(
+        world.address,
+        &returning(&world.channel, "responder", &world.b_token),
+    )
+    .await;
+    assert_ne!(token(&next(&mut world.b).await), world.b_token);
+    assert_eq!(world.running.handle().channels().unwrap().admitted, 1);
+    world.stop().await;
+}
+
+#[tokio::test]
+async fn cached_start_cancellation_before_acknowledgement_retires_admission_and_job() {
+    let mut world = World::new(false).await;
+    world.leave().await;
+    let h = world.running.handle();
+    let (manager, mut settings) = settings();
+    // Returning channels bypass the native new-channel maximum.
+    settings.admission = Admission::new(0, 2);
+    let count = Arc::new(AtomicUsize::new(0));
+    let query = params(&returning(&world.channel, "responder", &world.b_token));
+    let prepared = h
+        .prepare_channel_startup(&query, || accepted(&count), deadline())
+        .await
+        .unwrap();
+    let mut pending = Box::pin(prepared.start_cached(&settings, deadline()));
+    timeout_at(
+        deadline(),
+        std::future::poll_fn(|cx| {
+            assert!(
+                std::future::Future::poll(pending.as_mut(), cx).is_pending(),
+                "initialization must still be awaiting acknowledgement"
+            );
+            if settings.admission.admitted().unwrap() == 1 {
+                std::task::Poll::Ready(())
+            } else {
+                std::task::Poll::Pending
+            }
+        }),
+    )
+    .await
+    .unwrap();
+    assert_eq!(count.load(Ordering::SeqCst), 1);
+    drop(pending);
+    until(|| count.load(Ordering::SeqCst) == 0 && settings.admission.admitted().unwrap() == 0)
+        .await;
+    manager.shutdown().await;
+    world.stop().await;
+}

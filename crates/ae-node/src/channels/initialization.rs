@@ -7,7 +7,7 @@ use tokio::time::{Instant, timeout_at};
 pub(super) struct Signal {
     ready: watch::Sender<bool>,
     activation: Option<oneshot::Receiver<()>>,
-    lease: Option<Box<dyn Send>>,
+    lease: std::sync::Mutex<Option<Box<dyn Send>>>,
 }
 #[derive(Clone)]
 pub(super) struct Receipt(watch::Receiver<bool>);
@@ -23,7 +23,7 @@ impl Signal {
             Self {
                 ready,
                 activation: None,
-                lease: None,
+                lease: std::sync::Mutex::new(None),
             },
             Receipt(receipt),
         )
@@ -32,7 +32,7 @@ impl Signal {
     // actor. Cancellation before activation still retires the held job lease.
     pub fn hold(&mut self, activation: oneshot::Receiver<()>, lease: Box<dyn Send>) {
         self.activation = Some(activation);
-        self.lease = Some(lease);
+        *self.lease.get_mut().unwrap_or_else(|e| e.into_inner()) = Some(lease);
     }
     pub async fn activated(&mut self) -> Result<(), Error> {
         if let Some(activation) = self.activation.take() {
@@ -41,7 +41,10 @@ impl Signal {
         Ok(())
     }
     pub fn acknowledge(&mut self) {
-        self.lease.take();
+        self.lease
+            .get_mut()
+            .unwrap_or_else(|e| e.into_inner())
+            .take();
         self.ready.send_replace(true);
     }
     pub fn acknowledged(&self) -> bool {

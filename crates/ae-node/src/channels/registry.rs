@@ -58,6 +58,13 @@ struct State {
 #[derive(Default)]
 pub(crate) struct Hub(Mutex<State>);
 impl Hub {
+    pub(super) fn resident(&self, id: Id) -> Result<Option<Resident>, Error> {
+        let state = self.0.lock().map_err(|_| Error::Closed)?;
+        if state.closed {
+            return Err(Error::Closed);
+        }
+        Ok(state.tasks.get(&id).map(|task| task.resident.clone()))
+    }
     pub(super) fn is_open(&self) -> bool {
         !self.0.lock().unwrap_or_else(|e| e.into_inner()).closed
     }

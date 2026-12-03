@@ -107,6 +107,25 @@ impl Session {
     }
     pub(super) async fn connect(&mut self, limit: RunLimit) -> Result<(), Error> {
         let deadline = limit.deadline();
+        if matches!(self.peer, Some(Peer::ConnectConfigured(_))) {
+            let Peer::ConnectConfigured(connect) = self.peer.take().unwrap() else {
+                unreachable!()
+            };
+            self.connecting = Some(Box::pin(async move {
+                use num_traits::ToPrimitive;
+                let port = connect.port.to_u16().ok_or(opening::Error::Protocol)?;
+                connect
+                    .transport
+                    .connect_to(
+                        (connect.host.as_str(), port),
+                        connect.options,
+                        connect.budget,
+                        deadline,
+                    )
+                    .await
+                    .map(|peer| (peer, None))
+            }));
+        }
         if matches!(self.peer, Some(Peer::Connect { .. })) {
             let Peer::Connect {
                 address,

@@ -17,7 +17,15 @@ impl runtime::Handle {
     pub fn start_restored_channel_service(
         &self,
         owner: &mut Option<Request>,
+        config: Config,
+    ) -> Result<Running, Error> {
+        self.start_restored_channel_service_with_startup(owner, config, None)
+    }
+    pub(in crate::channels) fn start_restored_channel_service_with_startup(
+        &self,
+        owner: &mut Option<Request>,
         mut config: Config,
+        startup: Option<(tokio::sync::oneshot::Receiver<()>, Box<dyn Send>)>,
     ) -> Result<Running, Error> {
         validate_updates(&config.updates)?;
         config.reconnect.updates = config.updates.updates.clone();
@@ -31,10 +39,16 @@ impl runtime::Handle {
             .restored
             .commands(config.updates.updates.execution.state.max_input_bytes);
         let Request {
-            restored,
+            mut restored,
             peer,
             token,
         } = owner.take().expect("checked restored request");
+        let initialization = startup.map(|(activation, lease)| {
+            let (mut signal, receipt) = super::super::initialization::Signal::new();
+            signal.hold(activation, lease);
+            restored.initialization = Some(signal);
+            receipt
+        });
         let operation_timeout = config.updates.operation_timeout;
         let mut restored = Some(restored);
         let recovery = match self.start_recovery_with_limit(
@@ -80,7 +94,7 @@ impl runtime::Handle {
             result
         });
         Ok(Running {
-            initialization: None,
+            initialization,
             publish: Some(service_publish),
             operation_timeout,
             handle,

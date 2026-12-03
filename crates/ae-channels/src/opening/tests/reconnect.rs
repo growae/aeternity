@@ -30,6 +30,68 @@ fn request<'a>(binding: &'a Binding, raw: &'a [u8]) -> Message<'a> {
         tx: raw,
     })
 }
+
+#[tokio::test]
+async fn prepared_reestablish_owns_returning_admission_and_keeps_cached_connection_terms() {
+    let (_, r, m, b) = resources();
+    let a = admission::Admission::new(0, 2);
+    let (binding, state, raw) = restored();
+    let listener = Listener::listen(address(), binding, &a, &m.handle(), &r).unwrap();
+    let addr = listener.local_addr();
+    let mut options = crate::options::Connection::for_socket(addr, noise::Role::Initiator, &[]);
+    options.host = Some(crate::options::Value::List(
+        "localhost"
+            .bytes()
+            .map(crate::options::Value::integer)
+            .collect(),
+    ));
+    let responder_options =
+        crate::options::Connection::for_socket(addr, noise::Role::Responder, &[]);
+    let listener = listener
+        .with_connection_options(responder_options.clone())
+        .unwrap();
+    let prepared = reconnect::Connecting::new(binding, &a, Config::default()).unwrap();
+    assert_eq!(a.admitted().unwrap(), 2);
+    assert!(matches!(
+        a.admit_new(),
+        Err(admission::Error::ChannelCountLimitExceeded)
+    ));
+    drop(prepared);
+    assert_eq!(a.admitted().unwrap(), 1);
+    let prepared = reconnect::Connecting::new(binding, &a, Config::default()).unwrap();
+    let client = prepared
+        .connect_to(
+            ("localhost", addr.port()),
+            options.clone(),
+            b.clone(),
+            deadline(),
+        )
+        .await
+        .unwrap();
+    client
+        .sender()
+        .try_send(&request(&binding, &raw), deadline())
+        .unwrap()
+        .wait()
+        .await
+        .unwrap();
+    let (server, first) = listener.wait(deadline()).await.unwrap();
+    drop(first);
+    let parameters = Parameters::from(&setup().terms);
+    let client = client
+        .into_accepted(parameters.clone(), None, state.clone(), VecDeque::new())
+        .unwrap();
+    let server = server
+        .into_accepted(parameters, None, state, VecDeque::new())
+        .unwrap();
+    assert_eq!(client.connection_options(), &options);
+    assert_eq!(server.connection_options(), &responder_options);
+    client.shutdown().await;
+    server.shutdown().await;
+    m.shutdown().await;
+    assert_eq!(a.admitted().unwrap(), 0);
+    eventually(|| b.available() == (MEMORY, MEMORY)).await;
+}
 async fn pair(
     a: &admission::Admission,
     r: &routing::Router,

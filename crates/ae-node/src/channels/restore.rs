@@ -32,6 +32,7 @@ pub struct Restored {
     pub reports: client::Session,
     pub(super) inbox: Inbox,
     pub(super) registered: bool,
+    pub(super) initialization: Option<super::initialization::Signal>,
 }
 impl Restored {
     pub fn commands(&self, maximum: usize) -> Commands {
@@ -102,6 +103,7 @@ impl runtime::Handle {
                     ..Default::default()
                 },
                 registered: false,
+                initialization: None,
             },
             receiver,
         ))

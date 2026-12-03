@@ -108,41 +108,93 @@ pub async fn connect(
     config: Config,
     deadline: Instant,
 ) -> Result<Transport, Error> {
-    let owner = admit(admission)?;
-    config.validate()?;
-    let deadline = until(config.connect_timeout, deadline);
-    let socket = timeout_at(deadline, TcpStream::connect(address))
+    let options =
+        crate::options::Connection::for_socket(address, noise::Role::Initiator, &config.prologue);
+    Connecting::new(binding, admission, config)?
+        .connect_to(address, options, budget, deadline)
         .await
-        .map_err(|_| Error::Timeout)?
-        .map_err(Error::Io)?;
-    let connection = Connection::handshake(
-        socket,
-        noise::Role::Initiator,
-        &config.prologue,
-        config.codec,
-        deadline,
-    )
-    .await
-    .map_err(Error::Connection)?;
-    let session = Session::spawn(connection, budget, config.session).map_err(Error::Session)?;
-    Ok(Transport {
-        session,
-        binding,
-        role: noise::Role::Initiator,
-        connection: crate::options::Connection::for_socket(
-            address,
+}
+// Returning admission belongs to initialization, before recovery and before
+// the asynchronous connection attempt. This owner survives those stages.
+pub struct Connecting {
+    binding: Binding,
+    owner: admission::Owner,
+    config: Config,
+}
+impl Connecting {
+    pub fn new(
+        binding: Binding,
+        admission: &admission::Admission,
+        config: Config,
+    ) -> Result<Self, Error> {
+        Self::from_admitted(
+            binding,
+            admission.admit_returning().map_err(Error::Admission)?,
+            config,
+        )
+    }
+    pub fn from_admitted(
+        binding: Binding,
+        admission: admission::Returning,
+        config: Config,
+    ) -> Result<Self, Error> {
+        let owner = admission.into_owner();
+        config.validate()?;
+        Ok(Self {
+            binding,
+            owner,
+            config,
+        })
+    }
+    pub fn binding(&self) -> Binding {
+        self.binding
+    }
+    pub async fn connect_to(
+        self,
+        address: impl tokio::net::ToSocketAddrs,
+        options: crate::options::Connection,
+        budget: Budget,
+        deadline: Instant,
+    ) -> Result<Transport, Error> {
+        crate::options::term_map(&options.terms())
+            .validate()
+            .map_err(|_| Error::Capacity)?;
+        let Self {
+            binding,
+            owner,
+            config,
+        } = self;
+        let deadline = until(config.connect_timeout, deadline);
+        let socket = timeout_at(deadline, TcpStream::connect(address))
+            .await
+            .map_err(|_| Error::Timeout)?
+            .map_err(Error::Io)?;
+        let connection = Connection::handshake(
+            socket,
             noise::Role::Initiator,
             &config.prologue,
-        ),
-        listener: None,
-        admission: owner,
-    })
+            config.codec,
+            deadline,
+        )
+        .await
+        .map_err(Error::Connection)?;
+        let session = Session::spawn(connection, budget, config.session).map_err(Error::Session)?;
+        Ok(Transport {
+            session,
+            binding,
+            role: noise::Role::Initiator,
+            connection: options,
+            listener: None,
+            admission: owner,
+        })
+    }
 }
 pub struct Listener {
     binding: Binding,
     registration: routing::Registration,
     lease: manager::Lease,
     owner: admission::Owner,
+    connection: Option<crate::options::Connection>,
 }
 pub enum AttachmentOutcome {
     Accepted(Box<AcceptedAttachment>),
@@ -164,7 +216,22 @@ impl Listener {
         listeners: &manager::Handle,
         router: &routing::Router,
     ) -> Result<Self, Error> {
-        let owner = admit(admission)?;
+        Self::listen_admitted(
+            address,
+            binding,
+            admission.admit_returning().map_err(Error::Admission)?,
+            listeners,
+            router,
+        )
+    }
+    pub fn listen_admitted(
+        address: SocketAddr,
+        binding: Binding,
+        admission: admission::Returning,
+        listeners: &manager::Handle,
+        router: &routing::Router,
+    ) -> Result<Self, Error> {
+        let owner = admission.into_owner();
         let lease = listeners.acquire(address).map_err(Error::Listener)?;
         let registration = router
             .register(routing::Key::Reestablish {
@@ -178,7 +245,18 @@ impl Listener {
             registration,
             lease,
             owner,
+            connection: None,
         })
+    }
+    pub fn with_connection_options(
+        mut self,
+        options: crate::options::Connection,
+    ) -> Result<Self, Error> {
+        crate::options::term_map(&options.terms())
+            .validate()
+            .map_err(|_| Error::Capacity)?;
+        self.connection = Some(options);
+        Ok(self)
     }
     pub fn local_addr(&self) -> SocketAddr {
         self.lease.local_addr()
@@ -227,11 +305,13 @@ impl AcceptedAttachment {
             .map_err(|_| Error::Timeout)?
             .map_err(Error::Routing)?;
         let listener = self.listener;
-        let connection = crate::options::Connection::for_socket(
-            listener.local_addr(),
-            noise::Role::Responder,
-            listener.lease.prologue(),
-        );
+        let connection = listener.connection.clone().unwrap_or_else(|| {
+            crate::options::Connection::for_socket(
+                listener.local_addr(),
+                noise::Role::Responder,
+                listener.lease.prologue(),
+            )
+        });
         Ok((
             Transport {
                 session: attached.session,
