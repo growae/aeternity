@@ -18,6 +18,14 @@ pub enum Contract {
         amount: Unsigned,
         call_data: Vec<u8>,
     },
+    ForceProgress {
+        contract: [u8; 32],
+        abi_version: BigInt,
+        amount: Unsigned,
+        call_data: Vec<u8>,
+        gas: Unsigned,
+        gas_price: Unsigned,
+    },
 }
 impl Contract {
     pub fn input_bytes(&self) -> Option<usize> {
@@ -42,9 +50,22 @@ impl Contract {
                 amount,
                 call_data,
                 ..
+            }
+            | Self::ForceProgress {
+                abi_version,
+                amount,
+                call_data,
+                ..
             } => integer(abi_version)?
                 .checked_add(amount.as_bytes().len())?
                 .checked_add(call_data.len())?,
+        };
+        let bytes = if let Self::ForceProgress { gas, gas_price, .. } = self {
+            bytes
+                .checked_add(gas.as_bytes().len())?
+                .checked_add(gas_price.as_bytes().len())?
+        } else {
+            bytes
         };
         bytes.checked_add(std::mem::size_of::<Update>())
     }
@@ -79,6 +100,13 @@ impl Contract {
                 abi_version,
                 amount,
                 call_data,
+            }
+            | Self::ForceProgress {
+                contract,
+                abi_version,
+                amount,
+                call_data,
+                ..
             } => {
                 if abi_version.sign() == Sign::Minus {
                     ae_execution::channels::offchain::prepare_call(
@@ -93,14 +121,18 @@ impl Contract {
                     // A stored contract ABI is unsigned, so this is unreachable.
                     return Err(Error::NativeException);
                 }
+                let (gas, gas_price) = match self {
+                    Self::ForceProgress { gas, gas_price, .. } => (gas.clone(), gas_price.clone()),
+                    _ => (1_000_000.into(), 1.into()),
+                };
                 Update::CallContract {
                     caller: actor,
                     contract: *contract,
                     abi_version: Unsigned::from_field_bytes(&abi_version.to_bytes_be().1)
                         .map_err(|_| Error::NativeException)?,
                     amount: amount.clone(),
-                    gas: 1_000_000.into(),
-                    gas_price: 1.into(),
+                    gas,
+                    gas_price,
                     call_data: call_data.clone(),
                     call_stack: vec![],
                 }

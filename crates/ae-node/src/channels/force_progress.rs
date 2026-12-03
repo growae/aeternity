@@ -4,19 +4,38 @@ use ae_channels::{force_progress as core, funding, signing};
 use ae_execution::channels::state::State;
 use ae_tx::channels::Update;
 use ae_types::{AccountPublicKey, Unsigned};
-pub use core::Options;
+pub use core::{Options, RawOptions};
 use std::sync::Arc;
 use tokio::time::{Instant, timeout_at};
 
 #[derive(Clone)]
-pub struct Input {
+pub struct Input<O = Options, U = Update> {
     pub channel: [u8; 32],
     pub account: AccountPublicKey,
     pub state: Arc<State>,
     pub reserve: Unsigned,
-    pub update: Update,
-    pub options: Options,
+    pub update: U,
+    pub options: O,
     pub block: updates::Block,
+}
+#[derive(Clone)]
+pub enum Call {
+    Update(Box<Update>),
+    Raw(Arc<updates::Contract>),
+}
+impl Call {
+    pub fn bounded(&self, reserve: &Unsigned, maximum: usize) -> bool {
+        match self {
+            Self::Update(update) => {
+                execution::bounded_updates(std::slice::from_ref(update.as_ref()), reserve, maximum)
+            }
+            Self::Raw(request) => {
+                matches!(request.as_ref(), updates::Contract::ForceProgress { .. })
+                    && reserve.as_bytes().len() <= 4096
+                    && request.input_bytes().is_some_and(|bytes| bytes <= maximum)
+            }
+        }
+    }
 }
 #[derive(Debug)]
 pub enum Error {
@@ -47,16 +66,43 @@ impl runtime::Handle {
         limits: execution::Limits,
         deadline: Instant,
     ) -> Result<Arc<signing::Request>, Error> {
-        if !bounded(&input.options)
-            || !execution::bounded_updates(
-                std::slice::from_ref(&input.update),
-                &input.reserve,
-                limits.transaction.rlp.max_input_bytes,
-            )
+        self.prepare_channel_force_progress_raw(
+            genesis,
+            Input {
+                channel: input.channel,
+                account: input.account,
+                state: input.state,
+                reserve: input.reserve,
+                update: Call::Update(Box::new(input.update)),
+                options: (&input.options).into(),
+                block: input.block,
+            },
+            limits,
+            deadline,
+        )
+        .await
+    }
+    pub async fn prepare_channel_force_progress_raw(
+        &self,
+        genesis: [u8; 32],
+        input: Input<RawOptions, Call>,
+        limits: execution::Limits,
+        deadline: Instant,
+    ) -> Result<Arc<signing::Request>, Error> {
+        if !input.options.bounded()
+            || !input
+                .update
+                .bounded(&input.reserve, limits.transaction.rlp.max_input_bytes)
         {
             return Err(Error::Capacity);
         }
-        core::call(&input.update, input.account).map_err(Error::Prepare)?;
+        if let Call::Update(update) = &input.update {
+            core::call(update, input.account).map_err(Error::Prepare)?;
+        }
+        input
+            .options
+            .validate_ttl(Default::default())
+            .map_err(|e| Error::Prepare(core::Error::Funding(e)))?;
         let parent = self.clone().without_http();
         let importer = parent
             .importer()
@@ -79,7 +125,17 @@ impl runtime::Handle {
             .await
             .map_err(Error::Inputs)?;
         let onchain_round = captured.onchain_round.ok_or(Error::ChannelUnavailable)?;
-        let updates: Arc<[Update]> = vec![input.update].into();
+        let (updates, action): (Arc<[Update]>, _) = match input.update {
+            Call::Update(update) => (vec![*update].into(), updates::Action::Prepare),
+            Call::Raw(request) => (
+                Arc::from([]),
+                updates::Action::Contract {
+                    request,
+                    actor: input.account,
+                    dry_run: false,
+                },
+            ),
+        };
         let executed = parent
             .execute_channel_update(
                 genesis,
@@ -90,17 +146,18 @@ impl runtime::Handle {
                     reserve: input.reserve,
                     block: updates::Block::Hash(captured.current_hash),
                 },
-                updates::Action::Prepare,
+                action,
                 limits,
                 deadline,
             )
             .await
             .map_err(|e| Error::Execution(Box::new(e)))?;
-        let updates::Outcome::Prepared {
-            signed: candidate, ..
-        } = executed.outcome
-        else {
-            return Err(Error::Prepare(core::Error::Candidate));
+        let (candidate, updates) = match executed.outcome {
+            updates::Outcome::Prepared { signed, .. } => (signed, updates),
+            updates::Outcome::ContractPrepared {
+                signed, updates, ..
+            } => (signed, updates.into()),
+            _ => return Err(Error::Prepare(core::Error::Candidate)),
         };
         let work = timeout_at(deadline, importer.service_work_wait(64 << 20))
             .await
@@ -111,7 +168,7 @@ impl runtime::Handle {
                 if deadline <= Instant::now() {
                     return Err(Error::Timeout);
                 }
-                let signed = core::prepare(
+                let signed = core::prepare_raw(
                     core::Input {
                         channel: input.channel,
                         account: input.account,

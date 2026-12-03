@@ -1298,6 +1298,7 @@ async fn force(
         .wait(deadline())
         .await
         .unwrap();
+    let mut postponed = None;
     if closing {
         phase(&a.handle, Phase::Closing).await;
         assert_eq!(
@@ -1317,13 +1318,37 @@ async fn force(
             .await
             .unwrap();
         let _interrupted = signing(a_client, Tag::Update).await;
-        assert!(
-            matches!(a.handle.force_progress(call.clone(),Default::default(),Block::Hash(Hash256::ZERO),deadline()).unwrap().wait(deadline()).await,Err(service::CommandError::Round(e)) if matches!(e.as_ref(),ae_node::channels::update_session::Error::Phase))
-        );
+        let mut wrong = call.clone();
+        let Update::CallContract { caller, .. } = &mut wrong else {
+            panic!()
+        };
+        *caller = responder().public_key();
+        let mut ticket = a
+            .handle
+            .force_progress(
+                wrong,
+                Default::default(),
+                Block::Hash(Hash256::ZERO),
+                deadline(),
+            )
+            .unwrap();
+        assert!(matches!(
+            ticket
+                .wait(Instant::now() + Duration::from_millis(10))
+                .await,
+            Err(service::CommandError::Timeout)
+        ));
+        postponed = Some(ticket);
     }
     mine(handle, Kind::Micro).await;
     report(a_client, "consumed_forced_progress", &forced).await;
     report(b_client, "consumed_forced_progress", &forced).await;
+    if let Some(mut ticket) = postponed {
+        assert!(
+            matches!(ticket.wait(deadline()).await, Err(service::CommandError::Round(e)) if matches!(e.as_ref(), ae_node::channels::update_session::Error::ForceProgress(e) if matches!(e.as_ref(), ae_node::channels::force_progress::Error::Prepare(ae_channels::force_progress::Error::ConflictingAccounts))))
+        );
+    }
+
     if closing {
         phase(&a.handle, Phase::Closing).await;
         phase(&b.handle, Phase::Closing).await;

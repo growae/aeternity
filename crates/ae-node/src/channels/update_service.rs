@@ -117,8 +117,8 @@ pub(super) enum Kind {
         block: updates::Block,
     },
     ForceProgress {
-        update: Box<Update>,
-        options: super::force_progress::Options,
+        update: super::force_progress::Call,
+        options: super::force_progress::RawOptions,
         block: updates::Block,
     },
     Unilateral {
@@ -340,13 +340,21 @@ impl Commands {
         block: updates::Block,
         deadline: Instant,
     ) -> Result<Ticket, CommandError> {
-        if !super::force_progress::bounded(&options)
-            || !execution::bounded_updates(
-                std::slice::from_ref(&update),
-                &0.into(),
-                self.call_bytes,
-            )
-        {
+        self.force_progress_raw(
+            super::force_progress::Call::Update(Box::new(update)),
+            (&options).into(),
+            block,
+            deadline,
+        )
+    }
+    pub fn force_progress_raw(
+        &self,
+        update: super::force_progress::Call,
+        options: super::force_progress::RawOptions,
+        block: updates::Block,
+        deadline: Instant,
+    ) -> Result<Ticket, CommandError> {
+        if !options.bounded() || !update.bounded(&0.into(), self.call_bytes) {
             return Err(CommandError::Capacity);
         }
         if let updates::Block::Policy(policy) = &block {
@@ -354,7 +362,7 @@ impl Commands {
         }
         self.command(
             Kind::ForceProgress {
-                update: Box::new(update),
+                update,
                 options,
                 block,
             },
@@ -1232,10 +1240,7 @@ impl Driver {
                         continue;
                     }
                     if state == State::AwaitingLeaveAck
-                        && matches!(
-                            command.kind,
-                            Kind::Mutual { .. } | Kind::ForceProgress { .. }
-                        )
+                        && matches!(command.kind, Kind::Mutual { .. })
                     {
                         self.postpone(state, Input::Command(command))?;
                         continue;
@@ -1310,10 +1315,22 @@ impl Driver {
                             options,
                             block,
                         } => {
+                            match ae_channels::force_progress::command(state) {
+                                flow::LocalUpdate::Postpone => {
+                                    self.postpone(state, Input::Command(command))?;
+                                    continue;
+                                }
+                                flow::LocalUpdate::UnknownRequest => {
+                                    Self::answer(command, Err(CommandError::UnknownRequest));
+                                    continue;
+                                }
+                                flow::LocalUpdate::Begin => (),
+                                flow::LocalUpdate::Conflict => unreachable!(),
+                            }
                             let result = self
                                 .session
-                                .prepare_force_progress(
-                                    update.as_ref().clone(),
+                                .prepare_force_progress_raw(
+                                    update.clone(),
                                     options.clone(),
                                     block.clone(),
                                     deadline,

@@ -4,6 +4,8 @@ use ae_channels::noise::Role;
 mod abort;
 #[path = "returning/contracts.rs"]
 mod contracts;
+#[path = "returning/force_progress.rs"]
+mod force_progress;
 #[path = "returning/messages.rs"]
 mod messages;
 #[path = "returning/onchain.rs"]

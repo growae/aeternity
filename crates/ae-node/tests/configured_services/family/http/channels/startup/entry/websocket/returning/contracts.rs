@@ -1,7 +1,7 @@
 use super::*;
 use ae_tx::channels::Update;
 
-fn requests() -> (Value, Value) {
+pub(super) fn requests() -> (Value, Value) {
     let fixture: Value = serde_json::from_str(include_str!(concat!(
         env!("CARGO_MANIFEST_DIR"),
         "/../ae-execution/tests/fixtures/erlang_channel_session_state.json"
@@ -81,7 +81,7 @@ async fn complete(world: &mut World) {
     let b = event(&mut world.b, "channels.update").await;
     assert_eq!(a["params"]["data"], b["params"]["data"]);
 }
-async fn create(world: &mut World) -> Value {
+pub(super) async fn create(world: &mut World) -> Value {
     let (create, call) = requests();
     assert_eq!(
         request(&mut world.a, "channels.update.new_contract", create).await["result"],

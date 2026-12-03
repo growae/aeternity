@@ -258,6 +258,39 @@ impl Session {
             (M::Shutdown, [A::Options(options)]) => {
                 commands.mutual_close_raw(pricing(options)?, self.block(options)?, deadline)
             }
+            (M::ForceProgress, [A::Options(options)]) => {
+                let get = |name| options.get(name).ok_or(Error::Report);
+                let A::Json(Value::Number(gas)) = get("gas")? else {
+                    return Ok(Outcome::NoReply);
+                };
+                let (Some(amount), Some(gas_price), Ok(gas)) = (
+                    unsigned(get("amount")?),
+                    unsigned(get("gas_price")?),
+                    Unsigned::from_decimal(&gas.to_string()),
+                ) else {
+                    // Native public wrapper guards fail before calling the FSM.
+                    return Ok(Outcome::NoReply);
+                };
+                let request = updates::Contract::ForceProgress {
+                    contract: key(get("contract")?)?,
+                    abi_version: integer(get("abi_version")?)?,
+                    amount,
+                    call_data: binary(get("call_data")?)?,
+                    gas,
+                    gas_price,
+                };
+                let pricing = pricing(options)?;
+                commands.force_progress_raw(
+                    crate::channels::force_progress::Call::Raw(Arc::new(request)),
+                    crate::channels::force_progress::RawOptions {
+                        nonce: pricing.pricing.nonce,
+                        fee: pricing.pricing.fee,
+                        ttl: None,
+                    },
+                    self.block(options)?,
+                    deadline,
+                )
+            }
             (M::CloseSolo | M::SnapshotSolo | M::Slash | M::Settle, [A::Options(options)]) => {
                 use ae_channels::unilateral::Kind;
                 let kind = match method {
@@ -477,10 +510,20 @@ fn command_error(error: CommandError) -> Outcome {
             _ => (),
         }
     }
-    if let CommandError::Round(error) = &error
-        && let crate::channels::update_session::Error::Execution(error) = error.as_ref()
-        && let updates::Error::Execution(crate::channels::execution::Error::Execution(error)) =
-            error.as_ref()
+    let execution = if let CommandError::Round(error) = &error {
+        match error.as_ref() {
+            crate::channels::update_session::Error::Execution(error) => Some(error.as_ref()),
+            crate::channels::update_session::Error::ForceProgress(error) => match error.as_ref() {
+                crate::channels::force_progress::Error::Execution(error) => Some(error.as_ref()),
+                _ => None,
+            },
+            _ => None,
+        }
+    } else {
+        None
+    };
+    if let Some(updates::Error::Execution(crate::channels::execution::Error::Execution(error))) =
+        execution
     {
         use ae_chain::channel::execution::Error as E;
         match error {

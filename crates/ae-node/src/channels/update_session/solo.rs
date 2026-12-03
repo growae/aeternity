@@ -74,13 +74,31 @@ impl Session {
         block: updates::Block,
         deadline: Instant,
     ) -> Result<Prepared, Error> {
+        self.prepare_force_progress_raw(
+            crate::channels::force_progress::Call::Update(Box::new(update)),
+            (&options).into(),
+            block,
+            deadline,
+        )
+        .await
+    }
+    pub async fn prepare_force_progress_raw(
+        &mut self,
+        update: crate::channels::force_progress::Call,
+        mut options: crate::channels::force_progress::RawOptions,
+        block: updates::Block,
+        deadline: Instant,
+    ) -> Result<Prepared, Error> {
         self.check(deadline)?;
         if !matches!(self.phase(), Phase::Open | Phase::Closing) {
             return Err(Error::Phase);
         }
+        if options.ttl.is_none() {
+            options.ttl = Some(self.onchain_ttl());
+        }
         let request = self
             .parent
-            .prepare_channel_force_progress(
+            .prepare_channel_force_progress_raw(
                 self.genesis,
                 crate::channels::force_progress::Input {
                     channel: self.channel,

@@ -16,6 +16,58 @@ pub struct Options {
     // Native accepts/defaults this option but mk_force_progress_tx omits it.
     pub ttl: Ttl,
 }
+#[derive(Clone, Debug, Default)]
+pub struct RawOptions {
+    pub nonce: Option<BigInt>,
+    pub fee: Option<BigInt>,
+    pub ttl: Option<crate::unilateral::RawTtl>,
+}
+impl From<&Options> for RawOptions {
+    fn from(options: &Options) -> Self {
+        Self {
+            nonce: options.nonce.as_ref().map(number),
+            fee: options.fee.as_ref().map(number),
+            ttl: Some((&options.ttl).into()),
+        }
+    }
+}
+impl RawOptions {
+    pub fn bounded(&self) -> bool {
+        [self.nonce.as_ref(), self.fee.as_ref()]
+            .into_iter()
+            .flatten()
+            .all(|n| n.bits() <= 32768)
+            && self
+                .ttl
+                .as_ref()
+                .is_none_or(crate::unilateral::RawTtl::bounded)
+    }
+    pub fn validate_ttl(&self, limits: funding::Limits) -> Result<(), funding::Error> {
+        if let Some(ttl) = &self.ttl {
+            ttl.validate(limits)?;
+        }
+        Ok(())
+    }
+}
+
+pub fn command(state: crate::updates::flow::State) -> crate::updates::flow::LocalUpdate {
+    use crate::updates::flow::{LocalUpdate, State};
+    match state {
+        State::Open | State::Closing => LocalUpdate::Begin,
+        State::SigningTransfer
+        | State::SigningContract
+        | State::SigningAck
+        | State::SigningSolo(_)
+        | State::SigningAdjustment(_, _)
+        | State::SigningShutdown
+        | State::SigningShutdownAck
+        | State::AwaitingAck
+        | State::AwaitingLeaveAck
+        | State::AdjustmentDepth(_)
+        | State::MutualClosing => LocalUpdate::Postpone,
+        _ => LocalUpdate::UnknownRequest,
+    }
+}
 #[derive(Debug)]
 pub enum Error {
     NotContractCall,
@@ -57,10 +109,23 @@ pub fn prepare(
     next_nonce: impl FnOnce(AccountPublicKey) -> Result<funding::NextNonce, funding::Error>,
     limits: funding::Limits,
 ) -> Result<Signed, Error> {
+    prepare_raw(input, &options.into(), context, next_nonce, limits)
+}
+pub fn prepare_raw(
+    input: Input<'_>,
+    options: &RawOptions,
+    context: &funding::Context,
+    next_nonce: impl FnOnce(AccountPublicKey) -> Result<funding::NextNonce, funding::Error>,
+    limits: funding::Limits,
+) -> Result<Signed, Error> {
+    options.validate_ttl(limits)?;
     let gas_price = call(input.update, input.account)?;
     limits.check(gas_price)?;
     let nonce = match &options.nonce {
-        Some(n) => n.clone(),
+        Some(n) => {
+            funding::raw::check(n, limits)?;
+            funding::raw::unsigned(n, "nonce")?
+        }
         None => match next_nonce(input.account)? {
             funding::NextNonce::Basic(n) => n,
             funding::NextNonce::Generalized => 0.into(),
@@ -124,7 +189,14 @@ pub fn prepare(
         }
         Ok(Transaction::new(TransactionLeaf::Channel(Box::new(tx))))
     };
-    let preset = options.fee.clone().map(&build).transpose()?;
+    let preset = options
+        .fee
+        .as_ref()
+        .map(|fee| {
+            funding::raw::check(fee, limits)?;
+            build(funding::raw::unsigned(fee, "fee")?)
+        })
+        .transpose()?;
     let mut fee: Unsigned = 0.into();
     let mut minimum = None;
     for _ in 0..5 {
@@ -176,6 +248,82 @@ pub fn prepare(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn original_force_command_admission_preserves_busy_and_funding_phases() {
+        use crate::{
+            adjustment::Kind,
+            client::early,
+            signing::Tag,
+            updates::flow::{LocalUpdate, State},
+        };
+        let data: serde_json::Value = serde_json::from_str(include_str!(
+            "../tests/fixtures/erlang_channel_force_frontend.json"
+        ))
+        .unwrap();
+        let rows = data["cases"].as_array().unwrap();
+        assert_eq!(rows.len(), 270);
+        let live = [
+            State::Open,
+            State::Closing,
+            State::AwaitingLeaveAck,
+            State::SigningTransfer,
+            State::SigningContract,
+            State::SigningAck,
+            State::SigningSolo(Tag::ForceProgress),
+            State::SigningAdjustment(Kind::Deposit, false),
+            State::SigningAdjustment(Kind::Withdraw, true),
+            State::SigningShutdown,
+            State::SigningShutdownAck,
+            State::AwaitingAck,
+            State::AdjustmentDepth(Kind::Deposit),
+            State::AdjustmentDepth(Kind::Withdraw),
+            State::AdjustmentHalf(Kind::Deposit),
+            State::AdjustmentHalf(Kind::Withdraw),
+            State::AdjustmentLocked(Kind::Deposit),
+            State::AdjustmentLocked(Kind::Withdraw),
+            State::MutualClosing,
+            State::MutualClosed,
+            State::Closed,
+        ];
+        for row in rows {
+            let phase = row["phase"].as_str().unwrap();
+            let result = &row["result"];
+            for state in live.into_iter().filter(|s| s.name() == phase) {
+                match command(state) {
+                    LocalUpdate::Begin => {
+                        assert_eq!(result["postpone"], false);
+                        if row["option"] == "valid" {
+                            assert_eq!(result["next"], "awaiting_signature");
+                            assert_eq!(
+                                row["messages"],
+                                serde_json::json!([{"reply":"ok"},{"report":"force_progress_tx"}])
+                            );
+                        }
+                    }
+                    LocalUpdate::Postpone => {
+                        assert_eq!(result["postpone"], true);
+                        assert_eq!(result["replies"], serde_json::json!([]));
+                        assert_eq!(row["nonce_reads"], 0);
+                    }
+                    LocalUpdate::UnknownRequest => assert_eq!(
+                        result["replies"],
+                        serde_json::json!([["error", "unknown_request"]])
+                    ),
+                    LocalUpdate::Conflict => panic!("force-progress never races with an update"),
+                }
+            }
+            if let Some(state) = early::State::from_name(phase) {
+                match early::call(state, early::Call::Transition) {
+                    early::Action::Postpone => assert_eq!(result["postpone"], true),
+                    early::Action::Error(reason) => {
+                        assert_eq!(result["replies"], serde_json::json!([["error", reason]]))
+                    }
+                    _ => panic!(),
+                }
+            }
+            assert_eq!(result["ledger_same"], true);
+        }
+    }
     #[test]
     fn original_force_builders_match_both_vms_rounds_fees_nonce_and_omitted_ttl() {
         let data: serde_json::Value = serde_json::from_str(include_str!(
