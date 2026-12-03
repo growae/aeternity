@@ -99,13 +99,7 @@ impl Session {
         self.stage_solo(request, deadline)
     }
     pub(super) fn participants(&self) -> [AccountPublicKey; 2] {
-        let terms = self
-            .established
-            .funding
-            .exchange()
-            .opening()
-            .negotiation()
-            .parameters();
+        let terms = self.established.channel.negotiation().parameters();
         [
             AccountPublicKey(terms.initiator),
             AccountPublicKey(terms.responder),
@@ -261,7 +255,7 @@ impl Session {
         if self.solo.as_ref().unwrap().pool.is_none() {
             let pool = self
                 .established
-                .funding
+                .channel
                 .pool()
                 .map_err(|e| Error::Funding(Box::new(e)))?;
             self.solo.as_mut().unwrap().pool = Some(pool);
@@ -303,9 +297,7 @@ impl Session {
         if self.solo.as_ref().unwrap().depth.is_none() {
             let negotiated = self
                 .established
-                .funding
-                .exchange()
-                .opening()
+                .channel
                 .negotiation()
                 .depth()
                 .ok_or(Error::Configuration)?
@@ -345,7 +337,7 @@ impl Session {
             };
             let ticket = self
                 .established
-                .funding
+                .channel
                 .watcher()
                 .ok_or(Error::Binding)?
                 .begin_request(self.channel, request, deadline)
@@ -582,10 +574,9 @@ impl Session {
                         if self.solo.as_ref().unwrap().error_send.is_none() {
                             match self
                                 .established
-                                .funding
-                                .exchange()
-                                .opening()
+                                .channel
                                 .sender()
+                                .ok_or(Error::Peer(session::Error::Closed))?
                                 .try_send(
                                     &codec::Message::Error(codec::Data {
                                         channel_id: &self.channel,

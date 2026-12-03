@@ -35,10 +35,10 @@ pub(super) async fn run(
     a_client: &mut Receiver,
     b_client: &mut Receiver,
 ) -> (Established, Established) {
-    let channel = a.funding.exchange().channel().unwrap();
-    let genesis = *a.funding.exchange().opening().negotiation().chain_hash();
-    let sender = a.funding.exchange().opening().sender();
-    let other_sender = b.funding.exchange().opening().sender();
+    let channel = a.channel.id();
+    let genesis = *a.channel.negotiation().chain_hash();
+    let sender = a.channel.sender().unwrap();
+    let other_sender = b.channel.sender().unwrap();
     let mut a = a.updates(handle, Default::default()).unwrap();
     let mut b = b.updates(handle, Default::default()).unwrap();
     a.reports().change_log_keep(64).unwrap();

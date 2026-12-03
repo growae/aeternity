@@ -87,8 +87,8 @@ pub(super) async fn run(
     mut bc: Receiver,
     closing: bool,
 ) {
-    let channel = a.funding.exchange().channel().unwrap();
-    let peer = b.funding.exchange().opening().sender().clone();
+    let channel = a.channel.id();
+    let peer = b.channel.sender().unwrap().clone();
     let mut a = handle.start_channel_updates(a, Default::default()).unwrap();
     let mut b = handle.start_channel_updates(b, Default::default()).unwrap();
     if closing {
@@ -258,7 +258,7 @@ pub(super) async fn wrong_channel(
     a: Established,
     b: Established,
 ) {
-    let sender = a.funding.exchange().opening().sender().clone();
+    let sender = a.channel.sender().unwrap().clone();
     let mut a = handle.start_channel_updates(a, Default::default()).unwrap();
     let mut b = handle.start_channel_updates(b, Default::default()).unwrap();
     sender

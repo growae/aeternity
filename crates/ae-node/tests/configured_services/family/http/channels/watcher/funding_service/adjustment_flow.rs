@@ -285,8 +285,8 @@ pub(super) async fn failure(
     mut bc: Receiver,
 ) {
     use ae_channels::codec;
-    let channel = a.funding.exchange().channel().unwrap();
-    let from_b = b.funding.exchange().opening().sender().clone();
+    let channel = a.channel.id();
+    let from_b = b.channel.sender().unwrap().clone();
     let mut a = handle.start_channel_updates(a, Default::default()).unwrap();
     if matches!(case, Failure::Rejections) {
         let b = handle.start_channel_updates(b, Default::default()).unwrap();

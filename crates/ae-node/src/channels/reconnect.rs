@@ -1172,7 +1172,7 @@ impl Session {
         )
         .map_err(|e| Error::Funding(Box::new(e)))?;
         let mut live = Established {
-            funding,
+            channel: funding.into_live(),
             reports: recovered.restored.reports,
             inbox: recovered.restored.inbox,
             continuation: None,

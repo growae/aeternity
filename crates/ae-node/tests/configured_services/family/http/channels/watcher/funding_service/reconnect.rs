@@ -86,19 +86,15 @@ pub(super) async fn run(
     b: Established,
 ) {
     let binding = Binding {
-        chain: *a.funding.exchange().opening().negotiation().chain_hash(),
-        channel: a.funding.exchange().channel().unwrap(),
+        chain: *a.channel.negotiation().chain_hash(),
+        channel: a.channel.id(),
     };
-    let ids = [
-        a.funding.cache().unwrap().id(),
-        b.funding.cache().unwrap().id(),
-    ];
+    let ids = [a.channel.cache().id(), b.channel.cache().id()];
     let old = Token::from_bytes([31; 32]);
     for established in [&a, &b] {
         established
-            .funding
+            .channel
             .cache()
-            .unwrap()
             .change_token(old.clone(), deadline())
             .await
             .unwrap();
@@ -111,7 +107,7 @@ pub(super) async fn run(
                 .unwrap()
                 .id;
             let reports = b.reports;
-            b.funding.shutdown().await;
+            b.channel.shutdown().await;
             Some((reports, id))
         } else {
             b.shutdown().await;

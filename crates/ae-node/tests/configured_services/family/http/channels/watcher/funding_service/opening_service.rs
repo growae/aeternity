@@ -334,17 +334,15 @@ pub(super) async fn run(
             history(&a, "initiator", &setup);
             history(&b, "responder", &setup);
             assert!(
-                a.funding
+                a.channel
                     .cache()
-                    .unwrap()
                     .authenticate(at, deadline())
                     .await
                     .unwrap()
             );
             assert!(
-                b.funding
+                b.channel
                     .cache()
-                    .unwrap()
                     .authenticate(bt, deadline())
                     .await
                     .unwrap()

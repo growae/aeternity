@@ -20,7 +20,7 @@ pub(super) fn check(
         .iter()
         .find(|r| r["role"] == role)
         .unwrap();
-    let channel = established.funding.exchange().channel().unwrap();
+    let channel = established.channel.id();
     let one = one.encode();
     let both = both.encode();
     let mut actual = vec![];

@@ -467,7 +467,7 @@ impl Session {
         if p.pool.is_none() {
             p.pool = Some(
                 self.established
-                    .funding
+                    .channel
                     .pool()
                     .map_err(|e| Error::Funding(Box::new(e)))?,
             );
@@ -538,10 +538,9 @@ impl Session {
                             codec::Message::ShutdownAck(m)
                         };
                         self.established
-                            .funding
-                            .exchange()
-                            .opening()
+                            .channel
                             .sender()
+                            .ok_or(Error::Peer(session::Error::Closed))?
                             .post(&m, deadline)
                             .map_err(Error::Peer)?;
                         p.sent = true;

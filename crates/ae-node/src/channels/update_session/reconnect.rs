@@ -73,7 +73,7 @@ impl Session {
         }
         let base = self
             .established
-            .funding
+            .channel
             .cached_base
             .clone()
             .ok_or(Error::Binding)?;
@@ -81,16 +81,19 @@ impl Session {
         let closing = self.phase() == Phase::Closing;
         let old = self
             .established
-            .funding
-            .exchange_mut()
-            .replace_open_transport(transport)
+            .channel
+            .replace_transport(transport)
             .map_err(|_| Error::Binding)?;
         self.established.inbox.retire_peers();
         self.peer_disconnected = false;
         self.reconnect = Some(Pending {
             stage: Stage::Retire,
             first: Some(first),
-            retire: Some(Box::pin(old.shutdown())),
+            retire: Some(Box::pin(async move {
+                if let Some(old) = old {
+                    old.shutdown().await;
+                }
+            })),
             sending: None,
             closing,
             close: None,
@@ -213,10 +216,9 @@ impl Session {
                             .map_err(|e| Error::Client(Box::new(e)))?;
                         let ticket = self
                             .established
-                            .funding
-                            .exchange()
-                            .opening()
+                            .channel
                             .sender()
+                            .ok_or(Error::Peer(session::Error::Closed))?
                             .try_send(&message, deadline)
                             .map_err(Error::Peer)?;
                         self.established.reports.commit_history(logged);
@@ -251,7 +253,7 @@ impl Session {
                 }
                 Stage::Publish => {
                     let p = self.reconnect.as_ref().unwrap();
-                    let owner = self.established.funding.cache().ok_or(Error::Binding)?;
+                    let owner = self.established.channel.cache();
                     if let Err(error) = self
                         .established
                         .reports
@@ -269,7 +271,7 @@ impl Session {
                     // Closing can suppress a same-round report and cache write.
                     // Retain the actual saved base, including a force-progress lag.
                     let fetched = self.cache().fetch(deadline).await.map_err(Error::Cache)?;
-                    self.established.funding.cached_base = Some(fetched.state);
+                    self.established.channel.cached_base = Some(fetched.state);
                     self.reconnect.as_mut().unwrap().stage = Stage::Complete;
                 }
                 Stage::Complete => {
@@ -277,7 +279,11 @@ impl Session {
                     return Ok(());
                 }
                 Stage::Close => {
-                    let sender = self.established.funding.exchange().opening().sender();
+                    let sender = self
+                        .established
+                        .channel
+                        .sender()
+                        .ok_or(Error::Peer(session::Error::Closed))?;
                     self.reconnect
                         .as_mut()
                         .unwrap()

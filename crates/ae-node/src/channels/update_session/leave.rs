@@ -46,10 +46,9 @@ impl Session {
         }
         // Native sends before replying to the local leave call.
         self.established
-            .funding
-            .exchange()
-            .opening()
+            .channel
             .sender()
+            .ok_or(Error::Peer(session::Error::Closed))?
             .post(
                 &codec::Message::Leave {
                     channel_id: &self.channel,
@@ -109,10 +108,9 @@ impl Session {
                 Stage::AwaitAck => return Ok(()),
                 Stage::Ack => {
                     self.established
-                        .funding
-                        .exchange()
-                        .opening()
+                        .channel
                         .sender()
+                        .ok_or(Error::Peer(session::Error::Closed))?
                         .post(
                             &codec::Message::LeaveAck {
                                 channel_id: &self.channel,
@@ -141,7 +139,7 @@ impl Session {
                     self.cache()
                         .replace_state_if_current(
                             self.established
-                                .funding
+                                .channel
                                 .cached_base
                                 .clone()
                                 .ok_or(Error::Binding)?,
@@ -156,7 +154,7 @@ impl Session {
                         .update_options_if_current(next.clone(), options, deadline)
                         .await
                         .map_err(Error::Cache)?;
-                    self.established.funding.cached_base = Some(next);
+                    self.established.channel.cached_base = Some(next);
                     self.leave.as_mut().unwrap().stage = Stage::Complete;
                 }
                 Stage::Complete => {
@@ -187,10 +185,9 @@ impl Session {
                         if p.error_send.is_none() {
                             match self
                                 .established
-                                .funding
-                                .exchange()
-                                .opening()
+                                .channel
                                 .sender()
+                                .ok_or(Error::Peer(session::Error::Closed))?
                                 .try_send(
                                     &codec::Message::Error(codec::Data {
                                         channel_id: &self.channel,

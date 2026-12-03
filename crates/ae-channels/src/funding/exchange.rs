@@ -288,6 +288,22 @@ pub struct Exchange {
     client_transaction_bytes: usize,
 }
 
+pub struct Open {
+    pub channel: [u8; 32],
+    pub negotiation: crate::opening::Negotiation,
+    pub transport: crate::opening::reconnect::Transport,
+    pub postponed: std::collections::VecDeque<session::Received>,
+}
+
+impl Exchange {
+    pub fn into_open(self) -> Result<Open, Box<Self>> {
+        if self.phase != Phase::Open || self.channel.is_none() {
+            return Err(Box::new(self));
+        }
+        Ok(self.opening.into_open(self.channel.expect("open channel")))
+    }
+}
+
 // Authentication and initial-state checks have succeeded, but no peer frame
 // or phase change is published until commit. The borrow prevents stale reuse.
 pub struct PreparedSignature<'a> {

@@ -161,7 +161,7 @@ impl Handle {
     }
 }
 pub struct Established {
-    pub funding: funding::Funding,
+    pub channel: super::live::Channel,
     pub reports: client::Session,
     pub(super) inbox: Inbox,
     pub(super) continuation: Option<super::update_service::Continuation>,
@@ -184,7 +184,7 @@ impl Established {
     }
     pub(super) async fn terminate(self, reason: client::ExitReason, deadline: Instant) {
         let Self {
-            funding,
+            channel,
             reports,
             inbox,
             continuation,
@@ -193,11 +193,11 @@ impl Established {
         // Delivery is bounded. Even a full/dead client must not prevent the
         // owned transport and watches from being retired after the attempt.
         let _ = reports.terminate(reason, deadline).await;
-        funding.shutdown().await;
+        channel.shutdown().await;
         drop((inbox, continuation));
     }
     pub async fn shutdown(self) {
-        self.funding.shutdown().await;
+        self.channel.shutdown().await;
     }
 }
 pub struct Running {

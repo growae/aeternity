@@ -51,16 +51,11 @@ pub(super) async fn run(
     mut ac: Receiver,
     mut bc: Receiver,
 ) {
-    let channel = a.funding.exchange().channel().unwrap();
-    let initial = a
-        .funding
-        .exchange()
-        .opening()
-        .negotiation()
-        .ledger_snapshot();
+    let channel = a.channel.id();
+    let initial = a.channel.negotiation().ledger_snapshot();
     let signed = initial.latest_signed().unwrap().1.encode();
-    let from_a = a.funding.exchange().opening().sender().clone();
-    let from_b = b.funding.exchange().opening().sender().clone();
+    let from_a = a.channel.sender().unwrap().clone();
+    let from_b = b.channel.sender().unwrap().clone();
     if matches!(case, Case::Pair(_) | Case::AfterUpdate) {
         let mut a = handle.start_channel_updates(a, Default::default()).unwrap();
         let mut b = handle.start_channel_updates(b, Default::default()).unwrap();

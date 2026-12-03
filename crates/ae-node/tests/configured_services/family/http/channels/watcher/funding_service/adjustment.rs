@@ -13,14 +13,9 @@ pub(super) async fn run(
     a: Established,
     b: Established,
 ) {
-    let channel = a.funding.exchange().channel().unwrap();
-    let genesis = *a.funding.exchange().opening().negotiation().chain_hash();
-    let mut state = a
-        .funding
-        .exchange()
-        .opening()
-        .negotiation()
-        .ledger_snapshot();
+    let channel = a.channel.id();
+    let genesis = *a.channel.negotiation().chain_hash();
+    let mut state = a.channel.negotiation().ledger_snapshot();
     let before = state.serialize(Default::default()).unwrap();
     let pinned = database.view().unwrap().canonical_key(1).unwrap().unwrap();
     // Native settlement skips the expected adjustment callback and ledger check;
@@ -273,15 +268,13 @@ pub(super) async fn run(
     }
     // Preparation and explicit ledger execution did not publish a session state.
     assert_eq!(
-        a.funding
-            .exchange()
-            .opening()
+        a.channel
             .negotiation()
             .ledger_snapshot()
             .serialize(Default::default())
             .unwrap(),
         before
     );
-    a.funding.shutdown().await;
-    b.funding.shutdown().await;
+    a.channel.shutdown().await;
+    b.channel.shutdown().await;
 }

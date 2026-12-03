@@ -88,31 +88,22 @@ pub(super) async fn run(
     mut bc: Receiver,
 ) {
     let binding = Binding {
-        chain: *a.funding.exchange().opening().negotiation().chain_hash(),
-        channel: a.funding.exchange().channel().unwrap(),
+        chain: *a.channel.negotiation().chain_hash(),
+        channel: a.channel.id(),
     };
-    let aid = a.funding.cache().unwrap().id();
-    let bid = b.funding.cache().unwrap().id();
-    let initial = b
-        .funding
-        .cache()
-        .unwrap()
-        .fetch(deadline())
-        .await
-        .unwrap()
-        .state;
+    let aid = a.channel.cache().id();
+    let bid = b.channel.cache().id();
+    let initial = b.channel.cache().fetch(deadline()).await.unwrap().state;
     let raw = initial.latest_signed().unwrap().1.encode();
     let at = Token::from_bytes([44; 32]);
     let bt = Token::from_bytes([43; 32]);
-    a.funding
+    a.channel
         .cache()
-        .unwrap()
         .change_token(at.clone(), deadline())
         .await
         .unwrap();
-    b.funding
+    b.channel
         .cache()
-        .unwrap()
         .change_token(bt.clone(), deadline())
         .await
         .unwrap();

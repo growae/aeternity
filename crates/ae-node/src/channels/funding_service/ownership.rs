@@ -50,7 +50,7 @@ impl Driver {
     ) -> Result<Established, Error> {
         match result {
             Ok(()) => Ok(Established {
-                funding: owned.funding.take().expect("completed funding"),
+                channel: owned.funding.take().expect("completed funding").into_live(),
                 reports: self.reports,
                 inbox: self.inbox,
                 continuation: None,

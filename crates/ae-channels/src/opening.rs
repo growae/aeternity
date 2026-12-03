@@ -216,7 +216,9 @@ impl Negotiation {
     pub fn ledger_snapshot(&self) -> Arc<State> {
         self.ledger.clone()
     }
-    pub(crate) fn replace_ledger(&mut self, state: Arc<State>) {
+    // The enclosing actor authenticates and persists a replacement before
+    // calling this setter; it does not itself authorize a state transition.
+    pub fn replace_ledger(&mut self, state: Arc<State>) {
         self.ledger = state;
     }
     pub fn terms(&self) -> Option<&Terms> {

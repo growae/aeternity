@@ -297,9 +297,7 @@ impl Session {
         if self.chain_pending.as_ref().unwrap().depth.is_none() {
             let depth = self
                 .established
-                .funding
-                .exchange()
-                .opening()
+                .channel
                 .negotiation()
                 .depth()
                 .ok_or(Error::Configuration)?
@@ -310,7 +308,7 @@ impl Session {
                 if self.chain_pending.as_ref().unwrap().price.is_none() {
                     let price = self
                         .established
-                        .funding
+                        .channel
                         .pool()
                         .map_err(|e| Error::Funding(Box::new(e)))?
                         .bounded_miner_gas_price(4096)
@@ -349,7 +347,7 @@ impl Session {
             };
             let ticket = self
                 .established
-                .funding
+                .channel
                 .watcher()
                 .ok_or(Error::Binding)?
                 .begin_request(self.channel, request, deadline)
@@ -479,11 +477,7 @@ impl Session {
                             .as_ref()
                             .unwrap()
                             .clone();
-                        self.established
-                            .funding
-                            .exchange_mut()
-                            .replace_open_ledger(next)
-                            .map_err(|_| Error::Phase)?;
+                        self.established.channel.replace_ledger(next);
                         self.pending = None;
                         self.solo = None;
                         self.mutual = None;
@@ -566,10 +560,9 @@ impl Session {
         if self.chain_pending.as_ref().unwrap().error_send.is_none() {
             match self
                 .established
-                .funding
-                .exchange()
-                .opening()
+                .channel
                 .sender()
+                .ok_or(Error::Peer(session::Error::Closed))?
                 .try_send(
                     &codec::Message::Error(codec::Data {
                         channel_id: &self.channel,

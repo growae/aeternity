@@ -29,14 +29,9 @@ pub(super) async fn checks(
     mut ac: Receiver,
     mut bc: Receiver,
 ) {
-    let genesis = *a.funding.exchange().opening().negotiation().chain_hash();
-    let channel = a.funding.exchange().channel().unwrap();
-    let initial = a
-        .funding
-        .exchange()
-        .opening()
-        .negotiation()
-        .ledger_snapshot();
+    let genesis = *a.channel.negotiation().chain_hash();
+    let channel = a.channel.id();
+    let initial = a.channel.negotiation().ledger_snapshot();
     let raw: Arc<[u8]> = initial.latest_signed().unwrap().1.encode().into();
     let mut input = Input {
         mode: Mode::Incoming,

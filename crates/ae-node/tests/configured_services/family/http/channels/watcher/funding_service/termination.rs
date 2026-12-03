@@ -36,7 +36,7 @@ pub(super) async fn run(
     mut ac: Receiver,
     _bc: Receiver,
 ) {
-    let sender = a.funding.exchange().opening().sender().clone();
+    let sender = a.channel.sender().unwrap().clone();
     if matches!(case, Case::Stop | Case::Deadline) {
         for n in 0..32 {
             a.reports

@@ -108,20 +108,19 @@ pub(super) async fn run(
     a: Established,
     b: Established,
 ) {
-    let id = a.funding.cache().unwrap().id();
-    let other = b.funding.cache().unwrap().id();
+    let id = a.channel.cache().id();
+    let other = b.channel.cache().id();
     let token = Token::from_bytes([7; 32]);
-    let initial = a.funding.cache().unwrap().fetch(deadline()).await.unwrap();
+    let initial = a.channel.cache().fetch(deadline()).await.unwrap();
     let bytes = initial.state.serialize(Default::default()).unwrap();
     for e in [&a, &b] {
-        e.funding
+        e.channel
             .cache()
-            .unwrap()
             .change_token(token.clone(), deadline())
             .await
             .unwrap();
     }
-    tokio::join!(a.funding.shutdown(), b.funding.shutdown());
+    tokio::join!(a.channel.shutdown(), b.channel.shutdown());
     let lab = Lab::new();
     let prepared = prepare(lab.services("on_demand", json!({"dev_mode":true}), Default::default()));
     let foreign = prepared

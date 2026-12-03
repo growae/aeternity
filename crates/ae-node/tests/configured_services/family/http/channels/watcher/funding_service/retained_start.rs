@@ -13,7 +13,7 @@ pub(super) async fn run(
     original: funding::Handle,
     signed: ae_execution::channels::state::Signed,
 ) {
-    let channel = a.funding.exchange().channel();
+    let channel = a.channel.id();
     let mut late = original
         .submit_signature(SignTag::Create, signed, deadline())
         .unwrap();
@@ -25,12 +25,11 @@ pub(super) async fn run(
         Err(round::Error::Configuration)
     ));
     let a = owner.as_ref().unwrap();
-    assert_eq!(a.funding.exchange().channel(), channel);
+    assert_eq!(a.channel.id(), channel);
     assert_eq!(a.pending_inputs(), 1);
     assert_eq!(
-        a.funding
+        a.channel
             .cache()
-            .unwrap()
             .fetch(deadline())
             .await
             .unwrap()

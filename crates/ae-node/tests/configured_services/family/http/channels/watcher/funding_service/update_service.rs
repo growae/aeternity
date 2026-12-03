@@ -167,7 +167,7 @@ pub(super) async fn run(
     mut a_client: Receiver,
     mut b_client: Receiver,
 ) {
-    let channel = a.funding.exchange().channel().unwrap();
+    let channel = a.channel.id();
     let a = handle.start_channel_updates(a, Default::default()).unwrap();
     let b = handle
         .start_channel_updates(
@@ -349,7 +349,7 @@ pub(super) async fn timeout(
     mut a_client: Receiver,
     mut b_client: Receiver,
 ) {
-    let channel = a.funding.exchange().channel().unwrap();
+    let channel = a.channel.id();
     let a = handle.start_channel_updates(a, Default::default()).unwrap();
     let b = handle.start_channel_updates(b, Default::default()).unwrap();
     a.handle

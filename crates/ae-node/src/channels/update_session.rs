@@ -7,7 +7,7 @@ use crate::runtime;
 use ae_chain::channel::{authentication::UpdateSigners, pin};
 use ae_channels::{
     codec,
-    funding::{exchange::Phase as FundingPhase, pin::Policy},
+    funding::pin::Policy,
     noise::{Role, session},
     signing, updates as checks,
 };
@@ -158,10 +158,7 @@ impl Established {
         mut config: Config,
     ) -> Result<Session, Error> {
         let established = owner.as_ref().ok_or(Error::Phase)?;
-        if established.funding.exchange().phase() != FundingPhase::Open {
-            return Err(Error::Phase);
-        }
-        if !established.funding.belongs_to(parent) {
+        if !established.channel.belongs_to(parent) {
             return Err(Error::Binding);
         }
         if config
@@ -177,23 +174,19 @@ impl Established {
             .weight()
             .map_err(|_| Error::Configuration)?;
         config.pin = config.pin.normalize().map_err(|_| Error::Capacity)?;
-        let opening = established.funding.exchange().opening();
+        let opening = &established.channel;
         let genesis = *opening.negotiation().chain_hash();
         if genesis != parent.information.channel_watches.identity.genesis.0 {
             return Err(Error::Binding);
         }
-        let channel = established
-            .funding
-            .exchange()
-            .channel()
-            .ok_or(Error::Binding)?;
+        let channel = established.channel.id();
         let terms = opening.negotiation().parameters();
         let (me, other) = match opening.role() {
             Role::Initiator => (terms.initiator, terms.responder),
             Role::Responder => (terms.responder, terms.initiator),
         };
         let reserve = terms.channel_reserve.clone();
-        let lease = established.funding.cache().ok_or(Error::Binding)?;
+        let lease = established.channel.cache();
         if lease.id()
             != (cache::Id {
                 channel,
@@ -356,26 +349,22 @@ impl Session {
         Ok(())
     }
     pub(super) fn role(&self) -> Role {
-        self.established.funding.exchange().opening().role()
+        self.established.channel.role()
     }
     pub fn peer_connected(&self) -> bool {
         !self.peer_disconnected
     }
     pub(super) fn current_frame(&self, frame: &session::Received) -> bool {
-        frame.generation()
-            == self
-                .established
-                .funding
-                .exchange()
-                .opening()
-                .sender()
-                .generation()
+        self.established
+            .channel
+            .sender()
+            .is_some_and(|sender| frame.generation() == sender.generation())
     }
     pub(super) fn closing_status(&self) -> bool {
         self.channel_closing
     }
     pub(super) fn timeouts(&self) -> &ae_channels::timers::Policy {
-        self.established.funding.timeouts()
+        self.established.channel.timeouts()
     }
     pub(super) fn flow(&self) -> Option<ae_channels::updates::flow::State> {
         use ae_channels::updates::flow::State;
@@ -477,7 +466,7 @@ impl Session {
             .reports
             .reattach(
                 phase,
-                self.established.funding.cache(),
+                Some(self.established.channel.cache()),
                 attachment,
                 token,
                 deadline,
@@ -491,7 +480,7 @@ impl Session {
             .unwrap_or_else(|| self.state())
     }
     pub(super) fn prune_local_calls(&mut self) {
-        self.established.funding.exchange_mut().prune_local_calls();
+        self.established.channel.prune_local_calls();
         if let Some(p) = &mut self.pending {
             Arc::make_mut(&mut p.input.state).prune_calls();
             for state in [&mut p.half, &mut p.next].into_iter().flatten() {
@@ -503,15 +492,10 @@ impl Session {
         }
     }
     pub fn state(&self) -> Arc<State> {
-        self.established
-            .funding
-            .exchange()
-            .opening()
-            .negotiation()
-            .ledger_snapshot()
+        self.established.channel.negotiation().ledger_snapshot()
     }
     pub fn cache(&self) -> &cache::Lease {
-        self.established.funding.cache().expect("open cache")
+        self.established.channel.cache()
     }
     pub fn reports(&mut self) -> &mut client::Session {
         &mut self.established.reports
@@ -835,10 +819,9 @@ impl Session {
                 .prepare_peer_after(Some(logged), client::Direction::Sent, &message)
                 .map_err(|e| Error::Client(Box::new(e)))?;
             self.established
-                .funding
-                .exchange()
-                .opening()
+                .channel
                 .sender()
+                .ok_or(Error::Peer(session::Error::Closed))?
                 .post(&message, deadline)
                 .map_err(Error::Peer)?;
             self.established.reports.commit_history(logged);
@@ -885,10 +868,9 @@ impl Session {
         if frame.generation()
             != self
                 .established
-                .funding
-                .exchange()
-                .opening()
+                .channel
                 .sender()
+                .ok_or(Error::Peer(session::Error::Closed))?
                 .generation()
         {
             return Err(Error::Binding);
@@ -1140,10 +1122,9 @@ impl Session {
                 .prepare_peer(client::Direction::Sent, &message)
                 .map_err(|e| Error::Client(Box::new(e)))?;
             self.established
-                .funding
-                .exchange()
-                .opening()
+                .channel
                 .sender()
+                .ok_or(Error::Peer(session::Error::Closed))?
                 .post(&message, deadline)
                 .map_err(Error::Peer)?;
             self.established.reports.commit_history(logged);
@@ -1195,7 +1176,7 @@ impl Session {
         self.cache()
             .replace_state_if_current(
                 self.established
-                    .funding
+                    .channel
                     .cached_base
                     .clone()
                     .ok_or(Error::Binding)?,
@@ -1205,15 +1186,11 @@ impl Session {
             )
             .await
             .map_err(Error::Cache)?;
-        self.established.funding.cached_base = Some(next.clone());
-        self.established
-            .funding
-            .exchange_mut()
-            .replace_open_ledger(next)
-            .map_err(|_| Error::Phase)?;
+        self.established.channel.cached_base = Some(next.clone());
+        self.established.channel.replace_ledger(next);
         self.established
             .reports
-            .open(self.established.funding.cache().unwrap(), deadline)
+            .open(self.established.channel.cache(), deadline)
             .await
             .map_err(|e| Error::Client(Box::new(e)))?;
         self.pending = None;
@@ -1320,10 +1297,9 @@ impl Session {
                 }
             };
             self.established
-                .funding
-                .exchange()
-                .opening()
+                .channel
                 .sender()
+                .ok_or(Error::Peer(session::Error::Closed))?
                 .post(&message, deadline)
                 .map_err(Error::Peer)?;
             r.sent = true;
@@ -1414,8 +1390,8 @@ impl Session {
             return Ok(event);
         }
         self.established
-            .funding
-            .next_open_event(deadline, !self.peer_disconnected)
+            .channel
+            .next_event(deadline, !self.peer_disconnected)
             .await
             .map_err(|e| Error::Funding(Box::new(e)))
     }

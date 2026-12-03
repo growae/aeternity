@@ -2,6 +2,28 @@
 // Copyright (c) Aeternity developers. ISC notice: repository LICENSE.
 use super::*;
 
+impl Accepted {
+    pub(crate) fn into_open(self, channel: [u8; 32]) -> crate::funding::exchange::Open {
+        let transport = Transport {
+            binding: Binding {
+                chain: *self.data.chain_hash(),
+                channel,
+            },
+            session: self.session,
+            role: self.role,
+            connection: self.connection_options,
+            listener: self._listener,
+            admission: self._admission,
+        };
+        crate::funding::exchange::Open {
+            channel,
+            negotiation: self.data,
+            transport,
+            postponed: self.postponed,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Binding {
     pub chain: [u8; 32],

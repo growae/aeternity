@@ -749,17 +749,18 @@ async fn run(case: Case) {
                 }
                 for established in [&a, &b] {
                     assert_eq!(
-                        established.funding.exchange().phase(),
-                        ae_channels::funding::exchange::Phase::Open
+                        established
+                            .channel
+                            .negotiation()
+                            .ledger()
+                            .latest_signed()
+                            .unwrap()
+                            .1
+                            .hash(),
+                        hash
                     );
                     assert_eq!(established.pending_inputs(), 0);
-                    let cached = established
-                        .funding
-                        .cache()
-                        .unwrap()
-                        .fetch(deadline())
-                        .await
-                        .unwrap();
+                    let cached = established.channel.cache().fetch(deadline()).await.unwrap();
                     assert_eq!(cached.state.latest_signed().unwrap().1.hash(), hash);
                     assert_eq!(
                         cached.options["last_channel_change"],
@@ -781,7 +782,7 @@ async fn run(case: Case) {
                     }
                     assert_eq!(infos, vec!["own_funding_locked", "funding_locked", "open"]);
                 }
-                let channel = a.funding.exchange().channel().unwrap();
+                let channel = a.channel.id();
                 if matches!(case, Case::RetainedStart) {
                     retained_start::run(&handle, a, b, initiator.handle.clone(), signed).await;
                 } else if let Case::Inbox(which) = case {

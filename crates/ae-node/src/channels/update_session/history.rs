@@ -93,10 +93,9 @@ impl Session {
             .prepare_peer(client::Direction::Sent, &message)
             .map_err(|e| Error::Client(Box::new(e)))?;
         self.established
-            .funding
-            .exchange()
-            .opening()
+            .channel
             .sender()
+            .ok_or(Error::Peer(session::Error::Closed))?
             .post(&message, deadline)
             .map_err(Error::Peer)?;
         self.established.reports.commit_history(logged);
@@ -112,10 +111,9 @@ impl Session {
         if frame.generation()
             != self
                 .established
-                .funding
-                .exchange()
-                .opening()
+                .channel
                 .sender()
+                .ok_or(Error::Peer(session::Error::Closed))?
                 .generation()
         {
             return Err(Error::Binding);

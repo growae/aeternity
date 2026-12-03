@@ -224,13 +224,8 @@ pub(super) async fn run(
     mut a_client: Receiver,
     mut b_client: Receiver,
 ) {
-    let channel = a.funding.exchange().channel().unwrap();
-    let initial = a
-        .funding
-        .exchange()
-        .opening()
-        .negotiation()
-        .ledger_snapshot();
+    let channel = a.channel.id();
+    let initial = a.channel.negotiation().ledger_snapshot();
     let a = handle.start_channel_updates(a, Default::default()).unwrap();
     let b = handle.start_channel_updates(b, Default::default()).unwrap();
     match case {

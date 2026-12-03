@@ -522,7 +522,7 @@ impl Session {
         if p.pool.is_none() {
             p.pool = Some(
                 self.established
-                    .funding
+                    .channel
                     .pool()
                     .map_err(|e| Error::Funding(Box::new(e)))?,
             );
@@ -584,10 +584,9 @@ impl Session {
                         (Kind::Withdraw, _) => codec::Message::WithdrawSigned(signed),
                     };
                     self.established
-                        .funding
-                        .exchange()
-                        .opening()
+                        .channel
                         .sender()
+                        .ok_or(Error::Peer(session::Error::Closed))?
                         .post(&message, deadline)
                         .map_err(Error::Peer)?;
                     let p = self.adjustment.as_mut().unwrap();
@@ -671,10 +670,9 @@ impl Session {
                         Kind::Withdraw => codec::Message::WithdrawLocked(data),
                     };
                     self.established
-                        .funding
-                        .exchange()
-                        .opening()
+                        .channel
                         .sender()
+                        .ok_or(Error::Peer(session::Error::Closed))?
                         .post(&message, deadline)
                         .map_err(Error::Peer)?;
                     self.adjustment.as_mut().unwrap().stage = Stage::Locked;
@@ -711,7 +709,7 @@ impl Session {
                     self.cache()
                         .replace_state_if_current(
                             self.established
-                                .funding
+                                .channel
                                 .cached_base
                                 .clone()
                                 .ok_or(Error::Binding)?,
@@ -721,18 +719,14 @@ impl Session {
                         )
                         .await
                         .map_err(Error::Cache)?;
-                    self.established.funding.cached_base = Some(next.clone());
-                    self.established
-                        .funding
-                        .exchange_mut()
-                        .replace_open_ledger(next)
-                        .map_err(|_| Error::Phase)?;
+                    self.established.channel.cached_base = Some(next.clone());
+                    self.established.channel.replace_ledger(next);
                     self.adjustment.as_mut().unwrap().stage = Stage::Open;
                 }
                 Stage::Open => {
                     self.established
                         .reports
-                        .open(self.established.funding.cache().unwrap(), deadline)
+                        .open(self.established.channel.cache(), deadline)
                         .await
                         .map_err(|e| Error::Client(Box::new(e)))?;
                     self.adjustment = None;
@@ -796,9 +790,7 @@ impl Session {
         if self.adjustment.as_ref().unwrap().depth.is_none() {
             let depth = self
                 .established
-                .funding
-                .exchange()
-                .opening()
+                .channel
                 .negotiation()
                 .depth()
                 .ok_or(Error::Configuration)?
@@ -809,7 +801,7 @@ impl Session {
                 if self.adjustment.as_ref().unwrap().price.is_none() {
                     let price = self
                         .established
-                        .funding
+                        .channel
                         .pool()
                         .map_err(|e| Error::Funding(Box::new(e)))?
                         .bounded_miner_gas_price(4096)
@@ -848,7 +840,7 @@ impl Session {
             };
             let ticket = self
                 .established
-                .funding
+                .channel
                 .watcher()
                 .ok_or(Error::Binding)?
                 .begin_request(self.channel, request, deadline)
@@ -884,10 +876,9 @@ impl Session {
         if self.adjustment.as_ref().unwrap().error_send.is_none() {
             match self
                 .established
-                .funding
-                .exchange()
-                .opening()
+                .channel
                 .sender()
+                .ok_or(Error::Peer(session::Error::Closed))?
                 .try_send(
                     &codec::Message::Error(codec::Data {
                         channel_id: &self.channel,
