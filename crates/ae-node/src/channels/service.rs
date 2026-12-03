@@ -75,11 +75,39 @@ impl Handle {
     }
 }
 pub struct Running {
+    publish: Option<watch::Sender<State>>,
     operation_timeout: Duration,
     pub handle: Handle,
     task: Option<JoinHandle<Result<updates::Outcome, Error>>>,
 }
 impl Running {
+    pub(super) fn publish_updates(&self, handle: updates::Handle) {
+        self.publish
+            .as_ref()
+            .expect("retained service subscription")
+            .send_replace(State {
+                phase: Phase::Updates,
+                updates: Some(handle),
+            });
+    }
+    pub(super) fn publish_outcome(&mut self, handoff: bool) {
+        let phase = if handoff {
+            Phase::Handoff
+        } else {
+            Phase::Finished
+        };
+        if let Some(publish) = self.publish.as_ref()
+            && self.handle.phase() != phase
+        {
+            publish.send_replace(State {
+                phase,
+                updates: None,
+            });
+        }
+        if !handoff {
+            self.publish.take();
+        }
+    }
     pub(super) fn operation_timeout(&self) -> Duration {
         self.operation_timeout
     }
@@ -87,14 +115,20 @@ impl Running {
         self.handle.stop();
     }
     pub async fn finish(&mut self, deadline: Instant) -> Result<updates::Outcome, Error> {
-        timeout_at(deadline, self.join())
+        let result = timeout_at(deadline, self.join())
             .await
-            .map_err(|_| Error::Timeout)?
+            .map_err(|_| Error::Timeout)?;
+        // An explicit return ends this caller-owned service subscription. The
+        // runtime supervisor uses join and retains it across parked handoffs.
+        self.publish.take();
+        result
     }
     pub(super) async fn join(&mut self) -> Result<updates::Outcome, Error> {
         let result = self.task.as_mut().ok_or(Error::Completed)?.await;
         self.task = None;
-        result.map_err(|_| Error::Task)?
+        let result = result.map_err(|_| Error::Task).and_then(|result| result);
+        self.publish_outcome(matches!(result, Ok(updates::Outcome::Handoff(_))));
+        result
     }
 }
 impl Drop for Running {
@@ -155,6 +189,7 @@ impl runtime::Handle {
         };
         let parent = self.clone().without_http();
         let operation_timeout = config.updates.operation_timeout;
+        let service_publish = publish.clone();
         let task = tokio::spawn(async move {
             let result = drive(parent, funding, config.updates, stopped, &publish).await;
             let phase = if matches!(result, Ok(updates::Outcome::Handoff(_))) {
@@ -170,6 +205,7 @@ impl runtime::Handle {
         });
         Ok((
             Running {
+                publish: Some(service_publish),
                 operation_timeout,
                 handle,
                 task: Some(task),

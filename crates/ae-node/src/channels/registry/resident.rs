@@ -15,8 +15,17 @@ pub enum Status {
 }
 struct Shared {
     handle: service::Handle,
-    parked: Mutex<Option<updates::Handoff>>,
+    pending: Mutex<Pending>,
     wake: Notify,
+}
+#[derive(Default)]
+struct Pending {
+    handoff: Option<updates::Handoff>,
+    ready: Option<Ready>,
+}
+struct Ready {
+    running: updates::Running,
+    operation_timeout: std::time::Duration,
 }
 #[derive(Clone)]
 pub struct Resident {
@@ -46,15 +55,47 @@ impl Resident {
     // Ownership is moved synchronously, so cancellation cannot consume a live
     // outcome. After this explicit transfer the caller owns the session again.
     pub fn take_handoff(&self) -> Option<updates::Handoff> {
-        let mut parked = self.shared.parked.lock().unwrap_or_else(|e| e.into_inner());
+        let mut pending = self
+            .shared
+            .pending
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         if self.shared.handle.stopping() {
             return None;
         }
-        let result = parked.take();
+        let result = pending.handoff.take();
         if result.is_some() {
             self.shared.wake.notify_one();
         }
         result
+    }
+    // Admission and transfer are synchronous. A rejected retry keeps the live
+    // handoff parked; an accepted retry belongs to the supervisor immediately,
+    // even if every Resident is dropped before that supervisor is scheduled.
+    pub fn resume(
+        &self,
+        parent: &runtime::Handle,
+        config: updates::Config,
+    ) -> Result<(), updates::Error> {
+        let mut pending = self
+            .shared
+            .pending
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if self.shared.handle.stopping() {
+            return Err(updates::Error::Stopped);
+        }
+        if pending.handoff.is_none() {
+            return Err(updates::Error::Completed);
+        }
+        let operation_timeout = config.operation_timeout;
+        let running = parent.resume_channel_updates_retained(&mut pending.handoff, config)?;
+        pending.ready = Some(Ready {
+            running,
+            operation_timeout,
+        });
+        self.shared.wake.notify_one();
+        Ok(())
     }
 }
 pub(super) struct Task {
@@ -80,7 +121,7 @@ impl Hub {
         let (publish, status) = watch::channel(Status::Running);
         let shared = Arc::new(Shared {
             handle: running.handle.clone(),
-            parked: Mutex::new(None),
+            pending: Mutex::new(Pending::default()),
             wake: Notify::new(),
         });
         let resident = Resident {
@@ -110,51 +151,87 @@ async fn supervise(
     mut stop: watch::Receiver<bool>,
     publish: watch::Sender<Status>,
 ) {
-    let result = tokio::select! {
+    let mut result = tokio::select! {
         biased;
         _=stopped(&mut stop)=>{running.stop();running.join().await},
         result=running.join()=>result,
     };
-    match result {
-        Ok(updates::Outcome::Handoff(handoff)) => {
-            *shared.parked.lock().unwrap_or_else(|e| e.into_inner()) = Some(*handoff);
-            publish.send_replace(Status::Handoff);
-            loop {
-                if *stop.borrow() {
-                    let handoff = shared
-                        .parked
-                        .lock()
-                        .unwrap_or_else(|e| e.into_inner())
-                        .take();
-                    if let Some(handoff) = handoff {
-                        handoff
-                            .session
-                            .terminate(
-                                client::ExitReason::Local("stopped".into()),
-                                Instant::now() + running.operation_timeout(),
-                            )
-                            .await;
-                    }
-                    publish.send_replace(Status::Failed(Arc::new(service::Error::Stopped)));
-                    return;
-                }
-                if shared
-                    .parked
+    let mut operation_timeout = running.operation_timeout();
+    loop {
+        running.publish_outcome(matches!(result, Ok(updates::Outcome::Handoff(_))));
+        match result {
+            Ok(updates::Outcome::Handoff(handoff)) => {
+                shared
+                    .pending
                     .lock()
                     .unwrap_or_else(|e| e.into_inner())
-                    .is_none()
-                {
-                    publish.send_replace(Status::Released);
-                    return;
+                    .handoff = Some(*handoff);
+                publish.send_replace(Status::Handoff);
+                loop {
+                    if *stop.borrow() {
+                        let pending = std::mem::take(
+                            &mut *shared.pending.lock().unwrap_or_else(|e| e.into_inner()),
+                        );
+                        if let Some(handoff) = pending.handoff {
+                            handoff
+                                .session
+                                .terminate(
+                                    client::ExitReason::Local("stopped".into()),
+                                    Instant::now() + operation_timeout,
+                                )
+                                .await;
+                        }
+                        if let Some(ready) = pending.ready {
+                            // Stop may win before an accepted retry is observed.
+                            // The queued owner must still be stopped and joined.
+                            let _ = join_ready(ready, &mut stop).await;
+                        }
+                        running.publish_outcome(false);
+                        publish.send_replace(Status::Failed(Arc::new(service::Error::Stopped)));
+                        return;
+                    }
+                    let (ready, parked) = {
+                        let mut pending = shared.pending.lock().unwrap_or_else(|e| e.into_inner());
+                        (pending.ready.take(), pending.handoff.is_some())
+                    };
+                    if let Some(ready) = ready {
+                        operation_timeout = ready.operation_timeout;
+                        running.publish_updates(ready.running.handle.clone());
+                        publish.send_replace(Status::Running);
+                        result = join_ready(ready, &mut stop).await;
+                        break;
+                    }
+                    if !parked {
+                        publish.send_replace(Status::Released);
+                        return;
+                    }
+                    tokio::select! {_ = stopped(&mut stop)=>(),_ = shared.wake.notified()=>()}
                 }
-                tokio::select! {_ = stopped(&mut stop)=>(),_ = shared.wake.notified()=>()}
+            }
+            Ok(updates::Outcome::Stopped(result)) => {
+                publish.send_replace(Status::Stopped(result));
+                return;
+            }
+            Err(error) => {
+                publish.send_replace(Status::Failed(Arc::new(error)));
+                return;
             }
         }
-        Ok(updates::Outcome::Stopped(result)) => {
-            publish.send_replace(Status::Stopped(result));
-        }
-        Err(error) => {
-            publish.send_replace(Status::Failed(Arc::new(error)));
-        }
+    }
+}
+async fn join_ready(
+    mut ready: Ready,
+    stop: &mut watch::Receiver<bool>,
+) -> Result<updates::Outcome, service::Error> {
+    tokio::select! {
+        biased;
+        _=stopped(stop)=>{
+            ready.running.stop();
+            if let Ok(updates::Outcome::Handoff(handoff))=ready.running.join().await {
+                handoff.session.terminate(client::ExitReason::Local("stopped".into()),Instant::now()+ready.operation_timeout).await;
+            }
+            Err(service::Error::Stopped)
+        },
+        result=ready.running.join()=>result.map_err(service::Error::Updates),
     }
 }

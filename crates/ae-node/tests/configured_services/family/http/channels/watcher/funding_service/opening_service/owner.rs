@@ -375,6 +375,19 @@ pub(super) async fn run(
     let bo = bo.ok().unwrap().into_handoff().unwrap();
     assert_eq!(a.handle.phase(), service::Phase::Handoff);
     assert_eq!(b.handle.phase(), service::Phase::Handoff);
+    for handle in [&mut a.handle, &mut b.handle] {
+        tokio::time::timeout_at(deadline(), async {
+            loop {
+                match handle.changed().await {
+                    Ok(()) => (),
+                    Err(service::Error::Completed) => break,
+                    Err(error) => panic!("unexpected completed service subscription: {error:?}"),
+                }
+            }
+        })
+        .await
+        .unwrap();
+    }
     assert_eq!(ao.session.state().hash(), bo.session.state().hash());
     assert_eq!(
         ao.session.state().latest_signed().unwrap().0,

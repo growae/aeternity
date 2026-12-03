@@ -5,6 +5,8 @@ pub(super) enum Case {
     Mixed,
     Busy,
     Timer,
+    RetainedInvalid,
+    RetainedCapacity,
 }
 #[tokio::test]
 async fn handoff_retains_original_handles_status_and_cross_api_command_order() {
@@ -18,6 +20,16 @@ async fn signing_handoff_retains_postponed_commands_and_replays_after_state_chan
 async fn same_state_handoff_does_not_extend_absolute_idle_deadline() {
     super::run(super::Case::Inbox(Case::Timer)).await;
 }
+#[tokio::test]
+async fn rejected_resume_returns_exact_event_owner_and_keeps_original_receipts() {
+    super::run(super::Case::Inbox(Case::RetainedInvalid)).await;
+}
+#[tokio::test]
+async fn full_handoff_inbox_rejects_resume_without_losing_event_or_postponed_signatures() {
+    super::run(super::Case::Inbox(Case::RetainedCapacity)).await;
+}
+#[path = "inbox/resume.rs"]
+mod resume;
 
 fn query() -> ae_node::channels::client::HistoryQuery {
     ae_node::channels::client::HistoryQuery::new(
@@ -92,7 +104,11 @@ pub(super) async fn run(
         return;
     }
     let b = node.start_channel_updates(b, Default::default()).unwrap();
-    if matches!(case, Case::Mixed) {
+    if matches!(case, Case::RetainedCapacity) {
+        resume::capacity(node, network, (a, b, ac, bc)).await;
+        return;
+    }
+    if matches!(case, Case::Mixed | Case::RetainedInvalid) {
         // Both calls are admitted before yielding; the second must remain in
         // the original receiver when the first transfers its owner.
         let mut handoff = original.handoff(deadline()).unwrap();
@@ -109,6 +125,11 @@ pub(super) async fn run(
             .submit_signature(SignTag::Create, signed, deadline())
             .unwrap();
         let mut after = original.history(query(), deadline()).unwrap();
+        let handoff = if matches!(case, Case::RetainedInvalid) {
+            resume::invalid(node, handoff)
+        } else {
+            handoff
+        };
         let a = node
             .resume_channel_updates(handoff, Default::default())
             .unwrap();

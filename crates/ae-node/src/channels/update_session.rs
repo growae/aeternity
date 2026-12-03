@@ -251,12 +251,36 @@ impl Session {
         self.established.inbox = inbox;
         self.established.continuation = Some(continuation);
     }
-    pub(super) fn prepend_event(&mut self, event: funding::Event) -> Result<(), Error> {
-        self.established
+    pub(super) fn prepend_event(
+        &mut self,
+        event: &mut Option<funding::Event>,
+    ) -> Result<(), Error> {
+        if event.is_some() {
+            if !self.established.inbox.events.has_capacity() {
+                return Err(Error::Capacity);
+            }
+            self.established
+                .inbox
+                .events
+                .push_front(super::inbox::Input::event(
+                    event.take().expect("retained event"),
+                ))
+                .expect("checked exclusive queue capacity");
+        }
+        Ok(())
+    }
+    pub(super) fn take_prepended_event(&mut self) -> funding::Event {
+        match self
+            .established
             .inbox
             .events
-            .push_front(super::inbox::Input::event(event))
-            .map_err(|_| Error::Capacity)
+            .pop()
+            .expect("inserted front event")
+        {
+            super::inbox::Input::Peer(frame) => funding::Event::Peer(frame),
+            super::inbox::Input::Event(event) => event,
+            _ => unreachable!("inserted event ownership"),
+        }
     }
 
     pub(super) fn restored_phase(&mut self, closing: bool) {

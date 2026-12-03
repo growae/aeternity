@@ -516,27 +516,6 @@ impl runtime::Handle {
             .map_err(|e| Error::Round(Box::new(e)))?;
         self.start_update_session(session, config)
     }
-    pub fn resume_channel_updates(
-        &self,
-        handoff: Handoff,
-        mut config: Config,
-    ) -> Result<Running, Error> {
-        let Handoff {
-            mut session,
-            reason,
-        } = handoff;
-        if let Reason::Event(event)
-        | Reason::Operational {
-            event: Some(event), ..
-        } = reason
-        {
-            session
-                .prepend_event(event)
-                .map_err(|e| Error::Round(Box::new(e)))?;
-        }
-        config.updates = session.configuration();
-        self.start_update_session(session, config)
-    }
     fn start_update_session(&self, session: Session, config: Config) -> Result<Running, Error> {
         self.start_update_session_retained(&mut Some(session), config)
     }
@@ -546,6 +525,10 @@ impl runtime::Handle {
         config: Config,
     ) -> Result<Running, Error> {
         let session = owner.as_mut().ok_or(Error::Configuration)?;
+        if self.information.channel_cache.is_closed() {
+            return Err(Error::Closed);
+        }
+        let executor = tokio::runtime::Handle::try_current().map_err(|_| Error::Closed)?;
         if config.operation_timeout.is_zero()
             || config.operation_timeout > Duration::from_secs(3600)
         {
@@ -604,7 +587,7 @@ impl runtime::Handle {
             clock,
             rejection,
         };
-        let task = tokio::spawn(async move {
+        let task = executor.spawn(async move {
             let result = tokio::select! {
                 biased;
                 _=async{if !*cancelled.borrow(){let _=cancelled.changed().await;}}=>Err(Error::Stopped),
@@ -637,6 +620,9 @@ impl runtime::Handle {
         })
     }
 }
+mod resume;
+pub use resume::Failure as ResumeFailure;
+
 fn status_of(session: &mut Session) -> Result<Status, Error> {
     Ok(Status {
         phase: session.phase(),

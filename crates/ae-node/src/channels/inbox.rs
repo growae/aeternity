@@ -57,6 +57,9 @@ impl<T> Default for Replay<T> {
     }
 }
 impl<T> Replay<T> {
+    pub fn has_capacity(&self) -> bool {
+        self.len() < self.maximum
+    }
     pub fn len(&self) -> usize {
         self.ready.len() + self.postponed.len()
     }

@@ -1,6 +1,8 @@
 use super::*;
 use ae_channels::noise::Role;
 use ae_node::channels::registry::{Error, Resident, Status};
+#[path = "registry/resume.rs"]
+mod resume;
 #[derive(Clone, Copy)]
 pub enum Case {
     Opening,
@@ -9,6 +11,7 @@ pub enum Case {
     Claim,
     ParkedStop,
     Shutdown,
+    Resume(resume::Case),
 }
 async fn run(case: Case) {
     super::super::super::run(super::super::super::Case::Opening(
@@ -153,7 +156,21 @@ pub(super) async fn established(
     let mut owner = Some(b);
     let mut br = node.retain_channel_service(&mut owner).unwrap();
     assert!(owner.is_none());
-    if matches!(case, Case::Shutdown) {
+    if let Case::Resume(which) = case {
+        if resume::established(
+            which,
+            node,
+            network,
+            (ar, &mut br),
+            (ac, bc),
+            token,
+            channel,
+        )
+        .await
+        {
+            return;
+        }
+    } else if matches!(case, Case::Shutdown) {
         ah.handoff(deadline())
             .unwrap()
             .wait(deadline())
@@ -168,8 +185,7 @@ pub(super) async fn established(
         status(&mut ar, false).await;
         status(&mut br, false).await;
         return;
-    }
-    if matches!(case, Case::Claim | Case::ParkedStop) {
+    } else if matches!(case, Case::Claim | Case::ParkedStop) {
         ah.handoff(deadline())
             .unwrap()
             .wait(deadline())
