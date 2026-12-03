@@ -83,7 +83,13 @@ pub(super) async fn run(
             service.finish(deadline()).await,
             Err(Error::Opening(opening::Error::Protocol))
         ));
-        // Native close(protocol_error) sends no error report or generic frame.
+        // Native terminate follows close(protocol_error) with died.
+        assert_eq!(
+            client.recv(deadline()).await.unwrap().message.info,
+            Payload::Died(ae_node::channels::client::ExitReason::Atom(
+                "protocol_error".into()
+            ))
+        );
         assert!(client.recv(deadline()).await.is_err());
         return;
     }
@@ -131,6 +137,12 @@ pub(super) async fn run(
             first.wait(deadline()).await,
             Err(CommandError::Closed)
         ));
+        assert_eq!(
+            client.recv(deadline()).await.unwrap().message.info,
+            Payload::Died(ae_node::channels::client::ExitReason::Atom(
+                "disconnect".into()
+            ))
+        );
         assert!(client.recv(deadline()).await.is_err());
         return;
     }

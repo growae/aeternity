@@ -228,6 +228,15 @@ pub(super) async fn run(
             );
         }
     }
+    let reason = match case.policy {
+        "zero" => ae_node::channels::client::ExitReason::Atom("normal".into()),
+        "infinity" | "positive" => ae_node::channels::client::ExitReason::Local("stopped".into()),
+        _ => ae_node::channels::client::ExitReason::Local("service_failure".into()),
+    };
+    assert_eq!(
+        client.recv(deadline()).await.unwrap().message.info,
+        Payload::Died(reason)
+    );
     assert!(matches!(
         client.recv(deadline()).await,
         Err(ae_node::channels::client::Error::Closed)

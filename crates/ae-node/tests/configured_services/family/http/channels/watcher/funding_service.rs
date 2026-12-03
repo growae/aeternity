@@ -5,6 +5,8 @@ mod adjustment;
 mod adjustment_flow;
 #[path = "funding_service/chain_events.rs"]
 mod chain_events;
+#[path = "funding_service/funding_termination.rs"]
+mod funding_termination;
 #[path = "funding_service/history.rs"]
 mod history;
 #[path = "funding_service/leave.rs"]
@@ -84,6 +86,7 @@ fn sign(
 }
 #[derive(Clone, Copy)]
 enum Case {
+    FundingTermination(funding_termination::Case),
     Termination(termination::Case),
     Complete,
     FundingHistoryBackpressure,
@@ -439,13 +442,17 @@ async fn run(case: Case) {
         listener.wait(|_| async { panic!("exact initiator") }, deadline())
     );
     let initiator = initiator.unwrap();
+    let initiator_sender = initiator.sender();
     let responder = responder.unwrap();
     let mut config = Config::default();
-    if matches!(case, Case::Termination(_)) {
+    if matches!(case, Case::Termination(_) | Case::FundingTermination(_)) {
         config.reports.flags.set("debug", true).unwrap();
         config.reports.log_keep = 64;
     }
     config.create.fee = Some(100_000_000_000_000u64.into());
+    if matches!(case, Case::FundingTermination(_)) {
+        config.operation_timeout = Duration::from_millis(500);
+    }
     if matches!(case, Case::Complete | Case::FundingHistoryBackpressure) {
         config.reports.log_keep = 64;
     }
@@ -519,6 +526,17 @@ async fn run(case: Case) {
             .unwrap();
         let request = signing(&mut a_client, Tag::Create).await;
         match case {
+            Case::FundingTermination(which) => {
+                funding_termination::run(
+                    which,
+                    &handle,
+                    &network,
+                    (initiator, a_client, responder, b_client),
+                    request,
+                    initiator_sender,
+                )
+                .await;
+            }
             Case::FundingTimer(which) => {
                 timers::run(
                     which,

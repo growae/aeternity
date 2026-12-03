@@ -1,0 +1,94 @@
+use super::*;
+use ae_channels::opening as core;
+use std::{future::Future, pin::Pin};
+
+type Operation<T> = Pin<Box<dyn Future<Output = Result<T, core::Error>> + Send>>;
+
+// The run loop borrows these resources. In-progress transport operations are
+// owned futures too: cancelling the run loop must not drop a handshake or an
+// attachment callback before terminal reports. At most one phase is occupied.
+#[derive(Default)]
+pub(super) struct Owned {
+    pub start: Option<opening::Start>,
+    pub connecting: Option<Operation<core::Pending>>,
+    pub responder: Option<Box<core::Responder>>,
+    pub attaching: Option<Operation<core::AttachmentOutcome>>,
+    pub receiving: Option<Operation<core::Pending>>,
+    pub pending: Option<core::Pending>,
+    pub accepted: Option<Accepted>,
+    pub exchange: Option<Exchange>,
+    pub funding: Option<funding::Funding>,
+}
+impl Owned {
+    async fn shutdown(mut self) {
+        drop(self.connecting.take());
+        drop(self.attaching.take());
+        drop(self.receiving.take());
+        drop(self.responder.take());
+        if let Some(opening::Start::Accepted(opening)) = self.start.take() {
+            opening.shutdown().await;
+        }
+        if let Some(pending) = self.pending.take() {
+            pending.shutdown().await;
+        }
+        if let Some(accepted) = self.accepted.take() {
+            accepted.shutdown().await;
+        }
+        if let Some(exchange) = self.exchange.take() {
+            exchange.shutdown().await;
+        }
+        if let Some(funding) = self.funding.take() {
+            funding.shutdown().await;
+        }
+    }
+}
+impl Driver {
+    pub(super) async fn finish(
+        self,
+        mut owned: Owned,
+        result: Result<(), Error>,
+    ) -> Result<Established, Error> {
+        match result {
+            Ok(()) => Ok(Established {
+                funding: owned.funding.take().expect("completed funding"),
+                reports: self.reports,
+                postponed: self
+                    .opening_events
+                    .handoff(self.deferred.into_iter().map(|(_, frame)| frame).collect()),
+            }),
+            Err(error) => {
+                let reason = match &error {
+                    Error::EventTimeout(_) => client::ExitReason::Atom("normal".into()),
+                    Error::Funding(e)
+                        if matches!(e.as_ref(), funding::Error::EventTimeout { .. }) =>
+                    {
+                        client::ExitReason::Atom("normal".into())
+                    }
+                    Error::PeerClosed => client::ExitReason::Atom("disconnect".into()),
+                    Error::Funding(error) if matches!(error.as_ref(), funding::Error::Closed) => {
+                        client::ExitReason::Atom("disconnect".into())
+                    }
+                    Error::ClientDisconnected => {
+                        client::ExitReason::Atom("client_disconnected".into())
+                    }
+                    Error::Opening(core::Error::Protocol) => {
+                        client::ExitReason::Atom("protocol_error".into())
+                    }
+                    Error::Opening(core::Error::ChainHashMismatch) => {
+                        client::ExitReason::Error("chain_hash_mismatch".into())
+                    }
+                    Error::UnexpectedChainChange => {
+                        client::ExitReason::Error("unexpected_tx_on_chain".into())
+                    }
+                    Error::Stopped => client::ExitReason::Local("stopped".into()),
+                    Error::Runtime(_) => client::ExitReason::Local("runtime_unavailable".into()),
+                    _ => client::ExitReason::Local("service_failure".into()),
+                };
+                let deadline = self.deadline();
+                let _ = self.reports.terminate(reason, deadline).await;
+                owned.shutdown().await;
+                Err(error)
+            }
+        }
+    }
+}

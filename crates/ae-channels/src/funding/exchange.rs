@@ -351,14 +351,23 @@ impl Exchange {
         })
     }
     pub fn initiator(opening: Accepted, request: CreateRequest) -> Result<Self, Failure> {
-        if opening.negotiation().restored_channel().is_some() {
+        Self::initiator_retained(&mut Some(opening), request)
+    }
+    // The lifecycle can report a failed transition before closing its input.
+    // Success takes the opening; failure leaves the supplied owner intact.
+    pub fn initiator_retained(
+        opening: &mut Option<Accepted>,
+        request: CreateRequest,
+    ) -> Result<Self, Failure> {
+        let current = opening.as_ref().ok_or(Failure::WrongPhase)?;
+        if current.negotiation().restored_channel().is_some() {
             return Err(Failure::WrongPhase);
         }
-        if opening.role() != Role::Initiator {
+        if current.role() != Role::Initiator {
             return Err(Failure::WrongRole);
         }
         Ok(Self {
-            opening,
+            opening: opening.take().expect("validated opening"),
             phase: Phase::AwaitingSignature(SignTag::Create),
             pending: Some(Pending {
                 signed: request.transaction,
@@ -370,14 +379,18 @@ impl Exchange {
         })
     }
     pub fn responder(opening: Accepted) -> Result<Self, Failure> {
-        if opening.negotiation().restored_channel().is_some() {
+        Self::responder_retained(&mut Some(opening))
+    }
+    pub fn responder_retained(opening: &mut Option<Accepted>) -> Result<Self, Failure> {
+        let current = opening.as_ref().ok_or(Failure::WrongPhase)?;
+        if current.negotiation().restored_channel().is_some() {
             return Err(Failure::WrongPhase);
         }
-        if opening.role() != Role::Responder {
+        if current.role() != Role::Responder {
             return Err(Failure::WrongRole);
         }
         Ok(Self {
-            opening,
+            opening: opening.take().expect("validated opening"),
             phase: Phase::AwaitingCreated,
             pending: None,
             channel: None,

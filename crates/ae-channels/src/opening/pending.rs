@@ -10,6 +10,11 @@ pub struct Pending {
     pub(super) maximum: usize,
 }
 impl Pending {
+    pub async fn shutdown(self) {
+        let Self { channel, first, .. } = self;
+        drop(first);
+        channel.shutdown().await;
+    }
     pub fn sender(&self) -> session::Sender {
         self.channel.sender()
     }

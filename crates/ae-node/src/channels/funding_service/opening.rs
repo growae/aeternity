@@ -127,37 +127,55 @@ impl Driver {
             }
         }
     }
-    async fn accept_channel(
-        &mut self,
-        mut responder: Box<core::Responder>,
-    ) -> Result<core::Pending, Error> {
+    async fn accept_channel(&mut self, owned: &mut Owned) -> Result<(), Error> {
         loop {
             let request = self
-                .wait_opening(State::AwaitingOpen, responder.receive_attachment())
+                .wait_opening(
+                    State::AwaitingOpen,
+                    owned
+                        .responder
+                        .as_mut()
+                        .expect("responder phase")
+                        .receive_attachment(),
+                )
                 .await?;
             let parent = self.parent.clone();
+            let responder = owned.responder.take().expect("responder phase");
             let genesis = responder.chain_hash();
             let limits = self.config.inputs;
             let operation = self.config.operation_timeout;
             // Arrival cancelled the event timer. This is one native callback;
             // only the enclosing stop/runtime guard can interrupt it.
-            let outcome = responder
-                .attach_request(request, move |key| {
-                    let parent = parent.clone();
-                    async move {
-                        parent
-                            .channel_account_exists(
-                                genesis,
-                                ae_types::AccountPublicKey(key),
-                                limits,
-                                Instant::now() + operation,
-                            )
-                            .await
-                            .map_err(|_| core::Error::Lookup)
-                    }
-                })
-                .await
-                .map_err(Error::Opening)?;
+            owned.attaching = Some(Box::pin(async move {
+                responder
+                    .attach_request(request, move |key| {
+                        let parent = parent.clone();
+                        async move {
+                            parent
+                                .channel_account_exists(
+                                    genesis,
+                                    ae_types::AccountPublicKey(key),
+                                    limits,
+                                    Instant::now() + operation,
+                                )
+                                .await
+                                .map_err(|_| core::Error::Lookup)
+                        }
+                    })
+                    .await
+            }));
+            let outcome = owned
+                .attaching
+                .as_mut()
+                .expect("attachment operation")
+                .await;
+            owned.attaching = None;
+            match outcome.map_err(Error::Opening)? {
+                core::AttachmentOutcome::Rejected(next) => owned.responder = Some(next),
+                core::AttachmentOutcome::Accepted(attachment) => {
+                    owned.receiving = Some(Box::pin(attachment.receive()))
+                }
+            }
             self.arm_opening(State::AwaitingOpen)?;
             // A peer forwards its first open only after the attach reply. Any
             // already-queued client command precedes that forwarding event.
@@ -176,13 +194,10 @@ impl Driver {
                         .await);
                 }
             }
-            match outcome {
-                core::AttachmentOutcome::Rejected(next) => responder = next,
-                core::AttachmentOutcome::Accepted(attachment) => {
-                    return self
-                        .wait_opening(State::AwaitingOpen, attachment.receive())
-                        .await;
-                }
+            if let Some(receiving) = owned.receiving.as_mut() {
+                owned.pending = Some(self.wait_opening(State::AwaitingOpen, receiving).await?);
+                owned.receiving = None;
+                return Ok(());
             }
         }
     }
@@ -241,8 +256,12 @@ impl Driver {
         }
         Error::Opening(error)
     }
-    pub(super) async fn open_channel(&mut self, request: Request) -> Result<Accepted, Error> {
-        let mut pending = match request {
+    pub(super) async fn open_channel(
+        &mut self,
+        owned: &mut Owned,
+        request: Request,
+    ) -> Result<(), Error> {
+        match request {
             Request::Connect(connect) => {
                 let Connect {
                     address,
@@ -254,21 +273,29 @@ impl Driver {
                 } = *connect;
                 self.opening_events.limit(transport.postponed_messages);
                 let deadline = self.deadline();
-                let mut pending = self
-                    .wait_opening(
+                owned.connecting = Some(Box::pin(async move {
+                    core::connect_pending(address, setup, &admission, budget, transport, deadline)
+                        .await
+                }));
+                owned.pending = Some(
+                    self.wait_opening(
                         State::AwaitingConnect,
-                        core::connect_pending(
-                            address, setup, &admission, budget, transport, deadline,
-                        ),
+                        owned.connecting.as_mut().expect("connect operation"),
                     )
-                    .await?;
+                    .await?,
+                );
+                owned.connecting = None;
+                let pending = owned.pending.as_mut().expect("connected opening");
                 let sender = pending.sender();
                 self.sent_opening(&sender, &pending.open(temporary).map_err(Error::Opening)?)?;
                 self.arm_opening(State::Initialized)?;
-                pending
             }
-            Request::Accept(responder) => self.accept_channel(responder).await?,
-        };
+            Request::Accept(responder) => {
+                owned.responder = Some(responder);
+                self.accept_channel(owned).await?;
+            }
+        }
+        let pending = owned.pending.as_mut().expect("pending opening");
         let state = match self.role {
             Role::Initiator => State::Initialized,
             Role::Responder => State::AwaitingOpen,
@@ -306,16 +333,24 @@ impl Driver {
             match (self.role, frame.message().map_err(Error::Codec)?) {
                 (Role::Initiator, codec::Message::ChannelAccept(message)) => {
                     if let Err(error) = pending.check_accept(&message) {
-                        return Err(self.rejected_opening(&pending, error).await);
+                        return Err(self.rejected_opening(pending, error).await);
                     }
                     self.received_opening(&codec::Message::ChannelAccept(message))?;
                     drop(frame);
                     self.info("channel_accept").await?;
-                    return pending.finish().map_err(Error::Opening);
+                    owned.accepted = Some(
+                        owned
+                            .pending
+                            .take()
+                            .expect("validated opening")
+                            .finish()
+                            .map_err(Error::Opening)?,
+                    );
+                    return Ok(());
                 }
                 (Role::Responder, codec::Message::ChannelOpen(message)) => {
                     if let Err(error) = pending.check_open(&message) {
-                        return Err(self.rejected_opening(&pending, error).await);
+                        return Err(self.rejected_opening(pending, error).await);
                     }
                     self.received_opening(&codec::Message::ChannelOpen(message))?;
                     drop(frame);
@@ -324,7 +359,15 @@ impl Driver {
                         &pending.sender(),
                         &pending.accept().map_err(Error::Opening)?,
                     )?;
-                    return pending.finish().map_err(Error::Opening);
+                    owned.accepted = Some(
+                        owned
+                            .pending
+                            .take()
+                            .expect("validated opening")
+                            .finish()
+                            .map_err(Error::Opening)?,
+                    );
+                    return Ok(());
                 }
                 (_, codec::Message::Inband { .. }) => (),
                 _ => match events::action(state, Event::OtherPeer, self.keep_running()) {

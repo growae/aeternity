@@ -218,6 +218,12 @@ pub(super) async fn run(case: Case, handle: &ae_node::runtime::Handle, input: su
             reason,
             native(if missing { "missing" } else { "basic" }, "signature")["reason"]
         );
+        assert_eq!(
+            client.recv(deadline()).await.unwrap().message.info,
+            Payload::Died(ae_node::channels::client::ExitReason::Atom(
+                "protocol_error".into()
+            ))
+        );
         assert!(
             client.recv(deadline()).await.is_err(),
             "channel_open must not be reported before the queued signature"

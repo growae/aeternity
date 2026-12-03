@@ -27,6 +27,8 @@ const COMMAND_BYTES: usize = 16 << 20;
 mod tests;
 
 pub mod opening;
+mod ownership;
+use ownership::Owned;
 
 #[derive(Debug)]
 pub enum Error {
@@ -240,7 +242,7 @@ impl runtime::Handle {
         };
         let (stop, mut cancelled) = status::channel(false);
         let mut monitor = parent.clone();
-        let driver = Driver {
+        let mut driver = Driver {
             parent,
             config,
             reports,
@@ -253,13 +255,26 @@ impl runtime::Handle {
             clock: Default::default(),
         };
         let task = tokio::spawn(async move {
-            tokio::select! {
+            let mut owned = Owned {
+                start: Some(opening),
+                ..Default::default()
+            };
+            let result = tokio::select! {
                            biased;
                            _=async {if !*cancelled.borrow(){let _=cancelled.changed().await;}}=>Err(Error::Stopped),
                            error=async {loop {if let Err(e)=watch::live(&monitor,&expected){break e;}
             if monitor.changed().await.is_err(){break watch::Error::Unavailable;}}}=>Err(Error::Runtime(error)),
-                           result=driver.run(opening,token)=>result,
-                       }
+                           result=driver.run(&mut owned,token)=>result,
+                       };
+            let result = if result.is_ok()
+                && (monitor.information.channel_cache.is_closed()
+                    || watch::live(&monitor, &expected).is_err())
+            {
+                Err(Error::Runtime(watch::Error::Unavailable))
+            } else {
+                result
+            };
+            driver.finish(owned, result).await
         });
         Ok((
             Running {
@@ -391,12 +406,11 @@ impl Driver {
         let _ = command.reply.send(result);
         Ok(())
     }
-    async fn run(
-        mut self,
-        opening: opening::Start,
-        token: cache::Token,
-    ) -> Result<Established, Error> {
-        let initial = opening
+    async fn run(&mut self, owned: &mut Owned, token: cache::Token) -> Result<(), Error> {
+        let initial = owned
+            .start
+            .as_ref()
+            .expect("initial phase")
             .initial_state()
             .map(|state| self.config.timeouts.action(state))
             .transpose()
@@ -405,26 +419,26 @@ impl Driver {
             .up(token, None, self.deadline())
             .await
             .map_err(|e| Error::Client(Box::new(e)))?;
-        let opening = match opening {
+        if let Some(action) = initial {
+            self.clock.arm(action).map_err(Error::Timer)?;
+        }
+        match owned.start.take().expect("initial phase") {
             opening::Start::Accepted(opening) => {
+                owned.accepted = Some(*opening);
                 if self.role == Role::Initiator {
                     self.info("channel_accept").await?;
                 }
-                *opening
             }
             opening::Start::Opening(request) => {
-                self.clock
-                    .arm(initial.expect("opening timer"))
-                    .map_err(Error::Timer)?;
-                self.open_channel(request).await?
+                self.open_channel(owned, request).await?;
             }
-        };
-        let mut exchange = match self.role {
+        }
+        owned.exchange = Some(match self.role {
             Role::Initiator => {
                 let request = self
                     .parent
                     .prepare_channel_create(
-                        &opening,
+                        owned.accepted.as_ref().expect("accepted opening"),
                         &self.config.create,
                         &self.config.pin,
                         self.config.inputs,
@@ -432,15 +446,19 @@ impl Driver {
                     )
                     .await
                     .map_err(Error::Input)?;
-                Exchange::initiator(opening, request).map_err(Error::Exchange)?
+                Exchange::initiator_retained(&mut owned.accepted, request)
+                    .map_err(Error::Exchange)?
             }
-            Role::Responder => Exchange::responder(opening).map_err(Error::Exchange)?,
-        };
+            Role::Responder => {
+                Exchange::responder_retained(&mut owned.accepted).map_err(Error::Exchange)?
+            }
+        });
+        let exchange = owned.exchange.as_mut().expect("funding exchange");
         loop {
             if !self.client_down && !self.reports.connected() {
                 self.disconnect().await?;
             }
-            self.request(&mut exchange).await?;
+            self.request(exchange).await?;
             if let Some(channel) = exchange.channel() {
                 self.reports
                     .set_channel(channel)
@@ -480,7 +498,7 @@ impl Driver {
             };
             self.clock.on_event();
             match input {
-                Input::Command(command) => self.command(&mut exchange, command).await?,
+                Input::Command(command) => self.command(exchange, command).await?,
                 Input::Disconnected => self.disconnect().await?,
                 Input::Timeout(state) => {
                     if !self.keep_running() {
@@ -493,7 +511,7 @@ impl Driver {
                     (Phase::AwaitingCreated, codec::Message::FundingCreated(message)) => {
                         self.parent
                             .receive_channel_funding_created(
-                                &mut exchange,
+                                exchange,
                                 &message,
                                 &self.config.pin,
                                 Decode::default(),
@@ -518,7 +536,7 @@ impl Driver {
                     (Phase::HalfSigned, codec::Message::FundingSigned(message)) => {
                         self.parent
                             .receive_channel_funding_signed(
-                                &mut exchange,
+                                exchange,
                                 &message,
                                 Decode::default(),
                                 self.config.authentication,
@@ -540,10 +558,12 @@ impl Driver {
                 Input::Funding(_) => unreachable!(),
             }
         }
-        let mut funding = self
-            .parent
-            .fund_channel_with_timeouts(exchange, self.config.timeouts.clone())
-            .map_err(|e| Error::Funding(Box::new(e)))?;
+        owned.funding = Some(
+            self.parent
+                .fund_channel_retained(&mut owned.exchange, self.config.timeouts.clone())
+                .map_err(|e| Error::Funding(Box::new(e)))?,
+        );
+        let funding = owned.funding.as_mut().expect("watched funding");
         if self.role == Role::Initiator {
             funding
                 .broadcast(self.deadline())
@@ -723,7 +743,7 @@ impl Driver {
                         self.info("funding_locked").await?;
                         self.reports
                             .complete_funding(
-                                &mut funding,
+                                funding,
                                 temporary_channel_id,
                                 channel_id,
                                 cache::Options::new(),
@@ -732,13 +752,7 @@ impl Driver {
                             )
                             .await
                             .map_err(|e| Error::Client(Box::new(e)))?;
-                        return Ok(Established {
-                            funding,
-                            reports: self.reports,
-                            postponed: self.opening_events.handoff(
-                                self.deferred.into_iter().map(|(_, frame)| frame).collect(),
-                            ),
-                        });
+                        return Ok(());
                     }
                     self.postpone(phase, frame)?;
                     funding

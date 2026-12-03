@@ -96,8 +96,15 @@ impl runtime::Handle {
         exchange: Exchange,
         timeouts: timers::Policy,
     ) -> Result<Funding, Error> {
+        self.fund_channel_retained(&mut Some(exchange), timeouts)
+    }
+    pub(super) fn fund_channel_retained(
+        &self,
+        exchange: &mut Option<Exchange>,
+        timeouts: timers::Policy,
+    ) -> Result<Funding, Error> {
         if !matches!(
-            exchange.phase(),
+            exchange.as_ref().ok_or(Error::Phase)?.phase(),
             Phase::AwaitingBroadcast | Phase::AwaitingWatch
         ) {
             return Err(Error::Phase);
@@ -112,7 +119,7 @@ impl runtime::Handle {
         Ok(Funding {
             parent,
             importer,
-            exchange,
+            exchange: exchange.take().expect("validated exchange"),
             cache: None,
             cached_base: None,
             broadcast: None,

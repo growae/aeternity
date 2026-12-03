@@ -368,8 +368,22 @@ async fn real_funding_exchange_orders_signatures_and_backend_acknowledgements() 
         )
         .unwrap();
     let transaction = request.transaction().transaction().clone();
-    let mut initiator = Exchange::initiator(initiator, request).unwrap();
-    let mut responder = Exchange::responder(responder).unwrap();
+    let mut opening = Some(initiator);
+    let sender = opening.as_ref().unwrap().sender();
+    assert!(matches!(
+        Exchange::responder_retained(&mut opening),
+        Err(Failure::WrongRole)
+    ));
+    assert!(opening.is_some() && sender.is_running());
+    let mut initiator = Exchange::initiator_retained(&mut opening, request).unwrap();
+    assert!(opening.is_none());
+    assert!(matches!(
+        Exchange::responder_retained(&mut opening),
+        Err(Failure::WrongPhase)
+    ));
+    let mut opening = Some(responder);
+    let mut responder = Exchange::responder_retained(&mut opening).unwrap();
+    assert!(opening.is_none());
     let t = trees("basic");
     let network = NetworkProfile::mainnet();
     let config = transactions::Config::primitives(&network);
