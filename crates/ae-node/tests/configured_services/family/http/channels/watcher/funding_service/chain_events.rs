@@ -1143,6 +1143,12 @@ async fn closed(
             client.recv(deadline()).await.unwrap().message.info,
             Payload::Info(reason.report().into())
         );
+        assert_eq!(
+            client.recv(deadline()).await.unwrap().message.info,
+            Payload::Died(ae_node::channels::client::ExitReason::Atom(
+                if zombie { "zombie_channel" } else { "normal" }.into()
+            ))
+        );
         assert!(matches!(
             client.recv(deadline()).await,
             Err(ae_node::channels::client::Error::Closed)

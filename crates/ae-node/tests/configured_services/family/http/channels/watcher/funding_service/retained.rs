@@ -342,6 +342,12 @@ pub(super) async fn run(
                 peer.receive(deadline()).await,
                 Err(opening::Error::Closed)
             ));
+            assert_eq!(
+                bc.recv(deadline()).await.unwrap().message.info,
+                Payload::Died(ae_node::channels::client::ExitReason::Error(
+                    "invalid_reestablish".into()
+                ))
+            );
             assert!(matches!(
                 bc.recv(deadline()).await,
                 Err(ae_node::channels::client::Error::Closed)

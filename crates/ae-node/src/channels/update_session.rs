@@ -430,6 +430,9 @@ impl Session {
     pub async fn shutdown(self) {
         self.established.shutdown().await;
     }
+    pub(super) async fn terminate(self, reason: client::ExitReason, deadline: Instant) {
+        self.established.terminate(reason, deadline).await;
+    }
     fn check(&self, deadline: Instant) -> Result<(), Error> {
         if deadline <= Instant::now() {
             return Err(Error::Timeout);

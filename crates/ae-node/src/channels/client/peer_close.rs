@@ -18,6 +18,9 @@ pub(in crate::channels) struct PeerClose {
     sending: Option<Sending>,
 }
 impl PeerClose {
+    pub(in crate::channels) fn reason(&self) -> &'static str {
+        self.reason
+    }
     pub(in crate::channels) fn new(reason: &'static str) -> Self {
         Self {
             reason,

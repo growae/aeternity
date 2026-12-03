@@ -487,7 +487,7 @@ impl runtime::Handle {
         let (stop, mut cancelled) = signal::channel(false);
         let mut parent = self.clone().without_http();
         let importer = Arc::downgrade(&parent.importer().ok_or(Error::Closed)?);
-        let driver = Driver {
+        let mut driver = Driver {
             session,
             config,
             commands,
@@ -503,7 +503,7 @@ impl runtime::Handle {
             queued,
         };
         let task = tokio::spawn(async move {
-            tokio::select! {
+            let result = tokio::select! {
                 biased;
                 _=async{if !*cancelled.borrow(){let _=cancelled.changed().await;}}=>Err(Error::Stopped),
             error=async{
@@ -513,7 +513,20 @@ impl runtime::Handle {
                 }
             }=>Err(Error::Node(error)),
                 result=driver.run()=>result,
-            }
+            };
+            // The selected future only borrows Driver. Stop, runtime loss and
+            // ordinary exits retain the session until final reporting finishes.
+            // Closing the node's watcher/cache can wake the driver before the
+            // runtime status subscription. Such a session cannot be resumed.
+            let result = if matches!(result, Ok(Exit::Handoff(_)))
+                && (parent.information.channel_cache.is_closed()
+                    || watch::live(&parent, &importer).is_err())
+            {
+                Err(Error::Node(watch::Error::Unavailable))
+            } else {
+                result
+            };
+            driver.finish(result).await
         });
         Ok(Running {
             handle,
@@ -545,6 +558,10 @@ struct Rejected {
     reason: &'static str,
     tag: signing::Tag,
     reported: bool,
+}
+enum Exit {
+    Handoff(Reason),
+    Stopped(Stopped),
 }
 struct Driver {
     session: Session,
@@ -597,6 +614,50 @@ impl Driver {
             .iter()
             .position(|(previous, _)| previous.name() != state.name())?;
         Some(self.deferred.remove(i).unwrap().1)
+    }
+    async fn finish(self, result: Result<Exit, Error>) -> Result<Outcome, Error> {
+        let deadline = self.deadline();
+        match result {
+            Ok(Exit::Handoff(reason)) => Ok(self.handoff(reason)),
+            Ok(Exit::Stopped(stopped)) => {
+                let reason = match stopped.reason {
+                    round::Stop::Leave | round::Stop::ClosedConfirmed => {
+                        client::ExitReason::Atom("normal".into())
+                    }
+                    round::Stop::ZombieChannel => client::ExitReason::Atom("zombie_channel".into()),
+                    round::Stop::UnexpectedTransaction => {
+                        client::ExitReason::Error("unexpected_tx_on_chain".into())
+                    }
+                    round::Stop::ChannelUnavailable => {
+                        client::ExitReason::Error("not_found".into())
+                    }
+                };
+                self.session.terminate(reason, deadline).await;
+                Ok(Outcome::Stopped(stopped))
+            }
+            Err(error) => {
+                let reason = match &error {
+                    Error::EventTimeout(state) => client::ExitReason::Atom(
+                        if state == "mutual_closed" {
+                            "timeout"
+                        } else {
+                            "normal"
+                        }
+                        .into(),
+                    ),
+                    Error::PeerClosed => client::ExitReason::Atom("disconnect".into()),
+                    Error::ProtocolError => match self.session.failed_reconnect_reason() {
+                        Some(reason) => client::ExitReason::Error(reason.into()),
+                        None => client::ExitReason::Atom("protocol_error".into()),
+                    },
+                    Error::Stopped => client::ExitReason::Local("stopped".into()),
+                    Error::Node(_) => client::ExitReason::Local("runtime_unavailable".into()),
+                    _ => client::ExitReason::Local("service_failure".into()),
+                };
+                self.session.terminate(reason, deadline).await;
+                Err(error)
+            }
+        }
     }
     fn handoff(mut self, reason: Reason) -> Outcome {
         let mut postponed = VecDeque::new();
@@ -777,7 +838,7 @@ impl Driver {
             }
         }
     }
-    async fn run(mut self) -> Result<Outcome, Error> {
+    async fn run(&mut self) -> Result<Exit, Error> {
         loop {
             if let Some(error) = self.settle_internal().await? {
                 if matches!(
@@ -789,7 +850,7 @@ impl Driver {
                 ) {
                     return Err(Error::ProtocolError);
                 }
-                return Ok(self.handoff(Reason::Operational { error, event: None }));
+                return Ok(Exit::Handoff(Reason::Operational { error, event: None }));
             }
             if let Some(reason) = self.session.stopped() {
                 self.publish()?;
@@ -800,8 +861,7 @@ impl Driver {
                     round: state.latest_signed().map_err(|_| Error::Configuration)?.0,
                     state_hash: state.hash(),
                 };
-                self.session.shutdown().await;
-                return Ok(Outcome::Stopped(stopped));
+                return Ok(Exit::Stopped(stopped));
             }
             self.publish()?;
             let state = self.session.flow().ok_or(Error::Configuration)?;
@@ -838,7 +898,7 @@ impl Driver {
                             }
                             return Err(Error::PeerClosed);
                         },
-                        Err(error)=>return Ok(self.handoff(Reason::Operational{error,event:None})),
+                        Err(error)=>return Ok(Exit::Handoff(Reason::Operational{error,event:None})),
                     },
                     state=self.clock.wait()=>Input::Timeout(state.into()),
                 }
@@ -1098,7 +1158,7 @@ impl Driver {
                         Kind::Handoff => {
                             if matches!(state, State::Open | State::Closing | State::Closed) {
                                 Self::answer(command, Ok(Reply::Done));
-                                return Ok(self.handoff(Reason::Requested));
+                                return Ok(Exit::Handoff(Reason::Requested));
                             }
                             Self::answer(command, Err(CommandError::UnknownRequest));
                         }
@@ -1115,7 +1175,7 @@ impl Driver {
                     match self.session.begin_chain(event.clone(), self.deadline()) {
                         Ok(true) => (),
                         Ok(false) => {
-                            return Ok(self.handoff(Reason::Event(funding::Event::Chain(event))));
+                            return Ok(Exit::Handoff(Reason::Event(funding::Event::Chain(event))));
                         }
                         Err(error) => {
                             if matches!(
@@ -1126,14 +1186,14 @@ impl Driver {
                             ) {
                                 return Err(Error::ProtocolError);
                             }
-                            return Ok(self.handoff(Reason::Operational {
+                            return Ok(Exit::Handoff(Reason::Operational {
                                 error,
                                 event: Some(funding::Event::Chain(event)),
                             }));
                         }
                     }
                 }
-                Input::Event(event) => return Ok(self.handoff(Reason::Event(event))),
+                Input::Event(event) => return Ok(Exit::Handoff(Reason::Event(event))),
                 Input::Peer(frame) => {
                     if !self.session.current_frame(&frame) {
                         continue;
@@ -1151,7 +1211,7 @@ impl Driver {
                             )
                             .await
                         {
-                            return Ok(self.handoff(Reason::Operational {
+                            return Ok(Exit::Handoff(Reason::Operational {
                                 error,
                                 event: Some(funding::Event::Peer(frame)),
                             }));
@@ -1239,7 +1299,7 @@ impl Driver {
                                     continue;
                                 }
                             }
-                            return Ok(self.handoff(Reason::Operational {
+                            return Ok(Exit::Handoff(Reason::Operational {
                                 error,
                                 event: Some(funding::Event::Peer(frame)),
                             }));
@@ -1321,7 +1381,7 @@ impl Driver {
                                         .map_err(|e| Error::Round(Box::new(e)))?;
                                     continue;
                                 }
-                                return Ok(self.handoff(Reason::Operational {
+                                return Ok(Exit::Handoff(Reason::Operational {
                                     error,
                                     event: Some(funding::Event::Peer(frame)),
                                 }));
@@ -1342,7 +1402,7 @@ impl Driver {
                                     .stage_recovery(2, true, PeerKind::Update, self.deadline())
                                     .map_err(|e| Error::Round(Box::new(e)))?;
                             } else {
-                                return Ok(self.handoff(Reason::Operational {
+                                return Ok(Exit::Handoff(Reason::Operational {
                                     error,
                                     event: Some(funding::Event::Peer(frame)),
                                 }));
@@ -1367,7 +1427,7 @@ impl Driver {
                         if matches!(message, codec::Message::ChannelReestablish(_))
                             && state == State::Closing
                         {
-                            return Ok(self.handoff(Reason::Event(funding::Event::Peer(frame))));
+                            return Ok(Exit::Handoff(Reason::Event(funding::Event::Peer(frame))));
                         }
                         continue;
                     }
@@ -1392,7 +1452,7 @@ impl Driver {
                     ) {
                         continue;
                     }
-                    return Ok(self.handoff(Reason::Event(funding::Event::Peer(frame))));
+                    return Ok(Exit::Handoff(Reason::Event(funding::Event::Peer(frame))));
                 }
             }
         }

@@ -21,9 +21,13 @@ use tokio::{
 const MAILBOX: usize = 32;
 const BYTES: usize = 16 << 20;
 const MESSAGE: usize = 1 << 20;
+mod termination;
+pub use termination::ExitReason;
 #[derive(Debug, Clone)]
 pub enum Payload {
     Info(String),
+    Died(ExitReason),
+    Log(Arc<[Logged]>),
     FsmUp(cache::Token),
     Signed(Arc<[u8]>),
     Message {
@@ -52,6 +56,8 @@ impl PartialEq for Payload {
     fn eq(&self, other: &Self) -> bool {
         match (self, other) {
             (Self::Info(a), Self::Info(b)) => a == b,
+            (Self::Died(a), Self::Died(b)) => a == b,
+            (Self::Log(a), Self::Log(b)) => a == b,
             (Self::FsmUp(a), Self::FsmUp(b)) => a.matches(b),
             (Self::Signed(a), Self::Signed(b)) => a == b,
             (
@@ -112,6 +118,10 @@ impl Payload {
     fn bytes(&self) -> usize {
         match self {
             Self::Info(s) => s.len(),
+            Self::Died(reason) => reason.bytes(),
+            Self::Log(entries) => entries
+                .iter()
+                .fold(64usize, |n, e| n.saturating_add(e.bytes)),
             Self::FsmUp(_) => 32,
             Self::Signed(raw) => raw.len(),
             Self::Message { from, to, info } => from.len() + to.len() + info.len(),
@@ -428,12 +438,17 @@ impl Session {
         deadline: Instant,
     ) -> Result<bool, Error> {
         self.check_owner()?;
+        let maximum = if matches!(info, Payload::Log(_)) {
+            BYTES
+        } else {
+            MESSAGE
+        };
         if deadline <= Instant::now() {
             return Err(Error::Timeout);
         }
         if tag.len() > 64
             || notice.as_ref().is_some_and(|s| s.len() > 1024)
-            || info.bytes() > MESSAGE
+            || info.bytes() > maximum
         {
             return Err(Error::Capacity);
         }
@@ -453,7 +468,7 @@ impl Session {
             + report.tag.len()
             + report.notice.as_ref().map_or(0, String::len)
             + 256;
-        if weight > MESSAGE {
+        if weight > maximum {
             return Err(Error::Capacity);
         }
         let report = Arc::new(report);

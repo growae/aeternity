@@ -318,6 +318,7 @@ fn report(message: &Report<Payload>, work: &mut usize) -> Result<Term, FormatErr
         return Err(FormatError::NativeCase);
     }
     Ok(match &message.info {
+        Payload::Died(_) if message.tag == "info" => map([("event", binary("died"))]),
         Payload::Info(event) if message.tag == "info" => {
             let Term::Map(mut fields) = map([("event", binary(event))]) else {
                 unreachable!()

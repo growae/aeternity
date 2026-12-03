@@ -21,6 +21,8 @@ mod recovery;
 mod reestablish;
 #[path = "funding_service/retained.rs"]
 mod retained;
+#[path = "funding_service/termination.rs"]
+mod termination;
 #[path = "funding_service/timers.rs"]
 mod timers;
 #[path = "funding_service/update_service.rs"]
@@ -82,6 +84,7 @@ fn sign(
 }
 #[derive(Clone, Copy)]
 enum Case {
+    Termination(termination::Case),
     Complete,
     FundingHistoryBackpressure,
     FundingTimer(timers::Case),
@@ -438,6 +441,10 @@ async fn run(case: Case) {
     let initiator = initiator.unwrap();
     let responder = responder.unwrap();
     let mut config = Config::default();
+    if matches!(case, Case::Termination(_)) {
+        config.reports.flags.set("debug", true).unwrap();
+        config.reports.log_keep = 64;
+    }
     config.create.fee = Some(100_000_000_000_000u64.into());
     if matches!(case, Case::Complete | Case::FundingHistoryBackpressure) {
         config.reports.log_keep = 64;
@@ -553,7 +560,8 @@ async fn run(case: Case) {
                 ));
                 let _ = responder.finish(deadline()).await;
             }
-            Case::Complete
+            Case::Termination(_)
+            | Case::Complete
             | Case::FundingHistoryBackpressure
             | Case::UpdateTimeout
             | Case::ChainEvents
@@ -694,7 +702,9 @@ async fn run(case: Case) {
                     assert_eq!(infos, vec!["own_funding_locked", "funding_locked", "open"]);
                 }
                 let channel = a.funding.exchange().channel().unwrap();
-                if matches!(case, Case::Complete) {
+                if let Case::Termination(which) = case {
+                    termination::run(which, &handle, a, b, a_client, b_client).await;
+                } else if matches!(case, Case::Complete) {
                     let (a, b) =
                         updates::run(&handle, &network, a, b, &mut a_client, &mut b_client).await;
                     update_service::run(&handle, &network, a, b, a_client, b_client).await;
@@ -740,13 +750,15 @@ async fn run(case: Case) {
                 // Owner retirement persists both recoverable states and starts
                 // the cache's independent close watch. That watch belongs to
                 // the node and must survive the channel sessions shutting down.
-                let cached = handle
-                    .channel_cache_status(channel, deadline())
-                    .await
-                    .unwrap();
-                assert!(cached.state.in_ram.is_empty());
-                assert_eq!(cached.state.on_disk.len(), 2);
-                assert!(cached.close_watch_pending);
+                if !matches!(case, Case::Termination(termination::Case::Runtime)) {
+                    let cached = handle
+                        .channel_cache_status(channel, deadline())
+                        .await
+                        .unwrap();
+                    assert!(cached.state.in_ram.is_empty());
+                    assert_eq!(cached.state.on_disk.len(), 2);
+                    assert!(cached.close_watch_pending);
+                }
             }
             _ => unreachable!(),
         }

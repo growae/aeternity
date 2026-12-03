@@ -130,6 +130,9 @@ impl Hub {
         });
         Ok(sender)
     }
+    pub(crate) fn is_closed(&self) -> bool {
+        self.closed.load(Ordering::Acquire)
+    }
     pub(crate) fn close(&self) {
         self.closed.store(true, Ordering::Release);
         self.jobs.close();

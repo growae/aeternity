@@ -31,6 +31,13 @@ pub(super) struct Pending {
     state: Arc<State>,
 }
 impl Session {
+    pub(in crate::channels) fn failed_reconnect_reason(&self) -> Option<&'static str> {
+        let pending = self.reconnect.as_ref()?;
+        if !matches!(pending.stage, Stage::Failed) {
+            return None;
+        }
+        pending.close.as_ref().map(client::PeerClose::reason)
+    }
     // The listener has routed the first encrypted frame. Attaching only binds
     // that transport; the retained work validates the signed state afterwards,
     // following the native attach reply / reestablish message ordering.

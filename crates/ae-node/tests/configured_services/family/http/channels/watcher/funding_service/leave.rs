@@ -108,6 +108,16 @@ pub(super) async fn run(
         report(&mut ac, &raw, false).await;
         report(&mut bc, &raw, matches!(case, Case::Pair(false))).await;
         assert_eq!(stopped(&mut a, round).await, stopped(&mut b, round).await);
+        for client in [&mut ac, &mut bc] {
+            assert_eq!(
+                client.recv(deadline()).await.unwrap().message.info,
+                Payload::Died(ae_node::channels::client::ExitReason::Atom("normal".into()))
+            );
+            assert!(matches!(
+                client.recv(deadline()).await,
+                Err(ae_node::channels::client::Error::Closed)
+            ));
+        }
         return;
     }
     if matches!(case, Case::KeepResponder) {

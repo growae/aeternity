@@ -151,6 +151,18 @@ pub struct Established {
     pub postponed: VecDeque<Received>,
 }
 impl Established {
+    pub(super) async fn terminate(self, reason: client::ExitReason, deadline: Instant) {
+        let Self {
+            funding,
+            reports,
+            postponed,
+        } = self;
+        // Delivery is bounded. Even a full/dead client must not prevent the
+        // owned transport and watches from being retired after the attempt.
+        let _ = reports.terminate(reason, deadline).await;
+        funding.shutdown().await;
+        drop(postponed);
+    }
     pub async fn shutdown(self) {
         self.funding.shutdown().await;
     }
