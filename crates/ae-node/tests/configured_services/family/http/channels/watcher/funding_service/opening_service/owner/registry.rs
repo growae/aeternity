@@ -3,8 +3,11 @@ use ae_channels::noise::Role;
 use ae_node::channels::registry::{Error, Resident, Status};
 #[path = "registry/resume.rs"]
 mod resume;
+#[path = "registry/startup.rs"]
+mod startup;
 #[derive(Clone, Copy)]
 pub enum Case {
+    Startup,
     Opening,
     RetainClosed,
     Lookup,
@@ -12,6 +15,10 @@ pub enum Case {
     ParkedStop,
     Shutdown,
     Resume(resume::Case),
+}
+#[tokio::test]
+async fn runtime_startup_selects_live_actors_then_authenticates_cached_restoration() {
+    run(Case::Startup).await;
 }
 async fn run(case: Case) {
     super::super::super::run(super::super::super::Case::Opening(
@@ -146,6 +153,10 @@ pub(super) async fn established(
                 .id,
             id
         );
+    }
+    if matches!(case, Case::Startup) {
+        startup::established(node, (a, b), (ac, bc), token, channel).await;
+        return;
     }
     let ah = a.handle.updates().unwrap();
     let bh = b.handle.updates().unwrap();

@@ -58,6 +58,9 @@ struct State {
 #[derive(Default)]
 pub(crate) struct Hub(Mutex<State>);
 impl Hub {
+    pub(super) fn is_open(&self) -> bool {
+        !self.0.lock().unwrap_or_else(|e| e.into_inner()).closed
+    }
     pub(super) fn reserve(
         self: &Arc<Self>,
         role: Role,
