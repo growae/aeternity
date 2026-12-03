@@ -23,6 +23,8 @@ mod opening_service;
 mod reconnect;
 #[path = "funding_service/recovery.rs"]
 mod recovery;
+#[path = "funding_service/recovery_half.rs"]
+mod recovery_half;
 #[path = "funding_service/reestablish.rs"]
 mod reestablish;
 #[path = "funding_service/retained.rs"]
@@ -116,6 +118,7 @@ enum Case {
     AdjustmentPreparation,
     ReestablishChecks,
     RecoveryReplay,
+    RecoveryHalf(bool),
     Reconnect(reconnect::Case),
     Retained(retained::Case),
     AdjustmentFlow,
@@ -653,6 +656,7 @@ async fn run(case: Case) {
             | Case::Closed
             | Case::ClosedZombie
             | Case::ReestablishChecks
+            | Case::RecoveryHalf(_)
             | Case::RecoveryReplay
             | Case::Reconnect(_)
             | Case::Retained(_)
@@ -835,6 +839,8 @@ async fn run(case: Case) {
                     adjustment::run(&handle, &database, &network, a, b).await;
                 } else if matches!(case, Case::ReestablishChecks) {
                     reestablish::checks(&handle, &network, a, b, a_client, b_client).await;
+                } else if let Case::RecoveryHalf(owned) = case {
+                    recovery_half::run(owned, &handle, &network, a, b, a_client, b_client).await;
                 } else if matches!(case, Case::RecoveryReplay) {
                     recovery::run(&handle, &database, &network, a, b).await;
                 } else if let Case::Reconnect(which) = case {

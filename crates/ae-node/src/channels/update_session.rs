@@ -1263,7 +1263,15 @@ impl Session {
                 return Err(Error::Binding);
             }
         } else {
-            let round = self.state().latest_signed().map_err(|_| Error::Phase)?.0;
+            let mut fallback = self.state();
+            let round = fallback.latest_signed().map_err(|_| Error::Phase)?.0;
+            // Native recovery clears the half-signed field even when it came
+            // from the imported base ledger rather than this pending round.
+            if fallback.latest_half_signed().is_ok() {
+                Arc::make_mut(&mut fallback)
+                    .fallback_to_stable()
+                    .map_err(|_| Error::Phase)?;
+            }
             let closing = (self.mutual.as_ref().is_some_and(|p| p.active)
                 || self.solo.as_ref().is_some_and(|p| p.active))
             .then_some(false);
@@ -1272,6 +1280,7 @@ impl Session {
             self.mutual = None;
             self.adjustment = None;
             self.leave = None;
+            self.established.channel.replace_ledger(fallback);
             self.established.reports.abort_signing();
             self.recovery = Some(Recovery {
                 kind,
