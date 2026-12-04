@@ -761,6 +761,17 @@ impl Service {
             .account_nonce(owner, state, strategy, limits)
             .map_err(Into::into)
     }
+    pub fn pending_before(
+        &self,
+        owner: Option<AccountPublicKey>,
+        nonce: &Unsigned,
+        limits: policy::accounts::Limits,
+    ) -> Result<Vec<Arc<Signed>>, Failure> {
+        self.live
+            .pool
+            .pending_before(owner, nonce, limits)
+            .map_err(Into::into)
+    }
     pub fn minimum_miner_gas_price(&self) -> Result<Unsigned, Failure> {
         self.read_miner_gas_price(usize::MAX)
     }

@@ -10,6 +10,7 @@ use std::sync::Arc;
 pub(in crate::http) struct Completed {
     pub response: Response,
     pub pool_credits: Option<worker::accounts::Credits>,
+    pub replay: Option<crate::http::dry_run::service::Receipt>,
     pool: Option<worker::Client>,
     importer: Option<Arc<ae_sync::chain::Importer>>,
     state_used: bool,
@@ -21,6 +22,7 @@ impl Completed {
         Self {
             response,
             pool_credits: None,
+            replay: None,
             pool: None,
             importer: None,
             state_used: false,
@@ -34,6 +36,7 @@ pub(in crate::http) struct Request {
     pub operation: Operation,
     pub body: post::Body,
     pub importer: Option<Arc<ae_sync::chain::Importer>>,
+    pub replay: Option<crate::http::dry_run::service::Service>,
 }
 pub(in crate::http) async fn submit(
     posts: &post::Service,
@@ -57,6 +60,7 @@ pub(in crate::http) async fn submit(
                 operation,
                 body,
                 importer,
+                replay,
             } = request;
             let raw = match &body {
                 post::Body::Complete(v) => schema::Body::Complete(v),
@@ -77,6 +81,46 @@ pub(in crate::http) async fn submit(
                 }
             };
             check()?;
+            if matches!(operation, Operation::BlockTransaction | Operation::MempoolTransaction) {
+                let replay = replay.ok_or_else(||Response::unavailable(false))?;
+                let reservation = replay.reserve(deadline.saturating_duration_since(tokio::time::Instant::now()))?;
+                let mut source = transactions::Live::new(owner.clone(),importer.clone(),cancel.clone(),deadline.into_std());
+                let selected = transactions::select(operation,&input,&mut source);
+                source.release_selection();
+                source.check().map_err(transactions::Error::response)?;
+                let mut held = None;
+                let response = match selected {
+                    Err(e) => e.response(),
+                    Ok(selected) => {
+                        let ticket = replay.submit_replay(reservation,selected.micro,selected.transactions,source.credits.take())?;
+                        let result = executor.block_on(async {
+                            let waiting = ticket.wait_retained();
+                            tokio::pin!(waiting);
+                            loop {
+                                tokio::select! {
+                                    result = &mut waiting => break result.map_err(transactions::admission_error),
+                                    _ = tokio::time::sleep(std::time::Duration::from_millis(10)) => {
+                                        check()?;
+                                        source.check().map_err(transactions::Error::response)?;
+                                    }
+                                }
+                            }
+                        });
+                        match result {
+                            Err(response) => response,
+                            Ok(mut receipt) => {
+                                let response = transactions::response(&mut receipt);
+                                held = Some(receipt);
+                                response
+                            }
+                        }
+                    }
+                };
+                let response = transactions::finish_response(operation,response,limits);
+                check()?;
+                source.check().map_err(transactions::Error::response)?;
+                return Ok(Completed { response,pool_credits:source.credits,pool:source.pool,importer,state_used:source.state_used,chain:None,mutation:false,replay:held });
+            }
             let update = if operation.update() {
                 Some(
                     updates
@@ -158,6 +202,7 @@ pub(in crate::http) async fn submit(
                 state_used: source.state_used,
                 chain: chain_fence,
                 mutation: false,
+                replay: None,
             })
         })
         .map_err(post::cpu_error)?;

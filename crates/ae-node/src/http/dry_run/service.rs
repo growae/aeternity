@@ -212,6 +212,42 @@ impl Service {
             .submit_check(hash, move |_| service.capture(super::Profile::Internal))
             .map_err(admission_error)
     }
+    pub fn submit_replay(
+        &self,
+        reservation: pipeline::Reservation,
+        micro: Option<ae_types::Hash256>,
+        transactions: Vec<Arc<ae_mempool::pool::Signed>>,
+        credits: Option<ae_storage::pool::worker::accounts::Credits>,
+    ) -> Result<admission::Ticket<pipeline::Completed<Source>>, Response> {
+        let service = self.clone();
+        reservation
+            .submit_replay(move |_| {
+                let mut captured = service.capture(super::Profile::Internal)?;
+                if let Some(credits) = credits {
+                    captured.source.retain_pool_reply(credits);
+                }
+                let point = match micro {
+                    Some(hash) => pipeline::replay::Point::InMicro(hash),
+                    None => pipeline::replay::Point::Hash(
+                        captured
+                            .source
+                            .snapshot()
+                            .repository()
+                            .status()
+                            .tip
+                            .ok_or(repo::Error::Corrupt("no replay top"))?,
+                    ),
+                };
+                Ok((
+                    captured,
+                    pipeline::replay::Plan {
+                        point,
+                        transactions,
+                    },
+                ))
+            })
+            .map_err(admission_error)
+    }
     fn capture(&self, profile: super::Profile) -> Result<pipeline::Captured<Source>, repo::Error> {
         let bound = &self.bound;
         let captured = self.snapshots.view().map_err(|e| match e {

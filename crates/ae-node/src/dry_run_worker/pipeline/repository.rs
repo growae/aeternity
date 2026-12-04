@@ -9,6 +9,7 @@ pub struct Repository<S> {
     snapshot: Snapshot<S>,
     network: Arc<NetworkProfile>,
     maximum_signaling_headers: usize,
+    pool_reply: Option<ae_storage::pool::worker::accounts::Credits>,
 }
 impl<S: Read> Repository<S> {
     pub fn new(
@@ -23,10 +24,17 @@ impl<S: Read> Repository<S> {
             snapshot,
             network,
             maximum_signaling_headers,
+            pool_reply: None,
         })
     }
     pub fn snapshot(&self) -> &Snapshot<S> {
         &self.snapshot
+    }
+    pub(crate) fn retain_pool_reply(
+        &mut self,
+        credits: ae_storage::pool::worker::accounts::Credits,
+    ) {
+        self.pool_reply = Some(credits);
     }
 }
 impl<S: Read> http::Source for Repository<S> {

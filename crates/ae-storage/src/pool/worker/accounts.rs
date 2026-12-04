@@ -96,6 +96,27 @@ impl Client {
             Ok(Retained { value, credits })
         })
     }
+    pub fn pending_before(
+        &self,
+        owner: Option<AccountPublicKey>,
+        nonce: Unsigned,
+        limits: Limits,
+    ) -> Result<Ticket<Retained<Vec<Arc<crate::pool::Signed>>>>, Error> {
+        if limits.items > self.shared.settings.max_peek || nonce.as_bytes().len() > limits.bytes {
+            return Err(Error::RequestTooLarge);
+        }
+        let input = BASE_WEIGHT
+            .checked_add(nonce.as_bytes().len())
+            .ok_or(Error::RequestTooLarge)?;
+        let weight = input
+            .checked_add(limits.bytes)
+            .ok_or(Error::RequestTooLarge)?;
+        let credits = self.shared.accounts.reserve(weight)?;
+        self.submit(input, move |service| {
+            let value = service.pending_before(owner, &nonce, limits)?;
+            Ok(Retained { value, credits })
+        })
+    }
     pub fn account_nonce(
         &self,
         owner: AccountPublicKey,

@@ -322,6 +322,44 @@
           }
         ]
       }
+    },
+    "blockTransaction": {
+      "path": "/block/transaction",
+      "tags": [
+        "Block"
+      ],
+      "request_name": "BlockTransactionRequest",
+      "request": [
+        {
+          "reference": "BlockTransactionRequest"
+        }
+      ],
+      "responses": {
+        "200": [
+          {
+            "reference": "BlockTransactionResponse"
+          }
+        ]
+      }
+    },
+    "mempoolTransaction": {
+      "path": "/mempool/transaction",
+      "tags": [
+        "Mempool"
+      ],
+      "request_name": "MempoolTransactionRequest",
+      "request": [
+        {
+          "reference": "MempoolTransactionRequest"
+        }
+      ],
+      "responses": {
+        "200": [
+          {
+            "reference": "MempoolTransactionResponse"
+          }
+        ]
+      }
     }
   },
   "definitions": {
@@ -2981,6 +3019,129 @@
             [
               {
                 "type": "string"
+              }
+            ]
+          ]
+        ]
+      }
+    ],
+    "BlockTransactionRequest": [
+      {
+        "required": [
+          "block_identifier",
+          "network_identifier",
+          "transaction_identifier"
+        ]
+      },
+      {
+        "type": "object"
+      },
+      {
+        "properties": [
+          [
+            "network_identifier",
+            [
+              {
+                "reference": "NetworkIdentifier"
+              }
+            ]
+          ],
+          [
+            "block_identifier",
+            [
+              {
+                "reference": "BlockIdentifier"
+              }
+            ]
+          ],
+          [
+            "transaction_identifier",
+            [
+              {
+                "reference": "TransactionIdentifier"
+              }
+            ]
+          ]
+        ]
+      }
+    ],
+    "BlockTransactionResponse": [
+      {
+        "required": [
+          "transaction"
+        ]
+      },
+      {
+        "type": "object"
+      },
+      {
+        "properties": [
+          [
+            "transaction",
+            [
+              {
+                "reference": "Transaction"
+              }
+            ]
+          ]
+        ]
+      }
+    ],
+    "MempoolTransactionRequest": [
+      {
+        "required": [
+          "network_identifier",
+          "transaction_identifier"
+        ]
+      },
+      {
+        "type": "object"
+      },
+      {
+        "properties": [
+          [
+            "network_identifier",
+            [
+              {
+                "reference": "NetworkIdentifier"
+              }
+            ]
+          ],
+          [
+            "transaction_identifier",
+            [
+              {
+                "reference": "TransactionIdentifier"
+              }
+            ]
+          ]
+        ]
+      }
+    ],
+    "MempoolTransactionResponse": [
+      {
+        "required": [
+          "transaction"
+        ]
+      },
+      {
+        "type": "object"
+      },
+      {
+        "properties": [
+          [
+            "transaction",
+            [
+              {
+                "reference": "Transaction"
+              }
+            ]
+          ],
+          [
+            "metadata",
+            [
+              {
+                "type": "object"
               }
             ]
           ]

@@ -17,6 +17,127 @@ fn transaction(
 }
 
 #[test]
+fn predecessors_exclude_equal_and_future_nonces_and_bound_complete_retained_replies() {
+    let temp = Temp::new();
+    let db = database(&temp);
+    let worker = spawn(db.clone());
+    let client = worker.client();
+    let signed = tx();
+    let owner = signed.transaction().view().origin().unwrap();
+    client
+        .push(signed.clone(), Event::Created, false)
+        .unwrap()
+        .wait()
+        .unwrap();
+    client
+        .candidate(1_000_000, BTreeSet::new(), Default::default())
+        .unwrap()
+        .wait()
+        .unwrap();
+    client.force_push(signed.clone()).unwrap().wait().unwrap();
+    for nonce in [0, 2, 3, u64::MAX] {
+        client
+            .force_push(transaction(owner, nonce))
+            .unwrap()
+            .wait()
+            .unwrap();
+    }
+    client
+        .force_push(transaction(ae_types::AccountPublicKey([88; 32]), 0))
+        .unwrap()
+        .wait()
+        .unwrap();
+    let before = db.pool_view().unwrap().revision;
+    let inspection = client.inspection().unwrap().wait().unwrap();
+    for (bound, expected) in [
+        (0, vec![]),
+        (1, vec![0]),
+        (2, vec![0, 1]),
+        (3, vec![0, 1, 2]),
+        (u64::MAX, vec![0, 1, 2, 3]),
+    ] {
+        let reply = client
+            .pending_before(
+                Some(owner),
+                bound.into(),
+                Limits {
+                    items: expected.len(),
+                    bytes: 4096,
+                },
+            )
+            .unwrap()
+            .wait()
+            .unwrap();
+        assert_eq!(
+            reply
+                .value
+                .iter()
+                .map(|t| t.transaction().view().nonce().to_u64().unwrap())
+                .collect::<Vec<_>>(),
+            expected
+        );
+        assert_eq!(client.account_query_usage().0, 1);
+        drop(reply);
+        assert_eq!(client.account_query_usage(), (0, 0));
+    }
+    let huge = ae_types::Unsigned::from_field_bytes(&[1; 32]).unwrap();
+    let all = client
+        .pending_before(Some(owner), huge, Limits::default())
+        .unwrap()
+        .wait()
+        .unwrap();
+    assert_eq!(all.value.len(), 5);
+    // Undefined origin is its own nonce index, never a wildcard for all owners.
+    assert!(
+        client
+            .pending_before(None, 3.into(), Limits::default())
+            .unwrap()
+            .wait()
+            .unwrap()
+            .value
+            .is_empty()
+    );
+    for limits in [
+        Limits {
+            items: 2,
+            bytes: 4096,
+        },
+        Limits { items: 3, bytes: 1 },
+    ] {
+        assert!(matches!(
+            client
+                .pending_before(Some(owner), 3.into(), limits)
+                .unwrap()
+                .wait(),
+            Err(Error::Service(crate::pool::Failure::Policy(
+                policy::Error::ResourceLimit
+            )))
+        ));
+    }
+    assert!(matches!(
+        client.pending_before(Some(owner), 256.into(), Limits { items: 3, bytes: 1 }),
+        Err(Error::RequestTooLarge)
+    ));
+    assert!(matches!(
+        client.pending_before(
+            Some(owner),
+            3.into(),
+            Limits {
+                items: usize::MAX,
+                bytes: 4096
+            }
+        ),
+        Err(Error::RequestTooLarge)
+    ));
+    assert_eq!(db.pool_view().unwrap().revision, before);
+    assert_eq!(client.inspection().unwrap().wait().unwrap(), inspection);
+    worker.shutdown().unwrap();
+    assert_eq!(client.account_query_usage().0, 1);
+    drop(all);
+    assert_eq!(client.account_query_usage(), (0, 0));
+}
+
+#[test]
 fn complete_pending_is_fee_ordered_includes_visited_duplicates_and_never_reconciles() {
     let temp = Temp::new();
     let db = database(&temp);

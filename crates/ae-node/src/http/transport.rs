@@ -739,6 +739,7 @@ async fn respond(
                 operation: *operation,
                 body: super::post::Body::Complete(Vec::new()),
                 importer: captured.clone(),
+                replay: dry_service.cloned(),
             };
             match rosetta(
                 stream,
@@ -754,6 +755,7 @@ async fn respond(
                 Ok(reply) => {
                     post_credits = Some(reply.credits);
                     rosetta_pool_credits = reply.value.pool_credits;
+                    dry_receipt = reply.value.replay;
                     rendered = Some(reply.value.response);
                     Err(Response::unavailable(false))
                 }
@@ -1100,6 +1102,8 @@ async fn rosetta(
         super::rosetta::Operation::Metadata
             | super::rosetta::Operation::NetworkStatus
             | super::rosetta::Operation::AccountBalance
+            | super::rosetta::Operation::BlockTransaction
+            | super::rosetta::Operation::MempoolTransaction
     ) {
         posts.reserve_construction(config)?
     } else {

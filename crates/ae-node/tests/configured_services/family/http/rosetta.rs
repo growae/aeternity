@@ -6,6 +6,8 @@ use ae_node::http::Target;
 mod chain;
 #[path = "rosetta/submission.rs"]
 mod submission;
+#[path = "rosetta/transactions.rs"]
+mod transactions;
 
 async fn post(address: SocketAddr, path: &str, body: &Value) -> (u16, Value) {
     post_height(address, path, body, Some("0")).await
@@ -42,7 +44,7 @@ async fn configured_rosetta_listeners_construct_parse_combine_and_hash_without_s
         .unwrap();
     let mut handle = running.handle();
     ready(&mut handle).await;
-    // No debug permission and no dry-run worker is required by Rosetta.
+    // Construction and network metadata do not require a replay worker.
     let servers = running
         .listen_configured_http(ConfiguredLimits::default(), None)
         .await

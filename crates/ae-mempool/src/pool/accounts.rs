@@ -60,10 +60,30 @@ impl Pool {
         owner: AccountPublicKey,
         limits: Limits,
     ) -> Result<Vec<Arc<Signed>>, Error> {
+        self.pending_prefix(Some(owner), None, limits)
+    }
+    pub fn pending_before(
+        &self,
+        owner: Option<AccountPublicKey>,
+        nonce: &Unsigned,
+        limits: Limits,
+    ) -> Result<Vec<Arc<Signed>>, Error> {
+        self.pending_prefix(owner, Some(nonce), limits)
+    }
+    fn pending_prefix(
+        &self,
+        owner: Option<AccountPublicKey>,
+        before: Option<&Unsigned>,
+        limits: Limits,
+    ) -> Result<Vec<Arc<Signed>>, Error> {
         let mut bytes = 0usize;
         let mut result = Vec::new();
-        if let Some(nonces) = self.nonces.get(&Some(owner)) {
-            for key in nonces.values().flatten() {
+        if let Some(nonces) = self.nonces.get(&owner) {
+            for key in nonces
+                .iter()
+                .take_while(|(nonce, _)| before.is_none_or(|bound| *nonce < bound))
+                .flat_map(|(_, keys)| keys)
+            {
                 let Some((_, entry)) = self.entry(key) else {
                     continue;
                 };

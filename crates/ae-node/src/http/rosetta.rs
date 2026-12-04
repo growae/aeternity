@@ -5,6 +5,7 @@ mod construction;
 mod pool;
 mod service;
 mod submission;
+mod transactions;
 use super::{construction::schema, response::Response};
 use serde_json::{Value, json};
 pub(super) use service::{Completed, Request, submit};
@@ -27,13 +28,15 @@ pub(super) enum Operation {
     Metadata,
     Mempool,
     Submit,
+    BlockTransaction,
+    MempoolTransaction,
     AccountCoins,
     Call,
     EventsBlocks,
     SearchTransactions,
 }
 impl Operation {
-    pub const ALL: [Self; 17] = [
+    pub const ALL: [Self; 19] = [
         Self::NetworkList,
         Self::NetworkOptions,
         Self::NetworkStatus,
@@ -47,6 +50,8 @@ impl Operation {
         Self::Metadata,
         Self::Mempool,
         Self::Submit,
+        Self::BlockTransaction,
+        Self::MempoolTransaction,
         Self::AccountCoins,
         Self::Call,
         Self::EventsBlocks,
@@ -67,6 +72,8 @@ impl Operation {
             Self::Metadata => "constructionMetadata",
             Self::Mempool => "mempool",
             Self::Submit => "constructionSubmit",
+            Self::BlockTransaction => "blockTransaction",
+            Self::MempoolTransaction => "mempoolTransaction",
             Self::AccountCoins => "accountCoins",
             Self::Call => "call",
             Self::EventsBlocks => "eventsBlocks",

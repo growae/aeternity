@@ -24,6 +24,11 @@ pub(crate) struct Bound {
     network: ae_protocol::NetworkProfile,
 }
 impl Bound {
+    pub(in crate::http) fn owns_pool(&self, pool: &worker::Client) -> bool {
+        self.database
+            .upgrade()
+            .is_some_and(|db| pool.uses_database(&db))
+    }
     pub fn capture(prepared: &runtime::Prepared) -> Self {
         let chain = prepared.configured().chain();
         Self {
