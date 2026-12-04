@@ -314,7 +314,7 @@ async fn combined_funding_close_unlock_and_replacement_follow_native_deadlines()
 }
 
 #[tokio::test]
-async fn unrelated_channel_events_defer_due_depth_and_active_unlock_fails_explicitly() {
+async fn unrelated_channel_events_defer_due_depth_and_active_unlock_recovers_clients() {
     let lab = Lab::new();
     allocate(&lab);
     let prepared = prepare(lab.services("on_demand", json!({"dev_mode":true}), Default::default()));
@@ -366,16 +366,49 @@ async fn unrelated_channel_events_defer_due_depth_and_active_unlock_fails_explic
         .await
         .unwrap();
     mine(&h, Kind::Key).await;
+    let progress = first.progress(deadline()).await.unwrap();
+    let interruption = progress.interruption.unwrap();
+    assert_eq!(interruption.failures, 1);
     assert!(matches!(
-        first.recv(deadline()).await,
-        Err(Error::Request(
-            ae_chain::channel::closing::Error::InvalidUnlockStatus(
-                ae_chain::channel::closing::Status::Active
-            )
-        ))
+        interruption.error,
+        ae_chain::channel::closing::Error::InvalidUnlockStatus(
+            ae_chain::channel::closing::Status::Active
+        )
     ));
-    assert!(second.recv(deadline()).await.is_err());
-    assert!(h.watch_channels(deadline()).await.is_err());
+    assert!(matches!(
+        first.barrier(deadline()).await,
+        Err(Error::Interrupted(_))
+    ));
+    for client in [&mut first, &mut second] {
+        assert!(matches!(
+            client
+                .recv(Instant::now() + Duration::from_millis(10))
+                .await,
+            Err(Error::Timeout)
+        ));
+    }
+    let mut fresh = h.watch_channels(deadline()).await.unwrap();
+    fresh.register(bid, deadline()).await.unwrap();
+    assert!(
+        fresh
+            .progress(deadline())
+            .await
+            .unwrap()
+            .interruption
+            .is_none()
+    );
+    mine(&h, Kind::Key).await;
+    assert_eq!(
+        first
+            .progress(deadline())
+            .await
+            .unwrap()
+            .interruption
+            .unwrap()
+            .failures,
+        1
+    );
+    assert!(h.status().ready);
     assert!(running.shutdown().await.unwrap().status().joined);
     assert_eq!(h.channel_watch_count(), 0);
 }

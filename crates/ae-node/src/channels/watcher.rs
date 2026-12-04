@@ -29,8 +29,25 @@ const CLIENTS: usize = 1024;
 const MAILBOX: usize = 32;
 const CALLBACK_BYTES: usize = 64 << 20;
 
+// Native exceptions consume an event without completing its callbacks. Keep a
+// bounded, explicit range for each affected client rather than reporting that
+// the consumed source cursor proves an uninterrupted callback stream.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Interruption {
+    pub first_revision: u64,
+    pub last_revision: u64,
+    pub failures: u64,
+    pub channel: [u8; 32],
+    pub error: ae_chain::channel::closing::Error,
+}
+#[derive(Debug, Clone)]
+pub struct Progress {
+    pub observed: Status,
+    pub interruption: Option<Arc<Interruption>>,
+}
 #[derive(Debug, Clone)]
 pub enum Error {
+    Interrupted(Arc<Interruption>),
     Unavailable,
     Timeout,
     Completed,
@@ -70,16 +87,19 @@ struct Active {
 struct Position {
     source: events::Cursor,
     status: Status,
+    interruptions: u64,
 }
 // A checkpoint belongs to one actual registration. Cloning it keeps neither
-// the subscription nor its worker alive. The position is the worker's commit
-// fence, not a later snapshot of the database tip.
+// the subscription nor its worker alive. The position is the registration's
+// consumed-event fence, not a later database tip. A subsequent interruption
+// invalidates its claim that historical pages and live reports form one stream.
 #[derive(Clone)]
 pub struct Checkpoint {
     position: Position,
     channel: [u8; 32],
     live: std::sync::Weak<AtomicBool>,
     failure: signal::Receiver<Option<Error>>,
+    interruptions: signal::Receiver<Option<Arc<Interruption>>>,
 }
 impl Checkpoint {
     pub fn channel(&self) -> [u8; 32] {
@@ -97,6 +117,11 @@ impl Checkpoint {
     pub(super) fn check(&self) -> Result<(), Error> {
         if let Some(error) = self.failure.borrow().as_ref() {
             return Err(error.clone());
+        }
+        if let Some(interruption) = self.interruptions.borrow().as_ref()
+            && interruption.failures > self.position.interruptions
+        {
+            return Err(Error::Interrupted(interruption.clone()));
         }
         if self.failure.has_changed().is_err()
             || !self
@@ -282,6 +307,7 @@ enum Command {
         id: u64,
         sender: mpsc::Sender<Delivery>,
         failure: signal::Sender<Option<Error>>,
+        interruptions: signal::Sender<Option<Arc<Interruption>>>,
         permit: Arc<OwnedSemaphorePermit>,
         reply: oneshot::Sender<()>,
     },
@@ -301,7 +327,8 @@ enum Command {
         reply: oneshot::Sender<Result<u64, Error>>,
     },
     Barrier {
-        reply: oneshot::Sender<u64>,
+        id: u64,
+        reply: oneshot::Sender<Result<Progress, Error>>,
     },
 }
 
@@ -311,6 +338,7 @@ pub struct Client {
     commands: mpsc::Sender<Command>,
     receiver: mpsc::Receiver<Delivery>,
     failure: signal::Receiver<Option<Error>>,
+    interruptions: signal::Receiver<Option<Arc<Interruption>>>,
     registrations: BTreeMap<[u8; 32], Active>,
     wake: Arc<Notify>,
     _permit: Arc<OwnedSemaphorePermit>,
@@ -446,6 +474,7 @@ impl Client {
             channel,
             live: Arc::downgrade(&active.live),
             failure: self.failure.clone(),
+            interruptions: self.interruptions.clone(),
         };
         self.registrations.insert(channel, active);
         self.check()?;
@@ -514,24 +543,37 @@ impl Client {
         Ok(RequestTicket(Some(receive)))
     }
     pub async fn barrier(&self, deadline: Instant) -> Result<u64, Error> {
+        let progress = self.progress(deadline).await?;
+        match progress.interruption {
+            Some(interruption) => Err(Error::Interrupted(interruption)),
+            None => Ok(progress.observed.revision),
+        }
+    }
+    // Inspect the consumed source position together with any callback gap.
+    // This does not acknowledge, clear or repair an earlier interruption.
+    pub async fn progress(&self, deadline: Instant) -> Result<Progress, Error> {
         if deadline <= Instant::now() {
             return Err(Error::Timeout);
         }
         self.check()?;
         let (reply, receive) = oneshot::channel();
-        timeout_at(deadline, self.commands.send(Command::Barrier { reply }))
+        timeout_at(
+            deadline,
+            self.commands.send(Command::Barrier { id: self.id, reply }),
+        )
+        .await
+        .map_err(|_| Error::Timeout)?
+        .map_err(|_| Error::Unavailable)?;
+        let progress = timeout_at(deadline, receive)
             .await
             .map_err(|_| Error::Timeout)?
-            .map_err(|_| Error::Unavailable)?;
-        let revision = timeout_at(deadline, receive)
-            .await
-            .map_err(|_| Error::Timeout)?
-            .map_err(|_| Error::Unavailable)?;
+            .map_err(|_| Error::Unavailable)??;
         self.check()?;
-        Ok(revision)
+        Ok(progress)
     }
-    // Cancellation leaves the next notification queued. Failure is explicit;
-    // the worker never silently drops callbacks or skips a source gap.
+    // Cancellation leaves the next notification queued. Terminal source errors
+    // close the stream; recoverable callback interruptions remain visible via
+    // progress/barrier and invalidate earlier history checkpoints.
     pub async fn recv(&mut self, deadline: Instant) -> Result<Notification, Error> {
         self.check()?;
         tokio::select! {
@@ -565,6 +607,7 @@ impl runtime::Handle {
         let commands = hub.connect(parent.clone())?;
         let (sender, receiver) = mpsc::channel(MAILBOX);
         let (failure, updates) = signal::channel(None);
+        let (interruptions, interrupted) = signal::channel(None);
         let (reply, receive) = oneshot::channel();
         let client = Client {
             id,
@@ -572,6 +615,7 @@ impl runtime::Handle {
             commands: commands.clone(),
             receiver,
             failure: updates,
+            interruptions: interrupted,
             registrations: BTreeMap::new(),
             wake: hub.wake.clone(),
             _permit: permit.clone(),
@@ -582,6 +626,7 @@ impl runtime::Handle {
                 id,
                 sender,
                 failure,
+                interruptions,
                 permit,
                 reply,
             }),

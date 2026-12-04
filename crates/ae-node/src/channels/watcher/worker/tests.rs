@@ -1,6 +1,7 @@
 use super::*;
 use crate::channels::supervision::tests::{Node, deadline, native};
 use std::collections::VecDeque;
+mod unlock;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Point {

@@ -16,6 +16,9 @@ pub(super) struct Pass {
     events: Vec<txlog::Event>,
 }
 impl Pass {
+    pub(super) fn channel(&self) -> [u8; 32] {
+        self.selected[self.next].key.channel
+    }
     fn advance(&mut self) {
         self.next += 1;
         self.pending = None;

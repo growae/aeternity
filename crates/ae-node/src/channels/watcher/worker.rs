@@ -22,6 +22,7 @@ struct Subscription {
 struct Slot {
     sender: mpsc::Sender<Delivery>,
     failure: signal::Sender<Option<Error>>,
+    interruptions: signal::Sender<Option<Arc<Interruption>>>,
     _permit: Arc<OwnedSemaphorePermit>,
     subscriptions: BTreeMap<[u8; 32], Subscription>,
 }
@@ -114,11 +115,7 @@ impl Worker {
                 self.step(progress).await?;
             }
             if progress.reset {
-                self.log = Default::default();
-                self.reports = Default::default();
-                self.last_top = None;
-                self.locations = Default::default();
-                self.cached_states.clear();
+                self.reset_volatile();
                 progress.reset = false;
             }
             if let Some((_, fence)) = progress.command.as_ref() {
@@ -156,6 +153,13 @@ impl Worker {
                 _ = tokio::time::sleep(Duration::from_millis(25)) => (),
             }
         }
+    }
+    fn reset_volatile(&mut self) {
+        self.log = Default::default();
+        self.reports = Default::default();
+        self.last_top = None;
+        self.locations = Default::default();
+        self.cached_states.clear();
     }
     fn cleanup(&mut self) {
         let mut removed = BTreeSet::new();
@@ -198,6 +202,7 @@ impl Worker {
                 id,
                 sender,
                 failure,
+                interruptions,
                 permit,
                 reply,
             } => {
@@ -209,6 +214,7 @@ impl Worker {
                     Slot {
                         sender,
                         failure,
+                        interruptions,
                         _permit: permit,
                         subscriptions: BTreeMap::new(),
                     },
@@ -263,6 +269,11 @@ impl Worker {
                     Position {
                         source: self.cursor.clone(),
                         status: self.position,
+                        interruptions: slot
+                            .interruptions
+                            .borrow()
+                            .as_ref()
+                            .map_or(0, |i| i.failures),
                     },
                     active,
                 )));
@@ -303,8 +314,16 @@ impl Worker {
                 }
                 let _ = reply.send(result);
             }
-            Command::Barrier { reply } => {
-                let _ = reply.send(fence);
+            Command::Barrier { id, reply } => {
+                let result = self
+                    .clients
+                    .get(&id)
+                    .map(|slot| super::Progress {
+                        observed: self.position,
+                        interruption: slot.interruptions.borrow().clone(),
+                    })
+                    .ok_or(Error::Unavailable);
+                let _ = reply.send(result);
             }
             #[cfg(test)]
             Command::Probe(probe) => probe(self),
