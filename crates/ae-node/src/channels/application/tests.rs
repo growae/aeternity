@@ -2,6 +2,8 @@ use super::*;
 use crate::channels::supervision::tests::{Node, deadline};
 use tokio::time::timeout_at;
 
+#[cfg(feature = "test-support")]
+mod listener_faults;
 mod task_loss;
 
 #[derive(Default)]
@@ -10,9 +12,25 @@ pub(super) struct TaskControl(Mutex<TaskState>);
 struct TaskState {
     polls: usize,
     panic_next: bool,
+    paused: bool,
     waker: Option<std::task::Waker>,
 }
 impl TaskControl {
+    #[cfg(feature = "test-support")]
+    fn pause(&self) {
+        self.0.lock().unwrap().paused = true;
+    }
+    #[cfg(feature = "test-support")]
+    fn resume(&self) {
+        let waker = {
+            let mut state = self.0.lock().unwrap();
+            state.paused = false;
+            state.waker.take()
+        };
+        if let Some(waker) = waker {
+            waker.wake();
+        }
+    }
     fn panic_next(&self) {
         let waker = {
             let mut state = self.0.lock().unwrap();
@@ -28,15 +46,18 @@ impl TaskControl {
 pub(super) async fn observe_task(shared: Arc<Shared>, task: impl std::future::Future<Output = ()>) {
     let mut task = std::pin::pin!(task);
     std::future::poll_fn(|cx| {
-        let panic = {
+        let (panic, paused) = {
             let mut state = shared.task_control.0.lock().unwrap();
             state.polls += 1;
             state.waker = Some(cx.waker().clone());
-            state.panic_next
+            (state.panic_next, state.paused)
         };
         // The test panics in the actual spawned task, outside bookkeeping locks.
         // Production builds have neither this wrapper nor a fault injection API.
         assert!(!panic, "injected channel supervising task panic");
+        if paused {
+            return std::task::Poll::Pending;
+        }
         task.as_mut().poll(cx)
     })
     .await;

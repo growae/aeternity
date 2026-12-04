@@ -65,6 +65,10 @@ impl Restarts {
             .unwrap_or_else(|e| e.into_inner())
             .exhausted
     }
+    #[cfg(all(test, feature = "test-support"))]
+    pub fn retained_faults(&self) -> usize {
+        self.state.lock().unwrap().faults.len()
+    }
 }
 
 #[cfg(test)]

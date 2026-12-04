@@ -6,6 +6,9 @@ use std::{
 };
 use tokio::sync::watch;
 
+#[cfg(feature = "test-support")]
+pub mod test_support;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Error {
     ChannelCountLimitExceeded,

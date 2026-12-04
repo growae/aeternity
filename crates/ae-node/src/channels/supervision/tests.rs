@@ -138,14 +138,26 @@ impl Node {
         Self::with_allocations(json!({})).await
     }
     pub async fn with_allocations(allocations: serde_json::Value) -> Self {
-        let mut node = Self::launch_with_allocations(allocations);
+        let mut node = Self::launch_with_allocations(allocations, None);
         node.ready().await;
         node
     }
     pub(crate) fn launch() -> Self {
-        Self::launch_with_allocations(json!({}))
+        Self::launch_with_allocations(json!({}), None)
     }
-    fn launch_with_allocations(allocations: serde_json::Value) -> Self {
+    #[cfg(feature = "test-support")]
+    pub(crate) async fn with_listeners(acceptors: i64) -> Self {
+        let mut node = Self::launch_with_allocations(
+            json!({}),
+            Some(json!({"listeners":[{"port":0,"acceptors":acceptors}]})),
+        );
+        node.ready().await;
+        node
+    }
+    fn launch_with_allocations(
+        allocations: serde_json::Value,
+        channels: Option<serde_json::Value>,
+    ) -> Self {
         Self::launch_with_initial(
             allocations,
             Trees {
@@ -157,6 +169,7 @@ impl Node {
                 oracles: Default::default(),
             },
             Arc::new(Clock(std::sync::atomic::AtomicU64::new(1_000_000))),
+            channels,
         )
     }
     pub async fn with_initial(
@@ -164,7 +177,7 @@ impl Node {
         trees: Trees,
         clock: Arc<dyn generator::Clock>,
     ) -> Self {
-        let mut node = Self::launch_with_initial(allocations, trees, clock);
+        let mut node = Self::launch_with_initial(allocations, trees, clock, None);
         node.ready().await;
         node
     }
@@ -172,6 +185,7 @@ impl Node {
         allocations: serde_json::Value,
         trees: Trees,
         clock: Arc<dyn generator::Clock>,
+        channels: Option<serde_json::Value>,
     ) -> Self {
         use std::sync::atomic::{AtomicU64, Ordering};
         static NEXT: AtomicU64 = AtomicU64::new(0);
@@ -186,12 +200,15 @@ impl Node {
             serde_json::to_vec(&allocations).unwrap(),
         )
         .unwrap();
-        let config = Configuration::from_value(json!({
+        let mut value = json!({
             "fork_management":{"network_id":"ae_channel_supervision"},
             "system":{"dev_mode":true,"custom_prefunded_accs_file":"alloc.json"},
             "chain":{"hard_forks":{"1":0,"6":1},"consensus":{"0":{"type":"on_demand"}}}
-        }))
-        .unwrap();
+        });
+        if let Some(channels) = channels {
+            value["channels"] = channels;
+        }
+        let config = Configuration::from_value(value).unwrap();
         let context = Context::new(Directories {
             home: "release".into(),
             data: "data".into(),
