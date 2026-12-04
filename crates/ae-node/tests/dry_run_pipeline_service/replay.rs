@@ -95,6 +95,8 @@ fn captured_source<S>(
 
 #[path = "replay_batch.rs"]
 mod batch;
+#[path = "replay_families.rs"]
+mod families;
 pub(super) fn spend() -> (&'static J, &'static J) {
     let corpus = &CORPORA[0];
     (

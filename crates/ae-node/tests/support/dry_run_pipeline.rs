@@ -49,16 +49,53 @@ pub(crate) struct Backend<'a> {
 }
 impl<'a> Backend<'a> {
     pub(crate) fn new(row: &'a J) -> Self {
+        let mut trees = Trees::deserialize_from_binary(
+            &bytes(&row["seed"]["initial"]),
+            Overlay::new(MemoryStore::default(), OverlayLimits::default()),
+            Overlay::new(MemoryStore::default(), OverlayLimits::default()),
+            Default::default(),
+        )
+        .unwrap();
+        // Native transport rebuilds name/oracle caches and can change their
+        // contents. Replay fixtures may carry exact selected-state cache rows.
+        let cache = |entries: &J| {
+            let mut tree = ae_trie::Trie::new(Overlay::new(
+                MemoryStore::default(),
+                OverlayLimits::default(),
+            ));
+            for entry in entries.as_array().unwrap() {
+                tree.put(
+                    &ae_trie::Nibbles::from_bytes(&bytes(&entry[0])),
+                    ae_trie::Value::Bytes(bytes(&entry[1])),
+                )
+                .unwrap();
+            }
+            tree
+        };
+        if let Some(entries) = row["seed"].get("name_cache") {
+            let cache = cache(entries);
+            trees.names = ae_state::names::Names::from_roots(
+                trees.names.root_hash(),
+                cache.root_hash(),
+                trees.names.tree().store().clone(),
+                cache.into_store(),
+            )
+            .unwrap();
+        }
+        if let Some(entries) = row["seed"].get("oracle_cache") {
+            let cache = cache(entries);
+            trees.oracles = ae_state::oracles::Oracles::from_roots(
+                trees.oracles.root_hash(),
+                cache.root_hash(),
+                trees.oracles.tree().store().clone(),
+                cache.into_store(),
+            )
+            .unwrap();
+        }
         Self {
             row,
             trace: vec![],
-            trees: Trees::deserialize_from_binary(
-                &bytes(&row["seed"]["initial"]),
-                Overlay::new(MemoryStore::default(), OverlayLimits::default()),
-                Overlay::new(MemoryStore::default(), OverlayLimits::default()),
-                Default::default(),
-            )
-            .unwrap(),
+            trees,
         }
     }
     pub(crate) fn view(
@@ -70,7 +107,7 @@ impl<'a> Backend<'a> {
         let difficulty = ae_consensus::target::Target(key.target)
             .difficulty()
             .unwrap();
-        Ok(Arc::new(ae_hyperchain::chain::View {
+        let mut view = ae_hyperchain::chain::View {
             trees: Arc::new(selected.state),
             context: Context::transaction(
                 key.common.height,
@@ -91,7 +128,27 @@ impl<'a> Backend<'a> {
             },
             history: Arc::default(),
             aevm: None,
-        }))
+        };
+        if self.row["input"]["with_aevm"] == true {
+            view.aevm = Some(contracts::aevm::Config {
+                control: None,
+                environment: contracts::aevm::Environment {
+                    genesis_height: 0,
+                    key_hash: selected.key_hash.0,
+                    history: view.history.clone(),
+                    beneficiary: ae_types::AccountPublicKey(key.beneficiary),
+                    difficulty: view.environment.difficulty.clone(),
+                    timestamp_ms: view.environment.timestamp.clone(),
+                    block_gas_limit: 6_000_000.into(),
+                    auth_tx_hash: None,
+                },
+                network_id: Arc::from(b"ae_mainnet".as_slice()),
+                event_context: ae_execution::aevm_chain::EventContext::None,
+                float_profile: ae_vm_aevm::gas::FloatProfile::Otp26Word64,
+                store_order: ae_vm_aevm::store::OrderProfile::Otp26Word64Crc32c,
+            });
+        }
+        Ok(Arc::new(view))
     }
 }
 impl Source for Backend<'_> {
