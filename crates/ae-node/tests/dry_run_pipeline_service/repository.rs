@@ -4,6 +4,8 @@ use ae_codec::headers::{CommonHeader, Header, KeyHeader};
 use ae_protocol::{Activation, NetworkProfile, Protocol};
 use ae_storage::{Database, snapshots};
 use repo::Read;
+#[path = "repository_replay.rs"]
+mod replay;
 struct Temp(std::path::PathBuf);
 impl Drop for Temp {
     fn drop(&mut self) {

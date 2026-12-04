@@ -410,3 +410,6 @@ mod repository;
 
 #[path = "dry_run_pipeline_service/check.rs"]
 mod check;
+
+#[path = "dry_run_pipeline_service/replay.rs"]
+mod replay;

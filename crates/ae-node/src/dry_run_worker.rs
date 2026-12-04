@@ -4,6 +4,7 @@ mod codec;
 mod job;
 mod metadata;
 pub mod pipeline;
+pub mod replay;
 pub mod repository;
 use ae_execution::{dry_run as core, transactions};
 use ae_hyperchain::chain::View;
@@ -63,6 +64,7 @@ struct Policies {
     metering: Option<Metering>,
     heap: Option<usize>,
     pool_check: bool,
+    replay_hashes: Option<Vec<ae_types::Hash256>>,
 }
 struct Completion {
     native: Option<dry_run::Control>,
@@ -237,7 +239,21 @@ fn prepare<A: NodeReader + Clone, C: NodeReader + Clone>(
         metering,
         heap: native_heap,
         pool_check,
+        replay_hashes,
     } = policies;
+    if let Some(hashes) = &replay_hashes
+        && (pool_check
+            || request.options.profile != core::Profile::Replay
+            || !request.options.tx_events
+            || !request.funding.is_empty()
+            || hashes.len() != request.inputs.len()
+            || request
+                .inputs
+                .iter()
+                .any(|i| !matches!(i, core::prepare::Input::Transaction(_))))
+    {
+        return Err(Error::Encoding(EncodingError::Invalid));
+    }
     let deferred_reporting = reporting.is_some();
     let metering_expected = metering.is_some()
         && matches!(
@@ -342,6 +358,7 @@ fn prepare<A: NodeReader + Clone, C: NodeReader + Clone>(
         native_heap,
         metering_notification: metering_expected,
         pool_check,
+        replay_hashes,
     };
     let (bytes, controls) = codec::capture(&job, process.input_bytes)?;
     let broker = Broker {

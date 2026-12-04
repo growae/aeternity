@@ -159,6 +159,7 @@ fn run<S: PoolSource>(
                     reporting: None,
                     metering: None,
                     pool_check: true,
+                    replay_hashes: None,
                 },
             )
         })

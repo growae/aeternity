@@ -34,6 +34,7 @@ impl Selection {
         Self {
             descriptor: Arc::new(Descriptor {
                 hash,
+                in_micro: false,
                 identity: snapshot.repository().identity().encode(),
                 network,
                 read: snapshot.repository().config().clone(),
@@ -42,6 +43,15 @@ impl Selection {
             }),
             source: Arc::new(snapshot.repository().source().clone()),
         }
+    }
+    pub fn capture_in_micro<S: repo::Read + Send + Sync + 'static>(
+        snapshot: &repo::execution::Snapshot<S>,
+        network: Arc<ae_protocol::NetworkProfile>,
+        hash: Hash256,
+    ) -> Self {
+        let mut selection = Self::capture(snapshot, network, hash);
+        Arc::make_mut(&mut selection.descriptor).in_micro = true;
+        selection
     }
     pub fn hash(&self) -> Hash256 {
         self.descriptor.hash
@@ -80,6 +90,7 @@ fn allowed(key: &[u8]) -> bool {
 #[derive(Clone)]
 pub(super) struct Descriptor {
     hash: Hash256,
+    in_micro: bool,
     identity: Vec<u8>,
     network: Arc<ae_protocol::NetworkProfile>,
     read: repo::ReadConfig,
@@ -88,6 +99,7 @@ pub(super) struct Descriptor {
 }
 codec::structure!(Descriptor {
     hash,
+    in_micro,
     identity,
     network,
     read,
@@ -213,7 +225,12 @@ pub(super) fn select<R: io::Read, W: io::Write>(
         descriptor.execution.clone(),
     )
     .map_err(backend)?;
-    let selected = snapshot.dry_run_view(&Selector::Hash(descriptor.hash))?;
+    let selector = if descriptor.in_micro {
+        Selector::InMicro(descriptor.hash)
+    } else {
+        Selector::Hash(descriptor.hash)
+    };
+    let selected = snapshot.dry_run_view(&selector)?;
     if let Some(fate) = &mut execution.fate {
         fate.environment = selected.environment.clone();
         fate.history = selected.history.clone();

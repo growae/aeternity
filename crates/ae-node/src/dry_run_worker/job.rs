@@ -80,10 +80,11 @@ pub(super) struct Job {
     pub native_heap: Option<usize>,
     pub metering_notification: bool,
     pub pool_check: bool,
+    pub replay_hashes: Option<Vec<ae_types::Hash256>>,
 }
 impl Wire for Job {
     fn put(&self, e: &mut Encoder) -> Result<(), Error> {
-        e.raw(b"AED8")?;
+        e.raw(b"AED9")?;
         e.raw(crate::release::BUILD.as_bytes())?;
         self.state.put(e)?;
         self.funding.put(e)?;
@@ -101,10 +102,11 @@ impl Wire for Job {
         self.core_notification.put(e)?;
         self.native_heap.put(e)?;
         self.metering_notification.put(e)?;
-        self.pool_check.put(e)
+        self.pool_check.put(e)?;
+        self.replay_hashes.put(e)
     }
     fn get(d: &mut Decoder<'_>) -> Result<Self, Error> {
-        if d.raw(4)? != b"AED8" || d.raw(64)? != crate::release::BUILD.as_bytes() {
+        if d.raw(4)? != b"AED9" || d.raw(64)? != crate::release::BUILD.as_bytes() {
             return Err(Error::Invalid);
         }
         Ok(Self {
@@ -125,6 +127,7 @@ impl Wire for Job {
             native_heap: Wire::get(d)?,
             metering_notification: Wire::get(d)?,
             pool_check: Wire::get(d)?,
+            replay_hashes: Wire::get(d)?,
         })
     }
 }
@@ -493,6 +496,9 @@ pub(super) fn execute<R: std::io::Read, W: std::io::Write>(
         crate::http::dry_run::Profile::Internal
     };
     let render = |floor: Option<&ae_types::Unsigned>| {
+        if let Some(hashes) = &job.replay_hashes {
+            return super::replay::transactions(&output, hashes, job.rendering);
+        }
         if job.pool_check {
             return crate::http::dry_run::response::pool_check(&output);
         }
@@ -579,6 +585,7 @@ mod tests {
             native_heap: None,
             metering_notification: false,
             pool_check: false,
+            replay_hashes: None,
         };
         let (bytes, controls) = super::super::codec::capture(&job, 8192).unwrap();
         assert_eq!(controls.len(), 1);

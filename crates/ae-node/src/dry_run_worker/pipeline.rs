@@ -11,6 +11,7 @@ use std::{collections::BTreeSet, io::Write, sync::Arc};
 
 pub mod check;
 pub mod configuration;
+pub mod replay;
 pub mod repository;
 
 pub type Selected<S> = Arc<
@@ -554,6 +555,7 @@ fn run<S: Source>(
                     heap: native_heap,
                     metering: captured.metering.take(),
                     pool_check: false,
+                    replay_hashes: None,
                 },
             )
         })

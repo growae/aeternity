@@ -104,3 +104,26 @@ impl<S: Read + Send + Sync + 'static> super::check::PoolSource for Repository<S>
             .map(|(location, tx)| (location, Arc::new(tx))))
     }
 }
+
+impl<S: Read + Send + Sync + 'static> super::replay::Source for Repository<S> {
+    fn replay_selection(
+        &self,
+        point: super::replay::Point,
+    ) -> Option<super::super::repository::Selection> {
+        use super::super::repository::Selection;
+        Some(match point {
+            super::replay::Point::Hash(h) => {
+                Selection::capture(&self.snapshot, self.network.clone(), h)
+            }
+            super::replay::Point::InMicro(h) => {
+                Selection::capture_in_micro(&self.snapshot, self.network.clone(), h)
+            }
+        })
+    }
+    fn select_replay(
+        &mut self,
+        point: super::replay::Point,
+    ) -> Result<Selected<Self>, ae_chain::dry_run::Error<Self::SelectionError>> {
+        self.snapshot.dry_run_view(&point.selector())
+    }
+}
