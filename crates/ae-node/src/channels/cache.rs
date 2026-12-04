@@ -28,6 +28,17 @@ const JOBS: usize = 64;
 const BYTES: usize = 64 << 20;
 const STATE_JOB: u32 = 12 << 20;
 const OWNERS: usize = 128;
+#[cfg(test)]
+pub(crate) async fn fault(parent: &runtime::Handle) {
+    let result = call::<()>(
+        parent,
+        Instant::now() + Duration::from_secs(15),
+        1024,
+        |_| panic!("isolated cache worker fault"),
+    )
+    .await;
+    assert!(matches!(result, Err(Error::Closed)));
+}
 type Stored = core::Cache<Writer>;
 type CoreError = core::Error<repository::Error>;
 type Task = Box<dyn FnOnce(Result<&mut worker::Worker, Error>) + Send>;

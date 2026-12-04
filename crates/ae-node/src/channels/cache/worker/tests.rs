@@ -14,13 +14,6 @@ fn state(amount: u64) -> Arc<State> {
         .unwrap(),
     )
 }
-async fn fault(parent: &runtime::Handle) {
-    let result = call::<()>(parent, deadline(), 1024, |_| {
-        panic!("isolated cache worker fault")
-    })
-    .await;
-    assert!(matches!(result, Err(Error::Closed)));
-}
 
 #[tokio::test]
 async fn cache_faults_retain_accepted_state_tokens_writer_and_live_owner_without_replay() {

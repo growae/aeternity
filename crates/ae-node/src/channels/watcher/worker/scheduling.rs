@@ -4,6 +4,24 @@ use ae_chain::channel::{
     schedule::{Key, Mode},
 };
 
+pub(super) struct Pass {
+    selected: Vec<schedule::Selected>,
+    next: usize,
+    pending: Option<schedule::Pending>,
+    notification: usize,
+    observed: BTreeMap<[u8; 32], read::Resolved>,
+    resident: usize,
+    fork: bool,
+    has_tx: bool,
+    events: Vec<txlog::Event>,
+}
+impl Pass {
+    fn advance(&mut self) {
+        self.next += 1;
+        self.pending = None;
+        self.notification = 0;
+    }
+}
 impl Worker {
     fn alive(&self, key: Key) -> bool {
         self.clients.get(&key.client).is_some_and(|slot| {
@@ -14,11 +32,15 @@ impl Worker {
                     .is_some_and(|s| s.active.load(Ordering::Acquire))
         })
     }
-    pub(super) async fn top(&mut self, top: BlockInfo, payload: &Payload) -> Result<(), Error> {
+    async fn prepare_top(
+        &mut self,
+        top: BlockInfo,
+        payload: &Payload,
+    ) -> Result<Option<Pass>, Error> {
         self.cleanup();
         if self.requests.is_empty() {
             self.last_top = None;
-            return Ok(());
+            return Ok(None);
         }
         let height = ae_types::Unsigned::from(top.height);
         let fork = self.last_top.is_some_and(|last| last != top.previous);
@@ -65,14 +87,14 @@ impl Worker {
             let selected = self.requests.channels(&channels);
             // Native has_tx with no matching request leaves last_top unchanged.
             if selected.is_empty() {
-                return Ok(());
+                return Ok(None);
             }
             selected
         } else {
             let selected = self.requests.due(&height);
             if selected.is_empty() {
                 self.last_top = Some(top.hash);
-                return Ok(());
+                return Ok(None);
             }
             selected
         };
@@ -97,26 +119,57 @@ impl Worker {
                     .map_err(|_| Error::Capacity)?;
             }
         }
-        let mut observed: BTreeMap<[u8; 32], read::Resolved> = BTreeMap::new();
-        let mut resident = 0usize;
-        for selected in selected {
+        Ok(Some(Pass {
+            selected,
+            next: 0,
+            pending: None,
+            notification: 0,
+            observed: BTreeMap::new(),
+            resident: 0,
+            fork,
+            has_tx,
+            events,
+        }))
+    }
+    pub(super) async fn top(
+        &mut self,
+        top: BlockInfo,
+        payload: &Payload,
+        progress: &mut Option<Pass>,
+    ) -> Result<(), Error> {
+        if progress.is_none() {
+            *progress = self.prepare_top(top, payload).await?;
+        }
+        let Some(pass) = progress.as_mut() else {
+            return Ok(());
+        };
+        let height = ae_types::Unsigned::from(top.height);
+        while pass.next < pass.selected.len() {
+            let selected = &pass.selected[pass.next];
             let key = selected.key;
             if !self.alive(key) {
+                pass.advance();
                 continue;
             }
             // The native fork handler enqueues an audit; set_scenario(audit)
             // replaces fork_switch before reset_if_fork_switch runs. Preserve
             // the stored deadline and cached close height in this path.
-            let Some(mut pending) = self.requests.begin(&selected, &height, false) else {
-                continue;
-            };
-            if key.mode == Mode::Watch && !fork && !has_tx {
-                continue;
+            if pass.pending.is_none() {
+                pass.pending = self.requests.begin(selected, &height, false);
+                if pass.pending.is_none() || (key.mode == Mode::Watch && !pass.fork && !pass.has_tx)
+                {
+                    pass.advance();
+                    continue;
+                }
+                #[cfg(test)]
+                self.probe(tests::Point::AfterBegin).await;
             }
-            if pending.needs_state() && !observed.contains_key(&key.channel) {
+            let pending = pass.pending.as_mut().expect("retained request check");
+            if pending.needs_state() && !pass.observed.contains_key(&key.channel) {
                 let index = self.index.clone();
                 let channel = key.channel;
-                let relevant = events
+                let relevant = pass
+                    .events
                     .iter()
                     .filter(|e| e.channel == channel)
                     .copied()
@@ -129,6 +182,7 @@ impl Worker {
                 self.index = std::mem::take(&mut resolved.index);
                 self.cleanup();
                 if !self.alive(key) {
+                    pass.advance();
                     continue;
                 }
                 let credit = if resolved.status.is_some() {
@@ -140,19 +194,28 @@ impl Worker {
                         .try_fold(4096usize, |n, (_, b)| n.checked_add(*b))
                         .ok_or(Error::Capacity)?
                 };
-                resident = resident
+                pass.resident = pass
+                    .resident
                     .checked_add(credit)
                     .filter(|n| *n <= 64 << 20)
                     .ok_or(Error::Capacity)?;
                 if resolved.status.is_some() {
                     self.cached_states.insert(channel);
                 }
-                observed.insert(channel, resolved);
+                pass.observed.insert(channel, resolved);
             }
             match pending.request.as_ref() {
                 Request::Watch => {
-                    let resolved = observed.get(&key.channel).expect("channel observation");
-                    for (notification, bytes) in &resolved.notifications {
+                    let resolved = pass
+                        .observed
+                        .get(&key.channel)
+                        .expect("channel observation");
+                    for (offset, (notification, bytes)) in resolved
+                        .notifications
+                        .iter()
+                        .enumerate()
+                        .skip(pass.notification)
+                    {
                         if self.deliver(key, notification.clone(), *bytes)
                             && matches!(notification, Notification::Closed { .. })
                         {
@@ -161,13 +224,16 @@ impl Worker {
                             self.cached_states.clear();
                             self.cached_states.insert(key.channel);
                         }
+                        pass.notification = offset + 1;
+                        #[cfg(test)]
+                        self.probe(tests::Point::AfterDelivery).await;
                     }
                     if resolved.status.is_none() && self.alive(key) {
-                        self.requests.write(key, pending)?;
+                        self.requests.write(key, pending.clone())?;
                     }
                 }
                 Request::Close { .. } | Request::Unlock => {
-                    let resolved = observed.get(&key.channel);
+                    let resolved = pass.observed.get(&key.channel);
                     let status = closing::Status::from_channel(
                         resolved
                             .and_then(|r| r.status.as_ref())
@@ -178,7 +244,9 @@ impl Worker {
                         .map_err(Error::Request)?
                     {
                         closing::Progress::Unchanged => {}
-                        closing::Progress::Waiting { .. } => self.requests.write(key, pending)?,
+                        closing::Progress::Waiting { .. } => {
+                            self.requests.write(key, pending.clone())?
+                        }
                         closing::Progress::MinimumDepth => {
                             self.deliver(
                                 key,
@@ -189,7 +257,7 @@ impl Worker {
                                 },
                                 4096,
                             );
-                            self.requests.done(key, &pending);
+                            self.requests.done(key, pending);
                         }
                         closing::Progress::Unlocked => {
                             let resolved = resolved.expect("unlock observation");
@@ -203,7 +271,7 @@ impl Worker {
                                 })),
                                 resolved.status_credit,
                             );
-                            self.requests.done(key, &pending);
+                            self.requests.done(key, pending);
                         }
                     }
                 }
@@ -222,6 +290,7 @@ impl Worker {
                             .await?;
                         self.cleanup();
                         if !self.alive(key) {
+                            pass.advance();
                             continue;
                         }
                         if let Some(location) = location {
@@ -242,7 +311,7 @@ impl Worker {
                     let included = location.map(|l| ae_types::Unsigned::from(l.inclusion.height));
                     match pending.depth_check(&height, included.as_ref()) {
                         confirmation::Progress::Waiting { .. } => {
-                            self.requests.write(key, pending)?
+                            self.requests.write(key, pending.clone())?
                         }
                         confirmation::Progress::Confirmed { .. } => {
                             let bytes = 4096 + tag.len();
@@ -255,11 +324,14 @@ impl Worker {
                                 },
                                 bytes,
                             );
-                            self.requests.done(key, &pending);
+                            self.requests.done(key, pending);
                         }
                     }
                 }
             }
+            pass.advance();
+            #[cfg(test)]
+            self.probe(tests::Point::AfterRequest).await;
         }
         // check_done updates cached channel state heights even when this pass
         // only checked a depth request. A cache flush clears this saved set.

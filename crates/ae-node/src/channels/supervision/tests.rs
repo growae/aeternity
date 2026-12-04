@@ -58,10 +58,10 @@ pub(crate) struct Node {
     pub running: Option<runtime::Running>,
     pub handle: runtime::Handle,
 }
-struct Clock;
+struct Clock(std::sync::atomic::AtomicU64);
 impl generator::Clock for Clock {
     fn unix_millis(&self) -> i128 {
-        1_000_000
+        self.0.fetch_add(1000, std::sync::atomic::Ordering::Relaxed) as i128
     }
 }
 pub(crate) fn deadline() -> Instant {
@@ -69,6 +69,9 @@ pub(crate) fn deadline() -> Instant {
 }
 impl Node {
     pub async fn start() -> Self {
+        Self::with_allocations(json!({})).await
+    }
+    pub async fn with_allocations(allocations: serde_json::Value) -> Self {
         use std::sync::atomic::{AtomicU64, Ordering};
         static NEXT: AtomicU64 = AtomicU64::new(0);
         let path = std::env::temp_dir().join(format!(
@@ -77,7 +80,11 @@ impl Node {
             NEXT.fetch_add(1, Ordering::Relaxed)
         ));
         std::fs::create_dir_all(&path).unwrap();
-        std::fs::write(path.join("alloc.json"), b"{}").unwrap();
+        std::fs::write(
+            path.join("alloc.json"),
+            serde_json::to_vec(&allocations).unwrap(),
+        )
+        .unwrap();
         let config = Configuration::from_value(json!({
             "fork_management":{"network_id":"ae_channel_supervision"},
             "system":{"dev_mode":true,"custom_prefunded_accs_file":"alloc.json"},
@@ -133,7 +140,7 @@ impl Node {
             .launch(
                 runtime::Settings::OnDemand(Box::new(runtime::OnDemand {
                     config,
-                    clock: Arc::new(Clock),
+                    clock: Arc::new(Clock(std::sync::atomic::AtomicU64::new(1_000_000))),
                 })),
                 || Ok(Default::default()),
             )

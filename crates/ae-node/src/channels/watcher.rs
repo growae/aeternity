@@ -129,6 +129,8 @@ struct Connection {
     task: JoinHandle<()>,
 }
 pub(crate) struct Hub {
+    #[cfg(test)]
+    probes: worker::tests::Probes,
     connection: Mutex<Option<Connection>>,
     closed: AtomicBool,
     next: AtomicU64,
@@ -139,6 +141,8 @@ pub(crate) struct Hub {
 impl Default for Hub {
     fn default() -> Self {
         Self {
+            #[cfg(test)]
+            probes: Default::default(),
             connection: Mutex::new(None),
             closed: AtomicBool::new(false),
             next: AtomicU64::new(1),
@@ -272,6 +276,8 @@ impl Drop for Owner {
 }
 
 enum Command {
+    #[cfg(test)]
+    Probe(Box<dyn FnOnce(&mut worker::Worker) + Send>),
     Open {
         id: u64,
         sender: mpsc::Sender<Delivery>,

@@ -6,8 +6,13 @@ use ae_chain::{
 use ae_execution::transactions;
 use ae_sync::chain;
 use ae_types::Hash256;
+use futures_util::FutureExt;
 use std::{collections::BTreeSet, sync::Weak, time::Duration};
+mod progress;
 mod scheduling;
+use progress::Progress;
+#[cfg(test)]
+pub(super) mod tests;
 
 struct Subscription {
     active: Arc<AtomicBool>,
@@ -71,37 +76,82 @@ impl Worker {
         mut commands: mpsc::Receiver<Command>,
         mut stop: signal::Receiver<bool>,
     ) {
-        let result = tokio::select! {
-            biased;
-            _ = async { while !*stop.borrow_and_update() { if stop.changed().await.is_err() { break; } } } => Err(Error::Unavailable),
-            result = self.work(&mut commands) => result,
+        // Retained tables, admitted commands and partial publication progress
+        // outlive the borrowed execution future which can unwind on a fault.
+        let mut progress = Progress::default();
+        let result = loop {
+            let result = tokio::select! {
+                biased;
+                _ = async { while !*stop.borrow_and_update() { if stop.changed().await.is_err() { break; } } } => break Err(Error::Unavailable),
+                result = std::panic::AssertUnwindSafe(self.work(&mut commands, &mut progress)).catch_unwind() => result,
+            };
+            match result {
+                Ok(result) => break result,
+                Err(_) => {
+                    if !self.parent.information.channel_services.restart_worker() {
+                        break Err(Error::Unavailable);
+                    }
+                    // Keep the current pass's observations and delivery cursor
+                    // until it completes, then reset only volatile OTP caches.
+                    progress.reset = true;
+                }
+            }
         };
         let error = result.err().unwrap_or(Error::Unavailable);
         for slot in self.clients.values() {
             slot.failure.send_replace(Some(error.clone()));
         }
     }
-    async fn work(&mut self, commands: &mut mpsc::Receiver<Command>) -> Result<(), Error> {
+    async fn work(
+        &mut self,
+        commands: &mut mpsc::Receiver<Command>,
+        progress: &mut Progress,
+    ) -> Result<(), Error> {
         loop {
             watch::live(&self.parent, &self.importer)?;
             self.cleanup();
+            if progress.publication.is_some() {
+                self.step(progress).await?;
+            }
+            if progress.reset {
+                self.log = Default::default();
+                self.reports = Default::default();
+                self.last_top = None;
+                self.locations = Default::default();
+                self.cached_states.clear();
+                progress.reset = false;
+            }
+            if let Some((_, fence)) = progress.command.as_ref() {
+                let fence = *fence;
+                while self.cursor.revision() < fence {
+                    self.step(progress).await?;
+                }
+                self.cleanup();
+                // Mutation/reply has no await. Once taken it is never replayed,
+                // even if the caller loses its reply after the mutation.
+                let (command, fence) = progress.command.take().expect("admitted command");
+                self.command(command, fence)?;
+                continue;
+            }
             // At most one publication between command checks. A command is
             // fenced against the source before changing the subscription set.
+            #[cfg(test)]
+            self.probe(tests::Point::BeforePoll).await;
             match commands.try_recv() {
                 Ok(command) => {
-                    self.command(command).await?;
+                    progress.command = Some((command, self.source.cursor().revision()));
                     continue;
                 }
                 Err(mpsc::error::TryRecvError::Disconnected) => return Ok(()),
                 Err(mpsc::error::TryRecvError::Empty) => {}
             }
-            if self.step().await? {
+            if self.step(progress).await? {
                 tokio::task::yield_now().await;
                 continue;
             }
             let wake = self.wake.clone();
             tokio::select! {
-                command = commands.recv() => match command { Some(command) => self.command(command).await?, None => return Ok(()) },
+                command = commands.recv() => match command { Some(command) => progress.command = Some((command, self.source.cursor().revision())), None => return Ok(()) },
                 _ = wake.notified() => (),
                 _ = tokio::time::sleep(Duration::from_millis(25)) => (),
             }
@@ -142,12 +192,7 @@ impl Worker {
             .values()
             .any(|slot| slot.subscriptions.contains_key(channel))
     }
-    async fn command(&mut self, command: Command) -> Result<(), Error> {
-        let fence = self.source.cursor().revision();
-        while self.cursor.revision() < fence {
-            self.step().await?;
-        }
-        self.cleanup();
+    fn command(&mut self, command: Command, fence: u64) -> Result<(), Error> {
         match command {
             Command::Open {
                 id,
@@ -261,26 +306,14 @@ impl Worker {
             Command::Barrier { reply } => {
                 let _ = reply.send(fence);
             }
+            #[cfg(test)]
+            Command::Probe(probe) => probe(self),
         }
         Ok(())
     }
-    async fn step(&mut self) -> Result<bool, Error> {
-        let batch = self.source.after(&self.cursor, 1).map_err(Error::Source)?;
-        for payload in &batch.records {
-            self.publication(payload).await?;
-            self.position = Status {
-                revision: payload.change().revision,
-                tip: Some(payload.change().new_tip),
-            };
-        }
-        self.cursor = batch.cursor;
-        if batch.closed {
-            return Err(Error::Unavailable);
-        }
-        Ok(!batch.records.is_empty())
-    }
-    async fn publication(&mut self, payload: &Payload) -> Result<(), Error> {
-        for effect in payload.effects() {
+    async fn publication(&mut self, publication: &mut progress::Publication) -> Result<(), Error> {
+        let payload = &publication.payload;
+        for (offset, effect) in payload.effects().enumerate().skip(publication.effect) {
             match effect {
                 Effect::Transaction { block, event, .. } => {
                     if let transactions::Event::Channel {
@@ -302,17 +335,19 @@ impl Worker {
                             .map_err(|_| Error::Capacity)?;
                     }
                 }
-                Effect::TopChanged(top) => self.top(top, payload).await?,
+                Effect::TopChanged(top) => self.top(top, payload, &mut publication.top).await?,
                 Effect::Reverted(change) => {
                     let hash = change.new_tip;
                     let top = read::job(&self.parent, &self.importer, 1 << 20, move |view| {
                         read::metadata(view, hash)
                     })
                     .await?;
-                    self.top(top, payload).await?;
+                    self.top(top, payload, &mut publication.top).await?;
                 }
                 _ => {}
             }
+            publication.effect = offset + 1;
+            publication.top = None;
         }
         Ok(())
     }
