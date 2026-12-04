@@ -25,6 +25,7 @@ mod configuration;
 mod launch;
 mod metrics;
 pub(crate) struct Information {
+    pub network: ae_protocol::NetworkProfile,
     pub channel_services: crate::channels::application::Handle,
     pub channel_registry: Arc<crate::channels::registry::Hub>,
     pub channel_authentication: Arc<crate::channels::authentication::Bound>,

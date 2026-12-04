@@ -154,6 +154,7 @@ pub(super) fn integers_as_strings(value: &mut Value) {
 }
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum Operation {
+    Rosetta(super::rosetta::Operation),
     TokenSupply {
         height: Vec<u8>,
         v3: bool,
@@ -234,6 +235,19 @@ pub(super) enum Operation {
 pub(super) fn route(path: &str, config: &Config) -> Option<(bool, Operation)> {
     let enabled = |group: &str| config.groups.contains(group) || config.groups.contains("external");
     let segments = super::transport::path_segments(path)?;
+    if matches!(config.target, Target::Rosetta | Target::RosettaOffline) {
+        return super::rosetta::Operation::ALL
+            .into_iter()
+            .find(|op| {
+                op.path()
+                    .split('/')
+                    .skip(1)
+                    .map(str::as_bytes)
+                    .eq(segments.iter().map(Vec::as_slice))
+                    && op.tags().iter().any(|tag| config.groups.contains(tag))
+            })
+            .map(|op| (false, Operation::Rosetta(op)));
+    }
     let (version, suffix) = segments.split_first()?;
     let v3 = match version.as_slice() {
         b"v3" => true,

@@ -41,6 +41,8 @@ mod peers;
 mod pending_transactions;
 #[path = "http/post.rs"]
 mod post;
+#[path = "http/rosetta.rs"]
+mod rosetta;
 #[path = "http/settings.rs"]
 mod settings;
 #[path = "http/startup.rs"]

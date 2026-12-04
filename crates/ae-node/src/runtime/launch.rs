@@ -79,6 +79,7 @@ impl Prepared {
         };
         channel_services.set_configuration(self.2.clone());
         let information = Arc::new(Information {
+            network: self.configured().chain().settings().profile().clone(),
             channel_services: channel_services.handle(),
             channel_registry: Arc::new(crate::channels::registry::Hub::default()),
             channel_authentication: Arc::new(crate::channels::authentication::Bound::capture(

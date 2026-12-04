@@ -348,7 +348,8 @@ fn plan_routed_checked(
         "DELETE"
     } else if matches!(
         operation,
-        Operation::PostTransaction { .. }
+        Operation::Rosetta(_)
+            | Operation::PostTransaction { .. }
             | Operation::PostKeyBlock { .. }
             | Operation::DryRun { .. }
             | Operation::Construction { .. }
@@ -385,7 +386,8 @@ fn plan_routed_checked(
     }
     if matches!(
         operation,
-        Operation::PostTransaction { .. }
+        Operation::Rosetta(_)
+            | Operation::PostTransaction { .. }
             | Operation::PostKeyBlock { .. }
             | Operation::DryRun { .. }
             | Operation::Construction { .. }
@@ -435,6 +437,9 @@ pub(super) fn dispatch(
     result: Result<serde_json::Value, Response>,
 ) -> Response {
     match (plan, result) {
+        (Ok((Operation::Rosetta(op), _)), Ok(body)) => {
+            super::rosetta::finish(op, 200, body, Default::default())
+        }
         (Ok((Operation::TokenSupply { v3, .. }, strings)), result) => super::supply::finish(
             result.map(|b| Response::json(200, b)).unwrap_or_else(|r| r),
             v3,
@@ -723,6 +728,30 @@ async fn respond(
                     internal_update = reply.update;
                     post_credits = reply.credits;
                     rendered = Some(reply.response);
+                    Err(Response::unavailable(false))
+                }
+                Err(response) => Err(response),
+            }
+        }
+        Ok((Operation::Rosetta(operation), _)) => {
+            let request = super::rosetta::Request {
+                operation: *operation,
+                body: super::post::Body::Complete(Vec::new()),
+            };
+            match rosetta(
+                stream,
+                &headers,
+                input,
+                posts,
+                parent.clone(),
+                config,
+                (request, http11),
+            )
+            .await
+            {
+                Ok(reply) => {
+                    post_credits = Some(reply.credits);
+                    rendered = Some(reply.value);
                     Err(Response::unavailable(false))
                 }
                 Err(response) => Err(response),
@@ -1049,6 +1078,36 @@ async fn construct(
     request.body = body::read(stream, input, config).await?;
     tokio::select! {
         result = super::construction::service::submit(posts, reservation, parent, config, request) => result,
+        _ = input.monitor(stream, config.header_bytes) => Err(Response::empty(400)),
+    }
+}
+async fn rosetta(
+    stream: &mut Socket,
+    headers: &Headers,
+    input: &mut body::Input,
+    posts: &super::post::Service,
+    parent: runtime::Handle,
+    config: &Config,
+    options: (super::rosetta::Request, bool),
+) -> Result<ae_sync::blocking::Retained<Response>, Response> {
+    let (mut request, http11) = options;
+    let reservation = posts.reserve(config)?;
+    if http11
+        && headers
+            .get("expect")
+            .is_some_and(|e| e.eq_ignore_ascii_case("100-continue"))
+    {
+        tokio::time::timeout(
+            config.timeout,
+            stream.write_all(b"HTTP/1.1 100 Continue\r\n\r\n"),
+        )
+        .await
+        .map_err(|_| Response::empty(408))?
+        .map_err(|_| Response::empty(400))?;
+    }
+    request.body = body::read(stream, input, config).await?;
+    tokio::select! {
+        result = super::rosetta::submit(posts, reservation, parent, config, request) => result,
         _ = input.monitor(stream, config.header_bytes) => Err(Response::empty(400)),
     }
 }

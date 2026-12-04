@@ -1729,3 +1729,62 @@ fn operator_peer_count_is_v3_internal_without_debug_gate_and_keeps_preflight_ord
 
 #[path = "tests/pool_check.rs"]
 mod pool_check;
+
+#[test]
+fn rosetta_posts_preserve_original_routing_and_skip_debug_and_query_checks() {
+    use crate::http::{Target, rosetta};
+    let fixture: serde_json::Value = serde_json::from_str(include_str!(
+        "../../../tests/fixtures/erlang_http_routing_groups.json"
+    ))
+    .unwrap();
+    for row in fixture["rows"].as_array().unwrap() {
+        let target = match row["target"].as_str().unwrap() {
+            "rosetta" => Target::Rosetta,
+            "rosetta_offline" => Target::RosettaOffline,
+            _ => continue,
+        };
+        let config = Config {
+            target,
+            groups: row["groups"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|v| v.as_str().unwrap().into())
+                .collect(),
+            ..Default::default()
+        };
+        for operation in rosetta::Operation::ALL {
+            let expected = row["paths"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|v| v[0] == operation.path() && v[1] == "aehttp_api_handler");
+            let mut request = Request {
+                method: "POST".into(),
+                path: operation.path().into(),
+                query: "%zz&int-as-string=true&int-as-string=invalid".into(),
+                headers: [("content-type".into(), "application/json".into())].into(),
+            };
+            let result = plan_checked(&request, &config, || {
+                panic!("Rosetta never checks internal debug permission")
+            });
+            assert_eq!(result.is_ok(), expected, "{row} {operation:?}");
+            if !expected {
+                assert_eq!(result.unwrap_err().status, 404);
+                continue;
+            }
+            assert_eq!(result.unwrap(), (Operation::Rosetta(operation), false));
+            request.method = "GET".into();
+            let response = plan(&request, &config).unwrap_err();
+            assert_eq!(response.status, 405);
+            assert_eq!(response.headers["allow"], "POST");
+            request.method = "POST".into();
+            request
+                .headers
+                .insert("content-type".into(), "text/plain".into());
+            assert_eq!(plan(&request, &config).unwrap_err().status, 415);
+            request.headers.insert("accept".into(), "text/plain".into());
+            assert_eq!(plan(&request, &config).unwrap_err().status, 406);
+        }
+    }
+}

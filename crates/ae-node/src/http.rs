@@ -38,6 +38,7 @@ mod pending;
 mod pending_transactions;
 mod post;
 mod response;
+mod rosetta;
 mod settings;
 mod status;
 mod supply;

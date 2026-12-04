@@ -1,0 +1,2478 @@
+{
+  "endpoints": {
+    "networkList": {
+      "path": "/network/list",
+      "tags": [
+        "Network"
+      ],
+      "request_name": "MetadataRequest",
+      "request": [
+        {
+          "reference": "MetadataRequest"
+        }
+      ],
+      "responses": {
+        "200": [
+          {
+            "reference": "NetworkListResponse"
+          }
+        ]
+      }
+    },
+    "networkOptions": {
+      "path": "/network/options",
+      "tags": [
+        "Network"
+      ],
+      "request_name": "NetworkRequest",
+      "request": [
+        {
+          "reference": "NetworkRequest"
+        }
+      ],
+      "responses": {
+        "200": [
+          {
+            "reference": "NetworkOptionsResponse"
+          }
+        ]
+      }
+    },
+    "accountCoins": {
+      "path": "/account/coins",
+      "tags": [
+        "Account"
+      ],
+      "request_name": "AccountCoinsRequest",
+      "request": [
+        {
+          "reference": "AccountCoinsRequest"
+        }
+      ],
+      "responses": {
+        "200": [
+          {
+            "reference": "AccountCoinsResponse"
+          }
+        ]
+      }
+    },
+    "constructionDerive": {
+      "path": "/construction/derive",
+      "tags": [
+        "Construction"
+      ],
+      "request_name": "ConstructionDeriveRequest",
+      "request": [
+        {
+          "reference": "ConstructionDeriveRequest"
+        }
+      ],
+      "responses": {
+        "200": [
+          {
+            "reference": "ConstructionDeriveResponse"
+          }
+        ]
+      }
+    },
+    "constructionPreprocess": {
+      "path": "/construction/preprocess",
+      "tags": [
+        "Construction"
+      ],
+      "request_name": "ConstructionPreprocessRequest",
+      "request": [
+        {
+          "reference": "ConstructionPreprocessRequest"
+        }
+      ],
+      "responses": {
+        "200": [
+          {
+            "reference": "ConstructionPreprocessResponse"
+          }
+        ]
+      }
+    },
+    "constructionPayloads": {
+      "path": "/construction/payloads",
+      "tags": [
+        "Construction"
+      ],
+      "request_name": "ConstructionPayloadsRequest",
+      "request": [
+        {
+          "reference": "ConstructionPayloadsRequest"
+        }
+      ],
+      "responses": {
+        "200": [
+          {
+            "reference": "ConstructionPayloadsResponse"
+          }
+        ]
+      }
+    },
+    "constructionCombine": {
+      "path": "/construction/combine",
+      "tags": [
+        "Construction"
+      ],
+      "request_name": "ConstructionCombineRequest",
+      "request": [
+        {
+          "reference": "ConstructionCombineRequest"
+        }
+      ],
+      "responses": {
+        "200": [
+          {
+            "reference": "ConstructionCombineResponse"
+          }
+        ]
+      }
+    },
+    "constructionParse": {
+      "path": "/construction/parse",
+      "tags": [
+        "Construction"
+      ],
+      "request_name": "ConstructionParseRequest",
+      "request": [
+        {
+          "reference": "ConstructionParseRequest"
+        }
+      ],
+      "responses": {
+        "200": [
+          {
+            "reference": "ConstructionParseResponse"
+          }
+        ]
+      }
+    },
+    "constructionHash": {
+      "path": "/construction/hash",
+      "tags": [
+        "Construction"
+      ],
+      "request_name": "ConstructionHashRequest",
+      "request": [
+        {
+          "reference": "ConstructionHashRequest"
+        }
+      ],
+      "responses": {
+        "200": [
+          {
+            "reference": "TransactionIdentifierResponse"
+          }
+        ]
+      }
+    },
+    "call": {
+      "path": "/call",
+      "tags": [
+        "Call"
+      ],
+      "request_name": "CallRequest",
+      "request": [
+        {
+          "reference": "CallRequest"
+        }
+      ],
+      "responses": {
+        "200": [
+          {
+            "reference": "CallResponse"
+          }
+        ]
+      }
+    },
+    "eventsBlocks": {
+      "path": "/events/blocks",
+      "tags": [
+        "Events"
+      ],
+      "request_name": "EventsBlocksRequest",
+      "request": [
+        {
+          "reference": "EventsBlocksRequest"
+        }
+      ],
+      "responses": {
+        "200": [
+          {
+            "reference": "EventsBlocksResponse"
+          }
+        ]
+      }
+    },
+    "searchTransactions": {
+      "path": "/search/transactions",
+      "tags": [
+        "Search"
+      ],
+      "request_name": "SearchTransactionsRequest",
+      "request": [
+        {
+          "reference": "SearchTransactionsRequest"
+        }
+      ],
+      "responses": {
+        "200": [
+          {
+            "reference": "SearchTransactionsResponse"
+          }
+        ]
+      }
+    }
+  },
+  "definitions": {
+    "NetworkListResponse": [
+      {
+        "required": [
+          "network_identifiers"
+        ]
+      },
+      {
+        "type": "object"
+      },
+      {
+        "properties": [
+          [
+            "network_identifiers",
+            [
+              {
+                "type": "array"
+              },
+              {
+                "items": [
+                  {
+                    "reference": "NetworkIdentifier"
+                  }
+                ]
+              }
+            ]
+          ]
+        ]
+      }
+    ],
+    "NetworkIdentifier": [
+      {
+        "required": [
+          "blockchain",
+          "network"
+        ]
+      },
+      {
+        "type": "object"
+      },
+      {
+        "properties": [
+          [
+            "blockchain",
+            [
+              {
+                "type": "string"
+              }
+            ]
+          ],
+          [
+            "network",
+            [
+              {
+                "type": "string"
+              }
+            ]
+          ],
+          [
+            "sub_network_identifier",
+            [
+              {
+                "reference": "SubNetworkIdentifier"
+              }
+            ]
+          ]
+        ]
+      }
+    ],
+    "SubNetworkIdentifier": [
+      {
+        "required": [
+          "network"
+        ]
+      },
+      {
+        "type": "object"
+      },
+      {
+        "properties": [
+          [
+            "network",
+            [
+              {
+                "type": "string"
+              }
+            ]
+          ],
+          [
+            "metadata",
+            [
+              {
+                "type": "object"
+              }
+            ]
+          ]
+        ]
+      }
+    ],
+    "MetadataRequest": [
+      {
+        "type": "object"
+      },
+      {
+        "properties": [
+          [
+            "metadata",
+            [
+              {
+                "type": "object"
+              }
+            ]
+          ]
+        ]
+      }
+    ],
+    "NetworkOptionsResponse": [
+      {
+        "required": [
+          "allow",
+          "version"
+        ]
+      },
+      {
+        "type": "object"
+      },
+      {
+        "properties": [
+          [
+            "version",
+            [
+              {
+                "reference": "Version"
+              }
+            ]
+          ],
+          [
+            "allow",
+            [
+              {
+                "reference": "Allow"
+              }
+            ]
+          ]
+        ]
+      }
+    ],
+    "Version": [
+      {
+        "required": [
+          "node_version",
+          "rosetta_version"
+        ]
+      },
+      {
+        "type": "object"
+      },
+      {
+        "properties": [
+          [
+            "rosetta_version",
+            [
+              {
+                "type": "string"
+              }
+            ]
+          ],
+          [
+            "node_version",
+            [
+              {
+                "type": "string"
+              }
+            ]
+          ],
+          [
+            "middleware_version",
+            [
+              {
+                "type": "string"
+              }
+            ]
+          ],
+          [
+            "metadata",
+            [
+              {
+                "type": "object"
+              }
+            ]
+          ]
+        ]
+      }
+    ],
+    "Allow": [
+      {
+        "required": [
+          "balance_exemptions",
+          "call_methods",
+          "errors",
+          "historical_balance_lookup",
+          "mempool_coins",
+          "operation_statuses",
+          "operation_types"
+        ]
+      },
+      {
+        "type": "object"
+      },
+      {
+        "properties": [
+          [
+            "operation_statuses",
+            [
+              {
+                "type": "array"
+              },
+              {
+                "items": [
+                  {
+                    "reference": "OperationStatus"
+                  }
+                ]
+              }
+            ]
+          ],
+          [
+            "operation_types",
+            [
+              {
+                "type": "array"
+              },
+              {
+                "items": [
+                  {
+                    "type": "string"
+                  }
+                ]
+              }
+            ]
+          ],
+          [
+            "errors",
+            [
+              {
+                "type": "array"
+              },
+              {
+                "items": [
+                  {
+                    "reference": "Error"
+                  }
+                ]
+              }
+            ]
+          ],
+          [
+            "historical_balance_lookup",
+            [
+              {
+                "type": "boolean"
+              }
+            ]
+          ],
+          [
+            "timestamp_start_index",
+            [
+              {
+                "minimum": "0"
+              },
+              {
+                "type": "integer"
+              }
+            ]
+          ],
+          [
+            "call_methods",
+            [
+              {
+                "type": "array"
+              },
+              {
+                "items": [
+                  {
+                    "type": "string"
+                  }
+                ]
+              }
+            ]
+          ],
+          [
+            "balance_exemptions",
+            [
+              {
+                "type": "array"
+              },
+              {
+                "items": [
+                  {
+                    "reference": "BalanceExemption"
+                  }
+                ]
+              }
+            ]
+          ],
+          [
+            "mempool_coins",
+            [
+              {
+                "type": "boolean"
+              }
+            ]
+          ],
+          [
+            "block_hash_case",
+            [
+              {
+                "type": "string"
+              },
+              {
+                "enum": [
+                  "upper_case",
+                  "lower_case",
+                  "case_sensitive",
+                  null
+                ]
+              }
+            ]
+          ],
+          [
+            "transaction_hash_case",
+            [
+              {
+                "reference": "Allow/properties/block_hash_case"
+              }
+            ]
+          ]
+        ]
+      }
+    ],
+    "OperationStatus": [
+      {
+        "required": [
+          "status",
+          "successful"
+        ]
+      },
+      {
+        "type": "object"
+      },
+      {
+        "properties": [
+          [
+            "status",
+            [
+              {
+                "type": "string"
+              }
+            ]
+          ],
+          [
+            "successful",
+            [
+              {
+                "type": "boolean"
+              }
+            ]
+          ]
+        ]
+      }
+    ],
+    "Error": [
+      {
+        "required": [
+          "code",
+          "message",
+          "retriable"
+        ]
+      },
+      {
+        "type": "object"
+      },
+      {
+        "properties": [
+          [
+            "code",
+            [
+              {
+                "minimum": "0"
+              },
+              {
+                "type": "integer"
+              }
+            ]
+          ],
+          [
+            "message",
+            [
+              {
+                "type": "string"
+              }
+            ]
+          ],
+          [
+            "description",
+            [
+              {
+                "type": "string"
+              }
+            ]
+          ],
+          [
+            "retriable",
+            [
+              {
+                "type": "boolean"
+              }
+            ]
+          ],
+          [
+            "details",
+            [
+              {
+                "type": "object"
+              }
+            ]
+          ]
+        ]
+      }
+    ],
+    "BalanceExemption": [
+      {
+        "type": "object"
+      },
+      {
+        "properties": [
+          [
+            "sub_account_address",
+            [
+              {
+                "type": "string"
+              }
+            ]
+          ],
+          [
+            "currency",
+            [
+              {
+                "reference": "Currency"
+              }
+            ]
+          ],
+          [
+            "exemption_type",
+            [
+              {
+                "reference": "ExemptionType"
+              }
+            ]
+          ]
+        ]
+      }
+    ],
+    "Currency": [
+      {
+        "required": [
+          "decimals",
+          "symbol"
+        ]
+      },
+      {
+        "type": "object"
+      },
+      {
+        "properties": [
+          [
+            "symbol",
+            [
+              {
+                "type": "string"
+              }
+            ]
+          ],
+          [
+            "decimals",
+            [
+              {
+                "minimum": "0"
+              },
+              {
+                "type": "integer"
+              }
+            ]
+          ],
+          [
+            "metadata",
+            [
+              {
+                "type": "object"
+              }
+            ]
+          ]
+        ]
+      }
+    ],
+    "ExemptionType": [
+      {
+        "type": "string"
+      },
+      {
+        "enum": [
+          "greater_or_equal",
+          "less_or_equal",
+          "dynamic"
+        ]
+      }
+    ],
+    "Allow/properties/block_hash_case": [
+      {
+        "type": "string"
+      },
+      {
+        "enum": [
+          "upper_case",
+          "lower_case",
+          "case_sensitive",
+          null
+        ]
+      }
+    ],
+    "NetworkRequest": [
+      {
+        "required": [
+          "network_identifier"
+        ]
+      },
+      {
+        "type": "object"
+      },
+      {
+        "properties": [
+          [
+            "network_identifier",
+            [
+              {
+                "reference": "NetworkIdentifier"
+              }
+            ]
+          ],
+          [
+            "metadata",
+            [
+              {
+                "type": "object"
+              }
+            ]
+          ]
+        ]
+      }
+    ],
+    "AccountCoinsResponse": [
+      {
+        "required": [
+          "block_identifier",
+          "coins"
+        ]
+      },
+      {
+        "type": "object"
+      },
+      {
+        "properties": [
+          [
+            "block_identifier",
+            [
+              {
+                "reference": "BlockIdentifier"
+              }
+            ]
+          ],
+          [
+            "coins",
+            [
+              {
+                "type": "array"
+              },
+              {
+                "items": [
+                  {
+                    "reference": "Coin"
+                  }
+                ]
+              }
+            ]
+          ],
+          [
+            "metadata",
+            [
+              {
+                "type": "object"
+              }
+            ]
+          ]
+        ]
+      }
+    ],
+    "BlockIdentifier": [
+      {
+        "required": [
+          "hash",
+          "index"
+        ]
+      },
+      {
+        "type": "object"
+      },
+      {
+        "properties": [
+          [
+            "index",
+            [
+              {
+                "type": "integer"
+              }
+            ]
+          ],
+          [
+            "hash",
+            [
+              {
+                "type": "string"
+              }
+            ]
+          ]
+        ]
+      }
+    ],
+    "Coin": [
+      {
+        "required": [
+          "amount",
+          "coin_identifier"
+        ]
+      },
+      {
+        "type": "object"
+      },
+      {
+        "properties": [
+          [
+            "coin_identifier",
+            [
+              {
+                "reference": "CoinIdentifier"
+              }
+            ]
+          ],
+          [
+            "amount",
+            [
+              {
+                "reference": "Amount"
+              }
+            ]
+          ]
+        ]
+      }
+    ],
+    "CoinIdentifier": [
+      {
+        "required": [
+          "identifier"
+        ]
+      },
+      {
+        "type": "object"
+      },
+      {
+        "properties": [
+          [
+            "identifier",
+            [
+              {
+                "type": "string"
+              }
+            ]
+          ]
+        ]
+      }
+    ],
+    "Amount": [
+      {
+        "required": [
+          "currency",
+          "value"
+        ]
+      },
+      {
+        "type": "object"
+      },
+      {
+        "properties": [
+          [
+            "value",
+            [
+              {
+                "type": "string"
+              }
+            ]
+          ],
+          [
+            "currency",
+            [
+              {
+                "reference": "Currency"
+              }
+            ]
+          ],
+          [
+            "metadata",
+            [
+              {
+                "type": "object"
+              }
+            ]
+          ]
+        ]
+      }
+    ],
+    "AccountCoinsRequest": [
+      {
+        "required": [
+          "account_identifier",
+          "include_mempool",
+          "network_identifier"
+        ]
+      },
+      {
+        "type": "object"
+      },
+      {
+        "properties": [
+          [
+            "network_identifier",
+            [
+              {
+                "reference": "NetworkIdentifier"
+              }
+            ]
+          ],
+          [
+            "account_identifier",
+            [
+              {
+                "reference": "AccountIdentifier"
+              }
+            ]
+          ],
+          [
+            "include_mempool",
+            [
+              {
+                "type": "boolean"
+              }
+            ]
+          ],
+          [
+            "currencies",
+            [
+              {
+                "type": "array"
+              },
+              {
+                "items": [
+                  {
+                    "reference": "Currency"
+                  }
+                ]
+              }
+            ]
+          ]
+        ]
+      }
+    ],
+    "AccountIdentifier": [
+      {
+        "required": [
+          "address"
+        ]
+      },
+      {
+        "type": "object"
+      },
+      {
+        "properties": [
+          [
+            "address",
+            [
+              {
+                "type": "string"
+              }
+            ]
+          ],
+          [
+            "sub_account",
+            [
+              {
+                "reference": "SubAccountIdentifier"
+              }
+            ]
+          ],
+          [
+            "metadata",
+            [
+              {
+                "type": "object"
+              }
+            ]
+          ]
+        ]
+      }
+    ],
+    "SubAccountIdentifier": [
+      {
+        "required": [
+          "address"
+        ]
+      },
+      {
+        "type": "object"
+      },
+      {
+        "properties": [
+          [
+            "address",
+            [
+              {
+                "type": "string"
+              }
+            ]
+          ],
+          [
+            "metadata",
+            [
+              {
+                "type": "object"
+              }
+            ]
+          ]
+        ]
+      }
+    ],
+    "ConstructionDeriveResponse": [
+      {
+        "type": "object"
+      },
+      {
+        "properties": [
+          [
+            "address",
+            [
+              {
+                "type": "string"
+              }
+            ]
+          ],
+          [
+            "account_identifier",
+            [
+              {
+                "reference": "AccountIdentifier"
+              }
+            ]
+          ],
+          [
+            "metadata",
+            [
+              {
+                "type": "object"
+              }
+            ]
+          ]
+        ]
+      }
+    ],
+    "ConstructionDeriveRequest": [
+      {
+        "required": [
+          "network_identifier",
+          "public_key"
+        ]
+      },
+      {
+        "type": "object"
+      },
+      {
+        "properties": [
+          [
+            "network_identifier",
+            [
+              {
+                "reference": "NetworkIdentifier"
+              }
+            ]
+          ],
+          [
+            "public_key",
+            [
+              {
+                "reference": "PublicKey"
+              }
+            ]
+          ],
+          [
+            "metadata",
+            [
+              {
+                "type": "object"
+              }
+            ]
+          ]
+        ]
+      }
+    ],
+    "PublicKey": [
+      {
+        "required": [
+          "curve_type",
+          "hex_bytes"
+        ]
+      },
+      {
+        "type": "object"
+      },
+      {
+        "properties": [
+          [
+            "hex_bytes",
+            [
+              {
+                "type": "string"
+              }
+            ]
+          ],
+          [
+            "curve_type",
+            [
+              {
+                "reference": "CurveType"
+              }
+            ]
+          ]
+        ]
+      }
+    ],
+    "CurveType": [
+      {
+        "type": "string"
+      },
+      {
+        "enum": [
+          "secp256k1",
+          "secp256r1",
+          "edwards25519",
+          "tweedle"
+        ]
+      }
+    ],
+    "ConstructionPreprocessResponse": [
+      {
+        "type": "object"
+      },
+      {
+        "properties": [
+          [
+            "options",
+            [
+              {
+                "type": "object"
+              }
+            ]
+          ],
+          [
+            "required_public_keys",
+            [
+              {
+                "type": "array"
+              },
+              {
+                "items": [
+                  {
+                    "reference": "AccountIdentifier"
+                  }
+                ]
+              }
+            ]
+          ]
+        ]
+      }
+    ],
+    "ConstructionPreprocessRequest": [
+      {
+        "required": [
+          "network_identifier",
+          "operations"
+        ]
+      },
+      {
+        "type": "object"
+      },
+      {
+        "properties": [
+          [
+            "network_identifier",
+            [
+              {
+                "reference": "NetworkIdentifier"
+              }
+            ]
+          ],
+          [
+            "operations",
+            [
+              {
+                "type": "array"
+              },
+              {
+                "items": [
+                  {
+                    "reference": "Operation"
+                  }
+                ]
+              }
+            ]
+          ],
+          [
+            "metadata",
+            [
+              {
+                "type": "object"
+              }
+            ]
+          ],
+          [
+            "max_fee",
+            [
+              {
+                "type": "array"
+              },
+              {
+                "items": [
+                  {
+                    "reference": "Amount"
+                  }
+                ]
+              }
+            ]
+          ],
+          [
+            "suggested_fee_multiplier",
+            [
+              {
+                "minimum": "0"
+              },
+              {
+                "type": "number"
+              }
+            ]
+          ]
+        ]
+      }
+    ],
+    "Operation": [
+      {
+        "required": [
+          "operation_identifier",
+          "type"
+        ]
+      },
+      {
+        "type": "object"
+      },
+      {
+        "properties": [
+          [
+            "operation_identifier",
+            [
+              {
+                "reference": "OperationIdentifier"
+              }
+            ]
+          ],
+          [
+            "related_operations",
+            [
+              {
+                "type": "array"
+              },
+              {
+                "items": [
+                  {
+                    "reference": "OperationIdentifier"
+                  }
+                ]
+              }
+            ]
+          ],
+          [
+            "type",
+            [
+              {
+                "type": "string"
+              }
+            ]
+          ],
+          [
+            "status",
+            [
+              {
+                "type": "string"
+              }
+            ]
+          ],
+          [
+            "account",
+            [
+              {
+                "reference": "AccountIdentifier"
+              }
+            ]
+          ],
+          [
+            "amount",
+            [
+              {
+                "reference": "Amount"
+              }
+            ]
+          ],
+          [
+            "coin_change",
+            [
+              {
+                "reference": "CoinChange"
+              }
+            ]
+          ],
+          [
+            "metadata",
+            [
+              {
+                "type": "object"
+              }
+            ]
+          ]
+        ]
+      }
+    ],
+    "OperationIdentifier": [
+      {
+        "required": [
+          "index"
+        ]
+      },
+      {
+        "type": "object"
+      },
+      {
+        "properties": [
+          [
+            "index",
+            [
+              {
+                "minimum": "0"
+              },
+              {
+                "type": "integer"
+              }
+            ]
+          ],
+          [
+            "network_index",
+            [
+              {
+                "minimum": "0"
+              },
+              {
+                "type": "integer"
+              }
+            ]
+          ]
+        ]
+      }
+    ],
+    "CoinChange": [
+      {
+        "required": [
+          "coin_action",
+          "coin_identifier"
+        ]
+      },
+      {
+        "type": "object"
+      },
+      {
+        "properties": [
+          [
+            "coin_identifier",
+            [
+              {
+                "reference": "CoinIdentifier"
+              }
+            ]
+          ],
+          [
+            "coin_action",
+            [
+              {
+                "reference": "CoinAction"
+              }
+            ]
+          ]
+        ]
+      }
+    ],
+    "CoinAction": [
+      {
+        "type": "string"
+      },
+      {
+        "enum": [
+          "coin_created",
+          "coin_spent"
+        ]
+      }
+    ],
+    "ConstructionPayloadsResponse": [
+      {
+        "required": [
+          "payloads",
+          "unsigned_transaction"
+        ]
+      },
+      {
+        "type": "object"
+      },
+      {
+        "properties": [
+          [
+            "unsigned_transaction",
+            [
+              {
+                "type": "string"
+              }
+            ]
+          ],
+          [
+            "payloads",
+            [
+              {
+                "type": "array"
+              },
+              {
+                "items": [
+                  {
+                    "reference": "SigningPayload"
+                  }
+                ]
+              }
+            ]
+          ]
+        ]
+      }
+    ],
+    "SigningPayload": [
+      {
+        "required": [
+          "hex_bytes"
+        ]
+      },
+      {
+        "type": "object"
+      },
+      {
+        "properties": [
+          [
+            "address",
+            [
+              {
+                "type": "string"
+              }
+            ]
+          ],
+          [
+            "account_identifier",
+            [
+              {
+                "reference": "AccountIdentifier"
+              }
+            ]
+          ],
+          [
+            "hex_bytes",
+            [
+              {
+                "type": "string"
+              }
+            ]
+          ],
+          [
+            "signature_type",
+            [
+              {
+                "reference": "SignatureType"
+              }
+            ]
+          ]
+        ]
+      }
+    ],
+    "SignatureType": [
+      {
+        "type": "string"
+      },
+      {
+        "enum": [
+          "ecdsa",
+          "ecdsa_recovery",
+          "ed25519",
+          "schnorr_1",
+          "schnorr_poseidon"
+        ]
+      }
+    ],
+    "ConstructionPayloadsRequest": [
+      {
+        "required": [
+          "network_identifier",
+          "operations"
+        ]
+      },
+      {
+        "type": "object"
+      },
+      {
+        "properties": [
+          [
+            "network_identifier",
+            [
+              {
+                "reference": "NetworkIdentifier"
+              }
+            ]
+          ],
+          [
+            "operations",
+            [
+              {
+                "type": "array"
+              },
+              {
+                "items": [
+                  {
+                    "reference": "Operation"
+                  }
+                ]
+              }
+            ]
+          ],
+          [
+            "metadata",
+            [
+              {
+                "type": "object"
+              }
+            ]
+          ],
+          [
+            "public_keys",
+            [
+              {
+                "type": "array"
+              },
+              {
+                "items": [
+                  {
+                    "reference": "PublicKey"
+                  }
+                ]
+              }
+            ]
+          ]
+        ]
+      }
+    ],
+    "ConstructionCombineResponse": [
+      {
+        "required": [
+          "signed_transaction"
+        ]
+      },
+      {
+        "type": "object"
+      },
+      {
+        "properties": [
+          [
+            "signed_transaction",
+            [
+              {
+                "type": "string"
+              }
+            ]
+          ]
+        ]
+      }
+    ],
+    "ConstructionCombineRequest": [
+      {
+        "required": [
+          "network_identifier",
+          "signatures",
+          "unsigned_transaction"
+        ]
+      },
+      {
+        "type": "object"
+      },
+      {
+        "properties": [
+          [
+            "network_identifier",
+            [
+              {
+                "reference": "NetworkIdentifier"
+              }
+            ]
+          ],
+          [
+            "unsigned_transaction",
+            [
+              {
+                "type": "string"
+              }
+            ]
+          ],
+          [
+            "signatures",
+            [
+              {
+                "type": "array"
+              },
+              {
+                "items": [
+                  {
+                    "reference": "Signature"
+                  }
+                ]
+              }
+            ]
+          ]
+        ]
+      }
+    ],
+    "Signature": [
+      {
+        "required": [
+          "hex_bytes",
+          "public_key",
+          "signature_type",
+          "signing_payload"
+        ]
+      },
+      {
+        "type": "object"
+      },
+      {
+        "properties": [
+          [
+            "signing_payload",
+            [
+              {
+                "reference": "SigningPayload"
+              }
+            ]
+          ],
+          [
+            "public_key",
+            [
+              {
+                "reference": "PublicKey"
+              }
+            ]
+          ],
+          [
+            "signature_type",
+            [
+              {
+                "reference": "SignatureType"
+              }
+            ]
+          ],
+          [
+            "hex_bytes",
+            [
+              {
+                "type": "string"
+              }
+            ]
+          ]
+        ]
+      }
+    ],
+    "ConstructionParseResponse": [
+      {
+        "required": [
+          "operations"
+        ]
+      },
+      {
+        "type": "object"
+      },
+      {
+        "properties": [
+          [
+            "operations",
+            [
+              {
+                "type": "array"
+              },
+              {
+                "items": [
+                  {
+                    "reference": "Operation"
+                  }
+                ]
+              }
+            ]
+          ],
+          [
+            "signers",
+            [
+              {
+                "type": "array"
+              },
+              {
+                "items": [
+                  {
+                    "type": "string"
+                  }
+                ]
+              }
+            ]
+          ],
+          [
+            "account_identifier_signers",
+            [
+              {
+                "type": "array"
+              },
+              {
+                "items": [
+                  {
+                    "reference": "AccountIdentifier"
+                  }
+                ]
+              }
+            ]
+          ],
+          [
+            "metadata",
+            [
+              {
+                "type": "object"
+              }
+            ]
+          ]
+        ]
+      }
+    ],
+    "ConstructionParseRequest": [
+      {
+        "required": [
+          "network_identifier",
+          "signed",
+          "transaction"
+        ]
+      },
+      {
+        "type": "object"
+      },
+      {
+        "properties": [
+          [
+            "network_identifier",
+            [
+              {
+                "reference": "NetworkIdentifier"
+              }
+            ]
+          ],
+          [
+            "signed",
+            [
+              {
+                "type": "boolean"
+              }
+            ]
+          ],
+          [
+            "transaction",
+            [
+              {
+                "type": "string"
+              }
+            ]
+          ]
+        ]
+      }
+    ],
+    "TransactionIdentifierResponse": [
+      {
+        "required": [
+          "transaction_identifier"
+        ]
+      },
+      {
+        "type": "object"
+      },
+      {
+        "properties": [
+          [
+            "transaction_identifier",
+            [
+              {
+                "reference": "TransactionIdentifier"
+              }
+            ]
+          ],
+          [
+            "metadata",
+            [
+              {
+                "type": "object"
+              }
+            ]
+          ]
+        ]
+      }
+    ],
+    "TransactionIdentifier": [
+      {
+        "required": [
+          "hash"
+        ]
+      },
+      {
+        "type": "object"
+      },
+      {
+        "properties": [
+          [
+            "hash",
+            [
+              {
+                "type": "string"
+              }
+            ]
+          ]
+        ]
+      }
+    ],
+    "ConstructionHashRequest": [
+      {
+        "required": [
+          "network_identifier",
+          "signed_transaction"
+        ]
+      },
+      {
+        "type": "object"
+      },
+      {
+        "properties": [
+          [
+            "network_identifier",
+            [
+              {
+                "reference": "NetworkIdentifier"
+              }
+            ]
+          ],
+          [
+            "signed_transaction",
+            [
+              {
+                "type": "string"
+              }
+            ]
+          ]
+        ]
+      }
+    ],
+    "CallResponse": [
+      {
+        "required": [
+          "idempotent",
+          "result"
+        ]
+      },
+      {
+        "type": "object"
+      },
+      {
+        "properties": [
+          [
+            "result",
+            [
+              {
+                "type": "object"
+              }
+            ]
+          ],
+          [
+            "idempotent",
+            [
+              {
+                "type": "boolean"
+              }
+            ]
+          ]
+        ]
+      }
+    ],
+    "CallRequest": [
+      {
+        "required": [
+          "method",
+          "network_identifier",
+          "parameters"
+        ]
+      },
+      {
+        "type": "object"
+      },
+      {
+        "properties": [
+          [
+            "network_identifier",
+            [
+              {
+                "reference": "NetworkIdentifier"
+              }
+            ]
+          ],
+          [
+            "method",
+            [
+              {
+                "type": "string"
+              }
+            ]
+          ],
+          [
+            "parameters",
+            [
+              {
+                "type": "object"
+              }
+            ]
+          ]
+        ]
+      }
+    ],
+    "EventsBlocksResponse": [
+      {
+        "required": [
+          "events",
+          "max_sequence"
+        ]
+      },
+      {
+        "type": "object"
+      },
+      {
+        "properties": [
+          [
+            "max_sequence",
+            [
+              {
+                "minimum": "0"
+              },
+              {
+                "type": "integer"
+              }
+            ]
+          ],
+          [
+            "events",
+            [
+              {
+                "type": "array"
+              },
+              {
+                "items": [
+                  {
+                    "reference": "BlockEvent"
+                  }
+                ]
+              }
+            ]
+          ]
+        ]
+      }
+    ],
+    "BlockEvent": [
+      {
+        "required": [
+          "block_identifier",
+          "sequence",
+          "type"
+        ]
+      },
+      {
+        "type": "object"
+      },
+      {
+        "properties": [
+          [
+            "sequence",
+            [
+              {
+                "minimum": "0"
+              },
+              {
+                "type": "integer"
+              }
+            ]
+          ],
+          [
+            "block_identifier",
+            [
+              {
+                "reference": "BlockIdentifier"
+              }
+            ]
+          ],
+          [
+            "type",
+            [
+              {
+                "reference": "BlockEventType"
+              }
+            ]
+          ]
+        ]
+      }
+    ],
+    "BlockEventType": [
+      {
+        "type": "string"
+      },
+      {
+        "enum": [
+          "block_added",
+          "block_removed"
+        ]
+      }
+    ],
+    "EventsBlocksRequest": [
+      {
+        "required": [
+          "network_identifier"
+        ]
+      },
+      {
+        "type": "object"
+      },
+      {
+        "properties": [
+          [
+            "network_identifier",
+            [
+              {
+                "reference": "NetworkIdentifier"
+              }
+            ]
+          ],
+          [
+            "offset",
+            [
+              {
+                "minimum": "0"
+              },
+              {
+                "type": "integer"
+              }
+            ]
+          ],
+          [
+            "limit",
+            [
+              {
+                "minimum": "0"
+              },
+              {
+                "type": "integer"
+              }
+            ]
+          ]
+        ]
+      }
+    ],
+    "SearchTransactionsResponse": [
+      {
+        "required": [
+          "total_count",
+          "transactions"
+        ]
+      },
+      {
+        "type": "object"
+      },
+      {
+        "properties": [
+          [
+            "transactions",
+            [
+              {
+                "type": "array"
+              },
+              {
+                "items": [
+                  {
+                    "reference": "BlockTransaction"
+                  }
+                ]
+              }
+            ]
+          ],
+          [
+            "total_count",
+            [
+              {
+                "minimum": "0"
+              },
+              {
+                "type": "integer"
+              }
+            ]
+          ],
+          [
+            "next_offset",
+            [
+              {
+                "minimum": "0"
+              },
+              {
+                "type": "integer"
+              }
+            ]
+          ]
+        ]
+      }
+    ],
+    "BlockTransaction": [
+      {
+        "required": [
+          "block_identifier",
+          "transaction"
+        ]
+      },
+      {
+        "type": "object"
+      },
+      {
+        "properties": [
+          [
+            "block_identifier",
+            [
+              {
+                "reference": "BlockIdentifier"
+              }
+            ]
+          ],
+          [
+            "transaction",
+            [
+              {
+                "reference": "Transaction"
+              }
+            ]
+          ]
+        ]
+      }
+    ],
+    "Transaction": [
+      {
+        "required": [
+          "operations",
+          "transaction_identifier"
+        ]
+      },
+      {
+        "type": "object"
+      },
+      {
+        "properties": [
+          [
+            "transaction_identifier",
+            [
+              {
+                "reference": "TransactionIdentifier"
+              }
+            ]
+          ],
+          [
+            "operations",
+            [
+              {
+                "type": "array"
+              },
+              {
+                "items": [
+                  {
+                    "reference": "Operation"
+                  }
+                ]
+              }
+            ]
+          ],
+          [
+            "related_transactions",
+            [
+              {
+                "type": "array"
+              },
+              {
+                "items": [
+                  {
+                    "reference": "RelatedTransaction"
+                  }
+                ]
+              }
+            ]
+          ],
+          [
+            "metadata",
+            [
+              {
+                "type": "object"
+              }
+            ]
+          ]
+        ]
+      }
+    ],
+    "RelatedTransaction": [
+      {
+        "required": [
+          "direction",
+          "transaction_identifier"
+        ]
+      },
+      {
+        "type": "object"
+      },
+      {
+        "properties": [
+          [
+            "network_identifier",
+            [
+              {
+                "reference": "NetworkIdentifier"
+              }
+            ]
+          ],
+          [
+            "transaction_identifier",
+            [
+              {
+                "reference": "TransactionIdentifier"
+              }
+            ]
+          ],
+          [
+            "direction",
+            [
+              {
+                "reference": "Direction"
+              }
+            ]
+          ]
+        ]
+      }
+    ],
+    "Direction": [
+      {
+        "type": "string"
+      },
+      {
+        "enum": [
+          "forward",
+          "backward"
+        ]
+      }
+    ],
+    "SearchTransactionsRequest": [
+      {
+        "required": [
+          "network_identifier"
+        ]
+      },
+      {
+        "type": "object"
+      },
+      {
+        "properties": [
+          [
+            "network_identifier",
+            [
+              {
+                "reference": "NetworkIdentifier"
+              }
+            ]
+          ],
+          [
+            "operator",
+            [
+              {
+                "reference": "Operator"
+              }
+            ]
+          ],
+          [
+            "max_block",
+            [
+              {
+                "minimum": "0"
+              },
+              {
+                "type": "integer"
+              }
+            ]
+          ],
+          [
+            "offset",
+            [
+              {
+                "minimum": "0"
+              },
+              {
+                "type": "integer"
+              }
+            ]
+          ],
+          [
+            "limit",
+            [
+              {
+                "minimum": "0"
+              },
+              {
+                "type": "integer"
+              }
+            ]
+          ],
+          [
+            "transaction_identifier",
+            [
+              {
+                "reference": "TransactionIdentifier"
+              }
+            ]
+          ],
+          [
+            "account_identifier",
+            [
+              {
+                "reference": "AccountIdentifier"
+              }
+            ]
+          ],
+          [
+            "coin_identifier",
+            [
+              {
+                "reference": "CoinIdentifier"
+              }
+            ]
+          ],
+          [
+            "currency",
+            [
+              {
+                "reference": "Currency"
+              }
+            ]
+          ],
+          [
+            "status",
+            [
+              {
+                "type": "string"
+              }
+            ]
+          ],
+          [
+            "type",
+            [
+              {
+                "type": "string"
+              }
+            ]
+          ],
+          [
+            "address",
+            [
+              {
+                "type": "string"
+              }
+            ]
+          ],
+          [
+            "success",
+            [
+              {
+                "type": "boolean"
+              }
+            ]
+          ]
+        ]
+      }
+    ],
+    "Operator": [
+      {
+        "type": "string"
+      },
+      {
+        "enum": [
+          "or",
+          "and"
+        ]
+      }
+    ]
+  }
+}

@@ -5,6 +5,7 @@ pub use super::super::json::{Body, Error};
 use super::super::{json as body_json, model, response, transport};
 use super::Operation;
 use num_bigint::BigInt;
+use num_traits::FromPrimitive;
 use serde_json::{Value, json};
 use std::{collections::BTreeMap, sync::LazyLock};
 #[cfg(test)]
@@ -68,7 +69,7 @@ struct Models {
     v2: Catalog,
     v3: Catalog,
 }
-struct Catalog {
+pub(in crate::http) struct Catalog {
     endpoints: BTreeMap<String, Specification>,
     definitions: BTreeMap<String, Schema>,
 }
@@ -150,7 +151,17 @@ fn schema(value: &Value) -> Schema {
         .collect()
 }
 impl Catalog {
-    fn parse(value: &Value) -> Self {
+    pub(in crate::http) fn path(&self, id: &str) -> &str {
+        &self.endpoints[id].path
+    }
+    pub(in crate::http) fn tags(&self, id: &str) -> &[String] {
+        &self.endpoints[id].tags
+    }
+    #[cfg(test)]
+    pub(in crate::http) fn request_name(&self, id: &str) -> &str {
+        &self.endpoints[id].request_name
+    }
+    pub(in crate::http) fn parse(value: &Value) -> Self {
         Self {
             definitions: value["definitions"]
                 .as_object()
@@ -221,7 +232,7 @@ pub(in crate::http) fn key_block_request(
         limits,
     )
 }
-fn request_from(
+pub(in crate::http) fn request_from(
     catalog: &Catalog,
     id: &str,
     body: Body<'_>,
@@ -266,7 +277,7 @@ pub(in crate::http) fn key_block_response(
         limits,
     )
 }
-fn render_from(
+pub(in crate::http) fn render_from(
     catalog: &Catalog,
     id: &str,
     code: u16,
@@ -415,13 +426,25 @@ impl<'a> Evaluator<'a> {
                 Rule::Minimum(bound) | Rule::Maximum(bound) => {
                     if let Some(n) = value.as_number() {
                         self.charge(n.as_str().len().checked_mul(4).ok_or(Error::Capacity)?)?;
-                        let n = n
-                            .as_str()
-                            .parse::<BigInt>()
-                            .map_err(|_| Error::Stream(500))?;
                         let b = bound.parse::<BigInt>().expect("bundled integer bound");
-                        if (matches!(rule, Rule::Minimum(_)) && n < b)
-                            || (matches!(rule, Rule::Maximum(_)) && n > b)
+                        // Jesse evaluates keywords in schema order. A float can
+                        // reach a numeric bound before an integer type check.
+                        // Compare its exact integral part without rounding the
+                        // arbitrary-precision schema bound through f64.
+                        let ordering = if let Ok(integer) = n.as_str().parse::<BigInt>() {
+                            integer.cmp(&b)
+                        } else {
+                            let float = n
+                                .as_f64()
+                                .filter(|v| v.is_finite())
+                                .ok_or(Error::Stream(500))?;
+                            let integer = BigInt::from_f64(float).ok_or(Error::Stream(500))?;
+                            integer.cmp(&b).then_with(|| {
+                                float.fract().partial_cmp(&0.0).expect("finite JSON number")
+                            })
+                        };
+                        if (matches!(rule, Rule::Minimum(_)) && ordering.is_lt())
+                            || (matches!(rule, Rule::Maximum(_)) && ordering.is_gt())
                         {
                             return Err(self.invalid("not_in_range", value, path));
                         }
