@@ -17,6 +17,54 @@ fn role(value: &Value) -> Role {
     }
 }
 #[test]
+fn original_active_counter_excludes_pending_owners_counts_aliases_once_and_retires_on_drop() {
+    let fixture: Value = serde_json::from_str(include_str!(
+        "../../../tests/fixtures/erlang_http_channel_count.json"
+    ))
+    .unwrap();
+    let native = &fixture["counter"];
+    let hub = Arc::new(Hub::default());
+    let pending = hub.reserve(Role::Responder, commands()).unwrap();
+    let anonymous = hub.reserve(Role::Initiator, commands()).unwrap();
+    assert_eq!(native["missing"]["count"], hub.active().unwrap());
+    assert_eq!(native["empty"]["count"], hub.active().unwrap());
+    let mut owners = BTreeMap::<String, Registration>::new();
+    for row in native["rows"].as_array().unwrap() {
+        let name = row["owner"].as_str().unwrap();
+        let result = if row["operation"] == "stop" {
+            owners.remove(name);
+            "ok"
+        } else {
+            let registration = owners
+                .entry(name.into())
+                .or_insert_with(|| hub.reserve(role(&row["role"]), commands()).unwrap());
+            match registration.register(
+                key(row["channel"].as_u64().unwrap()),
+                key(row["account"].as_u64().unwrap()),
+            ) {
+                Ok(()) => "ok",
+                Err(Error::Duplicate) => {
+                    owners.remove(name);
+                    "badarg"
+                }
+                other => panic!("{other:?}"),
+            }
+        };
+        assert_eq!(result, row["result"], "{row}");
+        assert_eq!(
+            hub.active().unwrap(),
+            row["count"].as_u64().unwrap() as usize,
+            "{row}"
+        );
+        assert_eq!(row["body"], json!({"count":hub.active().unwrap()}));
+        assert_eq!(row["queue"], "http_read");
+    }
+    drop((pending, anonymous));
+    assert_eq!(hub.active().unwrap(), 0);
+    hub.close();
+    assert_eq!(hub.active(), Err(Error::Closed));
+}
+#[test]
 fn original_gproc_aliases_role_account_collisions_and_process_cleanup_match() {
     let hub = Arc::new(Hub::default());
     let mut owners = BTreeMap::<String, Registration>::new();

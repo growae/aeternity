@@ -4,6 +4,8 @@ use ae_channels::noise::Role;
 mod abort;
 #[path = "returning/assume_depth.rs"]
 mod assume_depth;
+#[path = "returning/channel_count.rs"]
+mod channel_count;
 #[path = "returning/contracts.rs"]
 mod contracts;
 #[path = "returning/force_progress.rs"]
@@ -89,8 +91,15 @@ impl World {
         world
     }
     async fn funding(keep: bool, options: &str) -> (Self, ae_types::Hash256) {
+        Self::funding_with_debug(keep, options, false).await
+    }
+    async fn funding_with_debug(
+        keep: bool,
+        options: &str,
+        debug: bool,
+    ) -> (Self, ae_types::Hash256) {
         let lab = Lab::new();
-        let (mut running, profile, _) = launch_mode(&lab, true).await;
+        let (mut running, profile, _) = launch_mode_with_debug(&lab, true, debug).await;
         let reserved = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port = reserved.local_addr().unwrap().port();
         drop(reserved);

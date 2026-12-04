@@ -19,9 +19,10 @@ pub(super) enum Operation {
     Beneficiary,
     PendingTransactions,
     NetworkStatus,
+    ChannelCount,
 }
 impl Operation {
-    pub const ALL: [Self; 8] = [
+    pub const ALL: [Self; 9] = [
         Self::NodePublicKey,
         Self::Crash,
         Self::Commitment,
@@ -30,6 +31,7 @@ impl Operation {
         Self::Beneficiary,
         Self::PendingTransactions,
         Self::NetworkStatus,
+        Self::ChannelCount,
     ];
     pub fn available(self, v3: bool) -> bool {
         self != Self::PeerCount || v3
@@ -47,6 +49,7 @@ impl Operation {
             Self::Beneficiary => "GetNodeBeneficiary",
             Self::PendingTransactions => "GetPendingTransactions",
             Self::NetworkStatus => "GetNetworkStatus",
+            Self::ChannelCount => "GetChannelsFsmCount",
         }
     }
     pub fn path(self) -> &'static str {
@@ -59,13 +62,16 @@ impl Operation {
             Self::Beneficiary => "/debug/accounts/beneficiary",
             Self::PendingTransactions => "/debug/transactions/pending",
             Self::NetworkStatus => "/debug/network",
+            Self::ChannelCount => "/debug/channels/fsm-count",
         }
     }
     pub fn tags(self) -> &'static [&'static str] {
         match self {
-            Self::NodePublicKey | Self::Peers | Self::Beneficiary | Self::NetworkStatus => {
-                &["internal", "node_info", "debug"]
-            }
+            Self::NodePublicKey
+            | Self::Peers
+            | Self::Beneficiary
+            | Self::NetworkStatus
+            | Self::ChannelCount => &["internal", "node_info", "debug"],
             Self::Crash => &["internal", "debug"],
             Self::Commitment => &["internal", "name_service", "debug"],
             Self::PeerCount => &["internal", "node-operator"],
@@ -161,6 +167,9 @@ pub(super) async fn query(
     if operation == Operation::NetworkStatus {
         return super::network_status::query(parent, config, posts, v3, strings).await;
     }
+    if operation == Operation::ChannelCount {
+        return super::channel_count::query(parent, config, posts, v3).await;
+    }
     let permit = admit(parent.status().ready, posts.updates())?;
     let response = match operation {
         Operation::NodePublicKey => super::key::signing(parent, config)
@@ -175,6 +184,7 @@ pub(super) async fn query(
         | Operation::Peers
         | Operation::Beneficiary
         | Operation::NetworkStatus
+        | Operation::ChannelCount
         | Operation::PendingTransactions => {
             unreachable!("bounded query dispatch")
         }

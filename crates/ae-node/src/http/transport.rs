@@ -404,7 +404,8 @@ fn plan_routed_checked(
                 | Operation::Construction { .. }
                 | Operation::Internal {
                     operation: super::internal::Operation::Commitment
-                        | super::internal::Operation::Beneficiary,
+                        | super::internal::Operation::Beneficiary
+                        | super::internal::Operation::ChannelCount,
                     ..
                 }
         ) {

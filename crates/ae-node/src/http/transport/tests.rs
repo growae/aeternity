@@ -727,6 +727,7 @@ fn original_full_router_groups_match_every_implemented_route_without_exposing_ot
         "DeleteTxFromMempool",
         "GetCheckTxInPool",
         "GetNetworkStatus",
+        "GetChannelsFsmCount",
         "GetTokenSupplyByHeight",
         "GetStatus",
         "GetSyncStatus",
@@ -743,13 +744,13 @@ fn original_full_router_groups_match_every_implemented_route_without_exposing_ot
         .into_iter()
         .flat_map(|v| fixture["tables"][v].as_array().unwrap())
         .collect();
-    assert_eq!(implemented.len(), 79);
+    assert_eq!(implemented.len(), 80);
     assert_eq!(
         catalog
             .iter()
             .filter(|op| implemented.contains(&op["id"].as_str().unwrap()))
             .count(),
-        148
+        150
     );
     assert_eq!(fixture["rows"].as_array().unwrap().len(), 280);
     let mut checked = 0;
@@ -808,7 +809,17 @@ fn original_full_router_groups_match_every_implemented_route_without_exposing_ot
                 op["path"]
             );
             if enabled {
-                if matches!(result, Ok((Operation::Hyperchain(_), _))) {
+                if matches!(
+                    result,
+                    Ok((
+                        Operation::Hyperchain(_)
+                            | Operation::Internal {
+                                operation: super::super::internal::Operation::ChannelCount,
+                                ..
+                            },
+                        _
+                    ))
+                ) {
                     for query in [
                         "int-as-string=true",
                         "int-as-string",

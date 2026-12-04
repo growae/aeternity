@@ -53,10 +53,18 @@ async fn launch_mode(
     lab: &Lab,
     configured: bool,
 ) -> (node::Running, ae_protocol::NetworkProfile, [u8; 32]) {
+    launch_mode_with_debug(lab, configured, false).await
+}
+async fn launch_mode_with_debug(
+    lab: &Lab,
+    configured: bool,
+    debug: bool,
+) -> (node::Running, ae_protocol::NetworkProfile, [u8; 32]) {
     lab.write("alloc.json",serde_json::to_vec(&json!({api::encode(ApiType::AccountPubkey,payer().public_key().as_ref()):1_000_000_000_000_000_000u64,api::encode(ApiType::AccountPubkey,responder().public_key().as_ref()):1_000_000_000_000_000_000u64})).unwrap());
     let prepared = if configured {
-        crate::family::http::startup::prepared(lab, crate::family::http::startup::settings(), false)
-            .0
+        let mut http = crate::family::http::startup::settings();
+        http["internal"]["debug_endpoints"] = json!(debug);
+        crate::family::http::startup::prepared(lab, http, false).0
     } else {
         prepare(lab.services("on_demand", json!({"dev_mode":true}), Default::default()))
     };

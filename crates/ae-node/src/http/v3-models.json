@@ -2997,6 +2997,26 @@
     },
     "GetTokenSupplyByHeight:503": {
       "$ref": "#/definitions/Error"
+    },
+    "GetChannelsFsmCount:200": {
+      "type": "object",
+      "properties": {
+        "count": {
+          "oneOf": [
+            {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 4294967295
+            },
+            {
+              "type": "string"
+            }
+          ]
+        }
+      },
+      "required": [
+        "count"
+      ]
     }
   }
 }

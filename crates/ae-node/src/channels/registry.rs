@@ -58,6 +58,20 @@ struct State {
 #[derive(Default)]
 pub(crate) struct Hub(Mutex<State>);
 impl Hub {
+    pub(crate) fn active(&self) -> Result<usize, Error> {
+        let state = self.0.lock().map_err(|_| Error::Closed)?;
+        if state.closed {
+            return Err(Error::Closed);
+        }
+        // Native gproc_register adds one counter after opening/reestablishment
+        // validation. Reservations awaiting a peer, and anonymous restarted
+        // initiators, have no counter. A later on-chain alias adds no counter.
+        Ok(state
+            .entries
+            .values()
+            .filter(|entry| entry.account.is_some())
+            .count())
+    }
     pub(super) fn resident(&self, id: Id) -> Result<Option<Resident>, Error> {
         let state = self.0.lock().map_err(|_| Error::Closed)?;
         if state.closed {
