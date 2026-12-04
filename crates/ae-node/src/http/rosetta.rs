@@ -1,8 +1,10 @@
 // aehttp_dispatch_rosetta and aeapi, aeternity fa2a6d7.
 // Copyright (c) Aeternity developers. ISC: repository LICENSE.
+mod chain;
 mod construction;
 mod pool;
 mod service;
+mod submission;
 use super::{construction::schema, response::Response};
 use serde_json::{Value, json};
 pub(super) use service::{Completed, Request, submit};
@@ -14,6 +16,8 @@ mod tests;
 pub(super) enum Operation {
     NetworkList,
     NetworkOptions,
+    NetworkStatus,
+    AccountBalance,
     Derive,
     Preprocess,
     Payloads,
@@ -22,15 +26,18 @@ pub(super) enum Operation {
     Hash,
     Metadata,
     Mempool,
+    Submit,
     AccountCoins,
     Call,
     EventsBlocks,
     SearchTransactions,
 }
 impl Operation {
-    pub const ALL: [Self; 14] = [
+    pub const ALL: [Self; 17] = [
         Self::NetworkList,
         Self::NetworkOptions,
+        Self::NetworkStatus,
+        Self::AccountBalance,
         Self::Derive,
         Self::Preprocess,
         Self::Payloads,
@@ -39,6 +46,7 @@ impl Operation {
         Self::Hash,
         Self::Metadata,
         Self::Mempool,
+        Self::Submit,
         Self::AccountCoins,
         Self::Call,
         Self::EventsBlocks,
@@ -48,6 +56,8 @@ impl Operation {
         match self {
             Self::NetworkList => "networkList",
             Self::NetworkOptions => "networkOptions",
+            Self::NetworkStatus => "networkStatus",
+            Self::AccountBalance => "accountBalance",
             Self::Derive => "constructionDerive",
             Self::Preprocess => "constructionPreprocess",
             Self::Payloads => "constructionPayloads",
@@ -56,6 +66,7 @@ impl Operation {
             Self::Hash => "constructionHash",
             Self::Metadata => "constructionMetadata",
             Self::Mempool => "mempool",
+            Self::Submit => "constructionSubmit",
             Self::AccountCoins => "accountCoins",
             Self::Call => "call",
             Self::EventsBlocks => "eventsBlocks",
@@ -78,6 +89,7 @@ impl Operation {
                 | Self::Combine
                 | Self::Hash
                 | Self::Metadata
+                | Self::Submit
         )
     }
 }

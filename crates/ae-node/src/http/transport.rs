@@ -1095,7 +1095,12 @@ async fn rosetta(
     options: (super::rosetta::Request, bool),
 ) -> Result<ae_sync::blocking::Retained<super::rosetta::Completed>, Response> {
     let (mut request, http11) = options;
-    let reservation = if request.operation == super::rosetta::Operation::Metadata {
+    let reservation = if matches!(
+        request.operation,
+        super::rosetta::Operation::Metadata
+            | super::rosetta::Operation::NetworkStatus
+            | super::rosetta::Operation::AccountBalance
+    ) {
         posts.reserve_construction(config)?
     } else {
         posts.reserve(config)?

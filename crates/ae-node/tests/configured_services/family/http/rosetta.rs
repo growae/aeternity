@@ -2,15 +2,27 @@ use super::*;
 use ae_chain::repository::Read;
 use ae_node::http::ConfiguredLimits;
 use ae_node::http::Target;
+#[path = "rosetta/chain.rs"]
+mod chain;
+#[path = "rosetta/submission.rs"]
+mod submission;
 
 async fn post(address: SocketAddr, path: &str, body: &Value) -> (u16, Value) {
+    post_height(address, path, body, Some("0")).await
+}
+async fn post_height(
+    address: SocketAddr,
+    path: &str,
+    body: &Value,
+    height: Option<&str>,
+) -> (u16, Value) {
     let body = body.to_string();
     let (code,headers,raw)=request(address,&format!("POST {path}?int-as-string=true&ignored=%zz HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\nOrigin: https://client.example\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",body.len())).await;
     assert_eq!(
         headers["access-control-allow-origin"],
         "https://client.example"
     );
-    assert_eq!(headers["x-ae-height"], "0");
+    assert_eq!(headers.get("x-ae-height").map(String::as_str), height);
     (code, serde_json::from_slice(&raw).unwrap())
 }
 #[tokio::test]

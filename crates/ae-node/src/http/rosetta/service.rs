@@ -13,6 +13,8 @@ pub(in crate::http) struct Completed {
     pool: Option<worker::Client>,
     importer: Option<Arc<ae_sync::chain::Importer>>,
     state_used: bool,
+    chain: Option<chain::Fence>,
+    mutation: bool,
 }
 impl Completed {
     fn error(response: Response) -> Self {
@@ -22,6 +24,8 @@ impl Completed {
             pool: None,
             importer: None,
             state_used: false,
+            chain: None,
+            mutation: false,
         }
     }
 }
@@ -45,6 +49,8 @@ pub(in crate::http) async fn submit(
     };
     let deadline = tokio::time::Instant::now() + config.timeout;
     let owner = parent.clone();
+    let executor = tokio::runtime::Handle::current();
+    let mutation = request.operation == Operation::Submit;
     let pending = reservation
         .submit(move |cancel| {
             let Request {
@@ -81,13 +87,49 @@ pub(in crate::http) async fn submit(
             } else {
                 None
             };
+            if operation == Operation::Submit {
+                let mut sink = submission::Live {
+                    parent: owner,
+                    cancel,
+                    deadline: deadline.into_std(),
+                };
+                let response = match submission::execute(&input, limits.body_bytes, &mut sink) {
+                    Ok((code, body)) => finish(operation, code, body, limits),
+                    Err(response) => response,
+                };
+                drop(update);
+                let mut completed = Completed::error(response);
+                completed.mutation = true;
+                return Ok(completed);
+            }
             let mut source = pool::Live::new(
                 owner.clone(),
                 importer.clone(),
                 cancel.clone(),
                 deadline.into_std(),
             );
-            let result = if matches!(operation, Operation::Metadata | Operation::Mempool) {
+            let mut chain_fence = None;
+            let result = if matches!(
+                operation,
+                Operation::NetworkStatus | Operation::AccountBalance
+            ) {
+                let mut state = chain::Live::new(
+                    owner.clone(),
+                    importer.clone(),
+                    cancel.clone(),
+                    deadline.into_std(),
+                    executor,
+                );
+                let result = chain::execute(
+                    operation,
+                    &input,
+                    owner.information.network.network_id(),
+                    &mut state,
+                );
+                state.fence.check(&owner)?;
+                chain_fence = Some(state.fence);
+                result
+            } else if matches!(operation, Operation::Metadata | Operation::Mempool) {
                 pool::execute(operation, &input, limits.body_bytes, &mut source)
             } else {
                 execute(
@@ -114,24 +156,38 @@ pub(in crate::http) async fn submit(
                 pool: source.pool,
                 importer,
                 state_used: source.state_used,
+                chain: chain_fence,
+                mutation: false,
             })
         })
         .map_err(post::cpu_error)?;
     let retained = tokio::time::timeout_at(deadline, pending.retained())
         .await
-        .map_err(|_| Response::unavailable(false))?
+        .map_err(|_| {
+            if mutation {
+                Response::internal()
+            } else {
+                Response::unavailable(false)
+            }
+        })?
         .map_err(post::cpu_error)?;
     let value = match retained.value {
         Ok(mut completed) => {
-            if !parent.status().ready
-                || completed
-                    .pool
-                    .as_ref()
-                    .is_some_and(|p| !pool::current(&parent, p))
-                || (completed.state_used
-                    && !pool::same_importer(&parent, completed.importer.as_ref()))
+            if !completed.mutation
+                && (!parent.status().ready
+                    || completed
+                        .pool
+                        .as_ref()
+                        .is_some_and(|p| !pool::current(&parent, p))
+                    || (completed.state_used
+                        && !pool::same_importer(&parent, completed.importer.as_ref())))
             {
                 completed.response = Response::unavailable(false);
+            }
+            if let Some(fence) = &completed.chain
+                && let Err(response) = fence.check(&parent)
+            {
+                completed.response = response;
             }
             completed
         }

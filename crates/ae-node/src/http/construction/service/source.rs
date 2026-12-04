@@ -70,7 +70,7 @@ impl Live {
     fn active(&self) -> Result<(), Failure> {
         self.check().map_err(SourceError::Operational)
     }
-    fn view(&self) -> Result<State, Failure> {
+    pub fn view(&self) -> Result<State, Failure> {
         self.active()?;
         let owner = snapshots::Owner::current(&self.database).map_err(snapshot_error)?;
         let captured = owner.view().map_err(snapshot_error)?;

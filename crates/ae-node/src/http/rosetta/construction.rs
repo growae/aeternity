@@ -140,7 +140,7 @@ fn decode(v: &Value, maximum: usize) -> Result<Transaction> {
     let (limits, state) = limits(maximum);
     Transaction::decode_with_state_config(&bytes, limits, state).map_err(tx_error)
 }
-fn signed(v: &Value, maximum: usize) -> Result<SignedTransaction<Transaction>> {
+pub(super) fn signed(v: &Value, maximum: usize) -> Result<SignedTransaction<Transaction>> {
     let bytes = api_bytes(text(v)?, ApiType::Transaction, maximum, 8)?;
     let (limits, state) = limits(maximum);
     SignedTransaction::decode_with_state_config(&bytes, limits, state).map_err(tx_error)
