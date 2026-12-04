@@ -1,7 +1,7 @@
 use super::*;
 use ae_node::http::DryRunConfig;
 
-fn worker() -> DryRunConfig {
+pub(super) fn worker() -> DryRunConfig {
     DryRunConfig::new(
         env!("CARGO_BIN_EXE_ae-dry-run-worker").into(),
         std::env::temp_dir(),
@@ -10,7 +10,7 @@ fn worker() -> DryRunConfig {
 fn body(tx: &ae_mempool::pool::Signed) -> Value {
     json!({"network_identifier":{"blockchain":"aeternity","network":"ignored"},"transaction_identifier":{"hash":api::encode(ApiType::TxHash,tx.hash().as_ref())}})
 }
-fn expected(tx: &ae_mempool::pool::Signed) -> Value {
+pub(super) fn expected(tx: &ae_mempool::pool::Signed) -> Value {
     let account = api::encode(ApiType::AccountPubkey, payer().public_key().as_ref());
     let recipient = api::encode(ApiType::AccountPubkey, &[43; 32]);
     let operation = |i, kind, account, value| json!({"operation_identifier":{"index":i},"type":kind,"status":"SUCCESS","account":{"address":account},"amount":{"value":value,"currency":{"symbol":"AE","decimals":18}}});

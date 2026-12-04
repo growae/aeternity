@@ -110,10 +110,19 @@ pub(super) fn initial() -> Trees {
     trees
 }
 pub(super) fn prepared(lab: &Lab, persist: bool, debug: bool, trees: &Trees) -> node::Prepared {
+    prepared_with_forks(lab, persist, debug, trees, json!({"1":0,"6":1}))
+}
+pub(super) fn prepared_with_forks(
+    lab: &Lab,
+    persist: bool,
+    debug: bool,
+    trees: &Trees,
+    hard_forks: Value,
+) -> node::Prepared {
     let config = Configuration::from_value(json!({
         "fork_management":{"network_id":"ae_configured_services"},
         "system":{"dev_mode":true,"custom_prefunded_accs_file":"alloc.json"},
-        "chain":{"persist":persist,"hard_forks":{"1":0,"6":1},"consensus":{"0":{"type":"on_demand"}}},
+        "chain":{"persist":persist,"hard_forks":hard_forks,"consensus":{"0":{"type":"on_demand"}}},
         "http":{"internal":{"debug_endpoints":debug}}
     }))
     .unwrap();

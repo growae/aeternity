@@ -353,7 +353,11 @@ impl<S: http::Source> http::Source for Checked<'_, S> {
     }
 }
 
-fn encoded<E, S>(status: u16, value: &Value, maximum: usize) -> Result<Response, Error<E, S>> {
+pub(crate) fn encoded<E, S>(
+    status: u16,
+    value: &Value,
+    maximum: usize,
+) -> Result<Response, Error<E, S>> {
     struct Output {
         bytes: Vec<u8>,
         maximum: usize,

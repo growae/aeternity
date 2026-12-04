@@ -11,6 +11,7 @@ pub(in crate::http) struct Completed {
     pub response: Response,
     pub pool_credits: Option<worker::accounts::Credits>,
     pub replay: Option<crate::http::dry_run::service::Receipt>,
+    pub block: Option<super::block::Receipt>,
     pool: Option<worker::Client>,
     importer: Option<Arc<ae_sync::chain::Importer>>,
     state_used: bool,
@@ -23,6 +24,7 @@ impl Completed {
             response,
             pool_credits: None,
             replay: None,
+            block: None,
             pool: None,
             importer: None,
             state_used: false,
@@ -81,6 +83,31 @@ pub(in crate::http) async fn submit(
                 }
             };
             check()?;
+            if operation == Operation::Block {
+                let check_owner=|| {
+                    check()?;
+                    if !pool::same_importer(&owner,importer.as_ref()) {return Err(Response::unavailable(false))}
+                    Ok(())
+                };
+                check_owner()?;
+                let replay=replay.ok_or_else(||Response::unavailable(false))?;
+                let reservation=replay.reserve(deadline.saturating_duration_since(tokio::time::Instant::now()))?;
+                let direct=Arc::new(std::sync::atomic::AtomicBool::new(false));
+                let ticket=replay.submit_block(reservation,input,limits,direct.clone())?;
+                let result=executor.block_on(async {
+                    let waiting=ticket.wait_retained();tokio::pin!(waiting);
+                    loop {tokio::select! {
+                        result=&mut waiting=>break result.map_err(|e|block::admission_error(e,direct.load(std::sync::atomic::Ordering::Acquire))),
+                        _=tokio::time::sleep(std::time::Duration::from_millis(10))=>{check_owner()?;}
+                    }}
+                });
+                let (response,held)=match result {
+                    Ok(mut receipt)=>{let response=block::response(&mut receipt);(response,Some(receipt))},
+                    Err(response)=>(response,None),
+                };
+                check_owner()?;
+                return Ok(Completed {response,pool_credits:None,replay:None,block:held,pool:None,importer,state_used:true,chain:None,mutation:false});
+            }
             if matches!(operation, Operation::BlockTransaction | Operation::MempoolTransaction) {
                 let replay = replay.ok_or_else(||Response::unavailable(false))?;
                 let reservation = replay.reserve(deadline.saturating_duration_since(tokio::time::Instant::now()))?;
@@ -119,7 +146,7 @@ pub(in crate::http) async fn submit(
                 let response = transactions::finish_response(operation,response,limits);
                 check()?;
                 source.check().map_err(transactions::Error::response)?;
-                return Ok(Completed { response,pool_credits:source.credits,pool:source.pool,importer,state_used:source.state_used,chain:None,mutation:false,replay:held });
+                return Ok(Completed { response,pool_credits:source.credits,pool:source.pool,importer,state_used:source.state_used,chain:None,mutation:false,replay:held,block:None });
             }
             let update = if operation.update() {
                 Some(
@@ -203,6 +230,7 @@ pub(in crate::http) async fn submit(
                 chain: chain_fence,
                 mutation: false,
                 replay: None,
+                block: None,
             })
         })
         .map_err(post::cpu_error)?;

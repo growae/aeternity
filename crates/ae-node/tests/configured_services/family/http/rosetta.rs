@@ -2,6 +2,8 @@ use super::*;
 use ae_chain::repository::Read;
 use ae_node::http::ConfiguredLimits;
 use ae_node::http::Target;
+#[path = "rosetta/block.rs"]
+mod block;
 #[path = "rosetta/chain.rs"]
 mod chain;
 #[path = "rosetta/submission.rs"]

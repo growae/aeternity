@@ -240,7 +240,7 @@ async fn listener_group_shares_body_admission_and_unwinds_failed_startup() {
     assert!(exit.status().joined && servers.iter().all(|s| s.status().joined));
 }
 
-fn configured(lab: &Lab, initial: &Trees, http: Value) -> node::Prepared {
+pub(super) fn configured(lab: &Lab, initial: &Trees, http: Value) -> node::Prepared {
     let config = Configuration::from_value(json!({
         "fork_management": {"network_id": "ae_configured_services"},
         "system": {"dev_mode": true, "custom_prefunded_accs_file": "alloc.json"},

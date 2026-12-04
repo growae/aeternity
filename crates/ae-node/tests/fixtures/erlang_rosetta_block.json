@@ -1,0 +1,5344 @@
+{
+  "rows": [
+    {
+      "calls": [
+        {
+          "height": 1
+        },
+        {
+          "block": "5D1275E00139D13BB9900500FE3FDF01DCCD749C30FE1BE11ABCE6BCF50D2F52"
+        },
+        {
+          "generation": "0DA3AF992632928A689392773C77F6B3B643B30C222AC0811740AAA7AD7A581C"
+        },
+        "top",
+        {
+          "height": 2
+        },
+        {
+          "state": "0DA3AF992632928A689392773C77F6B3B643B30C222AC0811740AAA7AD7A581C"
+        },
+        {
+          "synthetic_after_replays": 2
+        }
+      ],
+      "failure": "none",
+      "id": 0,
+      "input": {
+        "block_identifier": {
+          "index": 1
+        },
+        "network_identifier": {
+          "blockchain": "aeternity",
+          "network": "ae_mainnet"
+        }
+      },
+      "label": "base",
+      "operation": "block",
+      "queue": "http_read",
+      "replays": [
+        {
+          "profile": "replay",
+          "events": true,
+          "transactions": [
+            "F8500C01A1010000000000000000000000000000000000000000000000000000000000000001A10100000000000000000000000000000000000000000000000000000000000000090185174876E801000280",
+            "F8500C01A1010000000000000000000000000000000000000000000000000000000000000001A10100000000000000000000000000000000000000000000000000000000000000090285174876E802000380"
+          ],
+          "top": "4EE446FEC64B8A4DB345A0EBFC15324B3EFF9DB527E85E31C3C9AE214C6F0A11"
+        },
+        {
+          "profile": "replay",
+          "events": true,
+          "transactions": [
+            "F8500C01A1010000000000000000000000000000000000000000000000000000000000000001A10100000000000000000000000000000000000000000000000000000000000000090085174876E800000180"
+          ],
+          "top": "A75B2E5ED85428663D17BDA8292009E6FF1F383810FF8C8012EF397F768142FF"
+        }
+      ],
+      "response": {
+        "code": 200,
+        "headers": {},
+        "body": {
+          "block": {
+            "block_identifier": {
+              "hash": "kh_71QD1F8SWDRWmcZfEdtcAmEq3wLkT55pTbW3qDeewGNsfYdvP",
+              "index": 1
+            },
+            "parent_block_identifier": {
+              "hash": "kh_hzQKso5nhWX3KaHCxvMvjkryGWdA2SFnHG3YXXM7xCpdLKsNu",
+              "index": 0
+            },
+            "timestamp": 1700000003000,
+            "transactions": [
+              {
+                "operations": [
+                  {
+                    "account": {
+                      "address": "ak_11111111111111111111111111111118qjnEr"
+                    },
+                    "amount": {
+                      "currency": {
+                        "decimals": 18,
+                        "symbol": "AE"
+                      },
+                      "value": "-100000000000"
+                    },
+                    "operation_identifier": {
+                      "index": 0
+                    },
+                    "status": "SUCCESS",
+                    "type": "Chain.fee"
+                  }
+                ],
+                "transaction_identifier": {
+                  "hash": "th_28EdQ75PyfBbMRJCUoPUurWEDg6jkKwVZ438Jz58o9h7ZPqPFx"
+                }
+              },
+              {
+                "operations": [
+                  {
+                    "account": {
+                      "address": "ak_11111111111111111111111111111118qjnEr"
+                    },
+                    "amount": {
+                      "currency": {
+                        "decimals": 18,
+                        "symbol": "AE"
+                      },
+                      "value": "-100000000001"
+                    },
+                    "operation_identifier": {
+                      "index": 0
+                    },
+                    "status": "SUCCESS",
+                    "type": "Chain.fee"
+                  }
+                ],
+                "transaction_identifier": {
+                  "hash": "th_2Zvzs4XY4sAXM5WurXp6CgnWxGGyHDC7v9zfxz8eZLXypASGmg"
+                }
+              },
+              {
+                "operations": [
+                  {
+                    "account": {
+                      "address": "ak_11111111111111111111111111111118qjnEr"
+                    },
+                    "amount": {
+                      "currency": {
+                        "decimals": 18,
+                        "symbol": "AE"
+                      },
+                      "value": "-100000000002"
+                    },
+                    "operation_identifier": {
+                      "index": 0
+                    },
+                    "status": "SUCCESS",
+                    "type": "Chain.fee"
+                  }
+                ],
+                "transaction_identifier": {
+                  "hash": "th_GojPcGAEPpoM3Z8iyhCNrqA2GZo9HpffxwX1nYdkz8GBNKfX2"
+                }
+              }
+            ]
+          }
+        }
+      },
+      "settings": {
+        "expiry": false,
+        "fork": false,
+        "generation": true,
+        "micros": [
+          0,
+          1
+        ],
+        "missing": [],
+        "replay": "ok",
+        "state": true,
+        "top": 2
+      }
+    },
+    {
+      "calls": [],
+      "failure": "unstable",
+      "id": 1,
+      "input": {
+        "block_identifier": {
+          "index": 1
+        },
+        "network_identifier": {
+          "blockchain": "aeternity",
+          "network": "ae_mainnet"
+        }
+      },
+      "label": "base",
+      "operation": "block",
+      "queue": "undefined",
+      "replays": [],
+      "response": {
+        "code": 503,
+        "headers": {
+          "retry-after": "30"
+        },
+        "body": {
+          "reason": "Not yet started"
+        }
+      },
+      "settings": {
+        "expiry": false,
+        "fork": false,
+        "generation": true,
+        "micros": [
+          0,
+          1
+        ],
+        "missing": [],
+        "replay": "ok",
+        "state": true,
+        "top": 2
+      }
+    },
+    {
+      "calls": [],
+      "failure": "overload",
+      "id": 2,
+      "input": {
+        "block_identifier": {
+          "index": 1
+        },
+        "network_identifier": {
+          "blockchain": "aeternity",
+          "network": "ae_mainnet"
+        }
+      },
+      "label": "base",
+      "operation": "block",
+      "queue": "http_read",
+      "replays": [],
+      "response": {
+        "code": 503,
+        "headers": {
+          "retry-after": "3"
+        },
+        "body": {
+          "reason": "Temporary overload"
+        }
+      },
+      "settings": {
+        "expiry": false,
+        "fork": false,
+        "generation": true,
+        "micros": [
+          0,
+          1
+        ],
+        "missing": [],
+        "replay": "ok",
+        "state": true,
+        "top": 2
+      }
+    },
+    {
+      "calls": [
+        "top",
+        {
+          "block": "0DA3AF992632928A689392773C77F6B3B643B30C222AC0811740AAA7AD7A581C"
+        },
+        {
+          "block": "5D1275E00139D13BB9900500FE3FDF01DCCD749C30FE1BE11ABCE6BCF50D2F52"
+        },
+        {
+          "generation": "0DA3AF992632928A689392773C77F6B3B643B30C222AC0811740AAA7AD7A581C"
+        },
+        "top",
+        {
+          "height": 2
+        },
+        {
+          "state": "0DA3AF992632928A689392773C77F6B3B643B30C222AC0811740AAA7AD7A581C"
+        },
+        {
+          "synthetic_after_replays": 2
+        }
+      ],
+      "failure": "none",
+      "id": 3,
+      "input": {
+        "block_identifier": {},
+        "network_identifier": {
+          "blockchain": "aeternity",
+          "network": "ae_mainnet"
+        }
+      },
+      "label": "selector",
+      "operation": "block",
+      "queue": "http_read",
+      "replays": [
+        {
+          "profile": "replay",
+          "events": true,
+          "transactions": [
+            "F8500C01A1010000000000000000000000000000000000000000000000000000000000000001A10100000000000000000000000000000000000000000000000000000000000000090185174876E801000280",
+            "F8500C01A1010000000000000000000000000000000000000000000000000000000000000001A10100000000000000000000000000000000000000000000000000000000000000090285174876E802000380"
+          ],
+          "top": "4EE446FEC64B8A4DB345A0EBFC15324B3EFF9DB527E85E31C3C9AE214C6F0A11"
+        },
+        {
+          "profile": "replay",
+          "events": true,
+          "transactions": [
+            "F8500C01A1010000000000000000000000000000000000000000000000000000000000000001A10100000000000000000000000000000000000000000000000000000000000000090085174876E800000180"
+          ],
+          "top": "A75B2E5ED85428663D17BDA8292009E6FF1F383810FF8C8012EF397F768142FF"
+        }
+      ],
+      "response": {
+        "code": 200,
+        "headers": {},
+        "body": {
+          "block": {
+            "block_identifier": {
+              "hash": "kh_71QD1F8SWDRWmcZfEdtcAmEq3wLkT55pTbW3qDeewGNsfYdvP",
+              "index": 1
+            },
+            "parent_block_identifier": {
+              "hash": "kh_hzQKso5nhWX3KaHCxvMvjkryGWdA2SFnHG3YXXM7xCpdLKsNu",
+              "index": 0
+            },
+            "timestamp": 1700000003000,
+            "transactions": [
+              {
+                "operations": [
+                  {
+                    "account": {
+                      "address": "ak_11111111111111111111111111111118qjnEr"
+                    },
+                    "amount": {
+                      "currency": {
+                        "decimals": 18,
+                        "symbol": "AE"
+                      },
+                      "value": "-100000000000"
+                    },
+                    "operation_identifier": {
+                      "index": 0
+                    },
+                    "status": "SUCCESS",
+                    "type": "Chain.fee"
+                  }
+                ],
+                "transaction_identifier": {
+                  "hash": "th_28EdQ75PyfBbMRJCUoPUurWEDg6jkKwVZ438Jz58o9h7ZPqPFx"
+                }
+              },
+              {
+                "operations": [
+                  {
+                    "account": {
+                      "address": "ak_11111111111111111111111111111118qjnEr"
+                    },
+                    "amount": {
+                      "currency": {
+                        "decimals": 18,
+                        "symbol": "AE"
+                      },
+                      "value": "-100000000001"
+                    },
+                    "operation_identifier": {
+                      "index": 0
+                    },
+                    "status": "SUCCESS",
+                    "type": "Chain.fee"
+                  }
+                ],
+                "transaction_identifier": {
+                  "hash": "th_2Zvzs4XY4sAXM5WurXp6CgnWxGGyHDC7v9zfxz8eZLXypASGmg"
+                }
+              },
+              {
+                "operations": [
+                  {
+                    "account": {
+                      "address": "ak_11111111111111111111111111111118qjnEr"
+                    },
+                    "amount": {
+                      "currency": {
+                        "decimals": 18,
+                        "symbol": "AE"
+                      },
+                      "value": "-100000000002"
+                    },
+                    "operation_identifier": {
+                      "index": 0
+                    },
+                    "status": "SUCCESS",
+                    "type": "Chain.fee"
+                  }
+                ],
+                "transaction_identifier": {
+                  "hash": "th_GojPcGAEPpoM3Z8iyhCNrqA2GZo9HpffxwX1nYdkz8GBNKfX2"
+                }
+              }
+            ]
+          }
+        }
+      },
+      "settings": {
+        "expiry": false,
+        "fork": false,
+        "generation": true,
+        "micros": [
+          0,
+          1
+        ],
+        "missing": [],
+        "replay": "ok",
+        "state": true,
+        "top": 2
+      }
+    },
+    {
+      "calls": [
+        "top",
+        {
+          "block": "0DA3AF992632928A689392773C77F6B3B643B30C222AC0811740AAA7AD7A581C"
+        },
+        {
+          "block": "5D1275E00139D13BB9900500FE3FDF01DCCD749C30FE1BE11ABCE6BCF50D2F52"
+        },
+        {
+          "generation": "0DA3AF992632928A689392773C77F6B3B643B30C222AC0811740AAA7AD7A581C"
+        },
+        "top",
+        {
+          "height": 2
+        },
+        {
+          "state": "0DA3AF992632928A689392773C77F6B3B643B30C222AC0811740AAA7AD7A581C"
+        },
+        {
+          "synthetic_after_replays": 2
+        }
+      ],
+      "failure": "none",
+      "id": 4,
+      "input": {
+        "block_identifier": null,
+        "network_identifier": {
+          "blockchain": "aeternity",
+          "network": "ae_mainnet"
+        }
+      },
+      "label": "selector",
+      "operation": "block",
+      "queue": "http_read",
+      "replays": [
+        {
+          "profile": "replay",
+          "events": true,
+          "transactions": [
+            "F8500C01A1010000000000000000000000000000000000000000000000000000000000000001A10100000000000000000000000000000000000000000000000000000000000000090185174876E801000280",
+            "F8500C01A1010000000000000000000000000000000000000000000000000000000000000001A10100000000000000000000000000000000000000000000000000000000000000090285174876E802000380"
+          ],
+          "top": "4EE446FEC64B8A4DB345A0EBFC15324B3EFF9DB527E85E31C3C9AE214C6F0A11"
+        },
+        {
+          "profile": "replay",
+          "events": true,
+          "transactions": [
+            "F8500C01A1010000000000000000000000000000000000000000000000000000000000000001A10100000000000000000000000000000000000000000000000000000000000000090085174876E800000180"
+          ],
+          "top": "A75B2E5ED85428663D17BDA8292009E6FF1F383810FF8C8012EF397F768142FF"
+        }
+      ],
+      "response": {
+        "code": 200,
+        "headers": {},
+        "body": {
+          "block": {
+            "block_identifier": {
+              "hash": "kh_71QD1F8SWDRWmcZfEdtcAmEq3wLkT55pTbW3qDeewGNsfYdvP",
+              "index": 1
+            },
+            "parent_block_identifier": {
+              "hash": "kh_hzQKso5nhWX3KaHCxvMvjkryGWdA2SFnHG3YXXM7xCpdLKsNu",
+              "index": 0
+            },
+            "timestamp": 1700000003000,
+            "transactions": [
+              {
+                "operations": [
+                  {
+                    "account": {
+                      "address": "ak_11111111111111111111111111111118qjnEr"
+                    },
+                    "amount": {
+                      "currency": {
+                        "decimals": 18,
+                        "symbol": "AE"
+                      },
+                      "value": "-100000000000"
+                    },
+                    "operation_identifier": {
+                      "index": 0
+                    },
+                    "status": "SUCCESS",
+                    "type": "Chain.fee"
+                  }
+                ],
+                "transaction_identifier": {
+                  "hash": "th_28EdQ75PyfBbMRJCUoPUurWEDg6jkKwVZ438Jz58o9h7ZPqPFx"
+                }
+              },
+              {
+                "operations": [
+                  {
+                    "account": {
+                      "address": "ak_11111111111111111111111111111118qjnEr"
+                    },
+                    "amount": {
+                      "currency": {
+                        "decimals": 18,
+                        "symbol": "AE"
+                      },
+                      "value": "-100000000001"
+                    },
+                    "operation_identifier": {
+                      "index": 0
+                    },
+                    "status": "SUCCESS",
+                    "type": "Chain.fee"
+                  }
+                ],
+                "transaction_identifier": {
+                  "hash": "th_2Zvzs4XY4sAXM5WurXp6CgnWxGGyHDC7v9zfxz8eZLXypASGmg"
+                }
+              },
+              {
+                "operations": [
+                  {
+                    "account": {
+                      "address": "ak_11111111111111111111111111111118qjnEr"
+                    },
+                    "amount": {
+                      "currency": {
+                        "decimals": 18,
+                        "symbol": "AE"
+                      },
+                      "value": "-100000000002"
+                    },
+                    "operation_identifier": {
+                      "index": 0
+                    },
+                    "status": "SUCCESS",
+                    "type": "Chain.fee"
+                  }
+                ],
+                "transaction_identifier": {
+                  "hash": "th_GojPcGAEPpoM3Z8iyhCNrqA2GZo9HpffxwX1nYdkz8GBNKfX2"
+                }
+              }
+            ]
+          }
+        }
+      },
+      "settings": {
+        "expiry": false,
+        "fork": false,
+        "generation": true,
+        "micros": [
+          0,
+          1
+        ],
+        "missing": [],
+        "replay": "ok",
+        "state": true,
+        "top": 2
+      }
+    },
+    {
+      "calls": [
+        "top",
+        {
+          "block": "0DA3AF992632928A689392773C77F6B3B643B30C222AC0811740AAA7AD7A581C"
+        },
+        {
+          "block": "5D1275E00139D13BB9900500FE3FDF01DCCD749C30FE1BE11ABCE6BCF50D2F52"
+        },
+        {
+          "generation": "0DA3AF992632928A689392773C77F6B3B643B30C222AC0811740AAA7AD7A581C"
+        },
+        "top",
+        {
+          "height": 2
+        },
+        {
+          "state": "0DA3AF992632928A689392773C77F6B3B643B30C222AC0811740AAA7AD7A581C"
+        },
+        {
+          "synthetic_after_replays": 2
+        }
+      ],
+      "failure": "none",
+      "id": 5,
+      "input": {
+        "block_identifier": [],
+        "network_identifier": {
+          "blockchain": "aeternity",
+          "network": "ae_mainnet"
+        }
+      },
+      "label": "selector",
+      "operation": "block",
+      "queue": "http_read",
+      "replays": [
+        {
+          "profile": "replay",
+          "events": true,
+          "transactions": [
+            "F8500C01A1010000000000000000000000000000000000000000000000000000000000000001A10100000000000000000000000000000000000000000000000000000000000000090185174876E801000280",
+            "F8500C01A1010000000000000000000000000000000000000000000000000000000000000001A10100000000000000000000000000000000000000000000000000000000000000090285174876E802000380"
+          ],
+          "top": "4EE446FEC64B8A4DB345A0EBFC15324B3EFF9DB527E85E31C3C9AE214C6F0A11"
+        },
+        {
+          "profile": "replay",
+          "events": true,
+          "transactions": [
+            "F8500C01A1010000000000000000000000000000000000000000000000000000000000000001A10100000000000000000000000000000000000000000000000000000000000000090085174876E800000180"
+          ],
+          "top": "A75B2E5ED85428663D17BDA8292009E6FF1F383810FF8C8012EF397F768142FF"
+        }
+      ],
+      "response": {
+        "code": 200,
+        "headers": {},
+        "body": {
+          "block": {
+            "block_identifier": {
+              "hash": "kh_71QD1F8SWDRWmcZfEdtcAmEq3wLkT55pTbW3qDeewGNsfYdvP",
+              "index": 1
+            },
+            "parent_block_identifier": {
+              "hash": "kh_hzQKso5nhWX3KaHCxvMvjkryGWdA2SFnHG3YXXM7xCpdLKsNu",
+              "index": 0
+            },
+            "timestamp": 1700000003000,
+            "transactions": [
+              {
+                "operations": [
+                  {
+                    "account": {
+                      "address": "ak_11111111111111111111111111111118qjnEr"
+                    },
+                    "amount": {
+                      "currency": {
+                        "decimals": 18,
+                        "symbol": "AE"
+                      },
+                      "value": "-100000000000"
+                    },
+                    "operation_identifier": {
+                      "index": 0
+                    },
+                    "status": "SUCCESS",
+                    "type": "Chain.fee"
+                  }
+                ],
+                "transaction_identifier": {
+                  "hash": "th_28EdQ75PyfBbMRJCUoPUurWEDg6jkKwVZ438Jz58o9h7ZPqPFx"
+                }
+              },
+              {
+                "operations": [
+                  {
+                    "account": {
+                      "address": "ak_11111111111111111111111111111118qjnEr"
+                    },
+                    "amount": {
+                      "currency": {
+                        "decimals": 18,
+                        "symbol": "AE"
+                      },
+                      "value": "-100000000001"
+                    },
+                    "operation_identifier": {
+                      "index": 0
+                    },
+                    "status": "SUCCESS",
+                    "type": "Chain.fee"
+                  }
+                ],
+                "transaction_identifier": {
+                  "hash": "th_2Zvzs4XY4sAXM5WurXp6CgnWxGGyHDC7v9zfxz8eZLXypASGmg"
+                }
+              },
+              {
+                "operations": [
+                  {
+                    "account": {
+                      "address": "ak_11111111111111111111111111111118qjnEr"
+                    },
+                    "amount": {
+                      "currency": {
+                        "decimals": 18,
+                        "symbol": "AE"
+                      },
+                      "value": "-100000000002"
+                    },
+                    "operation_identifier": {
+                      "index": 0
+                    },
+                    "status": "SUCCESS",
+                    "type": "Chain.fee"
+                  }
+                ],
+                "transaction_identifier": {
+                  "hash": "th_GojPcGAEPpoM3Z8iyhCNrqA2GZo9HpffxwX1nYdkz8GBNKfX2"
+                }
+              }
+            ]
+          }
+        }
+      },
+      "settings": {
+        "expiry": false,
+        "fork": false,
+        "generation": true,
+        "micros": [
+          0,
+          1
+        ],
+        "missing": [],
+        "replay": "ok",
+        "state": true,
+        "top": 2
+      }
+    },
+    {
+      "calls": [
+        {
+          "height": 0
+        },
+        {
+          "block": "0000000000000000000000000000000000000000000000000000000000000000"
+        },
+        {
+          "generation": "5D1275E00139D13BB9900500FE3FDF01DCCD749C30FE1BE11ABCE6BCF50D2F52"
+        },
+        "top",
+        {
+          "height": 1
+        },
+        {
+          "state": "5D1275E00139D13BB9900500FE3FDF01DCCD749C30FE1BE11ABCE6BCF50D2F52"
+        },
+        {
+          "synthetic_after_replays": 2
+        }
+      ],
+      "failure": "none",
+      "id": 6,
+      "input": {
+        "block_identifier": {
+          "index": 0
+        },
+        "network_identifier": {
+          "blockchain": "aeternity",
+          "network": "ae_mainnet"
+        }
+      },
+      "label": "selector",
+      "operation": "block",
+      "queue": "http_read",
+      "replays": [
+        {
+          "profile": "replay",
+          "events": true,
+          "transactions": [
+            "F8500C01A1010000000000000000000000000000000000000000000000000000000000000001A10100000000000000000000000000000000000000000000000000000000000000090185174876E801000280",
+            "F8500C01A1010000000000000000000000000000000000000000000000000000000000000001A10100000000000000000000000000000000000000000000000000000000000000090285174876E802000380"
+          ],
+          "top": "4EE446FEC64B8A4DB345A0EBFC15324B3EFF9DB527E85E31C3C9AE214C6F0A11"
+        },
+        {
+          "profile": "replay",
+          "events": true,
+          "transactions": [
+            "F8500C01A1010000000000000000000000000000000000000000000000000000000000000001A10100000000000000000000000000000000000000000000000000000000000000090085174876E800000180"
+          ],
+          "top": "A75B2E5ED85428663D17BDA8292009E6FF1F383810FF8C8012EF397F768142FF"
+        }
+      ],
+      "response": {
+        "code": 200,
+        "headers": {},
+        "body": {
+          "block": {
+            "block_identifier": {
+              "hash": "kh_hzQKso5nhWX3KaHCxvMvjkryGWdA2SFnHG3YXXM7xCpdLKsNu",
+              "index": 0
+            },
+            "parent_block_identifier": {
+              "hash": "kh_hzQKso5nhWX3KaHCxvMvjkryGWdA2SFnHG3YXXM7xCpdLKsNu",
+              "index": 0
+            },
+            "timestamp": 0,
+            "transactions": [
+              {
+                "operations": [
+                  {
+                    "account": {
+                      "address": "ak_11111111111111111111111111111118qjnEr"
+                    },
+                    "amount": {
+                      "currency": {
+                        "decimals": 18,
+                        "symbol": "AE"
+                      },
+                      "value": "-100000000000"
+                    },
+                    "operation_identifier": {
+                      "index": 0
+                    },
+                    "status": "SUCCESS",
+                    "type": "Chain.fee"
+                  }
+                ],
+                "transaction_identifier": {
+                  "hash": "th_28EdQ75PyfBbMRJCUoPUurWEDg6jkKwVZ438Jz58o9h7ZPqPFx"
+                }
+              },
+              {
+                "operations": [
+                  {
+                    "account": {
+                      "address": "ak_11111111111111111111111111111118qjnEr"
+                    },
+                    "amount": {
+                      "currency": {
+                        "decimals": 18,
+                        "symbol": "AE"
+                      },
+                      "value": "-100000000001"
+                    },
+                    "operation_identifier": {
+                      "index": 0
+                    },
+                    "status": "SUCCESS",
+                    "type": "Chain.fee"
+                  }
+                ],
+                "transaction_identifier": {
+                  "hash": "th_2Zvzs4XY4sAXM5WurXp6CgnWxGGyHDC7v9zfxz8eZLXypASGmg"
+                }
+              },
+              {
+                "operations": [
+                  {
+                    "account": {
+                      "address": "ak_11111111111111111111111111111118qjnEr"
+                    },
+                    "amount": {
+                      "currency": {
+                        "decimals": 18,
+                        "symbol": "AE"
+                      },
+                      "value": "-100000000002"
+                    },
+                    "operation_identifier": {
+                      "index": 0
+                    },
+                    "status": "SUCCESS",
+                    "type": "Chain.fee"
+                  }
+                ],
+                "transaction_identifier": {
+                  "hash": "th_GojPcGAEPpoM3Z8iyhCNrqA2GZo9HpffxwX1nYdkz8GBNKfX2"
+                }
+              }
+            ]
+          }
+        }
+      },
+      "settings": {
+        "expiry": false,
+        "fork": false,
+        "generation": true,
+        "micros": [
+          0,
+          1
+        ],
+        "missing": [],
+        "replay": "ok",
+        "state": true,
+        "top": 2
+      }
+    },
+    {
+      "calls": [
+        {
+          "height": 2
+        },
+        {
+          "block": "0DA3AF992632928A689392773C77F6B3B643B30C222AC0811740AAA7AD7A581C"
+        },
+        {
+          "generation": "F7E456646ED78616317473AEEBA0474629161E39F811E2EDF5935831BE23C99C"
+        },
+        "top",
+        {
+          "height": 3
+        },
+        {
+          "synthetic_after_replays": 2
+        }
+      ],
+      "failure": "none",
+      "id": 7,
+      "input": {
+        "block_identifier": {
+          "index": 2
+        },
+        "network_identifier": {
+          "blockchain": "aeternity",
+          "network": "ae_mainnet"
+        }
+      },
+      "label": "selector",
+      "operation": "block",
+      "queue": "http_read",
+      "replays": [
+        {
+          "profile": "replay",
+          "events": true,
+          "transactions": [
+            "F8500C01A1010000000000000000000000000000000000000000000000000000000000000001A10100000000000000000000000000000000000000000000000000000000000000090185174876E801000280",
+            "F8500C01A1010000000000000000000000000000000000000000000000000000000000000001A10100000000000000000000000000000000000000000000000000000000000000090285174876E802000380"
+          ],
+          "top": "4EE446FEC64B8A4DB345A0EBFC15324B3EFF9DB527E85E31C3C9AE214C6F0A11"
+        },
+        {
+          "profile": "replay",
+          "events": true,
+          "transactions": [
+            "F8500C01A1010000000000000000000000000000000000000000000000000000000000000001A10100000000000000000000000000000000000000000000000000000000000000090085174876E800000180"
+          ],
+          "top": "A75B2E5ED85428663D17BDA8292009E6FF1F383810FF8C8012EF397F768142FF"
+        }
+      ],
+      "response": {
+        "code": 200,
+        "headers": {},
+        "body": {
+          "block": {
+            "block_identifier": {
+              "hash": "kh_2tB4tLNXzvMLrF7YXNxQa5ZmNDpi3zWz6HoJcRJhM2WiSzp9vR",
+              "index": 2
+            },
+            "parent_block_identifier": {
+              "hash": "kh_71QD1F8SWDRWmcZfEdtcAmEq3wLkT55pTbW3qDeewGNsfYdvP",
+              "index": 1
+            },
+            "timestamp": 1700000006000,
+            "transactions": [
+              {
+                "operations": [
+                  {
+                    "account": {
+                      "address": "ak_11111111111111111111111111111118qjnEr"
+                    },
+                    "amount": {
+                      "currency": {
+                        "decimals": 18,
+                        "symbol": "AE"
+                      },
+                      "value": "-100000000000"
+                    },
+                    "operation_identifier": {
+                      "index": 0
+                    },
+                    "status": "SUCCESS",
+                    "type": "Chain.fee"
+                  }
+                ],
+                "transaction_identifier": {
+                  "hash": "th_28EdQ75PyfBbMRJCUoPUurWEDg6jkKwVZ438Jz58o9h7ZPqPFx"
+                }
+              },
+              {
+                "operations": [
+                  {
+                    "account": {
+                      "address": "ak_11111111111111111111111111111118qjnEr"
+                    },
+                    "amount": {
+                      "currency": {
+                        "decimals": 18,
+                        "symbol": "AE"
+                      },
+                      "value": "-100000000001"
+                    },
+                    "operation_identifier": {
+                      "index": 0
+                    },
+                    "status": "SUCCESS",
+                    "type": "Chain.fee"
+                  }
+                ],
+                "transaction_identifier": {
+                  "hash": "th_2Zvzs4XY4sAXM5WurXp6CgnWxGGyHDC7v9zfxz8eZLXypASGmg"
+                }
+              },
+              {
+                "operations": [
+                  {
+                    "account": {
+                      "address": "ak_11111111111111111111111111111118qjnEr"
+                    },
+                    "amount": {
+                      "currency": {
+                        "decimals": 18,
+                        "symbol": "AE"
+                      },
+                      "value": "-100000000002"
+                    },
+                    "operation_identifier": {
+                      "index": 0
+                    },
+                    "status": "SUCCESS",
+                    "type": "Chain.fee"
+                  }
+                ],
+                "transaction_identifier": {
+                  "hash": "th_GojPcGAEPpoM3Z8iyhCNrqA2GZo9HpffxwX1nYdkz8GBNKfX2"
+                }
+              }
+            ]
+          }
+        }
+      },
+      "settings": {
+        "expiry": false,
+        "fork": false,
+        "generation": true,
+        "micros": [
+          0,
+          1
+        ],
+        "missing": [],
+        "replay": "ok",
+        "state": true,
+        "top": 2
+      }
+    },
+    {
+      "calls": [
+        {
+          "height": 3
+        }
+      ],
+      "failure": "none",
+      "id": 8,
+      "input": {
+        "block_identifier": {
+          "index": 3
+        },
+        "network_identifier": {
+          "blockchain": "aeternity",
+          "network": "ae_mainnet"
+        }
+      },
+      "label": "selector",
+      "operation": "block",
+      "queue": "http_read",
+      "replays": [],
+      "response": {
+        "code": 500,
+        "headers": {},
+        "body": {
+          "reason": "Internal server error"
+        }
+      },
+      "settings": {
+        "expiry": false,
+        "fork": false,
+        "generation": true,
+        "micros": [
+          0,
+          1
+        ],
+        "missing": [],
+        "replay": "ok",
+        "state": true,
+        "top": 2
+      }
+    },
+    {
+      "calls": [
+        {
+          "height": -1
+        }
+      ],
+      "failure": "none",
+      "id": 9,
+      "input": {
+        "block_identifier": {
+          "index": -1
+        },
+        "network_identifier": {
+          "blockchain": "aeternity",
+          "network": "ae_mainnet"
+        }
+      },
+      "label": "selector",
+      "operation": "block",
+      "queue": "http_read",
+      "replays": [],
+      "response": {
+        "code": 500,
+        "headers": {},
+        "body": {
+          "reason": "Internal server error"
+        }
+      },
+      "settings": {
+        "expiry": false,
+        "fork": false,
+        "generation": true,
+        "micros": [
+          0,
+          1
+        ],
+        "missing": [],
+        "replay": "ok",
+        "state": true,
+        "top": 2
+      }
+    },
+    {
+      "calls": [],
+      "failure": "none",
+      "id": 10,
+      "input": {
+        "block_identifier": {
+          "index": 1.0
+        },
+        "network_identifier": {
+          "blockchain": "aeternity",
+          "network": "ae_mainnet"
+        }
+      },
+      "label": "selector",
+      "operation": "block",
+      "queue": "http_read",
+      "replays": [],
+      "response": {
+        "code": 500,
+        "headers": {},
+        "body": {
+          "reason": "Internal server error"
+        }
+      },
+      "settings": {
+        "expiry": false,
+        "fork": false,
+        "generation": true,
+        "micros": [
+          0,
+          1
+        ],
+        "missing": [],
+        "replay": "ok",
+        "state": true,
+        "top": 2
+      }
+    },
+    {
+      "calls": [],
+      "failure": "none",
+      "id": 11,
+      "input": {
+        "block_identifier": {
+          "index": "1"
+        },
+        "network_identifier": {
+          "blockchain": "aeternity",
+          "network": "ae_mainnet"
+        }
+      },
+      "label": "selector",
+      "operation": "block",
+      "queue": "http_read",
+      "replays": [],
+      "response": {
+        "code": 500,
+        "headers": {},
+        "body": {
+          "reason": "Internal server error"
+        }
+      },
+      "settings": {
+        "expiry": false,
+        "fork": false,
+        "generation": true,
+        "micros": [
+          0,
+          1
+        ],
+        "missing": [],
+        "replay": "ok",
+        "state": true,
+        "top": 2
+      }
+    },
+    {
+      "calls": [
+        {
+          "height": 1208925819614629174706176
+        }
+      ],
+      "failure": "none",
+      "id": 12,
+      "input": {
+        "block_identifier": {
+          "index": 1208925819614629174706176
+        },
+        "network_identifier": {
+          "blockchain": "aeternity",
+          "network": "ae_mainnet"
+        }
+      },
+      "label": "selector",
+      "operation": "block",
+      "queue": "http_read",
+      "replays": [],
+      "response": {
+        "code": 500,
+        "headers": {},
+        "body": {
+          "reason": "Internal server error"
+        }
+      },
+      "settings": {
+        "expiry": false,
+        "fork": false,
+        "generation": true,
+        "micros": [
+          0,
+          1
+        ],
+        "missing": [],
+        "replay": "ok",
+        "state": true,
+        "top": 2
+      }
+    },
+    {
+      "calls": [],
+      "failure": "none",
+      "id": 13,
+      "input": {
+        "block_identifier": {
+          "hash": "bad"
+        },
+        "network_identifier": {
+          "blockchain": "aeternity",
+          "network": "ae_mainnet"
+        }
+      },
+      "label": "selector",
+      "operation": "block",
+      "queue": "http_read",
+      "replays": [],
+      "response": {
+        "code": 500,
+        "headers": {},
+        "body": {
+          "reason": "Internal server error"
+        }
+      },
+      "settings": {
+        "expiry": false,
+        "fork": false,
+        "generation": true,
+        "micros": [
+          0,
+          1
+        ],
+        "missing": [],
+        "replay": "ok",
+        "state": true,
+        "top": 2
+      }
+    },
+    {
+      "calls": [],
+      "failure": "none",
+      "id": 14,
+      "input": {
+        "block_identifier": {
+          "hash": "th_28EdQ75PyfBbMRJCUoPUurWEDg6jkKwVZ438Jz58o9h7ZPqPFx"
+        },
+        "network_identifier": {
+          "blockchain": "aeternity",
+          "network": "ae_mainnet"
+        }
+      },
+      "label": "selector",
+      "operation": "block",
+      "queue": "http_read",
+      "replays": [],
+      "response": {
+        "code": 500,
+        "headers": {},
+        "body": {
+          "reason": "Internal server error"
+        }
+      },
+      "settings": {
+        "expiry": false,
+        "fork": false,
+        "generation": true,
+        "micros": [
+          0,
+          1
+        ],
+        "missing": [],
+        "replay": "ok",
+        "state": true,
+        "top": 2
+      }
+    },
+    {
+      "calls": [],
+      "failure": "none",
+      "id": 15,
+      "input": {
+        "block_identifier": {
+          "hash": "mh_71QD1F8SWDRWmcZfEdtcAmEq3wLkT55pTbW3qDeewGNsfYdvP"
+        },
+        "network_identifier": {
+          "blockchain": "aeternity",
+          "network": "ae_mainnet"
+        }
+      },
+      "label": "selector",
+      "operation": "block",
+      "queue": "http_read",
+      "replays": [],
+      "response": {
+        "code": 500,
+        "headers": {},
+        "body": {
+          "reason": "Internal server error"
+        }
+      },
+      "settings": {
+        "expiry": false,
+        "fork": false,
+        "generation": true,
+        "micros": [
+          0,
+          1
+        ],
+        "missing": [],
+        "replay": "ok",
+        "state": true,
+        "top": 2
+      }
+    },
+    {
+      "calls": [
+        {
+          "block": "5D1275E00139D13BB9900500FE3FDF01DCCD749C30FE1BE11ABCE6BCF50D2F52"
+        },
+        {
+          "block": "0000000000000000000000000000000000000000000000000000000000000000"
+        },
+        {
+          "generation": "5D1275E00139D13BB9900500FE3FDF01DCCD749C30FE1BE11ABCE6BCF50D2F52"
+        },
+        "top",
+        {
+          "height": 1
+        },
+        {
+          "state": "5D1275E00139D13BB9900500FE3FDF01DCCD749C30FE1BE11ABCE6BCF50D2F52"
+        },
+        {
+          "synthetic_after_replays": 2
+        }
+      ],
+      "failure": "none",
+      "id": 16,
+      "input": {
+        "block_identifier": {
+          "hash": "kh_hzQKso5nhWX3KaHCxvMvjkryGWdA2SFnHG3YXXM7xCpdLKsNu"
+        },
+        "network_identifier": {
+          "blockchain": "aeternity",
+          "network": "ae_mainnet"
+        }
+      },
+      "label": "selector",
+      "operation": "block",
+      "queue": "http_read",
+      "replays": [
+        {
+          "profile": "replay",
+          "events": true,
+          "transactions": [
+            "F8500C01A1010000000000000000000000000000000000000000000000000000000000000001A10100000000000000000000000000000000000000000000000000000000000000090185174876E801000280",
+            "F8500C01A1010000000000000000000000000000000000000000000000000000000000000001A10100000000000000000000000000000000000000000000000000000000000000090285174876E802000380"
+          ],
+          "top": "4EE446FEC64B8A4DB345A0EBFC15324B3EFF9DB527E85E31C3C9AE214C6F0A11"
+        },
+        {
+          "profile": "replay",
+          "events": true,
+          "transactions": [
+            "F8500C01A1010000000000000000000000000000000000000000000000000000000000000001A10100000000000000000000000000000000000000000000000000000000000000090085174876E800000180"
+          ],
+          "top": "A75B2E5ED85428663D17BDA8292009E6FF1F383810FF8C8012EF397F768142FF"
+        }
+      ],
+      "response": {
+        "code": 200,
+        "headers": {},
+        "body": {
+          "block": {
+            "block_identifier": {
+              "hash": "kh_hzQKso5nhWX3KaHCxvMvjkryGWdA2SFnHG3YXXM7xCpdLKsNu",
+              "index": 0
+            },
+            "parent_block_identifier": {
+              "hash": "kh_hzQKso5nhWX3KaHCxvMvjkryGWdA2SFnHG3YXXM7xCpdLKsNu",
+              "index": 0
+            },
+            "timestamp": 0,
+            "transactions": [
+              {
+                "operations": [
+                  {
+                    "account": {
+                      "address": "ak_11111111111111111111111111111118qjnEr"
+                    },
+                    "amount": {
+                      "currency": {
+                        "decimals": 18,
+                        "symbol": "AE"
+                      },
+                      "value": "-100000000000"
+                    },
+                    "operation_identifier": {
+                      "index": 0
+                    },
+                    "status": "SUCCESS",
+                    "type": "Chain.fee"
+                  }
+                ],
+                "transaction_identifier": {
+                  "hash": "th_28EdQ75PyfBbMRJCUoPUurWEDg6jkKwVZ438Jz58o9h7ZPqPFx"
+                }
+              },
+              {
+                "operations": [
+                  {
+                    "account": {
+                      "address": "ak_11111111111111111111111111111118qjnEr"
+                    },
+                    "amount": {
+                      "currency": {
+                        "decimals": 18,
+                        "symbol": "AE"
+                      },
+                      "value": "-100000000001"
+                    },
+                    "operation_identifier": {
+                      "index": 0
+                    },
+                    "status": "SUCCESS",
+                    "type": "Chain.fee"
+                  }
+                ],
+                "transaction_identifier": {
+                  "hash": "th_2Zvzs4XY4sAXM5WurXp6CgnWxGGyHDC7v9zfxz8eZLXypASGmg"
+                }
+              },
+              {
+                "operations": [
+                  {
+                    "account": {
+                      "address": "ak_11111111111111111111111111111118qjnEr"
+                    },
+                    "amount": {
+                      "currency": {
+                        "decimals": 18,
+                        "symbol": "AE"
+                      },
+                      "value": "-100000000002"
+                    },
+                    "operation_identifier": {
+                      "index": 0
+                    },
+                    "status": "SUCCESS",
+                    "type": "Chain.fee"
+                  }
+                ],
+                "transaction_identifier": {
+                  "hash": "th_GojPcGAEPpoM3Z8iyhCNrqA2GZo9HpffxwX1nYdkz8GBNKfX2"
+                }
+              }
+            ]
+          }
+        }
+      },
+      "settings": {
+        "expiry": false,
+        "fork": false,
+        "generation": true,
+        "micros": [
+          0,
+          1
+        ],
+        "missing": [],
+        "replay": "ok",
+        "state": true,
+        "top": 2
+      }
+    },
+    {
+      "calls": [
+        {
+          "block": "0DA3AF992632928A689392773C77F6B3B643B30C222AC0811740AAA7AD7A581C"
+        },
+        {
+          "block": "5D1275E00139D13BB9900500FE3FDF01DCCD749C30FE1BE11ABCE6BCF50D2F52"
+        },
+        {
+          "generation": "0DA3AF992632928A689392773C77F6B3B643B30C222AC0811740AAA7AD7A581C"
+        },
+        "top",
+        {
+          "height": 2
+        },
+        {
+          "state": "0DA3AF992632928A689392773C77F6B3B643B30C222AC0811740AAA7AD7A581C"
+        },
+        {
+          "synthetic_after_replays": 2
+        }
+      ],
+      "failure": "none",
+      "id": 17,
+      "input": {
+        "block_identifier": {
+          "hash": "kh_71QD1F8SWDRWmcZfEdtcAmEq3wLkT55pTbW3qDeewGNsfYdvP"
+        },
+        "network_identifier": {
+          "blockchain": "aeternity",
+          "network": "ae_mainnet"
+        }
+      },
+      "label": "selector",
+      "operation": "block",
+      "queue": "http_read",
+      "replays": [
+        {
+          "profile": "replay",
+          "events": true,
+          "transactions": [
+            "F8500C01A1010000000000000000000000000000000000000000000000000000000000000001A10100000000000000000000000000000000000000000000000000000000000000090185174876E801000280",
+            "F8500C01A1010000000000000000000000000000000000000000000000000000000000000001A10100000000000000000000000000000000000000000000000000000000000000090285174876E802000380"
+          ],
+          "top": "4EE446FEC64B8A4DB345A0EBFC15324B3EFF9DB527E85E31C3C9AE214C6F0A11"
+        },
+        {
+          "profile": "replay",
+          "events": true,
+          "transactions": [
+            "F8500C01A1010000000000000000000000000000000000000000000000000000000000000001A10100000000000000000000000000000000000000000000000000000000000000090085174876E800000180"
+          ],
+          "top": "A75B2E5ED85428663D17BDA8292009E6FF1F383810FF8C8012EF397F768142FF"
+        }
+      ],
+      "response": {
+        "code": 200,
+        "headers": {},
+        "body": {
+          "block": {
+            "block_identifier": {
+              "hash": "kh_71QD1F8SWDRWmcZfEdtcAmEq3wLkT55pTbW3qDeewGNsfYdvP",
+              "index": 1
+            },
+            "parent_block_identifier": {
+              "hash": "kh_hzQKso5nhWX3KaHCxvMvjkryGWdA2SFnHG3YXXM7xCpdLKsNu",
+              "index": 0
+            },
+            "timestamp": 1700000003000,
+            "transactions": [
+              {
+                "operations": [
+                  {
+                    "account": {
+                      "address": "ak_11111111111111111111111111111118qjnEr"
+                    },
+                    "amount": {
+                      "currency": {
+                        "decimals": 18,
+                        "symbol": "AE"
+                      },
+                      "value": "-100000000000"
+                    },
+                    "operation_identifier": {
+                      "index": 0
+                    },
+                    "status": "SUCCESS",
+                    "type": "Chain.fee"
+                  }
+                ],
+                "transaction_identifier": {
+                  "hash": "th_28EdQ75PyfBbMRJCUoPUurWEDg6jkKwVZ438Jz58o9h7ZPqPFx"
+                }
+              },
+              {
+                "operations": [
+                  {
+                    "account": {
+                      "address": "ak_11111111111111111111111111111118qjnEr"
+                    },
+                    "amount": {
+                      "currency": {
+                        "decimals": 18,
+                        "symbol": "AE"
+                      },
+                      "value": "-100000000001"
+                    },
+                    "operation_identifier": {
+                      "index": 0
+                    },
+                    "status": "SUCCESS",
+                    "type": "Chain.fee"
+                  }
+                ],
+                "transaction_identifier": {
+                  "hash": "th_2Zvzs4XY4sAXM5WurXp6CgnWxGGyHDC7v9zfxz8eZLXypASGmg"
+                }
+              },
+              {
+                "operations": [
+                  {
+                    "account": {
+                      "address": "ak_11111111111111111111111111111118qjnEr"
+                    },
+                    "amount": {
+                      "currency": {
+                        "decimals": 18,
+                        "symbol": "AE"
+                      },
+                      "value": "-100000000002"
+                    },
+                    "operation_identifier": {
+                      "index": 0
+                    },
+                    "status": "SUCCESS",
+                    "type": "Chain.fee"
+                  }
+                ],
+                "transaction_identifier": {
+                  "hash": "th_GojPcGAEPpoM3Z8iyhCNrqA2GZo9HpffxwX1nYdkz8GBNKfX2"
+                }
+              }
+            ]
+          }
+        }
+      },
+      "settings": {
+        "expiry": false,
+        "fork": false,
+        "generation": true,
+        "micros": [
+          0,
+          1
+        ],
+        "missing": [],
+        "replay": "ok",
+        "state": true,
+        "top": 2
+      }
+    },
+    {
+      "calls": [
+        {
+          "block": "F7E456646ED78616317473AEEBA0474629161E39F811E2EDF5935831BE23C99C"
+        },
+        {
+          "block": "0DA3AF992632928A689392773C77F6B3B643B30C222AC0811740AAA7AD7A581C"
+        },
+        {
+          "generation": "F7E456646ED78616317473AEEBA0474629161E39F811E2EDF5935831BE23C99C"
+        },
+        "top",
+        {
+          "height": 3
+        },
+        {
+          "synthetic_after_replays": 2
+        }
+      ],
+      "failure": "none",
+      "id": 18,
+      "input": {
+        "block_identifier": {
+          "hash": "kh_2tB4tLNXzvMLrF7YXNxQa5ZmNDpi3zWz6HoJcRJhM2WiSzp9vR"
+        },
+        "network_identifier": {
+          "blockchain": "aeternity",
+          "network": "ae_mainnet"
+        }
+      },
+      "label": "selector",
+      "operation": "block",
+      "queue": "http_read",
+      "replays": [
+        {
+          "profile": "replay",
+          "events": true,
+          "transactions": [
+            "F8500C01A1010000000000000000000000000000000000000000000000000000000000000001A10100000000000000000000000000000000000000000000000000000000000000090185174876E801000280",
+            "F8500C01A1010000000000000000000000000000000000000000000000000000000000000001A10100000000000000000000000000000000000000000000000000000000000000090285174876E802000380"
+          ],
+          "top": "4EE446FEC64B8A4DB345A0EBFC15324B3EFF9DB527E85E31C3C9AE214C6F0A11"
+        },
+        {
+          "profile": "replay",
+          "events": true,
+          "transactions": [
+            "F8500C01A1010000000000000000000000000000000000000000000000000000000000000001A10100000000000000000000000000000000000000000000000000000000000000090085174876E800000180"
+          ],
+          "top": "A75B2E5ED85428663D17BDA8292009E6FF1F383810FF8C8012EF397F768142FF"
+        }
+      ],
+      "response": {
+        "code": 200,
+        "headers": {},
+        "body": {
+          "block": {
+            "block_identifier": {
+              "hash": "kh_2tB4tLNXzvMLrF7YXNxQa5ZmNDpi3zWz6HoJcRJhM2WiSzp9vR",
+              "index": 2
+            },
+            "parent_block_identifier": {
+              "hash": "kh_71QD1F8SWDRWmcZfEdtcAmEq3wLkT55pTbW3qDeewGNsfYdvP",
+              "index": 1
+            },
+            "timestamp": 1700000006000,
+            "transactions": [
+              {
+                "operations": [
+                  {
+                    "account": {
+                      "address": "ak_11111111111111111111111111111118qjnEr"
+                    },
+                    "amount": {
+                      "currency": {
+                        "decimals": 18,
+                        "symbol": "AE"
+                      },
+                      "value": "-100000000000"
+                    },
+                    "operation_identifier": {
+                      "index": 0
+                    },
+                    "status": "SUCCESS",
+                    "type": "Chain.fee"
+                  }
+                ],
+                "transaction_identifier": {
+                  "hash": "th_28EdQ75PyfBbMRJCUoPUurWEDg6jkKwVZ438Jz58o9h7ZPqPFx"
+                }
+              },
+              {
+                "operations": [
+                  {
+                    "account": {
+                      "address": "ak_11111111111111111111111111111118qjnEr"
+                    },
+                    "amount": {
+                      "currency": {
+                        "decimals": 18,
+                        "symbol": "AE"
+                      },
+                      "value": "-100000000001"
+                    },
+                    "operation_identifier": {
+                      "index": 0
+                    },
+                    "status": "SUCCESS",
+                    "type": "Chain.fee"
+                  }
+                ],
+                "transaction_identifier": {
+                  "hash": "th_2Zvzs4XY4sAXM5WurXp6CgnWxGGyHDC7v9zfxz8eZLXypASGmg"
+                }
+              },
+              {
+                "operations": [
+                  {
+                    "account": {
+                      "address": "ak_11111111111111111111111111111118qjnEr"
+                    },
+                    "amount": {
+                      "currency": {
+                        "decimals": 18,
+                        "symbol": "AE"
+                      },
+                      "value": "-100000000002"
+                    },
+                    "operation_identifier": {
+                      "index": 0
+                    },
+                    "status": "SUCCESS",
+                    "type": "Chain.fee"
+                  }
+                ],
+                "transaction_identifier": {
+                  "hash": "th_GojPcGAEPpoM3Z8iyhCNrqA2GZo9HpffxwX1nYdkz8GBNKfX2"
+                }
+              }
+            ]
+          }
+        }
+      },
+      "settings": {
+        "expiry": false,
+        "fork": false,
+        "generation": true,
+        "micros": [
+          0,
+          1
+        ],
+        "missing": [],
+        "replay": "ok",
+        "state": true,
+        "top": 2
+      }
+    },
+    {
+      "calls": [
+        {
+          "block": "A75B2E5ED85428663D17BDA8292009E6FF1F383810FF8C8012EF397F768142FF"
+        },
+        {
+          "block": "0DA3AF992632928A689392773C77F6B3B643B30C222AC0811740AAA7AD7A581C"
+        }
+      ],
+      "failure": "none",
+      "id": 19,
+      "input": {
+        "block_identifier": {
+          "hash": "kh_2GhtZHdAmC3G6Q4WQKDJwpn6SWZzcPa2Jx34PodATrxs3eVfUm"
+        },
+        "network_identifier": {
+          "blockchain": "aeternity",
+          "network": "ae_mainnet"
+        }
+      },
+      "label": "selector",
+      "operation": "block",
+      "queue": "http_read",
+      "replays": [
+        {
+          "profile": "replay",
+          "events": true,
+          "transactions": [
+            "F8500C01A1010000000000000000000000000000000000000000000000000000000000000001A10100000000000000000000000000000000000000000000000000000000000000090085174876E800000180"
+          ],
+          "top": "A75B2E5ED85428663D17BDA8292009E6FF1F383810FF8C8012EF397F768142FF"
+        }
+      ],
+      "response": {
+        "code": 200,
+        "headers": {},
+        "body": {
+          "block": {
+            "block_identifier": {
+              "hash": "kh_2GhtZHdAmC3G6Q4WQKDJwpn6SWZzcPa2Jx34PodATrxs3eVfUm",
+              "index": 1
+            },
+            "parent_block_identifier": {
+              "hash": "kh_71QD1F8SWDRWmcZfEdtcAmEq3wLkT55pTbW3qDeewGNsfYdvP",
+              "index": 1
+            },
+            "timestamp": 1700000004000,
+            "transactions": [
+              {
+                "operations": [
+                  {
+                    "account": {
+                      "address": "ak_11111111111111111111111111111118qjnEr"
+                    },
+                    "amount": {
+                      "currency": {
+                        "decimals": 18,
+                        "symbol": "AE"
+                      },
+                      "value": "-100000000000"
+                    },
+                    "operation_identifier": {
+                      "index": 0
+                    },
+                    "status": "SUCCESS",
+                    "type": "Chain.fee"
+                  }
+                ],
+                "transaction_identifier": {
+                  "hash": "th_28EdQ75PyfBbMRJCUoPUurWEDg6jkKwVZ438Jz58o9h7ZPqPFx"
+                }
+              }
+            ]
+          }
+        }
+      },
+      "settings": {
+        "expiry": false,
+        "fork": false,
+        "generation": true,
+        "micros": [
+          0,
+          1
+        ],
+        "missing": [],
+        "replay": "ok",
+        "state": true,
+        "top": 2
+      }
+    },
+    {
+      "calls": [
+        {
+          "block": "4EE446FEC64B8A4DB345A0EBFC15324B3EFF9DB527E85E31C3C9AE214C6F0A11"
+        },
+        {
+          "block": "0DA3AF992632928A689392773C77F6B3B643B30C222AC0811740AAA7AD7A581C"
+        }
+      ],
+      "failure": "none",
+      "id": 20,
+      "input": {
+        "block_identifier": {
+          "hash": "kh_bkBbxPQCtZhCbYgec4T4RcFMLnomDyMBMzTWGCgYjT4suPeQQ"
+        },
+        "network_identifier": {
+          "blockchain": "aeternity",
+          "network": "ae_mainnet"
+        }
+      },
+      "label": "selector",
+      "operation": "block",
+      "queue": "http_read",
+      "replays": [
+        {
+          "profile": "replay",
+          "events": true,
+          "transactions": [
+            "F8500C01A1010000000000000000000000000000000000000000000000000000000000000001A10100000000000000000000000000000000000000000000000000000000000000090185174876E801000280",
+            "F8500C01A1010000000000000000000000000000000000000000000000000000000000000001A10100000000000000000000000000000000000000000000000000000000000000090285174876E802000380"
+          ],
+          "top": "4EE446FEC64B8A4DB345A0EBFC15324B3EFF9DB527E85E31C3C9AE214C6F0A11"
+        }
+      ],
+      "response": {
+        "code": 200,
+        "headers": {},
+        "body": {
+          "block": {
+            "block_identifier": {
+              "hash": "kh_bkBbxPQCtZhCbYgec4T4RcFMLnomDyMBMzTWGCgYjT4suPeQQ",
+              "index": 1
+            },
+            "parent_block_identifier": {
+              "hash": "kh_71QD1F8SWDRWmcZfEdtcAmEq3wLkT55pTbW3qDeewGNsfYdvP",
+              "index": 1
+            },
+            "timestamp": 1700000004001,
+            "transactions": [
+              {
+                "operations": [
+                  {
+                    "account": {
+                      "address": "ak_11111111111111111111111111111118qjnEr"
+                    },
+                    "amount": {
+                      "currency": {
+                        "decimals": 18,
+                        "symbol": "AE"
+                      },
+                      "value": "-100000000001"
+                    },
+                    "operation_identifier": {
+                      "index": 0
+                    },
+                    "status": "SUCCESS",
+                    "type": "Chain.fee"
+                  }
+                ],
+                "transaction_identifier": {
+                  "hash": "th_2Zvzs4XY4sAXM5WurXp6CgnWxGGyHDC7v9zfxz8eZLXypASGmg"
+                }
+              },
+              {
+                "operations": [
+                  {
+                    "account": {
+                      "address": "ak_11111111111111111111111111111118qjnEr"
+                    },
+                    "amount": {
+                      "currency": {
+                        "decimals": 18,
+                        "symbol": "AE"
+                      },
+                      "value": "-100000000002"
+                    },
+                    "operation_identifier": {
+                      "index": 0
+                    },
+                    "status": "SUCCESS",
+                    "type": "Chain.fee"
+                  }
+                ],
+                "transaction_identifier": {
+                  "hash": "th_GojPcGAEPpoM3Z8iyhCNrqA2GZo9HpffxwX1nYdkz8GBNKfX2"
+                }
+              }
+            ]
+          }
+        }
+      },
+      "settings": {
+        "expiry": false,
+        "fork": false,
+        "generation": true,
+        "micros": [
+          0,
+          1
+        ],
+        "missing": [],
+        "replay": "ok",
+        "state": true,
+        "top": 2
+      }
+    },
+    {
+      "calls": [
+        {
+          "block": "21A4160D63D8614266671177557868C12A105AA9A2A04522E103CDCAF99ABAF6"
+        },
+        {
+          "block": "0DA3AF992632928A689392773C77F6B3B643B30C222AC0811740AAA7AD7A581C"
+        }
+      ],
+      "failure": "none",
+      "id": 21,
+      "input": {
+        "block_identifier": {
+          "hash": "kh_FpKAe6iZ65na246C1Le3wRShSVCBB1EVZztsEQqFMHmyFdbNN"
+        },
+        "network_identifier": {
+          "blockchain": "aeternity",
+          "network": "ae_mainnet"
+        }
+      },
+      "label": "selector",
+      "operation": "block",
+      "queue": "http_read",
+      "replays": [
+        {
+          "profile": "replay",
+          "events": true,
+          "transactions": [],
+          "top": "21A4160D63D8614266671177557868C12A105AA9A2A04522E103CDCAF99ABAF6"
+        }
+      ],
+      "response": {
+        "code": 200,
+        "headers": {},
+        "body": {
+          "block": {
+            "block_identifier": {
+              "hash": "kh_FpKAe6iZ65na246C1Le3wRShSVCBB1EVZztsEQqFMHmyFdbNN",
+              "index": 1
+            },
+            "parent_block_identifier": {
+              "hash": "kh_71QD1F8SWDRWmcZfEdtcAmEq3wLkT55pTbW3qDeewGNsfYdvP",
+              "index": 1
+            },
+            "timestamp": 1700000004002,
+            "transactions": []
+          }
+        }
+      },
+      "settings": {
+        "expiry": false,
+        "fork": false,
+        "generation": true,
+        "micros": [
+          0,
+          1
+        ],
+        "missing": [],
+        "replay": "ok",
+        "state": true,
+        "top": 2
+      }
+    },
+    {
+      "calls": [
+        {
+          "height": 1
+        },
+        {
+          "block": "5D1275E00139D13BB9900500FE3FDF01DCCD749C30FE1BE11ABCE6BCF50D2F52"
+        },
+        {
+          "generation": "0DA3AF992632928A689392773C77F6B3B643B30C222AC0811740AAA7AD7A581C"
+        },
+        "top",
+        {
+          "height": 2
+        },
+        {
+          "state": "0DA3AF992632928A689392773C77F6B3B643B30C222AC0811740AAA7AD7A581C"
+        },
+        {
+          "synthetic_after_replays": 2
+        }
+      ],
+      "failure": "none",
+      "id": 22,
+      "input": {
+        "block_identifier": {
+          "hash": "ignored",
+          "index": 1
+        },
+        "network_identifier": {
+          "blockchain": "aeternity",
+          "network": "ae_mainnet"
+        }
+      },
+      "label": "selector",
+      "operation": "block",
+      "queue": "http_read",
+      "replays": [
+        {
+          "profile": "replay",
+          "events": true,
+          "transactions": [
+            "F8500C01A1010000000000000000000000000000000000000000000000000000000000000001A10100000000000000000000000000000000000000000000000000000000000000090185174876E801000280",
+            "F8500C01A1010000000000000000000000000000000000000000000000000000000000000001A10100000000000000000000000000000000000000000000000000000000000000090285174876E802000380"
+          ],
+          "top": "4EE446FEC64B8A4DB345A0EBFC15324B3EFF9DB527E85E31C3C9AE214C6F0A11"
+        },
+        {
+          "profile": "replay",
+          "events": true,
+          "transactions": [
+            "F8500C01A1010000000000000000000000000000000000000000000000000000000000000001A10100000000000000000000000000000000000000000000000000000000000000090085174876E800000180"
+          ],
+          "top": "A75B2E5ED85428663D17BDA8292009E6FF1F383810FF8C8012EF397F768142FF"
+        }
+      ],
+      "response": {
+        "code": 200,
+        "headers": {},
+        "body": {
+          "block": {
+            "block_identifier": {
+              "hash": "kh_71QD1F8SWDRWmcZfEdtcAmEq3wLkT55pTbW3qDeewGNsfYdvP",
+              "index": 1
+            },
+            "parent_block_identifier": {
+              "hash": "kh_hzQKso5nhWX3KaHCxvMvjkryGWdA2SFnHG3YXXM7xCpdLKsNu",
+              "index": 0
+            },
+            "timestamp": 1700000003000,
+            "transactions": [
+              {
+                "operations": [
+                  {
+                    "account": {
+                      "address": "ak_11111111111111111111111111111118qjnEr"
+                    },
+                    "amount": {
+                      "currency": {
+                        "decimals": 18,
+                        "symbol": "AE"
+                      },
+                      "value": "-100000000000"
+                    },
+                    "operation_identifier": {
+                      "index": 0
+                    },
+                    "status": "SUCCESS",
+                    "type": "Chain.fee"
+                  }
+                ],
+                "transaction_identifier": {
+                  "hash": "th_28EdQ75PyfBbMRJCUoPUurWEDg6jkKwVZ438Jz58o9h7ZPqPFx"
+                }
+              },
+              {
+                "operations": [
+                  {
+                    "account": {
+                      "address": "ak_11111111111111111111111111111118qjnEr"
+                    },
+                    "amount": {
+                      "currency": {
+                        "decimals": 18,
+                        "symbol": "AE"
+                      },
+                      "value": "-100000000001"
+                    },
+                    "operation_identifier": {
+                      "index": 0
+                    },
+                    "status": "SUCCESS",
+                    "type": "Chain.fee"
+                  }
+                ],
+                "transaction_identifier": {
+                  "hash": "th_2Zvzs4XY4sAXM5WurXp6CgnWxGGyHDC7v9zfxz8eZLXypASGmg"
+                }
+              },
+              {
+                "operations": [
+                  {
+                    "account": {
+                      "address": "ak_11111111111111111111111111111118qjnEr"
+                    },
+                    "amount": {
+                      "currency": {
+                        "decimals": 18,
+                        "symbol": "AE"
+                      },
+                      "value": "-100000000002"
+                    },
+                    "operation_identifier": {
+                      "index": 0
+                    },
+                    "status": "SUCCESS",
+                    "type": "Chain.fee"
+                  }
+                ],
+                "transaction_identifier": {
+                  "hash": "th_GojPcGAEPpoM3Z8iyhCNrqA2GZo9HpffxwX1nYdkz8GBNKfX2"
+                }
+              }
+            ]
+          }
+        }
+      },
+      "settings": {
+        "expiry": false,
+        "fork": false,
+        "generation": true,
+        "micros": [
+          0,
+          1
+        ],
+        "missing": [],
+        "replay": "ok",
+        "state": true,
+        "top": 2
+      }
+    },
+    {
+      "calls": [
+        {
+          "height": 1
+        },
+        {
+          "block": "5D1275E00139D13BB9900500FE3FDF01DCCD749C30FE1BE11ABCE6BCF50D2F52"
+        },
+        {
+          "generation": "0DA3AF992632928A689392773C77F6B3B643B30C222AC0811740AAA7AD7A581C"
+        },
+        "top",
+        {
+          "height": 2
+        },
+        {
+          "state": "0DA3AF992632928A689392773C77F6B3B643B30C222AC0811740AAA7AD7A581C"
+        },
+        {
+          "synthetic_after_replays": 2
+        }
+      ],
+      "failure": "none",
+      "id": 23,
+      "input": {
+        "block_identifier": {
+          "hash": "kh_2tB4tLNXzvMLrF7YXNxQa5ZmNDpi3zWz6HoJcRJhM2WiSzp9vR",
+          "index": 1
+        },
+        "network_identifier": {
+          "blockchain": "aeternity",
+          "network": "ae_mainnet"
+        }
+      },
+      "label": "selector",
+      "operation": "block",
+      "queue": "http_read",
+      "replays": [
+        {
+          "profile": "replay",
+          "events": true,
+          "transactions": [
+            "F8500C01A1010000000000000000000000000000000000000000000000000000000000000001A10100000000000000000000000000000000000000000000000000000000000000090185174876E801000280",
+            "F8500C01A1010000000000000000000000000000000000000000000000000000000000000001A10100000000000000000000000000000000000000000000000000000000000000090285174876E802000380"
+          ],
+          "top": "4EE446FEC64B8A4DB345A0EBFC15324B3EFF9DB527E85E31C3C9AE214C6F0A11"
+        },
+        {
+          "profile": "replay",
+          "events": true,
+          "transactions": [
+            "F8500C01A1010000000000000000000000000000000000000000000000000000000000000001A10100000000000000000000000000000000000000000000000000000000000000090085174876E800000180"
+          ],
+          "top": "A75B2E5ED85428663D17BDA8292009E6FF1F383810FF8C8012EF397F768142FF"
+        }
+      ],
+      "response": {
+        "code": 200,
+        "headers": {},
+        "body": {
+          "block": {
+            "block_identifier": {
+              "hash": "kh_71QD1F8SWDRWmcZfEdtcAmEq3wLkT55pTbW3qDeewGNsfYdvP",
+              "index": 1
+            },
+            "parent_block_identifier": {
+              "hash": "kh_hzQKso5nhWX3KaHCxvMvjkryGWdA2SFnHG3YXXM7xCpdLKsNu",
+              "index": 0
+            },
+            "timestamp": 1700000003000,
+            "transactions": [
+              {
+                "operations": [
+                  {
+                    "account": {
+                      "address": "ak_11111111111111111111111111111118qjnEr"
+                    },
+                    "amount": {
+                      "currency": {
+                        "decimals": 18,
+                        "symbol": "AE"
+                      },
+                      "value": "-100000000000"
+                    },
+                    "operation_identifier": {
+                      "index": 0
+                    },
+                    "status": "SUCCESS",
+                    "type": "Chain.fee"
+                  }
+                ],
+                "transaction_identifier": {
+                  "hash": "th_28EdQ75PyfBbMRJCUoPUurWEDg6jkKwVZ438Jz58o9h7ZPqPFx"
+                }
+              },
+              {
+                "operations": [
+                  {
+                    "account": {
+                      "address": "ak_11111111111111111111111111111118qjnEr"
+                    },
+                    "amount": {
+                      "currency": {
+                        "decimals": 18,
+                        "symbol": "AE"
+                      },
+                      "value": "-100000000001"
+                    },
+                    "operation_identifier": {
+                      "index": 0
+                    },
+                    "status": "SUCCESS",
+                    "type": "Chain.fee"
+                  }
+                ],
+                "transaction_identifier": {
+                  "hash": "th_2Zvzs4XY4sAXM5WurXp6CgnWxGGyHDC7v9zfxz8eZLXypASGmg"
+                }
+              },
+              {
+                "operations": [
+                  {
+                    "account": {
+                      "address": "ak_11111111111111111111111111111118qjnEr"
+                    },
+                    "amount": {
+                      "currency": {
+                        "decimals": 18,
+                        "symbol": "AE"
+                      },
+                      "value": "-100000000002"
+                    },
+                    "operation_identifier": {
+                      "index": 0
+                    },
+                    "status": "SUCCESS",
+                    "type": "Chain.fee"
+                  }
+                ],
+                "transaction_identifier": {
+                  "hash": "th_GojPcGAEPpoM3Z8iyhCNrqA2GZo9HpffxwX1nYdkz8GBNKfX2"
+                }
+              }
+            ]
+          }
+        }
+      },
+      "settings": {
+        "expiry": false,
+        "fork": false,
+        "generation": true,
+        "micros": [
+          0,
+          1
+        ],
+        "missing": [],
+        "replay": "ok",
+        "state": true,
+        "top": 2
+      }
+    },
+    {
+      "calls": [],
+      "failure": "none",
+      "id": 24,
+      "input": {
+        "block_identifier": {
+          "index": 1
+        }
+      },
+      "label": "missing-network_identifier",
+      "operation": "block",
+      "queue": "http_read",
+      "replays": [],
+      "response": {
+        "code": 501,
+        "headers": {},
+        "body": {}
+      },
+      "settings": {
+        "expiry": false,
+        "fork": false,
+        "generation": true,
+        "micros": [
+          0,
+          1
+        ],
+        "missing": [],
+        "replay": "ok",
+        "state": true,
+        "top": 2
+      }
+    },
+    {
+      "calls": [],
+      "failure": "none",
+      "id": 25,
+      "input": {
+        "network_identifier": {
+          "blockchain": "aeternity",
+          "network": "ae_mainnet"
+        }
+      },
+      "label": "missing-block_identifier",
+      "operation": "block",
+      "queue": "http_read",
+      "replays": [],
+      "response": {
+        "code": 500,
+        "headers": {},
+        "body": {
+          "reason": "Internal server error"
+        }
+      },
+      "settings": {
+        "expiry": false,
+        "fork": false,
+        "generation": true,
+        "micros": [
+          0,
+          1
+        ],
+        "missing": [],
+        "replay": "ok",
+        "state": true,
+        "top": 2
+      }
+    },
+    {
+      "calls": [],
+      "failure": "none",
+      "id": 26,
+      "input": {
+        "block_identifier": {
+          "index": 1
+        },
+        "network_identifier": {
+          "blockchain": "aeternity",
+          "network": "other"
+        }
+      },
+      "label": "network",
+      "operation": "block",
+      "queue": "http_read",
+      "replays": [],
+      "response": {
+        "code": 500,
+        "headers": {},
+        "body": {
+          "code": 2,
+          "message": "Invalid network specified",
+          "retriable": false
+        }
+      },
+      "settings": {
+        "expiry": false,
+        "fork": false,
+        "generation": true,
+        "micros": [
+          0,
+          1
+        ],
+        "missing": [],
+        "replay": "ok",
+        "state": true,
+        "top": 2
+      }
+    },
+    {
+      "calls": [],
+      "failure": "none",
+      "id": 27,
+      "input": {
+        "block_identifier": {
+          "index": 1
+        },
+        "network_identifier": {
+          "blockchain": "other",
+          "network": "ae_mainnet"
+        }
+      },
+      "label": "network",
+      "operation": "block",
+      "queue": "http_read",
+      "replays": [],
+      "response": {
+        "code": 501,
+        "headers": {},
+        "body": {}
+      },
+      "settings": {
+        "expiry": false,
+        "fork": false,
+        "generation": true,
+        "micros": [
+          0,
+          1
+        ],
+        "missing": [],
+        "replay": "ok",
+        "state": true,
+        "top": 2
+      }
+    },
+    {
+      "calls": [],
+      "failure": "none",
+      "id": 28,
+      "input": {
+        "block_identifier": {
+          "index": 1
+        },
+        "network_identifier": {
+          "blockchain": "aeternity"
+        }
+      },
+      "label": "network",
+      "operation": "block",
+      "queue": "http_read",
+      "replays": [],
+      "response": {
+        "code": 501,
+        "headers": {},
+        "body": {}
+      },
+      "settings": {
+        "expiry": false,
+        "fork": false,
+        "generation": true,
+        "micros": [
+          0,
+          1
+        ],
+        "missing": [],
+        "replay": "ok",
+        "state": true,
+        "top": 2
+      }
+    },
+    {
+      "calls": [],
+      "failure": "none",
+      "id": 29,
+      "input": {
+        "block_identifier": {
+          "index": 1
+        },
+        "network_identifier": null
+      },
+      "label": "network",
+      "operation": "block",
+      "queue": "http_read",
+      "replays": [],
+      "response": {
+        "code": 501,
+        "headers": {},
+        "body": {}
+      },
+      "settings": {
+        "expiry": false,
+        "fork": false,
+        "generation": true,
+        "micros": [
+          0,
+          1
+        ],
+        "missing": [],
+        "replay": "ok",
+        "state": true,
+        "top": 2
+      }
+    },
+    {
+      "calls": [],
+      "failure": "none",
+      "id": 30,
+      "input": {
+        "block_identifier": {
+          "index": 1
+        },
+        "network_identifier": {}
+      },
+      "label": "network",
+      "operation": "block",
+      "queue": "http_read",
+      "replays": [],
+      "response": {
+        "code": 501,
+        "headers": {},
+        "body": {}
+      },
+      "settings": {
+        "expiry": false,
+        "fork": false,
+        "generation": true,
+        "micros": [
+          0,
+          1
+        ],
+        "missing": [],
+        "replay": "ok",
+        "state": true,
+        "top": 2
+      }
+    },
+    {
+      "calls": [
+        "top",
+        {
+          "block": "0000000000000000000000000000000000000000000000000000000000000000"
+        },
+        {
+          "block": "0000000000000000000000000000000000000000000000000000000000000000"
+        },
+        {
+          "generation": "5D1275E00139D13BB9900500FE3FDF01DCCD749C30FE1BE11ABCE6BCF50D2F52"
+        },
+        "top",
+        {
+          "height": 1
+        },
+        {
+          "state": "5D1275E00139D13BB9900500FE3FDF01DCCD749C30FE1BE11ABCE6BCF50D2F52"
+        },
+        {
+          "synthetic_after_replays": 0
+        }
+      ],
+      "failure": "none",
+      "id": 31,
+      "input": {
+        "block_identifier": {},
+        "network_identifier": {
+          "blockchain": "aeternity",
+          "network": "ae_mainnet"
+        }
+      },
+      "label": "default",
+      "operation": "block",
+      "queue": "http_read",
+      "replays": [],
+      "response": {
+        "code": 200,
+        "headers": {},
+        "body": {
+          "block": {
+            "block_identifier": {
+              "hash": "kh_hzQKso5nhWX3KaHCxvMvjkryGWdA2SFnHG3YXXM7xCpdLKsNu",
+              "index": 0
+            },
+            "parent_block_identifier": {
+              "hash": "kh_hzQKso5nhWX3KaHCxvMvjkryGWdA2SFnHG3YXXM7xCpdLKsNu",
+              "index": 0
+            },
+            "timestamp": 0,
+            "transactions": []
+          }
+        }
+      },
+      "settings": {
+        "expiry": false,
+        "fork": false,
+        "generation": true,
+        "micros": [],
+        "missing": [],
+        "replay": "ok",
+        "state": true,
+        "top": 0
+      }
+    },
+    {
+      "calls": [
+        "top",
+        {
+          "block": "5D1275E00139D13BB9900500FE3FDF01DCCD749C30FE1BE11ABCE6BCF50D2F52"
+        },
+        {
+          "block": "0000000000000000000000000000000000000000000000000000000000000000"
+        },
+        {
+          "generation": "5D1275E00139D13BB9900500FE3FDF01DCCD749C30FE1BE11ABCE6BCF50D2F52"
+        },
+        "top",
+        {
+          "height": 1
+        },
+        {
+          "state": "5D1275E00139D13BB9900500FE3FDF01DCCD749C30FE1BE11ABCE6BCF50D2F52"
+        },
+        {
+          "synthetic_after_replays": 0
+        }
+      ],
+      "failure": "none",
+      "id": 32,
+      "input": {
+        "block_identifier": {},
+        "network_identifier": {
+          "blockchain": "aeternity",
+          "network": "ae_mainnet"
+        }
+      },
+      "label": "default",
+      "operation": "block",
+      "queue": "http_read",
+      "replays": [],
+      "response": {
+        "code": 200,
+        "headers": {},
+        "body": {
+          "block": {
+            "block_identifier": {
+              "hash": "kh_hzQKso5nhWX3KaHCxvMvjkryGWdA2SFnHG3YXXM7xCpdLKsNu",
+              "index": 0
+            },
+            "parent_block_identifier": {
+              "hash": "kh_hzQKso5nhWX3KaHCxvMvjkryGWdA2SFnHG3YXXM7xCpdLKsNu",
+              "index": 0
+            },
+            "timestamp": 0,
+            "transactions": []
+          }
+        }
+      },
+      "settings": {
+        "expiry": false,
+        "fork": false,
+        "generation": true,
+        "micros": [],
+        "missing": [],
+        "replay": "ok",
+        "state": true,
+        "top": 1
+      }
+    },
+    {
+      "calls": [
+        "top",
+        {
+          "block": "0DA3AF992632928A689392773C77F6B3B643B30C222AC0811740AAA7AD7A581C"
+        },
+        {
+          "block": "5D1275E00139D13BB9900500FE3FDF01DCCD749C30FE1BE11ABCE6BCF50D2F52"
+        },
+        {
+          "generation": "0DA3AF992632928A689392773C77F6B3B643B30C222AC0811740AAA7AD7A581C"
+        },
+        "top",
+        {
+          "height": 2
+        },
+        {
+          "state": "0DA3AF992632928A689392773C77F6B3B643B30C222AC0811740AAA7AD7A581C"
+        },
+        {
+          "synthetic_after_replays": 0
+        }
+      ],
+      "failure": "none",
+      "id": 33,
+      "input": {
+        "block_identifier": {},
+        "network_identifier": {
+          "blockchain": "aeternity",
+          "network": "ae_mainnet"
+        }
+      },
+      "label": "default",
+      "operation": "block",
+      "queue": "http_read",
+      "replays": [],
+      "response": {
+        "code": 200,
+        "headers": {},
+        "body": {
+          "block": {
+            "block_identifier": {
+              "hash": "kh_71QD1F8SWDRWmcZfEdtcAmEq3wLkT55pTbW3qDeewGNsfYdvP",
+              "index": 1
+            },
+            "parent_block_identifier": {
+              "hash": "kh_hzQKso5nhWX3KaHCxvMvjkryGWdA2SFnHG3YXXM7xCpdLKsNu",
+              "index": 0
+            },
+            "timestamp": 1700000003000,
+            "transactions": []
+          }
+        }
+      },
+      "settings": {
+        "expiry": false,
+        "fork": false,
+        "generation": true,
+        "micros": [],
+        "missing": [],
+        "replay": "ok",
+        "state": true,
+        "top": 2
+      }
+    },
+    {
+      "calls": [
+        "top"
+      ],
+      "failure": "none",
+      "id": 34,
+      "input": {
+        "block_identifier": {},
+        "network_identifier": {
+          "blockchain": "aeternity",
+          "network": "ae_mainnet"
+        }
+      },
+      "label": "default",
+      "operation": "block",
+      "queue": "http_read",
+      "replays": [],
+      "response": {
+        "code": 500,
+        "headers": {},
+        "body": {
+          "code": 3,
+          "message": "Specified block not found",
+          "retriable": true
+        }
+      },
+      "settings": {
+        "expiry": false,
+        "fork": false,
+        "generation": true,
+        "micros": [],
+        "missing": [],
+        "replay": "ok",
+        "state": true,
+        "top": "error"
+      }
+    },
+    {
+      "calls": [
+        {
+          "height": 1
+        },
+        {
+          "block": "5D1275E00139D13BB9900500FE3FDF01DCCD749C30FE1BE11ABCE6BCF50D2F52"
+        }
+      ],
+      "failure": "none",
+      "id": 35,
+      "input": {
+        "block_identifier": {
+          "index": 1
+        },
+        "network_identifier": {
+          "blockchain": "aeternity",
+          "network": "ae_mainnet"
+        }
+      },
+      "label": "missing",
+      "operation": "block",
+      "queue": "http_read",
+      "replays": [],
+      "response": {
+        "code": 500,
+        "headers": {},
+        "body": {
+          "reason": "Internal server error"
+        }
+      },
+      "settings": {
+        "expiry": false,
+        "fork": false,
+        "generation": true,
+        "micros": [
+          0,
+          1
+        ],
+        "missing": [
+          0
+        ],
+        "replay": "ok",
+        "state": true,
+        "top": 2
+      }
+    },
+    {
+      "calls": [
+        {
+          "height": 1
+        }
+      ],
+      "failure": "none",
+      "id": 36,
+      "input": {
+        "block_identifier": {
+          "index": 1
+        },
+        "network_identifier": {
+          "blockchain": "aeternity",
+          "network": "ae_mainnet"
+        }
+      },
+      "label": "missing",
+      "operation": "block",
+      "queue": "http_read",
+      "replays": [],
+      "response": {
+        "code": 500,
+        "headers": {},
+        "body": {
+          "reason": "Internal server error"
+        }
+      },
+      "settings": {
+        "expiry": false,
+        "fork": false,
+        "generation": true,
+        "micros": [
+          0,
+          1
+        ],
+        "missing": [
+          1
+        ],
+        "replay": "ok",
+        "state": true,
+        "top": 2
+      }
+    },
+    {
+      "calls": [
+        {
+          "height": 1
+        },
+        {
+          "block": "5D1275E00139D13BB9900500FE3FDF01DCCD749C30FE1BE11ABCE6BCF50D2F52"
+        },
+        {
+          "generation": "0DA3AF992632928A689392773C77F6B3B643B30C222AC0811740AAA7AD7A581C"
+        },
+        "top",
+        {
+          "height": 2
+        },
+        {
+          "synthetic_after_replays": 2
+        }
+      ],
+      "failure": "none",
+      "id": 37,
+      "input": {
+        "block_identifier": {
+          "index": 1
+        },
+        "network_identifier": {
+          "blockchain": "aeternity",
+          "network": "ae_mainnet"
+        }
+      },
+      "label": "missing",
+      "operation": "block",
+      "queue": "http_read",
+      "replays": [
+        {
+          "profile": "replay",
+          "events": true,
+          "transactions": [
+            "F8500C01A1010000000000000000000000000000000000000000000000000000000000000001A10100000000000000000000000000000000000000000000000000000000000000090185174876E801000280",
+            "F8500C01A1010000000000000000000000000000000000000000000000000000000000000001A10100000000000000000000000000000000000000000000000000000000000000090285174876E802000380"
+          ],
+          "top": "4EE446FEC64B8A4DB345A0EBFC15324B3EFF9DB527E85E31C3C9AE214C6F0A11"
+        },
+        {
+          "profile": "replay",
+          "events": true,
+          "transactions": [
+            "F8500C01A1010000000000000000000000000000000000000000000000000000000000000001A10100000000000000000000000000000000000000000000000000000000000000090085174876E800000180"
+          ],
+          "top": "A75B2E5ED85428663D17BDA8292009E6FF1F383810FF8C8012EF397F768142FF"
+        }
+      ],
+      "response": {
+        "code": 200,
+        "headers": {},
+        "body": {
+          "block": {
+            "block_identifier": {
+              "hash": "kh_71QD1F8SWDRWmcZfEdtcAmEq3wLkT55pTbW3qDeewGNsfYdvP",
+              "index": 1
+            },
+            "parent_block_identifier": {
+              "hash": "kh_hzQKso5nhWX3KaHCxvMvjkryGWdA2SFnHG3YXXM7xCpdLKsNu",
+              "index": 0
+            },
+            "timestamp": 1700000003000,
+            "transactions": [
+              {
+                "operations": [
+                  {
+                    "account": {
+                      "address": "ak_11111111111111111111111111111118qjnEr"
+                    },
+                    "amount": {
+                      "currency": {
+                        "decimals": 18,
+                        "symbol": "AE"
+                      },
+                      "value": "-100000000000"
+                    },
+                    "operation_identifier": {
+                      "index": 0
+                    },
+                    "status": "SUCCESS",
+                    "type": "Chain.fee"
+                  }
+                ],
+                "transaction_identifier": {
+                  "hash": "th_28EdQ75PyfBbMRJCUoPUurWEDg6jkKwVZ438Jz58o9h7ZPqPFx"
+                }
+              },
+              {
+                "operations": [
+                  {
+                    "account": {
+                      "address": "ak_11111111111111111111111111111118qjnEr"
+                    },
+                    "amount": {
+                      "currency": {
+                        "decimals": 18,
+                        "symbol": "AE"
+                      },
+                      "value": "-100000000001"
+                    },
+                    "operation_identifier": {
+                      "index": 0
+                    },
+                    "status": "SUCCESS",
+                    "type": "Chain.fee"
+                  }
+                ],
+                "transaction_identifier": {
+                  "hash": "th_2Zvzs4XY4sAXM5WurXp6CgnWxGGyHDC7v9zfxz8eZLXypASGmg"
+                }
+              },
+              {
+                "operations": [
+                  {
+                    "account": {
+                      "address": "ak_11111111111111111111111111111118qjnEr"
+                    },
+                    "amount": {
+                      "currency": {
+                        "decimals": 18,
+                        "symbol": "AE"
+                      },
+                      "value": "-100000000002"
+                    },
+                    "operation_identifier": {
+                      "index": 0
+                    },
+                    "status": "SUCCESS",
+                    "type": "Chain.fee"
+                  }
+                ],
+                "transaction_identifier": {
+                  "hash": "th_GojPcGAEPpoM3Z8iyhCNrqA2GZo9HpffxwX1nYdkz8GBNKfX2"
+                }
+              }
+            ]
+          }
+        }
+      },
+      "settings": {
+        "expiry": false,
+        "fork": false,
+        "generation": true,
+        "micros": [
+          0,
+          1
+        ],
+        "missing": [
+          2
+        ],
+        "replay": "ok",
+        "state": true,
+        "top": 2
+      }
+    },
+    {
+      "calls": [
+        {
+          "height": 1
+        },
+        {
+          "block": "5D1275E00139D13BB9900500FE3FDF01DCCD749C30FE1BE11ABCE6BCF50D2F52"
+        },
+        {
+          "generation": "0DA3AF992632928A689392773C77F6B3B643B30C222AC0811740AAA7AD7A581C"
+        },
+        "top",
+        {
+          "height": 2
+        },
+        {
+          "state": "0DA3AF992632928A689392773C77F6B3B643B30C222AC0811740AAA7AD7A581C"
+        },
+        {
+          "synthetic_after_replays": 0
+        }
+      ],
+      "failure": "none",
+      "id": 38,
+      "input": {
+        "block_identifier": {
+          "index": 1
+        },
+        "network_identifier": {
+          "blockchain": "aeternity",
+          "network": "ae_mainnet"
+        }
+      },
+      "label": "micro-order",
+      "operation": "block",
+      "queue": "http_read",
+      "replays": [],
+      "response": {
+        "code": 200,
+        "headers": {},
+        "body": {
+          "block": {
+            "block_identifier": {
+              "hash": "kh_71QD1F8SWDRWmcZfEdtcAmEq3wLkT55pTbW3qDeewGNsfYdvP",
+              "index": 1
+            },
+            "parent_block_identifier": {
+              "hash": "kh_hzQKso5nhWX3KaHCxvMvjkryGWdA2SFnHG3YXXM7xCpdLKsNu",
+              "index": 0
+            },
+            "timestamp": 1700000003000,
+            "transactions": []
+          }
+        }
+      },
+      "settings": {
+        "expiry": false,
+        "fork": false,
+        "generation": true,
+        "micros": [],
+        "missing": [],
+        "replay": "ok",
+        "state": true,
+        "top": 2
+      }
+    },
+    {
+      "calls": [
+        {
+          "height": 1
+        },
+        {
+          "block": "5D1275E00139D13BB9900500FE3FDF01DCCD749C30FE1BE11ABCE6BCF50D2F52"
+        },
+        {
+          "generation": "0DA3AF992632928A689392773C77F6B3B643B30C222AC0811740AAA7AD7A581C"
+        },
+        "top",
+        {
+          "height": 2
+        },
+        {
+          "state": "0DA3AF992632928A689392773C77F6B3B643B30C222AC0811740AAA7AD7A581C"
+        },
+        {
+          "synthetic_after_replays": 1
+        }
+      ],
+      "failure": "none",
+      "id": 39,
+      "input": {
+        "block_identifier": {
+          "index": 1
+        },
+        "network_identifier": {
+          "blockchain": "aeternity",
+          "network": "ae_mainnet"
+        }
+      },
+      "label": "micro-order",
+      "operation": "block",
+      "queue": "http_read",
+      "replays": [
+        {
+          "profile": "replay",
+          "events": true,
+          "transactions": [],
+          "top": "21A4160D63D8614266671177557868C12A105AA9A2A04522E103CDCAF99ABAF6"
+        }
+      ],
+      "response": {
+        "code": 200,
+        "headers": {},
+        "body": {
+          "block": {
+            "block_identifier": {
+              "hash": "kh_71QD1F8SWDRWmcZfEdtcAmEq3wLkT55pTbW3qDeewGNsfYdvP",
+              "index": 1
+            },
+            "parent_block_identifier": {
+              "hash": "kh_hzQKso5nhWX3KaHCxvMvjkryGWdA2SFnHG3YXXM7xCpdLKsNu",
+              "index": 0
+            },
+            "timestamp": 1700000003000,
+            "transactions": []
+          }
+        }
+      },
+      "settings": {
+        "expiry": false,
+        "fork": false,
+        "generation": true,
+        "micros": [
+          2
+        ],
+        "missing": [],
+        "replay": "ok",
+        "state": true,
+        "top": 2
+      }
+    },
+    {
+      "calls": [
+        {
+          "height": 1
+        },
+        {
+          "block": "5D1275E00139D13BB9900500FE3FDF01DCCD749C30FE1BE11ABCE6BCF50D2F52"
+        },
+        {
+          "generation": "0DA3AF992632928A689392773C77F6B3B643B30C222AC0811740AAA7AD7A581C"
+        },
+        "top",
+        {
+          "height": 2
+        },
+        {
+          "state": "0DA3AF992632928A689392773C77F6B3B643B30C222AC0811740AAA7AD7A581C"
+        },
+        {
+          "synthetic_after_replays": 2
+        }
+      ],
+      "failure": "none",
+      "id": 40,
+      "input": {
+        "block_identifier": {
+          "index": 1
+        },
+        "network_identifier": {
+          "blockchain": "aeternity",
+          "network": "ae_mainnet"
+        }
+      },
+      "label": "micro-order",
+      "operation": "block",
+      "queue": "http_read",
+      "replays": [
+        {
+          "profile": "replay",
+          "events": true,
+          "transactions": [
+            "F8500C01A1010000000000000000000000000000000000000000000000000000000000000001A10100000000000000000000000000000000000000000000000000000000000000090185174876E801000280",
+            "F8500C01A1010000000000000000000000000000000000000000000000000000000000000001A10100000000000000000000000000000000000000000000000000000000000000090285174876E802000380"
+          ],
+          "top": "4EE446FEC64B8A4DB345A0EBFC15324B3EFF9DB527E85E31C3C9AE214C6F0A11"
+        },
+        {
+          "profile": "replay",
+          "events": true,
+          "transactions": [
+            "F8500C01A1010000000000000000000000000000000000000000000000000000000000000001A10100000000000000000000000000000000000000000000000000000000000000090085174876E800000180"
+          ],
+          "top": "A75B2E5ED85428663D17BDA8292009E6FF1F383810FF8C8012EF397F768142FF"
+        }
+      ],
+      "response": {
+        "code": 200,
+        "headers": {},
+        "body": {
+          "block": {
+            "block_identifier": {
+              "hash": "kh_71QD1F8SWDRWmcZfEdtcAmEq3wLkT55pTbW3qDeewGNsfYdvP",
+              "index": 1
+            },
+            "parent_block_identifier": {
+              "hash": "kh_hzQKso5nhWX3KaHCxvMvjkryGWdA2SFnHG3YXXM7xCpdLKsNu",
+              "index": 0
+            },
+            "timestamp": 1700000003000,
+            "transactions": [
+              {
+                "operations": [
+                  {
+                    "account": {
+                      "address": "ak_11111111111111111111111111111118qjnEr"
+                    },
+                    "amount": {
+                      "currency": {
+                        "decimals": 18,
+                        "symbol": "AE"
+                      },
+                      "value": "-100000000001"
+                    },
+                    "operation_identifier": {
+                      "index": 0
+                    },
+                    "status": "SUCCESS",
+                    "type": "Chain.fee"
+                  }
+                ],
+                "transaction_identifier": {
+                  "hash": "th_2Zvzs4XY4sAXM5WurXp6CgnWxGGyHDC7v9zfxz8eZLXypASGmg"
+                }
+              },
+              {
+                "operations": [
+                  {
+                    "account": {
+                      "address": "ak_11111111111111111111111111111118qjnEr"
+                    },
+                    "amount": {
+                      "currency": {
+                        "decimals": 18,
+                        "symbol": "AE"
+                      },
+                      "value": "-100000000002"
+                    },
+                    "operation_identifier": {
+                      "index": 0
+                    },
+                    "status": "SUCCESS",
+                    "type": "Chain.fee"
+                  }
+                ],
+                "transaction_identifier": {
+                  "hash": "th_GojPcGAEPpoM3Z8iyhCNrqA2GZo9HpffxwX1nYdkz8GBNKfX2"
+                }
+              },
+              {
+                "operations": [
+                  {
+                    "account": {
+                      "address": "ak_11111111111111111111111111111118qjnEr"
+                    },
+                    "amount": {
+                      "currency": {
+                        "decimals": 18,
+                        "symbol": "AE"
+                      },
+                      "value": "-100000000000"
+                    },
+                    "operation_identifier": {
+                      "index": 0
+                    },
+                    "status": "SUCCESS",
+                    "type": "Chain.fee"
+                  }
+                ],
+                "transaction_identifier": {
+                  "hash": "th_28EdQ75PyfBbMRJCUoPUurWEDg6jkKwVZ438Jz58o9h7ZPqPFx"
+                }
+              }
+            ]
+          }
+        }
+      },
+      "settings": {
+        "expiry": false,
+        "fork": false,
+        "generation": true,
+        "micros": [
+          1,
+          0
+        ],
+        "missing": [],
+        "replay": "ok",
+        "state": true,
+        "top": 2
+      }
+    },
+    {
+      "calls": [
+        {
+          "height": 1
+        },
+        {
+          "block": "5D1275E00139D13BB9900500FE3FDF01DCCD749C30FE1BE11ABCE6BCF50D2F52"
+        },
+        {
+          "generation": "0DA3AF992632928A689392773C77F6B3B643B30C222AC0811740AAA7AD7A581C"
+        },
+        "top",
+        {
+          "height": 2
+        },
+        {
+          "state": "0DA3AF992632928A689392773C77F6B3B643B30C222AC0811740AAA7AD7A581C"
+        },
+        {
+          "synthetic_after_replays": 2
+        }
+      ],
+      "failure": "none",
+      "id": 41,
+      "input": {
+        "block_identifier": {
+          "index": 1
+        },
+        "network_identifier": {
+          "blockchain": "aeternity",
+          "network": "ae_mainnet"
+        }
+      },
+      "label": "micro-order",
+      "operation": "block",
+      "queue": "http_read",
+      "replays": [
+        {
+          "profile": "replay",
+          "events": true,
+          "transactions": [
+            "F8500C01A1010000000000000000000000000000000000000000000000000000000000000001A10100000000000000000000000000000000000000000000000000000000000000090185174876E801000280",
+            "F8500C01A1010000000000000000000000000000000000000000000000000000000000000001A10100000000000000000000000000000000000000000000000000000000000000090285174876E802000380"
+          ],
+          "top": "4EE446FEC64B8A4DB345A0EBFC15324B3EFF9DB527E85E31C3C9AE214C6F0A11"
+        },
+        {
+          "profile": "replay",
+          "events": true,
+          "transactions": [
+            "F8500C01A1010000000000000000000000000000000000000000000000000000000000000001A10100000000000000000000000000000000000000000000000000000000000000090085174876E800000180"
+          ],
+          "top": "A75B2E5ED85428663D17BDA8292009E6FF1F383810FF8C8012EF397F768142FF"
+        }
+      ],
+      "response": {
+        "code": 200,
+        "headers": {},
+        "body": {
+          "block": {
+            "block_identifier": {
+              "hash": "kh_71QD1F8SWDRWmcZfEdtcAmEq3wLkT55pTbW3qDeewGNsfYdvP",
+              "index": 1
+            },
+            "parent_block_identifier": {
+              "hash": "kh_hzQKso5nhWX3KaHCxvMvjkryGWdA2SFnHG3YXXM7xCpdLKsNu",
+              "index": 0
+            },
+            "timestamp": 1700000003000,
+            "transactions": [
+              {
+                "operations": [
+                  {
+                    "account": {
+                      "address": "ak_11111111111111111111111111111118qjnEr"
+                    },
+                    "amount": {
+                      "currency": {
+                        "decimals": 18,
+                        "symbol": "AE"
+                      },
+                      "value": "-100000000000"
+                    },
+                    "operation_identifier": {
+                      "index": 0
+                    },
+                    "status": "SUCCESS",
+                    "type": "Chain.fee"
+                  }
+                ],
+                "transaction_identifier": {
+                  "hash": "th_28EdQ75PyfBbMRJCUoPUurWEDg6jkKwVZ438Jz58o9h7ZPqPFx"
+                }
+              },
+              {
+                "operations": [
+                  {
+                    "account": {
+                      "address": "ak_11111111111111111111111111111118qjnEr"
+                    },
+                    "amount": {
+                      "currency": {
+                        "decimals": 18,
+                        "symbol": "AE"
+                      },
+                      "value": "-100000000000"
+                    },
+                    "operation_identifier": {
+                      "index": 0
+                    },
+                    "status": "SUCCESS",
+                    "type": "Chain.fee"
+                  }
+                ],
+                "transaction_identifier": {
+                  "hash": "th_28EdQ75PyfBbMRJCUoPUurWEDg6jkKwVZ438Jz58o9h7ZPqPFx"
+                }
+              },
+              {
+                "operations": [
+                  {
+                    "account": {
+                      "address": "ak_11111111111111111111111111111118qjnEr"
+                    },
+                    "amount": {
+                      "currency": {
+                        "decimals": 18,
+                        "symbol": "AE"
+                      },
+                      "value": "-100000000001"
+                    },
+                    "operation_identifier": {
+                      "index": 0
+                    },
+                    "status": "SUCCESS",
+                    "type": "Chain.fee"
+                  }
+                ],
+                "transaction_identifier": {
+                  "hash": "th_2Zvzs4XY4sAXM5WurXp6CgnWxGGyHDC7v9zfxz8eZLXypASGmg"
+                }
+              },
+              {
+                "operations": [
+                  {
+                    "account": {
+                      "address": "ak_11111111111111111111111111111118qjnEr"
+                    },
+                    "amount": {
+                      "currency": {
+                        "decimals": 18,
+                        "symbol": "AE"
+                      },
+                      "value": "-100000000002"
+                    },
+                    "operation_identifier": {
+                      "index": 0
+                    },
+                    "status": "SUCCESS",
+                    "type": "Chain.fee"
+                  }
+                ],
+                "transaction_identifier": {
+                  "hash": "th_GojPcGAEPpoM3Z8iyhCNrqA2GZo9HpffxwX1nYdkz8GBNKfX2"
+                }
+              }
+            ]
+          }
+        }
+      },
+      "settings": {
+        "expiry": false,
+        "fork": false,
+        "generation": true,
+        "micros": [
+          0,
+          0,
+          1
+        ],
+        "missing": [],
+        "replay": "ok",
+        "state": true,
+        "top": 2
+      }
+    },
+    {
+      "calls": [
+        {
+          "height": 1
+        },
+        {
+          "block": "5D1275E00139D13BB9900500FE3FDF01DCCD749C30FE1BE11ABCE6BCF50D2F52"
+        },
+        {
+          "generation": "0DA3AF992632928A689392773C77F6B3B643B30C222AC0811740AAA7AD7A581C"
+        },
+        "top",
+        {
+          "height": 2
+        },
+        {
+          "state": "0DA3AF992632928A689392773C77F6B3B643B30C222AC0811740AAA7AD7A581C"
+        },
+        {
+          "synthetic_after_replays": 3
+        }
+      ],
+      "failure": "none",
+      "id": 42,
+      "input": {
+        "block_identifier": {
+          "index": 1
+        },
+        "network_identifier": {
+          "blockchain": "aeternity",
+          "network": "ae_mainnet"
+        }
+      },
+      "label": "micro-order",
+      "operation": "block",
+      "queue": "http_read",
+      "replays": [
+        {
+          "profile": "replay",
+          "events": true,
+          "transactions": [],
+          "top": "21A4160D63D8614266671177557868C12A105AA9A2A04522E103CDCAF99ABAF6"
+        },
+        {
+          "profile": "replay",
+          "events": true,
+          "transactions": [
+            "F8500C01A1010000000000000000000000000000000000000000000000000000000000000001A10100000000000000000000000000000000000000000000000000000000000000090185174876E801000280",
+            "F8500C01A1010000000000000000000000000000000000000000000000000000000000000001A10100000000000000000000000000000000000000000000000000000000000000090285174876E802000380"
+          ],
+          "top": "4EE446FEC64B8A4DB345A0EBFC15324B3EFF9DB527E85E31C3C9AE214C6F0A11"
+        },
+        {
+          "profile": "replay",
+          "events": true,
+          "transactions": [
+            "F8500C01A1010000000000000000000000000000000000000000000000000000000000000001A10100000000000000000000000000000000000000000000000000000000000000090085174876E800000180"
+          ],
+          "top": "A75B2E5ED85428663D17BDA8292009E6FF1F383810FF8C8012EF397F768142FF"
+        }
+      ],
+      "response": {
+        "code": 200,
+        "headers": {},
+        "body": {
+          "block": {
+            "block_identifier": {
+              "hash": "kh_71QD1F8SWDRWmcZfEdtcAmEq3wLkT55pTbW3qDeewGNsfYdvP",
+              "index": 1
+            },
+            "parent_block_identifier": {
+              "hash": "kh_hzQKso5nhWX3KaHCxvMvjkryGWdA2SFnHG3YXXM7xCpdLKsNu",
+              "index": 0
+            },
+            "timestamp": 1700000003000,
+            "transactions": [
+              {
+                "operations": [
+                  {
+                    "account": {
+                      "address": "ak_11111111111111111111111111111118qjnEr"
+                    },
+                    "amount": {
+                      "currency": {
+                        "decimals": 18,
+                        "symbol": "AE"
+                      },
+                      "value": "-100000000000"
+                    },
+                    "operation_identifier": {
+                      "index": 0
+                    },
+                    "status": "SUCCESS",
+                    "type": "Chain.fee"
+                  }
+                ],
+                "transaction_identifier": {
+                  "hash": "th_28EdQ75PyfBbMRJCUoPUurWEDg6jkKwVZ438Jz58o9h7ZPqPFx"
+                }
+              },
+              {
+                "operations": [
+                  {
+                    "account": {
+                      "address": "ak_11111111111111111111111111111118qjnEr"
+                    },
+                    "amount": {
+                      "currency": {
+                        "decimals": 18,
+                        "symbol": "AE"
+                      },
+                      "value": "-100000000001"
+                    },
+                    "operation_identifier": {
+                      "index": 0
+                    },
+                    "status": "SUCCESS",
+                    "type": "Chain.fee"
+                  }
+                ],
+                "transaction_identifier": {
+                  "hash": "th_2Zvzs4XY4sAXM5WurXp6CgnWxGGyHDC7v9zfxz8eZLXypASGmg"
+                }
+              },
+              {
+                "operations": [
+                  {
+                    "account": {
+                      "address": "ak_11111111111111111111111111111118qjnEr"
+                    },
+                    "amount": {
+                      "currency": {
+                        "decimals": 18,
+                        "symbol": "AE"
+                      },
+                      "value": "-100000000002"
+                    },
+                    "operation_identifier": {
+                      "index": 0
+                    },
+                    "status": "SUCCESS",
+                    "type": "Chain.fee"
+                  }
+                ],
+                "transaction_identifier": {
+                  "hash": "th_GojPcGAEPpoM3Z8iyhCNrqA2GZo9HpffxwX1nYdkz8GBNKfX2"
+                }
+              }
+            ]
+          }
+        }
+      },
+      "settings": {
+        "expiry": false,
+        "fork": false,
+        "generation": true,
+        "micros": [
+          2,
+          0,
+          1
+        ],
+        "missing": [],
+        "replay": "ok",
+        "state": true,
+        "top": 2
+      }
+    },
+    {
+      "calls": [
+        {
+          "height": 1
+        },
+        {
+          "block": "5D1275E00139D13BB9900500FE3FDF01DCCD749C30FE1BE11ABCE6BCF50D2F52"
+        },
+        {
+          "generation": "0DA3AF992632928A689392773C77F6B3B643B30C222AC0811740AAA7AD7A581C"
+        },
+        "top",
+        {
+          "height": 2
+        },
+        {
+          "state": "0DA3AF992632928A689392773C77F6B3B643B30C222AC0811740AAA7AD7A581C"
+        },
+        {
+          "synthetic_after_replays": 2
+        }
+      ],
+      "failure": "none",
+      "id": 43,
+      "input": {
+        "block_identifier": {
+          "index": 1
+        },
+        "network_identifier": {
+          "blockchain": "aeternity",
+          "network": "ae_mainnet"
+        }
+      },
+      "label": "synthetic",
+      "operation": "block",
+      "queue": "http_read",
+      "replays": [
+        {
+          "profile": "replay",
+          "events": true,
+          "transactions": [
+            "F8500C01A1010000000000000000000000000000000000000000000000000000000000000001A10100000000000000000000000000000000000000000000000000000000000000090185174876E801000280",
+            "F8500C01A1010000000000000000000000000000000000000000000000000000000000000001A10100000000000000000000000000000000000000000000000000000000000000090285174876E802000380"
+          ],
+          "top": "4EE446FEC64B8A4DB345A0EBFC15324B3EFF9DB527E85E31C3C9AE214C6F0A11"
+        },
+        {
+          "profile": "replay",
+          "events": true,
+          "transactions": [
+            "F8500C01A1010000000000000000000000000000000000000000000000000000000000000001A10100000000000000000000000000000000000000000000000000000000000000090085174876E800000180"
+          ],
+          "top": "A75B2E5ED85428663D17BDA8292009E6FF1F383810FF8C8012EF397F768142FF"
+        }
+      ],
+      "response": {
+        "code": 200,
+        "headers": {},
+        "body": {
+          "block": {
+            "block_identifier": {
+              "hash": "kh_71QD1F8SWDRWmcZfEdtcAmEq3wLkT55pTbW3qDeewGNsfYdvP",
+              "index": 1
+            },
+            "parent_block_identifier": {
+              "hash": "kh_hzQKso5nhWX3KaHCxvMvjkryGWdA2SFnHG3YXXM7xCpdLKsNu",
+              "index": 0
+            },
+            "timestamp": 1700000003000,
+            "transactions": [
+              {
+                "operations": [
+                  {
+                    "account": {
+                      "address": "ak_11111111111111111111111111111118qjnEr"
+                    },
+                    "amount": {
+                      "currency": {
+                        "decimals": 18,
+                        "symbol": "AE"
+                      },
+                      "value": "-100000000000"
+                    },
+                    "operation_identifier": {
+                      "index": 0
+                    },
+                    "status": "SUCCESS",
+                    "type": "Chain.fee"
+                  }
+                ],
+                "transaction_identifier": {
+                  "hash": "th_28EdQ75PyfBbMRJCUoPUurWEDg6jkKwVZ438Jz58o9h7ZPqPFx"
+                }
+              },
+              {
+                "operations": [
+                  {
+                    "account": {
+                      "address": "ak_11111111111111111111111111111118qjnEr"
+                    },
+                    "amount": {
+                      "currency": {
+                        "decimals": 18,
+                        "symbol": "AE"
+                      },
+                      "value": "-100000000001"
+                    },
+                    "operation_identifier": {
+                      "index": 0
+                    },
+                    "status": "SUCCESS",
+                    "type": "Chain.fee"
+                  }
+                ],
+                "transaction_identifier": {
+                  "hash": "th_2Zvzs4XY4sAXM5WurXp6CgnWxGGyHDC7v9zfxz8eZLXypASGmg"
+                }
+              },
+              {
+                "operations": [
+                  {
+                    "account": {
+                      "address": "ak_11111111111111111111111111111118qjnEr"
+                    },
+                    "amount": {
+                      "currency": {
+                        "decimals": 18,
+                        "symbol": "AE"
+                      },
+                      "value": "-100000000002"
+                    },
+                    "operation_identifier": {
+                      "index": 0
+                    },
+                    "status": "SUCCESS",
+                    "type": "Chain.fee"
+                  }
+                ],
+                "transaction_identifier": {
+                  "hash": "th_GojPcGAEPpoM3Z8iyhCNrqA2GZo9HpffxwX1nYdkz8GBNKfX2"
+                }
+              }
+            ]
+          }
+        }
+      },
+      "settings": {
+        "expiry": false,
+        "fork": false,
+        "generation": true,
+        "micros": [
+          0,
+          1
+        ],
+        "missing": [],
+        "replay": "ok",
+        "state": true,
+        "top": 2
+      }
+    },
+    {
+      "calls": [
+        {
+          "height": 1
+        },
+        {
+          "block": "5D1275E00139D13BB9900500FE3FDF01DCCD749C30FE1BE11ABCE6BCF50D2F52"
+        },
+        {
+          "generation": "0DA3AF992632928A689392773C77F6B3B643B30C222AC0811740AAA7AD7A581C"
+        },
+        "top",
+        {
+          "height": 2
+        },
+        {
+          "state": "0DA3AF992632928A689392773C77F6B3B643B30C222AC0811740AAA7AD7A581C"
+        },
+        {
+          "synthetic_after_replays": 2
+        }
+      ],
+      "failure": "none",
+      "id": 44,
+      "input": {
+        "block_identifier": {
+          "index": 1
+        },
+        "network_identifier": {
+          "blockchain": "aeternity",
+          "network": "ae_mainnet"
+        }
+      },
+      "label": "synthetic",
+      "operation": "block",
+      "queue": "http_read",
+      "replays": [
+        {
+          "profile": "replay",
+          "events": true,
+          "transactions": [
+            "F8500C01A1010000000000000000000000000000000000000000000000000000000000000001A10100000000000000000000000000000000000000000000000000000000000000090185174876E801000280",
+            "F8500C01A1010000000000000000000000000000000000000000000000000000000000000001A10100000000000000000000000000000000000000000000000000000000000000090285174876E802000380"
+          ],
+          "top": "4EE446FEC64B8A4DB345A0EBFC15324B3EFF9DB527E85E31C3C9AE214C6F0A11"
+        },
+        {
+          "profile": "replay",
+          "events": true,
+          "transactions": [
+            "F8500C01A1010000000000000000000000000000000000000000000000000000000000000001A10100000000000000000000000000000000000000000000000000000000000000090085174876E800000180"
+          ],
+          "top": "A75B2E5ED85428663D17BDA8292009E6FF1F383810FF8C8012EF397F768142FF"
+        }
+      ],
+      "response": {
+        "code": 200,
+        "headers": {},
+        "body": {
+          "block": {
+            "block_identifier": {
+              "hash": "kh_71QD1F8SWDRWmcZfEdtcAmEq3wLkT55pTbW3qDeewGNsfYdvP",
+              "index": 1
+            },
+            "parent_block_identifier": {
+              "hash": "kh_hzQKso5nhWX3KaHCxvMvjkryGWdA2SFnHG3YXXM7xCpdLKsNu",
+              "index": 0
+            },
+            "timestamp": 1700000003000,
+            "transactions": [
+              {
+                "operations": [
+                  {
+                    "account": {
+                      "address": "ak_1111111111111111111111111111111uwumEe"
+                    },
+                    "amount": {
+                      "currency": {
+                        "decimals": 18,
+                        "symbol": "AE"
+                      },
+                      "value": "23"
+                    },
+                    "operation_identifier": {
+                      "index": 0
+                    },
+                    "status": "SUCCESS",
+                    "type": "Chain.amount"
+                  },
+                  {
+                    "account": {
+                      "address": "ak_1111111111111111111111111111111237x6p1"
+                    },
+                    "amount": {
+                      "currency": {
+                        "decimals": 18,
+                        "symbol": "AE"
+                      },
+                      "value": "31"
+                    },
+                    "operation_identifier": {
+                      "index": 1
+                    },
+                    "status": "SUCCESS",
+                    "type": "Chain.amount"
+                  }
+                ],
+                "transaction_identifier": {
+                  "hash": "th_3QJmnh"
+                }
+              },
+              {
+                "operations": [
+                  {
+                    "account": {
+                      "address": "ak_11111111111111111111111111111118qjnEr"
+                    },
+                    "amount": {
+                      "currency": {
+                        "decimals": 18,
+                        "symbol": "AE"
+                      },
+                      "value": "-100000000000"
+                    },
+                    "operation_identifier": {
+                      "index": 0
+                    },
+                    "status": "SUCCESS",
+                    "type": "Chain.fee"
+                  }
+                ],
+                "transaction_identifier": {
+                  "hash": "th_28EdQ75PyfBbMRJCUoPUurWEDg6jkKwVZ438Jz58o9h7ZPqPFx"
+                }
+              },
+              {
+                "operations": [
+                  {
+                    "account": {
+                      "address": "ak_11111111111111111111111111111118qjnEr"
+                    },
+                    "amount": {
+                      "currency": {
+                        "decimals": 18,
+                        "symbol": "AE"
+                      },
+                      "value": "-100000000001"
+                    },
+                    "operation_identifier": {
+                      "index": 0
+                    },
+                    "status": "SUCCESS",
+                    "type": "Chain.fee"
+                  }
+                ],
+                "transaction_identifier": {
+                  "hash": "th_2Zvzs4XY4sAXM5WurXp6CgnWxGGyHDC7v9zfxz8eZLXypASGmg"
+                }
+              },
+              {
+                "operations": [
+                  {
+                    "account": {
+                      "address": "ak_11111111111111111111111111111118qjnEr"
+                    },
+                    "amount": {
+                      "currency": {
+                        "decimals": 18,
+                        "symbol": "AE"
+                      },
+                      "value": "-100000000002"
+                    },
+                    "operation_identifier": {
+                      "index": 0
+                    },
+                    "status": "SUCCESS",
+                    "type": "Chain.fee"
+                  }
+                ],
+                "transaction_identifier": {
+                  "hash": "th_GojPcGAEPpoM3Z8iyhCNrqA2GZo9HpffxwX1nYdkz8GBNKfX2"
+                }
+              }
+            ]
+          }
+        }
+      },
+      "settings": {
+        "expiry": false,
+        "fork": true,
+        "generation": true,
+        "micros": [
+          0,
+          1
+        ],
+        "missing": [],
+        "replay": "ok",
+        "state": true,
+        "top": 2
+      }
+    },
+    {
+      "calls": [
+        {
+          "height": 1
+        },
+        {
+          "block": "5D1275E00139D13BB9900500FE3FDF01DCCD749C30FE1BE11ABCE6BCF50D2F52"
+        },
+        {
+          "generation": "0DA3AF992632928A689392773C77F6B3B643B30C222AC0811740AAA7AD7A581C"
+        },
+        "top",
+        {
+          "height": 2
+        },
+        {
+          "state": "0DA3AF992632928A689392773C77F6B3B643B30C222AC0811740AAA7AD7A581C"
+        },
+        {
+          "synthetic_after_replays": 2
+        }
+      ],
+      "failure": "none",
+      "id": 45,
+      "input": {
+        "block_identifier": {
+          "index": 1
+        },
+        "network_identifier": {
+          "blockchain": "aeternity",
+          "network": "ae_mainnet"
+        }
+      },
+      "label": "synthetic",
+      "operation": "block",
+      "queue": "http_read",
+      "replays": [
+        {
+          "profile": "replay",
+          "events": true,
+          "transactions": [
+            "F8500C01A1010000000000000000000000000000000000000000000000000000000000000001A10100000000000000000000000000000000000000000000000000000000000000090185174876E801000280",
+            "F8500C01A1010000000000000000000000000000000000000000000000000000000000000001A10100000000000000000000000000000000000000000000000000000000000000090285174876E802000380"
+          ],
+          "top": "4EE446FEC64B8A4DB345A0EBFC15324B3EFF9DB527E85E31C3C9AE214C6F0A11"
+        },
+        {
+          "profile": "replay",
+          "events": true,
+          "transactions": [
+            "F8500C01A1010000000000000000000000000000000000000000000000000000000000000001A10100000000000000000000000000000000000000000000000000000000000000090085174876E800000180"
+          ],
+          "top": "A75B2E5ED85428663D17BDA8292009E6FF1F383810FF8C8012EF397F768142FF"
+        }
+      ],
+      "response": {
+        "code": 200,
+        "headers": {},
+        "body": {
+          "block": {
+            "block_identifier": {
+              "hash": "kh_71QD1F8SWDRWmcZfEdtcAmEq3wLkT55pTbW3qDeewGNsfYdvP",
+              "index": 1
+            },
+            "parent_block_identifier": {
+              "hash": "kh_hzQKso5nhWX3KaHCxvMvjkryGWdA2SFnHG3YXXM7xCpdLKsNu",
+              "index": 0
+            },
+            "timestamp": 1700000003000,
+            "transactions": [
+              {
+                "operations": [
+                  {
+                    "account": {
+                      "address": "ak_1111111111111111111111111111111tjbQD3"
+                    },
+                    "amount": {
+                      "currency": {
+                        "decimals": 18,
+                        "symbol": "AE"
+                      },
+                      "value": "17"
+                    },
+                    "operation_identifier": {
+                      "index": 0
+                    },
+                    "status": "SUCCESS",
+                    "type": "Oracle.refund"
+                  }
+                ],
+                "transaction_identifier": {
+                  "hash": "th_3QJmnh"
+                }
+              },
+              {
+                "operations": [
+                  {
+                    "account": {
+                      "address": "ak_11111111111111111111111111111118qjnEr"
+                    },
+                    "amount": {
+                      "currency": {
+                        "decimals": 18,
+                        "symbol": "AE"
+                      },
+                      "value": "-100000000000"
+                    },
+                    "operation_identifier": {
+                      "index": 0
+                    },
+                    "status": "SUCCESS",
+                    "type": "Chain.fee"
+                  }
+                ],
+                "transaction_identifier": {
+                  "hash": "th_28EdQ75PyfBbMRJCUoPUurWEDg6jkKwVZ438Jz58o9h7ZPqPFx"
+                }
+              },
+              {
+                "operations": [
+                  {
+                    "account": {
+                      "address": "ak_11111111111111111111111111111118qjnEr"
+                    },
+                    "amount": {
+                      "currency": {
+                        "decimals": 18,
+                        "symbol": "AE"
+                      },
+                      "value": "-100000000001"
+                    },
+                    "operation_identifier": {
+                      "index": 0
+                    },
+                    "status": "SUCCESS",
+                    "type": "Chain.fee"
+                  }
+                ],
+                "transaction_identifier": {
+                  "hash": "th_2Zvzs4XY4sAXM5WurXp6CgnWxGGyHDC7v9zfxz8eZLXypASGmg"
+                }
+              },
+              {
+                "operations": [
+                  {
+                    "account": {
+                      "address": "ak_11111111111111111111111111111118qjnEr"
+                    },
+                    "amount": {
+                      "currency": {
+                        "decimals": 18,
+                        "symbol": "AE"
+                      },
+                      "value": "-100000000002"
+                    },
+                    "operation_identifier": {
+                      "index": 0
+                    },
+                    "status": "SUCCESS",
+                    "type": "Chain.fee"
+                  }
+                ],
+                "transaction_identifier": {
+                  "hash": "th_GojPcGAEPpoM3Z8iyhCNrqA2GZo9HpffxwX1nYdkz8GBNKfX2"
+                }
+              }
+            ]
+          }
+        }
+      },
+      "settings": {
+        "expiry": true,
+        "fork": false,
+        "generation": true,
+        "micros": [
+          0,
+          1
+        ],
+        "missing": [],
+        "replay": "ok",
+        "state": true,
+        "top": 2
+      }
+    },
+    {
+      "calls": [
+        {
+          "height": 1
+        },
+        {
+          "block": "5D1275E00139D13BB9900500FE3FDF01DCCD749C30FE1BE11ABCE6BCF50D2F52"
+        },
+        {
+          "generation": "0DA3AF992632928A689392773C77F6B3B643B30C222AC0811740AAA7AD7A581C"
+        },
+        "top",
+        {
+          "height": 2
+        },
+        {
+          "state": "0DA3AF992632928A689392773C77F6B3B643B30C222AC0811740AAA7AD7A581C"
+        },
+        {
+          "synthetic_after_replays": 2
+        }
+      ],
+      "failure": "none",
+      "id": 46,
+      "input": {
+        "block_identifier": {
+          "index": 1
+        },
+        "network_identifier": {
+          "blockchain": "aeternity",
+          "network": "ae_mainnet"
+        }
+      },
+      "label": "synthetic",
+      "operation": "block",
+      "queue": "http_read",
+      "replays": [
+        {
+          "profile": "replay",
+          "events": true,
+          "transactions": [
+            "F8500C01A1010000000000000000000000000000000000000000000000000000000000000001A10100000000000000000000000000000000000000000000000000000000000000090185174876E801000280",
+            "F8500C01A1010000000000000000000000000000000000000000000000000000000000000001A10100000000000000000000000000000000000000000000000000000000000000090285174876E802000380"
+          ],
+          "top": "4EE446FEC64B8A4DB345A0EBFC15324B3EFF9DB527E85E31C3C9AE214C6F0A11"
+        },
+        {
+          "profile": "replay",
+          "events": true,
+          "transactions": [
+            "F8500C01A1010000000000000000000000000000000000000000000000000000000000000001A10100000000000000000000000000000000000000000000000000000000000000090085174876E800000180"
+          ],
+          "top": "A75B2E5ED85428663D17BDA8292009E6FF1F383810FF8C8012EF397F768142FF"
+        }
+      ],
+      "response": {
+        "code": 200,
+        "headers": {},
+        "body": {
+          "block": {
+            "block_identifier": {
+              "hash": "kh_71QD1F8SWDRWmcZfEdtcAmEq3wLkT55pTbW3qDeewGNsfYdvP",
+              "index": 1
+            },
+            "parent_block_identifier": {
+              "hash": "kh_hzQKso5nhWX3KaHCxvMvjkryGWdA2SFnHG3YXXM7xCpdLKsNu",
+              "index": 0
+            },
+            "timestamp": 1700000003000,
+            "transactions": [
+              {
+                "operations": [
+                  {
+                    "account": {
+                      "address": "ak_1111111111111111111111111111111tjbQD3"
+                    },
+                    "amount": {
+                      "currency": {
+                        "decimals": 18,
+                        "symbol": "AE"
+                      },
+                      "value": "17"
+                    },
+                    "operation_identifier": {
+                      "index": 0
+                    },
+                    "status": "SUCCESS",
+                    "type": "Oracle.refund"
+                  },
+                  {
+                    "account": {
+                      "address": "ak_1111111111111111111111111111111uwumEe"
+                    },
+                    "amount": {
+                      "currency": {
+                        "decimals": 18,
+                        "symbol": "AE"
+                      },
+                      "value": "23"
+                    },
+                    "operation_identifier": {
+                      "index": 1
+                    },
+                    "status": "SUCCESS",
+                    "type": "Chain.amount"
+                  },
+                  {
+                    "account": {
+                      "address": "ak_1111111111111111111111111111111237x6p1"
+                    },
+                    "amount": {
+                      "currency": {
+                        "decimals": 18,
+                        "symbol": "AE"
+                      },
+                      "value": "31"
+                    },
+                    "operation_identifier": {
+                      "index": 2
+                    },
+                    "status": "SUCCESS",
+                    "type": "Chain.amount"
+                  }
+                ],
+                "transaction_identifier": {
+                  "hash": "th_3QJmnh"
+                }
+              },
+              {
+                "operations": [
+                  {
+                    "account": {
+                      "address": "ak_11111111111111111111111111111118qjnEr"
+                    },
+                    "amount": {
+                      "currency": {
+                        "decimals": 18,
+                        "symbol": "AE"
+                      },
+                      "value": "-100000000000"
+                    },
+                    "operation_identifier": {
+                      "index": 0
+                    },
+                    "status": "SUCCESS",
+                    "type": "Chain.fee"
+                  }
+                ],
+                "transaction_identifier": {
+                  "hash": "th_28EdQ75PyfBbMRJCUoPUurWEDg6jkKwVZ438Jz58o9h7ZPqPFx"
+                }
+              },
+              {
+                "operations": [
+                  {
+                    "account": {
+                      "address": "ak_11111111111111111111111111111118qjnEr"
+                    },
+                    "amount": {
+                      "currency": {
+                        "decimals": 18,
+                        "symbol": "AE"
+                      },
+                      "value": "-100000000001"
+                    },
+                    "operation_identifier": {
+                      "index": 0
+                    },
+                    "status": "SUCCESS",
+                    "type": "Chain.fee"
+                  }
+                ],
+                "transaction_identifier": {
+                  "hash": "th_2Zvzs4XY4sAXM5WurXp6CgnWxGGyHDC7v9zfxz8eZLXypASGmg"
+                }
+              },
+              {
+                "operations": [
+                  {
+                    "account": {
+                      "address": "ak_11111111111111111111111111111118qjnEr"
+                    },
+                    "amount": {
+                      "currency": {
+                        "decimals": 18,
+                        "symbol": "AE"
+                      },
+                      "value": "-100000000002"
+                    },
+                    "operation_identifier": {
+                      "index": 0
+                    },
+                    "status": "SUCCESS",
+                    "type": "Chain.fee"
+                  }
+                ],
+                "transaction_identifier": {
+                  "hash": "th_GojPcGAEPpoM3Z8iyhCNrqA2GZo9HpffxwX1nYdkz8GBNKfX2"
+                }
+              }
+            ]
+          }
+        }
+      },
+      "settings": {
+        "expiry": true,
+        "fork": true,
+        "generation": true,
+        "micros": [
+          0,
+          1
+        ],
+        "missing": [],
+        "replay": "ok",
+        "state": true,
+        "top": 2
+      }
+    },
+    {
+      "calls": [
+        {
+          "height": 1
+        },
+        {
+          "block": "5D1275E00139D13BB9900500FE3FDF01DCCD749C30FE1BE11ABCE6BCF50D2F52"
+        },
+        {
+          "generation": "0DA3AF992632928A689392773C77F6B3B643B30C222AC0811740AAA7AD7A581C"
+        }
+      ],
+      "failure": "none",
+      "id": 47,
+      "input": {
+        "block_identifier": {
+          "index": 1
+        },
+        "network_identifier": {
+          "blockchain": "aeternity",
+          "network": "ae_mainnet"
+        }
+      },
+      "label": "key-replay-failure",
+      "operation": "block",
+      "queue": "http_read",
+      "replays": [
+        {
+          "profile": "replay",
+          "events": true,
+          "transactions": [
+            "F8500C01A1010000000000000000000000000000000000000000000000000000000000000001A10100000000000000000000000000000000000000000000000000000000000000090185174876E801000280",
+            "F8500C01A1010000000000000000000000000000000000000000000000000000000000000001A10100000000000000000000000000000000000000000000000000000000000000090285174876E802000380"
+          ],
+          "top": "4EE446FEC64B8A4DB345A0EBFC15324B3EFF9DB527E85E31C3C9AE214C6F0A11"
+        },
+        {
+          "profile": "replay",
+          "events": true,
+          "transactions": [
+            "F8500C01A1010000000000000000000000000000000000000000000000000000000000000001A10100000000000000000000000000000000000000000000000000000000000000090085174876E800000180"
+          ],
+          "top": "A75B2E5ED85428663D17BDA8292009E6FF1F383810FF8C8012EF397F768142FF"
+        }
+      ],
+      "response": {
+        "code": 500,
+        "headers": {},
+        "body": {
+          "reason": "Internal server error"
+        }
+      },
+      "settings": {
+        "expiry": false,
+        "fork": false,
+        "generation": true,
+        "micros": [
+          0,
+          1
+        ],
+        "missing": [],
+        "replay": "error",
+        "state": true,
+        "top": 2
+      }
+    },
+    {
+      "calls": [
+        {
+          "block": "A75B2E5ED85428663D17BDA8292009E6FF1F383810FF8C8012EF397F768142FF"
+        },
+        {
+          "block": "0DA3AF992632928A689392773C77F6B3B643B30C222AC0811740AAA7AD7A581C"
+        }
+      ],
+      "failure": "none",
+      "id": 48,
+      "input": {
+        "block_identifier": {
+          "hash": "kh_2GhtZHdAmC3G6Q4WQKDJwpn6SWZzcPa2Jx34PodATrxs3eVfUm"
+        },
+        "network_identifier": {
+          "blockchain": "aeternity",
+          "network": "ae_mainnet"
+        }
+      },
+      "label": "micro-replay-failure",
+      "operation": "block",
+      "queue": "http_read",
+      "replays": [
+        {
+          "profile": "replay",
+          "events": true,
+          "transactions": [
+            "F8500C01A1010000000000000000000000000000000000000000000000000000000000000001A10100000000000000000000000000000000000000000000000000000000000000090085174876E800000180"
+          ],
+          "top": "A75B2E5ED85428663D17BDA8292009E6FF1F383810FF8C8012EF397F768142FF"
+        }
+      ],
+      "response": {
+        "code": 403,
+        "headers": {},
+        "body": {
+          "reason": "Bad request: fixture failure"
+        }
+      },
+      "settings": {
+        "expiry": false,
+        "fork": false,
+        "generation": true,
+        "micros": [
+          0,
+          1
+        ],
+        "missing": [],
+        "replay": "error",
+        "state": true,
+        "top": 2
+      }
+    },
+    {
+      "calls": [
+        {
+          "height": 1
+        },
+        {
+          "block": "5D1275E00139D13BB9900500FE3FDF01DCCD749C30FE1BE11ABCE6BCF50D2F52"
+        },
+        {
+          "generation": "0DA3AF992632928A689392773C77F6B3B643B30C222AC0811740AAA7AD7A581C"
+        }
+      ],
+      "failure": "none",
+      "id": 49,
+      "input": {
+        "block_identifier": {
+          "index": 1
+        },
+        "network_identifier": {
+          "blockchain": "aeternity",
+          "network": "ae_mainnet"
+        }
+      },
+      "label": "key-replay-failure",
+      "operation": "block",
+      "queue": "http_read",
+      "replays": [
+        {
+          "profile": "replay",
+          "events": true,
+          "transactions": [
+            "F8500C01A1010000000000000000000000000000000000000000000000000000000000000001A10100000000000000000000000000000000000000000000000000000000000000090185174876E801000280",
+            "F8500C01A1010000000000000000000000000000000000000000000000000000000000000001A10100000000000000000000000000000000000000000000000000000000000000090285174876E802000380"
+          ],
+          "top": "4EE446FEC64B8A4DB345A0EBFC15324B3EFF9DB527E85E31C3C9AE214C6F0A11"
+        },
+        {
+          "profile": "replay",
+          "events": true,
+          "transactions": [
+            "F8500C01A1010000000000000000000000000000000000000000000000000000000000000001A10100000000000000000000000000000000000000000000000000000000000000090085174876E800000180"
+          ],
+          "top": "A75B2E5ED85428663D17BDA8292009E6FF1F383810FF8C8012EF397F768142FF"
+        }
+      ],
+      "response": {
+        "code": 500,
+        "headers": {},
+        "body": {
+          "reason": "Internal server error"
+        }
+      },
+      "settings": {
+        "expiry": false,
+        "fork": false,
+        "generation": true,
+        "micros": [
+          0,
+          1
+        ],
+        "missing": [],
+        "replay": "timeout",
+        "state": true,
+        "top": 2
+      }
+    },
+    {
+      "calls": [
+        {
+          "block": "A75B2E5ED85428663D17BDA8292009E6FF1F383810FF8C8012EF397F768142FF"
+        },
+        {
+          "block": "0DA3AF992632928A689392773C77F6B3B643B30C222AC0811740AAA7AD7A581C"
+        }
+      ],
+      "failure": "none",
+      "id": 50,
+      "input": {
+        "block_identifier": {
+          "hash": "kh_2GhtZHdAmC3G6Q4WQKDJwpn6SWZzcPa2Jx34PodATrxs3eVfUm"
+        },
+        "network_identifier": {
+          "blockchain": "aeternity",
+          "network": "ae_mainnet"
+        }
+      },
+      "label": "micro-replay-failure",
+      "operation": "block",
+      "queue": "http_read",
+      "replays": [
+        {
+          "profile": "replay",
+          "events": true,
+          "transactions": [
+            "F8500C01A1010000000000000000000000000000000000000000000000000000000000000001A10100000000000000000000000000000000000000000000000000000000000000090085174876E800000180"
+          ],
+          "top": "A75B2E5ED85428663D17BDA8292009E6FF1F383810FF8C8012EF397F768142FF"
+        }
+      ],
+      "response": {
+        "code": 403,
+        "headers": {},
+        "body": {
+          "reason": "Bad request: timeout"
+        }
+      },
+      "settings": {
+        "expiry": false,
+        "fork": false,
+        "generation": true,
+        "micros": [
+          0,
+          1
+        ],
+        "missing": [],
+        "replay": "timeout",
+        "state": true,
+        "top": 2
+      }
+    },
+    {
+      "calls": [
+        {
+          "height": 1
+        },
+        {
+          "block": "5D1275E00139D13BB9900500FE3FDF01DCCD749C30FE1BE11ABCE6BCF50D2F52"
+        },
+        {
+          "generation": "0DA3AF992632928A689392773C77F6B3B643B30C222AC0811740AAA7AD7A581C"
+        }
+      ],
+      "failure": "none",
+      "id": 51,
+      "input": {
+        "block_identifier": {
+          "index": 1
+        },
+        "network_identifier": {
+          "blockchain": "aeternity",
+          "network": "ae_mainnet"
+        }
+      },
+      "label": "key-replay-failure",
+      "operation": "block",
+      "queue": "http_read",
+      "replays": [
+        {
+          "profile": "replay",
+          "events": true,
+          "transactions": [
+            "F8500C01A1010000000000000000000000000000000000000000000000000000000000000001A10100000000000000000000000000000000000000000000000000000000000000090185174876E801000280",
+            "F8500C01A1010000000000000000000000000000000000000000000000000000000000000001A10100000000000000000000000000000000000000000000000000000000000000090285174876E802000380"
+          ],
+          "top": "4EE446FEC64B8A4DB345A0EBFC15324B3EFF9DB527E85E31C3C9AE214C6F0A11"
+        },
+        {
+          "profile": "replay",
+          "events": true,
+          "transactions": [
+            "F8500C01A1010000000000000000000000000000000000000000000000000000000000000001A10100000000000000000000000000000000000000000000000000000000000000090085174876E800000180"
+          ],
+          "top": "A75B2E5ED85428663D17BDA8292009E6FF1F383810FF8C8012EF397F768142FF"
+        }
+      ],
+      "response": {
+        "code": 500,
+        "headers": {},
+        "body": {
+          "reason": "Internal server error"
+        }
+      },
+      "settings": {
+        "expiry": false,
+        "fork": false,
+        "generation": true,
+        "micros": [
+          0,
+          1
+        ],
+        "missing": [],
+        "replay": "list_error",
+        "state": true,
+        "top": 2
+      }
+    },
+    {
+      "calls": [
+        {
+          "block": "A75B2E5ED85428663D17BDA8292009E6FF1F383810FF8C8012EF397F768142FF"
+        },
+        {
+          "block": "0DA3AF992632928A689392773C77F6B3B643B30C222AC0811740AAA7AD7A581C"
+        }
+      ],
+      "failure": "none",
+      "id": 52,
+      "input": {
+        "block_identifier": {
+          "hash": "kh_2GhtZHdAmC3G6Q4WQKDJwpn6SWZzcPa2Jx34PodATrxs3eVfUm"
+        },
+        "network_identifier": {
+          "blockchain": "aeternity",
+          "network": "ae_mainnet"
+        }
+      },
+      "label": "micro-replay-failure",
+      "operation": "block",
+      "queue": "http_read",
+      "replays": [
+        {
+          "profile": "replay",
+          "events": true,
+          "transactions": [
+            "F8500C01A1010000000000000000000000000000000000000000000000000000000000000001A10100000000000000000000000000000000000000000000000000000000000000090085174876E800000180"
+          ],
+          "top": "A75B2E5ED85428663D17BDA8292009E6FF1F383810FF8C8012EF397F768142FF"
+        }
+      ],
+      "response": {
+        "code": 403,
+        "headers": {},
+        "body": {
+          "reason": "Bad request: fixture failure"
+        }
+      },
+      "settings": {
+        "expiry": false,
+        "fork": false,
+        "generation": true,
+        "micros": [
+          0,
+          1
+        ],
+        "missing": [],
+        "replay": "list_error",
+        "state": true,
+        "top": 2
+      }
+    },
+    {
+      "calls": [
+        {
+          "height": 1
+        },
+        {
+          "block": "5D1275E00139D13BB9900500FE3FDF01DCCD749C30FE1BE11ABCE6BCF50D2F52"
+        },
+        {
+          "generation": "0DA3AF992632928A689392773C77F6B3B643B30C222AC0811740AAA7AD7A581C"
+        }
+      ],
+      "failure": "none",
+      "id": 53,
+      "input": {
+        "block_identifier": {
+          "index": 1
+        },
+        "network_identifier": {
+          "blockchain": "aeternity",
+          "network": "ae_mainnet"
+        }
+      },
+      "label": "key-replay-failure",
+      "operation": "block",
+      "queue": "http_read",
+      "replays": [
+        {
+          "profile": "replay",
+          "events": true,
+          "transactions": [
+            "F8500C01A1010000000000000000000000000000000000000000000000000000000000000001A10100000000000000000000000000000000000000000000000000000000000000090185174876E801000280",
+            "F8500C01A1010000000000000000000000000000000000000000000000000000000000000001A10100000000000000000000000000000000000000000000000000000000000000090285174876E802000380"
+          ],
+          "top": "4EE446FEC64B8A4DB345A0EBFC15324B3EFF9DB527E85E31C3C9AE214C6F0A11"
+        },
+        {
+          "profile": "replay",
+          "events": true,
+          "transactions": [
+            "F8500C01A1010000000000000000000000000000000000000000000000000000000000000001A10100000000000000000000000000000000000000000000000000000000000000090085174876E800000180"
+          ],
+          "top": "A75B2E5ED85428663D17BDA8292009E6FF1F383810FF8C8012EF397F768142FF"
+        }
+      ],
+      "response": {
+        "code": 500,
+        "headers": {},
+        "body": {
+          "reason": "Internal server error"
+        }
+      },
+      "settings": {
+        "expiry": false,
+        "fork": false,
+        "generation": true,
+        "micros": [
+          0,
+          1
+        ],
+        "missing": [],
+        "replay": "crash",
+        "state": true,
+        "top": 2
+      }
+    },
+    {
+      "calls": [
+        {
+          "block": "A75B2E5ED85428663D17BDA8292009E6FF1F383810FF8C8012EF397F768142FF"
+        },
+        {
+          "block": "0DA3AF992632928A689392773C77F6B3B643B30C222AC0811740AAA7AD7A581C"
+        }
+      ],
+      "failure": "none",
+      "id": 54,
+      "input": {
+        "block_identifier": {
+          "hash": "kh_2GhtZHdAmC3G6Q4WQKDJwpn6SWZzcPa2Jx34PodATrxs3eVfUm"
+        },
+        "network_identifier": {
+          "blockchain": "aeternity",
+          "network": "ae_mainnet"
+        }
+      },
+      "label": "micro-replay-failure",
+      "operation": "block",
+      "queue": "http_read",
+      "replays": [
+        {
+          "profile": "replay",
+          "events": true,
+          "transactions": [
+            "F8500C01A1010000000000000000000000000000000000000000000000000000000000000001A10100000000000000000000000000000000000000000000000000000000000000090085174876E800000180"
+          ],
+          "top": "A75B2E5ED85428663D17BDA8292009E6FF1F383810FF8C8012EF397F768142FF"
+        }
+      ],
+      "response": {
+        "code": 500,
+        "headers": {},
+        "body": {
+          "reason": "Internal server error"
+        }
+      },
+      "settings": {
+        "expiry": false,
+        "fork": false,
+        "generation": true,
+        "micros": [
+          0,
+          1
+        ],
+        "missing": [],
+        "replay": "crash",
+        "state": true,
+        "top": 2
+      }
+    },
+    {
+      "calls": [
+        {
+          "height": 1
+        },
+        {
+          "block": "5D1275E00139D13BB9900500FE3FDF01DCCD749C30FE1BE11ABCE6BCF50D2F52"
+        },
+        {
+          "generation": "0DA3AF992632928A689392773C77F6B3B643B30C222AC0811740AAA7AD7A581C"
+        },
+        "top",
+        {
+          "height": 2
+        },
+        {
+          "state": "0DA3AF992632928A689392773C77F6B3B643B30C222AC0811740AAA7AD7A581C"
+        },
+        {
+          "synthetic_after_replays": 2
+        }
+      ],
+      "failure": "none",
+      "id": 55,
+      "input": {
+        "block_identifier": {
+          "index": 1
+        },
+        "network_identifier": {
+          "blockchain": "aeternity",
+          "network": "ae_mainnet"
+        }
+      },
+      "label": "key-replay-failure",
+      "operation": "block",
+      "queue": "http_read",
+      "replays": [
+        {
+          "profile": "replay",
+          "events": true,
+          "transactions": [
+            "F8500C01A1010000000000000000000000000000000000000000000000000000000000000001A10100000000000000000000000000000000000000000000000000000000000000090185174876E801000280",
+            "F8500C01A1010000000000000000000000000000000000000000000000000000000000000001A10100000000000000000000000000000000000000000000000000000000000000090285174876E802000380"
+          ],
+          "top": "4EE446FEC64B8A4DB345A0EBFC15324B3EFF9DB527E85E31C3C9AE214C6F0A11"
+        },
+        {
+          "profile": "replay",
+          "events": true,
+          "transactions": [
+            "F8500C01A1010000000000000000000000000000000000000000000000000000000000000001A10100000000000000000000000000000000000000000000000000000000000000090085174876E800000180"
+          ],
+          "top": "A75B2E5ED85428663D17BDA8292009E6FF1F383810FF8C8012EF397F768142FF"
+        }
+      ],
+      "response": {
+        "code": 500,
+        "headers": {},
+        "body": {
+          "reason": "Internal server error"
+        }
+      },
+      "settings": {
+        "expiry": false,
+        "fork": false,
+        "generation": true,
+        "micros": [
+          0,
+          1
+        ],
+        "missing": [],
+        "replay": "rejected",
+        "state": true,
+        "top": 2
+      }
+    },
+    {
+      "calls": [
+        {
+          "block": "A75B2E5ED85428663D17BDA8292009E6FF1F383810FF8C8012EF397F768142FF"
+        },
+        {
+          "block": "0DA3AF992632928A689392773C77F6B3B643B30C222AC0811740AAA7AD7A581C"
+        }
+      ],
+      "failure": "none",
+      "id": 56,
+      "input": {
+        "block_identifier": {
+          "hash": "kh_2GhtZHdAmC3G6Q4WQKDJwpn6SWZzcPa2Jx34PodATrxs3eVfUm"
+        },
+        "network_identifier": {
+          "blockchain": "aeternity",
+          "network": "ae_mainnet"
+        }
+      },
+      "label": "micro-replay-failure",
+      "operation": "block",
+      "queue": "http_read",
+      "replays": [
+        {
+          "profile": "replay",
+          "events": true,
+          "transactions": [
+            "F8500C01A1010000000000000000000000000000000000000000000000000000000000000001A10100000000000000000000000000000000000000000000000000000000000000090085174876E800000180"
+          ],
+          "top": "A75B2E5ED85428663D17BDA8292009E6FF1F383810FF8C8012EF397F768142FF"
+        }
+      ],
+      "response": {
+        "code": 500,
+        "headers": {},
+        "body": {
+          "reason": "Internal server error"
+        }
+      },
+      "settings": {
+        "expiry": false,
+        "fork": false,
+        "generation": true,
+        "micros": [
+          0,
+          1
+        ],
+        "missing": [],
+        "replay": "rejected",
+        "state": true,
+        "top": 2
+      }
+    },
+    {
+      "calls": [
+        {
+          "height": 1
+        },
+        {
+          "block": "5D1275E00139D13BB9900500FE3FDF01DCCD749C30FE1BE11ABCE6BCF50D2F52"
+        },
+        {
+          "generation": "0DA3AF992632928A689392773C77F6B3B643B30C222AC0811740AAA7AD7A581C"
+        }
+      ],
+      "failure": "none",
+      "id": 57,
+      "input": {
+        "block_identifier": {
+          "index": 1
+        },
+        "network_identifier": {
+          "blockchain": "aeternity",
+          "network": "ae_mainnet"
+        }
+      },
+      "label": "missing-generation",
+      "operation": "block",
+      "queue": "http_read",
+      "replays": [],
+      "response": {
+        "code": 500,
+        "headers": {},
+        "body": {
+          "reason": "Internal server error"
+        }
+      },
+      "settings": {
+        "expiry": false,
+        "fork": false,
+        "generation": false,
+        "micros": [
+          0,
+          1
+        ],
+        "missing": [],
+        "replay": "ok",
+        "state": true,
+        "top": 2
+      }
+    },
+    {
+      "calls": [
+        {
+          "height": 1
+        },
+        {
+          "block": "5D1275E00139D13BB9900500FE3FDF01DCCD749C30FE1BE11ABCE6BCF50D2F52"
+        },
+        {
+          "generation": "0DA3AF992632928A689392773C77F6B3B643B30C222AC0811740AAA7AD7A581C"
+        },
+        "top",
+        {
+          "height": 2
+        },
+        {
+          "state": "0DA3AF992632928A689392773C77F6B3B643B30C222AC0811740AAA7AD7A581C"
+        }
+      ],
+      "failure": "none",
+      "id": 58,
+      "input": {
+        "block_identifier": {
+          "index": 1
+        },
+        "network_identifier": {
+          "blockchain": "aeternity",
+          "network": "ae_mainnet"
+        }
+      },
+      "label": "missing-expiry-state",
+      "operation": "block",
+      "queue": "http_read",
+      "replays": [
+        {
+          "profile": "replay",
+          "events": true,
+          "transactions": [
+            "F8500C01A1010000000000000000000000000000000000000000000000000000000000000001A10100000000000000000000000000000000000000000000000000000000000000090185174876E801000280",
+            "F8500C01A1010000000000000000000000000000000000000000000000000000000000000001A10100000000000000000000000000000000000000000000000000000000000000090285174876E802000380"
+          ],
+          "top": "4EE446FEC64B8A4DB345A0EBFC15324B3EFF9DB527E85E31C3C9AE214C6F0A11"
+        },
+        {
+          "profile": "replay",
+          "events": true,
+          "transactions": [
+            "F8500C01A1010000000000000000000000000000000000000000000000000000000000000001A10100000000000000000000000000000000000000000000000000000000000000090085174876E800000180"
+          ],
+          "top": "A75B2E5ED85428663D17BDA8292009E6FF1F383810FF8C8012EF397F768142FF"
+        }
+      ],
+      "response": {
+        "code": 500,
+        "headers": {},
+        "body": {
+          "reason": "Internal server error"
+        }
+      },
+      "settings": {
+        "expiry": false,
+        "fork": false,
+        "generation": true,
+        "micros": [
+          0,
+          1
+        ],
+        "missing": [],
+        "replay": "ok",
+        "state": false,
+        "top": 2
+      }
+    }
+  ],
+  "micros": [
+    {
+      "bytes": "000000060000000000000000000000010DA3AF992632928A689392773C77F6B3B643B30C222AC0811740AAA7AD7A581C0DA3AF992632928A689392773C77F6B3B643B30C222AC0811740AAA7AD7A581C000000000000000000000000000000000000000000000000000000000000005A00000000000000000000000000000000000000000000000000000000000000000000018BCFE577A000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000",
+      "hash": "kh_2GhtZHdAmC3G6Q4WQKDJwpn6SWZzcPa2Jx34PodATrxs3eVfUm",
+      "txs": [
+        "F89A0B01F842B8400000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000CB852F8500C01A1010000000000000000000000000000000000000000000000000000000000000001A10100000000000000000000000000000000000000000000000000000000000000090085174876E800000180"
+      ]
+    },
+    {
+      "bytes": "000000060000000000000000000000010DA3AF992632928A689392773C77F6B3B643B30C222AC0811740AAA7AD7A581C0DA3AF992632928A689392773C77F6B3B643B30C222AC0811740AAA7AD7A581C000000000000000000000000000000000000000000000000000000000000005B00000000000000000000000000000000000000000000000000000000000000000000018BCFE577A100000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000",
+      "hash": "kh_bkBbxPQCtZhCbYgec4T4RcFMLnomDyMBMzTWGCgYjT4suPeQQ",
+      "txs": [
+        "F89A0B01F842B8400000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000CB852F8500C01A1010000000000000000000000000000000000000000000000000000000000000001A10100000000000000000000000000000000000000000000000000000000000000090185174876E801000280",
+        "F89A0B01F842B8400000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000CB852F8500C01A1010000000000000000000000000000000000000000000000000000000000000001A10100000000000000000000000000000000000000000000000000000000000000090285174876E802000380"
+      ]
+    },
+    {
+      "bytes": "000000060000000000000000000000010DA3AF992632928A689392773C77F6B3B643B30C222AC0811740AAA7AD7A581C0DA3AF992632928A689392773C77F6B3B643B30C222AC0811740AAA7AD7A581C000000000000000000000000000000000000000000000000000000000000005C00000000000000000000000000000000000000000000000000000000000000000000018BCFE577A200000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000",
+      "hash": "kh_FpKAe6iZ65na246C1Le3wRShSVCBB1EVZztsEQqFMHmyFdbNN",
+      "txs": []
+    }
+  ],
+  "headers": [
+    {
+      "bytes": "00000006C0000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000A000000000000000000000000000000000000000000000000000000000000000100000000000000000000000000000000000000000000000000000000000000020000053A0000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000",
+      "hash": "kh_hzQKso5nhWX3KaHCxvMvjkryGWdA2SFnHG3YXXM7xCpdLKsNu"
+    },
+    {
+      "bytes": "00000006C000000000000000000000015D1275E00139D13BB9900500FE3FDF01DCCD749C30FE1BE11ABCE6BCF50D2F525D1275E00139D13BB9900500FE3FDF01DCCD749C30FE1BE11ABCE6BCF50D2F52000000000000000000000000000000000000000000000000000000000000000B000000000000000000000000000000000000000000000000000000000000000100000000000000000000000000000000000000000000000000000000000000020000053A00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000010000018BCFE573B800000000",
+      "hash": "kh_71QD1F8SWDRWmcZfEdtcAmEq3wLkT55pTbW3qDeewGNsfYdvP"
+    },
+    {
+      "bytes": "00000006C000000000000000000000020DA3AF992632928A689392773C77F6B3B643B30C222AC0811740AAA7AD7A581C0DA3AF992632928A689392773C77F6B3B643B30C222AC0811740AAA7AD7A581C000000000000000000000000000000000000000000000000000000000000000C000000000000000000000000000000000000000000000000000000000000000100000000000000000000000000000000000000000000000000000000000000020000053A00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000020000018BCFE57F7000000000",
+      "hash": "kh_2tB4tLNXzvMLrF7YXNxQa5ZmNDpi3zWz6HoJcRJhM2WiSzp9vR"
+    }
+  ],
+  "transactions": [
+    {
+      "signed": "F89A0B01F842B8400000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000CB852F8500C01A1010000000000000000000000000000000000000000000000000000000000000001A10100000000000000000000000000000000000000000000000000000000000000090085174876E800000180",
+      "hash": "th_28EdQ75PyfBbMRJCUoPUurWEDg6jkKwVZ438Jz58o9h7ZPqPFx"
+    },
+    {
+      "signed": "F89A0B01F842B8400000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000CB852F8500C01A1010000000000000000000000000000000000000000000000000000000000000001A10100000000000000000000000000000000000000000000000000000000000000090185174876E801000280",
+      "hash": "th_2Zvzs4XY4sAXM5WurXp6CgnWxGGyHDC7v9zfxz8eZLXypASGmg"
+    },
+    {
+      "signed": "F89A0B01F842B8400000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000CB852F8500C01A1010000000000000000000000000000000000000000000000000000000000000001A10100000000000000000000000000000000000000000000000000000000000000090285174876E802000380",
+      "hash": "th_GojPcGAEPpoM3Z8iyhCNrqA2GZo9HpffxwX1nYdkz8GBNKfX2"
+    }
+  ]
+}

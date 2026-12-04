@@ -360,6 +360,25 @@
           }
         ]
       }
+    },
+    "block": {
+      "path": "/block",
+      "tags": [
+        "Block"
+      ],
+      "request_name": "BlockRequest",
+      "request": [
+        {
+          "reference": "BlockRequest"
+        }
+      ],
+      "responses": {
+        "200": [
+          {
+            "reference": "BlockResponse"
+          }
+        ]
+      }
     }
   },
   "definitions": {
@@ -3134,6 +3153,133 @@
             [
               {
                 "reference": "Transaction"
+              }
+            ]
+          ],
+          [
+            "metadata",
+            [
+              {
+                "type": "object"
+              }
+            ]
+          ]
+        ]
+      }
+    ],
+    "BlockRequest": [
+      {
+        "required": [
+          "block_identifier",
+          "network_identifier"
+        ]
+      },
+      {
+        "type": "object"
+      },
+      {
+        "properties": [
+          [
+            "network_identifier",
+            [
+              {
+                "reference": "NetworkIdentifier"
+              }
+            ]
+          ],
+          [
+            "block_identifier",
+            [
+              {
+                "reference": "PartialBlockIdentifier"
+              }
+            ]
+          ]
+        ]
+      }
+    ],
+    "BlockResponse": [
+      {
+        "type": "object"
+      },
+      {
+        "properties": [
+          [
+            "block",
+            [
+              {
+                "reference": "Block"
+              }
+            ]
+          ],
+          [
+            "other_transactions",
+            [
+              {
+                "type": "array"
+              },
+              {
+                "items": [
+                  {
+                    "reference": "TransactionIdentifier"
+                  }
+                ]
+              }
+            ]
+          ]
+        ]
+      }
+    ],
+    "Block": [
+      {
+        "required": [
+          "block_identifier",
+          "parent_block_identifier",
+          "timestamp",
+          "transactions"
+        ]
+      },
+      {
+        "type": "object"
+      },
+      {
+        "properties": [
+          [
+            "block_identifier",
+            [
+              {
+                "reference": "BlockIdentifier"
+              }
+            ]
+          ],
+          [
+            "parent_block_identifier",
+            [
+              {
+                "reference": "BlockIdentifier"
+              }
+            ]
+          ],
+          [
+            "timestamp",
+            [
+              {
+                "reference": "Timestamp"
+              }
+            ]
+          ],
+          [
+            "transactions",
+            [
+              {
+                "type": "array"
+              },
+              {
+                "items": [
+                  {
+                    "reference": "Transaction"
+                  }
+                ]
               }
             ]
           ],

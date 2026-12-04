@@ -210,7 +210,7 @@ pub(super) fn finish_response(
     }
 }
 pub(super) fn response(receipt: &mut crate::http::dry_run::service::Receipt) -> Response {
-    use crate::{dry_run_worker::pipeline, http::dry_run::failure};
+    use crate::dry_run_worker::pipeline;
     match std::mem::replace(&mut receipt.value.response, Err(pipeline::Error::Capacity)) {
         Ok(reply) => match serde_json::from_slice(&reply.body)
             .map_err(|_| Error::Native)
@@ -219,15 +219,21 @@ pub(super) fn response(receipt: &mut crate::http::dry_run::service::Receipt) -> 
             Ok(body) => Response::json(200, body),
             Err(e) => e.response(),
         },
-        Err(pipeline::Error::Control(e)) => admission_error(e),
-        Err(pipeline::Error::Worker(e)) => failure::worker(&e).map(native).unwrap_or_else(|| {
+        Err(error) => replay_error(error),
+    }
+}
+pub(super) fn replay_error<E, S>(error: crate::dry_run_worker::pipeline::Error<E, S>) -> Response {
+    use crate::{dry_run_worker::pipeline, http::dry_run::failure};
+    match error {
+        pipeline::Error::Control(e) => admission_error(e),
+        pipeline::Error::Worker(e) => failure::worker(&e).map(native).unwrap_or_else(|| {
             if e.kind == crate::dry_run_worker::Kind::Capacity {
                 Response::unavailable(true)
             } else {
                 Response::internal()
             }
         }),
-        Err(pipeline::Error::Process(e)) => {
+        pipeline::Error::Process(e) => {
             // Whole-job service timeouts remain operational. Only the native
             // timer/heap exit is translated to the original replay 403 reason.
             if let ae_sync::dry_run::process::Error::Control(e) = e {
@@ -237,8 +243,8 @@ pub(super) fn response(receipt: &mut crate::http::dry_run::service::Receipt) -> 
                 .map(native)
                 .unwrap_or_else(Response::internal)
         }
-        Err(pipeline::Error::Capacity) => Response::unavailable(true),
-        Err(_) => Response::internal(),
+        pipeline::Error::Capacity => Response::unavailable(true),
+        _ => Response::internal(),
     }
 }
 #[cfg(test)]

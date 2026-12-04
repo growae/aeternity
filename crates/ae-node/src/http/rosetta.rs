@@ -1,5 +1,6 @@
 // aehttp_dispatch_rosetta and aeapi, aeternity fa2a6d7.
 // Copyright (c) Aeternity developers. ISC: repository LICENSE.
+pub(super) mod block;
 mod chain;
 mod construction;
 mod pool;
@@ -28,6 +29,7 @@ pub(super) enum Operation {
     Metadata,
     Mempool,
     Submit,
+    Block,
     BlockTransaction,
     MempoolTransaction,
     AccountCoins,
@@ -36,7 +38,7 @@ pub(super) enum Operation {
     SearchTransactions,
 }
 impl Operation {
-    pub const ALL: [Self; 19] = [
+    pub const ALL: [Self; 20] = [
         Self::NetworkList,
         Self::NetworkOptions,
         Self::NetworkStatus,
@@ -50,6 +52,7 @@ impl Operation {
         Self::Metadata,
         Self::Mempool,
         Self::Submit,
+        Self::Block,
         Self::BlockTransaction,
         Self::MempoolTransaction,
         Self::AccountCoins,
@@ -72,6 +75,7 @@ impl Operation {
             Self::Metadata => "constructionMetadata",
             Self::Mempool => "mempool",
             Self::Submit => "constructionSubmit",
+            Self::Block => "block",
             Self::BlockTransaction => "blockTransaction",
             Self::MempoolTransaction => "mempoolTransaction",
             Self::AccountCoins => "accountCoins",

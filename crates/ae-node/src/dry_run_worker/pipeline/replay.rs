@@ -4,6 +4,7 @@ use super::*;
 use ae_mempool::pool::Signed;
 
 mod batch;
+pub(crate) use batch::Budget;
 pub use batch::{BatchCompleted, BatchUsage};
 
 #[derive(Debug, Clone, Copy)]

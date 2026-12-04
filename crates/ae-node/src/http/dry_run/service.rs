@@ -107,6 +107,7 @@ pub(crate) struct Bound {
     execution: Owned,
     settings: Arc<pipeline::configuration::Settings>,
     gas_limit: ae_types::Unsigned,
+    rosetta: Arc<crate::http::rosetta::block::Rules>,
 }
 impl Bound {
     pub fn http_startup(
@@ -134,6 +135,7 @@ impl Bound {
             execution: open.execution().execution().clone(),
             settings: open.dry_run().clone(),
             gas_limit: open.execution().effective_gas_limit().clone(),
+            rosetta: Arc::new(crate::http::rosetta::block::Rules::capture(prepared)),
         }
     }
 }
@@ -246,6 +248,53 @@ impl Service {
                     },
                 ))
             })
+            .map_err(admission_error)
+    }
+    pub fn submit_block(
+        &self,
+        reservation: pipeline::Reservation,
+        input: serde_json::Value,
+        limits: crate::http::construction::schema::Limits,
+        direct: Arc<std::sync::atomic::AtomicBool>,
+    ) -> Result<
+        admission::Ticket<
+            pipeline::replay::BatchCompleted<
+                Source,
+                crate::http::rosetta::block::Context,
+                Response,
+            >,
+        >,
+        Response,
+    > {
+        use crate::http::rosetta::block;
+        self.bound.rosetta.validate(&input)?;
+        let service = self.clone();
+        let rules = self.bound.rosetta.clone();
+        let render_rules = rules.clone();
+        reservation
+            .submit_replay_composed(
+                move |_| {
+                    service
+                        .capture(super::Profile::Internal)
+                        .map(|captured| (captured, input))
+                },
+                move |captured, input, control, budget| {
+                    let selected = block::prepare(captured, input, control, budget, &rules)?;
+                    direct.store(selected.1.direct(), std::sync::atomic::Ordering::Release);
+                    Ok(selected)
+                },
+                move |captured, control, context, transactions, budget| {
+                    block::finish(
+                        captured,
+                        control,
+                        context,
+                        transactions,
+                        budget,
+                        &render_rules,
+                        limits,
+                    )
+                },
+            )
             .map_err(admission_error)
     }
     fn capture(&self, profile: super::Profile) -> Result<pipeline::Captured<Source>, repo::Error> {

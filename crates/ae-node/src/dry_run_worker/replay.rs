@@ -187,6 +187,12 @@ pub(crate) fn transactions_with_usage<A, C>(
     ))
 }
 pub fn synthetic(events: &[BlockEvent], limits: Limits) -> Result<Value, Error> {
+    synthetic_with_usage(events, limits).map(|(value, _)| value)
+}
+pub(crate) fn synthetic_with_usage(
+    events: &[BlockEvent],
+    limits: Limits,
+) -> Result<(Value, Usage), Error> {
     if limits.results == 0 {
         return Err(Error::Capacity);
     }
@@ -204,7 +210,15 @@ pub fn synthetic(events: &[BlockEvent], limits: Limits) -> Result<Value, Error> 
             BlockEvent::Balance(event) => budget.primitive(&mut operations, event)?,
         }
     }
-    budget.transaction(&[], operations)
+    let body = budget.transaction(&[], operations)?;
+    Ok((
+        body,
+        Usage {
+            events: limits.events - budget.events,
+            operations: limits.events - budget.operations,
+            bytes: limits.json_bytes - budget.bytes,
+        },
+    ))
 }
 
 #[cfg(test)]

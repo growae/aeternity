@@ -1,11 +1,12 @@
 // Ordered generation replay under one admitted job and captured source.
 use super::*;
 
-pub struct BatchCompleted<S: Source> {
+pub struct BatchCompleted<S: Source, C = (), R = Response> {
+    pub context: Option<C>,
     pub captured: Option<Captured<S>>,
     pub selected: Vec<Selected<S>>,
     pub repositories: Vec<super::super::super::repository::Selection>,
-    pub response: Result<Response, Error<S::Error, S::SelectionError>>,
+    pub response: Result<R, Error<S::Error, S::SelectionError>>,
     pub usage: Option<BatchUsage>,
 }
 #[derive(Debug, Clone, Copy, Default)]
@@ -16,11 +17,15 @@ pub struct BatchUsage {
     pub read_bytes: u64,
     pub rendering: super::super::super::replay::Usage,
 }
-pub(super) struct Reads {
-    requests: usize,
-    bytes: u64,
+pub(crate) struct Reads {
+    pub requests: usize,
+    pub bytes: u64,
 }
-pub(super) struct Budget {
+pub(crate) struct Budget {
+    pub work: usize,
+    pub results: usize,
+    pub output_limit: usize,
+    rendering: http::response::Limits,
     pub input: usize,
     pub output: usize,
     pub reads: Reads,
@@ -61,6 +66,61 @@ impl<A: NodeReader, C: NodeReader> process::Broker for Meter<'_, A, C> {
         Ok(reply)
     }
 }
+impl Budget {
+    fn new(config: &Config, p: &super::super::Owned) -> Self {
+        Self {
+            work: p.preparation.work_bytes,
+            results: p.rendering.results,
+            output_limit: config.process.output_bytes,
+            rendering: p.rendering,
+            input: config.process.input_bytes,
+            output: config.process.output_bytes,
+            reads: Reads {
+                requests: config.process.read_requests,
+                bytes: config.process.read_bytes,
+            },
+            events: p.rendering.events,
+            operations: p.rendering.events,
+            json: p.rendering.json_bytes,
+        }
+    }
+    pub fn render_limits(&self) -> http::response::Limits {
+        http::response::Limits {
+            results: self.results,
+            events: self.events.min(self.operations),
+            json_bytes: self.json,
+            ..self.rendering
+        }
+    }
+    pub fn charge_render<E, T>(
+        &mut self,
+        usage: super::super::super::replay::Usage,
+    ) -> Result<(), Error<E, T>> {
+        self.events = self
+            .events
+            .checked_sub(usage.events)
+            .ok_or(Error::Capacity)?;
+        self.operations = self
+            .operations
+            .checked_sub(usage.operations)
+            .ok_or(Error::Capacity)?;
+        self.json = self.json.checked_sub(usage.bytes).ok_or(Error::Capacity)?;
+        Ok(())
+    }
+    fn usage(&self, config: &Config) -> BatchUsage {
+        BatchUsage {
+            input_bytes: config.process.input_bytes - self.input,
+            output_bytes: config.process.output_bytes - self.output,
+            read_requests: config.process.read_requests - self.reads.requests,
+            read_bytes: config.process.read_bytes - self.reads.bytes,
+            rendering: super::super::super::replay::Usage {
+                events: self.rendering.events - self.events,
+                operations: self.rendering.events - self.operations,
+                bytes: self.rendering.json_bytes - self.json,
+            },
+        }
+    }
+}
 impl Reservation {
     pub fn submit_replay_batch<S: Source>(
         self,
@@ -69,36 +129,108 @@ impl Reservation {
     where
         S::Error: Send + 'static,
     {
+        self.submit_replay_composed(
+            capture,
+            |_, plans, _, _| Ok((plans, ())),
+            |_, _, (), transactions, budget| {
+                if budget.json == budget.rendering.json_bytes {
+                    budget.charge_render(super::super::super::replay::Usage {
+                        bytes: 32,
+                        ..Default::default()
+                    })?;
+                }
+                encoded(200, &Value::Array(transactions), budget.output_limit)
+            },
+        )
+    }
+    // Both callbacks run inside the same admission as replay. Preparation may
+    // select a generation; finalization may read synthetic effects and render
+    // its envelope. They consume the remaining request budgets, never recapture.
+    pub(crate) fn submit_replay_composed<S: Source, I, C: Send + 'static, R: Send + 'static>(
+        self,
+        capture: impl FnOnce(&Control) -> Result<(Captured<S>, I), S::Error> + Send + 'static,
+        prepare: impl FnOnce(&Captured<S>, I, &Control, &mut Budget) -> Result<(Vec<Plan>, C), R>
+        + Send
+        + 'static,
+        finish: impl FnOnce(
+            &Captured<S>,
+            &Control,
+            &C,
+            Vec<Value>,
+            &mut Budget,
+        ) -> Result<R, Error<S::Error, S::SelectionError>>
+        + Send
+        + 'static,
+    ) -> Result<Ticket<BatchCompleted<S, C, R>>, admission::Error>
+    where
+        S::Error: Send + 'static,
+    {
         self.reservation.submit_phased(move |control| {
             let mut completed = BatchCompleted {
+                context: None,
                 captured: None,
                 selected: vec![],
                 repositories: vec![],
                 response: Err(Error::Capacity),
                 usage: None,
             };
-            completed.response = run(&self.config, capture, control, &mut completed);
+            completed.response = (|| {
+                control.check().map_err(Error::Control)?;
+                let (captured, input) = capture(&control).map_err(Error::Capture)?;
+                completed.captured = Some(captured);
+                control.check().map_err(Error::Control)?;
+                let captured = completed.captured.as_mut().expect("captured batch source");
+                if captured.parameters.preparation.work_bytes > self.config.work_bytes {
+                    return Err(Error::Capacity);
+                }
+                let mut budget = Budget::new(&self.config, &captured.parameters);
+                let prepared = prepare(captured, input, &control, &mut budget);
+                control.check().map_err(Error::Control)?;
+                let (plans, context) = match prepared {
+                    Ok(v) => v,
+                    Err(response) => return Ok(response),
+                };
+                completed.context = Some(context);
+                let transactions = replay(
+                    &self.config,
+                    captured,
+                    plans,
+                    control.clone(),
+                    &mut completed.selected,
+                    &mut completed.repositories,
+                    &mut budget,
+                )?;
+                control.check().map_err(Error::Control)?;
+                let response = finish(
+                    captured,
+                    &control,
+                    completed.context.as_ref().expect("batch context"),
+                    transactions,
+                    &mut budget,
+                )?;
+                control.check().map_err(Error::Control)?;
+                completed.usage = Some(budget.usage(&self.config));
+                Ok(response)
+            })();
             completed
         })
     }
 }
-fn run<S: Source>(
+fn replay<S: Source>(
     config: &Config,
-    capture: impl FnOnce(&Control) -> Result<(Captured<S>, Vec<Plan>), S::Error>,
+    captured: &mut Captured<S>,
+    plans: Vec<Plan>,
     mut control: Control,
-    completed: &mut BatchCompleted<S>,
-) -> Result<Response, Error<S::Error, S::SelectionError>> {
-    control.check().map_err(Error::Control)?;
-    let (captured, plans) = capture(&control).map_err(Error::Capture)?;
-    completed.captured = Some(captured);
-    control.check().map_err(Error::Control)?;
-    let captured = completed.captured.as_mut().expect("captured batch source");
+    selected_views: &mut Vec<Selected<S>>,
+    repositories: &mut Vec<super::super::super::repository::Selection>,
+    budget: &mut Budget,
+) -> Result<Vec<Value>, Error<S::Error, S::SelectionError>> {
     let p = &captured.parameters;
     if p.preparation.work_bytes > config.work_bytes || plans.len() > p.preparation.requests {
         return Err(Error::Capacity);
     }
     let mut count = 0usize;
-    let mut work = p.preparation.work_bytes;
+    let mut work = budget.work;
     let mut signed = config.process.input_bytes.min(work);
     work = work
         .checked_sub(
@@ -118,7 +250,7 @@ fn run<S: Source>(
             .ok_or(Error::Capacity)?;
         if count > p.preparation.requests
             || count > captured.options.max_transactions
-            || count > p.rendering.results
+            || count > budget.results
         {
             return Err(Error::Capacity);
         }
@@ -147,45 +279,20 @@ fn run<S: Source>(
             work = work.checked_sub(prepared).ok_or(Error::Capacity)?;
         }
     }
-    // Even empty microblocks have their own selection and native failure path.
-    // A generation with no microblocks performs no native dry-run at all.
-    if plans.is_empty() {
-        if p.rendering.json_bytes < 32 {
-            return Err(Error::Capacity);
-        }
-        let response = encoded(200, &Value::Array(vec![]), config.process.output_bytes)?;
-        completed.usage = Some(BatchUsage {
-            rendering: super::super::super::replay::Usage {
-                bytes: 32,
-                ..Default::default()
-            },
-            ..Default::default()
-        });
-        return Ok(response);
-    }
-    completed
-        .selected
+    budget.work = work;
+    selected_views
         .try_reserve(plans.len())
         .map_err(|_| Error::Capacity)?;
-    completed
-        .repositories
+    repositories
         .try_reserve(plans.len())
         .map_err(|_| Error::Capacity)?;
     let mut transactions = Vec::new();
     transactions
         .try_reserve(count)
         .map_err(|_| Error::Capacity)?;
-    let mut budget = Budget {
-        input: config.process.input_bytes,
-        output: config.process.output_bytes,
-        reads: Reads {
-            requests: config.process.read_requests,
-            bytes: config.process.read_bytes,
-        },
-        events: p.rendering.events,
-        operations: p.rendering.events,
-        json: p.rendering.json_bytes,
-    };
+    if plans.is_empty() {
+        return Ok(transactions);
+    }
     let timeout = match captured.timeout_policy.take() {
         Some(read) => Some(read(core::Profile::Replay).map_err(Error::Configuration)?),
         None => captured.native_timeout,
@@ -215,11 +322,7 @@ fn run<S: Source>(
             control = control.next_native_phase().map_err(Error::Control)?;
             control.start_native(timeout).map_err(Error::Control)?;
         }
-        let rendering = http::response::Limits {
-            events: budget.events.min(budget.operations),
-            json_bytes: budget.json,
-            ..captured.parameters.rendering
-        };
+        let rendering = budget.render_limits();
         let expected = plan.transactions.len();
         let mut selected = None;
         let mut repository = None;
@@ -232,25 +335,18 @@ fn run<S: Source>(
             rendering,
             &mut selected,
             &mut repository,
-            Some(&mut budget),
+            Some(budget),
         );
-        completed.selected.extend(selected);
-        completed.repositories.extend(repository);
+        selected_views.extend(selected);
+        repositories.extend(repository);
         let result = result?;
         let usage = result
             .replay_usage
             .ok_or(Error::Process(process::Error::Protocol))?;
-        budget.events = budget
-            .events
-            .checked_sub(usage.events)
-            .ok_or(Error::Capacity)?;
-        budget.operations = budget
-            .operations
-            .checked_sub(usage.operations)
-            .ok_or(Error::Capacity)?;
-        budget.json = budget
-            .json
-            .checked_sub(usage.bytes)
+        budget.charge_render(usage)?;
+        budget.results = budget
+            .results
+            .checked_sub(expected)
             .ok_or(Error::Capacity)?;
         let Value::Array(mut body) = result.body else {
             return Err(Error::Process(process::Error::Protocol));
@@ -260,22 +356,5 @@ fn run<S: Source>(
         }
         transactions.append(&mut body);
     }
-    control.check().map_err(Error::Control)?;
-    let response = encoded(
-        200,
-        &Value::Array(transactions),
-        config.process.output_bytes,
-    )?;
-    completed.usage = Some(BatchUsage {
-        input_bytes: config.process.input_bytes - budget.input,
-        output_bytes: config.process.output_bytes - budget.output,
-        read_requests: config.process.read_requests - budget.reads.requests,
-        read_bytes: config.process.read_bytes - budget.reads.bytes,
-        rendering: super::super::super::replay::Usage {
-            events: captured.parameters.rendering.events - budget.events,
-            operations: captured.parameters.rendering.events - budget.operations,
-            bytes: captured.parameters.rendering.json_bytes - budget.json,
-        },
-    });
-    Ok(response)
+    Ok(transactions)
 }

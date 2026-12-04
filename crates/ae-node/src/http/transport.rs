@@ -677,6 +677,7 @@ async fn respond(
     let mut account_pool_credits = None;
     let mut construction_pool_credits = None;
     let mut rosetta_pool_credits = None;
+    let mut rosetta_block_receipt = None;
     let mut internal_update = None;
     let result = match &plan {
         Ok((Operation::TokenSupply { height, v3 }, strings)) => {
@@ -756,6 +757,7 @@ async fn respond(
                     post_credits = Some(reply.credits);
                     rosetta_pool_credits = reply.value.pool_credits;
                     dry_receipt = reply.value.replay;
+                    rosetta_block_receipt = reply.value.block;
                     rendered = Some(reply.value.response);
                     Err(Response::unavailable(false))
                 }
@@ -1053,6 +1055,7 @@ async fn respond(
     drop(account_pool_credits);
     drop(construction_pool_credits);
     drop(rosetta_pool_credits);
+    drop(rosetta_block_receipt);
     drop(internal_update);
     written && !close && input.finish(stream, config).await
 }
@@ -1102,6 +1105,7 @@ async fn rosetta(
         super::rosetta::Operation::Metadata
             | super::rosetta::Operation::NetworkStatus
             | super::rosetta::Operation::AccountBalance
+            | super::rosetta::Operation::Block
             | super::rosetta::Operation::BlockTransaction
             | super::rosetta::Operation::MempoolTransaction
     ) {

@@ -36,6 +36,13 @@ pub struct Meter<S> {
     limits: Limits,
 }
 impl<S: Read> Meter<S> {
+    pub fn usage(&self) -> (usize, usize) {
+        (
+            self.limits.reads - self.reads.get(),
+            self.limits.read_bytes - self.bytes.get(),
+        )
+    }
+
     fn read(&self, key: &[u8], limit: usize) -> Result<Option<Vec<u8>>, repo::Error> {
         self.reads.set(
             self.reads
