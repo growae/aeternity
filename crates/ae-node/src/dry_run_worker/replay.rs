@@ -7,17 +7,7 @@ use ae_types::{AccountPublicKey, Hash256, Unsigned};
 use num_bigint::{BigInt, Sign};
 use serde_json::{Value, json};
 
-pub enum BlockEvent {
-    Reward {
-        account: AccountPublicKey,
-        amount: Unsigned,
-    },
-    Fork {
-        account: AccountPublicKey,
-        amount: Unsigned,
-    },
-    Balance(Event),
-}
+pub use ae_chain::rosetta::BlockEvent;
 struct Budget {
     bytes: usize,
     events: usize,

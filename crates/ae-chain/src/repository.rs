@@ -22,6 +22,7 @@ pub mod point;
 pub mod pow;
 pub mod retention;
 pub mod rollback;
+pub mod rosetta;
 pub mod scan;
 pub mod serving;
 mod signaling;
