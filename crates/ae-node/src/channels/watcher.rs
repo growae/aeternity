@@ -206,6 +206,16 @@ impl Hub {
         });
         Ok(commands)
     }
+    pub(crate) fn finished(&self) -> bool {
+        // connect checks parent status under this lock; do not recurse into a
+        // blocking lock when observing node completion.
+        let connection = match self.connection.try_lock() {
+            Ok(connection) => connection,
+            Err(std::sync::TryLockError::Poisoned(error)) => error.into_inner(),
+            Err(std::sync::TryLockError::WouldBlock) => return false,
+        };
+        connection.as_ref().is_none_or(|c| c.task.is_finished())
+    }
     pub(crate) fn close(&self) {
         self.closed.store(true, Ordering::Release);
         if let Some(connection) = self

@@ -34,6 +34,7 @@ type Task = Box<dyn FnOnce(Result<&mut worker::Worker, Error>) + Send>;
 
 #[derive(Debug)]
 pub enum Error {
+    WorkerPanic,
     Closed,
     Timeout,
     Capacity,
@@ -132,6 +133,16 @@ impl Hub {
     }
     pub(crate) fn is_closed(&self) -> bool {
         self.closed.load(Ordering::Acquire)
+    }
+    pub(crate) fn finished(&self) -> bool {
+        // connect checks parent status while holding this lock. Status must
+        // remain nonblocking and conservatively report an unfinished worker.
+        let connection = match self.connection.try_lock() {
+            Ok(connection) => connection,
+            Err(std::sync::TryLockError::Poisoned(error)) => error.into_inner(),
+            Err(std::sync::TryLockError::WouldBlock) => return false,
+        };
+        connection.as_ref().is_none_or(|c| c.thread.is_finished())
     }
     pub(crate) fn close(&self) {
         self.closed.store(true, Ordering::Release);

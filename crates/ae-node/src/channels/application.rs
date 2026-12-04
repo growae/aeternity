@@ -20,6 +20,7 @@ use tokio::{net::TcpStream, sync::watch, task::JoinHandle};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Error {
+    RestartIntensity,
     Configuration,
     Listeners(manager::Error),
     Jobs(jobs::Error),
@@ -32,6 +33,7 @@ impl std::fmt::Display for Error {
 impl std::error::Error for Error {}
 #[derive(Debug, Clone)]
 pub struct Status {
+    pub failure: Option<Error>,
     pub websockets: usize,
     pub admitted: usize,
     pub jobs: jobs::Status,
@@ -40,6 +42,7 @@ pub struct Status {
     pub joined: bool,
 }
 struct Shared {
+    restarts: super::supervision::Restarts,
     clients: websocket::clients::Registry,
     manager: manager::Manager,
     jobs: jobs::Owner,
@@ -102,6 +105,7 @@ impl Owner {
         });
         Ok(Self(
             Arc::new(Shared {
+                restarts: Default::default(),
                 clients: Default::default(),
                 manager,
                 jobs,
@@ -152,6 +156,11 @@ impl Owner {
                     changed=parent.changed()=>if changed.is_err() { break; },
                 }
             }
+            if done.0.restarts.exhausted() {
+                // A permanent channel application cannot remain advertised as
+                // healthy after its shared restart intensity is exhausted.
+                parent.request_shutdown();
+            }
             done.0.close();
             parent.information.channel_registry.finish().await;
             done.0.manager.finish().await;
@@ -176,6 +185,23 @@ impl Drop for Owner {
     }
 }
 impl Handle {
+    pub(crate) fn failure(&self) -> Option<Error> {
+        self.0
+            .restarts
+            .exhausted()
+            .then_some(Error::RestartIntensity)
+    }
+    pub(super) fn restart_worker(&self) -> bool {
+        if self.0.closed.load(Ordering::Acquire) {
+            return false;
+        }
+        if self.0.restarts.admit() {
+            true
+        } else {
+            self.0.close();
+            false
+        }
+    }
     pub(crate) fn clients(&self) -> websocket::clients::Registry {
         self.0.clients.clone()
     }
@@ -211,6 +237,7 @@ impl Handle {
             && listeners.bindings.is_empty()
             && listeners.owned_leases == 0;
         Ok(Status {
+            failure: self.failure(),
             websockets,
             admitted,
             jobs,

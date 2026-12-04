@@ -1,4 +1,6 @@
 #![forbid(unsafe_code)]
+#[cfg(test)]
+extern crate self as ae_node;
 pub mod admin;
 pub mod application;
 pub mod bootstrap;

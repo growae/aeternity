@@ -280,6 +280,10 @@ pub enum Output {
     HyperchainProduction(conductor::runtime::supervision::Notice),
 }
 pub enum Exit {
+    Channels {
+        inner: Box<Exit>,
+        error: crate::channels::application::Error,
+    },
     Http {
         inner: Box<Exit>,
         status: http::Status,
@@ -294,8 +298,23 @@ pub enum Exit {
     Hyperchain(Box<hyperchain::Exit<Otp26>>),
 }
 impl Exit {
+    fn channels(self, error: Option<crate::channels::application::Error>) -> Self {
+        match error {
+            Some(error) => Self::Channels {
+                inner: Box::new(self),
+                error,
+            },
+            None => self,
+        }
+    }
     pub fn status(&self) -> Status {
         match self {
+            Self::Channels { inner, error } => {
+                let mut status = inner.status();
+                status.ready = false;
+                status.failure = Some(Error::Channels(error.clone()));
+                status
+            }
             Self::Http { inner, status } => apply_http(inner.status(), status.clone()),
             Self::Application {
                 inner,
@@ -317,6 +336,7 @@ impl Exit {
     }
     pub fn configured(&self) -> Option<&configured::Open> {
         match self {
+            Self::Channels { inner, .. } => inner.configured(),
             Self::Http { inner, .. } => inner.configured(),
             Self::Application { inner, .. } => inner.configured(),
             Self::Cuckoo(e) | Self::OnDemand(e) => e
@@ -372,11 +392,18 @@ impl Handle {
             Some(metrics) => metrics.apply(status),
             None => status,
         };
-        status.joined &= self.information.channel_services.joined();
-        match self.http() {
+        status.joined &= self.information.channel_services.joined()
+            && self.information.channel_cache.finished()
+            && self.information.channel_watches.hub.finished();
+        let mut status = match self.http() {
             Some(http) => apply_http(status, http.status()),
             None => status,
+        };
+        if let Some(error) = self.information.channel_services.failure() {
+            status.ready = false;
+            status.failure = Some(Error::Channels(error));
         }
+        status
     }
     pub fn metrics(&self) -> Option<observe::statsd::Client> {
         self.metrics.as_ref().map(|m| m.client.clone())
@@ -385,7 +412,11 @@ impl Handle {
         self.http.as_ref().and_then(|slot| slot.borrow().clone())
     }
     pub async fn changed(&mut self) -> Result<Status, Error> {
-        if !self.runtime_running() && !self.information.channel_services.joined() {
+        if !self.runtime_running()
+            && (!self.information.channel_services.joined()
+                || !self.information.channel_cache.finished()
+                || !self.information.channel_watches.hub.finished())
+        {
             tokio::time::sleep(std::time::Duration::from_millis(5)).await;
             return Ok(self.status());
         }
@@ -515,7 +546,10 @@ impl Handle {
         }
     }
     pub fn take_exit(&self) -> Option<Exit> {
-        if !self.information.channel_services.joined() {
+        if !self.information.channel_services.joined()
+            || !self.information.channel_cache.finished()
+            || !self.information.channel_watches.hub.finished()
+        {
             return None;
         }
         let http = self.http();
@@ -534,13 +568,16 @@ impl Handle {
             Some(m) => m.exit(exit),
             None => exit,
         };
-        Some(match &http {
-            Some(http) => Exit::Http {
-                inner: Box::new(exit),
-                status: http.status(),
-            },
-            None => exit,
-        })
+        Some(
+            (match &http {
+                Some(http) => Exit::Http {
+                    inner: Box::new(exit),
+                    status: http.status(),
+                },
+                None => exit,
+            })
+            .channels(self.information.channel_services.failure()),
+        )
     }
 }
 enum RunningInner {
@@ -678,6 +715,7 @@ impl Running {
             },
             None => inner,
         })
+        .map(|exit| exit.channels(self.information.channel_services.failure()))
     }
     pub async fn shutdown(self) -> Result<Exit, Error> {
         self.handle().request_shutdown();

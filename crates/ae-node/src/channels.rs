@@ -29,6 +29,7 @@ mod inbox;
 mod initialization;
 mod message;
 mod run_limit;
+mod supervision;
 
 pub mod registry;
 pub mod service;

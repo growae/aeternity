@@ -1,5 +1,7 @@
 use super::super::watcher::{self, Notification, Request};
 use super::*;
+#[cfg(test)]
+mod tests;
 use std::collections::{BTreeMap, BTreeSet};
 
 pub(super) struct Registered {
@@ -216,23 +218,41 @@ pub(super) fn run(
         executor,
         failure: None,
     };
+    // The supervisor owns accepted RAM state, writer lease, actor guards and
+    // the mailbox. Only the borrowed work invocation unwinds on a worker fault.
+    // Reusing this owner also prevents uncertain writes from being retried by
+    // constructing a second writer or recreating a task whose reply was lost.
     loop {
         if closed.load(Ordering::Acquire) || watch::live(&worker.parent, &importer).is_err() {
             break;
         }
-        worker.sweep();
-        match receiver.recv_timeout(Duration::from_millis(50)) {
-            Ok(task) => {
-                if closed.load(Ordering::Acquire) || watch::live(&worker.parent, &importer).is_err()
-                {
-                    task(Err(Error::Closed));
+        let invocation = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            worker.sweep();
+            match receiver.recv_timeout(Duration::from_millis(50)) {
+                Ok(task) => {
+                    if closed.load(Ordering::Acquire)
+                        || watch::live(&worker.parent, &importer).is_err()
+                    {
+                        task(Err(Error::Closed));
+                        return false;
+                    }
+                    worker.sweep();
+                    task(Ok(&mut worker));
+                    true
+                }
+                Err(mpsc::RecvTimeoutError::Timeout) => true,
+                Err(mpsc::RecvTimeoutError::Disconnected) => false,
+            }
+        }));
+        match invocation {
+            Ok(true) => (),
+            Ok(false) => break,
+            Err(_) => {
+                worker.failure = Some(Arc::new(Error::WorkerPanic));
+                if !worker.parent.information.channel_services.restart_worker() {
                     break;
                 }
-                worker.sweep();
-                task(Ok(&mut worker));
             }
-            Err(mpsc::RecvTimeoutError::Timeout) => (),
-            Err(mpsc::RecvTimeoutError::Disconnected) => break,
         }
     }
     // Producers racing retirement cannot prolong this drain indefinitely.
@@ -240,9 +260,15 @@ pub(super) fn run(
         let Ok(task) = receiver.try_recv() else {
             break;
         };
-        task(Err(Error::Closed));
+        // A faulty abandoned task cannot bypass the retained-state flush.
+        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            task(Err(Error::Closed));
+        }));
     }
-    worker.confirmed();
+    let confirmed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| worker.confirmed()));
+    if confirmed.is_err() {
+        worker.failure = Some(Arc::new(Error::WorkerPanic));
+    }
     for owner in worker.owners.values() {
         owner.active.live.store(false, Ordering::Release);
     }
@@ -253,7 +279,7 @@ pub(super) fn run(
         .map(|(channel, _)| *channel)
         .collect();
     worker.watches.clear();
-    if !deletes.is_empty() {
+    if !deletes.is_empty() || confirmed.is_err() {
         // A confirmed close whose deletion failed must be retried before any
         // remaining state is flushed; do not resurrect it during shutdown.
         return Err(Failure::retaining(
@@ -262,8 +288,9 @@ pub(super) fn run(
             deletes,
         ));
     }
-    match worker.cache.flush() {
-        Ok(()) => Ok(()),
-        Err(error) => Err(Failure::retaining(Error::from(error), worker.cache, vec![])),
+    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| worker.cache.flush())) {
+        Ok(Ok(())) => Ok(()),
+        Ok(Err(error)) => Err(Failure::retaining(Error::from(error), worker.cache, vec![])),
+        Err(_) => Err(Failure::retaining(Error::WorkerPanic, worker.cache, vec![])),
     }
 }
