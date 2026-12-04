@@ -121,6 +121,9 @@ impl Fixture {
                     && r["type"] == if creation { "create" } else { "offchain" }
             })
             .unwrap();
+        Self::from_row(row, creation).await
+    }
+    async fn from_row(row: &J, creation: bool) -> Self {
         let accounts = tree(field(&row["before"], "accounts"));
         let contracts = tree(field(&row["before"], "contracts"));
         let channels = tree(field(&row["before"], "channels"));

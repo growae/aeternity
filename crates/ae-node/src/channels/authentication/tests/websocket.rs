@@ -7,6 +7,8 @@ use serde_json::json;
 use tokio::net::{TcpListener, TcpStream};
 use tokio_tungstenite::{WebSocketStream, tungstenite::Message};
 
+mod established;
+
 type Socket = WebSocketStream<TcpStream>;
 struct World {
     fixture: Fixture,
@@ -72,7 +74,26 @@ impl World {
         Self::with_timeout(abi, Duration::from_secs(10)).await
     }
     async fn with_timeout(abi: u64, operation_timeout: Duration) -> Self {
-        let mut fixture = Fixture::new(abi, true).await;
+        let fixture = Fixture::new(abi, true).await;
+        let TransactionLeaf::Channel(tx) = fixture.signed.transaction().leaf() else {
+            panic!()
+        };
+        let Operation::Create {
+            initiator,
+            responder,
+            ..
+        } = tx.operation()
+        else {
+            panic!()
+        };
+        let participants = (*initiator, *responder);
+        Self::with_fixture(fixture, operation_timeout, participants).await
+    }
+    async fn with_fixture(
+        mut fixture: Fixture,
+        operation_timeout: Duration,
+        (initiator, responder): (ae_types::AccountPublicKey, ae_types::AccountPublicKey),
+    ) -> Self {
         let address = fixture
             .node
             .running
@@ -89,17 +110,6 @@ impl World {
             .unwrap()[4]
             .status()
             .address;
-        let TransactionLeaf::Channel(tx) = fixture.signed.transaction().leaf() else {
-            panic!()
-        };
-        let Operation::Create {
-            initiator,
-            responder,
-            ..
-        } = tx.operation()
-        else {
-            panic!()
-        };
         let reserved = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port = reserved.local_addr().unwrap().port();
         drop(reserved);

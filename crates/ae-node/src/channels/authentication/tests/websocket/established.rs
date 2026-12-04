@@ -1,0 +1,277 @@
+use super::*;
+use ae_channels::noise::Role;
+use ae_tx::Wrapper;
+use ae_types::AccountPublicKey;
+
+mod faults;
+
+struct Established {
+    world: World,
+    channel: String,
+    initiator: AccountPublicKey,
+    responder: AccountPublicKey,
+}
+
+async fn report(world: &mut World, responder: bool, method: &str) -> J {
+    let owners = world
+        .fixture
+        .node
+        .handle
+        .information
+        .channel_registry
+        .retained_residents()
+        .unwrap();
+    let socket = if responder {
+        &mut world.b
+    } else {
+        &mut world.a
+    };
+    loop {
+        match timeout_at(deadline(), socket.next()).await.unwrap() {
+            Some(Ok(Message::Text(text))) => {
+                let value: J = serde_json::from_str(&text).unwrap();
+                if value["method"] == method {
+                    return value;
+                }
+                eprintln!("while waiting for {method}: {}", value["method"]);
+            }
+            other => panic!(
+                "waiting for {method}: {other:?}; residents {:?}",
+                owners.iter().map(|o| o.status()).collect::<Vec<_>>()
+            ),
+        }
+    }
+}
+
+fn signed_report(report: &J) -> Signed {
+    Signed::decode(
+        &api::decode_as(
+            ApiType::Transaction,
+            report["params"]["data"]["signed_tx"].as_str().unwrap(),
+        )
+        .unwrap(),
+    )
+    .unwrap()
+}
+
+async fn request(socket: &mut Socket, method: &str, params: J) -> J {
+    send(
+        socket,
+        json!({"jsonrpc":"2.0","id":method,"method":method,"params":params}),
+    )
+    .await;
+    let reply = next(socket).await;
+    assert_eq!(reply["id"], method, "{reply}");
+    assert!(reply.get("error").is_none(), "{reply}");
+    reply
+}
+
+async fn signature(socket: &mut Socket, method: &str, signed: &Signed) {
+    let reply = request(
+        socket,
+        method,
+        json!({"signed_tx":api::encode(ApiType::Transaction,&signed.encode())}),
+    )
+    .await;
+    assert_eq!(reply["result"], "ok", "{reply}");
+}
+
+impl Established {
+    async fn new(abi: u64) -> Self {
+        Self::with_timeout(abi, Duration::from_secs(10)).await
+    }
+    async fn with_timeout(abi: u64, operation_timeout: Duration) -> Self {
+        let native: J = serde_json::from_str(include_str!(
+            "../../../../../tests/fixtures/erlang_channel_runtime_ga.json"
+        ))
+        .unwrap();
+        let row = native["cases"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|r| r["abi"] == abi)
+            .unwrap();
+        let channel = ae_state::channels::Channel::deserialize(
+            bytes(&row["channel_key"]).try_into().unwrap(),
+            &bytes(&row["channel"]),
+        )
+        .unwrap();
+        let fixture = Fixture::from_row(row, false).await;
+        let mut world = World::with_fixture(
+            fixture,
+            operation_timeout,
+            (channel.initiator, channel.responder),
+        )
+        .await;
+        let inner = Transaction::new(world.pending.transaction().leaf().clone());
+        let Wrapper::GaMeta(mut meta) = world.pending.transaction().layers()[0].wrapper().clone()
+        else {
+            panic!()
+        };
+        // The captured authorization fixture uses consensus-valid pricing.
+        // Fresh transactions also satisfy this node's configured pool policy.
+        meta.gas_price = 1_000_000_000u64.into();
+        meta.fee = 100_000_000_000_000u64.into();
+        meta.gas = 50_000u64.into();
+        world.pending = Signed::new(inner.wrap(Wrapper::GaMeta(meta), vec![]), vec![]);
+        world.submit().await;
+        world.ack(&native_cast_reply()).await;
+        let report = report(&mut world, true, "channels.sign.responder_sign").await;
+        let signed = Self::authorize(&world, &signed_report(&report), true);
+        signature(&mut world.b, "channels.responder_sign", &signed).await;
+        let report = self::report(&mut world, false, "channels.on_chain_tx").await;
+        let committed = api::decode_as(
+            ApiType::Transaction,
+            report["params"]["data"]["tx"].as_str().unwrap(),
+        )
+        .unwrap();
+        assert_eq!(committed, signed.encode());
+        let channel_id = report["params"]["channel_id"].as_str().unwrap().to_owned();
+        self::report(&mut world, true, "channels.on_chain_tx").await;
+        world.fixture.clock.0.store(22344, Ordering::Release);
+        world.fixture.mine(Kind::Micro).await;
+        world.fixture.clock.0.store(32344, Ordering::Release);
+        world.fixture.mine(Kind::Key).await;
+        let a = self::report(&mut world, false, "channels.update").await;
+        let b = self::report(&mut world, true, "channels.update").await;
+        assert_eq!(a["params"]["channel_id"], channel_id);
+        assert_eq!(a["params"]["data"], b["params"]["data"]);
+        // Funding emits its update report before the composing service joins
+        // that owner and publishes the established update task.
+        let owners = world
+            .fixture
+            .node
+            .handle
+            .information
+            .channel_registry
+            .retained_residents()
+            .unwrap();
+        assert_eq!(owners.len(), 2);
+        for owner in owners {
+            let mut handle = owner.handle().clone();
+            timeout_at(deadline(), async {
+                while handle.phase() == service::Phase::Funding {
+                    handle.changed().await.unwrap();
+                }
+            })
+            .await
+            .unwrap();
+            assert_eq!(handle.phase(), service::Phase::Updates);
+        }
+        Self {
+            world,
+            channel: channel_id,
+            initiator: channel.initiator,
+            responder: channel.responder,
+        }
+    }
+    fn authorize(world: &World, unsigned: &Signed, both: bool) -> Signed {
+        let inner = Transaction::new(unsigned.transaction().leaf().clone());
+        let mut signatures = Vec::new();
+        if both {
+            let mut seed = [0; 32];
+            seed[31] = 2;
+            let key = ae_crypto::Ed25519SecretKey::from_seed(&seed);
+            let mut payload = world
+                .fixture
+                .node
+                .handle
+                .information
+                .network
+                .signing_prefix(false);
+            payload.extend(inner.encode());
+            signatures.push(key.sign(&payload));
+        }
+        Signed::new(
+            inner.wrap(
+                world.pending.transaction().layers()[0].wrapper().clone(),
+                signatures,
+            ),
+            vec![],
+        )
+    }
+    fn owner(&self, role: Role) -> registry::Resident {
+        let parent = &self.world.fixture.node.handle;
+        let key = api::decode_as(ApiType::Channel, &self.channel)
+            .unwrap()
+            .try_into()
+            .unwrap();
+        let found = parent.channel_by_role(key, role).unwrap().unwrap();
+        parent
+            .information
+            .channel_registry
+            .resident(found.id)
+            .unwrap()
+            .unwrap()
+    }
+    async fn begin(&mut self) -> Signed {
+        let params = json!({"from":api::encode(ApiType::AccountPubkey, &self.initiator.0),"to":api::encode(ApiType::AccountPubkey, &self.responder.0),"amount":1});
+        assert_eq!(
+            request(&mut self.world.a, "channels.update.new", params).await["result"],
+            "ok"
+        );
+        let report = event(&mut self.world.a, "channels.sign.update").await;
+        Self::authorize(&self.world, &signed_report(&report), false)
+    }
+    async fn complete(&mut self) -> Signed {
+        let report = event(&mut self.world.b, "channels.sign.update_ack").await;
+        let signed = Self::authorize(&self.world, &signed_report(&report), true);
+        signature(&mut self.world.b, "channels.update_ack", &signed).await;
+        self.settled(&signed).await;
+        signed
+    }
+    async fn settled(&mut self, signed: &Signed) {
+        let a = event(&mut self.world.a, "channels.update").await;
+        let b = event(&mut self.world.b, "channels.update").await;
+        assert_eq!(a["params"]["data"], b["params"]["data"]);
+        assert_eq!(
+            a["params"]["data"]["state"],
+            api::encode(ApiType::Transaction, &signed.encode())
+        );
+    }
+    async fn state(&mut self) -> J {
+        request(&mut self.world.a, "channels.get.offchain_state", json!({})).await["result"].clone()
+    }
+    async fn stop(self) {
+        self.world.stop().await
+    }
+}
+
+fn native_cast_reply() -> J {
+    native()["cases"][0]["reply"].clone()
+}
+
+#[tokio::test]
+async fn funded_ga_channels_execute_native_programs_for_both_participants_and_commit_updates() {
+    for abi in [1, 3] {
+        let mut world = Established::new(abi).await;
+        let record = world.world.fixture.record();
+        let before = world.state().await;
+        let signed = world.begin().await;
+        signature(&mut world.world.a, "channels.update", &signed).await;
+        world.complete().await;
+        let accounts = [
+            api::encode(ApiType::AccountPubkey, &world.initiator.0),
+            api::encode(ApiType::AccountPubkey, &world.responder.0),
+        ];
+        let balances = request(
+            &mut world.world.a,
+            "channels.get.balances",
+            json!({"accounts":accounts}),
+        )
+        .await;
+        assert_eq!(balances["result"][0]["balance"], 999);
+        assert_eq!(balances["result"][1]["balance"], 2001);
+        assert_ne!(world.state().await, before);
+        assert_eq!(world.world.fixture.record(), record);
+        assert_eq!(
+            world.owner(Role::Initiator).handle().phase(),
+            service::Phase::Updates
+        );
+        assert_eq!(
+            world.owner(Role::Responder).handle().phase(),
+            service::Phase::Updates
+        );
+        world.stop().await;
+    }
+}
