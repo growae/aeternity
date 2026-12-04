@@ -569,6 +569,9 @@ pub(super) fn startup_error(error: &startup::fresh::StartError) -> Option<jsonrp
     use ae_channels::startup::init::{CheckError, Error as Init};
     use startup::fresh::{AdmissionError, StartError};
     let reason = match error {
+        StartError::Opening(ae_channels::opening::Error::Listener(
+            ae_channels::listener::manager::Error::Listener(ae_channels::listener::Error::Io(_)),
+        )) => "failed_noise_session_start",
         StartError::Admission(AdmissionError::Check(CheckError::Native(Init::Rejected(
             reason,
         )))) => match *reason {

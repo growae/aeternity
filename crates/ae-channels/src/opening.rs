@@ -21,6 +21,7 @@ use tokio::{
 };
 mod attachment;
 pub mod events;
+mod listen;
 pub use attachment::{AcceptedAttachment, AttachmentOutcome};
 mod pending;
 pub use pending::{Connecting, Pending, connect as connect_pending};
@@ -555,7 +556,7 @@ impl Responder {
     ) -> Result<Self, Error> {
         let owner = admission.into_owner();
         config.validate()?;
-        let lease = listeners.acquire(address).map_err(Error::Listener)?;
+        let lease = listen::fresh(|| listeners.acquire(address)).map_err(Error::Listener)?;
         let registration = router
             .register(routing::Key::Open {
                 responder: setup.terms.responder,

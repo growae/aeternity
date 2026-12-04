@@ -76,13 +76,15 @@ impl<L: Send + 'static> Prepared<L> {
                 let port = port
                     .to_u16()
                     .ok_or(fresh::StartError::Malformed("listen_port"))?;
-                let listener = transport::Listener::listen_admitted(
+                let listener = transport::Listener::listen_admitted_until(
                     SocketAddr::new(settings.bind, port),
                     binding,
                     admitted,
                     &settings.listeners,
                     &settings.router,
+                    deadline,
                 )
+                .await
                 .and_then(|l| l.with_connection_options(connection))
                 .map_err(fresh::StartError::Opening)?;
                 let address = listener.local_addr();

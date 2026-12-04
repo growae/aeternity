@@ -368,6 +368,7 @@ async fn peer_admin_owns_resolution_lists_blocks_and_current_network_generation(
         assert_eq!(peer(&path, &["add", &address(6)]).await, ok("Ok.\n"));
         expect(&path, &["list", "unverified", "-c"], "1\n").await;
         let workers = h.pow().unwrap().workers().unwrap();
+        let production = h.pow().unwrap().status().production_starts;
         workers
             .restart(
                 workers::Child::Admission,
@@ -377,7 +378,7 @@ async fn peer_admin_owns_resolution_lists_blocks_and_current_network_generation(
             .wait()
             .await
             .unwrap();
-        ready(&mut h).await;
+        after_admission_restart(&mut h, production).await;
         assert_eq!(connections.current().unwrap().number, old.number);
         assert_eq!(peer(&path, &["list", "blocked", "-c"]).await, ok("13\n"));
         old.network.shutdown();

@@ -343,6 +343,44 @@ async fn configured_cached_reestablishment_rotates_tokens_uses_cached_ports_and_
 }
 
 #[tokio::test]
+async fn cached_responder_retries_an_occupied_port_before_ack_and_resumes_real_peer_updates() {
+    let mut world = World::new(false).await;
+    let h = world.running.handle();
+    let address = h.channels().unwrap().listeners.bindings[0].address;
+    world.leave().await;
+    until(|| h.channels().unwrap().listeners.bindings.is_empty()).await;
+    let occupied = TcpListener::bind(address).await.unwrap();
+    world.b = connect(
+        world.address,
+        &returning(&world.channel, "responder", &world.b_token),
+    )
+    .await;
+    until(|| h.channels().unwrap().admitted == 1).await;
+    assert_eq!(h.channels().unwrap().jobs.active, 1);
+    assert!(
+        tokio::time::timeout(Duration::from_millis(150), world.b.next())
+            .await
+            .is_err()
+    );
+    assert!(h.channels().unwrap().listeners.bindings.is_empty());
+    drop(occupied);
+    let token_b = token(&next(&mut world.b).await);
+    assert_ne!(token_b, world.b_token);
+    assert_eq!(h.channels().unwrap().jobs.active, 0);
+    world.a = connect(
+        world.address,
+        &returning(&world.channel, "initiator", &world.a_token),
+    )
+    .await;
+    assert_ne!(token(&next(&mut world.a).await), world.a_token);
+    event(&mut world.a, "channels.update").await;
+    event(&mut world.b, "channels.update").await;
+    world.update().await;
+    world.stop().await;
+    drop(TcpListener::bind(address).await.unwrap());
+}
+
+#[tokio::test]
 async fn node_shutdown_joins_cached_responder_waiting_for_its_returning_peer() {
     let mut world = World::new(false).await;
     world.leave().await;
@@ -393,4 +431,75 @@ async fn cached_start_cancellation_before_acknowledgement_retires_admission_and_
         .await;
     manager.shutdown().await;
     world.stop().await;
+}
+
+#[tokio::test]
+async fn cached_bind_wait_cancellation_and_deadline_preserve_cache_for_another_start() {
+    let mut world = World::new(false).await;
+    let h = world.running.handle();
+    let address = h.channels().unwrap().listeners.bindings[0].address;
+    world.leave().await;
+    until(|| h.channels().unwrap().listeners.bindings.is_empty()).await;
+    let occupied = TcpListener::bind(address).await.unwrap();
+    let (manager, mut settings) = settings();
+    settings.bind = address.ip();
+    settings.admission = Admission::new(0, 1);
+    let count = Arc::new(AtomicUsize::new(0));
+    let query = params(&returning(&world.channel, "responder", &world.b_token));
+    for cancel in [true, false] {
+        let prepared = h
+            .prepare_channel_startup(&query, || accepted(&count), deadline())
+            .await
+            .unwrap();
+        let end = tokio::time::Instant::now() + Duration::from_secs(1);
+        let mut pending = Box::pin(prepared.start_cached(&settings, end));
+        timeout_at(
+            deadline(),
+            std::future::poll_fn(|cx| {
+                assert!(std::future::Future::poll(pending.as_mut(), cx).is_pending());
+                if settings.admission.admitted().unwrap() == 1 {
+                    std::task::Poll::Ready(())
+                } else {
+                    std::task::Poll::Pending
+                }
+            }),
+        )
+        .await
+        .unwrap();
+        assert_eq!(count.load(Ordering::SeqCst), 1);
+        assert!(manager.snapshot().unwrap().bindings.is_empty());
+        if cancel {
+            drop(pending);
+        } else {
+            assert!(matches!(
+                pending.await,
+                Err(ae_node::channels::startup::returning::Error::Startup(
+                    StartError::Opening(ae_channels::opening::Error::Timeout)
+                ))
+            ));
+        }
+        until(|| count.load(Ordering::SeqCst) == 0 && settings.admission.admitted().unwrap() == 0)
+            .await;
+        assert_eq!(manager.snapshot().unwrap().owned_leases, 0);
+    }
+    drop(occupied);
+    let mut started = h
+        .prepare_channel_startup(&query, || accepted(&count), deadline())
+        .await
+        .unwrap()
+        .start_cached(&settings, deadline())
+        .await
+        .unwrap();
+    assert!(matches!(
+        started.client.recv(deadline()).await.unwrap().message.info,
+        Payload::FsmUp(_)
+    ));
+    assert_eq!(count.load(Ordering::SeqCst), 0);
+    started.actor.stop();
+    stopped(&mut started.actor).await;
+    drop(started);
+    until(|| settings.admission.admitted().unwrap() == 0).await;
+    manager.shutdown().await;
+    world.stop().await;
+    drop(TcpListener::bind(address).await.unwrap());
 }

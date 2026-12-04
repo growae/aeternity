@@ -236,6 +236,29 @@ impl Listener {
     ) -> Result<Self, Error> {
         let owner = admission.into_owner();
         let lease = listeners.acquire(address).map_err(Error::Listener)?;
+        Self::registered(binding, owner, lease, router)
+    }
+    // Cached native responders keep retrying listen errors. Keep the admission
+    // owner while waiting, but allow the caller's deadline and cancellation to
+    // retire the attempt without a detached task or a busy loop.
+    pub async fn listen_admitted_until(
+        address: SocketAddr,
+        binding: Binding,
+        admission: admission::Returning,
+        listeners: &manager::Handle,
+        router: &routing::Router,
+        deadline: Instant,
+    ) -> Result<Self, Error> {
+        let owner = admission.into_owner();
+        let lease = listen::cached(|| listeners.acquire(address), deadline).await?;
+        Self::registered(binding, owner, lease, router)
+    }
+    fn registered(
+        binding: Binding,
+        owner: admission::Owner,
+        lease: manager::Lease,
+        router: &routing::Router,
+    ) -> Result<Self, Error> {
         let registration = router
             .register(routing::Key::Reestablish {
                 chain: binding.chain,
