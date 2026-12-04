@@ -14,6 +14,7 @@ use tokio::{
     time::{Instant, timeout},
 };
 
+mod poison;
 mod recovery;
 
 const MEMORY: usize = 8 * 1024 * 1024;

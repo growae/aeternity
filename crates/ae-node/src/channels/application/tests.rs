@@ -100,3 +100,83 @@ async fn requested_shutdown_with_configured_listeners_is_not_reported_as_failure
     assert!(exit.status().joined);
     assert!(exit.status().failure.is_none());
 }
+
+#[tokio::test]
+async fn unexpected_admission_closure_wakes_observers_and_stops_the_parent() {
+    let mut node = Node::start().await;
+    let application = node.handle.information.channel_services.clone();
+    let mut observer = node.handle.clone();
+    let owner = application.0.settings.admission.admit_returning().unwrap();
+    let address = application
+        .0
+        .manager
+        .pin("127.0.0.1:0".parse().unwrap())
+        .unwrap();
+    let listener = application.0.manager.handle().acquire(address).unwrap();
+    // The tiny node polls its base status periodically. Check a fresh channel
+    // subscription directly so those unrelated wakes cannot satisfy this test.
+    let mut updates = application.subscribe();
+    assert!(!updates.listeners.has_changed().unwrap());
+    assert!(!updates.admission.has_changed().unwrap());
+    assert!(observer.status().ready);
+    application.0.settings.admission.close();
+    assert!(!updates.listeners.has_changed().unwrap());
+    assert!(updates.admission.has_changed().unwrap());
+    timeout_at(deadline(), updates.changed())
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(!updates.admission.has_changed().unwrap());
+    assert!(!node.handle.status().ready);
+    assert!(!node.handle.channel_work_ready());
+    let status = timeout_at(deadline(), observer.changed())
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(!status.ready);
+    assert!(matches!(
+        status.failure,
+        Some(runtime::Error::Channels(Error::Admission(
+            admission::Error::Closed
+        )))
+    ));
+    assert!(!application.joined());
+    timeout_at(deadline(), listener.closed()).await.unwrap();
+    assert!(!listener.is_live());
+    assert_eq!(application.status().unwrap().admitted, 1);
+    drop(listener);
+    assert!(!application.joined());
+    drop(owner);
+    // There is no explicit shutdown request: the permanent admission failure
+    // itself must cause the parent to exit and retain the failure reason.
+    let exit = timeout_at(deadline(), node.running.take().unwrap().wait())
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(exit.status().joined);
+    assert!(matches!(
+        exit.status().failure,
+        Some(runtime::Error::Channels(Error::Admission(
+            admission::Error::Closed
+        )))
+    ));
+    assert!(application.joined());
+    assert!(application.status().unwrap().joined);
+}
+
+#[tokio::test]
+async fn temporary_client_panic_releases_admission_and_keeps_the_node_healthy() {
+    let node = Node::start().await;
+    let application = node.handle.information.channel_services.clone();
+    let admission = application.0.settings.admission.clone();
+    let task = tokio::spawn(async move {
+        let _owner = admission.admit_new().unwrap();
+        panic!("temporary client failed after registration");
+    });
+    assert!(task.await.unwrap_err().is_panic());
+    assert_eq!(application.0.settings.admission.admitted(), Ok(0));
+    assert!(node.handle.status().ready);
+    assert!(node.handle.status().failure.is_none());
+    drop(application.0.settings.admission.admit_new().unwrap());
+    node.stop().await;
+}

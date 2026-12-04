@@ -7,7 +7,7 @@ use crate::{
     runtime,
 };
 use ae_channels::{
-    admission::Admission,
+    admission::{self, Admission},
     listener::{self, manager},
     noise::session::Budget,
     routing::Router,
@@ -25,6 +25,7 @@ mod tests;
 pub enum Error {
     RestartIntensity,
     Configuration,
+    Admission(admission::Error),
     Listeners(manager::Error),
     Jobs(jobs::Error),
 }
@@ -70,6 +71,19 @@ impl Shared {
 pub(crate) struct Owner(Arc<Shared>, Option<JoinHandle<()>>);
 #[derive(Clone)]
 pub(crate) struct Handle(Arc<Shared>);
+#[derive(Clone)]
+pub(crate) struct Updates {
+    listeners: watch::Receiver<()>,
+    admission: watch::Receiver<()>,
+}
+impl Updates {
+    pub(crate) async fn changed(&mut self) -> Result<(), watch::error::RecvError> {
+        tokio::select! {
+            result = self.listeners.changed() => result,
+            result = self.admission.changed() => result,
+        }
+    }
+}
 impl Owner {
     pub fn prepare(resolved: &Resolved<'_>) -> Result<Self, Error> {
         let plan = channels::Plan::resolve(resolved).map_err(|_| Error::Configuration)?;
@@ -158,6 +172,13 @@ impl Owner {
         self.1 = Some(tokio::spawn(async move {
             let mut retry = None;
             while !*stopping.borrow() && parent.runtime_running() {
+                if let Err(error) = done.0.settings.admission.check() {
+                    if !done.0.closed.load(Ordering::Acquire) {
+                        *done.0.failure.lock().unwrap_or_else(|e| e.into_inner()) =
+                            Some(Error::Admission(error));
+                    }
+                    break;
+                }
                 if retry.is_none_or(|at| tokio::time::Instant::now() >= at) {
                     match done.0.manager.recover(|| {
                         !done.0.closed.load(Ordering::Acquire) && done.0.restarts.admit()
@@ -234,8 +255,11 @@ impl Handle {
                 .clone()
         }
     }
-    pub(crate) fn subscribe(&self) -> watch::Receiver<()> {
-        self.0.manager.subscribe()
+    pub(crate) fn subscribe(&self) -> Updates {
+        Updates {
+            listeners: self.0.manager.subscribe(),
+            admission: self.0.settings.admission.subscribe(),
+        }
     }
     pub(crate) fn readiness(&self) -> Result<bool, Error> {
         if let Some(error) = self.failure() {
@@ -244,6 +268,11 @@ impl Handle {
         if self.0.closed.load(Ordering::Acquire) {
             return Ok(false);
         }
+        self.0
+            .settings
+            .admission
+            .check()
+            .map_err(Error::Admission)?;
         let listeners = self.0.manager.snapshot().map_err(Error::Listeners)?;
         if listeners.closed {
             return Err(Error::Listeners(manager::Error::Closed));
@@ -280,7 +309,14 @@ impl Handle {
         self.0.close();
     }
     pub fn joined(&self) -> bool {
-        self.status().is_ok_and(|s| s.joined)
+        let jobs = self.0.jobs.handle().status();
+        self.0.closed.load(Ordering::Acquire)
+            && self.0.clients.count() == 0
+            && self.0.watcher_done.load(Ordering::Acquire)
+            && self.0.settings.admission.joined()
+            && jobs.active == 0
+            && jobs.waiting == 0
+            && self.0.manager.joined()
     }
     pub fn status(&self) -> Result<Status, Error> {
         let websockets = self.0.clients.count();
@@ -289,7 +325,7 @@ impl Handle {
             .settings
             .admission
             .admitted()
-            .map_err(|_| Error::Configuration)?;
+            .map_err(Error::Admission)?;
         let jobs = self.0.jobs.handle().status();
         let listeners = self.0.manager.snapshot().map_err(Error::Listeners)?;
         let closed = self.0.closed.load(Ordering::Acquire);

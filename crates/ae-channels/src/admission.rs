@@ -4,6 +4,7 @@ use std::{
     collections::HashSet,
     sync::{Arc, Mutex},
 };
+use tokio::sync::watch;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Error {
@@ -20,18 +21,47 @@ struct State {
     members: HashSet<u64>,
     closed: bool,
 }
+struct Shared {
+    state: Mutex<State>,
+    changes: watch::Sender<()>,
+}
+impl Shared {
+    fn lock(&self) -> std::sync::LockResult<crate::observed_guard::Guard<'_, State>> {
+        crate::observed_guard::Guard::observe(self.state.lock(), &self.changes)
+    }
+}
 #[derive(Clone)]
-pub struct Admission(Arc<Mutex<State>>);
+pub struct Admission(Arc<Shared>);
 
 impl Admission {
     pub fn new(new_channel_limit: usize, capacity: usize) -> Self {
-        Self(Arc::new(Mutex::new(State {
-            limit: new_channel_limit,
-            capacity,
-            next: 0,
-            members: HashSet::new(),
-            closed: false,
-        })))
+        Self(Arc::new(Shared {
+            state: Mutex::new(State {
+                limit: new_channel_limit,
+                capacity,
+                next: 0,
+                members: HashSet::new(),
+                closed: false,
+            }),
+            changes: watch::channel(()).0,
+        }))
+    }
+    pub fn subscribe(&self) -> watch::Receiver<()> {
+        self.0.changes.subscribe()
+    }
+    pub fn check(&self) -> Result<(), Error> {
+        let state = self.0.lock().map_err(|_| Error::Closed)?;
+        if state.closed {
+            Err(Error::Closed)
+        } else {
+            Ok(())
+        }
+    }
+    // Only inspect retained registrations for cleanup. This never reopens a
+    // poisoned owner or treats its state as usable for admission.
+    pub fn joined(&self) -> bool {
+        let state = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        state.closed && state.members.is_empty()
     }
     pub fn owner(&self) -> Result<Owner, Error> {
         let mut s = self.0.lock().map_err(|_| Error::Closed)?;
@@ -74,8 +104,12 @@ impl Admission {
         Ok(self.0.lock().map_err(|_| Error::Closed)?.members.len())
     }
     pub fn close(&self) {
-        if let Ok(mut s) = self.0.lock() {
-            s.closed = true;
+        let mut state = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        let changed = !state.closed;
+        state.closed = true;
+        drop(state);
+        if changed {
+            self.0.changes.send_replace(());
         }
     }
 }
@@ -130,11 +164,15 @@ impl Owner {
 impl Drop for Owner {
     fn drop(&mut self) {
         // A poisoned registry stays closed to callers, but owned entries still retire.
-        self.admission
-            .0
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .members
-            .remove(&self.id);
+        let mut state = self.admission.0.lock().unwrap_or_else(|e| e.into_inner());
+        let removed = state.members.remove(&self.id);
+        let closed = state.closed;
+        drop(state);
+        if removed && closed {
+            self.admission.0.changes.send_replace(());
+        }
     }
 }
+
+#[cfg(test)]
+mod tests;

@@ -361,7 +361,7 @@ pub struct Handle {
     metrics: Option<metrics::View>,
     http: Option<tokio::sync::watch::Receiver<Option<http::Handle>>>,
     http_updates: Option<http::Handle>,
-    channel_updates: tokio::sync::watch::Receiver<()>,
+    channel_updates: crate::channels::application::Updates,
     notice_next: Arc<AtomicBool>,
     pub(crate) information: Arc<Information>,
 }
@@ -439,7 +439,7 @@ impl Handle {
             tokio::time::sleep(std::time::Duration::from_millis(5)).await;
             return Ok(self.status());
         }
-        // Retain the listener's watch cursor. Cloning the published handle on
+        // Retain both channel-owner watch cursors. Cloning the published handle on
         // every wait replays its old unseen status and can starve HTTP work.
         if self.http_updates.is_none() {
             self.http_updates = self.http();

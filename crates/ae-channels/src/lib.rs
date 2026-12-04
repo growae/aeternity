@@ -15,6 +15,7 @@ pub mod lifecycle;
 pub mod listener;
 pub mod mutual;
 pub mod noise;
+mod observed_guard;
 pub mod opening;
 pub mod options;
 pub mod query;

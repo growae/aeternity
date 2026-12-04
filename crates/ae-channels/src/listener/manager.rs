@@ -108,8 +108,11 @@ struct Shared {
     changes: watch::Sender<()>,
 }
 impl Shared {
+    fn lock(&self) -> std::sync::LockResult<crate::observed_guard::Guard<'_, Registry>> {
+        crate::observed_guard::Guard::observe(self.registry.lock(), &self.changes)
+    }
     fn close(&self) {
-        let mut state = self.registry.lock().unwrap_or_else(|e| e.into_inner());
+        let mut state = self.lock().unwrap_or_else(|e| e.into_inner());
         state.closed = true;
         for entry in state.entries.values_mut() {
             entry.pending = None;
@@ -188,7 +191,7 @@ impl Shared {
         Ok(address)
     }
     fn snapshot(&self) -> Result<Snapshot, Error> {
-        let mut state = self.registry.lock().map_err(|_| Error::Closed)?;
+        let mut state = self.lock().map_err(|_| Error::Closed)?;
         state.reap();
         let mut bindings: Vec<_> = state
             .entries
@@ -272,7 +275,7 @@ impl Manager {
     // The application owner supplies its shared restart policy. Configured
     // sockets remain reserved while retiring; temporary owners are not replayed.
     pub fn supervise(&self) -> Result<(), Error> {
-        let mut state = self.shared.registry.lock().map_err(|_| Error::Closed)?;
+        let mut state = self.shared.lock().map_err(|_| Error::Closed)?;
         if state.closed {
             return Err(Error::Closed);
         }
@@ -285,7 +288,7 @@ impl Manager {
     // The policy callback runs under the registry lock and must not call back
     // into this manager. Each bind attempt, successful or not, consumes policy.
     pub fn recover(&self, mut allow: impl FnMut() -> bool) -> Result<usize, Error> {
-        let mut state = self.shared.registry.lock().map_err(|_| Error::Closed)?;
+        let mut state = self.shared.lock().map_err(|_| Error::Closed)?;
         if state.closed {
             return Err(Error::Closed);
         }
@@ -327,7 +330,7 @@ impl Manager {
         Ok(addresses)
     }
     pub fn activate(&self) -> Result<(), Error> {
-        let mut state = self.shared.registry.lock().map_err(|_| Error::Closed)?;
+        let mut state = self.shared.lock().map_err(|_| Error::Closed)?;
         if state.closed {
             return Err(Error::Closed);
         }
@@ -345,7 +348,7 @@ impl Manager {
         &self,
         bindings: &[(SocketAddr, usize)],
     ) -> Result<Vec<SocketAddr>, Error> {
-        let mut state = self.shared.registry.lock().map_err(|_| Error::Closed)?;
+        let mut state = self.shared.lock().map_err(|_| Error::Closed)?;
         if state.closed {
             return Err(Error::Closed);
         }
@@ -410,7 +413,7 @@ impl Manager {
         Ok(addresses)
     }
     pub fn pin(&self, address: SocketAddr) -> Result<SocketAddr, Error> {
-        let mut state = self.shared.registry.lock().map_err(|_| Error::Closed)?;
+        let mut state = self.shared.lock().map_err(|_| Error::Closed)?;
         state.reap();
         if state.closed {
             return Err(Error::Closed);
@@ -418,7 +421,7 @@ impl Manager {
         self.shared.ensure(&mut state, address, true)
     }
     pub fn unpin(&self, address: SocketAddr) -> Result<(), Error> {
-        let mut state = self.shared.registry.lock().map_err(|_| Error::Closed)?;
+        let mut state = self.shared.lock().map_err(|_| Error::Closed)?;
         state.reap();
         if state.closed {
             return Err(Error::Closed);
@@ -437,7 +440,7 @@ impl Manager {
         Ok(())
     }
     pub fn set_ad_hoc_listen_ports(&self, allowed: bool) -> Result<(), Error> {
-        let mut state = self.shared.registry.lock().map_err(|_| Error::Closed)?;
+        let mut state = self.shared.lock().map_err(|_| Error::Closed)?;
         if state.closed {
             return Err(Error::Closed);
         }
@@ -450,17 +453,22 @@ impl Manager {
     pub fn close(&self) {
         self.shared.close();
     }
+    // Closure and released resources remain observable after a registry panic;
+    // operational methods continue to reject the poisoned state.
+    pub fn joined(&self) -> bool {
+        let mut state = self.shared.lock().unwrap_or_else(|e| e.into_inner());
+        state.reap();
+        state.closed
+            && state.entries.is_empty()
+            && self.shared.owners.available_permits() == self.shared.limits.owners
+    }
     pub async fn shutdown(self) {
         self.finish().await;
     }
     pub async fn finish(&self) {
         self.close();
         let completions: Vec<_> = {
-            let state = self
-                .shared
-                .registry
-                .lock()
-                .unwrap_or_else(|e| e.into_inner());
+            let state = self.shared.lock().unwrap_or_else(|e| e.into_inner());
             state
                 .entries
                 .values()
@@ -470,11 +478,7 @@ impl Manager {
         for completion in completions {
             completion.wait().await;
         }
-        self.shared
-            .registry
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .reap();
+        self.shared.lock().unwrap_or_else(|e| e.into_inner()).reap();
     }
 }
 impl Drop for Manager {
@@ -484,7 +488,7 @@ impl Drop for Manager {
 }
 impl Handle {
     pub fn acquire(&self, address: SocketAddr) -> Result<Lease, Error> {
-        let mut state = self.shared.registry.lock().map_err(|_| Error::Closed)?;
+        let mut state = self.shared.lock().map_err(|_| Error::Closed)?;
         state.reap();
         if state.closed {
             return Err(Error::Closed);
@@ -522,7 +526,7 @@ impl Lease {
         self.address
     }
     pub fn is_live(&self) -> bool {
-        let Ok(state) = self.shared.registry.lock() else {
+        let Ok(state) = self.shared.lock() else {
             return false;
         };
         !state.closed
@@ -540,11 +544,7 @@ impl Lease {
 }
 impl Drop for Lease {
     fn drop(&mut self) {
-        let mut state = self
-            .shared
-            .registry
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
+        let mut state = self.shared.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(entry) = state.entries.get_mut(&self.address)
             && Arc::ptr_eq(&entry.generation, &self.generation)
         {
