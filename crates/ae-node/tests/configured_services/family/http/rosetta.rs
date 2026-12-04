@@ -1,5 +1,7 @@
 use super::*;
+use ae_chain::repository::Read;
 use ae_node::http::ConfiguredLimits;
+use ae_node::http::Target;
 
 async fn post(address: SocketAddr, path: &str, body: &Value) -> (u16, Value) {
     let body = body.to_string();
@@ -192,4 +194,194 @@ async fn configured_rosetta_listeners_construct_parse_combine_and_hash_without_s
             .iter()
             .all(|s| s.status().joined && s.status().active == 0)
     );
+}
+
+#[tokio::test]
+async fn rosetta_metadata_and_mempool_follow_live_state_policy_and_worker_replacement() {
+    for (persist, target) in [false, true].into_iter().flat_map(|persist| {
+        [Target::Rosetta, Target::RosettaOffline].map(|target| (persist, target))
+    }) {
+        let lab = Lab::new();
+        let prepared = construction::prepared(&lab, persist, false, &construction::initial());
+        let database = prepared.configured().chain().database().clone();
+        let transactions = [4, 2].map(|nonce| transfer_with_nonce(prepared.configured(), nonce));
+        let mut running = prepared
+            .launch(commands(&lab), || Ok(Default::default()))
+            .unwrap();
+        let mut handle = running.handle();
+        ready(&mut handle).await;
+        let servers = [running
+            .listen_http(Config {
+                target,
+                groups: ["Construction".into(), "Mempool".into()].into(),
+                ..config()
+            })
+            .await
+            .unwrap()];
+        let workers = handle.pow().unwrap().workers().unwrap();
+        let pool = workers.bindings().admission.current().unwrap().client;
+        let net = json!({"blockchain":"aeternity","network":"deliberately-ignored"});
+        let metadata = |key: &[u8]| json!({"network_identifier":net,"options":{"from":api::encode(ApiType::AccountPubkey,key)}});
+        let payer_request = metadata(payer().public_key().as_ref());
+        pool.set_minimum_miner_gas_price(1_000_000.into())
+            .unwrap()
+            .await
+            .unwrap();
+        for server in &servers {
+            let address = server.status().address;
+            assert_eq!(
+                post(address, "/mempool", &json!({"network_identifier":net})).await,
+                (200, json!({"transaction_identifiers":[]}))
+            );
+            let (code, body) = post(address, "/construction/metadata", &payer_request).await;
+            assert_eq!(code, 200, "{body}");
+            assert_eq!(body["metadata"], json!({"nonce":1,"fee":"20000000000"}));
+        }
+        for tx in &transactions {
+            pool.push(tx.clone(), ae_mempool::pool::Event::Created, false)
+                .unwrap()
+                .await
+                .unwrap();
+        }
+        pool.set_minimum_miner_gas_price(2_000_000.into())
+            .unwrap()
+            .await
+            .unwrap();
+        let held = pool.pending(Default::default()).unwrap().await.unwrap();
+        let expected = json!({"transaction_identifiers":held.value.iter().map(|tx|json!({"hash":api::encode(ApiType::TxHash,tx.hash().as_ref())})).collect::<Vec<_>>()});
+        assert_eq!(
+            expected["transaction_identifiers"]
+                .as_array()
+                .unwrap()
+                .len(),
+            2
+        );
+        drop(held);
+        let before = database
+            .view()
+            .unwrap()
+            .source()
+            .prefix(&[], 100_000)
+            .unwrap();
+        for server in &servers {
+            let address = server.status().address;
+            let (code, body) = post(address, "/construction/metadata", &payer_request).await;
+            assert_eq!(code, 200, "{body}");
+            assert_eq!(body["metadata"], json!({"nonce":5,"fee":"40000000000"}));
+            assert_eq!(
+                body["suggested_fee"][0],
+                json!({"value":"40000000000","currency":{"symbol":"AE","decimals":18}})
+            );
+            assert_eq!(
+                post(
+                    address,
+                    "/construction/metadata",
+                    &metadata(&construction::key(1))
+                )
+                .await
+                .1["metadata"]["nonce"],
+                17
+            );
+            let submitted = pool.info().submitted;
+            assert_eq!(
+                post(
+                    address,
+                    "/construction/metadata",
+                    &metadata(&construction::key(50))
+                )
+                .await
+                .1["metadata"]["nonce"],
+                0
+            );
+            // GA still reads the current fee, but never asks for a pool nonce.
+            assert_eq!(pool.info().submitted, submitted + 1);
+            assert_eq!(
+                post(
+                    address,
+                    "/construction/metadata",
+                    &metadata(&construction::key(60))
+                )
+                .await,
+                (
+                    500,
+                    json!({"code":8,"message":"Invalid input","retriable":false})
+                )
+            );
+            assert_eq!(
+                post(
+                    address,
+                    "/construction/metadata",
+                    &json!({"network_identifier":net,"options":{"from":"bad"}})
+                )
+                .await
+                .1["code"],
+                6
+            );
+            assert_eq!(
+                post(address, "/mempool", &json!({"network_identifier":net})).await,
+                (200, expected.clone())
+            );
+            assert_eq!(
+                post(
+                    address,
+                    "/mempool",
+                    &json!({"network_identifier":{"blockchain":"other","network":"x"}})
+                )
+                .await,
+                (501, json!({}))
+            );
+            assert_eq!(post(address, "/mempool", &json!({})).await.0, 400);
+        }
+        assert_eq!(
+            database
+                .view()
+                .unwrap()
+                .source()
+                .prefix(&[], 100_000)
+                .unwrap(),
+            before
+        );
+        within(async {
+            while pool.account_query_usage() != (0, 0) {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await;
+        let generation = workers.status().admission_generation;
+        let command = handle.commands().unwrap().number;
+        workers
+            .restart(ae_sync::runtime::workers::Child::Admission, generation)
+            .unwrap()
+            .wait()
+            .await
+            .unwrap();
+        within(async {
+            while !handle.status().ready || handle.commands().is_none_or(|c| c.number <= command) {
+                handle.changed().await.unwrap();
+            }
+        })
+        .await;
+        let replacement = workers.bindings().admission.current().unwrap().client;
+        assert!(!pool.same_worker(&replacement));
+        replacement
+            .set_minimum_miner_gas_price(3_000_000.into())
+            .unwrap()
+            .await
+            .unwrap();
+        for server in &servers {
+            let address = server.status().address;
+            assert_eq!(
+                post(address, "/construction/metadata", &payer_request)
+                    .await
+                    .1["metadata"],
+                json!({"nonce":5,"fee":"60000000000"})
+            );
+            assert_eq!(
+                post(address, "/mempool", &json!({"network_identifier":net})).await,
+                (200, expected.clone())
+            );
+        }
+        assert!(within(running.shutdown()).await.unwrap().status().joined);
+        assert!(servers.iter().all(|server| server.status().joined));
+    }
 }

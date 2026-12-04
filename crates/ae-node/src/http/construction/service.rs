@@ -9,6 +9,7 @@ use ae_chain::repository as repo;
 use ae_storage::{Database, pool::worker};
 use ae_sync::{blocking, chain};
 use serde_json::json;
+pub(in crate::http) use source::Live;
 use std::{
     collections::BTreeSet,
     sync::{Arc, LazyLock, Weak},

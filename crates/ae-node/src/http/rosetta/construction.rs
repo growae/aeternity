@@ -76,7 +76,7 @@ fn api_bytes(s: &str, kind: ApiType, maximum: usize, invalid_code: u8) -> Result
     }
     Ok(bytes)
 }
-fn account(v: &Value, maximum: usize) -> Result<Id> {
+pub(super) fn account(v: &Value, maximum: usize) -> Result<Id> {
     let s = v.as_str().ok_or(Error::Invalid(6))?;
     let bytes = api_bytes(s, ApiType::AccountPubkey, maximum, 6)?;
     Ok(Id::new(

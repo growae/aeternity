@@ -676,6 +676,7 @@ async fn respond(
     let mut pending_candidate = None;
     let mut account_pool_credits = None;
     let mut construction_pool_credits = None;
+    let mut rosetta_pool_credits = None;
     let mut internal_update = None;
     let result = match &plan {
         Ok((Operation::TokenSupply { height, v3 }, strings)) => {
@@ -737,6 +738,7 @@ async fn respond(
             let request = super::rosetta::Request {
                 operation: *operation,
                 body: super::post::Body::Complete(Vec::new()),
+                importer: captured.clone(),
             };
             match rosetta(
                 stream,
@@ -751,7 +753,8 @@ async fn respond(
             {
                 Ok(reply) => {
                     post_credits = Some(reply.credits);
-                    rendered = Some(reply.value);
+                    rosetta_pool_credits = reply.value.pool_credits;
+                    rendered = Some(reply.value.response);
                     Err(Response::unavailable(false))
                 }
                 Err(response) => Err(response),
@@ -1047,6 +1050,7 @@ async fn respond(
     drop(pending_candidate);
     drop(account_pool_credits);
     drop(construction_pool_credits);
+    drop(rosetta_pool_credits);
     drop(internal_update);
     written && !close && input.finish(stream, config).await
 }
@@ -1089,9 +1093,13 @@ async fn rosetta(
     parent: runtime::Handle,
     config: &Config,
     options: (super::rosetta::Request, bool),
-) -> Result<ae_sync::blocking::Retained<Response>, Response> {
+) -> Result<ae_sync::blocking::Retained<super::rosetta::Completed>, Response> {
     let (mut request, http11) = options;
-    let reservation = posts.reserve(config)?;
+    let reservation = if request.operation == super::rosetta::Operation::Metadata {
+        posts.reserve_construction(config)?
+    } else {
+        posts.reserve(config)?
+    };
     if http11
         && headers
             .get("expect")

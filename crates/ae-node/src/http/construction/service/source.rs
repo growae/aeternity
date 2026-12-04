@@ -13,7 +13,7 @@ use ae_vm_fate::maps::order::Otp26;
 
 type Failure = SourceError<Response>;
 type State = repo::View<snapshots::Reader>;
-pub(super) struct Live {
+pub(in crate::http) struct Live {
     parent: runtime::Handle,
     importer: Arc<chain::Importer>,
     database: Arc<Database>,

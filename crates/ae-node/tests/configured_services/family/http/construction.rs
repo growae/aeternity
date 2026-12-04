@@ -39,7 +39,7 @@ fn corpus() -> Value {
     .unwrap();
     unpack(&fixture["root"], fixture["values"].as_array().unwrap())
 }
-fn key(n: u8) -> [u8; 32] {
+pub(super) fn key(n: u8) -> [u8; 32] {
     let mut key = [0; 32];
     key[31] = n;
     key
@@ -53,7 +53,7 @@ fn base(corpus: &Value, operation: Operation) -> Value {
         .unwrap()["input"]["body"]
         .clone()
 }
-fn initial() -> Trees {
+pub(super) fn initial() -> Trees {
     let mut trees = empty();
     let mut contract = Contract::new(
         AccountPublicKey(key(1)),
@@ -109,7 +109,7 @@ fn initial() -> Trees {
     trees.accounts.enter(&ga).unwrap();
     trees
 }
-fn prepared(lab: &Lab, persist: bool, debug: bool, trees: &Trees) -> node::Prepared {
+pub(super) fn prepared(lab: &Lab, persist: bool, debug: bool, trees: &Trees) -> node::Prepared {
     let config = Configuration::from_value(json!({
         "fork_management":{"network_id":"ae_configured_services"},
         "system":{"dev_mode":true,"custom_prefunded_accs_file":"alloc.json"},

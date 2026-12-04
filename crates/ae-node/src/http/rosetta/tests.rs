@@ -43,6 +43,18 @@ fn original_http_schema_validation_and_response_failures() {
     ))
     .unwrap();
     assert_eq!(fixture["rows"].as_array().unwrap().len(), 1815);
+    check_http_fixture(&fixture);
+}
+#[test]
+fn original_pool_http_schema_validation_and_responses() {
+    let fixture: Value = serde_json::from_str(include_str!(
+        "../../../tests/fixtures/erlang_rosetta_pool_http.json"
+    ))
+    .unwrap();
+    assert_eq!(fixture["rows"].as_array().unwrap().len(), 210);
+    check_http_fixture(&fixture);
+}
+fn check_http_fixture(fixture: &Value) {
     for row in fixture["rows"].as_array().unwrap() {
         let input = &fixture["inputs"][row["id"].as_u64().unwrap() as usize];
         let operation = op(&input["operation"]);

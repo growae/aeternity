@@ -227,6 +227,44 @@
           }
         ]
       }
+    },
+    "mempool": {
+      "path": "/mempool",
+      "tags": [
+        "Mempool"
+      ],
+      "request_name": "NetworkRequest",
+      "request": [
+        {
+          "reference": "NetworkRequest"
+        }
+      ],
+      "responses": {
+        "200": [
+          {
+            "reference": "MempoolResponse"
+          }
+        ]
+      }
+    },
+    "constructionMetadata": {
+      "path": "/construction/metadata",
+      "tags": [
+        "Construction"
+      ],
+      "request_name": "ConstructionMetadataRequest",
+      "request": [
+        {
+          "reference": "ConstructionMetadataRequest"
+        }
+      ],
+      "responses": {
+        "200": [
+          {
+            "reference": "ConstructionMetadataResponse"
+          }
+        ]
+      }
     }
   },
   "definitions": {
@@ -2471,6 +2509,117 @@
         "enum": [
           "or",
           "and"
+        ]
+      }
+    ],
+    "MempoolResponse": [
+      {
+        "required": [
+          "transaction_identifiers"
+        ]
+      },
+      {
+        "type": "object"
+      },
+      {
+        "properties": [
+          [
+            "transaction_identifiers",
+            [
+              {
+                "type": "array"
+              },
+              {
+                "items": [
+                  {
+                    "reference": "TransactionIdentifier"
+                  }
+                ]
+              }
+            ]
+          ]
+        ]
+      }
+    ],
+    "ConstructionMetadataRequest": [
+      {
+        "required": [
+          "network_identifier"
+        ]
+      },
+      {
+        "type": "object"
+      },
+      {
+        "properties": [
+          [
+            "network_identifier",
+            [
+              {
+                "reference": "NetworkIdentifier"
+              }
+            ]
+          ],
+          [
+            "options",
+            [
+              {
+                "type": "object"
+              }
+            ]
+          ],
+          [
+            "public_keys",
+            [
+              {
+                "type": "array"
+              },
+              {
+                "items": [
+                  {
+                    "reference": "PublicKey"
+                  }
+                ]
+              }
+            ]
+          ]
+        ]
+      }
+    ],
+    "ConstructionMetadataResponse": [
+      {
+        "required": [
+          "metadata"
+        ]
+      },
+      {
+        "type": "object"
+      },
+      {
+        "properties": [
+          [
+            "metadata",
+            [
+              {
+                "type": "object"
+              }
+            ]
+          ],
+          [
+            "suggested_fee",
+            [
+              {
+                "type": "array"
+              },
+              {
+                "items": [
+                  {
+                    "reference": "Amount"
+                  }
+                ]
+              }
+            ]
+          ]
         ]
       }
     ]

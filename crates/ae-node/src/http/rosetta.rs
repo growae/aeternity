@@ -1,10 +1,11 @@
 // aehttp_dispatch_rosetta and aeapi, aeternity fa2a6d7.
 // Copyright (c) Aeternity developers. ISC: repository LICENSE.
 mod construction;
+mod pool;
 mod service;
 use super::{construction::schema, response::Response};
 use serde_json::{Value, json};
-pub(super) use service::{Request, submit};
+pub(super) use service::{Completed, Request, submit};
 use std::sync::LazyLock;
 #[cfg(test)]
 mod tests;
@@ -19,13 +20,15 @@ pub(super) enum Operation {
     Parse,
     Combine,
     Hash,
+    Metadata,
+    Mempool,
     AccountCoins,
     Call,
     EventsBlocks,
     SearchTransactions,
 }
 impl Operation {
-    pub const ALL: [Self; 12] = [
+    pub const ALL: [Self; 14] = [
         Self::NetworkList,
         Self::NetworkOptions,
         Self::Derive,
@@ -34,6 +37,8 @@ impl Operation {
         Self::Parse,
         Self::Combine,
         Self::Hash,
+        Self::Metadata,
+        Self::Mempool,
         Self::AccountCoins,
         Self::Call,
         Self::EventsBlocks,
@@ -49,6 +54,8 @@ impl Operation {
             Self::Parse => "constructionParse",
             Self::Combine => "constructionCombine",
             Self::Hash => "constructionHash",
+            Self::Metadata => "constructionMetadata",
+            Self::Mempool => "mempool",
             Self::AccountCoins => "accountCoins",
             Self::Call => "call",
             Self::EventsBlocks => "eventsBlocks",
@@ -70,6 +77,7 @@ impl Operation {
                 | Self::Parse
                 | Self::Combine
                 | Self::Hash
+                | Self::Metadata
         )
     }
 }
