@@ -1,0 +1,236 @@
+{
+  "policy": {
+    "limit": 5,
+    "seconds": 10
+  },
+  "runs": [
+    [
+      {
+        "name": "retained",
+        "steps": [
+          {
+            "allowed": true,
+            "child": "a",
+            "offset_ns": 115463542,
+            "second": 0
+          },
+          {
+            "allowed": true,
+            "child": "b",
+            "offset_ns": 115691584,
+            "second": 0
+          },
+          {
+            "allowed": true,
+            "child": "a",
+            "offset_ns": 115812125,
+            "second": 0
+          },
+          {
+            "allowed": true,
+            "child": "b",
+            "offset_ns": 115910917,
+            "second": 0
+          },
+          {
+            "allowed": true,
+            "child": "a",
+            "offset_ns": 116041209,
+            "second": 0
+          },
+          {
+            "allowed": false,
+            "child": "b",
+            "offset_ns": 10851491959,
+            "second": 10
+          }
+        ]
+      },
+      {
+        "name": "expired",
+        "steps": [
+          {
+            "allowed": true,
+            "child": "a",
+            "offset_ns": 101573792,
+            "second": 0
+          },
+          {
+            "allowed": true,
+            "child": "b",
+            "offset_ns": 101807417,
+            "second": 0
+          },
+          {
+            "allowed": true,
+            "child": "a",
+            "offset_ns": 101981417,
+            "second": 0
+          },
+          {
+            "allowed": true,
+            "child": "b",
+            "offset_ns": 102166875,
+            "second": 0
+          },
+          {
+            "allowed": true,
+            "child": "a",
+            "offset_ns": 102363959,
+            "second": 0
+          },
+          {
+            "allowed": true,
+            "child": "b",
+            "offset_ns": 11151810500,
+            "second": 11
+          },
+          {
+            "allowed": true,
+            "child": "a",
+            "offset_ns": 11152272584,
+            "second": 11
+          },
+          {
+            "allowed": true,
+            "child": "b",
+            "offset_ns": 11152540000,
+            "second": 11
+          },
+          {
+            "allowed": true,
+            "child": "a",
+            "offset_ns": 11152943125,
+            "second": 11
+          },
+          {
+            "allowed": true,
+            "child": "b",
+            "offset_ns": 11153185750,
+            "second": 11
+          },
+          {
+            "allowed": false,
+            "child": "a",
+            "offset_ns": 11153348792,
+            "second": 11
+          }
+        ]
+      }
+    ],
+    [
+      {
+        "name": "retained",
+        "steps": [
+          {
+            "allowed": true,
+            "child": "a",
+            "offset_ns": 117281625,
+            "second": 0
+          },
+          {
+            "allowed": true,
+            "child": "b",
+            "offset_ns": 117662000,
+            "second": 0
+          },
+          {
+            "allowed": true,
+            "child": "a",
+            "offset_ns": 117844917,
+            "second": 0
+          },
+          {
+            "allowed": true,
+            "child": "b",
+            "offset_ns": 118023584,
+            "second": 0
+          },
+          {
+            "allowed": true,
+            "child": "a",
+            "offset_ns": 118186375,
+            "second": 0
+          },
+          {
+            "allowed": false,
+            "child": "b",
+            "offset_ns": 10851523209,
+            "second": 10
+          }
+        ]
+      },
+      {
+        "name": "expired",
+        "steps": [
+          {
+            "allowed": true,
+            "child": "a",
+            "offset_ns": 101740625,
+            "second": 0
+          },
+          {
+            "allowed": true,
+            "child": "b",
+            "offset_ns": 102185167,
+            "second": 0
+          },
+          {
+            "allowed": true,
+            "child": "a",
+            "offset_ns": 102523292,
+            "second": 0
+          },
+          {
+            "allowed": true,
+            "child": "b",
+            "offset_ns": 102780084,
+            "second": 0
+          },
+          {
+            "allowed": true,
+            "child": "a",
+            "offset_ns": 103009417,
+            "second": 0
+          },
+          {
+            "allowed": true,
+            "child": "b",
+            "offset_ns": 11152049709,
+            "second": 11
+          },
+          {
+            "allowed": true,
+            "child": "a",
+            "offset_ns": 11152510667,
+            "second": 11
+          },
+          {
+            "allowed": true,
+            "child": "b",
+            "offset_ns": 11152789125,
+            "second": 11
+          },
+          {
+            "allowed": true,
+            "child": "a",
+            "offset_ns": 11153014417,
+            "second": 11
+          },
+          {
+            "allowed": true,
+            "child": "b",
+            "offset_ns": 11153199834,
+            "second": 11
+          },
+          {
+            "allowed": false,
+            "child": "a",
+            "offset_ns": 11153508417,
+            "second": 11
+          }
+        ]
+      }
+    ]
+  ]
+}

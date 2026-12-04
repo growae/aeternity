@@ -12,7 +12,7 @@ use ae_state::Trees;
 use ae_sync::{chain::pow::generator, keys};
 use ae_types::AccountPublicKey;
 use serde_json::json;
-use std::{path::PathBuf, sync::Arc};
+use std::{path::PathBuf, sync::Arc, time::Duration};
 
 #[path = "../../../tests/common/execution_profile.rs"]
 mod profile;
@@ -51,6 +51,71 @@ fn original_shared_intensity_and_expired_window_preserve_terminal_exhaustion() {
         assert!(budget.at(at + Duration::from_secs(11)));
     }
     assert!(!budget.at(at + Duration::from_secs(11)));
+}
+
+#[test]
+fn actual_otp_restart_clock_traces_preserve_the_inclusive_boundary_second() {
+    let native: serde_json::Value = serde_json::from_str(include_str!(
+        "../../../tests/fixtures/erlang_channel_restart_clock.json"
+    ))
+    .unwrap();
+    assert_eq!(native["policy"], json!({"limit":5,"seconds":10}));
+    for run in native["runs"].as_array().unwrap() {
+        for case in run.as_array().unwrap() {
+            let epoch = Instant::now();
+            let budget = Restarts {
+                epoch,
+                state: Default::default(),
+            };
+            let steps = case["steps"].as_array().unwrap();
+            for (index, step) in steps.iter().enumerate() {
+                let offset = Duration::from_nanos(step["offset_ns"].as_u64().unwrap());
+                assert_eq!(offset.as_secs(), step["second"].as_u64().unwrap());
+                assert_eq!(
+                    budget.at(epoch + offset),
+                    step["allowed"].as_bool().unwrap(),
+                    "case {} step {index}, child {}",
+                    case["name"],
+                    step["child"]
+                );
+            }
+            assert!(budget.exhausted());
+            assert!(!budget.at(epoch + Duration::from_secs(1000)));
+            if case["name"] == "retained" {
+                let first = steps.first().unwrap()["offset_ns"].as_u64().unwrap();
+                let last = steps.last().unwrap()["offset_ns"].as_u64().unwrap();
+                // This real interval exceeded ten seconds. The previous precise
+                // duration implementation incorrectly admitted the sixth fault.
+                assert!(last - first > 10_000_000_000);
+                assert_eq!(steps.len(), 6);
+            } else {
+                assert_eq!(case["name"], "expired");
+                assert_eq!(steps.len(), 11);
+            }
+        }
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn worker_admission_uses_the_shared_clock_and_does_not_extend_it_on_each_fault() {
+    let budget = Restarts {
+        epoch: Instant::now(),
+        state: Default::default(),
+    };
+    tokio::time::advance(Duration::from_millis(100)).await;
+    assert!(budget.admit());
+    tokio::time::advance(Duration::from_millis(900)).await;
+    for _ in 0..4 {
+        assert!(budget.admit());
+    }
+    tokio::time::advance(Duration::from_secs(10)).await;
+    // Only the second-zero entry expires. The four second-one failures remain
+    // at the inclusive boundary even after a replacement was just admitted.
+    assert!(budget.admit());
+    assert!(!budget.admit());
+    tokio::time::advance(Duration::from_secs(100)).await;
+    assert!(!budget.admit());
+    assert!(budget.exhausted());
 }
 
 pub(crate) struct Node {

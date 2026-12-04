@@ -51,6 +51,7 @@ num-traits.workspace = true
 nix = { version = "=0.31.4", default-features = false, features = ["socket", "user"] }
 
 [dev-dependencies]
+tokio = { workspace = true, features = ["test-util"] }
 rocksdb.workspace = true
 rustix = { workspace = true, features = ["pty"] }
 
