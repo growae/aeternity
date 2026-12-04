@@ -18,9 +18,14 @@ use ae_types::{Unsigned, work::Control};
 use std::sync::Arc;
 use tokio::time::{Instant, timeout_at};
 
+#[cfg(test)]
+mod tests;
+
 pub(crate) struct Bound {
     pub(super) execution: Owned,
     pub(super) gas_limit: Unsigned,
+    #[cfg(test)]
+    probes: tests::Probes,
 }
 impl Bound {
     pub fn capture(prepared: &runtime::Prepared) -> Self {
@@ -28,6 +33,8 @@ impl Bound {
         Self {
             execution: execution.execution().clone(),
             gas_limit: execution.effective_gas_limit().clone(),
+            #[cfg(test)]
+            probes: Default::default(),
         }
     }
 }
@@ -230,9 +237,13 @@ impl runtime::Handle {
                 if control.check().is_err() {
                     return Err(Error::Timeout);
                 }
+                #[cfg(test)]
+                execution.probes.hit(tests::Point::BeforeSnapshot);
                 let view = database
                     .view()
                     .map_err(|e| Error::Node(watch::Error::Storage(e)))?;
+                #[cfg(test)]
+                execution.probes.hit(tests::Point::AfterSnapshot);
                 let verifier = chain::Verifier {
                     identity: &bound.identity,
                     execution: &execution.execution,

@@ -138,6 +138,25 @@ impl Node {
         Self::with_allocations(json!({})).await
     }
     pub async fn with_allocations(allocations: serde_json::Value) -> Self {
+        Self::with_initial(
+            allocations,
+            Trees {
+                accounts: Default::default(),
+                contracts: Default::default(),
+                calls: Default::default(),
+                channels: Default::default(),
+                names: Default::default(),
+                oracles: Default::default(),
+            },
+            Arc::new(Clock(std::sync::atomic::AtomicU64::new(1_000_000))),
+        )
+        .await
+    }
+    pub async fn with_initial(
+        allocations: serde_json::Value,
+        trees: Trees,
+        clock: Arc<dyn generator::Clock>,
+    ) -> Self {
         use std::sync::atomic::{AtomicU64, Ordering};
         static NEXT: AtomicU64 = AtomicU64::new(0);
         let path = std::env::temp_dir().join(format!(
@@ -163,14 +182,6 @@ impl Node {
             log: "log".into(),
         })
         .unwrap();
-        let trees = Trees {
-            accounts: Default::default(),
-            contracts: Default::default(),
-            calls: Default::default(),
-            channels: Default::default(),
-            names: Default::default(),
-            oracles: Default::default(),
-        };
         let open = configured::Prepared::load(
             &config.resolve(&context).unwrap(),
             None,
@@ -212,10 +223,7 @@ impl Node {
         config.poll = Duration::from_millis(2);
         let running = prepared
             .launch(
-                runtime::Settings::OnDemand(Box::new(runtime::OnDemand {
-                    config,
-                    clock: Arc::new(Clock(std::sync::atomic::AtomicU64::new(1_000_000))),
-                })),
+                runtime::Settings::OnDemand(Box::new(runtime::OnDemand { config, clock })),
                 || Ok(Default::default()),
             )
             .unwrap();
