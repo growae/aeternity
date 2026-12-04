@@ -203,6 +203,8 @@ impl Node {
         let mut value = json!({
             "fork_management":{"network_id":"ae_channel_supervision"},
             "system":{"dev_mode":true,"custom_prefunded_accs_file":"alloc.json"},
+            "http":{"external":{"listen_address":"127.0.0.1","port":0},"internal":{"port":0},"rosetta":{"port":0},"rosetta_offline":{"port":0}},
+            "websocket":{"channel":{"port":0}},
             "chain":{"hard_forks":{"1":0,"6":1},"consensus":{"0":{"type":"on_demand"}}}
         });
         if let Some(channels) = channels {

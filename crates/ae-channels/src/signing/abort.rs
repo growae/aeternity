@@ -29,7 +29,7 @@ pub enum Action {
 pub fn action(signing: Option<Tag>, requested: Option<Tag>) -> Option<Action> {
     let tag = signing.filter(|tag| Some(*tag) == requested)?;
     Some(match tag {
-        Tag::Create | Tag::FundingCreated => return None,
+        Tag::Create | Tag::FundingCreated | Tag::SnapshotLegacy => return None,
         Tag::DepositCreated => Action::Recover(PeerKind::Deposit),
         Tag::WithdrawCreated => Action::Recover(PeerKind::Withdraw),
         Tag::UpdateAck => Action::Recover(PeerKind::Update),

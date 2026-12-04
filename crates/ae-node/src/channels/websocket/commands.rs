@@ -202,11 +202,22 @@ impl Session {
                     .into_iter()
                     .find(|tag| tag.name() == *name);
                 match signed {
-                    A::Signed(tx) => commands.submit_signature(
-                        tag.ok_or(Error::Unsupported(method))?,
-                        *tx.clone(),
-                        deadline,
-                    ),
+                    A::Signed(tx) => {
+                        // Original signing_response casts signed transactions;
+                        // only explicit signing aborts wait for an FSM reply.
+                        // Once admitted, the actor owns the command and its
+                        // byte credit even after this receipt is dropped.
+                        return match commands.submit_signature(
+                            tag.ok_or(Error::Unsupported(method))?,
+                            *tx.clone(),
+                            deadline,
+                        ) {
+                            Ok(_) | Err(CommandError::Closed) => Ok(Outcome::NoReply),
+                            Err(CommandError::Capacity) => Err(Error::Capacity),
+                            Err(CommandError::Timeout) => Err(Error::Timeout),
+                            Err(error) => Ok(command_error(error)),
+                        };
+                    }
                     A::Tuple(parts) => match parts.as_slice() {
                         [A::Atom("error"), A::Json(Value::Number(code))] => {
                             let code = code

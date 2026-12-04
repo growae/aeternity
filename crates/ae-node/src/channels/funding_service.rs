@@ -523,8 +523,16 @@ impl Driver {
                 self.config.authentication,
                 deadline.min(self.deadline()),
             )
-            .await
-            .map_err(|e| CommandError::Signature(Box::new(e)));
+            .await;
+        // Native authentication reads execute in the FSM callback: an
+        // operational exception terminates that actor, rather than becoming
+        // a rejected signature or disappearing with a cast's unused receipt.
+        if matches!(&result, Err(client::Error::Signature(error))
+            if matches!(error.as_ref(), AsyncError::Authentication(error) if error.terminates_fsm()))
+        {
+            return Err(Error::Client(Box::new(result.unwrap_err())));
+        }
+        let result = result.map_err(|e| CommandError::Signature(Box::new(e)));
         if result.is_ok() {
             self.may_disconnect = true;
         }

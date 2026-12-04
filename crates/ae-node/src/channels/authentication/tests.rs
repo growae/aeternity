@@ -20,6 +20,8 @@ use std::{
 };
 use tokio::sync::oneshot;
 
+mod websocket;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Point {
     BeforeSnapshot,

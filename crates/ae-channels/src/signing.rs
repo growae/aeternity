@@ -40,6 +40,9 @@ pub enum Tag {
     Withdraw,
     WithdrawCreated,
     SnapshotSolo,
+    // Legacy WebSocket alias emits snapshot_tx, which never matches the
+    // FSM's snapshot_solo_tx request but still enters its normal event flow.
+    SnapshotLegacy,
     Shutdown,
     ShutdownAck,
     Update,
@@ -50,7 +53,7 @@ pub enum Tag {
     ForceProgress,
 }
 impl Tag {
-    pub const ALL: [Self; 15] = [
+    pub const ALL: [Self; 16] = [
         Self::Create,
         Self::FundingCreated,
         Self::Deposit,
@@ -58,6 +61,7 @@ impl Tag {
         Self::Withdraw,
         Self::WithdrawCreated,
         Self::SnapshotSolo,
+        Self::SnapshotLegacy,
         Self::Shutdown,
         Self::ShutdownAck,
         Self::Update,
@@ -76,6 +80,7 @@ impl Tag {
             Self::Withdraw => "withdraw_tx",
             Self::WithdrawCreated => "withdraw_created",
             Self::SnapshotSolo => "snapshot_solo_tx",
+            Self::SnapshotLegacy => "snapshot_tx",
             Self::Shutdown => "shutdown",
             Self::ShutdownAck => "shutdown_ack",
             Self::Update => "update",

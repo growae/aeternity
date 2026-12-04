@@ -865,6 +865,9 @@ impl Driver {
     ) -> Result<Result<(), round::Error>, Error> {
         match self.session.submit_signature(tag, signed, deadline).await {
             Ok(()) => Ok(Ok(())),
+            Err(error) if matches!(&error, round::Error::Authentication(auth) if auth.terminates_fsm()) => {
+                Err(Error::Round(Box::new(error)))
+            }
             Err(error) => {
                 if let Some(reason) = signature_rejection(&error) {
                     self.rejection = Some(Rejected {

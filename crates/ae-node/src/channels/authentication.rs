@@ -48,6 +48,21 @@ pub enum Error {
     Verification(chain::Error),
     PinPolicy(ae_channels::funding::pin::Error),
 }
+impl Error {
+    pub(super) fn terminates_fsm(&self) -> bool {
+        match self {
+            Self::Node(_) => true,
+            Self::Verification(error) => {
+                error.is_operational()
+                    || matches!(
+                        error,
+                        chain::Error::NativeException | chain::Error::ChannelUnavailable
+                    )
+            }
+            _ => false,
+        }
+    }
+}
 #[derive(Debug, Clone, Copy)]
 pub struct Limits {
     pub execution: chain::Limits,

@@ -105,6 +105,17 @@ async fn pooled(h: &node::Handle, hash: ae_types::Hash256) -> bool {
         .iter()
         .any(|tx| tx.hash() == hash)
 }
+async fn wait_for_pool(h: &node::Handle, hash: ae_types::Hash256) {
+    // Native signed responses acknowledge the cast, before the actor finishes
+    // authentication and pool admission. Observe admission before mining.
+    timeout_at(deadline(), async {
+        while !pooled(h, hash).await {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+}
 
 #[tokio::test]
 async fn solo_websocket_calls_before_channel_open_report_not_ready_and_keep_the_owner() {
@@ -299,13 +310,7 @@ async fn solo_websocket_snapshot_stale_close_slash_and_delayed_settle_complete_a
     for _ in 0..6 {
         mine(&h, Kind::Key).await;
     }
-    timeout_at(deadline(), async {
-        while !pooled(&h, settle.hash()).await {
-            tokio::task::yield_now().await;
-        }
-    })
-    .await
-    .unwrap();
+    wait_for_pool(&h, settle.hash()).await;
     mine(&h, Kind::Micro).await;
     for socket in [&mut world.a, &mut world.b] {
         report(socket, "channel_closed").await;
@@ -476,7 +481,7 @@ async fn cached_responder_snapshot_submits_without_peer_and_keeps_restored_ledge
     .await;
     let h = world.running.handle();
     until(|| h.channels().unwrap().admitted == 1).await;
-    assert!(pooled(&h, signed.hash()).await);
+    wait_for_pool(&h, signed.hash()).await;
     mine(&h, Kind::Micro).await;
     assert_eq!(state(&mut world.b).await, before);
     ping(&mut world.b).await;
@@ -502,7 +507,7 @@ async fn cached_responder_close_submits_without_peer_or_fabricated_watcher() {
     )
     .await;
     let h = world.running.handle();
-    assert!(pooled(&h, signed.hash()).await);
+    wait_for_pool(&h, signed.hash()).await;
     mine(&h, Kind::Micro).await;
     assert_eq!(state(&mut world.b).await, before);
     ping(&mut world.b).await;

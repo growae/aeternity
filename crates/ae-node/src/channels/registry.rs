@@ -79,7 +79,7 @@ impl Hub {
         }
         Ok(state.tasks.get(&id).map(|task| task.resident.clone()))
     }
-    #[cfg(feature = "test-support")]
+    #[cfg(any(test, feature = "test-support"))]
     pub(super) fn retained_residents(&self) -> Result<Vec<Resident>, Error> {
         let state = self.0.lock().map_err(|_| Error::Closed)?;
         if state.closed {
