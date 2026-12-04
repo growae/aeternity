@@ -124,12 +124,93 @@ fn native_kind(kind: TransactionKind) -> Result<String, Error> {
         },
     )
 }
+fn contract_exception<A, C>(
+    failure: &batch::Failure<A, C>,
+    limits: ae_vm_fate::Limits,
+) -> Result<Option<Term<'_>>, Error> {
+    use ae_vm_fate::native::{Class, Term as Native};
+    let batch::Failure::Transaction(error) = failure else {
+        return Ok(None);
+    };
+    let transactions::Error::Contract(error) = error.as_ref() else {
+        return Ok(None);
+    };
+    let contracts::Error::NativeException(exception) = error.as_ref() else {
+        return Ok(None);
+    };
+    exception
+        .reason
+        .check_limits(ae_vm_fate::Limits {
+            max_depth: limits.max_depth.min(128),
+            ..limits
+        })
+        .map_err(Error::Diagnostic)?;
+    fn portable(term: &Native) -> Option<Term<'_>> {
+        Some(match term {
+            Native::Atom(value) => Term::Atom(Cow::Borrowed(value)),
+            Native::Integer(value) => Term::Integer(Cow::Borrowed(value)),
+            Native::Binary(value) => Term::Binary(Cow::Borrowed(value)),
+            Native::Tuple(values) => {
+                Term::Tuple(values.iter().map(portable).collect::<Option<_>>()?)
+            }
+            Native::List(values) => Term::List(values.iter().map(portable).collect::<Option<_>>()?),
+            // These payloads require a native value/type traversal profile.
+            Native::Data(_) | Native::Type(_) => return None,
+        })
+    }
+    Ok(portable(&exception.reason).map(|reason| {
+        Term::Tuple(vec![
+            Term::Atom(Cow::Borrowed(match exception.class {
+                Class::Error => "error",
+                Class::Exit => "exit",
+            })),
+            reason,
+        ])
+    }))
+}
+
+fn channel_exception<A, C>(failure: &batch::Failure<A, C>) -> Option<Term<'_>> {
+    use ae_execution::channels::{Error as ChannelError, NativeFailure};
+    let batch::Failure::Transaction(error) = failure else {
+        return None;
+    };
+    let transactions::Error::Channel(error) = error.as_ref() else {
+        return None;
+    };
+    let ChannelError::Native(error) = error.as_ref() else {
+        return None;
+    };
+    let atom = |s| Term::Atom(Cow::Borrowed(s));
+    let reason = match error {
+        NativeFailure::FunctionClause => atom("function_clause"),
+        NativeFailure::Badarg => atom("badarg"),
+        NativeFailure::MissingAuthenticationStore => Term::Tuple(vec![
+            atom("badmatch"),
+            Term::Tuple(vec![atom("error"), atom("no_such_subtree")]),
+        ]),
+        NativeFailure::ProofAccount {
+            value: ae_trie::Value::Bytes(value),
+            error:
+                ae_state::accounts::AccountError::Object(ae_codec::object::ObjectError::ExpectedList),
+        } => {
+            let ae_codec::rlp::Rlp::Bytes(value) = ae_codec::rlp::decode(value).ok()? else {
+                return None;
+            };
+            Term::Tuple(vec![atom("badmatch"), Term::Binary(Cow::Borrowed(value))])
+        }
+        _ => return None,
+    };
+    Some(Term::Tuple(vec![atom("error"), reason]))
+}
+
 pub fn reason<A, C>(
     failure: &batch::Failure<A, C>,
     limits: ae_vm_fate::Limits,
 ) -> Result<String, Error> {
     let term = if failure.is_native() {
-        Term::Atom(Cow::Borrowed("crash"))
+        contract_exception(failure, limits)?
+            .or_else(|| channel_exception(failure))
+            .unwrap_or(Term::Atom(Cow::Borrowed("crash")))
     } else {
         match failure {
             batch::Failure::GasLimitExceeded => Term::Atom(Cow::Borrowed("gas_limit_exceeded")),

@@ -21,17 +21,57 @@ fn transactions(row: &J) -> Vec<Arc<Signed>> {
         .collect()
 }
 
+fn core_output(
+    row: &J,
+    view: &View,
+    profile: &J,
+) -> ae_execution::dry_run::Output<ae_trie::MemoryStore, ae_trie::MemoryStore> {
+    configured(profile, |base| {
+        let mut fate = base.fate.unwrap().with_control(None);
+        fate.environment = &view.environment;
+        fate.history = view.history.clone();
+        let mut execution = ae_execution::transactions::Config::primitives(base.network);
+        execution.fate = Some(&fate);
+        execution.aevm = view.aevm.as_ref();
+        ae_execution::dry_run::setup(
+            (*view.trees).clone(),
+            &view.context,
+            &[],
+            &ae_execution::dry_run::Options {
+                profile: ae_execution::dry_run::Profile::Replay,
+                ..Default::default()
+            },
+        )
+        .unwrap()
+        .requests(
+            &execution,
+            transactions(row)
+                .iter()
+                .map(|tx| {
+                    ae_execution::dry_run::prepare::Input::transaction(tx.transaction().clone())
+                })
+                .collect(),
+            Default::default(),
+            Default::default(),
+        )
+        .unwrap()
+    })
+}
+
 #[tokio::test]
 async fn historical_rosetta_replay_matches_executed_transaction_families_and_reverts() {
+    assert_eq!(compare_replay(&FAMILIES).await, (1360, 666));
+}
+
+async fn compare_replay(corpus: &'static J) -> (usize, usize) {
     let config = config();
     let (client, owner) = pool(&config);
-    let rows = FAMILIES["rows"].as_array().unwrap();
-    assert_eq!(rows.len(), 680);
+    let rows = corpus["rows"].as_array().unwrap();
     let mut compared = 0;
     let mut successful = 0;
     for row in rows {
         let before = ae_chain::repository::Roots::of(&Backend::new(row).trees);
-        for profile in [&FAMILIES["profile"], &FAMILIES["repeat_profile"]] {
+        for profile in [&corpus["profile"], &corpus["repeat_profile"]] {
             let held = config
                 .reserve(&client, Timeout::After(Duration::from_secs(10)))
                 .unwrap()
@@ -84,17 +124,20 @@ async fn historical_rosetta_replay_matches_executed_transaction_families_and_rev
             compared += 1;
         }
     }
-    assert_eq!(compared, 1360);
-    assert_eq!(successful, 666);
     owner.shutdown().await;
+    (compared, successful)
 }
 
 #[tokio::test]
 async fn historical_replay_preserves_family_rejections_calls_and_state_roots() {
+    assert_eq!(compare_state(&FAMILIES).await, 680);
+}
+
+async fn compare_state(corpus: &'static J) -> usize {
     let config = config();
     let (client, owner) = pool(&config);
     let mut compared = 0;
-    for row in FAMILIES["rows"].as_array().unwrap() {
+    for row in corpus["rows"].as_array().unwrap() {
         let mut source = Backend::new(row);
         let before = ae_chain::repository::Roots::of(&source.trees);
         let root = |value: &J| (!value.is_null()).then(|| hash(value));
@@ -111,6 +154,7 @@ async fn historical_replay_preserves_family_rejections_calls_and_state_roots() {
             row["input"]
         );
         let view = source.view(hash(&row["seed"]["hash"])).unwrap();
+        let core_view = view.clone();
         let selected = Arc::downgrade(&view);
         let inputs = transactions(row)
             .iter()
@@ -119,7 +163,7 @@ async fn historical_replay_preserves_family_rejections_calls_and_state_roots() {
         // The ordinary dry-run renderer exposes the specific rejection and
         // full call object. Matching a Rosetta formatter failure alone would
         // not distinguish a correct rejection from an unrelated execution bug.
-        let ticket = configured(&FAMILIES["profile"], |execution| {
+        let ticket = configured(&corpus["profile"], |execution| {
             worker::submit(
                 &client,
                 config.process.clone(),
@@ -148,10 +192,71 @@ async fn historical_replay_preserves_family_rejections_calls_and_state_roots() {
         });
         let held = ticket.wait_retained().await.unwrap();
         let result = worker::decode_reply(held.value.result.as_ref().unwrap()).unwrap();
-        let worker::Reply::Done(result) = result else {
-            panic!("{}: {result:?}", row["input"])
+        let actual_roots = if row["replay"]["dry_run"].is_null() {
+            // The original ordinary renderer has no set-delegates type clause.
+            // Its failure cannot establish whether execution was correct.
+            assert_eq!(row["input"]["operation"], "delegates");
+            assert_eq!(row["input"]["family"], "unilateral");
+            assert!(row["input"]["config"]["ga"].is_null());
+            assert!(matches!(result, worker::Reply::Failed(ref error)
+                if error.stage == worker::Stage::Rendering && error.kind == worker::Kind::Operational));
+            let output = core_output(row, &core_view, &corpus["profile"]);
+            let expected = row["replay"]["results"].as_array().unwrap();
+            assert_eq!(output.results.len(), expected.len());
+            for (result, expected) in output.results.iter().zip(expected) {
+                match &result.result {
+                    Ok(_) => assert_eq!(expected["kind"], "ok"),
+                    Err(error) => {
+                        assert_eq!(expected["kind"], "rejected");
+                        assert_eq!(
+                            dry_run::response::reason(error, Default::default()).unwrap(),
+                            expected["formatted_reason"],
+                            "{}",
+                            row["input"]
+                        );
+                    }
+                }
+            }
+            ae_chain::repository::Roots::of(&output.trees)
+        } else {
+            let worker::Reply::Done(result) = result else {
+                panic!("{}: {result:?}", row["input"])
+            };
+            let mut expected = row["replay"]["dry_run"].clone();
+            for (index, native) in row["replay"]["results"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .enumerate()
+            {
+                if !native["caught_state"].is_string() {
+                    continue;
+                }
+                // A native badmatch can dump the entire Erlang trie/cache
+                // representation. Verify the exact semantic exception state;
+                // Rust retains its generic wire diagnostic for this internal
+                // representation, rather than claiming byte-identical text.
+                let output = core_output(row, &core_view, &corpus["profile"]);
+                let Err(ae_execution::transactions::batch::Failure::Transaction(error)) =
+                    &output.results[index].result
+                else {
+                    panic!("{}", row["input"])
+                };
+                let ae_execution::transactions::Error::Channel(error) = error.as_ref() else {
+                    panic!("{error:?}")
+                };
+                let ae_execution::channels::Error::Native(
+                    ae_execution::channels::NativeFailure::ForceProgressCatch(state),
+                ) = error.as_ref()
+                else {
+                    panic!("{error:?}")
+                };
+                assert_eq!(*state, bytes(&native["caught_state"]), "{}", row["input"]);
+                expected["results"][index]["reason"] = "Internal error:\n  crash\n".into();
+            }
+            assert_eq!(result.body, expected, "{}", row["input"]);
+            result.roots
         };
-        assert_eq!(result.body, row["replay"]["dry_run"], "{}", row["input"]);
         // Traced from the original apply_txs_on_state_trees call made by
         // aec_dry_run itself, including its magic account and rollback state.
         let expected = ae_state::Trees::deserialize_from_binary(
@@ -167,14 +272,33 @@ async fn historical_replay_preserves_family_rejections_calls_and_state_roots() {
         let mut expected = ae_chain::repository::Roots::of(&expected);
         expected.names = root(&row["state"]["after_name_cache"]);
         expected.oracles = root(&row["state"]["after_oracle_cache"]);
-        assert_eq!(result.roots, expected, "{}", row["input"]);
+        assert_eq!(actual_roots, expected, "{}", row["input"]);
         assert_eq!(ae_chain::repository::Roots::of(&source.trees), before);
         assert_eq!(client.available().0, 0);
         drop(held);
+        drop(core_view);
         assert!(selected.upgrade().is_none());
         assert_eq!(client.available().0, 1);
         compared += 1;
     }
-    assert_eq!(compared, 680);
     owner.shutdown().await;
+    compared
+}
+
+static CHANNELS: LazyLock<J> = LazyLock::new(|| {
+    let packed: J = serde_json::from_str(include_str!(
+        "../fixtures/erlang_rosetta_replay_channels.json"
+    ))
+    .unwrap();
+    unpack(&packed["root"], packed["values"].as_array().unwrap())
+});
+
+#[tokio::test]
+async fn unilateral_channel_replay_matches_proofs_force_progress_and_nested_authorization() {
+    assert_eq!(compare_replay(&CHANNELS).await, (3584, 1684));
+}
+
+#[tokio::test]
+async fn unilateral_channel_replay_preserves_failures_vm_receipts_and_ordered_state_changes() {
+    assert_eq!(compare_state(&CHANNELS).await, 1792);
 }
