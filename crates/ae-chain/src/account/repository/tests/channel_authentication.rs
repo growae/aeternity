@@ -25,6 +25,8 @@ use std::sync::LazyLock;
 #[path = "channel_execution.rs"]
 mod execution;
 
+mod environment;
+
 static NATIVE: LazyLock<J> = LazyLock::new(|| {
     fn unpack(v: &J, pool: &[J]) -> J {
         match v {
