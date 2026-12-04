@@ -6,6 +6,9 @@ use ae_node::http::Target;
 mod block;
 #[path = "rosetta/chain.rs"]
 mod chain;
+#[cfg(unix)]
+#[path = "rosetta/lifecycle.rs"]
+mod lifecycle;
 #[path = "rosetta/submission.rs"]
 mod submission;
 #[path = "rosetta/transactions.rs"]
