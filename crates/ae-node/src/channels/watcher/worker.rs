@@ -87,16 +87,24 @@ impl Worker {
                 result = std::panic::AssertUnwindSafe(self.work(&mut commands, &mut progress)).catch_unwind() => result,
             };
             match result {
+                // The shared executor reports an unwound read job as a typed
+                // fault. Importer/write uncertainty is RecoveryRequired and
+                // remains terminal, as do missing data and source integrity
+                // errors. A pure read can resume the retained request pass.
+                Ok(Err(Error::Runtime(error)))
+                    if matches!(
+                        error.as_ref(),
+                        watch::Error::Importer(chain::Error::WorkerPanicked)
+                    ) => {}
                 Ok(result) => break result,
-                Err(_) => {
-                    if !self.parent.information.channel_services.restart_worker() {
-                        break Err(Error::Unavailable);
-                    }
-                    // Keep the current pass's observations and delivery cursor
-                    // until it completes, then reset only volatile OTP caches.
-                    progress.reset = true;
-                }
+                Err(_) => {}
             }
+            if !self.parent.information.channel_services.restart_worker() {
+                break Err(Error::Unavailable);
+            }
+            // Keep the current pass's observations and delivery cursor
+            // until it completes, then reset only volatile OTP caches.
+            progress.reset = true;
         };
         let error = result.err().unwrap_or(Error::Unavailable);
         for slot in self.clients.values() {

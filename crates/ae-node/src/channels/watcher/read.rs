@@ -24,6 +24,8 @@ pub(super) async fn job<T: Send + 'static>(
             if view.identity() != &bound.identity {
                 return Err(super::Error::Unavailable);
             }
+            #[cfg(test)]
+            bound.hub.probes.read();
             work(&view).map_err(|e| super::Error::Data(Arc::new(e)))
         })
         .map_err(watch::Error::Importer)?;

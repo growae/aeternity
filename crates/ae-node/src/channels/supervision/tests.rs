@@ -57,6 +57,7 @@ pub(crate) struct Node {
     path: PathBuf,
     pub running: Option<runtime::Running>,
     pub handle: runtime::Handle,
+    pub key_preparation: ae_sync::chain::pow::preparation::Config<ae_vm_fate::maps::order::Otp26>,
 }
 struct Clock(std::sync::atomic::AtomicU64);
 impl generator::Clock for Clock {
@@ -119,6 +120,14 @@ impl Node {
         .unwrap()
         .open("chain", Default::default())
         .unwrap();
+        let key_preparation = ae_sync::chain::pow::preparation::Config {
+            identity: open.chain().identity().clone(),
+            execution: Arc::new(open.execution().execution().clone()),
+            rules: Arc::new(
+                open.pow_rules(open.chain().settings().micro_cycle_ms(), Default::default()),
+            ),
+            limits: Default::default(),
+        };
         let prepared = runtime::Prepared::new(open, Default::default()).unwrap();
         let mut config = crate::pow::Config::with_production(crate::pow::Commands::new(
             AccountPublicKey([42; 32]),
@@ -158,6 +167,7 @@ impl Node {
             path,
             running: Some(running),
             handle,
+            key_preparation,
         }
     }
     pub async fn stop(mut self) {

@@ -1,6 +1,7 @@
 use super::*;
 use crate::channels::supervision::tests::{Node, deadline, native};
 use std::collections::VecDeque;
+mod forks;
 mod unlock;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -22,8 +23,22 @@ struct Gate {
     release: oneshot::Receiver<()>,
 }
 #[derive(Default)]
-pub(in crate::channels::watcher) struct Probes(Mutex<VecDeque<Gate>>);
+pub(in crate::channels::watcher) struct Probes {
+    gates: Mutex<VecDeque<Gate>>,
+    read_fault: AtomicU64,
+}
 impl Probes {
+    fn panic_reads(&self, count: u64) {
+        assert_eq!(self.read_fault.swap(count, Ordering::AcqRel), 0);
+    }
+    pub(in crate::channels::watcher) fn read(&self) {
+        assert!(
+            self.read_fault
+                .fetch_update(Ordering::AcqRel, Ordering::Acquire, |n| n.checked_sub(1))
+                .is_err(),
+            "isolated watcher blocking read fault"
+        );
+    }
     fn arm(&self, point: Point) -> (oneshot::Receiver<Snapshot>, oneshot::Sender<()>) {
         self.gate(point, true)
     }
@@ -34,7 +49,7 @@ impl Probes {
     ) -> (oneshot::Receiver<Snapshot>, oneshot::Sender<()>) {
         let (entered, ready) = oneshot::channel();
         let (release, wait) = oneshot::channel();
-        self.0.lock().unwrap().push_back(Gate {
+        self.gates.lock().unwrap().push_back(Gate {
             point,
             crash,
             entered,
@@ -52,7 +67,7 @@ impl Worker {
                 .channel_watches
                 .hub
                 .probes
-                .0
+                .gates
                 .lock()
                 .unwrap();
             if gates.front().is_some_and(|g| g.point == point) {
