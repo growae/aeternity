@@ -14,6 +14,9 @@ mod force_progress;
 mod messages;
 #[path = "returning/onchain.rs"]
 mod onchain;
+#[cfg(feature = "test-support")]
+#[path = "returning/runtime_faults.rs"]
+mod runtime_faults;
 #[path = "returning/solo.rs"]
 mod solo;
 
@@ -83,8 +86,10 @@ impl World {
     async fn with_options(keep: bool, options: &str) -> Self {
         let (mut world, _) = Self::funding(keep, options).await;
         let h = world.running.handle();
-        info::mine(&h, 1, Kind::Micro).await;
-        info::mine(&h, 1, Kind::Key).await;
+        // A command receipt can precede release of its importer admission.
+        // The bounded helper retries only Busy with no produced block.
+        crate::family::http::channels::watcher::mine(&h, Kind::Micro).await;
+        crate::family::http::channels::watcher::mine(&h, Kind::Key).await;
         let update = event(&mut world.a, "channels.update").await;
         assert_eq!(update["params"]["channel_id"], world.channel);
         event(&mut world.b, "channels.update").await;

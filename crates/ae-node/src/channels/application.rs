@@ -18,6 +18,8 @@ use std::sync::{
 };
 use tokio::{net::TcpStream, sync::watch, task::JoinHandle};
 
+#[cfg(feature = "test-support")]
+pub mod test_support;
 #[cfg(test)]
 mod tests;
 
