@@ -4,7 +4,7 @@ use std::{
     net::SocketAddr,
     sync::{Arc, Mutex},
 };
-use tokio::sync::{OwnedSemaphorePermit, Semaphore};
+use tokio::sync::{OwnedSemaphorePermit, Semaphore, watch};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Error {
@@ -15,6 +15,8 @@ pub enum Error {
     Retiring,
     ResponderPortNotAllowed,
     NotFound,
+    Unavailable,
+    RecoveryDenied,
     Listener(super::Error),
 }
 impl From<super::Error> for Error {
@@ -75,6 +77,7 @@ struct Registry {
     aliases: HashMap<SocketAddr, SocketAddr>,
     ad_hoc: bool,
     closed: bool,
+    supervised: bool,
 }
 impl Registry {
     fn reap(&mut self) {
@@ -102,6 +105,7 @@ struct Shared {
     listener_config: ListenerConfig,
     limits: Config,
     owners: Arc<Semaphore>,
+    changes: watch::Sender<()>,
 }
 impl Shared {
     fn close(&self) {
@@ -114,6 +118,7 @@ impl Shared {
             }
         }
         state.reap();
+        self.changes.send_replace(());
     }
     fn ensure(
         &self,
@@ -132,6 +137,11 @@ impl Shared {
                 entry.preconfigured |= pin;
                 return Ok(requested);
             }
+            // Once the owner supervises configured sockets, a client cannot
+            // bypass its restart budget by recreating a failed generation.
+            if entry.preconfigured && state.supervised {
+                return Err(Error::Retiring);
+            }
         } else {
             if state.entries.len() >= self.limits.listeners {
                 return Err(Error::ListenerCapacity);
@@ -146,12 +156,13 @@ impl Shared {
             config.acceptors = entry.acceptors;
         }
         let acceptors = config.acceptors;
-        let prepared = Listener::prepare(
+        let prepared = Listener::prepare_observed(
             requested,
             self.router.clone(),
             self.budget.clone(),
             self.intake.clone(),
             config,
+            Some(self.changes.clone()),
         )?;
         let address = prepared.local_addr();
         // Port zero asks for a new ephemeral binding. Never overwrite a reserved
@@ -241,6 +252,7 @@ impl Manager {
                     aliases: HashMap::new(),
                     ad_hoc: config.ad_hoc_listen_ports,
                     closed: false,
+                    supervised: false,
                 }),
                 router,
                 budget,
@@ -248,6 +260,7 @@ impl Manager {
                 listener_config,
                 limits: config,
                 owners: Arc::new(Semaphore::new(config.owners)),
+                changes: watch::channel(()).0,
             }),
         })
     }
@@ -256,11 +269,61 @@ impl Manager {
             shared: self.shared.clone(),
         }
     }
+    // The application owner supplies its shared restart policy. Configured
+    // sockets remain reserved while retiring; temporary owners are not replayed.
+    pub fn supervise(&self) -> Result<(), Error> {
+        let mut state = self.shared.registry.lock().map_err(|_| Error::Closed)?;
+        if state.closed {
+            return Err(Error::Closed);
+        }
+        state.supervised = true;
+        Ok(())
+    }
+    pub fn subscribe(&self) -> watch::Receiver<()> {
+        self.shared.changes.subscribe()
+    }
+    // The policy callback runs under the registry lock and must not call back
+    // into this manager. Each bind attempt, successful or not, consumes policy.
+    pub fn recover(&self, mut allow: impl FnMut() -> bool) -> Result<usize, Error> {
+        let mut state = self.shared.registry.lock().map_err(|_| Error::Closed)?;
+        if state.closed {
+            return Err(Error::Closed);
+        }
+        state.reap();
+        let mut recovered = 0;
+        for (&address, entry) in &mut state.entries {
+            if !entry.preconfigured || entry.pending.is_some() || entry.listener.is_some() {
+                continue;
+            }
+            if !allow() {
+                return Err(Error::RecoveryDenied);
+            }
+            let mut config = self.shared.listener_config.clone();
+            config.acceptors = entry.acceptors;
+            let listener = Listener::prepare_observed(
+                address,
+                self.shared.router.clone(),
+                self.shared.budget.clone(),
+                self.shared.intake.clone(),
+                config,
+                Some(self.shared.changes.clone()),
+            )?;
+            entry.generation = Arc::new(());
+            entry.owners = 0;
+            entry.listener = Some(listener.start());
+            recovered += 1;
+        }
+        if recovered != 0 {
+            self.shared.changes.send_replace(());
+        }
+        Ok(recovered)
+    }
     // All sockets are prepared before any accept loop is started. Failure
     // closes the tentative sockets synchronously, leaving this manager empty.
     pub fn pin_initial(&self, bindings: &[(SocketAddr, usize)]) -> Result<Vec<SocketAddr>, Error> {
         let addresses = self.prepare_initial(bindings)?;
         self.activate()?;
+        self.shared.changes.send_replace(());
         Ok(addresses)
     }
     pub fn activate(&self) -> Result<(), Error> {
@@ -273,6 +336,7 @@ impl Manager {
                 entry.listener = Some(pending.start());
             }
         }
+        self.shared.changes.send_replace(());
         Ok(())
     }
     // Keep prepared sockets outside spawned tasks until the enclosing runtime
@@ -306,12 +370,13 @@ impl Manager {
             }
             let mut config = self.shared.listener_config.clone();
             config.acceptors = acceptors;
-            let listener = Listener::prepare(
+            let listener = Listener::prepare_observed(
                 address,
                 self.shared.router.clone(),
                 self.shared.budget.clone(),
                 self.shared.intake.clone(),
                 config,
+                Some(self.shared.changes.clone()),
             )?;
             if prepared
                 .iter()
@@ -368,6 +433,7 @@ impl Manager {
             listener.close();
         }
         state.reap();
+        self.shared.changes.send_replace(());
         Ok(())
     }
     pub fn set_ad_hoc_listen_ports(&self, allowed: bool) -> Result<(), Error> {

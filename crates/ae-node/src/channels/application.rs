@@ -13,10 +13,13 @@ use ae_channels::{
     routing::Router,
 };
 use std::sync::{
-    Arc,
+    Arc, Mutex,
     atomic::{AtomicBool, Ordering},
 };
 use tokio::{net::TcpStream, sync::watch, task::JoinHandle};
+
+#[cfg(test)]
+mod tests;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Error {
@@ -50,6 +53,7 @@ struct Shared {
     closed: AtomicBool,
     stopping: watch::Sender<bool>,
     watcher_done: AtomicBool,
+    failure: Mutex<Option<Error>>,
 }
 impl Shared {
     fn close(&self) {
@@ -89,6 +93,7 @@ impl Owner {
             },
         )
         .map_err(Error::Listeners)?;
+        manager.supervise().map_err(Error::Listeners)?;
         manager
             .prepare_initial(&plan.listeners)
             .map_err(Error::Listeners)?;
@@ -113,6 +118,7 @@ impl Owner {
                 closed: AtomicBool::new(false),
                 stopping: watch::channel(false).0,
                 watcher_done: AtomicBool::new(true),
+                failure: Mutex::new(None),
             }),
             None,
         ))
@@ -150,13 +156,45 @@ impl Owner {
         let done = Done(self.0.clone());
         let mut stopping = self.0.stopping.subscribe();
         self.1 = Some(tokio::spawn(async move {
+            let mut retry = None;
             while !*stopping.borrow() && parent.runtime_running() {
+                if retry.is_none_or(|at| tokio::time::Instant::now() >= at) {
+                    match done.0.manager.recover(|| {
+                        !done.0.closed.load(Ordering::Acquire) && done.0.restarts.admit()
+                    }) {
+                        Ok(_) => retry = None,
+                        Err(manager::Error::RecoveryDenied) => break,
+                        Err(manager::Error::Closed) if done.0.closed.load(Ordering::Acquire) => {
+                            break;
+                        }
+                        Err(manager::Error::Listener(_)) => {
+                            // A failed bind is another restart attempt, with a
+                            // bounded delay rather than a tight retry loop.
+                            retry = Some(
+                                tokio::time::Instant::now() + std::time::Duration::from_millis(100),
+                            );
+                        }
+                        Err(error) => {
+                            *done.0.failure.lock().unwrap_or_else(|e| e.into_inner()) =
+                                Some(Error::Listeners(error));
+                            break;
+                        }
+                    }
+                }
                 tokio::select! {
                     _=stopping.changed()=>break,
                     changed=parent.changed()=>if changed.is_err() { break; },
+                    _=async { tokio::time::sleep_until(retry.expect("scheduled retry")).await }, if retry.is_some()=>(),
                 }
             }
-            if done.0.restarts.exhausted() {
+            if done.0.restarts.exhausted()
+                || done
+                    .0
+                    .failure
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .is_some()
+            {
                 // A permanent channel application cannot remain advertised as
                 // healthy after its shared restart intensity is exhausted.
                 parent.request_shutdown();
@@ -186,10 +224,38 @@ impl Drop for Owner {
 }
 impl Handle {
     pub(crate) fn failure(&self) -> Option<Error> {
-        self.0
-            .restarts
-            .exhausted()
-            .then_some(Error::RestartIntensity)
+        if self.0.restarts.exhausted() {
+            Some(Error::RestartIntensity)
+        } else {
+            self.0
+                .failure
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .clone()
+        }
+    }
+    pub(crate) fn subscribe(&self) -> watch::Receiver<()> {
+        self.0.manager.subscribe()
+    }
+    pub(crate) fn readiness(&self) -> Result<bool, Error> {
+        if let Some(error) = self.failure() {
+            return Err(error);
+        }
+        if self.0.closed.load(Ordering::Acquire) {
+            return Ok(false);
+        }
+        let listeners = self.0.manager.snapshot().map_err(Error::Listeners)?;
+        if listeners.closed {
+            return Err(Error::Listeners(manager::Error::Closed));
+        }
+        if listeners
+            .bindings
+            .iter()
+            .any(|b| b.preconfigured && b.status != manager::Status::Listening)
+        {
+            return Err(Error::Listeners(manager::Error::Unavailable));
+        }
+        Ok(true)
     }
     pub(super) fn restart_worker(&self) -> bool {
         if self.0.closed.load(Ordering::Acquire) {
@@ -237,7 +303,7 @@ impl Handle {
             && listeners.bindings.is_empty()
             && listeners.owned_leases == 0;
         Ok(Status {
-            failure: self.failure(),
+            failure: self.readiness().err(),
             websockets,
             admitted,
             jobs,

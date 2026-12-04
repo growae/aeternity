@@ -105,7 +105,7 @@ pub(super) fn live(
     parent: &runtime::Handle,
     expected: &Weak<chain::Importer>,
 ) -> Result<Arc<chain::Importer>, Error> {
-    if !parent.status().ready {
+    if !parent.channel_work_ready() {
         return Err(Error::Unavailable);
     }
     let importer = expected.upgrade().ok_or(Error::Unavailable)?;

@@ -368,7 +368,7 @@ impl Client {
         if let Some(error) = self.failure.borrow().as_ref() {
             return Err(error.clone());
         }
-        if !self.parent.status().ready
+        if !self.parent.channel_work_ready()
             || self
                 .parent
                 .information

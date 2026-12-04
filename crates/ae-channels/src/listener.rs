@@ -126,6 +126,7 @@ struct Shared {
     stop: watch::Sender<bool>,
     terminal: watch::Sender<Option<Error>>,
     lifecycle: Mutex<Lifecycle>,
+    changes: Option<watch::Sender<()>>,
 }
 impl Shared {
     fn finish(&self, state: &Lifecycle) {
@@ -133,6 +134,12 @@ impl Shared {
             && let Some(reason) = state.worker_finished
         {
             self.terminal.send_replace(Some(reason));
+            self.changed();
+        }
+    }
+    fn changed(&self) {
+        if let Some(changes) = &self.changes {
+            changes.send_replace(());
         }
     }
 }
@@ -226,6 +233,16 @@ impl Listener {
         intake: Intake,
         config: Config,
     ) -> Result<Prepared, Error> {
+        Self::prepare_observed(address, router, budget, intake, config, None)
+    }
+    pub(crate) fn prepare_observed(
+        address: SocketAddr,
+        router: Router,
+        budget: Budget,
+        intake: Intake,
+        config: Config,
+        changes: Option<watch::Sender<()>>,
+    ) -> Result<Prepared, Error> {
         config.validate()?;
         let runtime = tokio::runtime::Handle::try_current().map_err(|_| Error::Configuration)?;
         let mut pending = Vec::new();
@@ -250,6 +267,7 @@ impl Listener {
                 stats: Stats::default(),
                 worker_finished: None,
             }),
+            changes,
         });
         let listener = Arc::new(listener);
         let accepting = acceptors::Acceptors::new(config.acceptors, &listener);
@@ -298,6 +316,7 @@ impl Listener {
     pub fn close(&self) {
         self.shared.live.store(false, Ordering::Release);
         self.shared.stop.send_replace(true);
+        self.shared.changed();
     }
     pub async fn shutdown(mut self) -> Error {
         self.close();
@@ -321,6 +340,7 @@ struct Terminal {
 impl Drop for Terminal {
     fn drop(&mut self) {
         self.shared.live.store(false, Ordering::Release);
+        self.shared.changed();
         let mut state = self
             .shared
             .lifecycle

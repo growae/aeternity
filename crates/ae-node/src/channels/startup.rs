@@ -196,7 +196,7 @@ fn current(
 ) -> Option<Arc<chain::Importer>> {
     // request_shutdown closes this registry synchronously, before a worker's
     // asynchronously published readiness status necessarily changes.
-    if !parent.information.channel_registry.is_open() || !parent.status().ready {
+    if !parent.information.channel_registry.is_open() || !parent.channel_work_ready() {
         return None;
     }
     let expected = expected.upgrade()?;

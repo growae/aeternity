@@ -361,6 +361,7 @@ pub struct Handle {
     metrics: Option<metrics::View>,
     http: Option<tokio::sync::watch::Receiver<Option<http::Handle>>>,
     http_updates: Option<http::Handle>,
+    channel_updates: tokio::sync::watch::Receiver<()>,
     notice_next: Arc<AtomicBool>,
     pub(crate) information: Arc<Information>,
 }
@@ -382,7 +383,7 @@ impl Handle {
     pub fn mode(&self) -> ApplicationMode {
         self.mode
     }
-    pub fn status(&self) -> Status {
+    fn base_status(&self) -> Status {
         let status = match &self.inner {
             HandleInner::Cuckoo(h) => Status::pow(h.status(), Family::Cuckoo),
             HandleInner::OnDemand(h) => Status::pow(h.status(), Family::OnDemand),
@@ -395,13 +396,31 @@ impl Handle {
         status.joined &= self.information.channel_services.joined()
             && self.information.channel_cache.finished()
             && self.information.channel_watches.hub.finished();
-        let mut status = match self.http() {
+        match self.http() {
             Some(http) => apply_http(status, http.status()),
             None => status,
-        };
-        if let Some(error) = self.information.channel_services.failure() {
-            status.ready = false;
-            status.failure = Some(Error::Channels(error));
+        }
+    }
+    pub(crate) fn channel_work_ready(&self) -> bool {
+        // A temporarily unavailable listening socket must not retire existing
+        // FSMs or their chain watches. Fatal owner loss still fences all work.
+        self.base_status().ready
+            && matches!(
+                self.information.channel_services.readiness(),
+                Ok(true)
+                    | Err(crate::channels::application::Error::Listeners(
+                        ae_channels::listener::manager::Error::Unavailable
+                    ))
+            )
+    }
+    pub fn status(&self) -> Status {
+        let mut status = self.base_status();
+        match self.information.channel_services.readiness() {
+            Ok(ready) => status.ready &= ready,
+            Err(error) => {
+                status.ready = false;
+                status.failure = Some(Error::Channels(error));
+            }
         }
         status
     }
@@ -442,6 +461,7 @@ impl Handle {
         };
         tokio::select! {
             result = changed => result?,
+            _ = self.channel_updates.changed() => (),
             _ = async { self.metrics.as_mut().expect("configured metrics").changed().await }, if self.metrics.is_some() => (),
             _ = async { self.http.as_mut().expect("HTTP ownership subscription").changed().await }, if self.http.as_ref().is_some_and(|slot| slot.has_changed().is_ok()) => { self.http_updates = self.http(); },
             result = async { self.http_updates.as_mut().expect("configured HTTP").changed().await }, if self.http_updates.as_ref().is_some_and(|h| !h.status().joined) => { result.map_err(Error::Http)?; },
@@ -662,6 +682,7 @@ impl Running {
             metrics: self.metrics.as_ref().map(metrics::Owner::view),
             http: Some(self.http_handle.subscribe()),
             http_updates: None,
+            channel_updates: self.information.channel_services.subscribe(),
         }
     }
     pub async fn wait(self) -> Result<Exit, Error> {
