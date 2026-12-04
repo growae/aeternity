@@ -205,3 +205,130 @@ fn native_phase_is_single_use_and_preserves_zero_disabled_and_overflow_distincti
     assert_eq!(clock.finish(), Err(Error::Configuration));
     assert_eq!(clock.check(), Ok(()));
 }
+
+#[test]
+fn successive_native_phases_reject_stale_acknowledgements_and_never_revive_expiry() {
+    let first = phase::Clock::new();
+    assert!(matches!(first.next(), Err(Error::Configuration)));
+    first.start(Timeout::Unbounded).unwrap();
+    assert!(matches!(first.next(), Err(Error::Configuration)));
+    first.finish().unwrap();
+    let second = first.next().unwrap();
+    assert!(matches!(first.next(), Err(Error::Configuration)));
+    assert_eq!(first.start(Timeout::Unbounded), Err(Error::Configuration));
+    second.start(Timeout::Unbounded).unwrap();
+    assert_eq!(first.finish(), Err(Error::Configuration));
+    second.finish().unwrap();
+    let third = second.next().unwrap();
+    third.start(Timeout::After(Duration::ZERO)).unwrap();
+    assert_eq!(first.check(), Err(Error::NativeTimeout));
+    assert_eq!(second.check(), Err(Error::NativeTimeout));
+    assert!(matches!(third.next(), Err(Error::NativeTimeout)));
+    first.end();
+    assert_eq!(third.check(), Err(Error::NativeTimeout));
+}
+
+#[tokio::test]
+async fn original_ticket_observes_later_phase_expiry_after_waiting_on_completed_phase() {
+    let (client, owner) = pool();
+    let drops = Arc::new(AtomicUsize::new(0));
+    let reader = Guard(drops.clone());
+    let (first, finished) = oneshot::channel();
+    let (start, ready) = mpsc::channel();
+    let (release, blocked) = mpsc::channel();
+    let ticket = client
+        .reserve(8, Timeout::Unbounded)
+        .unwrap()
+        .submit_phased(move |control| {
+            let _reader = reader;
+            control.start_native(Timeout::Unbounded).unwrap();
+            control.finish_native().unwrap();
+            first.send(()).unwrap();
+            ready.recv().unwrap();
+            let second = control.next_native_phase().unwrap();
+            second
+                .start_native(Timeout::After(Duration::from_millis(50)))
+                .unwrap();
+            blocked.recv().unwrap();
+            assert_eq!(second.check(), Err(Error::NativeTimeout));
+            assert!(matches!(
+                second.next_native_phase(),
+                Err(Error::NativeTimeout)
+            ));
+        })
+        .unwrap();
+    within(finished).await.unwrap();
+    let mut waiting = tokio::spawn(ticket.wait());
+    assert!(
+        tokio::time::timeout(Duration::from_millis(50), &mut waiting)
+            .await
+            .is_err()
+    );
+    start.send(()).unwrap();
+    assert_eq!(within(waiting).await.unwrap(), Err(Error::NativeTimeout));
+    assert_eq!(client.available(), (0, 0));
+    assert_eq!(drops.load(Ordering::Acquire), 0);
+    release.send(()).unwrap();
+    owner.shutdown().await;
+    assert_eq!(client.available(), (1, 8));
+    assert_eq!(drops.load(Ordering::Acquire), 1);
+}
+
+#[tokio::test]
+async fn later_phases_keep_original_deadline_cancellation_and_owner_fence() {
+    for mode in ["deadline", "cancel", "stop"] {
+        let (client, owner) = pool();
+        let (entered, ready) = oneshot::channel();
+        let (release, blocked) = mpsc::channel();
+        let (checked, result) = oneshot::channel();
+        let ticket = client
+            .reserve(
+                8,
+                if mode == "deadline" {
+                    Timeout::After(Duration::from_millis(100))
+                } else {
+                    Timeout::Unbounded
+                },
+            )
+            .unwrap()
+            .submit_phased(move |control| {
+                control.start_native(Timeout::Unbounded).unwrap();
+                control.finish_native().unwrap();
+                let second = control.next_native_phase().unwrap();
+                second.start_native(Timeout::Unbounded).unwrap();
+                entered.send(()).unwrap();
+                blocked.recv().unwrap();
+                checked
+                    .send((second.check(), second.next_native_phase().err()))
+                    .unwrap();
+            })
+            .unwrap();
+        within(ready).await.unwrap();
+        let mut ticket = Some(ticket);
+        let error = match mode {
+            "deadline" => {
+                assert_eq!(
+                    within(ticket.take().unwrap().wait()).await,
+                    Err(Error::Timeout)
+                );
+                Error::Timeout
+            }
+            "cancel" => {
+                drop(ticket.take());
+                Error::Cancelled
+            }
+            _ => {
+                owner.stop();
+                Error::Stopped
+            }
+        };
+        assert_eq!(client.available(), (0, 0));
+        release.send(()).unwrap();
+        assert_eq!(within(result).await.unwrap(), (Err(error), Some(error)));
+        if let Some(ticket) = ticket {
+            assert_eq!(within(ticket.wait()).await, Err(error));
+        }
+        owner.shutdown().await;
+        assert_eq!(client.available(), (1, 8));
+    }
+}

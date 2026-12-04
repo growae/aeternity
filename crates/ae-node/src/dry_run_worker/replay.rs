@@ -8,6 +8,12 @@ use num_bigint::{BigInt, Sign};
 use serde_json::{Value, json};
 
 pub use ae_chain::rosetta::BlockEvent;
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Usage {
+    pub events: usize,
+    pub operations: usize,
+    pub bytes: usize,
+}
 struct Budget {
     bytes: usize,
     events: usize,
@@ -145,6 +151,13 @@ pub fn transactions<A, C>(
     hashes: &[Hash256],
     limits: Limits,
 ) -> Result<Value, Error> {
+    transactions_with_usage(output, hashes, limits).map(|(body, _)| body)
+}
+pub(crate) fn transactions_with_usage<A, C>(
+    output: &dry_run::Output<A, C>,
+    hashes: &[Hash256],
+    limits: Limits,
+) -> Result<(Value, Usage), Error> {
     if output.results.len() != hashes.len() {
         return Err(Error::NativeShape);
     }
@@ -164,7 +177,14 @@ pub fn transactions<A, C>(
         }
         transactions.push(budget.transaction(hash.as_ref(), operations)?);
     }
-    Ok(Value::Array(transactions))
+    Ok((
+        Value::Array(transactions),
+        Usage {
+            events: limits.events - budget.events,
+            operations: limits.events - budget.operations,
+            bytes: limits.json_bytes - budget.bytes,
+        },
+    ))
 }
 pub fn synthetic(events: &[BlockEvent], limits: Limits) -> Result<Value, Error> {
     if limits.results == 0 {

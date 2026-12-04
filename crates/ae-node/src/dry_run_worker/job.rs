@@ -136,11 +136,18 @@ pub struct ResultBody {
     pub body: serde_json::Value,
     pub roots: ae_chain::repository::Roots,
     pub context: Context,
+    pub replay_usage: Option<super::replay::Usage>,
 }
 structure!(ResultBody {
     body,
     roots,
-    context
+    context,
+    replay_usage
+});
+structure!(super::replay::Usage {
+    events,
+    operations,
+    bytes
 });
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Stage {
@@ -189,7 +196,7 @@ pub enum Reply {
 }
 impl Wire for Reply {
     fn put(&self, e: &mut Encoder) -> Result<(), Error> {
-        e.raw(b"AER4")?;
+        e.raw(b"AER5")?;
         e.raw(crate::release::BUILD.as_bytes())?;
         match self {
             Self::Done(v) => {
@@ -203,7 +210,7 @@ impl Wire for Reply {
         }
     }
     fn get(d: &mut Decoder<'_>) -> Result<Self, Error> {
-        if d.raw(4)? != b"AER4" || d.raw(64)? != crate::release::BUILD.as_bytes() {
+        if d.raw(4)? != b"AER5" || d.raw(64)? != crate::release::BUILD.as_bytes() {
             return Err(Error::Invalid);
         }
         match u8::get(d)? {
@@ -497,10 +504,11 @@ pub(super) fn execute<R: std::io::Read, W: std::io::Write>(
     };
     let render = |floor: Option<&ae_types::Unsigned>| {
         if let Some(hashes) = &job.replay_hashes {
-            return super::replay::transactions(&output, hashes, job.rendering);
+            return super::replay::transactions_with_usage(&output, hashes, job.rendering)
+                .map(|(body, usage)| (body, Some(usage)));
         }
         if job.pool_check {
-            return crate::http::dry_run::response::pool_check(&output);
+            return crate::http::dry_run::response::pool_check(&output).map(|body| (body, None));
         }
         crate::http::dry_run::response::body(
             &output,
@@ -509,6 +517,7 @@ pub(super) fn execute<R: std::io::Read, W: std::io::Write>(
             floor,
             job.rendering,
         )
+        .map(|body| (body, None))
     };
     let body = render(job.reporting_floor.as_ref());
     // Native dry_run_results must succeed before the public floor getter runs.
@@ -534,10 +543,11 @@ pub(super) fn execute<R: std::io::Read, W: std::io::Write>(
         other => other,
     };
     Ok(match body {
-        Ok(body) => Reply::Done(Box::new(ResultBody {
+        Ok((body, replay_usage)) => Reply::Done(Box::new(ResultBody {
             body,
             roots: ae_chain::repository::Roots::of(&output.trees),
             context: output.context,
+            replay_usage,
         })),
         Err(e) => Reply::Failed(Failure::new(
             Stage::Rendering,

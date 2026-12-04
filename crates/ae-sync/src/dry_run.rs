@@ -98,6 +98,17 @@ impl Control {
         self.check()?;
         self.native.as_ref().ok_or(Error::Configuration)?.finish()
     }
+    // Sequential children share admission, cancellation and the service
+    // deadline, while each native execution receives a single-use phase.
+    // Call only after the prior child has completed and been reaped.
+    pub fn next_native_phase(&self) -> Result<Self, Error> {
+        self.check()?;
+        let native = self.native.as_ref().ok_or(Error::Configuration)?.next()?;
+        Ok(Self {
+            native: Some(native),
+            ..self.clone()
+        })
+    }
     pub fn execution(&self) -> ae_types::work::Control {
         let source = self.clone();
         ae_types::work::Control::new(move || source.check().is_err())

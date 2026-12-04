@@ -238,6 +238,15 @@ async fn token_supply_http_shares_update_capacity_cancels_disconnects_and_fences
             let mut raw = vec![];
             within(socket.read_to_end(&mut raw)).await.unwrap();
             assert!(raw.starts_with(b"HTTP/1.1 503"));
+            // The replacement binding is published before the outer runtime
+            // necessarily observes the worker family's restored readiness.
+            ready(&mut h).await;
+            within(async {
+                while importer.available() != initial {
+                    tokio::time::sleep(Duration::from_millis(2)).await;
+                }
+            })
+            .await;
             assert_eq!(get(address, "/v3/debug/token-supply/height/0").await.0, 200);
             within(running.shutdown()).await.unwrap();
             continue;

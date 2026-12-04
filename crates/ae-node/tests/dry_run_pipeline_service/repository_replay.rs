@@ -4,6 +4,9 @@ use ae_codec::headers::MicroHeader;
 use ae_mempool::pool::Signed;
 use pipeline::replay::{Plan, Point};
 
+#[path = "repository_replay_batch.rs"]
+mod batch;
+
 fn micro(values: &mut std::collections::BTreeMap<Vec<u8>, Vec<u8>>, key: Hash256) -> Hash256 {
     // Controlled repository selection fixture, not a consensus-validated block.
     // Only the previous block has state: selecting this block's post-state must

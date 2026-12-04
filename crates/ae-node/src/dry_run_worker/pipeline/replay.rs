@@ -3,6 +3,9 @@
 use super::*;
 use ae_mempool::pool::Signed;
 
+mod batch;
+pub use batch::{BatchCompleted, BatchUsage};
+
 #[derive(Debug, Clone, Copy)]
 pub enum Point {
     Hash(Hash256),
@@ -116,6 +119,41 @@ fn run<S: Source>(
     } else {
         None
     };
+    let rendering = captured.parameters.rendering;
+    let done = execute(
+        config,
+        captured,
+        plan,
+        control,
+        Policy {
+            timeout: native_timeout,
+            heap,
+        },
+        rendering,
+        selected,
+        repository,
+        None,
+    )?;
+    encoded(200, &done.body, config.process.output_bytes)
+}
+#[derive(Clone, Copy)]
+struct Policy {
+    timeout: Option<Timeout>,
+    heap: Option<usize>,
+}
+#[allow(clippy::too_many_arguments)]
+fn execute<S: Source>(
+    config: &Config,
+    captured: &mut Captured<S>,
+    plan: Plan,
+    control: &Control,
+    policy: Policy,
+    rendering: http::response::Limits,
+    selected: &mut Option<Selected<S>>,
+    repository: &mut Option<super::super::repository::Selection>,
+    budget: Option<&mut batch::Budget>,
+) -> Result<super::super::ResultBody, Error<S::Error, S::SelectionError>> {
+    let p = &captured.parameters;
     control.check().map_err(Error::Control)?;
     let initial = if let Some(selection) = captured.source.replay_selection(plan.point) {
         *repository = Some(selection.clone());
@@ -158,12 +196,12 @@ fn run<S: Source>(
                     },
                     overlays: p.overlays,
                     node_decode: p.node_decode,
-                    rendering: p.rendering,
+                    rendering,
                     reporting_floor: None,
                 },
                 super::super::Policies {
-                    native: native_timeout.map(|_| control.clone()),
-                    heap,
+                    native: policy.timeout.map(|_| control.clone()),
+                    heap: policy.heap,
                     pool_check: false,
                     replay_hashes: Some(hashes),
                     reporting: None,
@@ -173,7 +211,30 @@ fn run<S: Source>(
         })
         .map_err(Error::Encoding)?;
     control.check().map_err(Error::Control)?;
-    let done = process::run(config.process.clone(), bytes, broker, control.clone());
+    let done = if let Some(budget) = budget {
+        budget.input = budget
+            .input
+            .checked_sub(bytes.len())
+            .ok_or(Error::Capacity)?;
+        let metered = batch::Meter {
+            inner: broker,
+            budget: &mut budget.reads,
+        };
+        let done = process::run(config.process.clone(), bytes, metered, control.clone());
+        if let Ok(bytes) = &done.result {
+            budget.output = budget
+                .output
+                .checked_sub(bytes.len())
+                .ok_or(Error::Capacity)?;
+        }
+        process::Completed {
+            broker: done.broker.inner,
+            result: done.result,
+            observation: done.observation,
+        }
+    } else {
+        process::run(config.process.clone(), bytes, broker, control.clone())
+    };
     control.check().map_err(Error::Control)?;
     if done
         .broker
@@ -184,13 +245,13 @@ fn run<S: Source>(
         if done.result.is_ok() {
             return Err(Error::Process(process::Error::Protocol));
         }
-        if native_timeout.is_some() {
+        if policy.timeout.is_some() {
             control.finish_native().map_err(Error::Control)?;
         }
     }
     match done.result {
         Ok(bytes) => match super::super::decode_reply(&bytes).map_err(Error::Reply)? {
-            super::super::Reply::Done(v) => encoded(200, &v.body, config.process.output_bytes),
+            super::super::Reply::Done(v) => Ok(*v),
             super::super::Reply::Failed(e) => Err(Error::Worker(Box::new(e))),
         },
         Err(e) => Err(Error::Process(e)),

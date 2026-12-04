@@ -170,6 +170,7 @@ struct Probe {
     reads: Reads,
     fault: bool,
     gate: Option<Arc<Gate>>,
+    gate_key: Option<Vec<u8>>,
 }
 impl ae_trie::NodeReader for Probe {
     fn node(&self, _: &Hash256) -> Result<Option<Vec<u8>>, ae_trie::Error> {
@@ -187,7 +188,9 @@ impl Read for Probe {
     fn get_bounded(&self, key: &[u8], maximum: usize) -> Result<Option<Vec<u8>>, repo::Error> {
         self.reads.lock().unwrap().push((key.to_vec(), maximum));
         if key.first() == Some(&repo::RECORDS) {
-            if let Some(gate) = &self.gate {
+            if let Some(gate) = &self.gate
+                && self.gate_key.as_ref().is_none_or(|k| k == key)
+            {
                 gate.block();
             }
             if self.fault {
@@ -270,6 +273,7 @@ fn probe(records: std::collections::BTreeMap<Vec<u8>, Vec<u8>>) -> Probe {
         reads: Default::default(),
         fault: false,
         gate: None,
+        gate_key: None,
     }
 }
 

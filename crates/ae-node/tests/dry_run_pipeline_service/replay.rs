@@ -42,6 +42,15 @@ fn captured_with_limits(
     rendering: dry_run::response::Limits,
 ) -> pipeline::Captured<Backend<'static>> {
     let source = Backend::new(row);
+    captured_source(source, row, profile, preparation, rendering)
+}
+fn captured_source<S>(
+    source: S,
+    row: &'static J,
+    profile: &J,
+    preparation: ae_execution::dry_run::prepare::Limits,
+    rendering: dry_run::response::Limits,
+) -> pipeline::Captured<S> {
     let settings = policy::settings(row);
     configured(profile, |base| {
         let order = otp_order::profile(profile);
@@ -83,6 +92,9 @@ fn captured_with_limits(
         .with_reporting_floor(|| panic!("replay does not report estimated gas prices"))
     })
 }
+
+#[path = "replay_batch.rs"]
+mod batch;
 pub(super) fn spend() -> (&'static J, &'static J) {
     let corpus = &CORPORA[0];
     (
