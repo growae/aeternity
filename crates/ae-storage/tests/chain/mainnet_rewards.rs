@@ -5,11 +5,11 @@ fn number(value: &J) -> Unsigned {
     Unsigned::from_decimal(value.as_str().unwrap()).unwrap()
 }
 
-fn data() -> J {
+pub(super) fn data() -> J {
     serde_json::from_str(include_str!("../fixtures/erlang_mainnet_rewards.json")).unwrap()
 }
 
-fn block(row: &J) -> Block {
+pub(super) fn block(row: &J) -> Block {
     let bytes = hex::decode(row["block"].as_str().unwrap()).unwrap();
     let block = Block::decode(&bytes, Default::default()).unwrap();
     assert_eq!(block.encode().unwrap(), bytes);
@@ -18,7 +18,7 @@ fn block(row: &J) -> Block {
     block
 }
 
-fn verify(db: &Database, row: &J) {
+pub(super) fn verify(db: &Database, row: &J) {
     let block = block(row);
     let hash = block.hash().unwrap();
     let view = db.view().unwrap();
@@ -68,7 +68,7 @@ fn verify(db: &Database, row: &J) {
     view.verify_tip().unwrap();
 }
 
-fn apply(db: &Database, row: &J) {
+pub(super) fn apply(db: &Database, row: &J) {
     let view = db.view().unwrap();
     let before = view.status();
     let trees = view.trees(before.tip.unwrap(), Default::default()).unwrap();
