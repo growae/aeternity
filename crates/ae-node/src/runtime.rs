@@ -742,6 +742,10 @@ impl Running {
         self.handle().request_shutdown();
         self.wait().await
     }
+    #[cfg(test)]
+    pub(crate) fn channel_supervisor(&mut self) -> &mut crate::channels::application::Owner {
+        &mut self.channel_services_owner
+    }
 }
 
 impl Handle {

@@ -138,7 +138,15 @@ impl Node {
         Self::with_allocations(json!({})).await
     }
     pub async fn with_allocations(allocations: serde_json::Value) -> Self {
-        Self::with_initial(
+        let mut node = Self::launch_with_allocations(allocations);
+        node.ready().await;
+        node
+    }
+    pub(crate) fn launch() -> Self {
+        Self::launch_with_allocations(json!({}))
+    }
+    fn launch_with_allocations(allocations: serde_json::Value) -> Self {
+        Self::launch_with_initial(
             allocations,
             Trees {
                 accounts: Default::default(),
@@ -150,9 +158,17 @@ impl Node {
             },
             Arc::new(Clock(std::sync::atomic::AtomicU64::new(1_000_000))),
         )
-        .await
     }
     pub async fn with_initial(
+        allocations: serde_json::Value,
+        trees: Trees,
+        clock: Arc<dyn generator::Clock>,
+    ) -> Self {
+        let mut node = Self::launch_with_initial(allocations, trees, clock);
+        node.ready().await;
+        node
+    }
+    fn launch_with_initial(
         allocations: serde_json::Value,
         trees: Trees,
         clock: Arc<dyn generator::Clock>,
@@ -227,7 +243,16 @@ impl Node {
                 || Ok(Default::default()),
             )
             .unwrap();
-        let mut handle = running.handle();
+        let handle = running.handle();
+        Self {
+            path,
+            running: Some(running),
+            handle,
+            key_preparation,
+        }
+    }
+    async fn ready(&mut self) {
+        let handle = &mut self.handle;
         tokio::time::timeout_at(deadline(), async {
             while !handle.status().ready {
                 assert!(handle.status().running, "{:?}", handle.status());
@@ -236,12 +261,6 @@ impl Node {
         })
         .await
         .unwrap();
-        Self {
-            path,
-            running: Some(running),
-            handle,
-            key_preparation,
-        }
     }
     pub async fn stop(mut self) {
         let exit = tokio::time::timeout_at(deadline(), self.running.take().unwrap().shutdown())

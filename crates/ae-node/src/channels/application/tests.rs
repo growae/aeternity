@@ -2,6 +2,46 @@ use super::*;
 use crate::channels::supervision::tests::{Node, deadline};
 use tokio::time::timeout_at;
 
+mod task_loss;
+
+#[derive(Default)]
+pub(super) struct TaskControl(Mutex<TaskState>);
+#[derive(Default)]
+struct TaskState {
+    polls: usize,
+    panic_next: bool,
+    waker: Option<std::task::Waker>,
+}
+impl TaskControl {
+    fn panic_next(&self) {
+        let waker = {
+            let mut state = self.0.lock().unwrap();
+            state.panic_next = true;
+            state.waker.take()
+        };
+        waker.expect("supervisor already polled").wake();
+    }
+    pub(super) fn finished(&self) {
+        self.0.lock().unwrap().waker.take();
+    }
+}
+pub(super) async fn observe_task(shared: Arc<Shared>, task: impl std::future::Future<Output = ()>) {
+    let mut task = std::pin::pin!(task);
+    std::future::poll_fn(|cx| {
+        let panic = {
+            let mut state = shared.task_control.0.lock().unwrap();
+            state.polls += 1;
+            state.waker = Some(cx.waker().clone());
+            state.panic_next
+        };
+        // The test panics in the actual spawned task, outside bookkeeping locks.
+        // Production builds have neither this wrapper nor a fault injection API.
+        assert!(!panic, "injected channel supervising task panic");
+        task.as_mut().poll(cx)
+    })
+    .await;
+}
+
 #[tokio::test]
 async fn configured_listener_readiness_changes_wake_the_runtime_without_chain_activity() {
     let node = Node::start().await;

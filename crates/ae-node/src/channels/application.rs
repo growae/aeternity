@@ -24,6 +24,7 @@ mod tests;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Error {
     RestartIntensity,
+    SupervisorLost,
     Configuration,
     Admission(admission::Error),
     Listeners(manager::Error),
@@ -55,11 +56,13 @@ struct Shared {
     stopping: watch::Sender<bool>,
     watcher_done: AtomicBool,
     failure: Mutex<Option<Error>>,
+    #[cfg(test)]
+    task_control: tests::TaskControl,
 }
 impl Shared {
     fn close(&self) {
-        self.clients.close();
         self.closed.store(true, Ordering::Release);
+        self.clients.close();
         self.stopping.send_replace(true);
         self.settings.admission.close();
         self.jobs.close();
@@ -133,6 +136,8 @@ impl Owner {
                 stopping: watch::channel(false).0,
                 watcher_done: AtomicBool::new(true),
                 failure: Mutex::new(None),
+                #[cfg(test)]
+                task_control: Default::default(),
             }),
             None,
         ))
@@ -159,17 +164,42 @@ impl Owner {
             .expect("unpublished prepared listeners");
     }
     pub fn bind(&mut self, mut parent: runtime::Handle) {
-        struct Done(Arc<Shared>);
+        struct Done(Arc<Shared>, runtime::Handle);
+        impl Done {
+            fn close(&self) {
+                // Claim closure before reporting task loss, so an intentional
+                // shutdown that already closed admission is never a new fault.
+                let unexpected =
+                    !self.0.closed.swap(true, Ordering::AcqRel) && self.1.runtime_running();
+                let exhausted = self.0.restarts.exhausted();
+                let failed = {
+                    let mut failure = self.0.failure.lock().unwrap_or_else(|e| e.into_inner());
+                    if unexpected && !exhausted {
+                        failure.get_or_insert(Error::SupervisorLost);
+                    }
+                    failure.is_some() || exhausted
+                };
+                self.0.close();
+                if failed {
+                    self.1.request_shutdown();
+                }
+            }
+        }
         impl Drop for Done {
             fn drop(&mut self) {
+                #[cfg(test)]
+                self.0.task_control.finished();
                 self.0.watcher_done.store(true, Ordering::Release);
+                self.close();
             }
         }
         assert!(self.1.is_none());
         self.0.watcher_done.store(false, Ordering::Release);
-        let done = Done(self.0.clone());
+        // This guard is captured before spawning, including when the task is
+        // cancelled before its future receives a first poll.
+        let done = Done(self.0.clone(), parent.clone());
         let mut stopping = self.0.stopping.subscribe();
-        self.1 = Some(tokio::spawn(async move {
+        let task = async move {
             let mut retry = None;
             while !*stopping.borrow() && parent.runtime_running() {
                 if let Err(error) = done.0.settings.admission.check() {
@@ -208,23 +238,14 @@ impl Owner {
                     _=async { tokio::time::sleep_until(retry.expect("scheduled retry")).await }, if retry.is_some()=>(),
                 }
             }
-            if done.0.restarts.exhausted()
-                || done
-                    .0
-                    .failure
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .is_some()
-            {
-                // A permanent channel application cannot remain advertised as
-                // healthy after its shared restart intensity is exhausted.
-                parent.request_shutdown();
-            }
-            done.0.close();
+            done.close();
             parent.information.channel_registry.finish().await;
             done.0.manager.finish().await;
             done.0.jobs.finish().await;
-        }));
+        };
+        #[cfg(test)]
+        let task = tests::observe_task(self.0.clone(), task);
+        self.1 = Some(tokio::spawn(task));
     }
     pub async fn finish(mut self) {
         self.0.close();
