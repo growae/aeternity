@@ -27,6 +27,7 @@ mod metrics;
 pub(crate) struct Information {
     pub network: ae_protocol::NetworkProfile,
     pub channel_services: crate::channels::application::Handle,
+    pub monitoring: Option<crate::monitor::Handle>,
     pub channel_registry: Arc<crate::channels::registry::Hub>,
     pub channel_authentication: Arc<crate::channels::authentication::Bound>,
     pub channel_watches: Arc<crate::channels::watch::Bound>,
@@ -207,6 +208,8 @@ pub enum Error {
     },
     UnsupportedControl,
     Metrics(observe::Error),
+    Monitoring(crate::monitor::Error),
+    MonitoringConfiguration(crate::configuration::resolution::Error),
     Http(http::Error),
     ChannelCache(crate::channels::cache::Failure),
     Channels(crate::channels::application::Error),
@@ -393,6 +396,15 @@ impl Handle {
             Some(metrics) => metrics.apply(status),
             None => status,
         };
+        if let Some(monitor) = &self.information.monitoring {
+            let monitoring = monitor.status();
+            status.ready &= monitoring.running && monitoring.failure.is_none();
+            status.running |= monitoring.running;
+            status.joined &= monitoring.joined;
+            if let Some(error) = monitoring.failure {
+                status.failure = Some(Error::Monitoring(error));
+            }
+        }
         status.joined &= self.information.channel_services.joined()
             && self.information.channel_cache.finished()
             && self.information.channel_watches.hub.finished();
@@ -426,6 +438,9 @@ impl Handle {
     }
     pub fn metrics(&self) -> Option<observe::statsd::Client> {
         self.metrics.as_ref().map(|m| m.client.clone())
+    }
+    pub fn monitoring(&self) -> Option<crate::monitor::Handle> {
+        self.information.monitoring.clone()
     }
     pub fn http(&self) -> Option<http::Handle> {
         self.http.as_ref().and_then(|slot| slot.borrow().clone())
@@ -469,6 +484,9 @@ impl Handle {
         Ok(self.status())
     }
     pub fn request_shutdown(&self) {
+        if let Some(monitor) = &self.information.monitoring {
+            monitor.close();
+        }
         self.information.channel_services.close();
         self.information.channel_registry.close();
         self.information.channel_cache.close();
@@ -606,6 +624,7 @@ enum RunningInner {
     Hyperchain(hyperchain::Running<Otp26>),
 }
 pub struct Running {
+    monitoring_owner: Option<crate::monitor::Owner>,
     channel_services_owner: crate::channels::application::Owner,
     channel_registry_owner: crate::channels::registry::Owner,
     http_handle: tokio::sync::watch::Sender<Option<http::Handle>>,
@@ -686,6 +705,7 @@ impl Running {
         }
     }
     pub async fn wait(self) -> Result<Exit, Error> {
+        let monitoring_owner = self.monitoring_owner;
         let channel_services_owner = self.channel_services_owner;
         // This guard also closes the cache if the waiting future is dropped.
         let _channel_registry_owner = self.channel_registry_owner;
@@ -711,6 +731,13 @@ impl Running {
                 .map(|e| Exit::Hyperchain(Box::new(e)))
                 .map_err(|error| Error::Hyperchain(Box::new(error))),
         };
+        // The family owner has joined its pool first. A monitoring publication
+        // already accepted by that pool retains its completion receipt during
+        // shutdown; joining the monitor before the pool could strand it.
+        let monitoring = match monitoring_owner {
+            Some(owner) => owner.finish().await,
+            None => Ok(()),
+        };
         self.information.channel_services.close();
         self.information.gas_cache.close();
         self.information.channel_registry.finish().await;
@@ -729,6 +756,7 @@ impl Running {
         };
         channel_services_owner.finish().await;
         cache.map_err(Error::ChannelCache)?;
+        monitoring.map_err(Error::Monitoring)?;
         exit.map(|inner| match http {
             Some(status) => Exit::Http {
                 inner: Box::new(inner),

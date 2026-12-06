@@ -16,6 +16,7 @@ pub mod execution;
 mod files;
 pub mod http;
 pub mod metrics;
+pub mod monitor;
 pub mod network;
 pub mod presets;
 pub mod protocols;

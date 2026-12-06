@@ -29,6 +29,7 @@ struct State {
     gossip: Arc<num_bigint::BigInt>,
     peers: crate::configuration::network::registry::Policy,
     connection: crate::configuration::network::connection::Policy,
+    monitoring: Arc<crate::configuration::monitor::Policy>,
 }
 struct Shared {
     source: resilience::Source,
@@ -41,6 +42,7 @@ pub struct Owner(Arc<Shared>);
 pub struct Client(Weak<Shared>);
 mod connection;
 mod gossip;
+mod monitor;
 mod peers;
 mod pool;
 mod transition;
@@ -135,6 +137,7 @@ impl Owner {
         let gossip = gossip::project(&configuration, &context)?;
         let peers = peers::project(&configuration, &context)?;
         let connection = connection::project(&configuration, &context)?;
+        let monitoring = monitor::project(&configuration, &context)?;
         // Native aeutils_app claims the failure-settings table during startup.
         // Configuration publication and service replacement retain this owner.
         let resolved = configuration
@@ -158,6 +161,7 @@ impl Owner {
                 gossip,
                 peers,
                 connection,
+                monitoring,
             }),
         })))
     }
@@ -180,6 +184,7 @@ impl Owner {
         let configuration = gossip::reflect(configuration, &context, &state.gossip)?;
         let configuration = peers::reflect(configuration, &context, &state.peers)?;
         let configuration = state.connection.reflect(configuration, &context)?;
+        let configuration = state.monitoring.reflect(configuration, &context)?;
         state.configuration = configuration;
         state.context = context;
         state.source = source;
@@ -278,6 +283,7 @@ impl Client {
         let gossip = gossip::project(update.configuration(), &state.context)?;
         let peers = peers::project(update.configuration(), &state.context)?;
         let connection = connection::project(update.configuration(), &state.context)?;
+        let monitoring = monitor::project(update.configuration(), &state.context)?;
         if !accepting() {
             return Err(Error::Closed);
         }
@@ -290,6 +296,7 @@ impl Client {
         state.gossip = gossip;
         state.peers = peers;
         state.connection = connection;
+        state.monitoring = monitoring;
         state.source = publication.configuration;
         state.revision = revision;
         Ok(Accepted {

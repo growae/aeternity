@@ -72,6 +72,12 @@ impl Transition {
             &state.connection,
         );
         let configuration = connection.reflect(configuration, &context)?;
+        let monitoring = crate::configuration::monitor::Policy::file_changes(
+            before_file.monitoring,
+            after_file.monitoring,
+            &state.monitoring,
+        );
+        let configuration = monitoring.reflect(configuration, &context)?;
         let publication = if changed {
             Some(
                 self.shared
@@ -95,6 +101,7 @@ impl Transition {
         state.gossip = gossip;
         state.peers = peers;
         state.connection = connection;
+        state.monitoring = Arc::new(monitoring);
         state.context = context;
         state.source = source;
         state.revision = revision;
@@ -133,11 +140,13 @@ impl Transition {
             let gossip = gossip::project(&configuration, context)?;
             let peers = peers::project(&configuration, context)?;
             let connection = connection::project(&configuration, context)?;
+            let monitoring = monitor::project(&configuration, context)?;
             state.configuration = configuration;
             state.pool = pool;
             state.gossip = gossip;
             state.peers = peers;
             state.connection = connection;
+            state.monitoring = monitoring;
             state.context = context.clone();
             state.source = source;
             state.revision = revision;

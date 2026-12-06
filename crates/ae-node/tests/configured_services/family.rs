@@ -16,6 +16,8 @@ mod discovery;
 mod http;
 #[path = "../common/http_checks.rs"]
 mod http_checks;
+#[path = "family/monitoring.rs"]
+mod monitoring;
 #[path = "../common/network_settings.rs"]
 mod network_settings;
 #[path = "family/pending.rs"]

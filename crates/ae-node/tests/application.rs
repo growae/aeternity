@@ -600,6 +600,8 @@ mod supervision;
 mod analytics_activation;
 #[path = "application/connection_configuration.rs"]
 mod connection_configuration;
+#[path = "application/monitoring_configuration.rs"]
+mod monitoring_configuration;
 #[path = "application/network_status.rs"]
 mod network_status;
 #[path = "application/peer_configuration.rs"]

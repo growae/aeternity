@@ -61,6 +61,11 @@ impl Settings {
     ) -> Result<crate::channels::application::Owner, crate::channels::application::Error> {
         crate::channels::application::Owner::prepare(&self.snapshot.resolved())
     }
+    pub(crate) fn monitoring(
+        &self,
+    ) -> Result<Option<crate::configuration::monitor::Settings>, Error> {
+        crate::configuration::monitor::Settings::resolve(&self.snapshot.resolved())
+    }
     pub fn timeout(&self, profile: Profile) -> Result<ae_sync::dry_run::Timeout, Error> {
         dry_run::timeout(&self.snapshot.resolved(), profile, None)?.runtime()
     }

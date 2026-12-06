@@ -205,6 +205,10 @@ impl Plan {
         previous: &Plan,
         transition: &mut configuration::updates::Transition,
     ) -> Result<(), Error> {
+        let before_monitoring =
+            configuration::monitor::Policy::resolve(&previous.assembly.snapshot.resolved());
+        let after_monitoring =
+            configuration::monitor::Policy::resolve(&self.assembly.snapshot.resolved());
         transition
             .install(
                 self.assembly.configuration.clone(),
@@ -213,11 +217,13 @@ impl Plan {
                     core: &previous.assembly.core,
                     peers: &previous.assembly.peers,
                     connection: &previous.assembly.connection,
+                    monitoring: &before_monitoring,
                 },
                 configuration::updates::FilePolicies {
                     core: &self.assembly.core,
                     peers: &self.assembly.peers,
                     connection: &self.assembly.connection,
+                    monitoring: &after_monitoring,
                 },
             )
             .map_err(|e| Error::at("configuration publication", e))

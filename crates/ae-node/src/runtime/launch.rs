@@ -66,6 +66,34 @@ impl Prepared {
                 settings,
             }));
         }
+        let monitor_settings = match self.configured().dry_run().monitoring() {
+            Ok(settings) => settings,
+            Err(error) => {
+                return Err(Box::new(StartError {
+                    error: Error::MonitoringConfiguration(error),
+                    prepared: self,
+                    settings,
+                }));
+            }
+        };
+        let monitoring = match monitor_settings
+            .map(|monitor| {
+                crate::monitor::Owner::prepare(
+                    monitor,
+                    self.configured().chain().database().clone(),
+                )
+            })
+            .transpose()
+        {
+            Ok(owner) => owner,
+            Err(error) => {
+                return Err(Box::new(StartError {
+                    error: Error::Monitoring(error),
+                    prepared: self,
+                    settings,
+                }));
+            }
+        };
         let metrics_config = self.1.clone();
         let mut channel_services = match self.configured().dry_run().channel_services() {
             Ok(owner) => owner,
@@ -79,6 +107,7 @@ impl Prepared {
         };
         channel_services.set_configuration(self.2.clone());
         let information = Arc::new(Information {
+            monitoring: monitoring.as_ref().map(crate::monitor::Owner::handle),
             network: self.configured().chain().settings().profile().clone(),
             channel_services: channel_services.handle(),
             channel_registry: Arc::new(crate::channels::registry::Hub::default()),
@@ -262,6 +291,7 @@ impl Prepared {
         };
         channel_services.activate();
         let mut running = Running {
+            monitoring_owner: monitoring,
             channel_services_owner: channel_services,
             channel_registry_owner: crate::channels::registry::Owner(
                 information.channel_registry.clone(),
@@ -285,6 +315,10 @@ impl Prepared {
             application.bind(running.handle());
         }
         running.metrics = application;
+        let monitor_parent = running.handle().without_http();
+        if let Some(monitor) = &mut running.monitoring_owner {
+            monitor.bind(monitor_parent);
+        }
         Ok(running)
     }
 }
