@@ -1,6 +1,9 @@
 use super::*;
 #[path = "submission/lifecycle.rs"]
 mod lifecycle;
+#[cfg(feature = "test-support")]
+#[path = "submission/post_commit.rs"]
+mod post_commit;
 
 fn body(tx: &ae_mempool::pool::Signed) -> Value {
     json!({"network_identifier":{"blockchain":"aeternity","network":"deliberately-ignored"},"signed_transaction":api::encode(ApiType::Transaction,&tx.encode())})

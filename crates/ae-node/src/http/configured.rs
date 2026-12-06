@@ -60,6 +60,8 @@ impl Startup {
                         ..Default::default()
                     },
                     timeout: limits.timeout,
+                    #[cfg(feature = "test-support")]
+                    output_probe: Default::default(),
                 };
                 config.validate()?;
                 Ok(config)
@@ -100,6 +102,8 @@ impl crate::configuration::http::startup::channel::Startup {
                 ..Default::default()
             },
             timeout: limits.timeout,
+            #[cfg(feature = "test-support")]
+            output_probe: Default::default(),
         };
         config.validate()?;
         Ok(config)

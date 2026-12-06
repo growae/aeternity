@@ -1045,7 +1045,12 @@ async fn respond(
     response.stamp(config, &headers, height);
     close |= response.status == 408;
     let written = matches!(
-        tokio::time::timeout(config.timeout, write(stream, response, close, http11)).await,
+        tokio::time::timeout(config.timeout, async {
+            #[cfg(feature = "test-support")]
+            config.output_probe.before_write(response.status).await;
+            write(stream, response, close, http11).await
+        })
+        .await,
         Ok(Ok(()))
     );
     drop(retained);

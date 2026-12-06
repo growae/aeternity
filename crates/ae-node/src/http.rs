@@ -43,6 +43,8 @@ mod settings;
 mod status;
 mod supply;
 mod sync;
+#[cfg(feature = "test-support")]
+pub mod test_support;
 mod text;
 pub mod transaction;
 mod transactions;
@@ -92,6 +94,8 @@ pub struct Config {
     pub submissions: SubmissionLimits,
     pub protocol: Protocol,
     pub timeout: Duration,
+    #[cfg(feature = "test-support")]
+    pub output_probe: test_support::OutputProbe,
 }
 impl Default for Config {
     fn default() -> Self {
@@ -107,6 +111,8 @@ impl Default for Config {
             submissions: SubmissionLimits::default(),
             protocol: Protocol::default(),
             timeout: Duration::from_secs(30),
+            #[cfg(feature = "test-support")]
+            output_probe: Default::default(),
         }
     }
 }

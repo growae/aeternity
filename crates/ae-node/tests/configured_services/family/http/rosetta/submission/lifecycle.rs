@@ -53,7 +53,7 @@ impl Drop for Release {
     }
 }
 
-async fn receive(socket: &mut TcpStream) -> (u16, Value) {
+pub(super) async fn receive(socket: &mut TcpStream) -> (u16, Value) {
     let mut bytes = vec![];
     within(socket.read_to_end(&mut bytes)).await.unwrap();
     let mut fields = [httparse::EMPTY_HEADER; 64];
