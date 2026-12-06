@@ -4,6 +4,7 @@ use ae_tx::Wrapper;
 use ae_types::AccountPublicKey;
 
 mod faults;
+mod recovery;
 
 struct Established {
     world: World,

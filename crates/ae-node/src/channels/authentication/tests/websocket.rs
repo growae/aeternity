@@ -16,6 +16,13 @@ struct World {
     b: Socket,
     pending: Signed,
     owner: registry::Resident,
+    address: std::net::SocketAddr,
+    a_token: String,
+    b_token: String,
+}
+fn token(up: &J) -> String {
+    assert_eq!(up["params"]["data"]["event"], "fsm_up", "{up}");
+    up["params"]["data"]["fsm_id"].as_str().unwrap().into()
 }
 fn native() -> J {
     serde_json::from_str(include_str!(
@@ -128,12 +135,12 @@ impl World {
                 .0
         };
         let mut b = connect(query("responder")).await;
-        assert_eq!(next(&mut b).await["params"]["data"]["event"], "fsm_up");
+        let b_token = token(&next(&mut b).await);
         let hub = &fixture.node.handle.information.channel_registry;
         let existing = hub.retained_residents().unwrap();
         assert_eq!(existing.len(), 1);
         let mut a = connect(query("initiator")).await;
-        assert_eq!(next(&mut a).await["params"]["data"]["event"], "fsm_up");
+        let a_token = token(&next(&mut a).await);
         let report = event(&mut a, "channels.sign.initiator_sign").await;
         assert_eq!(
             event(&mut b, "channels.info").await["params"]["data"]["event"],
@@ -167,6 +174,9 @@ impl World {
             b,
             pending,
             owner,
+            address,
+            a_token,
+            b_token,
         }
     }
     async fn submit_method(&mut self, method: &str) {

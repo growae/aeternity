@@ -22,7 +22,7 @@ fn method(responder: bool) -> &'static str {
         "channels.update"
     }
 }
-async fn stage(world: &mut Established, responder: bool) -> Signed {
+pub(super) async fn stage(world: &mut Established, responder: bool) -> Signed {
     let signed = world.begin().await;
     if !responder {
         return signed;
@@ -31,7 +31,7 @@ async fn stage(world: &mut Established, responder: bool) -> Signed {
     let report = report(&mut world.world, true, "channels.sign.update_ack").await;
     Established::authorize(&world.world, &signed_report(&report), true)
 }
-async fn finish(world: &mut Established, responder: bool, signed: &Signed) {
+pub(super) async fn finish(world: &mut Established, responder: bool, signed: &Signed) {
     signature(socket(world, responder), method(responder), signed).await;
     if responder {
         world.settled(signed).await;
