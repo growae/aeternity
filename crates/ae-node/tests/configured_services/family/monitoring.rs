@@ -21,13 +21,26 @@ fn prepared_with_metrics(
     monitoring: Value,
     metrics: bool,
 ) -> (node::Prepared, node::Settings) {
-    let cfg = Configuration::from_value(json!({
+    prepared_with_metrics_and_nonce_offset(lab, persist, monitoring, metrics, None)
+}
+fn prepared_with_metrics_and_nonce_offset(
+    lab: &Lab,
+    persist: bool,
+    monitoring: Value,
+    metrics: bool,
+    nonce_offset: Option<u64>,
+) -> (node::Prepared, node::Settings) {
+    let mut value = json!({
         "fork_management":{"network_id":"ae_configured_services"},
         "system":{"dev_mode":true,"custom_prefunded_accs_file":"alloc.json"},
         "chain":{"persist":persist,"hard_forks":{"1":0,"6":1},"consensus":{"0":{"type":"on_demand"}}},
         "metrics":{"host":"127.0.0.1","port":0},
         "monitoring":monitoring
-    })).unwrap();
+    });
+    if let Some(offset) = nonce_offset {
+        value["mempool"] = json!({"nonce_offset":offset});
+    }
+    let cfg = Configuration::from_value(value).unwrap();
     let ctx = Context::new(Directories {
         home: "release".into(),
         data: "data".into(),
@@ -51,6 +64,15 @@ fn prepared_with_metrics(
     .unwrap();
     let mut p = node::Prepared::new(open, Default::default()).unwrap();
     let mut settings = commands(lab);
+    if nonce_offset.is_some() {
+        // This fixture supplies its own worker settings, so bind the actual
+        // resolved nonce policy without changing its other runtime settings.
+        let policy = ae_node::configuration::runtime::pool_policy(&resolved).unwrap();
+        let node::Settings::OnDemand(on_demand) = &mut settings else {
+            unreachable!("on-demand monitor fixture");
+        };
+        on_demand.config.workers.pool.policy.nonce_offset = policy.nonce_offset;
+    }
     if metrics {
         p.configure_metrics(&resolved, &mut settings).unwrap();
     }
@@ -468,3 +490,7 @@ async fn configured_monitor_resumes_after_observer_lag_over_explicit_rollback() 
         assert!(monitor.status().joined);
     }
 }
+
+#[cfg(feature = "test-support")]
+#[path = "monitor_lifecycle.rs"]
+mod ownership;

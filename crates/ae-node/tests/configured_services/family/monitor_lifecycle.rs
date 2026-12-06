@@ -1,0 +1,610 @@
+use super::*;
+use monitor::test_support::PublicationPoint;
+
+fn ownership_config() -> Value {
+    let mut value = config(false, true);
+    // Accepted-receipt cases do not rely on fee-size convergence.
+    value["publisher"]["fee"] = json!(100_000_000_000_000u64);
+    value
+}
+
+#[derive(Default)]
+struct Pushes(AtomicU64, AtomicU64, AtomicU64);
+impl ae_chain::instrumentation::Sink for Pushes {
+    fn event(&self, event: ae_chain::instrumentation::Event) {
+        use ae_chain::instrumentation::{Counter, Event};
+        let counter = match event {
+            Event::Counter(Counter::PoolPush, 1) => &self.0,
+            Event::Counter(Counter::PoolPushError, 1) => &self.1,
+            Event::Counter(Counter::PoolPushIgnore, 1) => &self.2,
+            _ => return,
+        };
+        counter.fetch_add(1, Ordering::Relaxed);
+    }
+    fn start(
+        &self,
+        _: ae_chain::instrumentation::Stage,
+    ) -> Option<Box<dyn ae_chain::instrumentation::Span>> {
+        None
+    }
+}
+
+#[tokio::test]
+async fn observation_confirms_and_expires_existing_entries_while_publisher_is_held() {
+    for confirm in [true, false] {
+        let lab = Lab::new();
+        let (p, settings) = prepared_with_metrics(&lab, false, ownership_config(), false);
+        let running = p.launch(settings, || Ok(Default::default())).unwrap();
+        let mut h = running.handle();
+        ready(&mut h).await;
+        let monitor = h.monitoring().unwrap();
+        observed(&monitor, "initialized", |s| s.revision.is_some()).await;
+        let first = monitor.single_transaction().await.unwrap();
+        let mut held = monitor
+            .publication_probe()
+            .hold_next(PublicationPoint::BeforeReceipt);
+        let client = monitor.clone();
+        let second = tokio::spawn(async move { client.single_transaction().await });
+        within(held.entered()).await.unwrap();
+        let revision = monitor.status().revision.unwrap();
+        if confirm {
+            blocks(&h, 2, Kind::Any).await;
+            blocks(&h, 1, Kind::Key).await;
+            observed(
+                &monitor,
+                "existing confirmation during publisher hold",
+                |s| s.confirmed == 1,
+            )
+            .await;
+            assert_eq!(monitor.status().expired, 0);
+        } else {
+            blocks(&h, 3, Kind::Key).await;
+            observed(&monitor, "generation at TTL equality", |s| {
+                s.generations >= 3
+            })
+            .await;
+            assert_eq!(monitor.status().expired, 0);
+            blocks(&h, 1, Kind::Key).await;
+            observed(&monitor, "existing expiry during publisher hold", |s| {
+                s.expired == 1
+            })
+            .await;
+            assert_eq!(monitor.status().confirmed, 0);
+        }
+        assert!(monitor.status().revision.unwrap() > revision);
+        assert!(!second.is_finished());
+        assert_eq!(monitor.status().submitted, 1);
+        assert_eq!(monitor.status().queued, 0);
+        assert_eq!(monitor.status().last_transaction, Some(first));
+        held.release().unwrap();
+        within(second).await.unwrap().unwrap();
+        assert_eq!(monitor.status().submitted, 2);
+        // A confirmation preceding the late insert is a native permitted
+        // cross-sender order; do not invent a retrospective confirmation.
+        assert_eq!(monitor.status().queued, 1);
+        assert!(within(running.shutdown()).await.unwrap().status().joined);
+        assert!(monitor.status().publisher_joined && monitor.status().joined);
+    }
+}
+
+#[tokio::test]
+async fn stable_publication_child_exits_preserve_real_receipts_without_duplicate_pushes() {
+    for point in [
+        PublicationPoint::BeforePreparation,
+        PublicationPoint::BeforeAdmission,
+        PublicationPoint::BeforeReceipt,
+        PublicationPoint::AfterReceipt,
+        PublicationPoint::BeforeCompletion,
+    ] {
+        let lab = Lab::new();
+        let (p, settings) = prepared_with_metrics(&lab, false, ownership_config(), false);
+        let db = p.configured().chain().database().clone();
+        let pushes = Arc::new(Pushes::default());
+        let _binding = db.instrumentation().bind(pushes.clone()).unwrap();
+        let running = p.launch(settings, || Ok(Default::default())).unwrap();
+        let mut h = running.handle();
+        ready(&mut h).await;
+        let monitor = h.monitoring().unwrap();
+        observed(&monitor, "initialized", |s| s.revision.is_some()).await;
+        monitor.publication_probe().exit_next(point);
+        let first = within(monitor.single_transaction()).await;
+        let hash = if matches!(
+            point,
+            PublicationPoint::BeforePreparation | PublicationPoint::BeforeAdmission
+        ) {
+            assert_eq!(first, Err(monitor::Error::WorkerPanicked));
+            assert_eq!(pushes.0.load(Ordering::Relaxed), 0);
+            within(monitor.single_transaction()).await.unwrap()
+        } else {
+            first.unwrap()
+        };
+        assert_eq!(monitor.status().publication_attempts, 1, "{point:?}");
+        assert_eq!(pushes.0.load(Ordering::Relaxed), 1, "{point:?}");
+        assert_eq!(pushes.1.load(Ordering::Relaxed), 0);
+        assert_eq!(pushes.2.load(Ordering::Relaxed), 0);
+        let status = monitor.status();
+        assert_eq!(
+            (status.publisher_restarts, status.submitted, status.queued),
+            (1, 1, 1)
+        );
+        assert_eq!(status.last_transaction, Some(hash));
+        assert_eq!(status.failure, None);
+        assert!(h.status().ready);
+        assert!(within(running.shutdown()).await.unwrap().status().joined);
+        assert!(monitor.status().publisher_joined && monitor.status().joined);
+    }
+}
+
+#[tokio::test]
+async fn stop_publishing_keeps_dispatched_single_fee_retry_alive() {
+    let lab = Lab::new();
+    let (p, settings) = prepared_with_metrics(&lab, false, ownership_config(), false);
+    let db = p.configured().chain().database().clone();
+    let pushes = Arc::new(Pushes::default());
+    let _binding = db.instrumentation().bind(pushes.clone()).unwrap();
+    let running = p.launch(settings, || Ok(Default::default())).unwrap();
+    let mut h = running.handle();
+    ready(&mut h).await;
+    let monitor = h.monitoring().unwrap();
+    let pool = h
+        .pow()
+        .unwrap()
+        .workers()
+        .unwrap()
+        .bindings()
+        .admission
+        .current()
+        .unwrap()
+        .client;
+    within(
+        pool.set_minimum_miner_gas_price(1_000_000_000u64.into())
+            .unwrap(),
+    )
+    .await
+    .unwrap();
+    let mut held = monitor
+        .publication_probe()
+        .hold_next(PublicationPoint::BeforeAdmission);
+    let client = monitor.clone();
+    let result = tokio::spawn(async move { client.single_transaction().await });
+    within(held.entered()).await.unwrap();
+    // Both the initial floor and adjusted ordinary spend fee fit six bytes:
+    // one deliberate miner-price rejection, without fee-size convergence.
+    within(
+        pool.set_minimum_miner_gas_price(10_000_000_000u64.into())
+            .unwrap(),
+    )
+    .await
+    .unwrap();
+    monitor.stop_publishing().unwrap();
+    observed(&monitor, "stop command processed", |s| {
+        s.outstanding_commands == 1 && !s.publishing
+    })
+    .await;
+    held.release().unwrap();
+    within(result).await.unwrap().unwrap();
+    assert_eq!(monitor.status().publication_attempts, 2);
+    assert_eq!(pushes.0.load(Ordering::Relaxed), 1);
+    assert_eq!(pushes.1.load(Ordering::Relaxed), 1);
+    assert_eq!(pushes.2.load(Ordering::Relaxed), 0);
+    assert_eq!(monitor.status().submitted, 1);
+    assert_eq!(monitor.status().last_error, None);
+    assert!(within(running.shutdown()).await.unwrap().status().joined);
+}
+
+#[tokio::test]
+async fn outstanding_single_calls_are_bounded_including_parked_replies() {
+    let lab = Lab::new();
+    // Keep all eight admitted spends unmined without crossing the fixture's
+    // ordinary Created-transaction nonce ceiling (the default is five).
+    let (p, settings) =
+        prepared_with_metrics_and_nonce_offset(&lab, false, ownership_config(), false, Some(16));
+    let running = p.launch(settings, || Ok(Default::default())).unwrap();
+    let mut h = running.handle();
+    ready(&mut h).await;
+    let pool = h
+        .pow()
+        .unwrap()
+        .workers()
+        .unwrap()
+        .bindings()
+        .admission
+        .current()
+        .unwrap()
+        .client;
+    let policy = within(pool.policy_settings(1024).unwrap()).await.unwrap();
+    assert_eq!(policy.value.nonce_offset, 16.into());
+    drop(policy);
+    let monitor = h.monitoring().unwrap();
+    let mut held = monitor
+        .publication_probe()
+        .hold_next(PublicationPoint::BeforeReceipt);
+    let client = monitor.clone();
+    let mut calls = vec![tokio::spawn(
+        async move { client.single_transaction().await },
+    )];
+    within(held.entered()).await.unwrap();
+    for _ in 1..8 {
+        let client = monitor.clone();
+        calls.push(tokio::spawn(
+            async move { client.single_transaction().await },
+        ));
+    }
+    observed(&monitor, "eight retained commands", |s| {
+        s.outstanding_commands == 8
+    })
+    .await;
+    assert_eq!(
+        monitor.single_transaction().await,
+        Err(monitor::Error::Busy)
+    );
+    assert_eq!(monitor.status().submitted, 0);
+    held.release().unwrap();
+    for call in calls {
+        within(call).await.unwrap().unwrap();
+    }
+    observed(&monitor, "all command credits released", |s| {
+        s.outstanding_commands == 0
+    })
+    .await;
+    assert_eq!(monitor.status().submitted, 8);
+    assert!(within(running.shutdown()).await.unwrap().status().joined);
+}
+
+#[tokio::test]
+async fn owner_drop_and_cancelled_wait_leave_publisher_owned_until_terminal() {
+    for cancel_wait in [false, true] {
+        let lab = Lab::new();
+        let (p, settings) = prepared_with_metrics(&lab, false, ownership_config(), false);
+        let running = p.launch(settings, || Ok(Default::default())).unwrap();
+        let mut h = running.handle();
+        ready(&mut h).await;
+        let monitor = h.monitoring().unwrap();
+        let mut held = monitor
+            .publication_probe()
+            .hold_next(PublicationPoint::BeforeReceipt);
+        let client = monitor.clone();
+        let result = tokio::spawn(async move { client.single_transaction().await });
+        within(held.entered()).await.unwrap();
+        if cancel_wait {
+            let waiting = tokio::spawn(running.wait());
+            tokio::task::yield_now().await;
+            waiting.abort();
+            assert!(matches!(waiting.await, Err(error) if error.is_cancelled()));
+        } else {
+            drop(running);
+        }
+        held.release().unwrap();
+        within(result).await.unwrap().unwrap();
+        observed(&monitor, "eventual unawaited owner cleanup", |s| {
+            !s.running && s.publisher_joined
+        })
+        .await;
+        assert!(!monitor.status().publisher_running);
+        assert_eq!(monitor.status().submitted, 1);
+        assert_eq!(monitor.status().failure, None);
+        // Unawaited Drop cannot truthfully claim the coordinator thread was
+        // joined; explicit shutdown has the stronger joined contract.
+        assert!(!monitor.status().joined);
+    }
+}
+
+#[tokio::test]
+async fn shutdown_joins_a_publisher_with_a_retained_terminal_completion() {
+    let lab = Lab::new();
+    let (p, settings) = prepared_with_metrics(&lab, false, ownership_config(), false);
+    let running = p.launch(settings, || Ok(Default::default())).unwrap();
+    let mut h = running.handle();
+    ready(&mut h).await;
+    let monitor = h.monitoring().unwrap();
+    let mut held = monitor
+        .publication_probe()
+        .hold_next(PublicationPoint::BeforeCompletion);
+    let client = monitor.clone();
+    let result = tokio::spawn(async move { client.single_transaction().await });
+    within(held.entered()).await.unwrap();
+    let waiting = tokio::spawn(running.shutdown());
+    tokio::task::yield_now().await;
+    assert!(!monitor.status().joined);
+    assert!(!result.is_finished());
+    held.release().unwrap();
+    within(result).await.unwrap().unwrap();
+    assert!(within(waiting).await.unwrap().unwrap().status().joined);
+    assert!(monitor.status().publisher_joined && monitor.status().joined);
+    assert_eq!(monitor.status().submitted, 1);
+}
+
+#[tokio::test]
+async fn exhausted_child_restart_budget_drains_an_admitted_job_before_join() {
+    let lab = Lab::new();
+    let (p, settings) = prepared_with_metrics(&lab, false, ownership_config(), false);
+    let db = p.configured().chain().database().clone();
+    let pushes = Arc::new(Pushes::default());
+    let _binding = db.instrumentation().bind(pushes.clone()).unwrap();
+    let running = p.launch(settings, || Ok(Default::default())).unwrap();
+    let mut h = running.handle();
+    ready(&mut h).await;
+    let monitor = h.monitoring().unwrap();
+    let probe = monitor.publication_probe().clone();
+    let mut held = Some(probe.hold_next(PublicationPoint::BeforeReceipt));
+    let client = monitor.clone();
+    let result = tokio::spawn(async move { client.single_transaction().await });
+    for exit in 0..6 {
+        let mut current = held.take().unwrap();
+        within(current.entered()).await.unwrap();
+        probe.exit_next(PublicationPoint::BeforeReceipt);
+        if exit < 5 {
+            held = Some(probe.hold_next(PublicationPoint::BeforeReceipt));
+        }
+        current.release().unwrap();
+    }
+    // Exhausting restart policy cannot turn an already accepted real success
+    // into a fabricated non-commit. It does make the service terminal.
+    within(result).await.unwrap().unwrap();
+    assert_eq!(pushes.0.load(Ordering::Relaxed), 1);
+    assert_eq!(monitor.status().publication_attempts, 1);
+    assert_eq!(monitor.status().publisher_restarts, 5);
+    assert_eq!(
+        monitor.status().failure,
+        Some(monitor::Error::RestartExhausted)
+    );
+    assert!(within(running.shutdown()).await.is_err());
+    assert!(monitor.status().publisher_joined && monitor.status().joined);
+    assert_eq!(monitor.status().submitted, 1);
+}
+
+#[tokio::test]
+async fn cancelling_shutdown_wait_does_not_lose_the_started_monitor_join() {
+    let lab = Lab::new();
+    let (p, settings) = prepared_with_metrics(&lab, false, ownership_config(), false);
+    let running = p.launch(settings, || Ok(Default::default())).unwrap();
+    let mut h = running.handle();
+    ready(&mut h).await;
+    let monitor = h.monitoring().unwrap();
+    let mut held = monitor
+        .publication_probe()
+        .hold_next(PublicationPoint::BeforeCompletion);
+    let client = monitor.clone();
+    let result = tokio::spawn(async move { client.single_transaction().await });
+    within(held.entered()).await.unwrap();
+    let waiting = tokio::spawn(running.shutdown());
+    // A source-owned join task, rather than elapsed time, establishes whether
+    // cancellation happens after monitor.finish transferred its join handle.
+    observed(&monitor, "monitor join task started", |s| s.joining).await;
+    waiting.abort();
+    assert!(matches!(waiting.await, Err(error) if error.is_cancelled()));
+    held.release().unwrap();
+    within(result).await.unwrap().unwrap();
+    observed(
+        &monitor,
+        "cancelled waiter still finalized actual join",
+        |s| s.joined,
+    )
+    .await;
+    assert!(monitor.status().publisher_joined && !monitor.status().running);
+    assert_eq!(monitor.status().failure, None);
+}
+
+#[tokio::test]
+async fn unknown_core_child_panics_remain_terminal_without_replaying_admission() {
+    for point in [
+        PublicationPoint::SubmittingCore,
+        PublicationPoint::ObservingCore,
+    ] {
+        let lab = Lab::new();
+        let (p, settings) = prepared_with_metrics(&lab, false, ownership_config(), false);
+        let db = p.configured().chain().database().clone();
+        let pushes = Arc::new(Pushes::default());
+        let _binding = db.instrumentation().bind(pushes.clone()).unwrap();
+        let running = p.launch(settings, || Ok(Default::default())).unwrap();
+        let mut h = running.handle();
+        ready(&mut h).await;
+        let monitor = h.monitoring().unwrap();
+        monitor.publication_probe().exit_next(point);
+        let result = within(monitor.single_transaction()).await;
+        if point == PublicationPoint::SubmittingCore {
+            assert_eq!(result, Err(monitor::Error::WorkerPanicked));
+            assert_eq!(pushes.0.load(Ordering::Relaxed), 0);
+            assert_eq!(monitor.status().publication_attempts, 0);
+        } else {
+            // The injected core unwind occurs before consumption, so the fatal
+            // receipt-only drain still discovers this real pool success.
+            result.unwrap();
+            assert_eq!(pushes.0.load(Ordering::Relaxed), 1);
+            assert_eq!(monitor.status().publication_attempts, 1);
+        }
+        assert_eq!(monitor.status().publisher_restarts, 0);
+        assert_eq!(
+            monitor.status().failure,
+            Some(monitor::Error::WorkerPanicked)
+        );
+        assert!(within(running.shutdown()).await.is_err());
+        assert!(monitor.status().publisher_joined && monitor.status().joined);
+    }
+}
+
+#[tokio::test]
+async fn closing_while_submitting_is_held_prevents_new_pool_admission() {
+    let lab = Lab::new();
+    let (p, settings) = prepared_with_metrics(&lab, false, ownership_config(), false);
+    let db = p.configured().chain().database().clone();
+    let pushes = Arc::new(Pushes::default());
+    let _binding = db.instrumentation().bind(pushes.clone()).unwrap();
+    let running = p.launch(settings, || Ok(Default::default())).unwrap();
+    let mut h = running.handle();
+    ready(&mut h).await;
+    let monitor = h.monitoring().unwrap();
+    let mut held = monitor
+        .publication_probe()
+        .hold_next(PublicationPoint::SubmittingCore);
+    let client = monitor.clone();
+    let result = tokio::spawn(async move { client.single_transaction().await });
+    within(held.entered()).await.unwrap();
+    h.request_shutdown();
+    assert_eq!(
+        monitor.single_transaction().await,
+        Err(monitor::Error::Closed)
+    );
+    held.release().unwrap();
+    assert_eq!(within(result).await.unwrap(), Err(monitor::Error::Closed));
+    assert_eq!(pushes.0.load(Ordering::Relaxed), 0);
+    assert_eq!(monitor.status().publication_attempts, 0);
+    assert!(within(running.shutdown()).await.unwrap().status().joined);
+    assert!(monitor.status().publisher_joined && monitor.status().joined);
+    assert_eq!(monitor.status().failure, None);
+}
+
+#[tokio::test]
+async fn dropping_single_caller_does_not_cancel_receipt_or_leak_command_credit() {
+    let lab = Lab::new();
+    let (p, settings) = prepared_with_metrics(&lab, false, ownership_config(), false);
+    let running = p.launch(settings, || Ok(Default::default())).unwrap();
+    let mut h = running.handle();
+    ready(&mut h).await;
+    let monitor = h.monitoring().unwrap();
+    let mut held = monitor
+        .publication_probe()
+        .hold_next(PublicationPoint::BeforeReceipt);
+    let client = monitor.clone();
+    let caller = tokio::spawn(async move { client.single_transaction().await });
+    within(held.entered()).await.unwrap();
+    caller.abort();
+    assert!(caller.await.unwrap_err().is_cancelled());
+    assert_eq!(monitor.status().outstanding_commands, 1);
+    held.release().unwrap();
+    observed(&monitor, "abandoned caller receipt retained", |s| {
+        s.submitted == 1 && s.outstanding_commands == 0
+    })
+    .await;
+    assert_eq!(monitor.status().queued, 1);
+    within(monitor.single_transaction()).await.unwrap();
+    assert_eq!(monitor.status().submitted, 2);
+    assert!(within(running.shutdown()).await.unwrap().status().joined);
+}
+
+#[tokio::test]
+async fn due_periodic_and_fifo_singles_alternate_without_starvation() {
+    use std::{collections::VecDeque, future::Future, pin::Pin, task::Poll};
+    // Poll the retained real caller futures directly. Gate-established receipt
+    // completion, not task scheduling or elapsed time, determines readiness.
+    async fn still_pending<F: Future>(mut future: Pin<&mut F>) {
+        std::future::poll_fn(|cx| {
+            assert!(
+                future.as_mut().poll(cx).is_pending(),
+                "single completed out of turn"
+            );
+            Poll::Ready(())
+        })
+        .await;
+    }
+    async fn completed<F: Future>(mut future: Pin<&mut F>) -> F::Output {
+        std::future::poll_fn(|cx| match future.as_mut().poll(cx) {
+            Poll::Ready(value) => Poll::Ready(value),
+            Poll::Pending => panic!("gate-established completed single was not ready"),
+        })
+        .await
+    }
+
+    let lab = Lab::new();
+    let mut configuration = ownership_config();
+    configuration["publisher"]["interval"] = json!(0);
+    // The actual runtime launch resolves this zero interval through Settings;
+    // each real periodic completion then resolves it again through Policy.
+    // Seven unmined spends need an explicit fixture nonce ceiling above five.
+    let (p, settings) =
+        prepared_with_metrics_and_nonce_offset(&lab, false, configuration, false, Some(16));
+    let running = p.launch(settings, || Ok(Default::default())).unwrap();
+    let mut h = running.handle();
+    ready(&mut h).await;
+    let monitor = h.monitoring().unwrap();
+    let pool = h
+        .pow()
+        .unwrap()
+        .workers()
+        .unwrap()
+        .bindings()
+        .admission
+        .current()
+        .unwrap()
+        .client;
+    let policy = within(pool.policy_settings(1024).unwrap()).await.unwrap();
+    assert_eq!(policy.value.nonce_offset, 16.into());
+    drop(policy);
+    let probe = monitor.publication_probe().clone();
+    let mut held = probe.hold_next(PublicationPoint::BeforeAdmission);
+    let mut first = Box::pin(monitor.single_transaction());
+    still_pending(first.as_mut()).await;
+    within(held.entered()).await.unwrap();
+
+    let mut singles = VecDeque::new();
+    for _ in 0..3 {
+        let mut single = Box::pin(monitor.single_transaction());
+        still_pending(single.as_mut()).await;
+        singles.push_back(single);
+    }
+    monitor.start_publishing().unwrap();
+    observed(
+        &monitor,
+        "periodic intent enabled behind held single",
+        |s| s.publishing && s.outstanding_commands == 4,
+    )
+    .await;
+
+    let mut actual_order = Vec::new();
+    for nonce in 1..=6u64 {
+        let mut successor = probe.hold_next(PublicationPoint::BeforeAdmission);
+        held.release().unwrap();
+        within(successor.entered()).await.unwrap();
+        held = successor;
+        // The sole successor cannot start until this publication's receipt was
+        // joined, queued and replied. Exact nonce gaps identify real periodic
+        // spends while the FIFO single futures remain unresolved.
+        let hash = monitor.status().last_transaction.unwrap();
+        assert_eq!(monitor.status().submitted, nonce);
+        if nonce == 1 {
+            assert_eq!(completed(first.as_mut()).await.unwrap(), hash);
+        } else if nonce % 2 == 1 {
+            let mut single = singles.pop_front().unwrap();
+            assert_eq!(completed(single.as_mut()).await.unwrap(), hash);
+        }
+        for single in &mut singles {
+            still_pending(single.as_mut()).await;
+        }
+        let signed = within(pool.peek(16, None, None).unwrap()).await.unwrap();
+        assert_eq!(signed.len(), nonce as usize);
+        let transaction = signed.iter().find(|tx| tx.hash() == hash).unwrap();
+        let TransactionLeaf::Spend(spend) = transaction.transaction().leaf() else {
+            panic!("actual monitor self-spend");
+        };
+        assert_eq!(spend.nonce().to_u64().unwrap(), nonce);
+        assert!(!actual_order.contains(&hash));
+        actual_order.push(hash);
+    }
+    assert_eq!(singles.len(), 1);
+    // Stop is processed while the seventh job is held. It changes future
+    // periodic intent, while this already-dispatched FIFO Single still runs.
+    monitor.stop_publishing().unwrap();
+    observed(&monitor, "Stop fence before last single admission", |s| {
+        !s.publishing && s.outstanding_commands == 1
+    })
+    .await;
+    held.release().unwrap();
+    let last = within(singles.pop_front().unwrap()).await.unwrap();
+    observed(
+        &monitor,
+        "seven real completions and no future periodic job",
+        |s| s.submitted == 7 && s.outstanding_commands == 0 && !s.publication_in_flight,
+    )
+    .await;
+    let signed = within(pool.peek(16, None, None).unwrap()).await.unwrap();
+    assert_eq!(signed.len(), 7);
+    let transaction = signed.iter().find(|tx| tx.hash() == last).unwrap();
+    let TransactionLeaf::Spend(spend) = transaction.transaction().leaf() else {
+        panic!("actual final monitor self-spend");
+    };
+    assert_eq!(spend.nonce().to_u64().unwrap(), 7);
+    assert!(!actual_order.contains(&last));
+    assert_eq!(monitor.status().publication_attempts, 7);
+    assert!(within(running.shutdown()).await.unwrap().status().joined);
+    assert!(monitor.status().publisher_joined && monitor.status().joined);
+}

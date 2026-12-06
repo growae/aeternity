@@ -57,11 +57,19 @@ impl ObservationHold {
 // pool result, modify a signed transaction, or cancel an admitted receipt.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PublicationPoint {
+    BeforePreparation,
     BeforeAdmission,
     BeforeReceipt,
+    AfterReceipt,
+    BeforeCompletion,
+    SubmittingCore,
+    ObservingCore,
 }
 #[derive(Clone, Default)]
-pub struct PublicationProbe(Arc<Mutex<Option<(PublicationPoint, Gate)>>>);
+pub struct PublicationProbe(
+    Arc<Mutex<Option<(PublicationPoint, Gate)>>>,
+    Arc<Mutex<Option<PublicationPoint>>>,
+);
 impl PublicationProbe {
     pub fn hold_next(&self, point: PublicationPoint) -> ObservationHold {
         let (entered, waiting) = oneshot::channel();
@@ -100,6 +108,40 @@ impl PublicationProbe {
         if let Some(gate) = gate {
             let _ = gate.entered.send(());
             let _ = gate.release.recv_timeout(Duration::from_secs(30));
+        }
+    }
+}
+
+impl From<super::publisher_owner::Boundary> for PublicationPoint {
+    fn from(point: super::publisher_owner::Boundary) -> Self {
+        use super::publisher_owner::Boundary;
+        match point {
+            Boundary::BeforePreparation => Self::BeforePreparation,
+            Boundary::BeforeAdmission => Self::BeforeAdmission,
+            Boundary::BeforeReceipt => Self::BeforeReceipt,
+            Boundary::AfterReceipt => Self::AfterReceipt,
+            Boundary::BeforeCompletion => Self::BeforeCompletion,
+            Boundary::SubmittingCore => Self::SubmittingCore,
+            Boundary::ObservingCore => Self::ObservingCore,
+        }
+    }
+}
+impl PublicationProbe {
+    // Requests one real child panic at an explicit production phase boundary. It
+    // cannot alter a pool result, signed bytes, journal event or transaction.
+    pub fn exit_next(&self, point: PublicationPoint) {
+        assert!(
+            self.1.lock().unwrap().replace(point).is_none(),
+            "one pending child exit"
+        );
+    }
+    pub(super) fn take_exit(&self, point: PublicationPoint) -> bool {
+        let mut pending = self.1.lock().unwrap();
+        if *pending == Some(point) {
+            pending.take();
+            true
+        } else {
+            false
         }
     }
 }

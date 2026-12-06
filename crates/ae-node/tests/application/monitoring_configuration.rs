@@ -286,7 +286,7 @@ async fn monitoring_configuration_fee_retry_reads_new_amount_fee_ttl_and_miner_p
     let client = monitor.clone();
     let submitted = tokio::spawn(async move { client.single_transaction().await });
     within(held.entered()).await.unwrap();
-    // This signed candidate used the original 1e9 gas-price floor. Raising the
+    // This constructed candidate used the original 1e9 gas-price floor. Raising the
     // actual pool policy tenfold requires a real terminal fee rejection; no
     // test hook supplies or replaces the pool result.
     let retry_fee = 1_000_000_000_000_000u64;
@@ -341,5 +341,93 @@ async fn monitoring_configuration_interval_is_read_after_periodic_receipt_comple
     monitor.stop_publishing().unwrap();
     until(|| !monitor.status().publishing).await;
     assert_eq!(monitor.status().last_error, None);
+    stop(running).await;
+}
+
+#[cfg(feature = "test-support")]
+#[tokio::test]
+async fn monitoring_configuration_exhausts_five_real_fee_rejections_without_admission_or_replay() {
+    use ae_node::monitor::{Error, test_support::PublicationPoint};
+    use ae_sync::{
+        observe::{
+            registry::{Reading, Value, predefined},
+            reporter::Points,
+        },
+        routing::Part,
+    };
+    let lab = lab(false);
+    let mut config = lab.config();
+    config["monitoring"]["publisher"]["fee"] = json!(0);
+    lab.write("node.json", &config);
+    let running = launch(&stage(&lab).unwrap()).await;
+    let monitor = running.handle().monitoring().unwrap();
+    let db = running.storage().database();
+    let initial = db.view().unwrap().status();
+    // The application already owns the instrumentation feed. Read its actual
+    // policy counters without replacing or adding another listener.
+    let metrics = running.handle().metrics().unwrap();
+    let registry = metrics.registry().unwrap();
+    let point = Part::atom("value");
+    let points = Points::One(point.clone());
+    let counts = |rejected: u64, accepted: u64| {
+        for (suffix, value) in [("tx_pool.push.error", rejected), ("tx_pool.push", accepted)] {
+            assert_eq!(
+                registry
+                    .get_value(&predefined::name(suffix), &points)
+                    .unwrap(),
+                Reading::Values(vec![(point.clone(), Value::Integer(value.into()))])
+            );
+        }
+        assert_eq!(metrics.predefined().unwrap().info().rejected, 0);
+    };
+    let probe = monitor.publication_probe();
+    let mut held = Some(probe.hold_next(PublicationPoint::BeforeAdmission));
+    let client = monitor.clone();
+    let submitted = tokio::spawn(async move { client.single_transaction().await });
+    let mut gas_price = 1_000_000_000u64;
+    for attempt in 0..5 {
+        let mut current = held.take().unwrap();
+        within(current.entered()).await.unwrap();
+        counts(attempt, 0);
+        // Each already constructed candidate faces a new actual pool fee floor.
+        // The probe neither replaces its bytes nor supplies a rejection.
+        gas_price *= 10;
+        patch(
+            &running,
+            json!({"mining":{"min_miner_gas_price":gas_price}}),
+        );
+        if attempt < 4 {
+            held = Some(probe.hold_next(PublicationPoint::BeforeAdmission));
+        }
+        current.release().unwrap();
+    }
+    assert_eq!(
+        within(submitted).await.unwrap(),
+        Err(Error::MaximumFeeAdjustments)
+    );
+    counts(5, 0);
+    assert!(
+        within(pool(&running).peek(10, None, None).unwrap())
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    assert_eq!(db.view().unwrap().status(), initial);
+    let status = monitor.status();
+    assert_eq!((status.submitted, status.queued), (0, 0));
+    assert_eq!(status.last_error, Some(Error::MaximumFeeAdjustments));
+    // A later ordinary request remains usable and starts at the unspent nonce.
+    patch(
+        &running,
+        json!({
+            "mining":{"min_miner_gas_price":1_000_000_000u64},
+            "monitoring":{"publisher":{"fee":INITIAL_FEE}}
+        }),
+    );
+    let tx = publish(&running).await;
+    assert_eq!(tx.nonce(), &1.into());
+    counts(5, 1);
+    assert_eq!(monitor.status().submitted, 1);
+    assert_eq!(monitor.status().queued, 1);
     stop(running).await;
 }
