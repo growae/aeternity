@@ -13,6 +13,8 @@ use ae_vm_fate::diagnostic::{self, Style, Term};
 use serde_json::{Value, json};
 use std::borrow::Cow;
 
+mod channel;
+
 #[derive(Debug, Clone, Copy)]
 pub struct Limits {
     pub results: usize,
@@ -169,16 +171,19 @@ fn contract_exception<A, C>(
     }))
 }
 
-fn channel_exception<A, C>(failure: &batch::Failure<A, C>) -> Option<Term<'_>> {
+fn channel_exception<A, C>(
+    failure: &batch::Failure<A, C>,
+    limits: ae_vm_fate::Limits,
+) -> Result<Option<Term<'_>>, Error> {
     use ae_execution::channels::{Error as ChannelError, NativeFailure};
     let batch::Failure::Transaction(error) = failure else {
-        return None;
+        return Ok(None);
     };
     let transactions::Error::Channel(error) = error.as_ref() else {
-        return None;
+        return Ok(None);
     };
     let ChannelError::Native(error) = error.as_ref() else {
-        return None;
+        return Ok(None);
     };
     let atom = |s| Term::Atom(Cow::Borrowed(s));
     let reason = match error {
@@ -188,19 +193,22 @@ fn channel_exception<A, C>(failure: &batch::Failure<A, C>) -> Option<Term<'_>> {
             atom("badmatch"),
             Term::Tuple(vec![atom("error"), atom("no_such_subtree")]),
         ]),
+        NativeFailure::ForceProgressCatch(state) => {
+            Term::Tuple(vec![atom("badmatch"), channel::trees(state, limits)?])
+        }
         NativeFailure::ProofAccount {
             value: ae_trie::Value::Bytes(value),
             error:
                 ae_state::accounts::AccountError::Object(ae_codec::object::ObjectError::ExpectedList),
         } => {
-            let ae_codec::rlp::Rlp::Bytes(value) = ae_codec::rlp::decode(value).ok()? else {
-                return None;
+            let Ok(ae_codec::rlp::Rlp::Bytes(value)) = ae_codec::rlp::decode(value) else {
+                return Ok(None);
             };
             Term::Tuple(vec![atom("badmatch"), Term::Binary(Cow::Borrowed(value))])
         }
-        _ => return None,
+        _ => return Ok(None),
     };
-    Some(Term::Tuple(vec![atom("error"), reason]))
+    Ok(Some(Term::Tuple(vec![atom("error"), reason])))
 }
 
 pub fn reason<A, C>(
@@ -209,7 +217,7 @@ pub fn reason<A, C>(
 ) -> Result<String, Error> {
     let term = if failure.is_native() {
         contract_exception(failure, limits)?
-            .or_else(|| channel_exception(failure))
+            .or(channel_exception(failure, limits)?)
             .unwrap_or(Term::Atom(Cow::Borrowed("crash")))
     } else {
         match failure {

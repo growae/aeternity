@@ -232,10 +232,11 @@ async fn compare_state(corpus: &'static J) -> usize {
                 if !native["caught_state"].is_string() {
                     continue;
                 }
-                // A native badmatch can dump the entire Erlang trie/cache
-                // representation. Verify the exact semantic exception state;
-                // Rust retains its generic wire diagnostic for this internal
-                // representation, rather than claiming byte-identical text.
+                // The older native fixture passes builder-owned transaction
+                // records directly, retaining cache history that is absent
+                // from canonical wire bytes. Compare the independently captured
+                // original wire-decoded response, and preserve the older exact
+                // semantic caught-state check as well.
                 let output = core_output(row, &core_view, &corpus["profile"]);
                 let Err(ae_execution::transactions::batch::Failure::Transaction(error)) =
                     &output.results[index].result
@@ -252,7 +253,23 @@ async fn compare_state(corpus: &'static J) -> usize {
                     panic!("{error:?}")
                 };
                 assert_eq!(*state, bytes(&native["caught_state"]), "{}", row["input"]);
-                expected["results"][index]["reason"] = "Internal error:\n  crash\n".into();
+                let wire = FORCE_WIRE["cases"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .find(|wire| wire["input"] == row["input"])
+                    .expect("native canonical-wire force-progress case");
+                assert_eq!(wire["transactions"], row["transactions"]);
+                assert_eq!(wire["caught_state"], native["caught_state"]);
+                assert_eq!(
+                    dry_run::response::reason(
+                        output.results[index].result.as_ref().unwrap_err(),
+                        Default::default()
+                    )
+                    .unwrap(),
+                    wire["formatted_reason"]
+                );
+                expected = wire["dry_run"].clone();
             }
             assert_eq!(result.body, expected, "{}", row["input"]);
             result.roots
@@ -302,3 +319,11 @@ async fn unilateral_channel_replay_matches_proofs_force_progress_and_nested_auth
 async fn unilateral_channel_replay_preserves_failures_vm_receipts_and_ordered_state_changes() {
     assert_eq!(compare_state(&CHANNELS).await, 1792);
 }
+
+static FORCE_WIRE: LazyLock<J> = LazyLock::new(|| {
+    let packed: J = serde_json::from_str(include_str!(
+        "../fixtures/erlang_force_progress_wire_diagnostics.json"
+    ))
+    .unwrap();
+    unpack(&packed["root"], packed["values"].as_array().unwrap())
+});
