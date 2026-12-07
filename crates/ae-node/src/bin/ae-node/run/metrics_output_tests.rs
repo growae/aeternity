@@ -174,10 +174,8 @@ async fn release_metrics_binding_keeps_registry_and_statsd_through_committed_rej
     logging::bind(&launch, &mut prepared).unwrap();
     let mut running = prepared.launch().unwrap();
     within(running.start_http()).await.unwrap();
-    let mut active = Active {
-        running: Some(running),
-        admin: None,
-    };
+    let mut active = Active::new(running);
+    active.accepted(&launch);
     let mut owner = control::Owner::new();
     owner.ready().unwrap();
     let progress = Progress::default();

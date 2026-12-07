@@ -28,6 +28,7 @@ pub(crate) struct Information {
     pub network: ae_protocol::NetworkProfile,
     pub channel_services: crate::channels::application::Handle,
     pub monitoring: Option<crate::monitor::Handle>,
+    pub monitoring_log: Option<crate::operational_log::Handle>,
     pub development: Option<crate::dev_mode::Handle>,
     pub channel_registry: Arc<crate::channels::registry::Hub>,
     pub channel_authentication: Arc<crate::channels::authentication::Bound>,
@@ -114,6 +115,7 @@ pub struct Prepared(
     Option<observe::statsd::Settings>,
     Option<crate::configuration::updates::Client>,
     Option<crate::dev_mode::Config>,
+    Option<crate::operational_log::Handle>,
 );
 impl Prepared {
     // Optional application composition is explicit for embedded core runtimes.
@@ -145,6 +147,11 @@ impl Prepared {
         if let Some(config) = &mut self.3 {
             config.logging(logging);
         }
+    }
+    // An embedded runtime may share an existing output owner. This handle
+    // never owns a logger thread or changes metric reporting policy.
+    pub fn configure_monitor_logging(&mut self, logging: Option<crate::operational_log::Handle>) {
+        self.4 = logging;
     }
     pub(crate) fn retain_http_configuration(
         &mut self,
@@ -185,7 +192,7 @@ impl Prepared {
                     )
                 });
                 configured_pow::Prepared::try_new(open, rules, p.importer, p.snapshots)
-                    .map(|p| Self(PreparedInner::Pow(Box::new(p)), None, None, None))
+                    .map(|p| Self(PreparedInner::Pow(Box::new(p)), None, None, None, None))
                     .map_err(|f| {
                         Box::new(PrepareFailure {
                             error: PrepareError::Pow(f.error),
@@ -194,7 +201,15 @@ impl Prepared {
                     })
             }
             Family::Hyperchain => hc::Prepared::new(open, config.hyperchain)
-                .map(|p| Self(PreparedInner::Hyperchain(Box::new(p)), None, None, None))
+                .map(|p| {
+                    Self(
+                        PreparedInner::Hyperchain(Box::new(p)),
+                        None,
+                        None,
+                        None,
+                        None,
+                    )
+                })
                 .map_err(|f| {
                     Box::new(PrepareFailure {
                         error: PrepareError::Hyperchain(f.error),
@@ -486,6 +501,9 @@ impl Handle {
     }
     pub fn development_emitter(&self) -> Option<crate::dev_mode::Handle> {
         self.information.development.clone()
+    }
+    pub(crate) fn monitoring_log(&self) -> Option<crate::operational_log::Handle> {
+        self.information.monitoring_log.clone()
     }
     pub fn monitoring(&self) -> Option<crate::monitor::Handle> {
         self.information.monitoring.clone()

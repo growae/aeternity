@@ -5,6 +5,38 @@ use tokio::task::JoinHandle;
 pub(super) struct Active {
     pub running: Option<application::Running>,
     pub admin: Option<admin::Server>,
+    // A release application lifetime survives temporary worker replacement.
+    // Neither a prepared candidate nor a detached/unjoined owner can end it.
+    development: bool,
+    runtime_joined: bool,
+}
+impl Active {
+    pub fn new(running: application::Running) -> Self {
+        Self {
+            running: Some(running),
+            admin: None,
+            development: false,
+            runtime_joined: false,
+        }
+    }
+    pub fn accepted(&mut self, launch: &Launch) {
+        let development = self.running.as_ref().unwrap().handle().mode()
+            == ae_node::configuration::resolution::ApplicationMode::Development;
+        if !development {
+            self.stop_development(launch);
+        }
+        self.development = development;
+    }
+    fn stop_development(&mut self, launch: &Launch) {
+        if std::mem::take(&mut self.development) {
+            // Native aedevmode_app:stop, not aedevmode_emitter:terminate.
+            logging::event(
+                launch,
+                ae_node::operational_log::Level::Info,
+                "Stopping aedevmode_app",
+            );
+        }
+    }
 }
 pub(super) struct Transition<'a, F> {
     pub launch: &'a Launch,
@@ -52,6 +84,15 @@ impl<F: Future<Output = ()>> Transition<'_, F> {
         }
     }
     pub async fn stop(&mut self, active: &mut Active, failed: bool) -> Result<bool> {
+        let result = self.stop_services(active, failed).await;
+        if active.runtime_joined {
+            active.stop_development(self.launch);
+        }
+        result
+    }
+    // A replacement joins services without ending the accepted application.
+    // A later commit or final stop owns that logical lifetime disposition.
+    async fn stop_services(&mut self, active: &mut Active, failed: bool) -> Result<bool> {
         let Some(running) = active.running.take() else {
             return Ok(false);
         };
@@ -80,8 +121,11 @@ impl<F: Future<Output = ()>> Transition<'_, F> {
             }
         }
         let exit = exit?;
-        admin_result?;
         let status = exit.status();
+        // Preserve a real runtime join even if later reporting/admin I/O fails.
+        // A failed or cancelled join never sets this fact optimistically.
+        active.runtime_joined = status.joined;
+        admin_result?;
         logging::event(
             self.launch,
             if failed || status.failure.is_some() {
@@ -125,6 +169,9 @@ impl<F: Future<Output = ()>> Transition<'_, F> {
             .as_deref()
             .map(admin::Listener::bind)
             .transpose()?;
+        // Launch may partially prepare owned workers before returning an error.
+        // Do not retain an earlier generation's join fact across that attempt.
+        active.runtime_joined = false;
         active.running = Some(prepared.launch()?);
         let running = active.running.as_mut().unwrap();
         let listeners = tokio::select! { biased;
@@ -229,7 +276,7 @@ impl<F: Future<Output = ()>> Transition<'_, F> {
             }
         };
         self.owner.reloading(false);
-        if self.stop(active, false).await? {
+        if self.stop_services(active, false).await? {
             return Err("active runtime failed during reload teardown".into());
         }
         if self.owner.is_stopping() {
@@ -252,6 +299,9 @@ impl<F: Future<Output = ()>> Transition<'_, F> {
             Ok(true) => {
                 *previous = candidate;
                 configuration.commit()?;
+                // Candidate readiness alone cannot stop/start the application.
+                // The outgoing logger policy owns the stop event at commit.
+                active.accepted(self.launch);
                 if let Some(log) = self.launch.logging.get() {
                     log.configure(log_settings)?;
                 }
@@ -274,7 +324,7 @@ impl<F: Future<Output = ()>> Transition<'_, F> {
                     ae_node::operational_log::Level::Error,
                     "reload activation failed",
                 );
-                self.stop(active, true).await?;
+                self.stop_services(active, true).await?;
                 if self.owner.is_stopping() {
                     return Ok(false);
                 }

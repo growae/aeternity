@@ -186,10 +186,7 @@ async fn generation<F: Future<Output = ()>>(
     let mut prepared = plan.clone().open()?;
     logging::bind(launch, &mut prepared)?;
     let identity = prepared.configured().chain().identity().clone();
-    let mut active = Active {
-        running: Some(prepared.launch()?),
-        admin: None,
-    };
+    let mut active = Active::new(prepared.launch()?);
     let mut handle = active.running.as_ref().unwrap().handle();
     let mut requested = None;
     let started = tokio::select! {
@@ -203,6 +200,9 @@ async fn generation<F: Future<Output = ()>>(
         None => (),
         Some(Err(error)) => failure = Some(Box::new(error)),
         Some(Ok(listeners)) => {
+            // Initial start_http activates the owned application publication.
+            // Reload candidates instead become accepted only at true commit.
+            active.accepted(launch);
             active.admin = listener.take().map(|l| {
                 l.start_configured(
                     handle.clone(),

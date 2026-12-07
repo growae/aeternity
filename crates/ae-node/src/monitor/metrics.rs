@@ -1,3 +1,4 @@
+use crate::operational_log::{Handle, Level, Sink};
 use ae_sync::{
     observe::registry::{self, Kind, Value},
     routing::{Name, Part},
@@ -7,6 +8,7 @@ use num_bigint::BigInt;
 #[derive(Default)]
 pub(super) struct Metrics {
     client: Option<registry::Client>,
+    logging: Option<Handle>,
     pub errors: u64,
 }
 fn name(suffix: &str) -> Name {
@@ -17,9 +19,13 @@ fn name(suffix: &str) -> Name {
         .collect()
 }
 impl Metrics {
-    pub fn install(client: Option<registry::Client>) -> Self {
-        let mut out = Self { client, errors: 0 };
-        if let Some(c) = &out.client {
+    pub fn install(client: Option<registry::Client>, logging: Option<Handle>) -> Self {
+        let mut out = Self {
+            client,
+            logging,
+            errors: 0,
+        };
+        if let Some(c) = out.client.clone() {
             for (suffix, kind) in [
                 ("forks.micro.count", Kind::Counter),
                 ("chain.top.difficulty", Kind::Gauge),
@@ -31,11 +37,11 @@ impl Metrics {
                 ("publisher.post_tx.nonce_too_low", Kind::Counter),
                 ("publisher.post_tx.nonce_too_high", Kind::Counter),
             ] {
-                if c.ensure(&name(suffix), kind, true)
+                if let Err(error) = c
+                    .ensure(&name(suffix), kind, true)
                     .and_then(|t| t.blocking_wait())
-                    .is_err()
                 {
-                    out.errors += 1;
+                    out.failure("create", suffix, error);
                 }
             }
             for (suffix, span) in [
@@ -59,22 +65,45 @@ impl Metrics {
                 if span > 0 {
                     options.config.time_span_ms = span;
                 }
-                if c.ensure_histogram(&name(suffix), &options)
+                if let Err(error) = c
+                    .ensure_histogram(&name(suffix), &options)
                     .and_then(|t| t.blocking_wait())
-                    .is_err()
                 {
-                    out.errors += 1;
+                    out.failure("create", suffix, error);
                 }
             }
         }
         out
     }
     pub fn value(&mut self, suffix: &str, value: impl Into<BigInt>) {
-        if self.client.as_ref().is_some_and(|c| {
-            c.update(&name(suffix), &Value::Integer(value.into()))
-                .is_err()
-        }) {
-            self.errors = self.errors.saturating_add(1);
+        if let Some(error) = self
+            .client
+            .as_ref()
+            .and_then(|c| c.update(&name(suffix), &Value::Integer(value.into())).err())
+        {
+            self.failure("update", suffix, error);
         }
     }
 }
+
+impl Metrics {
+    fn failure(&mut self, action: &str, suffix: &str, error: registry::Error) {
+        self.errors = self.errors.saturating_add(1);
+        if let Some(log) = &self.logging {
+            // aemon_metrics:log_error returns ok even when metric work failed.
+            // Keep that best-effort boundary: no output I/O or log admission
+            // error may replay or interrupt metric/chain/publication work.
+            // These names/actions are fixed monitor call sites, not payloads.
+            let _ = log.record(
+                Sink::General,
+                Level::Error,
+                &format!(
+                    "Monitoring metric {action} failed: ae.epoch.aemon.{suffix}; error = {error:?}"
+                ),
+            );
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests;

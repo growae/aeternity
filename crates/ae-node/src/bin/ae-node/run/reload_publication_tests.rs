@@ -283,10 +283,8 @@ async fn operational_logging_policy_is_published_after_real_reload_and_preserved
     assert_eq!(root, fixture.0.join("./log"));
     let mut running = plan.clone().open().unwrap().launch().unwrap();
     within(running.start_http()).await.unwrap();
-    let mut active = Active {
-        running: Some(running),
-        admin: None,
-    };
+    let mut active = Active::new(running);
+    active.accepted(&launch);
     let mut owner = control::Owner::new();
     owner.ready().unwrap();
     let progress = Progress::default();
@@ -404,3 +402,6 @@ mod metrics_output;
 
 #[path = "development_logging_tests.rs"]
 mod development_logging;
+
+#[path = "development_stop_tests.rs"]
+mod development_stop;

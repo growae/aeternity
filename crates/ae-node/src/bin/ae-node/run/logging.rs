@@ -33,6 +33,7 @@ pub(super) fn check(launch: &Launch, settings: &Settings) -> std::result::Result
 pub(super) fn bind(launch: &Launch, prepared: &mut application::Prepared) -> Result<()> {
     if let Some(log) = launch.logging.get() {
         prepared.configure_development_logging(Some(log.clone()));
+        prepared.configure_monitor_logging(Some(log.clone()));
         prepared.configure_metrics_output(Some(Box::new(log.metrics_output())))?;
     }
     Ok(())

@@ -543,6 +543,7 @@ impl Engine {
                     if !initialized {
                         self.metrics = metrics::Metrics::install(
                             self.parent.metrics().and_then(|c| c.registry()),
+                            self.parent.monitoring_log(),
                         );
                         initialized = true;
                     }

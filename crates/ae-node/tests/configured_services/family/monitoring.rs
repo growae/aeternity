@@ -498,3 +498,6 @@ mod ownership;
 #[cfg(feature = "test-support")]
 #[path = "monitor_observation.rs"]
 mod observation_retry;
+
+#[path = "monitoring/logging.rs"]
+mod logging;

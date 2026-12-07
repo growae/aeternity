@@ -90,6 +90,7 @@ impl Publisher {
                         database,
                         metrics: metrics::Metrics::install(
                             parent.metrics().and_then(|c| c.registry()),
+                            parent.monitoring_log(),
                         ),
                         parent,
                         state,

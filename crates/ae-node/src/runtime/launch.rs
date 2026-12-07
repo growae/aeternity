@@ -145,6 +145,7 @@ impl Prepared {
             }
         };
         let metrics_config = self.1.clone();
+        let monitoring_log = self.4.clone();
         let mut channel_services = match self.configured().dry_run().channel_services() {
             Ok(owner) => owner,
             Err(error) => {
@@ -158,6 +159,7 @@ impl Prepared {
         channel_services.set_configuration(self.2.clone());
         let information = Arc::new(Information {
             monitoring: monitoring.as_ref().map(crate::monitor::Owner::handle),
+            monitoring_log: monitoring_log.clone(),
             development: development.as_ref().map(crate::dev_mode::Owner::handle),
             network: self.configured().chain().settings().profile().clone(),
             channel_services: channel_services.handle(),
@@ -251,6 +253,7 @@ impl Prepared {
                                 metrics_config,
                                 self.2,
                                 development_config,
+                                monitoring_log,
                             ),
                             settings: Settings::Cuckoo(s),
                         }));
@@ -268,6 +271,7 @@ impl Prepared {
                                 metrics_config,
                                 self.2,
                                 development_config,
+                                monitoring_log,
                             ),
                             settings: Settings::OnDemandAutomatic(s),
                         }));
@@ -285,6 +289,7 @@ impl Prepared {
                                 metrics_config,
                                 self.2,
                                 development_config,
+                                monitoring_log,
                             ),
                             settings: Settings::OnDemand(s),
                         }));
@@ -329,6 +334,7 @@ impl Prepared {
                                 metrics_config,
                                 self.2,
                                 development_config,
+                                monitoring_log,
                             ),
                             settings: Settings::Hyperchain(Box::new(Hyperchain {
                                 config,
