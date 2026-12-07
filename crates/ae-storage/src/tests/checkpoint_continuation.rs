@@ -10,6 +10,7 @@ mod aevm;
 mod continuation;
 mod execution;
 mod oracle;
+mod roma_4714;
 mod seed;
 
 const ANCHOR_HEIGHT: u64 = 4051;

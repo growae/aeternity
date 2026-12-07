@@ -379,12 +379,20 @@ impl Checked {
             }
             .encode(),
         );
-        let entry_limit = if layout.height == 4188 {
+        let entry_limit = if matches!(layout.height, 4188 | 4214) {
             // At most six metadata/index entries per declared block, two per
             // signed transaction, and three Patricia nodes per raw leaf plus
             // fixed tree/status/event overhead. This is input-derived, not
             // an allowance inferred from the resulting writes map.
-            6 * (259 + layout.microblocks) + 2 * 3095 + 3 * layout.counts.iter().sum::<usize>() + 16
+            let transactions = match layout.height {
+                4188 => 3095,
+                4214 => 3100,
+                _ => unreachable!(),
+            };
+            6 * (259 + layout.microblocks)
+                + 2 * transactions
+                + 3 * layout.counts.iter().sum::<usize>()
+                + 16
         } else {
             10_000
         };
@@ -783,10 +791,43 @@ fn context_call_gas(row: &J, prior: &BTreeMap<Hash256, &J>) -> Unsigned {
 
 impl Checked {
     pub(super) fn fixture_4188() -> Self {
-        let captured = checked_json(
-            include_str!("../../../tests/fixtures/mainnet_checkpoint_4188.json"),
-            "1e867456902aa9b159c7235b01856313ad9bd75730b3bc25de6f5855cfced4b8",
-        );
+        Self::fixture_post_aevm(4188)
+    }
+
+    pub(super) fn fixture_4214() -> Self {
+        Self::fixture_post_aevm(4214)
+    }
+
+    // Only these two fixed proof-backed test anchors are accepted.
+    fn fixture_post_aevm(height: u64) -> Self {
+        let (microblocks, transactions, anchor_fee, counts, anchor_hash) = match height {
+            4188 => (
+                821,
+                3095,
+                1_655_953u64,
+                [918, 0, 1, 4, 3, 1, 7, 2],
+                "b97b500cbaea6928b3f90d96acf8dc0e367ad0ffc7d9b1bc1ac1dd537a9905da",
+            ),
+            4214 => (
+                826,
+                3100,
+                20_000u64,
+                [918, 0, 1, 4, 4, 2, 10, 4],
+                "d39cb156a23e1b9afe312539d81a5e865d4d21d11d11a8bd5d438d16e4d4a67f",
+            ),
+            _ => panic!("unsupported fixed checkpoint"),
+        };
+        let captured = if height == 4214 {
+            checked_json(
+                include_str!("../../../tests/fixtures/mainnet_checkpoint_4214.json"),
+                "eac8575ae5493401a5e66466766efb79e9724c189302bafe380e5244467215d0",
+            )
+        } else {
+            checked_json(
+                include_str!("../../../tests/fixtures/mainnet_checkpoint_4188.json"),
+                "1e867456902aa9b159c7235b01856313ad9bd75730b3bc25de6f5855cfced4b8",
+            )
+        };
         assert_eq!(
             captured["source_commit"],
             "fa2a6d714e7f94c5edb508f9e04dc27b491968c6"
@@ -795,12 +836,15 @@ impl Checked {
         let raw = &captured["raw"];
         assert_eq!(context["network"], "ae_mainnet");
         assert_eq!(raw["network"], "ae_mainnet");
-        assert_eq!(context["selected_key_floor"], 3932);
-        assert_eq!(context["selected_key_ceiling"], 4188);
-        assert_eq!(context["state_floor"], 4188);
-        assert_eq!(context["records_including_genesis_and_boundary"], 1080);
-        assert_eq!(context["context_microblocks"], 821);
-        assert_eq!(context["context_transactions"], 3095);
+        assert_eq!(context["selected_key_floor"], height - 256);
+        assert_eq!(context["selected_key_ceiling"], height);
+        assert_eq!(context["state_floor"], height);
+        assert_eq!(
+            context["records_including_genesis_and_boundary"],
+            259 + microblocks
+        );
+        assert_eq!(context["context_microblocks"], microblocks);
+        assert_eq!(context["context_transactions"], transactions);
         assert_eq!(context["historical_state_nodes_materialized"], false);
         // This fixed golden proof composes the independently tested earlier
         // continuation. It is not a general checkpoint-authentication scheme,
@@ -811,10 +855,20 @@ impl Checked {
         );
         assert_eq!(prior["source_commit"], captured["source_commit"]);
         assert_eq!(prior["network"], context["network"]);
-        assert_eq!(raw["trees"], prior["final_trees"]);
-        let prior_rows = prior["rows"].as_array().unwrap();
-        assert_eq!(prior_rows.len(), 619);
-        let anchor = prior_rows.last().unwrap();
+        let oracle_prior = (height == 4214).then(|| {
+            checked_json(
+                include_str!("../../../tests/fixtures/mainnet_checkpoint_oracles.json"),
+                "4043855e056a8149d086180f5d6c959ee781f75764fea3900660b2c5ff2b97f6",
+            )
+        });
+        let anchor_proof = oracle_prior.as_ref().unwrap_or(&prior);
+        assert_eq!(anchor_proof["source_commit"], captured["source_commit"]);
+        assert_eq!(anchor_proof["network"], context["network"]);
+        assert_eq!(raw["trees"], anchor_proof["final_trees"]);
+        assert_eq!(prior["rows"].as_array().unwrap().len(), 619);
+        let anchor_rows = anchor_proof["rows"].as_array().unwrap();
+        assert_eq!(anchor_rows.len(), if height == 4214 { 31 } else { 619 });
+        let anchor = anchor_rows.last().unwrap();
         for field in [
             "block",
             "hash",
@@ -832,10 +886,30 @@ impl Checked {
         let genesis = genesis::header(Network::Mainnet).unwrap();
         let genesis_hash = genesis.hash().unwrap();
         assert_eq!(block(&context["genesis_reference"]).header(), genesis);
-        let call_rows: BTreeMap<_, _> = std::iter::once(&prior["anchor"])
-            .chain(prior_rows)
-            .map(|row| (hash(&row["hash"]), row))
-            .collect();
+        let mut call_rows: BTreeMap<Hash256, &J> = BTreeMap::new();
+        for proof in std::iter::once(&prior).chain(oracle_prior.iter()) {
+            for row in std::iter::once(&proof["anchor"]).chain(proof["rows"].as_array().unwrap()) {
+                if let Some(previous) = call_rows.insert(hash(&row["hash"]), row) {
+                    // The oracle anchor is the same actual closing 4188 row.
+                    for field in [
+                        "block",
+                        "hash",
+                        "height",
+                        "kind",
+                        "roots",
+                        "state",
+                        "cumulative_work",
+                        "fees",
+                        "fraud",
+                        "single_branch_fork_id",
+                        "calls",
+                    ] {
+                        assert_eq!(previous[field], row[field], "overlapping proof {field}");
+                    }
+                }
+            }
+        }
+        assert_eq!(call_rows.len(), if height == 4214 { 651 } else { 620 });
         let mut previous_gas = Unsigned::from(0u64);
         let mut total_context_gas = Unsigned::from(0u64);
         let mut original = BTreeMap::new();
@@ -870,13 +944,13 @@ impl Checked {
                 if matches!(previous, Block::Key(_)) {
                     fees = 0.into();
                 }
-                let height = previous.header().common().height;
+                let previous_height = previous.header().common().height;
                 match &block {
-                    Block::Key(key) => assert_eq!(key.common.height, height + 1),
-                    Block::Micro(micro) => assert_eq!(micro.header.common.height, height),
+                    Block::Key(key) => assert_eq!(key.common.height, previous_height + 1),
+                    Block::Micro(micro) => assert_eq!(micro.header.common.height, previous_height),
                 }
             } else {
-                assert_eq!(block.header().common().height, 3931);
+                assert_eq!(block.header().common().height, height - 257);
                 assert!(matches!(block, Block::Key(_)));
                 // Absolute boundary work is a pinned previous proof result;
                 // only increments inside the declared window are recomputed.
@@ -908,6 +982,8 @@ impl Checked {
                             ae_tx::TransactionKind::OracleRegister => "register",
                             ae_tx::TransactionKind::OracleExtend => "extend",
                             ae_tx::TransactionKind::ContractCreate => "create",
+                            ae_tx::TransactionKind::OracleQuery if height == 4214 => "query",
+                            ae_tx::TransactionKind::OracleResponse if height == 4214 => "response",
                             kind => panic!("unexpected context transaction: {kind:?}"),
                         };
                         *kinds.entry(kind).or_insert(0usize) += 1;
@@ -939,21 +1015,24 @@ impl Checked {
             total_context_gas = total_context_gas.add(&previous_gas);
             previous = Some(block);
         }
-        assert_eq!((micro_count, tx_count), (821, 3095));
+        assert_eq!((micro_count, tx_count), (microblocks, transactions));
         assert_eq!(total_context_gas, 193.into());
-        assert_eq!(fees, 1_655_953.into());
-        assert_eq!(
-            kinds,
-            BTreeMap::from([
-                ("spend", 3089),
-                ("preclaim", 1),
-                ("claim", 1),
-                ("update", 1),
-                ("register", 1),
-                ("extend", 1),
-                ("create", 1),
-            ])
-        );
+        assert_eq!(fees, anchor_fee.into());
+        let mut expected_kinds = BTreeMap::from([
+            ("spend", 3089),
+            ("preclaim", 1),
+            ("claim", 1),
+            ("update", 1),
+            ("register", 1),
+            ("extend", 1),
+            ("create", 1),
+        ]);
+        if height == 4214 {
+            for kind in ["preclaim", "claim", "update", "query", "response"] {
+                *expected_kinds.entry(kind).or_default() += 1;
+            }
+        }
+        assert_eq!(kinds, expected_kinds);
         let row = &context["genesis_reference"];
         let Block::Key(key) = block(row) else {
             panic!("genesis key")
@@ -975,10 +1054,10 @@ impl Checked {
                 )
                 .is_none()
         );
-        assert_eq!(original.len(), 1080);
-        // All 620 previous proof rows are already in these 1080 records. They
-        // do not count as extra declared blocks or repeated state execution.
-        for row in std::iter::once(&prior["anchor"]).chain(prior_rows) {
+        assert_eq!(original.len(), 259 + microblocks);
+        // Every distinct prior proof row is already in the declared context.
+        // Shared 4188 is deduplicated, without reparsing the genesis prefix.
+        for row in call_rows.values() {
             let expected = &original[&hash(&row["hash"])].row;
             for field in [
                 "block",
@@ -1001,10 +1080,10 @@ impl Checked {
             raw.clone(),
             original,
             Layout {
-                height: 4188,
-                hash: "b97b500cbaea6928b3f90d96acf8dc0e367ad0ffc7d9b1bc1ac1dd537a9905da",
-                counts: [918, 0, 1, 4, 3, 1, 7, 2],
-                microblocks: 821,
+                height,
+                hash: anchor_hash,
+                counts,
+                microblocks,
             },
             unsupported,
         )
