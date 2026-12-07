@@ -9,6 +9,7 @@ use std::collections::BTreeMap;
 mod aevm;
 mod continuation;
 mod execution;
+mod oracle;
 mod seed;
 
 const ANCHOR_HEIGHT: u64 = 4051;

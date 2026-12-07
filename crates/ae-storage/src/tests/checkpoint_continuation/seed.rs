@@ -379,7 +379,16 @@ impl Checked {
             }
             .encode(),
         );
-        assert!(writes.len() < 10_000);
+        let entry_limit = if layout.height == 4188 {
+            // At most six metadata/index entries per declared block, two per
+            // signed transaction, and three Patricia nodes per raw leaf plus
+            // fixed tree/status/event overhead. This is input-derived, not
+            // an allowance inferred from the resulting writes map.
+            6 * (259 + layout.microblocks) + 2 * 3095 + 3 * layout.counts.iter().sum::<usize>() + 16
+        } else {
+            10_000
+        };
+        assert!(writes.len() < entry_limit);
         assert!(writes.iter().map(|(k, v)| k.len() + v.len()).sum::<usize>() < 16 * 1024 * 1024);
         Self {
             identity,
@@ -747,6 +756,255 @@ impl Checked {
                 hash: "b323b1ce9b4b0a0887d01efe24a5cdaa8ffb68cc17ddc1a7035536117073561c",
                 counts: [914, 0, 1, 0, 3, 0, 7, 0],
                 microblocks: 258,
+            },
+            unsupported,
+        )
+    }
+}
+
+// The only nonempty context calls tree is authenticated by the independently
+// executed4187 constructor fixture. Rebuild its exact trie and use production
+// key-transition gas accounting; never write these old nodes into the seed DB.
+fn context_call_gas(row: &J, prior: &BTreeMap<Hash256, &J>) -> Unsigned {
+    let expected = roots(row).state.calls;
+    let Some(source) = prior.get(&hash(&row["hash"])) else {
+        assert!(expected.is_none());
+        return 0.into();
+    };
+    let mut tree = Trie::<MemoryStore>::default();
+    for (key, value) in super::continuation::pairs(&source["calls"]) {
+        tree.put(&Nibbles::from_bytes(&key), Value::Bytes(value))
+            .unwrap();
+    }
+    assert_eq!(tree.root_hash(), expected);
+    let calls = ae_state::calls::Calls::from_root(expected, tree.store().clone()).unwrap();
+    ae_chain::key::gas_fees(&calls, 1).unwrap()
+}
+
+impl Checked {
+    pub(super) fn fixture_4188() -> Self {
+        let captured = checked_json(
+            include_str!("../../../tests/fixtures/mainnet_checkpoint_4188.json"),
+            "1e867456902aa9b159c7235b01856313ad9bd75730b3bc25de6f5855cfced4b8",
+        );
+        assert_eq!(
+            captured["source_commit"],
+            "fa2a6d714e7f94c5edb508f9e04dc27b491968c6"
+        );
+        let context = &captured["context"];
+        let raw = &captured["raw"];
+        assert_eq!(context["network"], "ae_mainnet");
+        assert_eq!(raw["network"], "ae_mainnet");
+        assert_eq!(context["selected_key_floor"], 3932);
+        assert_eq!(context["selected_key_ceiling"], 4188);
+        assert_eq!(context["state_floor"], 4188);
+        assert_eq!(context["records_including_genesis_and_boundary"], 1080);
+        assert_eq!(context["context_microblocks"], 821);
+        assert_eq!(context["context_transactions"], 3095);
+        assert_eq!(context["historical_state_nodes_materialized"], false);
+        // This fixed golden proof composes the independently tested earlier
+        // continuation. It is not a general checkpoint-authentication scheme,
+        // and does not parse or execute the whole genesis prefix again.
+        let prior = checked_json(
+            include_str!("../../../tests/fixtures/mainnet_checkpoint_aevm.json"),
+            "55c063c196b90986a4411806e26e71dc5da657eb86a3a3e1b934c58fcbe1a14c",
+        );
+        assert_eq!(prior["source_commit"], captured["source_commit"]);
+        assert_eq!(prior["network"], context["network"]);
+        assert_eq!(raw["trees"], prior["final_trees"]);
+        let prior_rows = prior["rows"].as_array().unwrap();
+        assert_eq!(prior_rows.len(), 619);
+        let anchor = prior_rows.last().unwrap();
+        for field in [
+            "block",
+            "hash",
+            "height",
+            "kind",
+            "roots",
+            "state",
+            "cumulative_work",
+            "fees",
+            "fraud",
+            "single_branch_fork_id",
+        ] {
+            assert_eq!(context["anchor"][field], anchor[field], "anchor {field}");
+        }
+        let genesis = genesis::header(Network::Mainnet).unwrap();
+        let genesis_hash = genesis.hash().unwrap();
+        assert_eq!(block(&context["genesis_reference"]).header(), genesis);
+        let call_rows: BTreeMap<_, _> = std::iter::once(&prior["anchor"])
+            .chain(prior_rows)
+            .map(|row| (hash(&row["hash"]), row))
+            .collect();
+        let mut previous_gas = Unsigned::from(0u64);
+        let mut total_context_gas = Unsigned::from(0u64);
+        let mut original = BTreeMap::new();
+        let mut previous: Option<Block> = None;
+        let mut work = number(&context["lower_boundary_previous_block"]["cumulative_work"]);
+        let mut fees = number(&context["lower_boundary_previous_block"]["fees"]);
+        let mut leader = hash(&context["lower_boundary_previous_block"]["hash"]);
+        let mut tx_count = 0;
+        let mut kinds = BTreeMap::new();
+        let mut micro_count = 0;
+        for row in std::iter::once(&context["lower_boundary_previous_block"])
+            .chain(context["records"].as_array().unwrap())
+        {
+            let block = block(row);
+            let h = block.hash().unwrap();
+            let node_work = match &block {
+                Block::Key(key) => Target(key.target).difficulty().unwrap(),
+                Block::Micro(micro) => {
+                    assert!(micro.proof.is_none());
+                    0.into()
+                }
+            };
+            if let Some(previous) = previous.as_ref() {
+                assert_eq!(
+                    block.header().common().previous_hash,
+                    previous.hash().unwrap().0
+                );
+                assert_eq!(block.header().common().previous_key_hash, leader.0);
+                work = work.add(&node_work);
+                // Exact prior call leaves authenticate the constructor gas settled at4188.
+                // Only metadata is checked; historical full state stays unavailable.
+                if matches!(previous, Block::Key(_)) {
+                    fees = 0.into();
+                }
+                let height = previous.header().common().height;
+                match &block {
+                    Block::Key(key) => assert_eq!(key.common.height, height + 1),
+                    Block::Micro(micro) => assert_eq!(micro.header.common.height, height),
+                }
+            } else {
+                assert_eq!(block.header().common().height, 3931);
+                assert!(matches!(block, Block::Key(_)));
+                // Absolute boundary work is a pinned previous proof result;
+                // only increments inside the declared window are recomputed.
+            }
+            match &block {
+                Block::Key(_) => {
+                    fees = fees.add(&previous_gas);
+                    leader = h;
+                    assert!(row["transactions"].as_array().unwrap().is_empty());
+                }
+                Block::Micro(micro) => {
+                    micro_count += 1;
+                    let signed = row["transactions"].as_array().unwrap();
+                    assert_eq!(signed.len(), micro.transactions.len());
+                    for (tx, captured) in micro.transactions.iter().zip(signed) {
+                        assert_eq!(
+                            tx.encode(),
+                            ae_codec::api::decode_as(
+                                ae_codec::api::ApiType::Transaction,
+                                captured.as_str().unwrap(),
+                            )
+                            .unwrap()
+                        );
+                        let kind = match tx.transaction().view().kind() {
+                            ae_tx::TransactionKind::Spend => "spend",
+                            ae_tx::TransactionKind::NamePreclaim => "preclaim",
+                            ae_tx::TransactionKind::NameClaim => "claim",
+                            ae_tx::TransactionKind::NameUpdate => "update",
+                            ae_tx::TransactionKind::OracleRegister => "register",
+                            ae_tx::TransactionKind::OracleExtend => "extend",
+                            ae_tx::TransactionKind::ContractCreate => "create",
+                            kind => panic!("unexpected context transaction: {kind:?}"),
+                        };
+                        *kinds.entry(kind).or_insert(0usize) += 1;
+                        assert!(tx.transaction().view().layers().is_empty());
+                        fees = fees.add(tx.transaction().view().fee());
+                        tx_count += 1;
+                    }
+                }
+            }
+            assert_eq!(number(&row["cumulative_work"]), work);
+            assert_eq!(number(&row["node_work"]), node_work);
+            assert_eq!(number(&row["fees"]), fees);
+            assert_eq!(row["fraud"], false);
+            assert_eq!(hash(&row["single_branch_fork_id"]), genesis_hash);
+            assert!(
+                original
+                    .insert(
+                        h,
+                        Original {
+                            row: row.clone(),
+                            block: block.clone(),
+                            work: work.clone(),
+                            node_work,
+                        }
+                    )
+                    .is_none()
+            );
+            previous_gas = context_call_gas(row, &call_rows);
+            total_context_gas = total_context_gas.add(&previous_gas);
+            previous = Some(block);
+        }
+        assert_eq!((micro_count, tx_count), (821, 3095));
+        assert_eq!(total_context_gas, 193.into());
+        assert_eq!(fees, 1_655_953.into());
+        assert_eq!(
+            kinds,
+            BTreeMap::from([
+                ("spend", 3089),
+                ("preclaim", 1),
+                ("claim", 1),
+                ("update", 1),
+                ("register", 1),
+                ("extend", 1),
+                ("create", 1),
+            ])
+        );
+        let row = &context["genesis_reference"];
+        let Block::Key(key) = block(row) else {
+            panic!("genesis key")
+        };
+        let node_work = Target(key.target).difficulty().unwrap();
+        assert_eq!(number(&row["cumulative_work"]), node_work);
+        assert_eq!(number(&row["node_work"]), node_work);
+        assert_eq!(number(&row["fees"]), 0.into());
+        assert!(
+            original
+                .insert(
+                    genesis_hash,
+                    Original {
+                        row: row.clone(),
+                        block: Block::Key(key),
+                        work: node_work.clone(),
+                        node_work,
+                    }
+                )
+                .is_none()
+        );
+        assert_eq!(original.len(), 1080);
+        // All 620 previous proof rows are already in these 1080 records. They
+        // do not count as extra declared blocks or repeated state execution.
+        for row in std::iter::once(&prior["anchor"]).chain(prior_rows) {
+            let expected = &original[&hash(&row["hash"])].row;
+            for field in [
+                "block",
+                "hash",
+                "height",
+                "kind",
+                "roots",
+                "state",
+                "cumulative_work",
+                "fees",
+                "fraud",
+                "single_branch_fork_id",
+            ] {
+                assert_eq!(expected[field], row[field], "prior proof {field}");
+            }
+        }
+        let unsupported = block(&context["lower_boundary_previous_block"]);
+        Self::materialize(
+            context.clone(),
+            raw.clone(),
+            original,
+            Layout {
+                height: 4188,
+                hash: "b97b500cbaea6928b3f90d96acf8dc0e367ad0ffc7d9b1bc1ac1dd537a9905da",
+                counts: [918, 0, 1, 4, 3, 1, 7, 2],
+                microblocks: 821,
             },
             unsupported,
         )
