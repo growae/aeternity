@@ -789,3 +789,6 @@ mod development_events;
 
 #[path = "tests/development_progress.rs"]
 mod development_progress;
+
+#[path = "tests/gc_events.rs"]
+mod gc_events;

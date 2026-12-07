@@ -405,3 +405,6 @@ mod development_logging;
 
 #[path = "development_stop_tests.rs"]
 mod development_stop;
+
+#[path = "gc_logging_tests.rs"]
+mod gc_logging;

@@ -10,6 +10,7 @@ use std::{
 use tokio::sync::oneshot;
 
 mod calendar;
+mod gc;
 mod metrics;
 mod rate;
 #[cfg(test)]

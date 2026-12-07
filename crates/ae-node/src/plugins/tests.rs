@@ -519,8 +519,10 @@ fn public_protocol_preserves_calls_host_requests_and_declared_errors() {
 
 #[test]
 fn plugin_queue_limits_reject_counts_before_semaphore_construction() {
-    let mut limits = Limits::default();
-    limits.queued_calls = tokio::sync::Semaphore::MAX_PERMITS;
+    let mut limits = Limits {
+        queued_calls: tokio::sync::Semaphore::MAX_PERMITS,
+        ..Default::default()
+    };
     assert_eq!(limits.validate(), Err(Error::Limit("plugin limits")));
     limits.queued_calls = usize::MAX;
     assert_eq!(limits.validate(), Err(Error::Limit("plugin limits")));

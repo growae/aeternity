@@ -590,6 +590,22 @@ async fn network_and_gossip_reject_admission_from_another_database() {
     drop(network);
 }
 
+#[derive(Debug, Clone, Default)]
+struct GcTrace(Arc<Mutex<Vec<String>>>);
+impl observe::GcLog for GcTrace {
+    fn record(&self, record: &ae_storage::gc::events::Record) {
+        self.0
+            .lock()
+            .unwrap()
+            .push(format!("{}:{:?}", record.sequence, record.kind));
+    }
+    fn gap(&self, missed: u64, resume_after: u64, snapshot_sequence: u64) {
+        self.0
+            .lock()
+            .unwrap()
+            .push(format!("gap:{missed}:{resume_after}:{snapshot_sequence}"));
+    }
+}
 #[tokio::test]
 async fn observer_consumes_actual_gc_events_and_reports_history_gaps_with_progress() {
     for retained in [true, false] {
@@ -601,6 +617,7 @@ async fn observer_consumes_actual_gc_events_and_reports_history_gaps_with_progre
             ..Default::default()
         });
         let log = Log::default();
+        let gc_log = GcTrace::default();
         let mut run = start_monitor(
             &node,
             observe::Outputs {
@@ -609,6 +626,7 @@ async fn observer_consumes_actual_gc_events_and_reports_history_gaps_with_progre
                 metrics: None,
             },
             observe::Config {
+                gc_log: Some(Arc::new(gc_log.clone())),
                 records: 32,
                 sink_records: 32,
                 ..compact()
@@ -649,6 +667,14 @@ async fn observer_consumes_actual_gc_events_and_reports_history_gaps_with_progre
         assert_eq!(
             records.last().unwrap()["data"]["state"]["phase"],
             "Complete"
+        );
+        assert_eq!(
+            *gc_log.0.lock().unwrap(),
+            if retained {
+                vec!["1:Switch", "2:ScansComplete", "3:CollectionComplete"]
+            } else {
+                vec!["gap:2:2:3", "3:CollectionComplete"]
+            }
         );
         if !retained {
             assert_eq!(records[0]["data"]["missed"], 2);

@@ -23,6 +23,7 @@ pub mod statsd;
 pub mod supervision;
 pub use feed::{Cursor, Delivery, Record, Subscription};
 pub use file::RotatingFile;
+pub use gc::Log as GcLog;
 pub use sink::{Info as SinkInfo, Outputs};
 
 #[derive(Debug, Clone)]
@@ -32,6 +33,7 @@ pub struct Config {
     pub sample_timeout: Duration,
     pub peer_count_interval: Option<Duration>,
     pub peer_count_policy: Option<ae_p2p::connection_policy::Reader>,
+    pub gc_log: Option<Arc<dyn GcLog>>,
     pub records: usize,
     pub history_bytes: usize,
     pub record_bytes: usize,
@@ -47,6 +49,7 @@ impl Default for Config {
             sample_timeout: Duration::from_secs(5),
             peer_count_interval: Some(Duration::from_secs(300)),
             peer_count_policy: None,
+            gc_log: None,
             records: 1024,
             history_bytes: 1 << 20,
             record_bytes: 64 << 10,
