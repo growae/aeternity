@@ -547,3 +547,7 @@ pub fn mutually_signed(signed: &Signed) -> bool {
     };
     accounts.len() + signatures.len() == required
 }
+
+#[cfg(test)]
+#[path = "state_signable_tests.rs"]
+mod signable_tests;
