@@ -10,6 +10,8 @@ pub use observe::{
 };
 mod publish;
 mod publisher_owner;
+mod statistics_owner;
+pub use statistics_owner::Status as StatisticsStatus;
 #[cfg(all(test, feature = "test-support"))]
 mod startup_tests;
 #[cfg(feature = "test-support")]
@@ -41,6 +43,9 @@ pub enum Error {
     Pool(ae_storage::pool::worker::Error),
     MaximumFeeAdjustments,
     WorkerPanicked,
+    StatisticsChildExited,
+    StatisticsStartFailed,
+    StatisticsProtocol,
     RestartExhausted,
     JoinFailed,
     UnjoinedState,
@@ -58,6 +63,7 @@ pub struct Status {
     pub publisher_running: bool,
     pub publisher_joined: bool,
     pub publisher_restarts: u64,
+    pub statistics: StatisticsStatus,
     pub publication_in_flight: bool,
     pub publication_attempts: u64,
     pub outstanding_commands: usize,
@@ -107,12 +113,19 @@ pub struct Handle {
     closing: Arc<AtomicBool>,
     admission_gate: Arc<Mutex<()>>,
     status: Arc<Mutex<Status>>,
+    statistics_status: Arc<Mutex<StatisticsStatus>>,
     #[cfg(feature = "test-support")]
     observation: test_support::ObservationProbe,
+    #[cfg(feature = "test-support")]
+    statistics: test_support::StatisticsProbe,
     #[cfg(feature = "test-support")]
     publication: test_support::PublicationProbe,
 }
 impl Handle {
+    #[cfg(feature = "test-support")]
+    pub fn statistics_probe(&self) -> &test_support::StatisticsProbe {
+        &self.statistics
+    }
     #[cfg(feature = "test-support")]
     pub fn observation_probe(&self) -> &test_support::ObservationProbe {
         &self.observation
@@ -124,6 +137,11 @@ impl Handle {
     pub fn status(&self) -> Status {
         let mut status = self
             .status
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        status.statistics = self
+            .statistics_status
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .clone();
@@ -204,6 +222,10 @@ impl Owner {
             command_credits: Arc::new(AtomicUsize::new(0)),
             closing: Arc::new(AtomicBool::new(false)),
             admission_gate: Arc::new(Mutex::new(())),
+            statistics_status: Arc::new(Mutex::new(StatisticsStatus {
+                joined: true,
+                ..Default::default()
+            })),
             status: Arc::new(Mutex::new(Status {
                 running: true,
                 publisher_joined: true,
@@ -212,6 +234,8 @@ impl Owner {
             })),
             #[cfg(feature = "test-support")]
             observation: Default::default(),
+            #[cfg(feature = "test-support")]
+            statistics: Default::default(),
             #[cfg(feature = "test-support")]
             publication: Default::default(),
         };
@@ -249,6 +273,13 @@ impl Owner {
                                 metrics: metrics::Metrics::default(),
                                 observation: checkpoint.state,
                                 restarts: checkpoint.restarts,
+                                statistics: statistics_owner::Owner::new(
+                                    worker.closing.clone(),
+                                    worker.admission_gate.clone(),
+                                    worker.statistics_status.clone(),
+                                    #[cfg(feature = "test-support")]
+                                    worker.statistics.clone(),
+                                ),
                             };
                             if std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                                 engine.run(receiver)
@@ -262,6 +293,12 @@ impl Owner {
                                     .failure = Some(Error::WorkerPanicked);
                                 parent.request_shutdown();
                             }
+                            engine.statistics.finish();
+                            worker
+                                .status
+                                .lock()
+                                .unwrap_or_else(|e| e.into_inner())
+                                .statistics = engine.statistics.status();
                             let failure = worker
                                 .status
                                 .lock()
@@ -381,6 +418,7 @@ struct Engine {
     metrics: metrics::Metrics,
     observation: continuity::State,
     restarts: publisher_owner::RestartBudget,
+    statistics: statistics_owner::Owner<ae_storage::snapshots::Reader>,
 }
 impl Engine {
     fn observation_initialized(&self) -> bool {

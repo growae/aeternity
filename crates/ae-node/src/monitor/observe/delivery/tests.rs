@@ -1545,3 +1545,464 @@ fn cross_event_gap_limit_retains_state_without_unbounded_journal_scan() {
     assert_eq!(reads(&far, &repo::key(repo::EVENTS, 2u64.to_be_bytes())), 0);
     assert_eq!(result.rebased, None);
 }
+
+#[cfg(feature = "test-support")]
+mod statistics_child {
+    use super::*;
+    use crate::monitor::{
+        continuity,
+        publisher_owner::RestartBudget,
+        statistics_owner::{self, Generation, Query as Request},
+        test_support::{StatisticsPoint, StatisticsProbe},
+    };
+    use std::{
+        sync::atomic::{AtomicBool, Ordering},
+        time::Instant,
+    };
+    struct Child {
+        owner: statistics_owner::Owner<Reads>,
+        budget: RestartBudget,
+        probe: StatisticsProbe,
+        closing: Arc<AtomicBool>,
+        status: Arc<Mutex<statistics_owner::Status>>,
+    }
+    impl Default for Child {
+        fn default() -> Self {
+            let probe = StatisticsProbe::default();
+            let closing = Arc::new(AtomicBool::new(false));
+            let status = Arc::new(Mutex::new(Default::default()));
+            Self {
+                owner: statistics_owner::Owner::new(
+                    closing.clone(),
+                    Arc::new(Mutex::new(())),
+                    status.clone(),
+                    probe.clone(),
+                ),
+                budget: Default::default(),
+                probe,
+                closing,
+                status,
+            }
+        }
+    }
+    impl Child {
+        fn poll(
+            &mut self,
+            state: &mut Observing,
+            view: &repo::View<Reads>,
+            mut gate: impl FnMut(Query) -> Result<(), Error>,
+            units: usize,
+        ) -> super::super::super::window::Outcome {
+            let mut adapter = statistics_owner::Adapter {
+                owner: &mut self.owner,
+                budget: &mut self.budget,
+            };
+            state.window.poll_with_budget_and_statistics(
+                view,
+                &mut state.revision,
+                &mut state.height,
+                &mut state.seen,
+                public(),
+                &mut || Ok(100_000),
+                &mut gate,
+                &mut state.output,
+                &mut adapter,
+                units,
+            )
+        }
+        fn query(
+            &mut self,
+            view: &repo::View<Reads>,
+            now: Instant,
+        ) -> Result<calculations::Counts, Error> {
+            self.owner
+                .query(view, request(), None, &mut self.budget, || now)
+        }
+    }
+    fn request() -> Request {
+        Request {
+            event_revision: 12,
+            event: Hash256::ZERO,
+            ordinal: 0,
+            generation: Generation::Pow(9),
+            public_key: public(),
+        }
+    }
+    #[test]
+    fn statistics_acquisition_keeps_success_sharing_and_actual_backend_refusal_distinct() {
+        fn send<T: Send>() {}
+        send::<repo::View<ae_storage::snapshots::Reader>>();
+        send::<calculations::Counts>();
+        let (view, _) = journal_view(&["key11"]);
+        let mut child = Child::default();
+        let mut actual = Observing::default();
+        assert!(
+            child
+                .poll(&mut actual, &view, |_| Ok(()), 3)
+                .error
+                .is_none()
+        );
+        assert_eq!(child.owner.status().requests, 0);
+        view.source().reads.lock().unwrap().clear();
+        assert!(
+            child
+                .poll(&mut actual, &view, |_| Ok(()), 2)
+                .error
+                .is_none()
+        );
+        let key9 = repo::key(repo::KEYS, 9u64.to_be_bytes());
+        assert_eq!(reads(&view, &key9), 1);
+        assert_eq!(actual.output.generations, 1);
+        assert_eq!(
+            (
+                child.owner.status().requests,
+                child.owner.status().completed
+            ),
+            (1, 1)
+        );
+        assert!(
+            child
+                .poll(&mut actual, &view, |_| Ok(()), WORK_QUANTUM)
+                .error
+                .is_none()
+        );
+        let mut baseline = Observing::default();
+        baseline.finish(&view);
+        same_lane_effects(&actual.output, &baseline.output);
+        child.owner.finish();
+        assert!(child.owner.status().joined);
+
+        let (view, _) = journal_view(&["key11"]);
+        let mut child = Child::default();
+        let mut actual = Observing::default();
+        assert!(
+            child
+                .poll(&mut actual, &view, |_| Ok(()), 3)
+                .error
+                .is_none()
+        );
+        view.source().reads.lock().unwrap().clear();
+        view.source().fail_once(key9.clone());
+        assert_eq!(
+            child.poll(&mut actual, &view, |_| Ok(()), 2).error,
+            Some(Error::Data("monitor chain query"))
+        );
+        // A refused on_chain read is never shared: the real child reads again.
+        assert_eq!(reads(&view, &key9), 2);
+        assert_eq!(*view.source().failures.lock().unwrap(), 1);
+        assert_eq!(child.owner.status().completed, 1);
+        assert_eq!(child.owner.status().restarts, 0);
+        assert_eq!(actual.output.generations, 0);
+        assert_eq!(
+            actual
+                .output
+                .effects
+                .iter()
+                .filter(|e| is_statistics_effect(e))
+                .count(),
+            3
+        );
+        assert!(
+            child
+                .poll(&mut actual, &view, |_| Ok(()), WORK_QUANTUM)
+                .error
+                .is_none()
+        );
+        let mut baseline = Observing::default();
+        baseline.finish(&view);
+        same_lane_effects(&actual.output, &baseline.output);
+        assert_eq!(actual.output.generations, baseline.output.generations);
+
+        let (view, _) = journal_view(&["key10", "micro1", "micro2", "key11"]);
+        let mut child = Child::default();
+        let mut actual = Observing::default();
+        assert_eq!(
+            child
+                .poll(
+                    &mut actual,
+                    &view,
+                    |q| if q == Query::StatisticsGeneration(9) {
+                        Err(Error::Unavailable)
+                    } else {
+                        Ok(())
+                    },
+                    WORK_QUANTUM
+                )
+                .error,
+            Some(Error::Unavailable)
+        );
+        assert_eq!(child.owner.status().requests, 0); // callback refusal, not a child/backend request
+        assert_eq!(
+            actual.window.status(actual.revision).frontiers[0].completed_revision,
+            Some(4)
+        );
+        let prefix = actual.output.effects.len();
+        view.source().reads.lock().unwrap().clear();
+        view.source().fail_once(key9.clone());
+        assert_eq!(
+            child
+                .poll(&mut actual, &view, |_| Ok(()), WORK_QUANTUM)
+                .error,
+            Some(Error::Data("monitor chain query"))
+        );
+        assert_eq!(reads(&view, &key9), 1);
+        assert_eq!(*view.source().failures.lock().unwrap(), 1);
+        assert_eq!(actual.output.effects.len(), prefix);
+        assert_eq!(
+            (
+                child.owner.status().generation,
+                child.owner.status().restarts
+            ),
+            (1, 0)
+        );
+        assert!(child.owner.status().running);
+        let fresh =
+            repo::View::load_with_config(view.source().clone(), view.config().clone()).unwrap();
+        assert!(
+            child
+                .poll(&mut actual, &fresh, |_| Ok(()), WORK_QUANTUM)
+                .error
+                .is_none()
+        );
+        assert_eq!(actual.revision, Some(4));
+        let mut baseline = Observing::default();
+        baseline.finish(&fresh);
+        same_lane_effects(&actual.output, &baseline.output);
+        assert_eq!(actual.output.generations, baseline.output.generations);
+        assert_eq!(child.owner.status().restarts, 0);
+    }
+    #[test]
+    fn statistics_clean_exits_preserve_window_prefix_and_completed_reply_without_replay() {
+        let (view, _) = journal_view(&["key10", "micro1", "micro2", "key11"]);
+        let mut child = Child::default();
+        let mut actual = Observing::default();
+        child.probe.retire_next(StatisticsPoint::BeforeAcquisition);
+        assert_eq!(
+            child
+                .poll(&mut actual, &view, |_| Ok(()), WORK_QUANTUM)
+                .error,
+            Some(Error::StatisticsChildExited)
+        );
+        let pending = actual.window.status(actual.revision);
+        assert_eq!(pending.frontiers[0].completed_revision, Some(4));
+        assert_eq!(pending.frontiers[1].completed_revision, Some(4));
+        assert_eq!(pending.frontiers[2].pending.unwrap().revision, 1);
+        assert_eq!(
+            actual
+                .output
+                .effects
+                .iter()
+                .filter(|e| is_statistics_effect(e))
+                .count(),
+            0
+        );
+        assert_eq!(
+            (
+                child.owner.status().restarts,
+                child.owner.status().completed
+            ),
+            (1, 0)
+        );
+        assert!(child.owner.status().joined);
+        child.probe.retire_next(StatisticsPoint::AfterReply);
+        assert_eq!(
+            child
+                .poll(&mut actual, &view, |_| Ok(()), WORK_QUANTUM)
+                .error,
+            Some(Error::StatisticsChildExited)
+        );
+        assert_eq!(actual.output.generations, 1);
+        assert_eq!(
+            actual
+                .output
+                .effects
+                .iter()
+                .filter(|e| is_statistics_effect(e))
+                .count(),
+            3
+        );
+        assert_eq!(
+            (
+                child.owner.status().restarts,
+                child.owner.status().completed
+            ),
+            (2, 1)
+        );
+        assert!(
+            child
+                .poll(&mut actual, &view, |_| Ok(()), WORK_QUANTUM)
+                .error
+                .is_none()
+        );
+        assert_eq!(actual.revision, Some(4));
+        assert_eq!(
+            (
+                child.owner.status().generation,
+                child.owner.status().completed
+            ),
+            (3, 2)
+        );
+        let mut baseline = Observing::default();
+        baseline.finish(&view);
+        same_lane_effects(&actual.output, &baseline.output);
+        assert_eq!(actual.output.generations, baseline.output.generations);
+        let completed = child.owner.status();
+        let prefix = actual.output.effects.len();
+        assert!(
+            child
+                .poll(&mut actual, &view, |_| Ok(()), WORK_QUANTUM)
+                .error
+                .is_none()
+        );
+        assert_eq!(child.owner.status(), completed);
+        assert_eq!(actual.output.effects.len(), prefix);
+    }
+    #[test]
+    fn statistics_noop_window_never_starts_a_child_or_consumes_allowance() {
+        let (view, _) = journal_view(&["micro1", "micro2"]);
+        let mut child = Child::default();
+        let mut actual = Observing::default();
+        assert!(
+            child
+                .poll(&mut actual, &view, |_| Ok(()), WORK_QUANTUM)
+                .error
+                .is_none()
+        );
+        assert_eq!(actual.revision, Some(2));
+        assert_eq!(actual.output.generations, 0);
+        assert_eq!(
+            actual
+                .output
+                .effects
+                .iter()
+                .filter(|e| is_statistics_effect(e))
+                .count(),
+            0
+        );
+        assert_eq!(
+            child.owner.status(),
+            statistics_owner::Status {
+                joined: true,
+                ..Default::default()
+            }
+        );
+        let now = Instant::now();
+        for _ in 0..5 {
+            assert!(child.budget.allow(now));
+        }
+        assert!(!child.budget.allow(now));
+    }
+    #[tokio::test]
+    async fn statistics_close_waits_for_held_real_acquisition_and_suppresses_parent_effect_result()
+    {
+        let (view, _) = fixture();
+        let mut child = Child::default();
+        let count = Arc::strong_count(&view.source().values);
+        let mut held = child.probe.hold_next(StatisticsPoint::BeforeAcquisition);
+        let closing = child.closing.clone();
+        let status = child.status.clone();
+        let moved = view.clone();
+        let parent = std::thread::spawn(move || {
+            let result = child.query(&moved, Instant::now());
+            child.owner.finish();
+            (result, child.owner.status(), child.budget)
+        });
+        tokio::time::timeout(std::time::Duration::from_secs(10), held.entered())
+            .await
+            .unwrap()
+            .unwrap();
+        tokio::time::timeout(std::time::Duration::from_secs(10), async {
+            while !status.lock().unwrap().in_flight {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .unwrap();
+        closing.store(true, Ordering::Release);
+        held.release().unwrap();
+        let (result, status, mut budget) = parent.join().unwrap();
+        assert_eq!(result, Err(Error::Closed));
+        assert!(status.joined && !status.running && !status.in_flight);
+        assert_eq!(
+            (status.requests, status.completed, status.restarts),
+            (1, 1, 0)
+        );
+        assert_eq!(Arc::strong_count(&view.source().values), count);
+        let now = Instant::now();
+        for _ in 0..5 {
+            assert!(budget.allow(now));
+        }
+    }
+    #[test]
+    fn statistics_recovery_allowance_crosses_actual_joined_custody_and_enabled_rekey() {
+        let parent = continuity::Parent::default();
+        let now = Instant::now();
+        let (lease, worker) = parent
+            .reserve()
+            .unwrap()
+            .spawn(|start| {
+                std::thread::Builder::new().spawn(move || {
+                    let (mut checkpoint, _) = start.begin(public()).unwrap();
+                    let (view, _) = fixture();
+                    let mut child = Child::default();
+                    // Same method as the publisher's allowance; no publisher panic injected.
+                    assert!(checkpoint.restarts.allow(now));
+                    for _ in 0..4 {
+                        child.probe.retire_next(StatisticsPoint::BeforeAcquisition);
+                        assert_eq!(
+                            child.owner.query(
+                                &view,
+                                request(),
+                                None,
+                                &mut checkpoint.restarts,
+                                || now
+                            ),
+                            Err(Error::StatisticsChildExited)
+                        );
+                        assert!(child.owner.status().joined);
+                    }
+                    child.owner.finish();
+                    checkpoint
+                })
+            })
+            .unwrap_or_else(|_| panic!("owned checkpoint thread"));
+        let checkpoint = worker.join().unwrap();
+        assert!(matches!(parent.reserve(), Err(Error::Busy)));
+        lease.joined(Ok(Some(checkpoint)));
+        assert!(matches!(
+            parent
+                .reserve()
+                .unwrap()
+                .spawn::<()>(|_| Err(std::io::Error::other("ordinary spawn refusal"))),
+            Err(Error::Unavailable)
+        ));
+        let (lease, worker) = parent
+            .reserve()
+            .unwrap()
+            .spawn(|start| {
+                std::thread::Builder::new().spawn(move || {
+                    let (mut checkpoint, disposition) =
+                        start.begin(AccountPublicKey([2; 32])).unwrap();
+                    assert!(matches!(
+                        disposition,
+                        continuity::Disposition::ResetIdentity { discarded: 0 }
+                    ));
+                    let (view, _) = fixture();
+                    let mut child = Child::default();
+                    child.probe.retire_next(StatisticsPoint::BeforeAcquisition);
+                    assert_eq!(
+                        child
+                            .owner
+                            .query(&view, request(), None, &mut checkpoint.restarts, || now),
+                        Err(Error::RestartExhausted)
+                    );
+                    assert_eq!(child.owner.failure(), Some(&Error::RestartExhausted));
+                    assert!(child.owner.status().joined);
+                    Err(Error::RestartExhausted)
+                })
+            })
+            .unwrap_or_else(|_| panic!("owned checkpoint thread"));
+        lease.joined(worker.join().unwrap());
+        assert!(matches!(parent.reserve(), Err(Error::UncertainState)));
+    }
+}

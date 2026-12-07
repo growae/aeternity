@@ -1,5 +1,6 @@
 use super::{calculations, data, limits, time};
 use crate::monitor::Error;
+use crate::monitor::statistics_owner::{Acquisition, Generation, Query as StatisticsQuery};
 use ae_chain::{block::Block, repository as repo};
 use ae_codec::headers::HeaderMode;
 use ae_types::{AccountPublicKey, Hash256};
@@ -217,6 +218,7 @@ impl Delivery {
         clock: &mut impl FnMut() -> Result<u128, Error>,
         before_query: &mut impl FnMut(Query) -> Result<(), Error>,
         effects: &mut impl Effects,
+        statistics: &mut impl Acquisition<S>,
     ) -> Step {
         let step = if let Err(error) = self.validate(view, block) {
             Step::one(lane, Err(error))
@@ -238,6 +240,7 @@ impl Delivery {
                     if pair { 2 } else { 1 },
                     before_query,
                     effects,
+                    statistics,
                 ),
             }
         };
@@ -379,30 +382,7 @@ impl Delivery {
         block: &Block,
         height: u64,
     ) -> Result<Vec<ae_chain::block::MicroBlock>, Error> {
-        if view.config().mode == HeaderMode::Hyperchain {
-            return match calculations::pos_previous_micro(&block.header()) {
-                Some(previous) => match view.require_block(previous).map_err(data)? {
-                    Block::Micro(micro) => Ok(vec![micro]),
-                    _ => Err(Error::Data("hyperchain generation")),
-                },
-                None => Ok(vec![]),
-            };
-        }
-        let key = view
-            .canonical_key(height)
-            .map_err(data)?
-            .ok_or(Error::Data("canonical monitor generation"))?;
-        let generation = repo::serving::generation(view, key, true, limits())
-            .map_err(data)?
-            .ok_or(Error::Data("monitor generation"))?;
-        generation
-            .micros
-            .into_iter()
-            .map(|block| match block {
-                Block::Micro(micro) => Ok(micro),
-                _ => Err(Error::Data("generation microblock")),
-            })
-            .collect()
+        Generation::of(block, view.config().mode, height).read(view)
     }
     #[allow(clippy::too_many_arguments)]
     fn generation_steps<S: repo::Read>(
@@ -415,6 +395,7 @@ impl Delivery {
         max_units: usize,
         before_query: &mut impl FnMut(Query) -> Result<(), Error>,
         effects: &mut impl Effects,
+        acquisition: &mut impl Acquisition<S>,
     ) -> Step {
         let mut units = 0;
         let mut attempted = [false; 3];
@@ -491,16 +472,21 @@ impl Delivery {
                 attempted[2] = true;
                 // This callback gate can refuse even a shared bundle; that is
                 // distinct from a separately attempted backend read failure.
-                match before_query(Query::StatisticsGeneration(height)).and_then(|()| match shared
-                    .take()
-                {
-                    Some(micros) => Ok(micros),
-                    None => self.read_generation(view, block, height),
+                match before_query(Query::StatisticsGeneration(height)).and_then(|()| {
+                    acquisition.acquire(
+                        view,
+                        StatisticsQuery {
+                            event_revision: self.progress.revision,
+                            event: self.progress.block,
+                            ordinal,
+                            generation: Generation::of(block, view.config().mode, height),
+                            public_key,
+                        },
+                        shared.take(),
+                    )
                 }) {
-                    Ok(micros) => {
-                        calculations::generation_statistics(&micros, public_key, |effect| {
-                            effects.emit(effect)
-                        });
+                    Ok(counts) => {
+                        counts.emit(|effect| effects.emit(effect));
                         self.statistics_completed += 1;
                         self.progress.statistics_stage =
                             self.generation_stage(self.statistics_completed, count);
@@ -541,6 +527,7 @@ impl Delivery {
             usize::MAX,
             before_query,
             effects,
+            &mut crate::monitor::statistics_owner::Inline,
         );
         result
             .errors

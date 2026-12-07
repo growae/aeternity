@@ -3,6 +3,7 @@ use super::{
     delivery::{Delivery, Effects, Progress, Query, Subscriber},
     top_key_height,
 };
+use crate::monitor::statistics_owner::Acquisition;
 use ae_chain::repository as repo;
 use ae_types::{AccountPublicKey, Hash256};
 use std::collections::VecDeque;
@@ -264,6 +265,7 @@ impl Window {
         clock: &mut impl FnMut() -> Result<u128, Error>,
         before_query: &mut impl FnMut(Query) -> Result<(), Error>,
         effects: &mut impl Effects,
+        statistics: &mut impl Acquisition<S>,
         blocked: &mut [bool; 5],
         remaining: usize,
     ) {
@@ -326,6 +328,7 @@ impl Window {
             clock,
             before_query,
             effects,
+            statistics,
         );
         debug_assert_eq!(step.units, step.attempted.iter().filter(|b| **b).count());
         for (i, error) in step.errors.into_iter().enumerate() {
@@ -411,6 +414,7 @@ impl Window {
         }
         Ok(())
     }
+    #[cfg(test)]
     #[allow(clippy::too_many_arguments)]
     pub(super) fn poll<S: repo::Read>(
         &mut self,
@@ -436,6 +440,33 @@ impl Window {
         )
     }
     #[allow(clippy::too_many_arguments)]
+    pub(super) fn poll_with_statistics<S: repo::Read>(
+        &mut self,
+        view: &repo::View<S>,
+        revision: &mut Option<u64>,
+        height: &mut Option<u64>,
+        seen: &mut Vec<Hash256>,
+        public_key: AccountPublicKey,
+        mut clock: impl FnMut() -> Result<u128, Error>,
+        mut before_query: impl FnMut(Query) -> Result<(), Error>,
+        effects: &mut impl Effects,
+        statistics: &mut impl Acquisition<S>,
+    ) -> Outcome {
+        self.poll_with_budget_and_statistics(
+            view,
+            revision,
+            height,
+            seen,
+            public_key,
+            &mut clock,
+            &mut before_query,
+            effects,
+            statistics,
+            WORK_QUANTUM,
+        )
+    }
+    #[cfg(test)]
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn poll_with_budget<S: repo::Read>(
         &mut self,
         view: &repo::View<S>,
@@ -446,6 +477,33 @@ impl Window {
         clock: &mut impl FnMut() -> Result<u128, Error>,
         before_query: &mut impl FnMut(Query) -> Result<(), Error>,
         effects: &mut impl Effects,
+        budget: usize,
+    ) -> Outcome {
+        self.poll_with_budget_and_statistics(
+            view,
+            revision,
+            height,
+            seen,
+            public_key,
+            clock,
+            before_query,
+            effects,
+            &mut crate::monitor::statistics_owner::Inline,
+            budget,
+        )
+    }
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn poll_with_budget_and_statistics<S: repo::Read>(
+        &mut self,
+        view: &repo::View<S>,
+        revision: &mut Option<u64>,
+        height: &mut Option<u64>,
+        seen: &mut Vec<Hash256>,
+        public_key: AccountPublicKey,
+        clock: &mut impl FnMut() -> Result<u128, Error>,
+        before_query: &mut impl FnMut(Query) -> Result<(), Error>,
+        effects: &mut impl Effects,
+        statistics: &mut impl Acquisition<S>,
         budget: usize,
     ) -> Outcome {
         let mut out = Outcome::default();
@@ -511,6 +569,7 @@ impl Window {
                     clock,
                     before_query,
                     effects,
+                    statistics,
                     &mut blocked,
                     budget - self.units.iter().sum::<usize>(),
                 ),

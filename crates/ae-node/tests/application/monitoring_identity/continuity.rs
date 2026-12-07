@@ -843,3 +843,89 @@ async fn joined_reload_transfers_distinct_window_frontiers_and_joint_acknowledge
         stop(current).await;
     }
 }
+
+#[tokio::test]
+async fn held_statistics_acquisition_joins_before_warm_resume_without_replaying_on_chain_prefix() {
+    use monitor::test_support::StatisticsPoint;
+    for persist in [false, true] {
+        let lab = lab(persist, true);
+        let original = stage(&lab).unwrap();
+        let running = launch(&lab).await;
+        let storage = running.storage().clone();
+        let database = storage.database().clone();
+        let hash = publish(&running, A, 1).await;
+        blocks(&running, 1, Kind::Key).await;
+        blocks(&running, 1, Kind::Micro).await;
+        observed(&running).await;
+        let monitor = running.handle().monitoring().unwrap();
+        let before = monitor.status().revision.unwrap();
+        let probe = monitor.observation_probe();
+        let mut poll = probe.hold_next();
+        within(poll.entered()).await.unwrap();
+        blocks(&running, 1, Kind::Key).await;
+        let committed = database.view().unwrap().status().revision;
+        let mut held = monitor
+            .statistics_probe()
+            .hold_next(StatisticsPoint::BeforeAcquisition);
+        poll.release().unwrap();
+        within(held.entered()).await.unwrap();
+        until(|| monitor.status().statistics.in_flight).await;
+        let snapshots = ae_storage::snapshots::Owner::current(&database).unwrap();
+        assert!(snapshots.live_snapshots() >= 1);
+        running.handle().request_shutdown();
+        assert!(!monitor.status().joined);
+        held.release().unwrap();
+        stop(running).await;
+        let stopped = monitor.status();
+        assert!(stopped.joined && stopped.statistics.joined && !stopped.statistics.running);
+        assert_eq!(stopped.revision, Some(before));
+        assert_eq!(
+            stopped.observation.unwrap().statistics_stage,
+            ObservationStage::Generation(1)
+        );
+        assert_eq!(
+            stopped.observation.unwrap().on_chain_stage,
+            ObservationStage::Complete
+        );
+        assert_eq!((stopped.confirmed, stopped.queued), (1, 0));
+        assert_eq!(stopped.statistics.restarts, 0);
+        assert_eq!(snapshots.live_snapshots(), 0);
+        drop(snapshots);
+        let mut current = original
+            .bind(&storage)
+            .unwrap()
+            .activate()
+            .unwrap()
+            .launch()
+            .unwrap();
+        within(current.start_http()).await.unwrap();
+        observed(&current).await;
+        let resumed = current.handle().monitoring().unwrap();
+        let state = resumed.status();
+        assert_eq!(state.continuity, Continuity::Resumed);
+        assert_eq!(state.revision, Some(committed));
+        assert_eq!(
+            (state.confirmed, state.queued, state.generations),
+            (0, 0, 1)
+        );
+        assert_eq!(
+            (
+                state.statistics.generation,
+                state.statistics.completed,
+                state.statistics.restarts
+            ),
+            (1, 1, 0)
+        );
+        assert_eq!(metric_max(&current, "gen_stats.tx.total"), 1.into());
+        assert_eq!(metric_max(&current, "confirmation.delay"), 0.into());
+        assert!(database.view().unwrap().location(hash).unwrap().is_some());
+        blocks(&current, 1, Kind::Key).await;
+        observed(&current).await;
+        assert_eq!(
+            (resumed.status().confirmed, resumed.status().generations),
+            (0, 2)
+        );
+        stop(current).await;
+        assert!(resumed.status().statistics.joined);
+    }
+}

@@ -4,7 +4,7 @@ use ae_codec::headers::Header;
 use ae_storage::snapshots;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-mod calculations;
+pub(super) mod calculations;
 mod delivery;
 mod window;
 #[cfg(feature = "test-support")]
@@ -23,13 +23,13 @@ fn time(header: &Header) -> u64 {
         Header::Micro(h) => h.time,
     }
 }
-fn limits() -> serving::Limits {
+pub(super) fn limits() -> serving::Limits {
     serving::Limits {
         items: 4096,
         bytes: 32 << 20,
     }
 }
-fn data(_: repo::Error) -> Error {
+pub(super) fn data(_: repo::Error) -> Error {
     Error::Data("monitor chain query")
 }
 pub(super) const RECOVERY_LOOKAHEAD: u64 = 4096;
@@ -71,7 +71,11 @@ impl Engine {
             state: &self.state,
             publication,
         };
-        let result = window.poll(
+        let mut statistics = super::statistics_owner::Adapter {
+            owner: &mut self.statistics,
+            budget: &mut self.restarts,
+        };
+        let result = window.poll_with_statistics(
             &view,
             revision,
             last_height,
@@ -95,9 +99,11 @@ impl Engine {
                 }
             },
             &mut effects,
+            &mut statistics,
         );
         {
             let mut status = self.state.status.lock().unwrap_or_else(|e| e.into_inner());
+            status.statistics = self.statistics.status();
             status.removed_observations =
                 status.removed_observations.saturating_add(result.removed);
             status.partially_observed_rollbacks = status
@@ -112,6 +118,15 @@ impl Engine {
                 status.rollback_recoveries = status.rollback_recoveries.saturating_add(1);
                 status.last_rollback_witness = Some(witness);
             }
+        }
+        if let Some(error) = self.statistics.failure().cloned() {
+            self.state
+                .status
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .failure = Some(error);
+            self.state.close();
+            self.parent.request_shutdown();
         }
         // Voluntary work exhaustion/full-window backpressure is typed Pending
         // inside window status, never an error or successful callback itself.

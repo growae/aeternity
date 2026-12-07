@@ -208,3 +208,66 @@ impl ObservationProbe {
         }
     }
 }
+
+// Clean read-only child retirement/holds. This never raises a panic, supplies
+// successful data, mutates a metric/cursor, or accesses a publication receipt.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StatisticsPoint {
+    BeforeAcquisition,
+    AfterReply,
+}
+#[derive(Clone, Default)]
+pub struct StatisticsProbe(
+    Arc<Mutex<Option<(StatisticsPoint, Gate)>>>,
+    Arc<Mutex<Option<StatisticsPoint>>>,
+);
+impl StatisticsProbe {
+    pub fn hold_next(&self, point: StatisticsPoint) -> ObservationHold {
+        let (entered, waiting) = oneshot::channel();
+        let (release, receiver) = mpsc::channel();
+        assert!(
+            self.0
+                .lock()
+                .unwrap()
+                .replace((
+                    point,
+                    Gate {
+                        entered,
+                        release: receiver
+                    }
+                ))
+                .is_none()
+        );
+        ObservationHold {
+            entered: waiting,
+            release,
+        }
+    }
+    pub fn retire_next(&self, point: StatisticsPoint) {
+        assert!(self.1.lock().unwrap().replace(point).is_none());
+    }
+    pub(super) fn at(&self, point: StatisticsPoint) -> bool {
+        let gate = {
+            let mut pending = self.0.lock().unwrap();
+            if pending
+                .as_ref()
+                .is_some_and(|(expected, _)| *expected == point)
+            {
+                pending.take().map(|(_, gate)| gate)
+            } else {
+                None
+            }
+        };
+        if let Some(gate) = gate {
+            let _ = gate.entered.send(());
+            let _ = gate.release.recv_timeout(Duration::from_secs(30));
+        }
+        let mut pending = self.1.lock().unwrap();
+        if *pending == Some(point) {
+            pending.take();
+            true
+        } else {
+            false
+        }
+    }
+}

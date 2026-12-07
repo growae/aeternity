@@ -75,20 +75,37 @@ pub(super) fn confirmations(
     }
     emit(Effect::Expire(height));
 }
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(in crate::monitor) struct Counts {
+    pub total: usize,
+    pub monitoring: usize,
+    pub microblocks: usize,
+}
+impl Counts {
+    pub(in crate::monitor) fn of(micros: &[MicroBlock], public_key: AccountPublicKey) -> Self {
+        Self {
+            total: micros.iter().map(|m| m.transactions.len()).sum(),
+            monitoring: micros
+                .iter()
+                .flat_map(|m| &m.transactions)
+                .filter(|signed| signed.transaction().view().origin().ok() == Some(public_key))
+                .count(),
+            microblocks: micros.len(),
+        }
+    }
+    pub(super) fn emit(self, mut emit: impl FnMut(Effect)) {
+        emit(metric("gen_stats.tx.total", self.total));
+        emit(metric("gen_stats.tx.monitoring", self.monitoring));
+        emit(metric("gen_stats.microblocks.total", self.microblocks));
+    }
+}
+#[cfg(test)]
 pub(super) fn generation_statistics(
     micros: &[MicroBlock],
     public_key: AccountPublicKey,
-    mut emit: impl FnMut(Effect),
+    emit: impl FnMut(Effect),
 ) {
-    let total = micros.iter().map(|m| m.transactions.len()).sum::<usize>();
-    let monitoring = micros
-        .iter()
-        .flat_map(|m| &m.transactions)
-        .filter(|signed| signed.transaction().view().origin().ok() == Some(public_key))
-        .count();
-    emit(metric("gen_stats.tx.total", total));
-    emit(metric("gen_stats.tx.monitoring", monitoring));
-    emit(metric("gen_stats.microblocks.total", micros.len()));
+    Counts::of(micros, public_key).emit(emit);
 }
 pub(super) fn micro_fork(seen: &[Hash256], canonical: &[Hash256]) -> Vec<Effect> {
     let missing = seen.iter().filter(|h| !canonical.contains(h)).count();
@@ -103,7 +120,7 @@ pub(super) fn micro_fork(seen: &[Hash256], canonical: &[Hash256]) -> Vec<Effect>
         ]
     }
 }
-pub(super) fn pos_previous_micro(header: &Header) -> Option<Hash256> {
+pub(in crate::monitor) fn pos_previous_micro(header: &Header) -> Option<Hash256> {
     let common = header.common();
     (common.previous_hash != common.previous_key_hash).then_some(Hash256(common.previous_hash))
 }

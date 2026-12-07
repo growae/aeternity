@@ -1219,3 +1219,159 @@ async fn real_journal_quantum_and_full_window_keep_receipt_and_controls_owned() 
     );
     assert!(within(running.shutdown()).await.unwrap().status().joined);
 }
+
+#[tokio::test]
+async fn clean_statistics_child_retirement_preserves_real_confirmation_and_held_publication_receipt()
+ {
+    use monitor::test_support::StatisticsPoint;
+    for persist in [false, true] {
+        let lab = Lab::new();
+        let mut configuration = config(false, true);
+        configuration["publisher"]["fee"] = json!(100_000_000_000_000u64);
+        let (p, settings) = prepared_with_metrics(&lab, persist, configuration, true);
+        let db = p.configured().chain().database().clone();
+        let running = p.launch(settings, || Ok(Default::default())).unwrap();
+        let mut h = running.handle();
+        ready(&mut h).await;
+        let monitor = h.monitoring().unwrap();
+        observed(&monitor, "statistics baseline", |s| s.revision.is_some()).await;
+        let probe = monitor.observation_probe();
+        let mut initial = probe.hold_next();
+        within(initial.entered()).await.unwrap();
+        let metrics = [
+            "gen_stats.tx.total",
+            "gen_stats.tx.monitoring",
+            "gen_stats.microblocks.total",
+        ];
+        count_observation_metric_names(&h, &metrics).await;
+        count_observation_metric_names(&h, &["publisher.queue.ttl_expired"]).await;
+        initial.release().unwrap();
+        let first = within(monitor.single_transaction()).await.unwrap();
+        let mut receipt = monitor
+            .publication_probe()
+            .hold_next(PublicationPoint::BeforeReceipt);
+        let client = monitor.clone();
+        let caller = tokio::spawn(async move { client.single_transaction().await });
+        within(receipt.entered()).await.unwrap();
+        let pool = h
+            .pow()
+            .unwrap()
+            .workers()
+            .unwrap()
+            .bindings()
+            .admission
+            .current()
+            .unwrap()
+            .client;
+        let accepted = within(pool.peek(10, None, None).unwrap()).await.unwrap();
+        assert_eq!(accepted.len(), 2);
+        let second = accepted
+            .iter()
+            .find(|tx| tx.hash() != first)
+            .unwrap()
+            .hash();
+        drop(accepted);
+        blocks(&h, 2, Kind::Any).await;
+        let before = db.view().unwrap().status().revision;
+        observed(&monitor, "actual included micro", |s| {
+            s.revision == Some(before)
+        })
+        .await;
+        assert!(db.view().unwrap().location(first).unwrap().is_some());
+        assert!(db.view().unwrap().location(second).unwrap().is_some());
+        let generations = monitor.status().generations;
+        let child_generation = monitor.status().statistics.generation;
+        let samples = observation_metric_samples(&h, metrics[0]);
+        let ttl_samples = observation_metric_samples(&h, "publisher.queue.ttl_expired");
+        let mut poll = probe.hold_next();
+        within(poll.entered()).await.unwrap();
+        blocks(&h, 1, Kind::Key).await;
+        let committed = db.view().unwrap().status().revision;
+        let statistics = monitor.statistics_probe();
+        let mut acquisition = statistics.hold_next(StatisticsPoint::BeforeAcquisition);
+        statistics.retire_next(StatisticsPoint::BeforeAcquisition);
+        poll.release().unwrap();
+        within(acquisition.entered()).await.unwrap();
+        observed(&monitor, "parent owns held acquisition", |s| {
+            s.statistics.in_flight
+        })
+        .await;
+        assert!(!caller.is_finished());
+        let mut retry = probe.hold_next();
+        acquisition.release().unwrap();
+        within(retry.entered()).await.unwrap();
+        let state = monitor.status();
+        let progress = state.observation.unwrap();
+        assert_eq!(state.revision, Some(before));
+        assert_eq!(state.generations, generations);
+        assert_eq!(progress.on_chain_stage, ObservationStage::Complete);
+        assert_eq!(progress.watcher_stage, ObservationStage::Complete);
+        assert_eq!(progress.statistics_stage, ObservationStage::Generation(1));
+        assert_eq!((state.confirmed, state.expired, state.queued), (1, 0, 0));
+        assert_eq!(
+            state.last_error,
+            Some(monitor::Error::StatisticsChildExited)
+        );
+        assert!(state.failure.is_none());
+        assert!(state.statistics.joined && !state.statistics.running);
+        assert_eq!(state.statistics.restarts, 1);
+        for metric in metrics {
+            assert_eq!(observation_metric_samples(&h, metric), samples);
+        }
+        assert_eq!(
+            observation_metric_samples(&h, "publisher.queue.ttl_expired"),
+            &ttl_samples + 1
+        );
+        assert!(!caller.is_finished());
+        retry.release().unwrap();
+        observed(&monitor, "fresh acquisition after actual join", |s| {
+            s.revision == Some(committed)
+        })
+        .await;
+        let state = monitor.status();
+        assert_eq!(state.generations, generations + 1);
+        assert_eq!(state.statistics.generation, child_generation + 1);
+        assert_eq!(state.statistics.restarts, 1);
+        for metric in metrics {
+            assert_eq!(observation_metric_samples(&h, metric), &samples + 1);
+        }
+        assert_eq!(
+            observation_metric_samples(&h, "publisher.queue.ttl_expired"),
+            &ttl_samples + 1
+        );
+        assert!(!caller.is_finished());
+        receipt.release().unwrap();
+        assert_eq!(within(caller).await.unwrap().unwrap(), second);
+        assert_eq!(
+            (
+                monitor.status().submitted,
+                monitor.status().publication_attempts,
+                monitor.status().confirmed,
+                monitor.status().queued
+            ),
+            (2, 2, 2, 0)
+        );
+        blocks(&h, 1, Kind::Key).await;
+        let following = db.view().unwrap().status().revision;
+        observed(&monitor, "following generation", |s| {
+            s.revision == Some(following)
+        })
+        .await;
+        assert_eq!(monitor.status().generations, generations + 2);
+        assert_eq!(
+            (
+                monitor.status().confirmed,
+                monitor.status().expired,
+                monitor.status().queued
+            ),
+            (2, 0, 0)
+        );
+        assert!(within(running.shutdown()).await.unwrap().status().joined);
+        assert!(
+            monitor.status().joined
+                && monitor.status().publisher_joined
+                && monitor.status().statistics.joined
+        );
+        assert!(!monitor.status().statistics.running);
+    }
+}
