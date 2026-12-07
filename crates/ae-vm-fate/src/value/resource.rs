@@ -4,10 +4,30 @@ use crate::{Budget, Error, Limits, types::Type};
 
 // This also admits runtime-only and non-serializable values. Encoding a value
 // merely to bound a copy would incorrectly reject such intermediate states.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ResourceDimension {
+    Depth,
+    Nodes,
+    Bytes,
+    Arithmetic,
+}
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ResourceFailure {
+    pub dimension: ResourceDimension,
+    pub visited_nodes: usize,
+    // For Arithmetic, the failed sum/conversion is unrepresentable; this is
+    // only the prior representable local byte count, not the attempted total.
+    pub attempted_bytes: usize,
+    pub depth: usize,
+}
 pub fn check_limits(value: &Value, limits: Limits) -> Result<Limits, Error> {
+    check_limits_detailed(value, limits).map_err(|_| Error::ResourceLimit)
+}
+pub fn check_limits_detailed(value: &Value, limits: Limits) -> Result<Limits, ResourceFailure> {
     let mut walk = Walk {
         budget: Budget::new(limits),
         bytes: 0,
+        depth: 0,
     };
     walk.value(value, 0)?;
     Ok(Limits {
@@ -20,8 +40,9 @@ pub(crate) fn check_type_limits(ty: &Type, limits: Limits) -> Result<Limits, Err
     let mut walk = Walk {
         budget: Budget::new(limits),
         bytes: 0,
+        depth: 0,
     };
-    walk.ty(ty, 0)?;
+    walk.ty(ty, 0).map_err(|_| Error::ResourceLimit)?;
     Ok(Limits {
         max_nodes: limits.max_nodes - walk.budget.nodes,
         max_bytes: limits.max_bytes - walk.bytes,
@@ -35,8 +56,9 @@ pub(crate) fn check_payload_limits(
     let mut walk = Walk {
         budget: Budget::new(limits),
         bytes: 0,
+        depth: 0,
     };
-    walk.payload(payload, 0)?;
+    walk.payload(payload, 0).map_err(|_| Error::ResourceLimit)?;
     Ok(Limits {
         max_nodes: limits.max_nodes - walk.budget.nodes,
         max_bytes: limits.max_bytes - walk.bytes,
@@ -46,20 +68,45 @@ pub(crate) fn check_payload_limits(
 struct Walk {
     budget: Budget,
     bytes: usize,
+    depth: usize,
 }
 impl Walk {
-    fn bytes(&mut self, n: usize) -> Result<(), Error> {
-        self.bytes = self.bytes.checked_add(n).ok_or(Error::ResourceLimit)?;
+    fn failure(&self, dimension: ResourceDimension) -> ResourceFailure {
+        ResourceFailure {
+            dimension,
+            visited_nodes: self.budget.nodes,
+            attempted_bytes: self.bytes,
+            depth: self.depth,
+        }
+    }
+    fn visit(&mut self, depth: usize) -> Result<(), ResourceFailure> {
+        self.depth = depth;
+        self.budget.visit(depth).map_err(|_| {
+            self.failure(if depth > self.budget.limits.max_depth {
+                ResourceDimension::Depth
+            } else {
+                ResourceDimension::Nodes
+            })
+        })
+    }
+    fn bytes(&mut self, n: usize) -> Result<(), ResourceFailure> {
+        self.bytes = self
+            .bytes
+            .checked_add(n)
+            .ok_or_else(|| self.failure(ResourceDimension::Arithmetic))?;
         if self.bytes > self.budget.limits.max_bytes {
-            return Err(Error::ResourceLimit);
+            return Err(self.failure(ResourceDimension::Bytes));
         }
         Ok(())
     }
-    fn number(&mut self, bits: u64) -> Result<(), Error> {
-        self.bytes(usize::try_from(bits.div_ceil(8)).map_err(|_| Error::ResourceLimit)?)
+    fn number(&mut self, bits: u64) -> Result<(), ResourceFailure> {
+        self.bytes(
+            usize::try_from(bits.div_ceil(8))
+                .map_err(|_| self.failure(ResourceDimension::Arithmetic))?,
+        )
     }
-    fn value(&mut self, value: &Value, depth: usize) -> Result<(), Error> {
-        self.budget.visit(depth)?;
+    fn value(&mut self, value: &Value, depth: usize) -> Result<(), ResourceFailure> {
+        self.visit(depth)?;
         match value {
             Value::Integer(n) | Value::Bits(n) => self.number(n.magnitude().bits())?,
             Value::Boolean(_) | Value::Tombstone | Value::Void | Value::MaxTtl | Value::BitsNil => {
@@ -75,7 +122,7 @@ impl Walk {
                 values,
             } => {
                 for n in arities {
-                    self.budget.visit(depth + 1)?;
+                    self.visit(depth + 1)?;
                     self.number(n.magnitude().bits())?;
                 }
                 self.values(values, depth + 1)?;
@@ -89,21 +136,25 @@ impl Walk {
         }
         Ok(())
     }
-    fn values(&mut self, values: &[Value], depth: usize) -> Result<(), Error> {
+    fn values(&mut self, values: &[Value], depth: usize) -> Result<(), ResourceFailure> {
         for value in values {
             self.value(value, depth)?;
         }
         Ok(())
     }
-    fn map(&mut self, map: &super::BTreeMap<Value, Value>, depth: usize) -> Result<(), Error> {
+    fn map(
+        &mut self,
+        map: &super::BTreeMap<Value, Value>,
+        depth: usize,
+    ) -> Result<(), ResourceFailure> {
         for (k, v) in map {
             self.value(k, depth)?;
             self.value(v, depth)?;
         }
         Ok(())
     }
-    fn payload(&mut self, payload: &ObjectPayload, depth: usize) -> Result<(), Error> {
-        self.budget.visit(depth)?;
+    fn payload(&mut self, payload: &ObjectPayload, depth: usize) -> Result<(), ResourceFailure> {
+        self.visit(depth)?;
         match payload {
             ObjectPayload::Bytes(b) => self.bytes(b.len())?,
             ObjectPayload::List(v) => {
@@ -114,8 +165,8 @@ impl Walk {
         }
         Ok(())
     }
-    fn ty(&mut self, ty: &Type, depth: usize) -> Result<(), Error> {
-        self.budget.visit(depth)?;
+    fn ty(&mut self, ty: &Type, depth: usize) -> Result<(), ResourceFailure> {
+        self.visit(depth)?;
         match ty {
             Type::Bytes(Some(n)) => self.number(n.bits())?,
             Type::Arity(n) => self.number(n.magnitude().bits())?,
@@ -132,5 +183,81 @@ impl Walk {
             _ => {}
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn detailed_walk_preserves_decisions_and_reports_local_exhaustion() {
+        let nested = Value::List(vec![Value::Integer(1.into())]);
+        for (value, limits, dimension, nodes, bytes, depth) in [
+            (
+                nested.clone(),
+                Limits {
+                    max_nodes: 1,
+                    ..Limits::default()
+                },
+                ResourceDimension::Nodes,
+                1,
+                0,
+                1,
+            ),
+            (
+                nested.clone(),
+                Limits {
+                    max_depth: 0,
+                    ..Limits::default()
+                },
+                ResourceDimension::Depth,
+                1,
+                0,
+                1,
+            ),
+            (
+                Value::String(vec![7]),
+                Limits {
+                    max_bytes: 0,
+                    ..Limits::default()
+                },
+                ResourceDimension::Bytes,
+                1,
+                1,
+                0,
+            ),
+        ] {
+            let before = value.clone();
+            let detail = check_limits_detailed(&value, limits).unwrap_err();
+            assert_eq!(
+                detail,
+                ResourceFailure {
+                    dimension,
+                    visited_nodes: nodes,
+                    attempted_bytes: bytes,
+                    depth
+                }
+            );
+            assert!(matches!(
+                check_limits(&value, limits),
+                Err(Error::ResourceLimit)
+            ));
+            assert_eq!(value, before);
+        }
+        let limits = Limits {
+            max_depth: 1,
+            max_nodes: 3,
+            max_bytes: 2,
+        };
+        let reported = check_limits_detailed(&nested, limits).unwrap();
+        let ordinary = check_limits(&nested, limits).unwrap();
+        assert_eq!(
+            (reported.max_depth, reported.max_nodes, reported.max_bytes),
+            (1, 1, 1)
+        );
+        assert_eq!(
+            (ordinary.max_depth, ordinary.max_nodes, ordinary.max_bytes),
+            (1, 1, 1)
+        );
     }
 }

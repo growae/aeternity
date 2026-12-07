@@ -20,6 +20,7 @@ mod crypto;
 mod numbers;
 mod ops;
 pub mod program;
+pub mod resources;
 use program::remote::StoreAccess;
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
@@ -257,6 +258,31 @@ impl<S: CachedSubtreeBackend, O: MapOrder> Executor<'_, S, O> {
         host: H,
         eval: impl FnOnce(&mut Step<'_, '_, S, O, H>) -> Result<C, Fault<S::Error>>,
     ) -> ActionResult<S, H, C> {
+        let mut checkpoint = resources::Checkpoint::new(self.context.current_contract, limits);
+        self.step_with_host_checkpoint(
+            state,
+            instruction,
+            limits,
+            supported,
+            debug_enabled,
+            host,
+            &mut checkpoint,
+            eval,
+        )
+    }
+    #[allow(clippy::too_many_arguments)]
+    fn step_with_host_checkpoint<C, H: StoreAccess<S::Error>>(
+        &self,
+        state: &State<S>,
+        instruction: &Instruction,
+        limits: Limits,
+        supported: bool,
+        debug_enabled: bool,
+        host: H,
+        checkpoint: &mut resources::Checkpoint,
+        eval: impl FnOnce(&mut Step<'_, '_, S, O, H>) -> Result<C, Fault<S::Error>>,
+    ) -> ActionResult<S, H, C> {
+        checkpoint.location.opcode = Some(instruction.opcode);
         let info = instruction.opcode.info();
         if instruction.operands.len() != info.arity
             || info
@@ -269,26 +295,33 @@ impl<S: CachedSubtreeBackend, O: MapOrder> Executor<'_, S, O> {
         if program::debug::supported(instruction.opcode) && !debug_enabled {
             return Ok((Outcome::Exception(Exception::UnknownInstruction), host));
         }
-        self.action_with_host(state, &instruction.operands, limits, host, |step| {
-            if !info.offchain && !self.context.on_chain {
-                return Err(Fault::Abort(Reason::NotAllowedOffchain(instruction.opcode)));
-            }
-            if !info.in_auth && self.context.in_auth {
-                return Err(Fault::Abort(Reason::NotAllowedInAuth(instruction.opcode)));
-            }
-            if !supported {
-                return Err(Fault::Operational(Error::Unsupported(instruction.opcode)));
-            }
-            step.spend(
-                instruction
-                    .opcode
-                    .gas_at_protocol(state.meter.protocol)
-                    .into(),
-            )?;
-            step.entry = step.state.clone();
-            step.entry_host = step.host.clone();
-            eval(step)
-        })
+        self.action_with_host_checkpoint(
+            state,
+            &instruction.operands,
+            limits,
+            host,
+            checkpoint,
+            |step| {
+                if !info.offchain && !self.context.on_chain {
+                    return Err(Fault::Abort(Reason::NotAllowedOffchain(instruction.opcode)));
+                }
+                if !info.in_auth && self.context.in_auth {
+                    return Err(Fault::Abort(Reason::NotAllowedInAuth(instruction.opcode)));
+                }
+                if !supported {
+                    return Err(Fault::Operational(Error::Unsupported(instruction.opcode)));
+                }
+                step.spend(
+                    instruction
+                        .opcode
+                        .gas_at_protocol(state.meter.protocol)
+                        .into(),
+                )?;
+                step.entry = step.state.clone();
+                step.entry_host = step.host.clone();
+                eval(step)
+            },
+        )
     }
     fn action<C>(
         &self,
@@ -308,20 +341,46 @@ impl<S: CachedSubtreeBackend, O: MapOrder> Executor<'_, S, O> {
         host: H,
         eval: impl FnOnce(&mut Step<'_, '_, S, O, H>) -> Result<C, Fault<S::Error>>,
     ) -> ActionResult<S, H, C> {
+        let mut checkpoint = resources::Checkpoint::new(self.context.current_contract, limits);
+        self.action_with_host_checkpoint(state, operands, limits, host, &mut checkpoint, eval)
+    }
+    #[allow(clippy::too_many_arguments)]
+    fn action_with_host_checkpoint<C, H: StoreAccess<S::Error>>(
+        &self,
+        state: &State<S>,
+        operands: &[Operand],
+        limits: Limits,
+        host: H,
+        checkpoint: &mut resources::Checkpoint,
+        eval: impl FnOnce(&mut Step<'_, '_, S, O, H>) -> Result<C, Fault<S::Error>>,
+    ) -> ActionResult<S, H, C> {
+        use resources::Phase;
         let mut remaining = limits;
-        for value in std::iter::once(&state.accumulator.top).chain(state.accumulator.rest.iter()) {
-            remaining = value::check_limits(value, remaining).map_err(Error::Data)?;
+        for (index, value) in std::iter::once(&state.accumulator.top)
+            .chain(state.accumulator.rest.iter())
+            .enumerate()
+        {
+            remaining = checkpoint
+                .value(Phase::Accumulator(index), value, remaining)
+                .map_err(Error::Data)?;
         }
-        for (key, value) in &state.memory {
+        for (index, (key, value)) in state.memory.iter().enumerate() {
             let (Register::Argument(k) | Register::Variable(k)) = key;
-            remaining = value::check_limits(k, remaining).map_err(Error::Data)?;
-            remaining = value::check_limits(value, remaining).map_err(Error::Data)?;
+            remaining = checkpoint
+                .value(Phase::MemoryKey(index), k, remaining)
+                .map_err(Error::Data)?;
+            remaining = checkpoint
+                .value(Phase::MemoryValue(index), value, remaining)
+                .map_err(Error::Data)?;
         }
-        for operand in operands {
+        for (index, operand) in operands.iter().enumerate() {
             if let Operand::Argument(v) | Operand::Variable(v) | Operand::Immediate(v) = operand {
-                remaining = value::check_limits(v, remaining).map_err(Error::Data)?;
+                remaining = checkpoint
+                    .value(Phase::Operand(index), v, remaining)
+                    .map_err(Error::Data)?;
             }
         }
+        checkpoint.phase(Phase::Instruction, remaining);
         let mut step = Step {
             entry_host: host.clone(),
             host,

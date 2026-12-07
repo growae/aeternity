@@ -4,9 +4,9 @@ use crate::{Budget, Error, Limits, types::Type};
 use num_bigint::{BigInt, Sign};
 use std::{cmp::Ordering, collections::BTreeMap};
 mod resource;
-pub use resource::check_limits;
 pub(crate) use resource::check_payload_limits;
 pub(crate) use resource::check_type_limits;
+pub use resource::{ResourceDimension, ResourceFailure, check_limits, check_limits_detailed};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum ObjectKind {

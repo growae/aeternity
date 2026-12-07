@@ -84,6 +84,7 @@ fn check_case(
                 && matches!(
                     e,
                     contracts::Error::ResourceLimit
+                        | contracts::Error::FateResourceLimit(_)
                         | contracts::Error::Vm(ae_vm_fate::machine::Error::Data(
                             ae_vm_fate::Error::ResourceLimit
                         ))

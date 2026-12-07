@@ -913,8 +913,8 @@ fn transition(
                 execution::pow_micro(micro, &mut trees, &parent, config, &settings.admission)
                     .unwrap_or_else(|error| {
                         panic!(
-                            "shared-map transition {} ({}) failed under {:?}: {error:?}",
-                            row["phase"], row["hash"], config.fate_limits
+                            "shared-map transition {} ({}) from {} failed under {:?}, maximum advances {}: {error:?}",
+                            row["phase"], row["hash"], previous["hash"], config.fate_limits, config.maximum_fate_steps
                         )
                     });
             assert!(!result.reported_fraud());

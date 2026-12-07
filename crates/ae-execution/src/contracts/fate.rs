@@ -382,6 +382,42 @@ fn sanitize(context: &Context, allow_init: bool) -> bool {
         && !context.dry_run
 }
 
+// Operational context only. It is never encoded in a call receipt or state tree.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ResourceFailure {
+    pub allowance_at_run_start: machine::resources::Allowance,
+    pub maximum_advances: usize,
+    pub attempted_advances: usize,
+    pub checkpoint: machine::resources::Checkpoint,
+    // Excludes work inside the failing operation; None means unavailable.
+    pub charged_before_checkpoint: Option<(usize, usize)>,
+}
+fn resource_error(
+    error: Error,
+    initial: Limits,
+    maximum_advances: usize,
+    attempted_advances: usize,
+    checkpoint: machine::resources::Checkpoint,
+) -> Error {
+    if matches!(
+        &error,
+        Error::ResourceLimit
+            | Error::Vm(machine::Error::Data(ae_vm_fate::Error::ResourceLimit))
+            | Error::Host(remote::HostFailure::ResourceLimit)
+    ) {
+        let initial = initial.into();
+        Error::FateResourceLimit(Box::new(ResourceFailure {
+            allowance_at_run_start: initial,
+            maximum_advances,
+            attempted_advances,
+            charged_before_checkpoint: checkpoint.charged_before(initial),
+            checkpoint,
+        }))
+    } else {
+        error
+    }
+}
+
 type VmStore<C> = Store<OwnedReadView<C>>;
 fn run<A: NodeWriter + Clone, C: NodeWriter + Clone, O: MapOrder>(
     spec: &invocation::Spec<'_, VmStore<C>>,
@@ -397,13 +433,16 @@ fn run<A: NodeWriter + Clone, C: NodeWriter + Clone, O: MapOrder>(
         machine_context.on_chain = false;
     }
     let mut sources = BTreeMap::new();
+    let initial_limits = limits;
+    let mut checkpoint = machine::resources::Checkpoint::new(spec.contract, limits);
     let out = (Executor {
         context: &machine_context,
         order: config.order,
         overrides: config.overrides,
         contracts: &sources,
     })
-    .setup_invocation(spec, env, host, limits)?;
+    .setup_invocation(spec, env, host, limits)
+    .map_err(|error| resource_error(error.into(), initial_limits, maximum_steps, 0, checkpoint))?;
     config.check()?;
     let remote::Outcome::Continue {
         mut state,
@@ -412,7 +451,7 @@ fn run<A: NodeWriter + Clone, C: NodeWriter + Clone, O: MapOrder>(
     else {
         return Ok(out);
     };
-    for _ in 0..maximum_steps {
+    for attempt in 0..maximum_steps {
         config.check()?;
         match (Executor {
             context: &machine_context,
@@ -420,18 +459,39 @@ fn run<A: NodeWriter + Clone, C: NodeWriter + Clone, O: MapOrder>(
             overrides: config.overrides,
             contracts: &sources,
         })
-        .advance_remote_program(&state, limits)
+        .advance_remote_program_with_checkpoint(&state, limits, &mut checkpoint)
         {
             Err(machine::Error::NeedContract(key)) => {
                 if sources.contains_key(&key) {
                     return Err(Error::Vm(machine::Error::NeedContract(key)));
                 }
-                let (store, remaining) = state.session.host.contract_store_source(key, limits)?;
+                checkpoint.phase(machine::resources::Phase::HostStore, limits);
+                let (store, remaining) = state
+                    .session
+                    .host
+                    .contract_store_source(key, limits)
+                    .map_err(|error| {
+                        resource_error(
+                            error.into(),
+                            initial_limits,
+                            maximum_steps,
+                            attempt + 1,
+                            checkpoint,
+                        )
+                    })?;
                 config.check()?;
                 sources.insert(key, store);
                 limits = remaining;
             }
-            Err(e) => return Err(e.into()),
+            Err(e) => {
+                return Err(resource_error(
+                    e.into(),
+                    initial_limits,
+                    maximum_steps,
+                    attempt + 1,
+                    checkpoint,
+                ));
+            }
             Ok(remote::Outcome::Continue {
                 state: next,
                 remaining_limits,
@@ -447,13 +507,28 @@ fn run<A: NodeWriter + Clone, C: NodeWriter + Clone, O: MapOrder>(
                 remaining_limits,
             }) => {
                 config.check()?;
+                checkpoint = machine::resources::Checkpoint::at_cursor(
+                    state.session.current_contract,
+                    &state.program.cursor,
+                    remaining_limits,
+                );
+                checkpoint.phase(machine::resources::Phase::Finalize, remaining_limits);
                 let result = (Executor {
                     context: &machine_context,
                     order: config.order,
                     overrides: config.overrides,
                     contracts: &sources,
                 })
-                .finalize_remote_program(&state, remaining_limits)?;
+                .finalize_remote_program(&state, remaining_limits)
+                .map_err(|error| {
+                    resource_error(
+                        error.into(),
+                        initial_limits,
+                        maximum_steps,
+                        attempt + 1,
+                        checkpoint,
+                    )
+                })?;
                 config.check()?;
                 return Ok(result);
             }
@@ -463,7 +538,19 @@ fn run<A: NodeWriter + Clone, C: NodeWriter + Clone, O: MapOrder>(
             }
         }
     }
-    Err(Error::ResourceLimit)
+    checkpoint = machine::resources::Checkpoint::at_cursor(
+        state.session.current_contract,
+        &state.program.cursor,
+        limits,
+    );
+    checkpoint.phase(machine::resources::Phase::AdvanceLimit, limits);
+    Err(resource_error(
+        Error::ResourceLimit,
+        initial_limits,
+        maximum_steps,
+        maximum_steps,
+        checkpoint,
+    ))
 }
 
 pub(crate) fn decode_code(wrapped: &[u8], limits: Limits) -> Result<SophiaCode, Error> {

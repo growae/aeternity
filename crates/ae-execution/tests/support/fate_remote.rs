@@ -993,3 +993,79 @@ pub(super) fn event_json(e: &TransferEvent) -> J {
         }
     }
 }
+
+#[test]
+fn reported_remote_exhaustion_keeps_exact_pc_and_retryable_input() {
+    use ae_vm_fate::machine::resources::{Allowance, Checkpoint, Phase, Site};
+    let row = selected("store_body");
+    let run = rows(&row["runs"]).last().unwrap();
+    let order = otp_order::profile(&REMOTE["profile"]);
+    let overrides = Overrides::default();
+    let sources = sources();
+    let mut context = context(row);
+    context.current_contract = small(1);
+    context.reserved_gas = number(&row["reserved"]);
+    let executor = Executor {
+        context: &context,
+        order: &order,
+        overrides: &overrides,
+        contracts: &sources,
+    };
+    let (mut state, ordinary_limits) = start(&executor, row, &run["gas"], chain(row));
+    // An ordinary unused local value makes the state-copy accounting boundary
+    // observable before the fixture's first instruction, without a host failure.
+    let register = Register::Variable(Value::Integer(99.into()));
+    state.program.machine.memory.insert(
+        register.clone(),
+        Value::List(vec![Value::Integer(1.into()); 128]),
+    );
+    let index = state
+        .program
+        .machine
+        .memory
+        .keys()
+        .position(|key| key == &register)
+        .unwrap();
+    let before = format!("{state:?}");
+    for max_nodes in [64, 65] {
+        let limits = Limits {
+            max_nodes,
+            ..ordinary_limits
+        };
+        let mut checkpoint = Checkpoint::new(small(0), limits);
+        assert!(matches!(
+            executor.advance_remote_program_with_checkpoint(&state, limits, &mut checkpoint),
+            Err(Error::Data(ae_vm_fate::Error::ResourceLimit))
+        ));
+        assert!(matches!(
+            executor.advance_remote_program(&state, limits),
+            Err(Error::Data(ae_vm_fate::Error::ResourceLimit))
+        ));
+        assert_eq!(checkpoint.site, Site::Advance);
+        assert_eq!(checkpoint.phase, Phase::MemoryValue(index));
+        assert_eq!(checkpoint.location.contract, small(1));
+        assert_eq!(checkpoint.location.function, Some([0, 0, 0, 1]));
+        assert_eq!(checkpoint.location.block, Some(0));
+        assert_eq!(checkpoint.location.instruction, Some(0));
+        assert!(checkpoint.location.opcode.is_some());
+        let detail = checkpoint.value_walk.unwrap();
+        assert_eq!(
+            detail.dimension,
+            ae_vm_fate::value::ResourceDimension::Nodes
+        );
+        assert_eq!(detail.visited_nodes, checkpoint.allowance.nodes);
+        assert_eq!(detail.depth, 1);
+        let charged = checkpoint.charged_before(Allowance::from(limits)).unwrap();
+        assert_eq!(charged.0 + detail.visited_nodes, max_nodes);
+        assert_eq!(format!("{state:?}"), before);
+    }
+    let mut checkpoint = Checkpoint::new(small(0), ordinary_limits);
+    let observed = executor
+        .advance_remote_program_with_checkpoint(&state, ordinary_limits, &mut checkpoint)
+        .unwrap();
+    let ordinary = executor
+        .advance_remote_program(&state, ordinary_limits)
+        .unwrap();
+    assert_eq!(format!("{observed:?}"), format!("{ordinary:?}"));
+    assert_eq!(format!("{state:?}"), before);
+}

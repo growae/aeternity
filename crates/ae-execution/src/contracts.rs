@@ -42,6 +42,7 @@ pub enum Error {
     NativeException(Box<ae_vm_fate::native::Exception>),
     Rejected(&'static str),
     ResourceLimit,
+    FateResourceLimit(Box<fate::ResourceFailure>),
     UnsupportedVm(u16),
     IllegalContractVersion(ae_protocol::contracts::Version),
     AuthenticationResultCase(BigInt),

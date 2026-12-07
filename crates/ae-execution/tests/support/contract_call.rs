@@ -515,3 +515,57 @@ fn signed_contract_calls_enforce_domains_before_state_changes() {
         assert_eq!(receipt.transaction_hash, Some(signed.hash()));
     }
 }
+
+#[test]
+fn fate_advance_exhaustion_reports_operational_context_without_publishing() {
+    use ae_execution::transactions;
+    use ae_vm_fate::machine::resources::Phase;
+    let row = rows(&CALLS["cases"])
+        .iter()
+        .find(|r| {
+            r["protocol"] == 8
+                && r["mode"] == "return"
+                && r["gas"] == 100000
+                && r["amount"] == 0
+                && r["dry_run"] == false
+        })
+        .unwrap();
+    let host = chain(row);
+    let mut t = trees(row, &host);
+    let before = publication_tests::snapshot(&t);
+    let context = tx_context(row);
+    let vm = vm_context(row);
+    let order = otp_order::profile(&CALLS["profile"]);
+    let overrides = Overrides::default();
+    let config = Config {
+        control: None,
+        diagnostic_profile: ae_vm_fate::diagnostic::Profile::Test,
+        context: &vm,
+        order: &order,
+        overrides: &overrides,
+        environment: &host.environment,
+        history: host.history.clone(),
+        auth_tx: None,
+        metering_floor: None,
+    };
+    let tx = transaction(row);
+    let error =
+        contracts::process_call(&tx, &mut t, &context, &config, Limits::default(), 0).unwrap_err();
+    let contracts::Error::FateResourceLimit(report) = &error else {
+        panic!("missing operational context: {error:?}")
+    };
+    assert_eq!(report.maximum_advances, 0);
+    assert_eq!(report.attempted_advances, 0);
+    assert_eq!(report.checkpoint.phase, Phase::AdvanceLimit);
+    assert_eq!(report.checkpoint.location.instruction, Some(0));
+    assert!(report.charged_before_checkpoint.unwrap().0 > 0);
+    assert_eq!(publication_tests::snapshot(&t), before);
+    let failure = transactions::batch::Failure::<MemoryStore, MemoryStore>::Transaction(Box::new(
+        transactions::Error::Contract(Box::new(error)),
+    ));
+    assert!(failure.is_operational());
+    assert!(!failure.is_native());
+    let receipt =
+        contracts::process_call(&tx, &mut t, &context, &config, Limits::default(), 10000).unwrap();
+    check(row, &t, &receipt);
+}

@@ -360,17 +360,33 @@ impl<S: CachedSubtreeBackend, O: MapOrder> Executor<'_, S, O> {
         input: &State<S, H>,
         limits: Limits,
     ) -> Result<Outcome<S, H>, Error<S::Error>> {
+        let mut checkpoint = resources::Checkpoint::new(input.session.current_contract, limits);
+        self.advance_remote_program_with_checkpoint(input, limits, &mut checkpoint)
+    }
+    // Identical execution with bounded operational context retained on failure.
+    pub fn advance_remote_program_with_checkpoint<H: Host<S::Error>>(
+        &self,
+        input: &State<S, H>,
+        limits: Limits,
+        checkpoint: &mut resources::Checkpoint,
+    ) -> Result<Outcome<S, H>, Error<S::Error>> {
+        use resources::{Phase, Site};
+        *checkpoint = resources::Checkpoint::at_cursor(
+            input.session.current_contract,
+            &input.program.cursor,
+            limits,
+        );
+        checkpoint.phase(Phase::Environment, limits);
         let limits = input
             .session
             .host
             .environment()
             .budget(limits)
             .map_err(Error::Data)?;
-        let limits = input
-            .program
-            .cursor
-            .budget(input.session.budget(limits).map_err(Error::Data)?)
-            .map_err(Error::Data)?;
+        checkpoint.phase(Phase::Session, limits);
+        let limits = input.session.budget(limits).map_err(Error::Data)?;
+        checkpoint.phase(Phase::Cursor, limits);
+        let limits = input.program.cursor.budget(limits).map_err(Error::Data)?;
         let mut cursor = input.program.cursor.clone();
         let mut session = input.session.clone();
         let code = session.code()?;
@@ -392,11 +408,12 @@ impl<S: CachedSubtreeBackend, O: MapOrder> Executor<'_, S, O> {
         let instruction = instructions.and_then(|is| is.get(cursor.instruction));
         let dispatched = instruction.is_some() && !cursor.returned;
         let (result, host) = if cursor.returned || cursor.suspended {
-            executor.action_with_host(
+            executor.action_with_host_checkpoint(
                 &input.program.machine,
                 &[],
                 limits,
                 session.host.clone(),
+                checkpoint,
                 |_| Ok(()),
             )?
         } else if let Some(ins) = instruction {
@@ -422,13 +439,14 @@ impl<S: CachedSubtreeBackend, O: MapOrder> Executor<'_, S, O> {
                         | Opcode::Address
                         | Opcode::Caller
                 );
-            executor.step_with_host(
+            executor.step_with_host_checkpoint(
                 &input.program.machine,
                 ins,
                 limits,
                 supported,
                 cursor.debug.is_some(),
                 session.host.clone(),
+                checkpoint,
                 |step| {
                     step.defer_program_jumps = true;
                     let result = step
@@ -441,11 +459,12 @@ impl<S: CachedSubtreeBackend, O: MapOrder> Executor<'_, S, O> {
                 },
             )?
         } else {
-            executor.action_with_host(
+            executor.action_with_host_checkpoint(
                 &input.program.machine,
                 &[],
                 limits,
                 session.host.clone(),
+                checkpoint,
                 |step| {
                     if instructions.is_none() {
                         return Err(Fault::Abort(Reason::MissingBlock(cursor.block.clone())));
@@ -478,11 +497,13 @@ impl<S: CachedSubtreeBackend, O: MapOrder> Executor<'_, S, O> {
             let mut cursor = input.program.cursor.clone();
             let mut session = input.session.clone();
             let mut caught = false;
-            let (unwound, host) = executor.action_with_host(
+            checkpoint.site = Site::ProtectedUnwind;
+            let (unwound, host) = executor.action_with_host_checkpoint(
                 &input.program.machine,
                 &[],
                 failed_limits,
                 session.host.clone(),
+                checkpoint,
                 |step| {
                     step.defer_program_jumps = true;
                     step.reset_debug_on_jump = false;
@@ -530,10 +551,23 @@ impl<S: CachedSubtreeBackend, O: MapOrder> Executor<'_, S, O> {
                     contracts: self.contracts,
                 };
                 let target = state.program.cursor.block.clone();
-                let out = ex.action(&state.program.machine, &[], remaining_limits, |step| {
-                    step.reset_debug_on_jump = false;
-                    step.jump_program(&code, &mut state.program.cursor, target)
-                })?;
+                *checkpoint = resources::Checkpoint::at_cursor(
+                    state.session.current_contract,
+                    &state.program.cursor,
+                    remaining_limits,
+                );
+                checkpoint.site = Site::BlockJump;
+                let (out, ()) = ex.action_with_host_checkpoint(
+                    &state.program.machine,
+                    &[],
+                    remaining_limits,
+                    (),
+                    checkpoint,
+                    |step| {
+                        step.reset_debug_on_jump = false;
+                        step.jump_program(&code, &mut state.program.cursor, target)
+                    },
+                )?;
                 return Ok(outcome(
                     super::outcome(out, state.program.cursor),
                     state.session,
