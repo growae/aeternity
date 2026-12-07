@@ -8,6 +8,7 @@ use ae_state::{
 };
 use ae_trie::{NodeWriter, Overlay, OverlayLimits};
 use std::path::PathBuf;
+mod ceres_name_transition;
 mod checkpoint_continuation;
 mod iris_transition;
 mod memory;
