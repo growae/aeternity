@@ -792,3 +792,6 @@ mod development_progress;
 
 #[path = "tests/gc_events.rs"]
 mod gc_events;
+
+#[path = "tests/sync_events.rs"]
+mod sync_events;

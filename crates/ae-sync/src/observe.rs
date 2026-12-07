@@ -26,6 +26,13 @@ pub use file::RotatingFile;
 pub use gc::Log as GcLog;
 pub use sink::{Info as SinkInfo, Outputs};
 
+// Bounded nonblocking admission only. Output ownership/failure is independent
+// of the actual sync status feed and its already consumed cursor.
+pub trait SyncLog: std::fmt::Debug + Send + Sync {
+    fn record(&self, record: &crate::events::Record<sync::metrics::Log>);
+    fn gap(&self, missed: u64);
+}
+
 #[derive(Debug, Clone)]
 pub struct Config {
     pub interval: Duration,
@@ -34,6 +41,7 @@ pub struct Config {
     pub peer_count_interval: Option<Duration>,
     pub peer_count_policy: Option<ae_p2p::connection_policy::Reader>,
     pub gc_log: Option<Arc<dyn GcLog>>,
+    pub sync_log: Option<Arc<dyn SyncLog>>,
     pub records: usize,
     pub history_bytes: usize,
     pub record_bytes: usize,
@@ -50,6 +58,7 @@ impl Default for Config {
             peer_count_interval: Some(Duration::from_secs(300)),
             peer_count_policy: None,
             gc_log: None,
+            sync_log: None,
             records: 1024,
             history_bytes: 1 << 20,
             record_bytes: 64 << 10,
@@ -561,10 +570,16 @@ impl Service {
                     Some(crate::events::Delivery::Event(record)) => {
                         self.current.sync_logs = self.current.sync_logs.saturating_add(1);
                         self.record("sync", json!({"type":"status", "sequence":record.cursor.sequence(), "text":record.event.text()}));
+                        if let Some(log) = &self.config.sync_log {
+                            log.record(&record);
+                        }
                     },
                     Some(crate::events::Delivery::Gap { missed }) => {
                         self.current.sync_logs_missed = self.current.sync_logs_missed.saturating_add(missed);
                         self.record("sync", json!({"type":"status_gap", "missed":missed}));
+                        if let Some(log) = &self.config.sync_log {
+                            log.gap(missed);
+                        }
                     },
                     None => { self.sync_logs = None; },
                 },

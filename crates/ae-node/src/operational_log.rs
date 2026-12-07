@@ -13,6 +13,7 @@ mod calendar;
 mod gc;
 mod metrics;
 mod rate;
+mod sync;
 #[cfg(test)]
 mod tests;
 mod worker;

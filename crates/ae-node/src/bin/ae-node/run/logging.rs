@@ -35,6 +35,7 @@ pub(super) fn bind(launch: &Launch, prepared: &mut application::Prepared) -> Res
         prepared.configure_development_logging(Some(log.clone()));
         prepared.configure_monitor_logging(Some(log.clone()));
         prepared.configure_gc_logging(Some(log.clone()));
+        prepared.configure_sync_logging(Some(log.clone()));
         prepared.configure_plugin_logging(Some(log.clone()));
         prepared.configure_metrics_output(Some(Box::new(log.metrics_output())))?;
     }

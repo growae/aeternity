@@ -408,3 +408,6 @@ mod development_stop;
 
 #[path = "gc_logging_tests.rs"]
 mod gc_logging;
+
+#[path = "sync_logging_tests.rs"]
+mod sync_logging_tests;

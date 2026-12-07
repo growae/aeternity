@@ -152,6 +152,16 @@ impl Prepared {
         };
         observer.gc_log = logging.map(|log| log.gc_output());
     }
+    pub fn configure_sync_logging(&mut self, logging: Option<crate::operational_log::Handle>) {
+        let observer = match &mut self.settings {
+            runtime::Settings::Cuckoo(s) | runtime::Settings::OnDemandAutomatic(s) => {
+                &mut s.config.connections.observer
+            }
+            runtime::Settings::OnDemand(s) => &mut s.config.connections.observer,
+            runtime::Settings::Hyperchain(s) => &mut s.config.connections.observer,
+        };
+        observer.sync_log = logging.map(|log| log.sync_output());
+    }
     pub fn configure_plugin_logging(&mut self, logging: Option<crate::operational_log::Handle>) {
         self.plugin_logging = logging;
     }
