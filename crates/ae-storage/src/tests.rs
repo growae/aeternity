@@ -15,6 +15,7 @@ mod fate3_chess_nested;
 mod fate3_persistent_map;
 mod fate3_shared_maps;
 mod fate3_token_sequence;
+mod iris_map_listing;
 mod iris_transition;
 mod memory;
 pub(crate) struct Temp(pub(crate) PathBuf);
