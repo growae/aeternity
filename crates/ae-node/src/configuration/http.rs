@@ -4,6 +4,7 @@ use super::resolution::{Error, Resolved, Strategy};
 use num_bigint::BigInt;
 use serde_json::{Value, json};
 
+pub(crate) mod cache;
 pub mod startup;
 
 // aehttp_app:enable_internal_debug_endpoints/0. This gate is distinct from

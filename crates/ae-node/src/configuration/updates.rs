@@ -8,6 +8,7 @@ pub(crate) struct FilePolicies<'a> {
     pub peers: &'a super::network::registry::Policy,
     pub connection: &'a super::network::connection::Policy,
     pub monitoring: &'a super::monitor::Policy,
+    pub http_cache: &'a super::http::cache::Policy,
 }
 
 mod cache;

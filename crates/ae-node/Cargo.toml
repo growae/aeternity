@@ -9,6 +9,7 @@ publish.workspace = true
 test-support = ["ae-channels/test-support"]
 
 [dependencies]
+md-5 = { version = "=0.11.0", default-features = false }
 time = { version = "=0.3.55", default-features = false, features = ["local-offset"] }
 tokio-tungstenite.workspace = true
 futures-util.workspace = true

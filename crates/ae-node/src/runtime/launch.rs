@@ -174,6 +174,7 @@ impl Prepared {
             construction: http::construction::service::Bound::capture(&self),
             dry_run: Arc::new(http::dry_run::service::Bound::capture(&self)),
             gas_reporting: self.configured().gas_reporting().clone(),
+            http_cache: self.configured().http_cache().clone(),
             gas_cache: Arc::new(
                 chain::query::gas_prices::Cache::new(Default::default())
                     .expect("default gas cache"),

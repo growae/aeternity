@@ -80,6 +80,14 @@ pub(super) struct Response {
     application_headers: bool,
 }
 impl Response {
+    pub(super) fn cache_headers(&mut self, headers: Headers) {
+        if self.application_headers {
+            // Handler-supplied headers still supersede earlier REST metadata.
+            for (key, value) in headers {
+                self.headers.entry(key).or_insert(value);
+            }
+        }
+    }
     pub fn internal() -> Self {
         Self::json(500, json!({"reason":"Internal server error"}))
     }

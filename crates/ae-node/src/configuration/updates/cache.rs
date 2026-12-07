@@ -30,6 +30,7 @@ struct State {
     peers: crate::configuration::network::registry::Policy,
     connection: crate::configuration::network::connection::Policy,
     monitoring: Arc<crate::configuration::monitor::Policy>,
+    http_cache: Arc<crate::configuration::http::cache::Policy>,
 }
 struct Shared {
     source: resilience::Source,
@@ -42,6 +43,7 @@ pub struct Owner(Arc<Shared>);
 pub struct Client(Weak<Shared>);
 mod connection;
 mod gossip;
+mod http;
 mod monitor;
 mod peers;
 mod pool;
@@ -139,6 +141,7 @@ impl Owner {
         let peers = peers::project(&configuration, &context)?;
         let connection = connection::project(&configuration, &context)?;
         let monitoring = monitor::project(&configuration, &context)?;
+        let http_cache = http::project(&configuration, &context)?;
         // Native aeutils_app claims the failure-settings table during startup.
         // Configuration publication and service replacement retain this owner.
         let resolved = configuration
@@ -163,6 +166,7 @@ impl Owner {
                 peers,
                 connection,
                 monitoring,
+                http_cache,
             }),
         })))
     }
@@ -186,6 +190,7 @@ impl Owner {
         let configuration = peers::reflect(configuration, &context, &state.peers)?;
         let configuration = state.connection.reflect(configuration, &context)?;
         let configuration = state.monitoring.reflect(configuration, &context)?;
+        let configuration = state.http_cache.reflect(configuration, &context)?;
         state.configuration = configuration;
         state.context = context;
         state.source = source;
@@ -286,6 +291,7 @@ impl Client {
         let peers = peers::project(update.configuration(), &state.context)?;
         let connection = connection::project(update.configuration(), &state.context)?;
         let monitoring = monitor::project(update.configuration(), &state.context)?;
+        let http_cache = http::project(update.configuration(), &state.context)?;
         if !accepting() {
             return Err(Error::Closed);
         }
@@ -299,6 +305,7 @@ impl Client {
         state.peers = peers;
         state.connection = connection;
         state.monitoring = monitoring;
+        state.http_cache = http_cache;
         state.source = publication.configuration;
         state.revision = revision;
         Ok(Accepted {

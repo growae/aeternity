@@ -14,6 +14,8 @@ mod core;
 mod discovery;
 #[path = "family/http.rs"]
 mod http;
+#[path = "family/http_cache.rs"]
+mod http_cache;
 #[path = "../common/http_checks.rs"]
 mod http_checks;
 #[path = "family/monitoring.rs"]

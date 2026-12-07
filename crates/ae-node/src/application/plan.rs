@@ -237,6 +237,10 @@ impl Plan {
             configuration::monitor::Policy::resolve(&previous.assembly.snapshot.resolved());
         let after_monitoring =
             configuration::monitor::Policy::resolve(&self.assembly.snapshot.resolved());
+        let before_http =
+            configuration::http::cache::Policy::resolve(&previous.assembly.snapshot.resolved());
+        let after_http =
+            configuration::http::cache::Policy::resolve(&self.assembly.snapshot.resolved());
         transition
             .install(
                 self.assembly.configuration.clone(),
@@ -246,12 +250,14 @@ impl Plan {
                     peers: &previous.assembly.peers,
                     connection: &previous.assembly.connection,
                     monitoring: &before_monitoring,
+                    http_cache: &before_http,
                 },
                 configuration::updates::FilePolicies {
                     core: &self.assembly.core,
                     peers: &self.assembly.peers,
                     connection: &self.assembly.connection,
                     monitoring: &after_monitoring,
+                    http_cache: &after_http,
                 },
             )
             .map_err(|e| Error::at("configuration publication", e))

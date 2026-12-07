@@ -38,6 +38,7 @@ pub(crate) struct Information {
     pub peer_analytics_enabled: Result<bool, crate::configuration::resolution::Error>,
     pub construction: http::construction::service::Bound,
     pub dry_run: Arc<http::dry_run::service::Bound>,
+    pub http_cache: Arc<crate::configuration::http::cache::Policy>,
     pub gas_reporting: Result<
         Arc<crate::configuration::http::GasReporting>,
         crate::configuration::resolution::Error,

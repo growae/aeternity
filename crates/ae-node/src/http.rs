@@ -9,6 +9,7 @@ use tokio::{
 mod accounts;
 mod beneficiary;
 mod blocks;
+mod cache;
 mod channel_count;
 mod channels;
 mod check_transaction;

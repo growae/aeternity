@@ -314,7 +314,7 @@ pub(super) fn failure(error: chain::Error) -> Response {
 fn plan(request: &Request, config: &Config) -> Result<(Operation, bool), Response> {
     plan_checked(request, config, || Ok(()))
 }
-fn plan_checked(
+fn route_checked(
     request: &Request,
     config: &Config,
     authorize_internal: impl FnOnce() -> Result<(), Response>,
@@ -328,7 +328,17 @@ fn plan_checked(
     let Some((v3, operation)) = response::route(&request.path, config) else {
         return Err(Response::empty(404));
     };
-    plan_routed_checked(request, v3, operation, authorize_internal)
+    negotiate(request, &operation, authorize_internal)?;
+    Ok((operation, v3))
+}
+#[cfg(test)]
+fn plan_checked(
+    request: &Request,
+    config: &Config,
+    authorize_internal: impl FnOnce() -> Result<(), Response>,
+) -> Result<(Operation, bool), Response> {
+    let (operation, v3) = route_checked(request, config, authorize_internal)?;
+    validate_plan(request, v3, operation)
 }
 #[cfg(test)]
 fn plan_routed(
@@ -338,12 +348,21 @@ fn plan_routed(
 ) -> Result<(Operation, bool), Response> {
     plan_routed_checked(request, v3, operation, || Ok(()))
 }
+#[cfg(test)]
 fn plan_routed_checked(
     request: &Request,
     v3: bool,
-    mut operation: Operation,
+    operation: Operation,
     authorize_internal: impl FnOnce() -> Result<(), Response>,
 ) -> Result<(Operation, bool), Response> {
+    negotiate(request, &operation, authorize_internal)?;
+    validate_plan(request, v3, operation)
+}
+fn negotiate(
+    request: &Request,
+    operation: &Operation,
+    authorize_internal: impl FnOnce() -> Result<(), Response>,
+) -> Result<(), Response> {
     let method = if matches!(operation, Operation::DeleteTransaction(_)) {
         "DELETE"
     } else if matches!(
@@ -384,6 +403,13 @@ fn plan_routed_checked(
     if !accepts_json(&request.headers) {
         return Err(Response::empty(406));
     }
+    Ok(())
+}
+fn validate_plan(
+    request: &Request,
+    v3: bool,
+    mut operation: Operation,
+) -> Result<(Operation, bool), Response> {
     if matches!(
         operation,
         Operation::Rosetta(_)
@@ -643,25 +669,28 @@ async fn respond(
     // a read-work slot, so preflight and overload responses keep their marker.
     let captured = parent.importer().filter(|_| parent.status().ready);
     let mut height = captured.as_ref().and_then(|i| i.cached_height());
-    let (plan, headers, query, http11) = match request {
+    let (preplan, request, http11) = match request {
         Ok(Read {
             request, http11, ..
         }) => (
-            plan_checked(&request, config, || {
+            route_checked(&request, config, || {
                 parent.information.dry_run.authorize_internal()
             }),
-            request.headers,
-            request.query,
+            request,
             http11,
         ),
         Err(status) => (
             Err(Response::empty(status)),
-            Headers::new(),
-            String::new(),
+            Request {
+                method: String::new(),
+                path: String::new(),
+                query: String::new(),
+                headers: Headers::new(),
+            },
             false,
         ),
     };
-    let selected = if matches!(plan, Ok((Operation::Current { .. }, _))) || height.is_none() {
+    let selected = if matches!(preplan, Ok((Operation::Current { .. }, _))) || height.is_none() {
         selected(parent, config, captured.as_ref()).await
     } else {
         Err(Response::unavailable(false))
@@ -669,6 +698,31 @@ async fn respond(
     if height.is_none() {
         height = selected.as_ref().ok().map(|s| s.height);
     }
+    let mut cache_credits = None;
+    let mut cache_headers = Headers::new();
+    let plan = match preplan {
+        Ok((operation, v3)) => {
+            let outcome = tokio::select! {
+                result = super::cache::evaluate(parent, config, captured.as_ref(), &operation, &request.method, &request.headers) => result,
+                _ = input.monitor(stream, config.header_bytes) => Err(Response::empty(400)),
+            };
+            match outcome {
+                Ok((super::cache::Outcome::Continue(headers), credits)) => {
+                    debug_assert!(credits.is_none());
+                    cache_headers = headers;
+                    validate_plan(&request, v3, operation)
+                }
+                Ok((super::cache::Outcome::Terminal(response), credits)) => {
+                    cache_credits = credits;
+                    Err(response)
+                }
+                Err(response) => Err(response),
+            }
+        }
+        Err(response) => Err(response),
+    };
+    let headers = request.headers;
+    let query = request.query;
     let mut retained = None;
     let mut rendered = None;
     let mut post_credits = None;
@@ -1042,6 +1096,7 @@ async fn respond(
         Err(_) => Err(Response::unavailable(false)),
     };
     let mut response = rendered.unwrap_or_else(|| dispatch(plan, result));
+    response.cache_headers(cache_headers);
     response.stamp(config, &headers, height);
     close |= response.status == 408;
     let written = matches!(
@@ -1053,6 +1108,7 @@ async fn respond(
         .await,
         Ok(Ok(()))
     );
+    drop(cache_credits);
     drop(retained);
     drop(post_credits);
     drop(dry_receipt);
@@ -1245,6 +1301,8 @@ async fn write(
 ) -> std::io::Result<()> {
     let phrase = match response.status {
         200 => "OK",
+        304 => "Not Modified",
+        412 => "Precondition Failed",
         400 => "Bad Request",
         404 => "Not Found",
         405 => "Method Not Allowed",
@@ -1266,9 +1324,15 @@ async fn write(
             .headers
             .insert("connection".into(), "keep-alive".into());
     }
-    response
-        .headers
-        .insert("content-length".into(), response.body.len().to_string());
+    super::cache::stamp(&mut response.headers)?;
+    if response.status == 304 {
+        response.headers.remove("content-length");
+        response.body.clear();
+    } else {
+        response
+            .headers
+            .insert("content-length".into(), response.body.len().to_string());
+    }
     let mut header = format!("HTTP/1.1 {} {phrase}\r\n", response.status);
     for (name, value) in response.headers {
         header.push_str(&format!("{name}: {value}\r\n"));

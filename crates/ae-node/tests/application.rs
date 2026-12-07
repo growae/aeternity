@@ -589,6 +589,8 @@ mod channel_websocket;
 mod configuration_cache;
 #[path = "application/configuration_updates.rs"]
 mod configuration_updates;
+#[path = "application/http_cache.rs"]
+mod http_cache;
 #[path = "application/policy_reload.rs"]
 mod policy_reload;
 #[path = "application/pool_configuration.rs"]

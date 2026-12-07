@@ -16,6 +16,7 @@ pub mod supply;
 pub use header::CurrentHeader;
 mod service;
 pub use service::ServiceWork;
+pub mod http_cache;
 mod key_submission;
 pub mod transactions;
 pub use key_submission::KeyBlockRules;

@@ -41,6 +41,7 @@ pub struct Prepared {
         std::sync::Arc<crate::configuration::http::GasReporting>,
         crate::configuration::resolution::Error,
     >,
+    http_cache: std::sync::Arc<crate::configuration::http::cache::Policy>,
     dry_run_gas_limit:
         Result<std::sync::Arc<serde_json::Value>, crate::configuration::resolution::Error>,
 }
@@ -56,6 +57,7 @@ pub struct Open {
         std::sync::Arc<crate::configuration::http::GasReporting>,
         crate::configuration::resolution::Error,
     >,
+    http_cache: std::sync::Arc<crate::configuration::http::cache::Policy>,
     dry_run_gas_limit:
         Result<std::sync::Arc<serde_json::Value>, crate::configuration::resolution::Error>,
 }
@@ -127,6 +129,9 @@ impl Prepared {
             auxiliary,
             currency,
             gas_reporting,
+            http_cache: std::sync::Arc::new(crate::configuration::http::cache::Policy::resolve(
+                resolved,
+            )),
             dry_run_gas_limit,
         })
     }
@@ -186,6 +191,7 @@ impl Prepared {
             auxiliary: self.auxiliary,
             currency: self.currency,
             gas_reporting: self.gas_reporting,
+            http_cache: self.http_cache,
             dry_run_gas_limit: self.dry_run_gas_limit,
         }
     }
@@ -214,6 +220,9 @@ impl Open {
         crate::configuration::resolution::Error,
     > {
         &self.gas_reporting
+    }
+    pub(crate) fn http_cache(&self) -> &std::sync::Arc<crate::configuration::http::cache::Policy> {
+        &self.http_cache
     }
     pub fn external_dry_run_gas_limit(
         &self,
