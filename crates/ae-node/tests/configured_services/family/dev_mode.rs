@@ -496,3 +496,6 @@ mod logging;
 
 #[path = "dev_mode/progress.rs"]
 mod progress;
+
+#[path = "dev_mode/replacement.rs"]
+mod replacement;

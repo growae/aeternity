@@ -176,6 +176,70 @@ enum Active {
 struct Pool {
     client: worker::Client,
     cursor: worker::events::Cursor,
+    generation: u64,
+}
+impl Pool {
+    fn read(&self) -> Result<worker::events::Batch, Error> {
+        // A panicked pool can have a committed operation without a published
+        // feed event. A retained prefix does not prove complete continuity.
+        if matches!(self.client.info().last_error, Some(worker::Error::Panicked)) {
+            return Err(Error::Data("uncertain retired pool"));
+        }
+        self.client
+            .events_after(&self.cursor, event_log::BATCH)
+            .map_err(|error| match error {
+                worker::events::ReadError::Lagged { missed, .. } => Error::FeedGap {
+                    source: "pool",
+                    missed,
+                },
+                _ => Error::Data("pool event feed"),
+            })
+    }
+    fn next(
+        &mut self,
+        binding: &ae_sync::bindings::Admission,
+        database: &Arc<Database>,
+    ) -> Result<Option<worker::events::Batch>, Error> {
+        if binding.is_closed() {
+            return Err(Error::Closed);
+        }
+        let batch = self.read()?;
+        if !batch.closed || !batch.events.is_empty() {
+            return Ok(Some(batch));
+        }
+        // Closed is not joined. Retain this exact client's tail until its
+        // owning supervisor has completed the real join, even while withdrawn.
+        if !self.client.info().joined {
+            return Ok(None);
+        }
+        let Some(next) = binding.event_subscription() else {
+            return Ok(None);
+        };
+        if self.client.same_worker(&next.client) {
+            return if next.generation == self.generation {
+                Ok(None)
+            } else {
+                Err(Error::ChangedPool)
+            };
+        }
+        let expected = self.generation.checked_add(1).ok_or(Error::ChangedPool)?;
+        if next.generation != expected {
+            return Err(Error::PoolGenerationGap {
+                expected,
+                actual: next.generation,
+            });
+        }
+        if !binding.uses_database(database) || !next.client.uses_database(database) {
+            return Err(Error::Data("pool binding"));
+        }
+        // Only the immediate successor is recoverable without an incarnation
+        // history. Its original publication cursor detects retention loss;
+        // current/oldest cursors would silently discard accepted events.
+        self.client = next.client;
+        self.cursor = next.after;
+        self.generation = next.generation;
+        self.read().map(Some)
+    }
 }
 struct Events {
     reader: events::Reader,
@@ -226,9 +290,14 @@ impl Engine {
         if !ready {
             return Ok(false);
         }
-        let Some(pool) = self.current_pool() else {
+        let Some(subscription) = self
+            .parent
+            .worker_bindings()
+            .and_then(|bindings| bindings.admission.event_subscription())
+        else {
             return Ok(false);
         };
+        let pool = subscription.client;
         if !pool.uses_database(&self.database) {
             return Err(Error::Data("pool binding"));
         }
@@ -250,6 +319,7 @@ impl Engine {
         self.pool = Some(Pool {
             client: pool,
             cursor: pool_cursor,
+            generation: subscription.generation,
         });
         self.events = Some(Events { reader, cursor });
         self.bootstrap = height == 0;
@@ -384,24 +454,18 @@ impl Engine {
         Ok(())
     }
     fn pool_events(&mut self) -> Result<(), Error> {
-        let current = self.current_pool().ok_or(Error::Unavailable)?;
+        let binding = self
+            .parent
+            .worker_bindings()
+            .ok_or(Error::Unavailable)?
+            .admission;
         let pool = self.pool.as_mut().expect("initialized");
-        if !pool.client.same_worker(&current) {
-            return Err(Error::ChangedPool);
-        }
-        let batch = pool
-            .client
-            .events_after(&pool.cursor, event_log::BATCH)
-            .map_err(|error| match error {
-                worker::events::ReadError::Lagged { missed, .. } => Error::FeedGap {
-                    source: "pool",
-                    missed,
-                },
-                _ => Error::Data("pool event feed"),
-            })?;
-        if batch.closed {
-            return Err(Error::Closed);
-        }
+        let Some(batch) = pool.next(&binding, &self.database)? else {
+            // Temporary retirement is not a new initialization. Keep one
+            // bounded accumulated batch and wait for the supervisor's binding.
+            self.flushing = true;
+            return Ok(());
+        };
         if let Some(log) = &self.logging {
             // Native logs the consumed hashes even when automatic emission is
             // disabled. Admission is bounded and never waits for output I/O;
@@ -420,7 +484,7 @@ impl Engine {
         pool.cursor = batch.cursor;
         // Bound each read. Continue coalescing until the currently queued feed
         // is consumed; never turn an oversized batch into successful prefixes.
-        self.flushing = pool.cursor != pool.client.event_cursor();
+        self.flushing = batch.closed || pool.cursor != pool.client.event_cursor();
         if !self.flushing && !self.hashes.is_empty() {
             self.pending = Some(Intent {
                 command: Command::Until {
@@ -451,7 +515,10 @@ impl Engine {
             }
             Request::Auto(enabled) => {
                 if enabled && !self.policy.settings.auto_emit_microblocks {
-                    let pool = self.current_pool().ok_or(Error::Unavailable)?;
+                    let Some(pool) = self.current_pool() else {
+                        response.send(Err(Error::Unavailable));
+                        return Ok(());
+                    };
                     match pool.peek(100, None, None) {
                         Ok(ticket) => {
                             self.state.update(|s| s.pool_peeks += 1);

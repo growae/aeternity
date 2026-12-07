@@ -63,6 +63,7 @@ pub enum Error {
     Data(&'static str),
     FeedGap { source: &'static str, missed: u64 },
     ChangedPool,
+    PoolGenerationGap { expected: u64, actual: u64 },
     WorkerPanicked,
     JoinFailed,
 }

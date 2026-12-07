@@ -20,6 +20,17 @@ impl Pool {
 pub type PeerAnalytics = Binding<crate::analytics::Client>;
 pub type MetricsRouting = Binding<crate::routing::Client>;
 pub type Admission = Binding<Pool>;
+
+// An immutable subscription to one published admission incarnation. The cursor
+// was captured before this worker was exposed through its binding. It is not
+// the oldest retained event or a snapshot of the current pool contents.
+#[derive(Clone)]
+pub struct PoolSubscription {
+    pub client: worker::Client,
+    pub generation: u64,
+    pub after: worker::events::Cursor,
+}
+
 pub type GarbageCollection = Binding<gc::Client>;
 pub type PresetKeys = Binding<crate::preset_keys::Client>;
 
@@ -109,6 +120,17 @@ impl MetricsRouting {
     }
 }
 impl Admission {
+    pub fn event_subscription(&self) -> Option<PoolSubscription> {
+        let snapshot = self.snapshot();
+        if !snapshot.available || snapshot.closed {
+            return None;
+        }
+        snapshot.value.map(|pool| PoolSubscription {
+            client: pool.client,
+            generation: snapshot.generation,
+            after: pool.after,
+        })
+    }
     pub(crate) fn fixed(db: &Arc<Database>, client: worker::Client) -> Self {
         Self::fixed_value(db, Pool::new(client))
     }
