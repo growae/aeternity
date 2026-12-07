@@ -613,3 +613,7 @@ mod peer_configuration;
 
 #[path = "application/dev_mode.rs"]
 mod dev_mode;
+
+#[cfg(feature = "test-support")]
+#[path = "application/plugins.rs"]
+mod plugins;

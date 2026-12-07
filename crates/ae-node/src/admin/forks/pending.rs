@@ -78,6 +78,7 @@ impl Pending {
                 },
                 _chain: Some(result.credits),
                 _peers: None,
+                _plugin: None,
                 _pool: None,
             },
             Err(e) => error(e).into(),

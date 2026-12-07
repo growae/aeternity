@@ -181,7 +181,11 @@ impl<F: Future<Output = ()>> Transition<'_, F> {
         };
         let handle = running.handle();
         active.admin = listener.map(|listener| {
-            listener.start_configured(handle.clone(), running.storage().configuration())
+            listener.start_with_plugins(
+                handle.clone(),
+                running.storage().configuration(),
+                running.plugins(),
+            )
         });
         if self.owner.is_stopping() {
             return Ok(None);

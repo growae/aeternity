@@ -8,6 +8,7 @@ mod configuration;
 mod forks;
 mod interactive;
 mod peers;
+mod plugins;
 mod status;
 use ae_types::{Hash256, Unsigned};
 use std::{ffi::OsString, io, path::PathBuf, time::Duration};
@@ -22,6 +23,7 @@ mod unsupported;
 pub use unsupported::{Listener, Server, execute};
 
 pub const USAGE: &str = concat!(
+    "ae-node admin --socket PATH plugins list | status NAME | call NAME METHOD JSON [-t MILLISECONDS]\nCalls retain their accepted identity through caller timeout; do not automatically repeat a lost response.\n       ",
     "ae-node admin --socket PATH config status [-t MILLISECONDS]\n       ae-node admin --socket PATH config update JSON [--notify true|false] [--revision UINT64] [-t MILLISECONDS]\nConfiguration patches are limited to 1 MiB and stored in the application-lifetime cache. The default is to publish the patch notification. Live consumers include resilience depth notifications and transaction-pool TTL, nonce, reentry, miner gas-price and authentication-gas policy reads. Other cached settings may require service reload. Status reports cache/source revisions and effective resilience state without exposing configuration secrets. --revision rejects a stale cache revision. Reload replaces service inputs after readiness, applying changed file-policy fields while preserving overrides for unchanged fields; a cold restart rereads files. Lost responses never authorize automatic retries.\n       ",
     "ae-node admin --socket PATH cli LINE [-t MILLISECONDS]\nExecute one interactive command line. The timeout defaults to 10000 ms and is limited to 60000 ms. Input is limited to 8192 UTF-8 bytes and 128 tokens. Peer blocking by public key requires a known or already blocked peer; trusted peers remain protected.\n       ",
     "ae-node admin --socket PATH forks [--top UINT32] [--depth UINT32] [-t MILLISECONDS]\nFork analysis defaults to the current height and depth 100, excluding the lower boundary. It reports complete branches, including ancestors below that boundary, from one database snapshot. Limits: 4096 indexed heights, 16384 headers plus index rows, 131072 work steps, 1024 forks and 2 MiB response. Exceeding a limit fails the whole request.\n       ",
@@ -50,6 +52,7 @@ enum Operation {
     Status,
     Forks(ae_chain::repository::forks::Request),
     Peer(peers::Operation),
+    Plugin(plugins::Operation),
     Size(Selection),
     Inspect(Hash256),
     MinerGasPrice,
@@ -66,10 +69,13 @@ impl Operation {
         ) || matches!(self, Self::Peer(operation) if operation.mutates())
             || matches!(self, Self::Interactive(plan) if plan.mutates())
             || matches!(self, Self::Configuration(operation) if operation.mutates())
+            || matches!(self, Self::Plugin(operation) if operation.mutates())
     }
     #[cfg(unix)]
     fn outcome(&self) -> &'static str {
-        if matches!(self, Self::Configuration(_)) {
+        if matches!(self, Self::Plugin(_)) {
+            "plugin call"
+        } else if matches!(self, Self::Configuration(_)) {
             "configuration update"
         } else if matches!(self, Self::Peer(_))
             || matches!(self, Self::Interactive(p) if interactive::is_peer(p))
@@ -136,6 +142,9 @@ impl Arguments {
 }
 impl Request {
     fn parse(arguments: Vec<String>) -> io::Result<Self> {
+        if arguments.first().map(String::as_str) == Some("plugins") {
+            return plugins::parse(arguments);
+        }
         if arguments.first().map(String::as_str) == Some("config") {
             return configuration::parse(arguments);
         }
@@ -326,6 +335,7 @@ enum Pending {
     Status(Box<status::Pending>),
     Forks(Box<forks::Pending>),
     Peer(peers::Pending),
+    Plugin(crate::plugins::Ticket),
     Size(worker::Ticket<ae_storage::pool::Inspection>, Selection),
     Inspect(worker::Ticket<worker::accounts::Retained<ae_mempool::pool::Inspection>>),
     Gas(worker::Ticket<worker::accounts::Retained<Unsigned>>),
@@ -365,6 +375,7 @@ impl Pending {
     async fn finish(self, cpu: &ae_sync::blocking::Pool) -> Completed {
         let result = match self {
             Self::Reply(response) => return response.into(),
+            Self::Plugin(ticket) => return plugins::finish(ticket).await,
             Self::Interactive(pending) => return pending.finish(cpu).await,
             Self::Status(pending) => return pending.finish(cpu).await,
             Self::Forks(pending) => return pending.finish().await,
@@ -376,6 +387,7 @@ impl Pending {
                 return match ticket.await {
                     Ok(info) => Completed {
                         response: Response::inspection(info.value),
+                        _plugin: None,
                         _pool: Some(info.credits),
                         _chain: None,
                         _peers: None,
@@ -421,6 +433,7 @@ struct Completed {
     _peers: Option<ae_sync::network::admin::Retained>,
     _chain: Option<ae_sync::chain::query::ReadCredits>,
     _pool: Option<worker::accounts::Credits>,
+    _plugin: Option<crate::plugins::Reply>,
 }
 #[cfg(unix)]
 impl From<Response> for Completed {
@@ -430,6 +443,7 @@ impl From<Response> for Completed {
             _peers: None,
             _chain: None,
             _pool: None,
+            _plugin: None,
         }
     }
 }

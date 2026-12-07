@@ -319,6 +319,10 @@ impl Arguments {
             database,
             http::DryRunConfig::new(worker, std::env::temp_dir()),
         );
+        options.plugin_environment = environment
+            .iter()
+            .filter_map(|(key, value)| Some((key.to_str()?.to_owned(), value.to_str()?.to_owned())))
+            .collect();
         options.network = self.network;
         options.stratum_rewards =
             self.stratum_contract

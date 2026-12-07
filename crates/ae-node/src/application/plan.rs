@@ -18,6 +18,7 @@ struct Assembly {
     stratum_directory: PathBuf,
     stratum_enabled: bool,
     options: Options,
+    plugins: crate::plugins::Plan,
 }
 
 // Validated against one retained database. It owns both the captured candidate
@@ -55,23 +56,32 @@ impl Plan {
         configuration: &Configuration,
         context: Arc<Context>,
         specification: &Specification,
-        options: Options,
+        mut options: Options,
     ) -> Result<Self, Error> {
         if !options.cwd.is_absolute() {
             return Err(Error::at("working directory", "absolute path required"));
         }
-        let configuration = configuration::dev_mode::suggest_beneficiary(configuration, &context)
+        let (configuration, plugins) = crate::plugins::Plan::prepare(
+            configuration,
+            context.clone(),
+            options.cwd.clone(),
+            std::mem::take(&mut options.plugin_environment),
+            options.plugin_limits.clone(),
+        )
+        .map_err(|e| Error::at("plugin planning", e))?;
+        let configuration = configuration::dev_mode::suggest_beneficiary(&configuration, &context)
             .map_err(|e| Error::at("development beneficiary suggestion", e))?;
         let snapshot = configuration
             .capture(context)
             .map_err(|e| Error::at("configuration capture", e))?;
-        Self::from_snapshot(configuration, snapshot, specification, options)
+        Self::from_snapshot(configuration, snapshot, specification, options, plugins)
     }
     fn from_snapshot(
         configuration: Configuration,
         snapshot: Snapshot,
         specification: &Specification,
         mut options: Options,
+        plugins: crate::plugins::Plan,
     ) -> Result<Self, Error> {
         let resolved = snapshot.resolved();
         options.database = options.cwd.join(&options.database);
@@ -143,6 +153,7 @@ impl Plan {
                 stratum_directory,
                 stratum_enabled,
                 options,
+                plugins,
             },
         })
     }
@@ -301,6 +312,7 @@ impl Assembly {
             stratum_directory,
             stratum_enabled,
             options,
+            plugins,
         } = self;
         let resolved = snapshot.resolved();
         let mut node = runtime::Prepared::new(open, options.preparation)
@@ -381,6 +393,8 @@ impl Assembly {
             settings,
             http: options.http,
             dry_run: options.dry_run,
+            plugins,
+            plugin_logging: None,
         })
     }
 }

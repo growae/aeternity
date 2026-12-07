@@ -54,6 +54,8 @@ pub struct Options {
     pub stratum_rewards: Option<configuration::stratum::Rewards>,
     pub http: http::ConfiguredLimits,
     pub dry_run: http::DryRunConfig,
+    pub plugin_environment: std::collections::BTreeMap<String, String>,
+    pub plugin_limits: crate::plugins::Limits,
 }
 impl Options {
     pub fn new(cwd: PathBuf, database: PathBuf, dry_run: http::DryRunConfig) -> Self {
@@ -68,6 +70,8 @@ impl Options {
             miner_directories: Default::default(),
             stratum_rewards: None,
             http: Default::default(),
+            plugin_environment: Default::default(),
+            plugin_limits: Default::default(),
         }
     }
 }
@@ -111,6 +115,8 @@ pub struct Prepared {
     settings: runtime::Settings,
     http: http::ConfiguredLimits,
     dry_run: http::DryRunConfig,
+    plugins: crate::plugins::Plan,
+    plugin_logging: Option<crate::operational_log::Handle>,
 }
 impl Prepared {
     pub fn load(
@@ -135,6 +141,9 @@ impl Prepared {
     }
     pub fn configure_monitor_logging(&mut self, logging: Option<crate::operational_log::Handle>) {
         self.node.configure_monitor_logging(logging);
+    }
+    pub fn configure_plugin_logging(&mut self, logging: Option<crate::operational_log::Handle>) {
+        self.plugin_logging = logging;
     }
     pub fn configure_metrics_output(
         &mut self,
@@ -169,7 +178,16 @@ impl Prepared {
         // and cache installation succeed, then follows live updates.
         node.handle()
             .channel_live_policy(self.cache_inputs.is_none());
+        let plugins = crate::plugins::Owner::prepare(
+            self.plugins,
+            self.storage.configuration(),
+            self.publication.permit(),
+            node.handle(),
+            self.plugin_logging,
+        )
+        .map_err(|e| Error::at("plugin owner", e))?;
         Ok(Running {
+            plugins,
             publication: self.publication,
             cache_inputs: self.cache_inputs,
             node,
@@ -186,6 +204,7 @@ pub struct Running {
     storage: Storage,
     http: http::ConfiguredLimits,
     dry_run: Option<http::DryRunConfig>,
+    plugins: crate::plugins::Owner,
 }
 impl Running {
     // Capture the ready worker before publication, then observe that same
@@ -290,10 +309,16 @@ impl Running {
         }
         Ok(listeners)
     }
+    pub fn plugins(&self) -> crate::plugins::Handle {
+        self.plugins.handle()
+    }
     pub async fn shutdown(self) -> Result<runtime::Exit, Error> {
-        self.node
-            .shutdown()
-            .await
-            .map_err(|e| Error::at("joined shutdown", e))
+        // The plugin owner retains cleanup if this future is cancelled. A
+        // plugin error must still join core owners before it is reported.
+        let plugins = self.plugins.shutdown().await;
+        let node = self.node.shutdown().await;
+        let exit = node.map_err(|e| Error::at("joined shutdown", e))?;
+        plugins.map_err(|e| Error::at("plugin shutdown", e))?;
+        Ok(exit)
     }
 }

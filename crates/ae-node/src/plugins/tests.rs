@@ -1,0 +1,529 @@
+use super::*;
+use crate::configuration::{
+    Configuration,
+    resolution::{Context, Directories},
+};
+use serde_json::{Value, json};
+use std::sync::atomic::{AtomicU64, Ordering};
+struct Temp(PathBuf);
+impl Temp {
+    fn new() -> Self {
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        let path = std::env::temp_dir().join(format!(
+            "ae-plugin-unit-{}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        ));
+        std::fs::create_dir(&path).unwrap();
+        Self(path)
+    }
+    fn context(&self) -> Arc<Context> {
+        Arc::new(
+            Context::new(Directories {
+                home: self.0.to_str().unwrap().into(),
+                data: self.0.join("data").to_str().unwrap().into(),
+                log: self.0.join("log").to_str().unwrap().into(),
+            })
+            .unwrap(),
+        )
+    }
+    fn package(&self, name: &str, version: &str, extra: Value) {
+        let dir = self.0.join("plugins").join(format!("{name}-{version}"));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut manifest =
+            json!({"format":"aeternity-rust-plugin-v1","name":name,"version":version});
+        manifest
+            .as_object_mut()
+            .unwrap()
+            .extend(extra.as_object().unwrap().clone());
+        std::fs::write(
+            dir.join("plugin.json"),
+            serde_json::to_vec(&manifest).unwrap(),
+        )
+        .unwrap();
+    }
+}
+impl Drop for Temp {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+#[test]
+fn installed_numeric_versions_dependencies_and_visible_suggestions_are_data_only() {
+    let temp = Temp::new();
+    temp.package("data", "1.2", json!({}));
+    temp.package("data", "1.10", json!({}));
+    temp.package("main","1",json!({"dependencies":[{"name":"data"}],"suggestions":[{"path":["logging","level"],"value":"info"}]}));
+    let config = Configuration::from_value(
+        json!({"system":{"plugin_path":"plugins","plugins":[{"name":"main"}]}}),
+    )
+    .unwrap();
+    let (configuration, plan) = Plan::prepare(
+        &config,
+        temp.context(),
+        temp.0.clone(),
+        BTreeMap::new(),
+        Limits::default(),
+    )
+    .unwrap();
+    assert_eq!(
+        plan.packages()
+            .map(|p| (p.name.as_str(), p.version.to_string()))
+            .collect::<Vec<_>>(),
+        vec![("data", "1.10".into()), ("main", "1".into())]
+    );
+    assert!(plan.packages().all(|p| p.executable.is_none()));
+    assert_eq!(
+        configuration.get(&["system", "plugin_path"]),
+        Some(&json!(temp.0.join("plugins").to_str().unwrap()))
+    );
+    assert_eq!(
+        configuration.get(&["logging", "level"]),
+        Some(&json!("info"))
+    );
+    let configured=Configuration::from_value(json!({"system":{"plugin_path":"plugins","plugins":[{"name":"main"}]},"logging":{"level":"debug"}})).unwrap();
+    let (configured, _) = Plan::prepare(
+        &configured,
+        temp.context(),
+        temp.0.clone(),
+        BTreeMap::new(),
+        Limits::default(),
+    )
+    .unwrap();
+    assert_eq!(configured.get(&["logging", "level"]), Some(&json!("debug")));
+    let disabled =
+        Configuration::from_value(json!({"system":{"plugin_path":"","plugins":[{"name":"main"}]}}))
+            .unwrap();
+    assert_eq!(
+        Plan::prepare(
+            &disabled,
+            temp.context(),
+            temp.0.clone(),
+            BTreeMap::new(),
+            Limits::default()
+        )
+        .unwrap()
+        .1
+        .packages()
+        .count(),
+        0
+    );
+}
+#[test]
+fn original_helper_rows_preserve_checked_maps_and_native_lookup_absence() {
+    // Exact tagged original observations; no Rust-generated expected returns.
+    let fixture: Value = serde_json::from_str(include_str!(
+        "../../tests/fixtures/native_plugin_helpers.json"
+    ))
+    .unwrap();
+    fn value(term: &Value) -> Value {
+        if let Some(number) = term.get("integer") {
+            return json!(number.as_str().unwrap().parse::<i64>().unwrap());
+        }
+        if let Some(bytes) = term.get("binary_hex") {
+            let text = bytes.as_str().unwrap();
+            let bytes: Vec<_> = text
+                .as_bytes()
+                .chunks_exact(2)
+                .map(|pair| u8::from_str_radix(std::str::from_utf8(pair).unwrap(), 16).unwrap())
+                .collect();
+            return json!(String::from_utf8(bytes).unwrap());
+        }
+        if let Some(atom) = term.get("atom").and_then(Value::as_str) {
+            return match atom {
+                "true" => json!(true),
+                "false" => json!(false),
+                other => panic!("not a JSON value: {other}"),
+            };
+        }
+        if let Some(items) = term.get("list").and_then(Value::as_array) {
+            return Value::Array(items.iter().map(value).collect());
+        }
+        Value::Object(
+            term["map"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|entry| {
+                    (
+                        value(&entry[0]).as_str().unwrap().to_owned(),
+                        value(&entry[1]),
+                    )
+                })
+                .collect(),
+        )
+    }
+    fn schema(term: &Value) -> Option<Value> {
+        if term.get("atom").and_then(Value::as_str) == Some("undefined") {
+            None
+        } else {
+            Some(value(term))
+        }
+    }
+    let temp = Temp::new();
+    temp.package(
+        "aeplugin_fixture",
+        "1",
+        json!({"configuration":{"environment_prefix":"AEPLUGIN_CAPTURE"}}),
+    );
+    let limits = Limits::default();
+    let packages = Catalog::discover(&temp.0.join("plugins"), &limits)
+        .unwrap()
+        .resolve(&["aeplugin_fixture".into()], &limits)
+        .unwrap();
+    let mut package = packages[0].as_ref().clone();
+    // Explicit values recorded by the original adapter. No OS environment
+    // changes or filesystem access at the original absolute directories.
+    let mut context = Context::new(Directories {
+        home: fixture["context"]["home"].as_str().unwrap().into(),
+        data: fixture["context"]["data"].as_str().unwrap().into(),
+        log: fixture["context"]["log"].as_str().unwrap().into(),
+    })
+    .unwrap();
+    context
+        .set("aeplugin_fixture".into(), "env_value".into(), json!(31))
+        .unwrap();
+    let mut configuration = Configuration::empty();
+    let mut cached_schema = None;
+    let mut checked_rows = 0;
+    let mut lookup_rows = 0;
+    let rows = fixture["rows"].as_array().unwrap();
+    assert_eq!(rows.len(), 31);
+    for row in rows {
+        let input = &row["input"];
+        if let Some(install) = input.get("install") {
+            configuration = Configuration::from_value(install.clone()).unwrap();
+        }
+        if input.get("clear_schema").and_then(Value::as_bool) == Some(true) {
+            cached_schema = None;
+        }
+        assert_eq!(cached_schema, schema(&row["cached_schema_before"]));
+        let outcome = &row["outcome"];
+        match input["operation"].as_str().unwrap() {
+            "check" => {
+                checked_rows += 1;
+                package.schema =
+                    Some(fixture["schemas"][input["schema"].as_str().unwrap()].clone());
+                let environment = input["environment"]
+                    .as_object()
+                    .unwrap()
+                    .iter()
+                    .map(|(k, v)| (k.clone(), v.as_str().unwrap().to_owned()))
+                    .collect();
+                let literal = configuration.user_map().clone();
+                let result =
+                    configuration::check(&package, &configuration, &context, &environment, &limits);
+                assert_eq!(configuration.user_map(), &literal);
+                match row["id"].as_u64().unwrap() {
+                    2 => assert!(matches!(result, Err(Error::NotConfigured))),
+                    3 => assert!(matches!(
+                        result,
+                        Err(Error::Manifest("duplicate configured plugin"))
+                    )),
+                    17 | 19 => assert!(matches!(result, Err(Error::Configuration(_)))),
+                    _ => {
+                        assert_eq!(outcome["kind"], "return");
+                        let checked = result.unwrap();
+                        assert_eq!(checked.os_checked, value(&outcome["value"]));
+                        cached_schema = Some(checked.schema);
+                    }
+                }
+            }
+            "find" => {
+                lookup_rows += 1;
+                let raw_user =
+                    configuration::user(&package.name, &configuration, &context).unwrap();
+                let checked = configuration::Checked {
+                    raw_user,
+                    os_checked: Value::Null,
+                    schema: cached_schema.clone().unwrap_or_else(|| json!({})),
+                };
+                let path: Vec<_> = input["key"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|v| v.as_str().unwrap())
+                    .collect();
+                let literal = json!(41);
+                let steps: Vec<_> = input["order"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|v| match v.as_str().unwrap() {
+                        "user_config" => configuration::Step::User,
+                        "schema_default" => configuration::Step::SchemaDefault,
+                        "application" => configuration::Step::Application {
+                            app: "aeplugin_fixture",
+                            path: &["env_value"],
+                        },
+                        "literal" => configuration::Step::Value(&literal),
+                        other => panic!("unexpected step: {other}"),
+                    })
+                    .collect();
+                let expected =
+                    if outcome["value"].get("atom").and_then(Value::as_str) == Some("undefined") {
+                        None
+                    } else {
+                        let tuple = outcome["value"]["tuple"].as_array().unwrap();
+                        assert_eq!(tuple[0]["atom"], "ok");
+                        Some(value(&tuple[1]))
+                    };
+                assert_eq!(
+                    checked.find(&path, &steps, &context).unwrap(),
+                    expected,
+                    "native row {}",
+                    row["id"]
+                );
+            }
+            // These observations are preserved for separate source reconciliation;
+            // this test exercises only check_config and ordered find_config.
+            "apply_os" | "user_map" | "directories" | "suggest" | "versions" => {}
+            other => panic!("unexpected operation: {other}"),
+        }
+        assert_eq!(cached_schema, schema(&row["cached_schema_after"]));
+    }
+    assert_eq!((checked_rows, lookup_rows), (13, 10));
+}
+
+#[test]
+fn checked_environment_defaults_and_application_lookup_preserve_native_order() {
+    let temp = Temp::new();
+    temp.package(
+        "main",
+        "1",
+        json!({"configuration":{"schema":"schema.json","environment_prefix":"MAIN"}}),
+    );
+    let schema = json!({"type":"object","properties":{"number":{"type":"integer","default":7},"group":{"type":"object","properties":{"value":{"type":"integer"}}},"default_only":{"type":"string","default":"schema"}}});
+    std::fs::write(
+        temp.0.join("plugins/main-1/schema.json"),
+        serde_json::to_vec(&schema).unwrap(),
+    )
+    .unwrap();
+    let config=Configuration::from_value(json!({"system":{"plugin_path":"plugins","plugins":[{"name":"main","config":{"number":1,"group":{"value":2}}}]}})).unwrap();
+    let environment = BTreeMap::from([
+        ("MAIN__NUMBER".into(), "-3".into()),
+        ("MAIN__GROUP".into(), "{\"value\":4}".into()),
+        ("MAIN__GROUP__VALUE".into(), "5".into()),
+    ]);
+    let (_, plan) = Plan::prepare(
+        &config,
+        temp.context(),
+        temp.0.clone(),
+        environment.clone(),
+        Limits::default(),
+    )
+    .unwrap();
+    let package = plan.packages().next().unwrap();
+    let checked = configuration::check(
+        package,
+        &config,
+        &temp.context(),
+        &environment,
+        &Limits::default(),
+    )
+    .unwrap();
+    assert_eq!(checked.raw_user, json!({"number":1,"group":{"value":2}}));
+    assert_eq!(checked.os_checked, json!({"number":-3,"group":{"value":5}}));
+    use configuration::Step;
+    let mut context = (*temp.context()).clone();
+    context
+        .set("main".into(), "number".into(), json!(11))
+        .unwrap();
+    assert_eq!(
+        checked
+            .find(&["number"], &[Step::SchemaDefault, Step::User], &context)
+            .unwrap(),
+        Some(json!(7))
+    );
+    assert_eq!(
+        checked
+            .find(&["number"], &[Step::User, Step::SchemaDefault], &context)
+            .unwrap(),
+        Some(json!(7))
+    );
+    assert_eq!(
+        checked.find(&["number"], &[Step::User], &context).unwrap(),
+        None
+    );
+    assert_eq!(
+        checked
+            .find(&["group", "value"], &[Step::User], &context)
+            .unwrap(),
+        None
+    );
+    assert_eq!(
+        checked
+            .find(
+                &["unknown"],
+                &[
+                    Step::Application {
+                        app: "main",
+                        path: &["number"]
+                    },
+                    Step::Value(&json!(12))
+                ],
+                &context
+            )
+            .unwrap(),
+        Some(json!(11))
+    );
+    assert_eq!(
+        checked
+            .find(
+                &["default_only"],
+                &[Step::User, Step::SchemaDefault],
+                &context
+            )
+            .unwrap(),
+        Some(json!("schema"))
+    );
+    assert_eq!(
+        configuration::check(
+            package,
+            &Configuration::empty(),
+            &temp.context(),
+            &environment,
+            &Limits::default()
+        )
+        .err(),
+        Some(Error::NotConfigured)
+    );
+    // Native validates a nonempty OS patch before merging, including required
+    // properties that may already exist in the raw map.
+    let required = json!({"$schema":"http://json-schema.org/draft-04/schema#","type":"object","required":["number"],"properties":{"number":{"type":"integer"},"other":{"type":"integer"}}});
+    assert!(
+        crate::configuration::plugin_checked(
+            &json!({"number":1}),
+            &required,
+            "MAIN",
+            &BTreeMap::from([("MAIN__OTHER".into(), "2".into())])
+        )
+        .is_err()
+    );
+    assert_eq!(
+        crate::configuration::plugin_checked(
+            &json!({"number":1}),
+            &required,
+            "MAIN",
+            &BTreeMap::new()
+        )
+        .unwrap(),
+        json!({"number":1})
+    );
+    let (data, log) = configuration::directories("main", &context, &temp.0).unwrap();
+    assert_eq!(data, temp.0.join("data/main"));
+    assert_eq!(log, temp.0.join("log/main"));
+    assert!(!data.exists());
+}
+#[test]
+fn package_replacement_and_dependency_conflicts_are_explicit_plan_results() {
+    let temp = Temp::new();
+    temp.package("data", "1", json!({}));
+    temp.package(
+        "main",
+        "1",
+        json!({"dependencies":[{"name":"data","version":"2"}]}),
+    );
+    let catalog = Catalog::discover(&temp.0.join("plugins"), &Limits::default()).unwrap();
+    assert!(
+        matches!(catalog.resolve(&["main".into()],&Limits::default()),Err(Error::VersionConflict(name)) if name=="data")
+    );
+    let packages = catalog
+        .resolve(&["data".into()], &Limits::default())
+        .unwrap();
+    packages[0].verify().unwrap();
+    temp.package("data", "1", json!({"suggestions":[]}));
+    assert_eq!(
+        packages[0].verify(),
+        Err(Error::ChangedPackage("data".into()))
+    );
+}
+#[test]
+fn public_protocol_preserves_calls_host_requests_and_declared_errors() {
+    use protocol::{HostFrame, PluginFrame};
+    // Literal process-v1 wire contract, independent of the encoder/parser
+    // round trips below: a four-byte big-endian payload length followed by
+    // exact compact JSON. These are Rust interface vectors, not BEAM frames.
+    const CALL_WIRE: &[u8] = b"\0\0\0\x44{\"arguments\":{\"amount\":2},\"id\":1,\"method\":\"increment\",\"type\":\"call\"}";
+    const HOST_REPLY_WIRE: &[u8] =
+        b"\0\0\0\x35{\"error\":\"not configured\",\"id\":2,\"type\":\"host_reply\"}";
+    for (frame, wire) in [
+        (
+            HostFrame::Call {
+                id: 1,
+                method: "increment".into(),
+                arguments: json!({"amount":2}),
+            },
+            CALL_WIRE,
+        ),
+        (
+            HostFrame::HostReply {
+                id: 2,
+                result: Err("not configured".into()),
+            },
+            HOST_REPLY_WIRE,
+        ),
+    ] {
+        assert_eq!(
+            protocol::encode(&frame.value(), 1024).unwrap().as_slice(),
+            wire
+        );
+        assert_eq!(
+            HostFrame::parse(protocol::read(&mut &wire[..], 1024).unwrap()).unwrap(),
+            frame
+        );
+    }
+    for frame in [
+        HostFrame::Call {
+            id: 1,
+            method: "increment".into(),
+            arguments: json!({"amount":2}),
+        },
+        HostFrame::HostReply {
+            id: 2,
+            result: Err("not configured".into()),
+        },
+        HostFrame::Stop,
+    ] {
+        let encoded = protocol::encode(&frame.value(), 1024).unwrap();
+        assert_eq!(
+            HostFrame::parse(protocol::read(&mut encoded.as_slice(), 1024).unwrap()).unwrap(),
+            frame
+        );
+    }
+    for frame in [
+        PluginFrame::Ready,
+        PluginFrame::HostRequest {
+            id: 3,
+            operation: "mode".into(),
+            arguments: json!({}),
+        },
+        PluginFrame::Reply {
+            id: 1,
+            result: Ok(json!(3)),
+        },
+        PluginFrame::Reply {
+            id: 2,
+            result: Err("ordinary refusal".into()),
+        },
+        PluginFrame::Stopped,
+    ] {
+        let mut bytes = Vec::new();
+        protocol::write(&mut bytes, &frame.value(), 1024).unwrap();
+        assert_eq!(
+            PluginFrame::parse(protocol::read(&mut bytes.as_slice(), 1024).unwrap()).unwrap(),
+            frame
+        );
+    }
+}
+
+#[test]
+fn plugin_queue_limits_reject_counts_before_semaphore_construction() {
+    let mut limits = Limits::default();
+    limits.queued_calls = tokio::sync::Semaphore::MAX_PERMITS;
+    assert_eq!(limits.validate(), Err(Error::Limit("plugin limits")));
+    limits.queued_calls = usize::MAX;
+    assert_eq!(limits.validate(), Err(Error::Limit("plugin limits")));
+    limits.queued_calls = 8;
+    limits.validate().unwrap();
+}

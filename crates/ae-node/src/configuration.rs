@@ -251,3 +251,63 @@ fn budget(value: &Value) -> Result<(usize, usize, usize), Error> {
     walk(value, 0, &mut nodes, &mut bytes, &mut depth)?;
     Ok((nodes, bytes, depth))
 }
+
+// Plugin schema evaluation uses the same explicit environment coercions as the
+// native core helper, but does not publish its checked OS map into user config.
+pub(crate) fn plugin_checked(
+    raw: &Value,
+    schema: &Value,
+    prefix: &str,
+    env: &BTreeMap<String, String>,
+) -> Result<Value, Error> {
+    custom::validate(raw.clone(), schema.clone())?;
+    let mut names = BTreeMap::new();
+    schema::names(schema, prefix, &[], &mut names);
+    let mut patch = Value::Object(Map::new());
+    let mut bytes = 0usize;
+    for (name, (path, kind)) in names {
+        let Some(text) = env.get(&name) else { continue };
+        bytes = bytes
+            .checked_add(text.len())
+            .filter(|n| *n <= MAX_BYTES)
+            .ok_or(Error::Limit("environment bytes"))?;
+        let bad = || Error::Environment { name: name.clone() };
+        let value = match kind.as_str() {
+            "string" => Value::String(text.clone()),
+            "boolean" => match text.as_str() {
+                "true" => Value::Bool(true),
+                "false" => Value::Bool(false),
+                _ => return Err(bad()),
+            },
+            "integer" => {
+                let digits = text.strip_prefix(['+', '-']).unwrap_or(text);
+                if digits.is_empty() || !digits.bytes().all(|c| c.is_ascii_digit()) {
+                    return Err(bad());
+                }
+                yaml::integer(text, 10)?.ok_or_else(bad)?
+            }
+            "object" | "array" => json(text.as_bytes()).map_err(|_| bad())?,
+            // Native coerce_type has no number clause. Do not silently add
+            // one: callers can use the parent object's JSON override.
+            _ => return Err(bad()),
+        };
+        let nested = path.iter().rev().fold(value, |v, key| {
+            Value::Object(Map::from_iter([(key.clone(), v)]))
+        });
+        merge(&mut patch, nested)?;
+        budget(&patch)?;
+    }
+
+    if patch.as_object().is_some_and(|map| map.is_empty()) {
+        return Ok(raw.clone());
+    }
+    custom::validate(patch.clone(), schema.clone())?;
+    let mut result = raw.clone();
+    merge(&mut result, patch)?;
+    budget(&result)?;
+    Ok(result)
+}
+
+pub(crate) fn plugin_budget(value: &Value) -> Result<(), Error> {
+    budget(value).map(|_| ())
+}

@@ -65,3 +65,10 @@ sha2.workspace = true
 
 [lints]
 workspace = true
+
+[[bin]]
+name = "ae-plugin-test-worker"
+path = "tests/fixtures/plugin_worker.rs"
+required-features = ["test-support"]
+test = false
+bench = false

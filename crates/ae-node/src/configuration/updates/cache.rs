@@ -279,6 +279,38 @@ impl Client {
         if expected_revision.is_some_and(|expected| expected != state.revision) {
             return Err(Error::Conflict);
         }
+        shared.apply(&mut state, patch, notify, accepting)
+    }
+    // Atomic absence check and ordinary schema/projection publication. No
+    // request can observe absence and then overwrite a concurrent user update.
+    pub(crate) fn suggest(
+        &self,
+        path: &[&str],
+        patch: Configuration,
+        accepting: impl FnOnce() -> bool,
+    ) -> Result<bool, Error> {
+        let shared = self.0.upgrade().ok_or(Error::Closed)?;
+        let mut state = shared.lock()?;
+        if state.transitioning {
+            return Err(Error::Busy);
+        }
+        shared.refresh(&mut state)?;
+        if state.configuration.get(path).is_some() {
+            return Ok(false);
+        }
+        shared.apply(&mut state, patch, false, accepting)?;
+        Ok(true)
+    }
+}
+
+impl Shared {
+    fn apply(
+        &self,
+        state: &mut State,
+        patch: Configuration,
+        notify: bool,
+        accepting: impl FnOnce() -> bool,
+    ) -> Result<Accepted, Error> {
         let revision = state.revision.checked_add(1).ok_or(Error::Revision)?;
         let update = state
             .configuration
@@ -296,7 +328,7 @@ impl Client {
             return Err(Error::Closed);
         }
         let publication = update
-            .publish_resilience(&state.context, &shared.source, state.source)
+            .publish_resilience(&state.context, &self.source, state.source)
             .map_err(Error::Publication)?;
         // A rejected/unavailable notification does not undo the stored value.
         state.configuration = update.into_configuration();

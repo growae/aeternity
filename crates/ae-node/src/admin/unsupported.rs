@@ -18,6 +18,14 @@ impl Listener {
     pub fn start(self, _: crate::runtime::Handle) -> Server {
         unreachable!("unsupported listener")
     }
+    pub fn start_with_plugins(
+        self,
+        _: crate::runtime::Handle,
+        _: crate::configuration::updates::Client,
+        _: crate::plugins::Handle,
+    ) -> Server {
+        unreachable!("unsupported listener")
+    }
     pub fn start_configured(
         self,
         _: crate::runtime::Handle,

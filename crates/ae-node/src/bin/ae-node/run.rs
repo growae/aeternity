@@ -204,9 +204,10 @@ async fn generation<F: Future<Output = ()>>(
             // Reload candidates instead become accepted only at true commit.
             active.accepted(launch);
             active.admin = listener.take().map(|l| {
-                l.start_configured(
+                l.start_with_plugins(
                     handle.clone(),
                     active.running.as_ref().unwrap().storage().configuration(),
+                    active.running.as_ref().unwrap().plugins(),
                 )
             });
             let sync = handle

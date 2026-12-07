@@ -176,6 +176,7 @@ impl Pool {
                     response: text.map_or_else(unavailable, rendered),
                     _chain: None,
                     _peers: None,
+                    _plugin: None,
                     _pool: credits,
                 }
             })

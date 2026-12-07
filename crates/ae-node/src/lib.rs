@@ -27,3 +27,5 @@ mod test_socket;
 #[cfg(test)]
 #[path = "../tests/common/execution_profile.rs"]
 mod test_execution_profile;
+
+pub mod plugins;

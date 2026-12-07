@@ -1,0 +1,372 @@
+use super::{Error, Limits};
+use num_bigint::BigUint;
+use serde_json::Value;
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fs::File,
+    io::Read,
+    path::{Component, Path, PathBuf},
+    sync::Arc,
+};
+
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Version(Vec<BigUint>);
+impl Version {
+    pub fn parse(text: &str) -> Result<Self, Error> {
+        if text.is_empty() || text.len() > 256 {
+            return Err(Error::Manifest("numeric version"));
+        }
+        let parts = text
+            .split('.')
+            .map(|s| {
+                if s.is_empty() || !s.bytes().all(|c| c.is_ascii_digit()) {
+                    return Err(Error::Manifest("numeric version"));
+                }
+                BigUint::parse_bytes(s.as_bytes(), 10).ok_or(Error::Manifest("numeric version"))
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(Self(parts))
+    }
+}
+impl std::fmt::Display for Version {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        for (i, part) in self.0.iter().enumerate() {
+            if i != 0 {
+                f.write_str(".")?;
+            }
+            write!(f, "{part}")?;
+        }
+        Ok(())
+    }
+}
+
+#[derive(Clone)]
+struct Identity {
+    path: PathBuf,
+    digest: ae_types::Hash256,
+    limit: usize,
+}
+#[derive(Clone)]
+pub struct Package {
+    pub name: String,
+    pub version: Version,
+    pub directory: PathBuf,
+    pub executable: Option<PathBuf>,
+    pub dependencies: Vec<(String, Option<Version>)>,
+    pub(crate) schema: Option<Value>,
+    pub(crate) environment_prefix: String,
+    pub(crate) suggestions: Vec<(Vec<String>, Value)>,
+    identities: Vec<Identity>,
+}
+impl Package {
+    pub(crate) fn verify(&self) -> Result<(), Error> {
+        for identity in &self.identities {
+            let bytes = read(&identity.path, identity.limit)?;
+            if ae_crypto::blake2b_256(&bytes) != identity.digest {
+                return Err(Error::ChangedPackage(self.name.clone()));
+            }
+        }
+        Ok(())
+    }
+}
+pub struct Catalog {
+    packages: BTreeMap<String, BTreeMap<Version, Arc<Package>>>,
+}
+impl Catalog {
+    pub fn discover(root: &Path, limits: &Limits) -> Result<Self, Error> {
+        let mut packages: BTreeMap<String, BTreeMap<Version, Arc<Package>>> = BTreeMap::new();
+        let entries = match std::fs::read_dir(root) {
+            Ok(entries) => entries,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                return Ok(Self { packages });
+            }
+            Err(error) => return Err(error.into()),
+        };
+        let mut paths = Vec::new();
+        for entry in entries {
+            if paths.len() >= limits.catalog_entries {
+                return Err(Error::Limit("catalog entries"));
+            }
+            paths.push(entry?.path());
+        }
+        paths.sort();
+        for directory in paths {
+            let manifest = directory.join("plugin.json");
+            if !manifest.is_file() {
+                if directory.extension().is_some_and(|e| e == "ez")
+                    || directory.join("ebin").is_dir()
+                {
+                    return Err(Error::LegacyRuntimeUnsupported);
+                }
+                continue;
+            }
+            let bytes = read(&manifest, limits.manifest_bytes)?;
+            let value: Value =
+                serde_json::from_slice(&bytes).map_err(|_| Error::Manifest("JSON"))?;
+            if value.get("format").and_then(Value::as_str) != Some("aeternity-rust-plugin-v1") {
+                return Err(Error::Manifest("format"));
+            }
+            let name = name(
+                value
+                    .get("name")
+                    .and_then(Value::as_str)
+                    .ok_or(Error::Manifest("name"))?,
+            )?;
+            let version = Version::parse(
+                value
+                    .get("version")
+                    .and_then(Value::as_str)
+                    .ok_or(Error::Manifest("version"))?,
+            )?;
+            let mut identities = vec![identity(manifest, &bytes, limits.manifest_bytes)];
+            let executable = match value.get("runtime") {
+                None | Some(Value::Null) => None,
+                Some(runtime) => {
+                    if runtime.get("kind").and_then(Value::as_str) != Some("process-v1") {
+                        return Err(Error::Manifest("runtime"));
+                    }
+                    let path = relative(
+                        &directory,
+                        runtime
+                            .get("executable")
+                            .and_then(Value::as_str)
+                            .ok_or(Error::Manifest("executable"))?,
+                    )?;
+                    let bytes = read(&path, limits.executable_bytes)?;
+                    identities.push(identity(path.clone(), &bytes, limits.executable_bytes));
+                    Some(path)
+                }
+            };
+            let mut dependencies = Vec::new();
+            if let Some(entries) = value.get("dependencies") {
+                for entry in entries.as_array().ok_or(Error::Manifest("dependencies"))? {
+                    if dependencies.len() >= limits.dependency_edges {
+                        return Err(Error::Limit("dependency edges"));
+                    }
+                    if let Some(service) = entry.get("service") {
+                        if !matches!(
+                            service.as_str(),
+                            Some("configuration" | "logging" | "node-status")
+                        ) || entry.get("version").and_then(Value::as_u64) != Some(1)
+                        {
+                            return Err(Error::Unsupported("host service dependency"));
+                        }
+                        continue;
+                    }
+                    let dependency = self::name(
+                        entry
+                            .get("name")
+                            .and_then(Value::as_str)
+                            .ok_or(Error::Manifest("dependency name"))?,
+                    )?;
+                    let version = entry
+                        .get("version")
+                        .map(|v| {
+                            Version::parse(v.as_str().ok_or(Error::Manifest("dependency version"))?)
+                        })
+                        .transpose()?;
+                    dependencies.push((dependency, version));
+                }
+            }
+            let schema =
+                if let Some(path) = value.get("configuration").and_then(|c| c.get("schema")) {
+                    let path = relative(
+                        &directory,
+                        path.as_str().ok_or(Error::Manifest("schema path"))?,
+                    )?;
+                    let bytes = read(&path, limits.configuration_bytes)?;
+                    let schema = serde_json::from_slice(&bytes)
+                        .map_err(|_| Error::Manifest("schema JSON"))?;
+                    identities.push(identity(path, &bytes, limits.configuration_bytes));
+                    Some(schema)
+                } else {
+                    None
+                };
+            let environment_prefix = value
+                .get("configuration")
+                .and_then(|c| c.get("environment_prefix"))
+                .map(|p| {
+                    p.as_str()
+                        .map(str::to_owned)
+                        .ok_or(Error::Manifest("environment prefix"))
+                })
+                .transpose()?
+                .unwrap_or_else(|| name.to_uppercase());
+            if environment_prefix.is_empty()
+                || environment_prefix.len() > 128
+                || !environment_prefix
+                    .bytes()
+                    .all(|c| c.is_ascii_alphanumeric() || c == b'_')
+            {
+                return Err(Error::Manifest("environment prefix"));
+            }
+            let mut suggestions = Vec::new();
+            if let Some(entries) = value.get("suggestions") {
+                for entry in entries.as_array().ok_or(Error::Manifest("suggestions"))? {
+                    let path = entry
+                        .get("path")
+                        .and_then(Value::as_array)
+                        .ok_or(Error::Manifest("suggestion path"))?
+                        .iter()
+                        .map(|v| {
+                            v.as_str()
+                                .filter(|s| !s.is_empty())
+                                .map(str::to_owned)
+                                .ok_or(Error::Manifest("suggestion path"))
+                        })
+                        .collect::<Result<Vec<_>, _>>()?;
+                    if path.is_empty()
+                        || path.len() > 64
+                        || path.first().is_some_and(|s| s == "system")
+                            && path
+                                .get(1)
+                                .is_some_and(|s| s == "plugins" || s == "plugin_path")
+                    {
+                        return Err(Error::Manifest("recursive plugin suggestion"));
+                    }
+                    suggestions.push((
+                        path,
+                        entry
+                            .get("value")
+                            .ok_or(Error::Manifest("suggestion value"))?
+                            .clone(),
+                    ));
+                }
+            }
+            let package = Arc::new(Package {
+                name: name.clone(),
+                version: version.clone(),
+                directory,
+                executable,
+                dependencies,
+                schema,
+                environment_prefix,
+                suggestions,
+                identities,
+            });
+            if packages
+                .entry(name)
+                .or_default()
+                .insert(version, package)
+                .is_some()
+            {
+                return Err(Error::Manifest("duplicate package version"));
+            }
+        }
+        Ok(Self { packages })
+    }
+    pub fn resolve(&self, names: &[String], limits: &Limits) -> Result<Vec<Arc<Package>>, Error> {
+        let mut selected = BTreeMap::new();
+        let mut visiting = BTreeSet::new();
+        let mut output = Vec::new();
+        let mut edges = 0;
+        for name in names {
+            self.visit(
+                name,
+                None,
+                limits,
+                &mut selected,
+                &mut visiting,
+                &mut output,
+                &mut edges,
+            )?;
+        }
+        Ok(output)
+    }
+    #[allow(clippy::too_many_arguments)]
+    fn visit(
+        &self,
+        name: &str,
+        required: Option<&Version>,
+        limits: &Limits,
+        selected: &mut BTreeMap<String, Version>,
+        visiting: &mut BTreeSet<String>,
+        output: &mut Vec<Arc<Package>>,
+        edges: &mut usize,
+    ) -> Result<(), Error> {
+        if visiting.contains(name) {
+            return Err(Error::DependencyCycle(name.into()));
+        }
+        if let Some(version) = selected.get(name) {
+            return if required.is_none_or(|r| r == version) {
+                Ok(())
+            } else {
+                Err(Error::VersionConflict(name.into()))
+            };
+        }
+        if selected.len() >= limits.active_packages {
+            return Err(Error::Limit("active packages"));
+        }
+        let versions = self
+            .packages
+            .get(name)
+            .ok_or_else(|| Error::Missing(name.into()))?;
+        let package = match required {
+            Some(required) => versions
+                .get(required)
+                .ok_or_else(|| Error::VersionConflict(name.into()))?,
+            None => versions
+                .last_key_value()
+                .map(|(_, p)| p)
+                .ok_or_else(|| Error::Missing(name.into()))?,
+        };
+        selected.insert(name.into(), package.version.clone());
+        visiting.insert(name.into());
+        for (name, version) in &package.dependencies {
+            *edges = edges
+                .checked_add(1)
+                .filter(|n| *n <= limits.dependency_edges)
+                .ok_or(Error::Limit("dependency edges"))?;
+            self.visit(
+                name,
+                version.as_ref(),
+                limits,
+                selected,
+                visiting,
+                output,
+                edges,
+            )?;
+        }
+        visiting.remove(name);
+        output.push(package.clone());
+        Ok(())
+    }
+}
+fn identity(path: PathBuf, bytes: &[u8], limit: usize) -> Identity {
+    Identity {
+        path,
+        digest: ae_crypto::blake2b_256(bytes),
+        limit,
+    }
+}
+pub(crate) fn read(path: &Path, limit: usize) -> Result<Vec<u8>, Error> {
+    let file = File::open(path)?;
+    if !file.metadata()?.is_file() {
+        return Err(Error::Manifest("regular package file"));
+    }
+    let mut bytes = Vec::new();
+    file.take(limit.checked_add(1).ok_or(Error::Limit("file bound"))? as u64)
+        .read_to_end(&mut bytes)?;
+    if bytes.len() > limit {
+        return Err(Error::Limit("package file bytes"));
+    }
+    Ok(bytes)
+}
+pub(crate) fn name(text: &str) -> Result<String, Error> {
+    if text.is_empty()
+        || text.len() > 128
+        || !text
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'-'))
+    {
+        return Err(Error::Manifest("package name"));
+    }
+    Ok(text.into())
+}
+fn relative(root: &Path, text: &str) -> Result<PathBuf, Error> {
+    let path = Path::new(text);
+    if text.is_empty() || !path.components().all(|c| matches!(c, Component::Normal(_))) {
+        return Err(Error::Manifest("relative package path"));
+    }
+    Ok(root.join(path))
+}

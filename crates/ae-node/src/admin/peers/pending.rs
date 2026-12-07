@@ -100,6 +100,7 @@ impl Pending {
                             response,
                             _peers: Some(held),
                             _chain: None,
+                            _plugin: None,
                             _pool: None,
                         }
                     })

@@ -198,6 +198,7 @@ impl Pending {
                     response,
                     _chain: Some(key.credits),
                     _peers: None,
+                    _plugin: None,
                     _pool: None,
                 };
             }
@@ -226,6 +227,7 @@ impl Pending {
                     response,
                     _chain: Some(key.credits),
                     _peers: None,
+                    _plugin: None,
                     _pool: None,
                 }
             })

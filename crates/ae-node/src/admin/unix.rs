@@ -32,30 +32,40 @@ impl Listener {
         &self.path.path
     }
     pub fn start(self, parent: runtime::Handle) -> Server {
-        self.start_with_configuration(parent, None)
+        self.start_with_configuration(parent, None, None)
     }
     pub fn start_configured(
         self,
         parent: runtime::Handle,
         configuration: crate::configuration::updates::Client,
     ) -> Server {
-        self.start_with_configuration(parent, Some(configuration))
+        self.start_with_configuration(parent, Some(configuration), None)
+    }
+    pub fn start_with_plugins(
+        self,
+        parent: runtime::Handle,
+        configuration: crate::configuration::updates::Client,
+        plugins: crate::plugins::Handle,
+    ) -> Server {
+        self.start_with_configuration(parent, Some(configuration), Some(plugins))
     }
     fn start_with_configuration(
         self,
         parent: runtime::Handle,
         configuration: Option<crate::configuration::updates::Client>,
+        plugins: Option<crate::plugins::Handle>,
     ) -> Server {
         let (stop, stopped) = watch::channel(false);
         Server {
             stop,
-            task: tokio::spawn(self.run(parent, configuration, stopped)),
+            task: tokio::spawn(self.run(parent, configuration, plugins, stopped)),
         }
     }
     async fn run(
         self,
         parent: runtime::Handle,
         configuration: Option<crate::configuration::updates::Client>,
+        plugins: Option<crate::plugins::Handle>,
         mut stopped: watch::Receiver<bool>,
     ) -> io::Result<()> {
         let mut clients = JoinSet::new();
@@ -73,7 +83,7 @@ impl Listener {
                     if !peer_uid(&socket).is_ok_and(|uid| uid == rustix::process::geteuid().as_raw()) {
                         continue;
                     }
-                    clients.spawn(serve(socket, parent.clone(), configuration.clone(), stopped.clone(), self.cpu.clone()));
+                    clients.spawn(serve(socket, parent.clone(), configuration.clone(), plugins.clone(), stopped.clone(), self.cpu.clone()));
                 }
             }
         };
@@ -135,6 +145,7 @@ async fn serve(
     mut socket: UnixStream,
     parent: runtime::Handle,
     configuration: Option<crate::configuration::updates::Client>,
+    plugins: Option<crate::plugins::Handle>,
     mut stopped: watch::Receiver<bool>,
     cpu: blocking::Pool,
 ) {
@@ -182,6 +193,13 @@ async fn serve(
                 }
                 if *stopped.borrow() || !parent.status().ready || cancel.cancelled() {
                     return Err(Response::error(unavailable));
+                }
+                if let Operation::Plugin(operation) = request.operation {
+                    if request.timeout.is_zero() {
+                        return Err(Response::error("Admin request timed out before submission"));
+                    }
+                    return super::plugins::submit(plugins.as_ref(), operation)
+                        .map(|pending| (pending, request.timeout, mutates, outcome));
                 }
                 if let Operation::Configuration(operation) = request.operation {
                     if request.timeout.is_zero() {
@@ -306,6 +324,7 @@ async fn respond<T: Into<Completed>>(
             drop(completed._peers);
             drop(completed._chain);
             drop(completed._pool);
+            drop(completed._plugin);
         }
         Err(_) => {
             write_response(
