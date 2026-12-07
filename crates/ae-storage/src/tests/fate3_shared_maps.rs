@@ -1529,3 +1529,6 @@ fn configured<R>(
         ..transactions::Config::primitives(&network)
     })
 }
+
+#[path = "fate3_shared_maps/measurement.rs"]
+mod measurement;
