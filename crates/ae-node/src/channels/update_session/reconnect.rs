@@ -18,12 +18,10 @@ enum Stage {
     Close,
     Failed,
 }
-type Retire = Pin<Box<dyn Future<Output = ()> + Send>>;
 type Sending = Pin<Box<dyn Future<Output = Result<(), session::Error>> + Send>>;
 pub(super) struct Pending {
     stage: Stage,
     first: Option<session::Received>,
-    retire: Option<Retire>,
     sending: Option<Sending>,
     closing: bool,
     close: Option<client::PeerClose>,
@@ -84,16 +82,22 @@ impl Session {
             .channel
             .replace_transport(transport)
             .map_err(|_| Error::Binding)?;
+        let retiring = self.established.channel.retiring.take();
+        // Channel owns retirement even when this reconnect callback is paused,
+        // handed off or terminated before its Retire stage can finish.
+        self.established.channel.retiring = Some(Box::pin(async move {
+            if let Some(retiring) = retiring {
+                retiring.await;
+            }
+            if let Some(old) = old {
+                old.shutdown().await;
+            }
+        }));
         self.established.inbox.retire_peers();
         self.peer_disconnected = false;
         self.reconnect = Some(Pending {
             stage: Stage::Retire,
             first: Some(first),
-            retire: Some(Box::pin(async move {
-                if let Some(old) = old {
-                    old.shutdown().await;
-                }
-            })),
             sending: None,
             closing,
             close: None,
@@ -122,15 +126,13 @@ impl Session {
             let stage = self.reconnect.as_ref().ok_or(Error::Phase)?.stage;
             match stage {
                 Stage::Retire => {
-                    tokio::time::timeout_at(
-                        deadline,
-                        self.reconnect.as_mut().unwrap().retire.as_mut().unwrap(),
-                    )
-                    .await
-                    .map_err(|_| Error::Timeout)?;
-                    let p = self.reconnect.as_mut().unwrap();
-                    p.retire = None;
-                    p.stage = Stage::Validate;
+                    if let Some(retiring) = &mut self.established.channel.retiring {
+                        tokio::time::timeout_at(deadline, retiring)
+                            .await
+                            .map_err(|_| Error::Timeout)?;
+                    }
+                    self.established.channel.retiring = None;
+                    self.reconnect.as_mut().unwrap().stage = Stage::Validate;
                 }
                 Stage::Validate => {
                     let p = self.reconnect.as_ref().unwrap();

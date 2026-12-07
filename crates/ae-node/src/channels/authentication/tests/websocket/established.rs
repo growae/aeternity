@@ -82,6 +82,9 @@ impl Established {
         Self::with_timeout(abi, Duration::from_secs(10)).await
     }
     async fn with_timeout(abi: u64, operation_timeout: Duration) -> Self {
+        Self::with_policy(abi, operation_timeout, false).await
+    }
+    async fn with_policy(abi: u64, operation_timeout: Duration, keep_responder: bool) -> Self {
         let native: J = serde_json::from_str(include_str!(
             "../../../../../tests/fixtures/erlang_channel_runtime_ga.json"
         ))
@@ -98,10 +101,11 @@ impl Established {
         )
         .unwrap();
         let fixture = Fixture::from_row(row, false).await;
-        let mut world = World::with_fixture(
+        let mut world = World::with_fixture_policy(
             fixture,
             operation_timeout,
             (channel.initiator, channel.responder),
+            keep_responder,
         )
         .await;
         let inner = Transaction::new(world.pending.transaction().leaf().clone());

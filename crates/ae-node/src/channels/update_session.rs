@@ -339,7 +339,8 @@ impl Session {
     }
     pub(super) fn disconnected_recovery(&mut self) -> Result<(), Error> {
         self.lifecycle = chain::Lifecycle::Open;
-        self.discard_pending()
+        self.discard_pending()?;
+        self.established.channel.prepare_reestablish()
     }
     pub(super) fn discard_pending(&mut self) -> Result<(), Error> {
         if matches!(

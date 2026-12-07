@@ -209,6 +209,46 @@ pub struct AcceptedAttachment {
     deadline: Instant,
 }
 impl Listener {
+    // A live responder already owns admission and the exact listening socket.
+    // Reserve its channel route before moving either guard. No new-channel or
+    // returning admission is registered, and any preflight failure retains the
+    // original transport. The caller must retain and join the old Noise owner.
+    pub fn from_disconnected(retained: &mut Option<Transport>) -> Result<(Self, Session), Error> {
+        let peer = retained.as_ref().ok_or(Error::Protocol)?;
+        if peer.role != noise::Role::Responder || peer.session.sender().is_running() {
+            return Err(Error::Protocol);
+        }
+        let lease = peer.listener.as_ref().ok_or(Error::Protocol)?;
+        if !lease.is_live() {
+            return Err(Error::Closed);
+        }
+        let registration = lease
+            .router()
+            .register(routing::Key::Reestablish {
+                chain: peer.binding.chain,
+                channel: peer.binding.channel,
+                port: lease.local_addr().port(),
+            })
+            .map_err(Error::Routing)?;
+        let Transport {
+            session,
+            binding,
+            connection,
+            listener,
+            admission,
+            ..
+        } = retained.take().expect("validated retained transport");
+        Ok((
+            Self {
+                binding,
+                registration,
+                lease: listener.expect("validated listener ownership"),
+                owner: admission,
+                connection: Some(connection),
+            },
+            session,
+        ))
+    }
     pub fn binding(&self) -> Binding {
         self.binding
     }

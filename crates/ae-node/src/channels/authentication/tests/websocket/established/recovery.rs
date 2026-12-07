@@ -120,3 +120,401 @@ async fn ga_cached_channels_restore_exact_signed_state_and_continue_across_repea
         world.stop().await;
     }
 }
+
+// Keep real WebSocket reads and their deadlines unchanged. A phase wrapper only
+// adds live ownership diagnostics before resuming the exact original failure.
+struct RecoveryTrace<'a> {
+    parent: &'a crate::runtime::Handle,
+    responder: &'a registry::Resident,
+    abi: u64,
+    round: u64,
+}
+impl RecoveryTrace<'_> {
+    async fn phase<T>(&self, phase: &str, future: impl std::future::Future<Output = T>) -> T {
+        use futures_util::FutureExt;
+        match std::panic::AssertUnwindSafe(future).catch_unwind().await {
+            Ok(value) => value,
+            Err(panic) => {
+                let residents = self
+                    .parent
+                    .information
+                    .channel_registry
+                    .retained_residents()
+                    .map(|residents| {
+                        residents
+                            .into_iter()
+                            .map(|resident| {
+                                (
+                                    resident.id(),
+                                    resident.status(),
+                                    resident.handle().phase(),
+                                    resident.handle().updates().map(|updates| updates.status()),
+                                )
+                            })
+                            .collect::<Vec<_>>()
+                    });
+                eprintln!(
+                    "GA retained recovery phase={phase} abi={} round={}; parent={:?}; channels={:?}; responder_id={:?}; responder={:?}; responder_updates={:?}; retained_task_records={residents:?}",
+                    self.abi,
+                    self.round,
+                    self.parent.status(),
+                    self.parent.channels(),
+                    self.responder.id(),
+                    self.responder.status(),
+                    self.responder
+                        .handle()
+                        .updates()
+                        .map(|updates| updates.status())
+                );
+                std::panic::resume_unwind(panic)
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn ga_cached_initiator_reestablishes_with_retained_responder_and_continues_signed_updates() {
+    for abi in [1, 3] {
+        let mut world = Established::with_policy(abi, Duration::from_secs(10), true).await;
+        let parent = world.world.fixture.node.handle.clone();
+        let record = world.world.fixture.record();
+        let responder = world.owner(Role::Responder);
+        let mut initiator = world.owner(Role::Initiator);
+        let mut initiator_ids = vec![initiator.id()];
+        let channel: [u8; 32] = api::decode_as(ApiType::Channel, &world.channel)
+            .unwrap()
+            .try_into()
+            .unwrap();
+        let responder_token = world.world.b_token.clone();
+        let mut trace = RecoveryTrace {
+            parent: &parent,
+            responder: &responder,
+            abi,
+            round: 2,
+        };
+        trace
+            .phase("initial signed transfer", transfer(&mut world, 2))
+            .await;
+        for round in [3u64, 4] {
+            trace.round = round;
+            let stable = trace
+                .phase("read stable initiator state", world.state())
+                .await;
+            let signed = Signed::decode(
+                &api::decode_as(ApiType::Transaction, stable["signed_tx"].as_str().unwrap())
+                    .unwrap(),
+            )
+            .unwrap();
+            let layers = signed.transaction().layers();
+            assert_eq!(layers.len(), 1);
+            let Wrapper::GaMeta(meta) = layers[0].wrapper() else {
+                panic!("native GA wrapper")
+            };
+            assert_eq!(meta.abi_version, abi.into());
+            assert_eq!(meta.account, world.initiator);
+            assert_eq!(stable["half_signed_tx"], "");
+            assert_eq!(
+                trace
+                    .phase(
+                        "initiator leave request",
+                        request(&mut world.world.a, "channels.leave", json!({}))
+                    )
+                    .await["result"],
+                "ok"
+            );
+            let a = trace
+                .phase(
+                    "initiator leave report",
+                    event(&mut world.world.a, "channels.leave"),
+                )
+                .await;
+            let b = trace
+                .phase(
+                    "responder leave report",
+                    event(&mut world.world.b, "channels.leave"),
+                )
+                .await;
+            assert_eq!(a["params"]["data"]["state"], stable["signed_tx"]);
+            assert_eq!(b["params"]["data"]["state"], stable["signed_tx"]);
+            trace
+                .phase("initiator expected close", closed(&mut world.world.a))
+                .await;
+            let down = trace
+                .phase(
+                    "retained responder peer_disconnected",
+                    event(&mut world.world.b, "channels.info"),
+                )
+                .await;
+            assert_eq!(down["params"]["data"]["event"], "peer_disconnected");
+            assert!(down["params"]["data"].get("fsm_id").is_none());
+            assert_eq!(down["params"]["channel_id"], world.channel);
+            timeout_at(deadline(), async {
+                loop {
+                    let status = parent.channels().unwrap();
+                    // The retained task map keeps finished supervisor entries
+                    // until reserve()/finish(); it is not an active-owner count.
+                    if matches!(initiator.status(), registry::Status::Stopped(stopped)
+                        if stopped.reason == ae_channels::lifecycle::Stop::Leave)
+                        && status.admitted == 1
+                        && status.websockets == 1
+                        && !responder
+                            .handle()
+                            .updates()
+                            .unwrap()
+                            .status()
+                            .peer_connected
+                    {
+                        break;
+                    }
+                    tokio::task::yield_now().await;
+                }
+            })
+            .await
+            .unwrap_or_else(|error| {
+                let residents = parent
+                    .information
+                    .channel_registry
+                    .retained_residents()
+                    .map(|residents| {
+                        residents
+                            .into_iter()
+                            .map(|resident| {
+                                (resident.id(), resident.status(), resident.handle().phase())
+                            })
+                            .collect::<Vec<_>>()
+                    });
+                panic!(
+                    "GA retained recovery abi={abi} round={round}: {error:?}; \
+                     initiator={:?}; responder={:?}; application={:?}; \
+                     responder_updates={:?}; retained_task_records={residents:?}",
+                    initiator.status(),
+                    responder.status(),
+                    parent.channels(),
+                    responder.handle().updates().map(|updates| updates.status()),
+                );
+            });
+            assert!(matches!(responder.status(), registry::Status::Running));
+            assert_eq!(responder.handle().phase(), service::Phase::Updates);
+            // This same live client/actor can still read its exact retained state
+            // while only the initiator has retired to the channel cache.
+            assert_eq!(
+                trace
+                    .phase(
+                        "retained responder offchain state",
+                        request(&mut world.world.b, "channels.get.offchain_state", json!({}))
+                    )
+                    .await["result"],
+                stable
+            );
+            let old_token = world.world.a_token.clone();
+            world.world.a = trace
+                .phase(
+                    "cached initiator WebSocket handshake",
+                    returning(&world, false),
+                )
+                .await;
+            world.world.a_token = token(
+                &trace
+                    .phase("cached initiator fsm_up", next(&mut world.world.a))
+                    .await,
+            );
+            assert_ne!(world.world.a_token, old_token);
+            for (phase, socket) in [
+                ("initiator channel_reestablished", &mut world.world.a),
+                ("responder channel_reestablished", &mut world.world.b),
+            ] {
+                loop {
+                    let report = trace.phase(phase, next(socket)).await;
+                    assert!(report.get("error").is_none(), "{report}");
+                    if report["method"] == "channels.info"
+                        && report["params"]["data"]["event"] == "channel_reestablished"
+                    {
+                        assert!(report["params"]["data"].get("fsm_id").is_none());
+                        assert_eq!(report["params"]["channel_id"], world.channel);
+                        break;
+                    }
+                }
+            }
+            let a = trace
+                .phase(
+                    "restored initiator update report",
+                    event(&mut world.world.a, "channels.update"),
+                )
+                .await;
+            let b = trace
+                .phase(
+                    "retained responder update report",
+                    event(&mut world.world.b, "channels.update"),
+                )
+                .await;
+            assert_eq!(a["params"]["data"]["state"], stable["signed_tx"]);
+            assert_eq!(a["params"]["data"], b["params"]["data"]);
+            assert_eq!(
+                trace
+                    .phase("verify restored initiator state", world.state())
+                    .await,
+                stable
+            );
+            assert_eq!(
+                trace
+                    .phase(
+                        "retained responder offchain state",
+                        request(&mut world.world.b, "channels.get.offchain_state", json!({}))
+                    )
+                    .await["result"],
+                stable
+            );
+            assert_eq!(world.owner(Role::Responder).id(), responder.id());
+            assert!(matches!(responder.status(), registry::Status::Running));
+            assert!(
+                responder
+                    .handle()
+                    .updates()
+                    .unwrap()
+                    .status()
+                    .peer_connected
+            );
+            // The native cached-initiator ACK path does not register role or
+            // account aliases. Track the actual returned actor, not an alias
+            // that only the original funding handshake installed.
+            assert!(
+                parent
+                    .channel_by_role(channel, Role::Initiator)
+                    .unwrap()
+                    .is_none(),
+                "GA retained recovery abi={abi} round={round}: restored initiator role alias"
+            );
+            assert!(
+                parent
+                    .channel_by_account(channel, world.initiator.0)
+                    .unwrap()
+                    .is_none(),
+                "GA retained recovery abi={abi} round={round}: restored initiator account alias"
+            );
+            let residents = parent
+                .information
+                .channel_registry
+                .retained_residents()
+                .unwrap();
+            let diagnostics = residents
+                .iter()
+                .map(|resident| {
+                    (
+                        resident.id(),
+                        resident.status(),
+                        resident.handle().phase(),
+                        resident.handle().updates().map(|updates| updates.status()),
+                    )
+                })
+                .collect::<Vec<_>>();
+            let mut returned = residents
+                .into_iter()
+                .filter(|resident| {
+                    resident.id() != responder.id()
+                        && !initiator_ids.contains(&resident.id())
+                        && matches!(resident.status(), registry::Status::Running)
+                        && resident.handle().phase() == service::Phase::Updates
+                })
+                .collect::<Vec<_>>();
+            assert_eq!(
+                returned.len(),
+                1,
+                "GA retained recovery abi={abi} round={round}: expected one new live initiator; \
+                 responder={:?}; prior_initiators={initiator_ids:?}; \
+                 retained_task_records={diagnostics:?}",
+                responder.id(),
+            );
+            let restored = returned.pop().unwrap();
+            assert_ne!(restored.id(), initiator.id());
+            assert!(matches!(restored.status(), registry::Status::Running));
+            assert_eq!(restored.handle().phase(), service::Phase::Updates);
+            let restored_state = restored.handle().updates().unwrap().status();
+            assert!(restored_state.connected && restored_state.peer_connected);
+            assert_eq!(restored_state.round, (round - 1).into());
+            let status = parent.channels().unwrap();
+            assert_eq!((status.admitted, status.websockets), (2, 2));
+            // Both the cached ACK and the following update use the original
+            // AEVM/FATE authorization fixture and actual channel service paths.
+            trace
+                .phase(
+                    "signed transfer after reestablishment",
+                    transfer(&mut world, round),
+                )
+                .await;
+            let accounts = [
+                api::encode(ApiType::AccountPubkey, &world.initiator.0),
+                api::encode(ApiType::AccountPubkey, &world.responder.0),
+            ];
+            let balances = trace
+                .phase(
+                    "read post-transfer balances",
+                    request(
+                        &mut world.world.a,
+                        "channels.get.balances",
+                        json!({"accounts":accounts}),
+                    ),
+                )
+                .await;
+            assert_eq!(balances["result"][0]["balance"], 1001 - round);
+            assert_eq!(balances["result"][1]["balance"], 1999 + round);
+            assert_eq!(world.world.fixture.record(), record);
+            initiator_ids.push(restored.id());
+            initiator = restored;
+        }
+        // Keep the same responder client throughout both peer-return cycles.
+        // Only now authenticate a normal live replacement with its original
+        // token; peer-disconnected/reestablished reports do not carry that token.
+        let stable = trace
+            .phase("read stable initiator state", world.state())
+            .await;
+        let mut replacement = trace
+            .phase(
+                "retained responder live replacement handshake",
+                returning(&world, true),
+            )
+            .await;
+        assert_eq!(
+            token(
+                &trace
+                    .phase(
+                        "retained responder live replacement fsm_up",
+                        next(&mut replacement)
+                    )
+                    .await
+            ),
+            responder_token
+        );
+        trace
+            .phase(
+                "replaced responder expected close",
+                closed(&mut world.world.b),
+            )
+            .await;
+        world.world.b = replacement;
+        assert_eq!(world.owner(Role::Responder).id(), responder.id());
+        assert!(matches!(responder.status(), registry::Status::Running));
+        assert_eq!(
+            trace
+                .phase("verify restored initiator state", world.state())
+                .await,
+            stable
+        );
+        assert_eq!(
+            trace
+                .phase(
+                    "retained responder offchain state",
+                    request(&mut world.world.b, "channels.get.offchain_state", json!({}))
+                )
+                .await["result"],
+            stable
+        );
+        assert_eq!(world.world.fixture.record(), record);
+        world.stop().await;
+        let status = parent.channels().unwrap();
+        assert!(status.joined);
+        assert_eq!(
+            (status.admitted, status.websockets, status.jobs.active),
+            (0, 0, 0)
+        );
+    }
+}

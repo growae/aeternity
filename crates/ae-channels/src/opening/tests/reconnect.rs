@@ -428,3 +428,192 @@ async fn cancelled_reconnect_handshake_releases_socket_and_admission() {
     assert_eq!(a.admitted().unwrap(), 0);
     assert_eq!(b.available(), (MEMORY, MEMORY));
 }
+
+async fn fresh_transport_pair(
+    admission: &admission::Admission,
+    router: &routing::Router,
+    manager: &Manager,
+    budget: &Budget,
+    binding: Binding,
+) -> (Transport, Transport, SocketAddr) {
+    let responder = listen(
+        admission,
+        router,
+        manager,
+        setup(),
+        routing::Initiator::Exact(key(1)),
+    );
+    let address = responder.local_addr();
+    let (initiator, responder) = tokio::join!(
+        connect(
+            address,
+            key(9),
+            setup(),
+            admission,
+            budget.clone(),
+            Config::default(),
+            deadline()
+        ),
+        responder.wait(no_lookup, deadline()),
+    );
+    // This is the actual fresh-opening transport transfer used by completed
+    // funding. This core test does not claim to execute/authenticate funding.
+    (
+        initiator.unwrap().into_open(binding.channel).transport,
+        responder.unwrap().into_open(binding.channel).transport,
+        address,
+    )
+}
+#[tokio::test]
+async fn retained_fresh_responder_routes_two_returning_peers_with_original_admission_and_listener()
+{
+    let (_, router, manager, budget) = resources();
+    let admission = admission::Admission::new(2, 2);
+    let (binding, state, raw) = restored();
+    let (mut initiator, mut responder, address) =
+        fresh_transport_pair(&admission, &router, &manager, &budget, binding).await;
+    let options = crate::options::Connection::for_socket(address, noise::Role::Responder, &[]);
+    for _ in 0..2 {
+        let generation = responder.sender().generation().clone();
+        initiator.shutdown().await;
+        assert!(matches!(
+            responder.receive(deadline()).await,
+            Err(Error::Closed)
+        ));
+        assert_eq!(admission.admitted().unwrap(), 1);
+        assert_eq!(manager.snapshot().unwrap().owned_leases, 1);
+        let mut retained = Some(responder);
+        let (listener, old) = Listener::from_disconnected(&mut retained).unwrap();
+        assert!(retained.is_none());
+        assert_eq!(listener.binding(), binding);
+        assert_eq!(listener.local_addr(), address);
+        assert_eq!(admission.admitted().unwrap(), 1);
+        assert_eq!(manager.snapshot().unwrap().owned_leases, 1);
+        old.shutdown().await;
+        initiator = reconnect::connect(
+            address,
+            binding,
+            &admission,
+            budget.clone(),
+            Config::default(),
+            deadline(),
+        )
+        .await
+        .unwrap();
+        initiator
+            .sender()
+            .try_send(&request(&binding, &raw), deadline())
+            .unwrap()
+            .wait()
+            .await
+            .unwrap();
+        let (next, first) = listener.wait(deadline()).await.unwrap();
+        assert!(
+            matches!(first.message().unwrap(), Message::ChannelReestablish(message) if message.channel_id == binding.channel && message.tx == raw)
+        );
+        assert_ne!(next.sender().generation(), &generation);
+        drop(first);
+        next.sender()
+            .try_send(
+                &Message::ChannelReestablishAck(codec::Reestablish {
+                    chain_hash: &binding.chain,
+                    channel_id: &binding.channel,
+                    tx: &raw,
+                }),
+                deadline(),
+            )
+            .unwrap()
+            .wait()
+            .await
+            .unwrap();
+        let ack = initiator.receive(deadline()).await.unwrap();
+        assert!(
+            matches!(ack.message().unwrap(), Message::ChannelReestablishAck(message) if message.tx == raw)
+        );
+        drop(ack);
+        assert_eq!(admission.admitted().unwrap(), 2);
+        assert_eq!(manager.snapshot().unwrap().owned_leases, 1);
+        responder = next;
+    }
+    let responder = responder
+        .into_accepted(
+            Parameters::from(&setup().terms),
+            None,
+            state,
+            VecDeque::new(),
+        )
+        .unwrap();
+    assert_eq!(responder.connection_options(), &options);
+    initiator.shutdown().await;
+    responder.shutdown().await;
+    manager.shutdown().await;
+    assert_eq!(admission.admitted().unwrap(), 0);
+    eventually(|| budget.available() == (MEMORY, MEMORY)).await;
+    drop(TcpListener::bind(address).await.unwrap());
+}
+
+#[tokio::test]
+async fn retained_route_preflight_preserves_transport_on_busy_phase_or_full_registry() {
+    let admission = admission::Admission::new(2, 2);
+    let router = routing::Router::new(routing::Config {
+        registrations: 1,
+        ..Default::default()
+    })
+    .unwrap();
+    let budget = Budget::new(MEMORY, MEMORY).unwrap();
+    let manager = Manager::new(
+        router.clone(),
+        budget.clone(),
+        Intake::new(8).unwrap(),
+        Default::default(),
+        Default::default(),
+    )
+    .unwrap();
+    let (binding, _, _) = restored();
+    let (initiator, responder, address) =
+        fresh_transport_pair(&admission, &router, &manager, &budget, binding).await;
+    let generation = responder.sender().generation().clone();
+    let mut retained = Some(responder);
+    assert!(matches!(
+        Listener::from_disconnected(&mut retained),
+        Err(Error::Protocol)
+    ));
+    assert_eq!(
+        retained.as_ref().unwrap().sender().generation(),
+        &generation
+    );
+    assert_eq!(admission.admitted().unwrap(), 2);
+    initiator.shutdown().await;
+    assert!(matches!(
+        retained.as_mut().unwrap().receive(deadline()).await,
+        Err(Error::Closed)
+    ));
+    let occupied = router
+        .register(routing::Key::Open {
+            responder: key(88),
+            initiator: routing::Initiator::Any,
+            port: address.port(),
+        })
+        .unwrap();
+    assert!(matches!(
+        Listener::from_disconnected(&mut retained),
+        Err(Error::Routing(routing::Error::Capacity))
+    ));
+    assert_eq!(retained.as_ref().unwrap().binding(), binding);
+    assert_eq!(
+        retained.as_ref().unwrap().sender().generation(),
+        &generation
+    );
+    assert_eq!(admission.admitted().unwrap(), 1);
+    assert_eq!(manager.snapshot().unwrap().owned_leases, 1);
+    drop(occupied);
+    let (listener, old) = Listener::from_disconnected(&mut retained).unwrap();
+    assert!(retained.is_none());
+    old.shutdown().await;
+    drop(listener);
+    assert_eq!(admission.admitted().unwrap(), 0);
+    assert_eq!(manager.snapshot().unwrap().owned_leases, 0);
+    manager.shutdown().await;
+    eventually(|| budget.available() == (MEMORY, MEMORY)).await;
+    drop(TcpListener::bind(address).await.unwrap());
+}

@@ -78,6 +78,35 @@ impl Pending {
     }
 }
 impl Channel {
+    pub(in crate::channels) fn prepare_reestablish(&mut self) -> Result<(), update_session::Error> {
+        if self.role != Role::Responder
+            || self.retiring.is_some()
+            || self.pending.as_ref().is_some_and(|pending| {
+                pending.connecting.is_some()
+                    || pending.listener.is_some()
+                    || pending.attaching.is_some()
+            })
+        {
+            return Err(update_session::Error::Binding);
+        }
+        let (listener, old) = Listener::from_disconnected(&mut self.transport)
+            .map_err(|e| update_session::Error::Funding(Box::new(opening_error(e))))?;
+        self.retiring = Some(Box::pin(async move {
+            old.shutdown().await;
+        }));
+        self.pending = Some(Pending {
+            connecting: None,
+            listener: Some(listener),
+            attaching: None,
+            outgoing: VecDeque::new(),
+            outgoing_bytes: 0,
+            noise_notice: false,
+            first: None,
+            read_peer: true,
+            role: self.role,
+        });
+        Ok(())
+    }
     pub(in crate::channels) fn begin_attachment(
         &mut self,
         request: routing::Request,

@@ -131,6 +131,7 @@ impl Session {
         };
         let connected = self.role == Role::Initiator && self.stage == Stage::Receive;
         let channel = live::Channel {
+            retiring: None,
             parent: self.parent.clone(),
             importer: self.importer.clone(),
             id: self.binding.channel,

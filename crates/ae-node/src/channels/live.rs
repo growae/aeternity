@@ -20,11 +20,15 @@ pub(super) use pending::Pending;
 pub(super) use send::Outgoing;
 use std::{
     collections::VecDeque,
+    future::Future,
+    pin::Pin,
     sync::{Arc, Weak},
 };
 use tokio::time::{Instant, timeout_at};
 
+pub(super) type Retirement = Pin<Box<dyn Future<Output = ()> + Send>>;
 pub struct Channel {
+    pub(super) retiring: Option<Retirement>,
     pub(super) pending: Option<Pending>,
     pub(super) parent: runtime::Handle,
     pub(super) importer: Weak<chain::Importer>,
@@ -96,6 +100,13 @@ impl Channel {
             return Err(exchange::Failure::ChannelId);
         }
         self.frames.clear();
+        if let Some(pending) = &mut self.pending {
+            // Direct retained-actor attachment can supply an already routed
+            // peer. Retire our unused automatic registration and resume reads
+            // from the accepted generation, not from the old listener queue.
+            pending.listener = None;
+            pending.read_peer = true;
+        }
         Ok(self.transport.replace(transport))
     }
     pub(super) async fn next_event(
@@ -107,6 +118,12 @@ impl Channel {
             return Err(funding::Error::Timeout);
         }
         watch::live(&self.parent, &self.importer).map_err(funding::Error::Node)?;
+        if let Some(retiring) = &mut self.retiring {
+            timeout_at(deadline, retiring)
+                .await
+                .map_err(|_| funding::Error::Timeout)?;
+            self.retiring = None;
+        }
         if let Some(frame) = self.early_frames.pop_front() {
             return Ok(funding::Event::Peer(frame));
         }
@@ -149,6 +166,7 @@ impl Channel {
     }
     pub async fn shutdown(self) {
         let Self {
+            retiring,
             transport,
             cache,
             watcher,
@@ -156,6 +174,9 @@ impl Channel {
             ..
         } = self;
         drop((cache, watcher, pending));
+        if let Some(retiring) = retiring {
+            retiring.await;
+        }
         if let Some(transport) = transport {
             transport.shutdown().await;
         }

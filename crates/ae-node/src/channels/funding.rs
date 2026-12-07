@@ -151,6 +151,7 @@ impl Funding {
             panic!("funding must complete before transferring the live channel")
         });
         super::live::Channel {
+            retiring: None,
             parent: self.parent,
             importer: self.importer,
             id: open.channel,

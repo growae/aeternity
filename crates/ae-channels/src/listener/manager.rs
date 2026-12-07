@@ -522,6 +522,9 @@ impl Handle {
     }
 }
 impl Lease {
+    pub(crate) fn router(&self) -> &Router {
+        &self.shared.router
+    }
     pub(crate) fn prologue(&self) -> &[u8] {
         &self.shared.listener_config.prologue
     }
