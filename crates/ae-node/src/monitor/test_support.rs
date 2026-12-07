@@ -1,5 +1,6 @@
 // Per-owner observation barrier for small local lifecycle tests. It cannot
-// inject a journal entry, alter chain data, or replace an observation result.
+// inject a journal entry or alter chain data. Query-failure hooks below are
+// limited to ordinary read failures; they never create successful effects.
 use std::{
     sync::{Arc, Mutex, mpsc},
     time::Duration,
@@ -10,7 +11,12 @@ struct Gate {
     release: mpsc::Receiver<()>,
 }
 #[derive(Clone, Default)]
-pub struct ObservationProbe(Arc<Mutex<Option<Gate>>>);
+pub struct ObservationProbe(
+    Arc<Mutex<Option<Gate>>>,
+    Arc<Mutex<Option<(ObservationQuery, Gate)>>>,
+    Arc<Mutex<Option<ObservationQuery>>>,
+);
+pub use super::observe::Query as ObservationQuery;
 pub struct ObservationHold {
     entered: oneshot::Receiver<()>,
     release: mpsc::Sender<()>,
@@ -142,6 +148,63 @@ impl PublicationProbe {
             true
         } else {
             false
+        }
+    }
+}
+
+impl ObservationProbe {
+    pub fn hold_query(&self, query: ObservationQuery) -> ObservationHold {
+        let (entered, waiting) = oneshot::channel();
+        let (release, receiver) = mpsc::channel();
+        assert!(
+            self.1
+                .lock()
+                .unwrap()
+                .replace((
+                    query,
+                    Gate {
+                        entered,
+                        release: receiver
+                    }
+                ))
+                .is_none(),
+            "one pending observation query hold"
+        );
+        ObservationHold {
+            entered: waiting,
+            release,
+        }
+    }
+    pub fn fail_next_query(&self, query: ObservationQuery) {
+        assert!(
+            self.2.lock().unwrap().replace(query).is_none(),
+            "one pending observation read failure"
+        );
+    }
+    pub(super) fn before_query(
+        &self,
+        query: ObservationQuery,
+    ) -> Result<(), ae_chain::repository::Error> {
+        let gate = {
+            let mut gate = self.1.lock().unwrap();
+            if gate.as_ref().is_some_and(|(point, _)| *point == query) {
+                gate.take().map(|(_, gate)| gate)
+            } else {
+                None
+            }
+        };
+        if let Some(gate) = gate {
+            let _ = gate.entered.send(());
+            let _ = gate.release.recv_timeout(Duration::from_secs(30));
+        }
+        let mut pending = self.2.lock().unwrap();
+        if *pending == Some(query) {
+            pending.take();
+            Err(ae_chain::repository::Error::Backend(
+                "monitor observation read fault".into(),
+            ))
+        } else {
+            Ok(())
         }
     }
 }

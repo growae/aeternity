@@ -494,3 +494,7 @@ async fn configured_monitor_resumes_after_observer_lag_over_explicit_rollback() 
 #[cfg(feature = "test-support")]
 #[path = "monitor_lifecycle.rs"]
 mod ownership;
+
+#[cfg(feature = "test-support")]
+#[path = "monitor_observation.rs"]
+mod observation_retry;

@@ -1,6 +1,7 @@
 // Active aemon application, aeternity fa2a6d7. ISC: repository LICENSE.
 mod metrics;
 mod observe;
+pub use observe::{ObservationProgress, ObservationStage};
 mod publish;
 mod publisher_owner;
 #[cfg(feature = "test-support")]
@@ -53,6 +54,8 @@ pub struct Status {
     pub queued: usize,
     pub generations: u64,
     pub revision: Option<u64>,
+    pub observation: Option<ObservationProgress>,
+    pub partially_observed_rollbacks: u64,
     // Journal entries skipped after a witnessed rollback, not fictitious
     // block/transaction confirmations. Missing data alone never permits this.
     pub skipped_observations: u64,
@@ -188,6 +191,7 @@ impl Owner {
                         revision: None,
                         seen: vec![],
                         gap: None,
+                        delivery: None,
                     };
                     if std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                         engine.run(receiver)
@@ -278,6 +282,7 @@ struct Engine {
     revision: Option<u64>,
     seen: Vec<Hash256>,
     gap: Option<observe::Gap>,
+    delivery: Option<observe::Delivery>,
 }
 impl Engine {
     fn publisher_policy(&self) -> Result<Arc<crate::configuration::monitor::Policy>, Error> {
@@ -480,6 +485,7 @@ impl Engine {
                 status.publication_in_flight = publisher.busy();
                 status.queued = self.queue.len();
                 status.revision = self.revision;
+                status.observation = self.delivery.as_ref().map(|d| d.progress);
                 status.recovery_pending = self.gap.is_some();
                 status.metric_errors = self.metrics.errors;
             }

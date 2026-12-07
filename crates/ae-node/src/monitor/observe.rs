@@ -1,14 +1,18 @@
 use super::*;
 use ae_chain::{
-    block::{Block, MicroBlock},
+    block::Block,
     repository::{self as repo, serving},
 };
-use ae_codec::headers::{Header, HeaderMode};
+use ae_codec::headers::Header;
 use ae_storage::snapshots;
-use num_bigint::BigInt;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 mod calculations;
+mod delivery;
+pub(super) use delivery::Delivery;
+#[cfg(feature = "test-support")]
+pub use delivery::Query;
+pub use delivery::{Progress as ObservationProgress, Stage as ObservationStage};
 
 fn time(header: &Header) -> u64 {
     match header {
@@ -60,17 +64,30 @@ impl Engine {
             return Ok(());
         }
         if self.gap.is_some() {
-            return self.recover_rollback(&view);
+            return self.recover_observation(&view);
         }
         for _ in 0..64 {
             let revision = self.revision.expect("initialized");
-            if revision >= view.status().revision {
+            if revision > view.status().revision {
+                return Err(Error::Data("monitor journal revision regressed"));
+            }
+            if revision == view.status().revision {
+                if self.delivery.is_some() {
+                    return Err(Error::Data("missing pending monitor journal event"));
+                }
                 break;
             }
             let change = view
                 .event(revision + 1)
                 .map_err(data)?
                 .ok_or(Error::Data("missing monitor journal event"))?;
+            if self.delivery.as_ref().is_some_and(|d| {
+                d.progress.revision != change.revision
+                    || d.progress.block != change.new_tip
+                    || change.old_tip == Some(change.new_tip)
+            }) {
+                return Err(Error::Data("monitor pending event changed"));
+            }
             if change.old_tip != Some(change.new_tip) {
                 let Some(block) = view.block(change.new_tip).map_err(data)? else {
                     self.gap = Some(Gap {
@@ -79,9 +96,9 @@ impl Engine {
                         next: change.revision.checked_add(1).ok_or(Error::Capacity)?,
                         witness: None,
                     });
-                    return self.recover_rollback(&view);
+                    return self.recover_observation(&view);
                 };
-                self.new_top(&view, &block, change.new_tip)?;
+                self.resume_observation(&view, &block, &change)?;
             }
             self.revision = Some(change.revision);
         }
@@ -132,106 +149,84 @@ impl Engine {
         }
         Ok(())
     }
-    fn new_top(&mut self, view: &View, block: &Block, hash: Hash256) -> Result<(), Error> {
-        let header = block.header();
-        let height = header.common().height;
-        let last = self.last_height.unwrap_or(height);
-        let difficulty = match block {
-            Block::Micro(micro) => {
-                if self.seen.len() >= 4096 {
-                    return Err(Error::Capacity);
-                }
-                self.seen.push(hash);
-                self.micro(micro)?;
-                None
-            }
-            Block::Key(key) => {
-                if let Some(previous) = view.canonical_key(last).map_err(data)?
-                    && let Some(generation) =
-                        serving::generation_summary(view, previous, true, limits()).map_err(data)?
-                {
-                    for effect in calculations::micro_fork(&self.seen, &generation.micros) {
-                        self.apply_calculated(effect);
-                    }
-                }
-                self.seen.clear();
-                let difficulty = match view.identity().algorithm_at(key.common.height) {
-                    ae_protocol::ConsensusAlgorithm::OnDemand => {
-                        ae_consensus::on_demand::TAG.into()
-                    }
-                    ae_protocol::ConsensusAlgorithm::Hyperchain => key.target.into(),
-                    ae_protocol::ConsensusAlgorithm::Cuckoo => {
-                        let difficulty = ae_consensus::target::Target(key.target)
-                            .difficulty()
-                            .map_err(|_| Error::Data("monitor difficulty"))?;
-                        BigInt::from_bytes_be(num_bigint::Sign::Plus, difficulty.as_bytes())
-                    }
-                };
-                Some(difficulty)
-            }
-        };
-        let now = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map_err(|_| Error::Data("clock"))?
-            .as_millis();
-        calculations::top_metrics(&header, now, difficulty, |effect| {
-            self.apply_calculated(effect)
-        });
-        let previous = match block {
-            Block::Micro(_) => Some(Hash256(header.common().previous_hash)),
-            Block::Key(_) => height
-                .checked_sub(1)
-                .map(|h| view.canonical_key(h))
-                .transpose()
-                .map_err(data)?
-                .flatten(),
-        };
-        calculations::previous_time_metric(
-            &header,
-            previous
-                .and_then(|h| view.header(h).ok().flatten())
-                .map(|h| time(&h)),
-            |effect| self.apply_calculated(effect),
-        );
-        if view.config().mode == HeaderMode::Hyperchain {
-            if matches!(block, Block::Key(_)) {
-                let micros = if let Some(previous) = calculations::pos_previous_micro(&header) {
-                    match view.require_block(previous).map_err(data)? {
-                        Block::Micro(m) => vec![m],
-                        _ => return Err(Error::Data("hyperchain generation")),
-                    }
-                } else {
-                    vec![]
-                };
-                self.generation(last, &micros);
-            }
-        } else if matches!(block, Block::Key(_)) {
-            if height.saturating_sub(last) > 4096 {
-                return Err(Error::Capacity);
-            }
-            for completed in last..height {
-                let key = view
-                    .canonical_key(completed)
-                    .map_err(data)?
-                    .ok_or(Error::Data("canonical monitor generation"))?;
-                let generation = serving::generation(view, key, true, limits())
-                    .map_err(data)?
-                    .ok_or(Error::Data("monitor generation"))?;
-                let micros = generation
-                    .micros
-                    .into_iter()
-                    .map(|b| match b {
-                        Block::Micro(m) => Ok(m),
-                        _ => Err(Error::Data("generation microblock")),
-                    })
-                    .collect::<Result<Vec<_>, _>>()?;
-                self.generation(completed, &micros);
-            }
+    fn resume_observation(
+        &mut self,
+        view: &View,
+        block: &Block,
+        change: &repo::Change,
+    ) -> Result<(), Error> {
+        let height = block.header().common().height;
+        if self
+            .delivery
+            .as_ref()
+            .is_some_and(|delivery| !delivery.matches(change.revision, change.new_tip, height))
+        {
+            return Err(Error::Data("monitor pending event changed"));
         }
+        let delivery = self.delivery.get_or_insert_with(|| {
+            Delivery::new(
+                change.revision,
+                change.new_tip,
+                self.last_height.unwrap_or(height),
+                height,
+            )
+        });
+        let mut effects = Effects {
+            metrics: &mut self.metrics,
+            queue: &mut self.queue,
+            state: &self.state,
+        };
+        delivery.resume(
+            view,
+            block,
+            &mut self.seen,
+            self.settings.public_key,
+            || {
+                SystemTime::now()
+                    .duration_since(UNIX_EPOCH)
+                    .map(|duration| duration.as_millis())
+                    .map_err(|_| Error::Data("clock"))
+            },
+            |query| {
+                #[cfg(feature = "test-support")]
+                {
+                    self.state.observation.before_query(query).map_err(data)
+                }
+                #[cfg(not(feature = "test-support"))]
+                {
+                    let _ = query;
+                    Ok(())
+                }
+            },
+            &mut effects,
+        )?;
         self.last_height = Some(height);
+        self.delivery = None;
         Ok(())
     }
-    fn apply_calculated(&mut self, effect: calculations::Effect) {
+    fn recover_observation(&mut self, view: &View) -> Result<(), Error> {
+        let result = self.recover_rollback(view);
+        if result.is_ok() && self.gap.is_none() {
+            if self.delivery.as_ref().is_some_and(Delivery::started) {
+                let mut status = self.state.status.lock().unwrap_or_else(|e| e.into_inner());
+                status.partially_observed_rollbacks =
+                    status.partially_observed_rollbacks.saturating_add(1);
+            }
+            // Only the existing exact removed-witness recovery authorizes
+            // abandoning a pending callback. Already applied effects are not
+            // undone or replayed; the next real event starts a new delivery.
+            self.delivery = None;
+        }
+        result
+    }
+}
+struct Effects<'a> {
+    metrics: &'a mut metrics::Metrics,
+    queue: &'a mut ttl::Queue,
+    state: &'a Handle,
+}
+impl delivery::Effects for Effects<'_> {
+    fn emit(&mut self, effect: calculations::Effect) {
         match effect {
             calculations::Effect::Metric(name, value) => self.metrics.value(name, value),
             calculations::Effect::Confirm(hash) => {
@@ -246,16 +241,16 @@ impl Engine {
                 let mut status = self.state.status.lock().unwrap_or_else(|e| e.into_inner());
                 status.expired = status.expired.saturating_add(expired as u64);
             }
-            calculations::Effect::Failure(error) => self.record(error),
+            calculations::Effect::Failure(error) => {
+                self.state
+                    .status
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .last_error = Some(error);
+            }
         }
     }
-    fn micro(&mut self, micro: &MicroBlock) -> Result<(), Error> {
-        calculations::micro(micro, |effect| self.apply_calculated(effect))
-    }
-    fn generation(&mut self, height: u64, micros: &[MicroBlock]) {
-        calculations::generation(height, micros, self.settings.public_key, |effect| {
-            self.apply_calculated(effect)
-        });
+    fn generation_done(&mut self) {
         let mut status = self.state.status.lock().unwrap_or_else(|e| e.into_inner());
         status.generations = status.generations.saturating_add(1);
         status.queued = self.queue.len();
