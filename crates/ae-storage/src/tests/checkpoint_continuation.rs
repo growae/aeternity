@@ -6,6 +6,7 @@ use ae_types::Unsigned;
 use serde_json::Value as J;
 use std::collections::BTreeMap;
 
+mod aevm;
 mod continuation;
 mod execution;
 mod seed;

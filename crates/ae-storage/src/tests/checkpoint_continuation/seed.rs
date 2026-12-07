@@ -12,6 +12,21 @@ pub(super) struct Checked {
     anchor_roots: Roots,
     anchor_leaves: J,
     unsupported: Block,
+    layout: Layout,
+}
+
+#[derive(Clone, Copy)]
+struct Layout {
+    height: u64,
+    hash: &'static str,
+    counts: [usize; 8],
+    microblocks: usize,
+}
+
+impl Layout {
+    fn first_key(self) -> u64 {
+        self.height - 256
+    }
 }
 
 struct Original {
@@ -125,13 +140,9 @@ fn checked_record(
     (block, record)
 }
 
-fn anchor_nodes(raw: &J, expected: &Roots) -> BTreeMap<Hash256, Vec<u8>> {
+fn anchor_nodes(raw: &J, expected: &Roots, counts: [usize; 8]) -> BTreeMap<Hash256, Vec<u8>> {
     let mut store = MemoryStore::default();
-    for ((name, count), root) in TREE_NAMES
-        .into_iter()
-        .zip([909, 0, 1, 0, 2, 0, 4, 0])
-        .zip(expected.array())
-    {
+    for ((name, count), root) in TREE_NAMES.into_iter().zip(counts).zip(expected.array()) {
         let rows = raw["trees"][name].as_array().unwrap();
         assert_eq!(rows.len(), count);
         let mut tree = Trie::default();
@@ -195,6 +206,36 @@ impl Checked {
             "901137c1b366828166f8c1fd1f0ea7e90a153111bca18e1c8057c7b2b24f56aa",
         );
         let original = prefix();
+        let unsupported = original
+            .values()
+            .find(|record| {
+                matches!(&record.block,
+            Block::Key(key) if key.common.height == 1)
+            })
+            .unwrap()
+            .block
+            .clone();
+        Self::materialize(
+            context,
+            raw,
+            original,
+            Layout {
+                height: ANCHOR_HEIGHT,
+                hash: ANCHOR_HASH,
+                counts: [909, 0, 1, 0, 2, 0, 4, 0],
+                microblocks: 1,
+            },
+            unsupported,
+        )
+    }
+
+    fn materialize(
+        context: J,
+        raw: J,
+        original: BTreeMap<Hash256, Original>,
+        layout: Layout,
+        unsupported: Block,
+    ) -> Self {
         let genesis = genesis::header(Network::Mainnet).unwrap().hash().unwrap();
         let identity = Identity::new(
             &NetworkProfile::mainnet(),
@@ -205,19 +246,19 @@ impl Checked {
         assert_eq!(identity.network, b"ae_mainnet");
         let (anchor, anchor_record) = checked_record(&context["anchor"], &original, genesis);
         let anchor_hash = anchor.hash().unwrap();
-        assert_eq!(hex::encode(anchor_hash.0), ANCHOR_HASH);
-        assert_eq!(anchor.header().common().height, ANCHOR_HEIGHT);
-        assert_eq!(raw["height"], ANCHOR_HEIGHT);
+        assert_eq!(hex::encode(anchor_hash.0), layout.hash);
+        assert_eq!(anchor.header().common().height, layout.height);
+        assert_eq!(raw["height"], layout.height);
         assert_eq!(hash(&raw["hash"]), anchor_hash);
         assert_eq!(bytes(&raw["header"]), anchor.header().encode().unwrap());
         assert_eq!(roots(&raw), anchor_record.roots);
         assert_eq!(hash(&raw["state"]), anchor_record.roots.state.hash());
         let mut writes = BTreeMap::new();
-        for (hash, bytes) in anchor_nodes(&raw, &anchor_record.roots) {
+        for (hash, bytes) in anchor_nodes(&raw, &anchor_record.roots, layout.counts) {
             writes.insert(repo::key(repo::NODES, hash.0), bytes);
         }
         let records = context["records"].as_array().unwrap();
-        assert_eq!(records.len(), 258);
+        assert_eq!(records.len(), 257 + layout.microblocks);
         let mut selected = BTreeMap::new();
         let mut micros = Vec::new();
         let mut stored = BTreeMap::new();
@@ -239,7 +280,8 @@ impl Checked {
             let mut child = header.common().previous_hash.to_vec();
             child.extend(hash.0);
             writes.insert(repo::key(repo::CHILDREN, child), vec![]);
-            let within_window = (FIRST_KEY..=ANCHOR_HEIGHT).contains(&header.common().height);
+            let within_window =
+                (layout.first_key()..=layout.height).contains(&header.common().height);
             if within_window || hash == genesis {
                 writes.insert(repo::key(repo::CANONICAL, hash.0), vec![]);
                 match block {
@@ -265,39 +307,40 @@ impl Checked {
         assert_eq!(selected.len(), 257);
         assert_eq!(
             selected.keys().copied().collect::<Vec<_>>(),
-            (FIRST_KEY..=ANCHOR_HEIGHT).collect::<Vec<_>>()
+            (layout.first_key()..=layout.height).collect::<Vec<_>>()
         );
-        assert_eq!(micros.len(), 1);
-        assert_eq!(micros[0].0, FIRST_KEY);
-        assert_eq!(stored.len(), 260);
+        assert_eq!(micros.len(), layout.microblocks);
+        if layout.height == ANCHOR_HEIGHT {
+            assert_eq!(micros[0].0, layout.first_key());
+        }
+        assert_eq!(stored.len(), 259 + layout.microblocks);
         assert_eq!(hash(&context["genesis_reference"]["hash"]), genesis);
         assert_eq!(context["genesis_reference"]["height"], 0);
         assert_eq!(
             context["lower_boundary_previous_block"]["height"],
-            FIRST_KEY - 1
+            layout.first_key() - 1
         );
         assert_eq!(
-            stored[&selected[&FIRST_KEY]]
+            stored[&selected[&layout.first_key()]]
                 .header()
                 .common()
                 .previous_hash,
             hash(&context["lower_boundary_previous_block"]["hash"]).0
         );
-        assert_eq!(selected[&ANCHOR_HEIGHT], anchor_hash);
-        for row in context["selected_keys"].as_array().unwrap() {
-            assert_eq!(
-                selected[&row["height"].as_u64().unwrap()],
-                hash(&row["hash"])
-            );
+        assert_eq!(selected[&layout.height], anchor_hash);
+        if let Some(keys) = context.get("selected_keys") {
+            for row in keys.as_array().unwrap() {
+                assert_eq!(
+                    selected[&row["height"].as_u64().unwrap()],
+                    hash(&row["hash"])
+                );
+            }
+            assert_eq!(keys.as_array().unwrap().len(), selected.len());
         }
-        assert_eq!(
-            context["selected_keys"].as_array().unwrap().len(),
-            selected.len()
-        );
         let retention = repo::retention::State {
             epoch: 1,
-            height: ANCHOR_HEIGHT,
-            floors: [ANCHOR_HEIGHT; 8],
+            height: layout.height,
+            floors: [layout.height; 8],
             phase: repo::retention::Phase::Cancelled,
             cursor: vec![],
             records: 0,
@@ -338,15 +381,6 @@ impl Checked {
         );
         assert!(writes.len() < 10_000);
         assert!(writes.iter().map(|(k, v)| k.len() + v.len()).sum::<usize>() < 16 * 1024 * 1024);
-        let unsupported = original
-            .values()
-            .find(|record| {
-                matches!(&record.block,
-            Block::Key(key) if key.common.height == 1)
-            })
-            .unwrap()
-            .block
-            .clone();
         Self {
             identity,
             anchor: anchor_hash,
@@ -355,6 +389,7 @@ impl Checked {
             anchor_roots: anchor_record.roots,
             anchor_leaves: raw["trees"].clone(),
             unsupported,
+            layout,
         }
     }
     pub(super) fn identity(&self) -> &Identity {
@@ -418,7 +453,7 @@ impl Checked {
                 trees.names.cache(),
                 trees.oracles.cache(),
             ])
-            .zip([909, 0, 1, 0, 2, 0, 4, 0])
+            .zip(self.layout.counts)
         {
             let mut actual: Vec<_> = tree
                 .iter()
@@ -486,7 +521,7 @@ impl Checked {
                 }
             }
         }
-        assert_eq!(micros, 1);
+        assert_eq!(micros, self.layout.microblocks);
         assert!(transactions > 0);
         assert_eq!(
             view.source()
@@ -502,5 +537,218 @@ impl Checked {
                 .len(),
             transactions
         );
+    }
+}
+
+impl Checked {
+    pub(super) fn fixture_4132() -> Self {
+        let captured = checked_json(
+            include_str!("../../../tests/fixtures/mainnet_checkpoint_4132.json"),
+            "490c4c1fa84043861cfd8b14d1ea0a55d8a387db91d5e42940fa5f17c0563918",
+        );
+        assert_eq!(
+            captured["source_commit"],
+            "fa2a6d714e7f94c5edb508f9e04dc27b491968c6"
+        );
+        let context = &captured["context"];
+        let raw = &captured["raw"];
+        assert_eq!(context["network"], "ae_mainnet");
+        assert_eq!(raw["network"], "ae_mainnet");
+        assert_eq!(context["selected_key_floor"], 3876);
+        assert_eq!(context["selected_key_ceiling"], 4132);
+        assert_eq!(context["state_floor"], 4132);
+        assert_eq!(context["records_including_genesis_and_boundary"], 517);
+        assert_eq!(context["context_microblocks"], 258);
+        assert_eq!(context["context_transactions"], 2042);
+        assert_eq!(context["historical_state_nodes_materialized"], false);
+        // This fixed golden proof composes the independently tested earlier
+        // continuation. It is not a general checkpoint-authentication scheme,
+        // and does not parse or execute the whole genesis prefix again.
+        let prior = checked_json(
+            include_str!("../../../tests/fixtures/mainnet_checkpoint_continuation.json"),
+            "c6832a7f19bdf14f40428582bb3201ae50c3ec0e12a5547747c87416739b18c4",
+        );
+        assert_eq!(prior["source_commit"], captured["source_commit"]);
+        assert_eq!(prior["network"], context["network"]);
+        assert_eq!(raw["trees"], prior["final_trees"]);
+        let prior_rows = prior["rows"].as_array().unwrap();
+        assert_eq!(prior_rows.len(), 339);
+        let anchor = prior_rows.last().unwrap();
+        for field in [
+            "block",
+            "hash",
+            "height",
+            "kind",
+            "roots",
+            "state",
+            "cumulative_work",
+            "fees",
+            "fraud",
+            "single_branch_fork_id",
+        ] {
+            assert_eq!(context["anchor"][field], anchor[field], "anchor {field}");
+        }
+        let genesis = genesis::header(Network::Mainnet).unwrap();
+        let genesis_hash = genesis.hash().unwrap();
+        assert_eq!(block(&context["genesis_reference"]).header(), genesis);
+        let mut original = BTreeMap::new();
+        let mut previous: Option<Block> = None;
+        let mut work = number(&context["lower_boundary_previous_block"]["cumulative_work"]);
+        let mut fees = number(&context["lower_boundary_previous_block"]["fees"]);
+        let mut leader = hash(&context["lower_boundary_previous_block"]["hash"]);
+        let mut tx_count = 0;
+        let mut kinds = BTreeMap::new();
+        let mut micro_count = 0;
+        for row in std::iter::once(&context["lower_boundary_previous_block"])
+            .chain(context["records"].as_array().unwrap())
+        {
+            let block = block(row);
+            let h = block.hash().unwrap();
+            let node_work = match &block {
+                Block::Key(key) => Target(key.target).difficulty().unwrap(),
+                Block::Micro(micro) => {
+                    assert!(micro.proof.is_none());
+                    0.into()
+                }
+            };
+            if let Some(previous) = previous.as_ref() {
+                assert_eq!(
+                    block.header().common().previous_hash,
+                    previous.hash().unwrap().0
+                );
+                assert_eq!(block.header().common().previous_key_hash, leader.0);
+                work = work.add(&node_work);
+                // Context contains Roma spends and three naming operations. Therefore
+                // closed-generation gas fees are zero in this bounded proof.
+                if matches!(previous, Block::Key(_)) {
+                    fees = 0.into();
+                }
+                let height = previous.header().common().height;
+                match &block {
+                    Block::Key(key) => assert_eq!(key.common.height, height + 1),
+                    Block::Micro(micro) => assert_eq!(micro.header.common.height, height),
+                }
+            } else {
+                assert_eq!(block.header().common().height, 3875);
+                assert!(matches!(block, Block::Key(_)));
+                // Absolute boundary work is a pinned previous proof result;
+                // only increments inside the declared window are recomputed.
+            }
+            match &block {
+                Block::Key(_) => {
+                    leader = h;
+                    assert!(row["transactions"].as_array().unwrap().is_empty());
+                }
+                Block::Micro(micro) => {
+                    micro_count += 1;
+                    let signed = row["transactions"].as_array().unwrap();
+                    assert_eq!(signed.len(), micro.transactions.len());
+                    for (tx, captured) in micro.transactions.iter().zip(signed) {
+                        assert_eq!(
+                            tx.encode(),
+                            ae_codec::api::decode_as(
+                                ae_codec::api::ApiType::Transaction,
+                                captured.as_str().unwrap(),
+                            )
+                            .unwrap()
+                        );
+                        let kind = match tx.transaction().view().kind() {
+                            ae_tx::TransactionKind::Spend => "spend",
+                            ae_tx::TransactionKind::NamePreclaim => "preclaim",
+                            ae_tx::TransactionKind::NameClaim => "claim",
+                            ae_tx::TransactionKind::NameUpdate => "update",
+                            kind => panic!("unexpected context transaction: {kind:?}"),
+                        };
+                        *kinds.entry(kind).or_insert(0usize) += 1;
+                        assert!(tx.transaction().view().layers().is_empty());
+                        fees = fees.add(tx.transaction().view().fee());
+                        tx_count += 1;
+                    }
+                }
+            }
+            assert_eq!(number(&row["cumulative_work"]), work);
+            assert_eq!(number(&row["node_work"]), node_work);
+            assert_eq!(number(&row["fees"]), fees);
+            assert_eq!(row["fraud"], false);
+            assert_eq!(hash(&row["single_branch_fork_id"]), genesis_hash);
+            assert!(
+                original
+                    .insert(
+                        h,
+                        Original {
+                            row: row.clone(),
+                            block: block.clone(),
+                            work: work.clone(),
+                            node_work,
+                        }
+                    )
+                    .is_none()
+            );
+            previous = Some(block);
+        }
+        assert_eq!((micro_count, tx_count), (258, 2042));
+        assert_eq!(
+            kinds,
+            BTreeMap::from([
+                ("spend", 2039),
+                ("preclaim", 1),
+                ("claim", 1),
+                ("update", 1),
+            ])
+        );
+        let row = &context["genesis_reference"];
+        let Block::Key(key) = block(row) else {
+            panic!("genesis key")
+        };
+        let node_work = Target(key.target).difficulty().unwrap();
+        assert_eq!(number(&row["cumulative_work"]), node_work);
+        assert_eq!(number(&row["node_work"]), node_work);
+        assert_eq!(number(&row["fees"]), 0.into());
+        assert!(
+            original
+                .insert(
+                    genesis_hash,
+                    Original {
+                        row: row.clone(),
+                        block: Block::Key(key),
+                        work: node_work.clone(),
+                        node_work,
+                    }
+                )
+                .is_none()
+        );
+        assert_eq!(original.len(), 517);
+        // All 340 previous proof rows are already in these 517 records. They
+        // do not count as extra declared blocks or repeated state execution.
+        for row in std::iter::once(&prior["anchor"]).chain(prior_rows) {
+            let expected = &original[&hash(&row["hash"])].row;
+            for field in [
+                "block",
+                "hash",
+                "height",
+                "kind",
+                "roots",
+                "state",
+                "cumulative_work",
+                "fees",
+                "fraud",
+                "single_branch_fork_id",
+            ] {
+                assert_eq!(expected[field], row[field], "prior proof {field}");
+            }
+        }
+        let unsupported = block(&context["lower_boundary_previous_block"]);
+        Self::materialize(
+            context.clone(),
+            raw.clone(),
+            original,
+            Layout {
+                height: 4132,
+                hash: "b323b1ce9b4b0a0887d01efe24a5cdaa8ffb68cc17ddc1a7035536117073561c",
+                counts: [914, 0, 1, 0, 3, 0, 7, 0],
+                microblocks: 258,
+            },
+            unsupported,
+        )
     }
 }

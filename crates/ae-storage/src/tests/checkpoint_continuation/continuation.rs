@@ -3,9 +3,9 @@ use ae_state::accounts::Accounts;
 use ae_types::AccountPublicKey;
 use std::collections::BTreeSet;
 
-type Pairs = Vec<(Vec<u8>, Vec<u8>)>;
+pub(super) type Pairs = Vec<(Vec<u8>, Vec<u8>)>;
 
-fn pairs(raw: &J) -> Pairs {
+pub(super) fn pairs(raw: &J) -> Pairs {
     let mut pairs: Pairs = raw
         .as_array()
         .unwrap()
@@ -19,7 +19,7 @@ fn pairs(raw: &J) -> Pairs {
     pairs
 }
 
-fn entries<S: NodeReader>(tree: &Trie<S>) -> Pairs {
+pub(super) fn entries<S: NodeReader>(tree: &Trie<S>) -> Pairs {
     let mut pairs: Pairs = tree
         .iter()
         .map(|entry| {
@@ -40,7 +40,7 @@ fn entries<S: NodeReader>(tree: &Trie<S>) -> Pairs {
     pairs
 }
 
-fn account<S: NodeReader>(accounts: &Accounts<S>, key: &J, expected: &J) {
+pub(super) fn account<S: NodeReader>(accounts: &Accounts<S>, key: &J, expected: &J) {
     let key = AccountPublicKey(bytes(key).try_into().unwrap());
     let actual = accounts.lookup(key).unwrap();
     if expected.is_null() {
@@ -53,7 +53,7 @@ fn account<S: NodeReader>(accounts: &Accounts<S>, key: &J, expected: &J) {
     }
 }
 
-fn advance_accounts(expected: &mut BTreeMap<Vec<u8>, Vec<u8>>, row: &J) -> usize {
+pub(super) fn advance_accounts(expected: &mut BTreeMap<Vec<u8>, Vec<u8>>, row: &J) -> usize {
     let changes = row["accounts"].as_array().unwrap();
     let mut previous: Option<Vec<u8>> = None;
     for change in changes {
@@ -76,7 +76,7 @@ fn advance_accounts(expected: &mut BTreeMap<Vec<u8>, Vec<u8>>, row: &J) -> usize
     changes.len()
 }
 
-fn verify_stored_row(view: &repo::View<Snapshot<'_>>, row: &J) -> Hash256 {
+pub(super) fn verify_stored_row(view: &repo::View<Snapshot<'_>>, row: &J) -> Hash256 {
     let expected = block(row);
     let hash = expected.hash().unwrap();
     assert!(view.is_canonical(hash).unwrap());
@@ -139,7 +139,7 @@ fn verify_stored_row(view: &repo::View<Snapshot<'_>>, row: &J) -> Hash256 {
     generation
 }
 
-fn verify_row(db: &Database, row: &J) {
+pub(super) fn verify_row(db: &Database, row: &J) {
     let view = db.view().unwrap();
     let generation = verify_stored_row(&view, row);
     assert_eq!(view.status().tip, Some(hash(&row["hash"])));
@@ -147,7 +147,7 @@ fn verify_row(db: &Database, row: &J) {
     view.verify_tip().unwrap();
 }
 
-fn verify_history(db: &Database) {
+pub(super) fn verify_history(db: &Database, first_key: u64) {
     let view = db.view().unwrap();
     let tip = view.status().tip.unwrap();
     let branch = match view.require_block(tip).unwrap() {
@@ -164,7 +164,7 @@ fn verify_history(db: &Database) {
     };
     let height = branch.common.height;
     let floor = height.checked_sub(256).unwrap();
-    assert!(floor >= FIRST_KEY);
+    assert!(floor >= first_key);
     let history = repo::vm_history(&view, &branch, 512).unwrap();
     assert_eq!(history.selected.len(), 256);
     assert_eq!(history.headers.len(), 257);
@@ -185,25 +185,20 @@ fn verify_history(db: &Database) {
     }
 }
 
-fn verify_boundary(db: &Database) {
+pub(super) fn verify_boundary(db: &Database, floor: u64) {
     let view = db.view().unwrap();
     let before = view.status();
-    let previous = view.canonical_key(4050).unwrap().unwrap();
+    let previous = view.canonical_key(floor - 1).unwrap().unwrap();
     assert!(matches!(
         view.trees(previous, Default::default()),
-        Err(Error::Pruned {
-            height: 4050,
-            floor: 4051
-        })
+        Err(Error::Pruned { height, floor: actual }) if height == floor - 1 && actual == floor
     ));
     assert!(matches!(
-        db.rollback(repo::rollback::Target::Height(4050), Default::default()),
-        Err(repo::rollback::Failure::Repository(Error::Pruned {
-            height: 4050,
-            floor: 4051
-        }))
+        db.rollback(repo::rollback::Target::Height(floor - 1), Default::default()),
+        Err(repo::rollback::Failure::Repository(Error::Pruned { height, floor: actual }))
+            if height == floor - 1 && actual == floor
     ));
-    assert_eq!(view.canonical_key(FIRST_KEY - 1).unwrap(), None);
+    assert_eq!(view.canonical_key(floor - 257).unwrap(), None);
     assert_eq!(db.view().unwrap().status(), before);
     assert_eq!(view.finalized_height().unwrap(), None);
     assert_eq!(db.events.reader().info().status, before);
@@ -252,8 +247,8 @@ fn checked_mainnet_anchor_continues_every_original_block_through_key_4132() {
         let mut db = Database::open(&directory.0, checked.identity().clone()).unwrap();
         checked.verify(&db);
         verify_row(&db, anchor);
-        verify_history(&db);
-        verify_boundary(&db);
+        verify_history(&db, FIRST_KEY);
+        verify_boundary(&db, ANCHOR_HEIGHT);
         let mut previous = anchor;
         let mut transaction_hashes = BTreeSet::new();
         let mut microblocks = 0;
@@ -317,7 +312,7 @@ fn checked_mainnet_anchor_continues_every_original_block_through_key_4132() {
                 }
             }
             verify_row(&db, row);
-            verify_history(&db);
+            verify_history(&db, FIRST_KEY);
             assert_eq!(db.view().unwrap().status().revision, index as u64 + 2);
             // Reopen once after an actual microblock and at three later keys.
             let reopen = index == 0
@@ -329,8 +324,8 @@ fn checked_mainnet_anchor_continues_every_original_block_through_key_4132() {
                 assert_eq!(db.view().unwrap().status(), status);
                 assert_eq!(db.events.reader().info().records, 0);
                 verify_row(&db, row);
-                verify_history(&db);
-                verify_boundary(&db);
+                verify_history(&db, FIRST_KEY);
+                verify_boundary(&db, ANCHOR_HEIGHT);
                 reopens += 1;
             }
             previous = row;
@@ -385,7 +380,7 @@ fn checked_mainnet_anchor_continues_every_original_block_through_key_4132() {
                 "reopened final {name}"
             );
         }
-        verify_boundary(&db);
-        verify_history(&db);
+        verify_boundary(&db, ANCHOR_HEIGHT);
+        verify_history(&db, FIRST_KEY);
     });
 }
