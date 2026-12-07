@@ -114,7 +114,16 @@ impl Publisher {
         if self.busy() {
             return Err((Error::Busy, reply));
         }
-        let job = Arc::new(publish::Job::new(periodic));
+        if let Err(error) = self.state.publication_active() {
+            return Err((error, reply));
+        }
+        // Capture exactly once before the child can query nonce/balance or
+        // construct a candidate. Custody/recovery retains this same job identity.
+        let identity = match publish::publisher_identity(&self.parent, &self.settings) {
+            Ok(identity) => identity,
+            Err(error) => return Err((error, reply)),
+        };
+        let job = Arc::new(publish::Job::new(periodic, identity));
         let (child, notification) = match self.child(job.clone(), None) {
             Ok(child) => child,
             Err(error) => return Err((error, reply)),

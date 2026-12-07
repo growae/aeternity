@@ -130,58 +130,79 @@ async fn monitoring_configuration_notify_false_updates_next_spend_without_starti
 
 #[tokio::test]
 async fn monitoring_configuration_survives_joined_replacement_and_failed_candidate_recovery() {
+    use ae_node::monitor::{Error as MonitorError, PublicationState};
     for persist in [false, true] {
-        let lab = lab(persist);
-        let original = stage(&lab).unwrap();
-        let running = launch(&original).await;
-        let storage = running.storage().clone();
-        let cache = storage.configuration();
-        patch(
-            &running,
-            json!({"monitoring":{"publisher":{
-                "amount":37,"fee":UPDATED_FEE,"ttl":17,"interval":1234
-            }}}),
-        );
-        fields(&publish(&running).await, 37, UPDATED_FEE, 17, 1);
-        let mut guard = cache.begin_transition().unwrap();
-        let mut config = lab.config();
-        config["monitoring"]["publisher"]["ttl"] = json!(23);
-        lab.write("node.json", &config);
-        let candidate = stage(&lab).unwrap();
-        let bound = candidate.clone().bind_reload(&storage, &guard).unwrap();
-        stop(running).await;
-        let mut running = bound.activate().unwrap().launch().unwrap();
-        within(running.start_http()).await.unwrap();
-        // Readiness has installed new services; the retained settings still
-        // belong to the old publication until the transition is accepted.
-        fields(&publish(&running).await, 37, UPDATED_FEE, 17, 2);
-        within(running.apply_reload(&original, &candidate, &mut guard))
-            .await
-            .unwrap();
-        fields(&publish(&running).await, 37, UPDATED_FEE, 23, 3);
-        assert_eq!(
-            cache.snapshot().unwrap().configuration.user_map()["monitoring"]["publisher"]["interval"],
-            json!(1234)
-        );
-        stop(running).await;
-        guard.prepare_rollback().unwrap();
-        let mut recovered = original
-            .clone()
-            .bind_reload(&storage, &guard)
-            .unwrap()
-            .activate()
-            .unwrap()
-            .launch()
-            .unwrap();
-        within(recovered.start_http()).await.unwrap();
-        within(recovered.recover_reload(&mut guard)).await.unwrap();
-        guard.commit().unwrap();
-        fields(&publish(&recovered).await, 37, UPDATED_FEE, 17, 4);
-        assert_eq!(
-            cache.snapshot().unwrap().configuration.user_map()["monitoring"]["publisher"]["interval"],
-            json!(1234)
-        );
-        stop(recovered).await;
+        for commit_candidate in [false, true] {
+            let lab = lab(persist);
+            let original = stage(&lab).unwrap();
+            let running = launch(&original).await;
+            let storage = running.storage().clone();
+            let cache = storage.configuration();
+            patch(
+                &running,
+                json!({"monitoring":{"publisher":{"amount":37,"fee":UPDATED_FEE,"ttl":17,"interval":1234}}}),
+            );
+            fields(&publish(&running).await, 37, UPDATED_FEE, 17, 1);
+            let mut guard = cache.begin_transition().unwrap();
+            let mut config = lab.config();
+            config["monitoring"]["publisher"]["ttl"] = json!(23);
+            lab.write("node.json", &config);
+            let candidate = stage(&lab).unwrap();
+            let bound = candidate.clone().bind_reload(&storage, &guard).unwrap();
+            stop(running).await;
+            let mut running = bound.activate().unwrap().launch().unwrap();
+            within(running.start_http()).await.unwrap();
+            let monitor = running.handle().monitoring().unwrap();
+            assert_eq!(monitor.status().publication, PublicationState::Pending);
+            assert_eq!(
+                within(monitor.single_transaction()).await,
+                Err(MonitorError::Unavailable)
+            );
+            within(running.apply_reload(&original, &candidate, &mut guard))
+                .await
+                .unwrap();
+            assert_eq!(monitor.status().publication, PublicationState::Ready);
+            assert_eq!(
+                within(monitor.single_transaction()).await,
+                Err(MonitorError::Unavailable)
+            );
+            assert_eq!(monitor.status().publication_attempts, 0);
+            assert_eq!(
+                cache.snapshot().unwrap().configuration.user_map()["monitoring"]["publisher"]["interval"],
+                json!(1234)
+            );
+            if commit_candidate {
+                guard.commit().unwrap();
+                fields(&publish(&running).await, 37, UPDATED_FEE, 23, 2);
+                stop(running).await;
+            } else {
+                stop(running).await;
+                guard.prepare_rollback().unwrap();
+                let mut recovered = original
+                    .clone()
+                    .bind_reload(&storage, &guard)
+                    .unwrap()
+                    .activate()
+                    .unwrap()
+                    .launch()
+                    .unwrap();
+                within(recovered.start_http()).await.unwrap();
+                within(recovered.recover_reload(&mut guard)).await.unwrap();
+                let monitor = recovered.handle().monitoring().unwrap();
+                assert_eq!(monitor.status().publication, PublicationState::Ready);
+                assert_eq!(
+                    within(monitor.single_transaction()).await,
+                    Err(MonitorError::Unavailable)
+                );
+                guard.commit().unwrap();
+                fields(&publish(&recovered).await, 37, UPDATED_FEE, 17, 2);
+                assert_eq!(
+                    cache.snapshot().unwrap().configuration.user_map()["monitoring"]["publisher"]["interval"],
+                    json!(1234)
+                );
+                stop(recovered).await;
+            }
+        }
     }
 }
 

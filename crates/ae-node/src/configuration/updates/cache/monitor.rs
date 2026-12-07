@@ -1,5 +1,5 @@
 use super::*;
-use crate::configuration::monitor::Policy;
+use crate::configuration::monitor::{Policy, PublisherIdentity};
 
 pub(super) fn project(
     configuration: &Configuration,
@@ -12,6 +12,21 @@ pub(super) fn project(
     Ok(Arc::new(Policy::resolve(&resolved)))
 }
 impl Client {
+    pub(crate) fn monitoring_identity(&self) -> Result<Arc<PublisherIdentity>, Error> {
+        let shared = self.0.upgrade().ok_or(Error::Closed)?;
+        let state = shared.lock()?;
+        // Resolve both fields under one accepted cache revision. Intermediate
+        // key patches remain stored; validation errors belong to the next job,
+        // not to the general configuration-update API. No wait crosses this lock.
+        let resolved = state
+            .configuration
+            .resolve(&state.context)
+            .map_err(|e| Error::Publication(PublishError::Resolution(e)))?;
+        PublisherIdentity::resolve(&resolved)
+            .map(Arc::new)
+            .map_err(|e| Error::Publication(PublishError::Resolution(e)))
+    }
+
     pub(crate) fn monitoring_policy(&self) -> Result<Arc<Policy>, Error> {
         let shared = self.0.upgrade().ok_or(Error::Closed)?;
         let state = shared.lock()?;

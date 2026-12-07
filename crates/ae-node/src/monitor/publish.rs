@@ -1,4 +1,5 @@
 use super::*;
+use crate::configuration::monitor::PublisherIdentity;
 use ae_chain::{account, block::Block};
 use ae_codec::api::{self, ApiType};
 use ae_mempool::pool as policy;
@@ -24,6 +25,15 @@ fn wait<T>(ticket: Result<worker::Ticket<T>, worker::Error>) -> Result<T, Error>
     ticket
         .and_then(|ticket| ticket.wait_timeout(Duration::from_secs(2)))
         .map_err(Error::Pool)
+}
+pub(super) fn publisher_identity(
+    parent: &runtime::Handle,
+    settings: &Settings,
+) -> Result<Arc<PublisherIdentity>, Error> {
+    match &parent.information.configuration {
+        Some(source) => source.monitoring_identity().map_err(Error::Configuration),
+        None => Ok(Arc::new(settings.publisher_identity())),
+    }
 }
 fn raw_transaction(
     public_key: ae_types::AccountPublicKey,
@@ -103,13 +113,15 @@ enum Phase {
 }
 pub(super) struct Job {
     balance: bool,
+    identity: Arc<PublisherIdentity>,
     phase: Mutex<Phase>,
     metric_errors: Mutex<u64>,
 }
 impl Job {
-    pub fn new(balance: bool) -> Self {
+    pub fn new(balance: bool, identity: Arc<PublisherIdentity>) -> Self {
         Self {
             balance,
+            identity,
             phase: Mutex::new(Phase::Preparing),
             metric_errors: Mutex::new(0),
         }
@@ -187,6 +199,8 @@ impl Context {
     fn active(&self) -> Result<(), Error> {
         if self.state.closing.load(Ordering::Acquire) {
             Err(Error::Closed)
+        } else if let Err(error) = self.state.publication_active() {
+            Err(error)
         } else if !self.parent.status().ready {
             Err(Error::Unavailable)
         } else {
@@ -213,9 +227,9 @@ impl Context {
         let policy = self.publisher_policy()?;
         adjust_transaction(previous, height, protocol, &gas_price.value, &policy)
     }
-    fn prepare(&mut self, balance: bool) -> Result<Prepared, Error> {
+    fn prepare(&mut self, balance: bool, identity: &PublisherIdentity) -> Result<Prepared, Error> {
         self.active()?;
-        self.settings.secret.as_ref().ok_or(Error::NoSigningKey)?;
+        identity.secret.as_ref().ok_or(Error::NoSigningKey)?;
         let pool = self
             .parent
             .worker_bindings()
@@ -245,7 +259,7 @@ impl Context {
                 ae_sync::chain::query::accounts::limits(),
                 false,
             )
-            .and_then(|r| r.account(self.settings.public_key, account::Selection::Current))
+            .and_then(|r| r.account(identity.public_key, account::Selection::Current))
             {
                 Ok(account) => self
                     .metrics
@@ -256,7 +270,7 @@ impl Context {
         // Release the snapshot before waiting for a pool operation, which may
         // need to commit or refresh its own canonical-state view.
         drop(view);
-        let nonce = wait(pool.next_nonce(self.settings.public_key))?.unwrap_or_else(|| 0.into());
+        let nonce = wait(pool.next_nonce(identity.public_key))?.unwrap_or_else(|| 0.into());
         let seconds = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .map_err(|_| Error::Data("clock"))?
@@ -273,7 +287,7 @@ impl Context {
         );
         let initial_policy = self.publisher_policy()?;
         let initial = raw_transaction(
-            self.settings.public_key,
+            identity.public_key,
             height,
             &nonce,
             payload.as_bytes(),
@@ -289,7 +303,11 @@ impl Context {
             attempts: 0,
         })
     }
-    fn sign(&self, prepared: &Prepared) -> Result<Arc<SignedTransaction<Transaction>>, Error> {
+    fn sign(
+        &self,
+        prepared: &Prepared,
+        identity: &PublisherIdentity,
+    ) -> Result<Arc<SignedTransaction<Transaction>>, Error> {
         self.active()?;
         if self
             .parent
@@ -299,7 +317,7 @@ impl Context {
         {
             return Err(Error::Unavailable);
         }
-        let secret = self.settings.secret.as_ref().ok_or(Error::NoSigningKey)?;
+        let secret = identity.secret.as_ref().ok_or(Error::NoSigningKey)?;
         let mut message = self.parent.information.network.signing_prefix(false);
         message.extend(prepared.tx.encode());
         Ok(Arc::new(SignedTransaction::new(
@@ -327,14 +345,14 @@ impl Context {
             match job.phase() {
                 Phase::Preparing => {
                     self.boundary(Boundary::BeforePreparation);
-                    match self.prepare(job.balance) {
+                    match self.prepare(job.balance, &job.identity) {
                         Ok(prepared) => job.set(Phase::Ready(prepared)),
                         Err(error) => job.set(Phase::Complete(Err(error))),
                     }
                 }
                 Phase::Ready(prepared) => {
                     self.boundary(Boundary::BeforeAdmission);
-                    match self.sign(&prepared) {
+                    match self.sign(&prepared, &job.identity) {
                         Ok(signed) => job.set(Phase::Submitting(prepared, signed)),
                         Err(error) => job.set(Phase::Complete(Err(error))),
                     }
@@ -355,6 +373,8 @@ impl Context {
                             .unwrap_or_else(|e| e.into_inner());
                         if self.state.closing.load(Ordering::Acquire) {
                             Err(Error::Closed)
+                        } else if let Err(error) = self.state.publication_active() {
+                            Err(error)
                         } else if self
                             .parent
                             .worker_bindings()

@@ -48,6 +48,7 @@ mod pool;
 mod transition;
 
 pub struct Transition {
+    publication: super::publication::Issuer,
     shared: Arc<Shared>,
     previous: Option<(Configuration, Arc<resolution::Context>)>,
     expected: resilience::Configuration,
@@ -234,6 +235,7 @@ impl Client {
         state.transitioning = true;
         drop(state);
         Ok(Transition {
+            publication: super::publication::Issuer::default(),
             shared,
             previous: Some(previous),
             expected,

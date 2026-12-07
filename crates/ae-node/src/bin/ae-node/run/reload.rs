@@ -365,3 +365,7 @@ mod tests {
         }
     }
 }
+
+#[cfg(all(test, unix))]
+#[path = "reload_publication_tests.rs"]
+mod publication_tests;

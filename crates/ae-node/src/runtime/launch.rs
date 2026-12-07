@@ -56,6 +56,21 @@ impl Prepared {
     where
         F: FnMut() -> Result<observe::Outputs, observe::Error> + Send + 'static,
     {
+        self.launch_with_monitor_publication(
+            settings,
+            outputs,
+            crate::configuration::updates::publication::Permit::immediate(),
+        )
+    }
+    pub(crate) fn launch_with_monitor_publication<F>(
+        self,
+        settings: Settings,
+        outputs: F,
+        permit: crate::configuration::updates::publication::Permit,
+    ) -> Result<Running, Box<StartError>>
+    where
+        F: FnMut() -> Result<observe::Outputs, observe::Error> + Send + 'static,
+    {
         if self.family() != settings.family() {
             return Err(Box::new(StartError {
                 error: Error::Family {
@@ -78,9 +93,10 @@ impl Prepared {
         };
         let monitoring = match monitor_settings
             .map(|monitor| {
-                crate::monitor::Owner::prepare(
+                crate::monitor::Owner::prepare_with_publication(
                     monitor,
                     self.configured().chain().database().clone(),
+                    permit.clone(),
                 )
             })
             .transpose()

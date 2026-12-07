@@ -14,6 +14,36 @@ fn delivered(delivery: resilience::Delivery) -> Result<(), Error> {
     }
 }
 impl Transition {
+    pub(crate) fn bind_publication(
+        &self,
+        client: &Client,
+    ) -> Result<super::super::publication::Permit, Error> {
+        self.check_owner(client)?;
+        self.publication.bind()
+    }
+    pub(crate) fn publication_pending(
+        &self,
+        permit: &super::super::publication::Permit,
+        recovery: bool,
+    ) -> Result<(), Error> {
+        let state = self.shared.lock()?;
+        if !state.transitioning || self.previous.is_none() {
+            return Err(Error::Conflict);
+        }
+        self.publication.pending(permit, recovery)
+    }
+    pub(crate) fn publication_ready(
+        &self,
+        permit: &super::super::publication::Permit,
+    ) -> Result<(), Error> {
+        // The application calls this only after accepted inputs and settlement.
+        let state = self.shared.lock()?;
+        if !state.transitioning || self.previous.is_none() {
+            return Err(Error::Conflict);
+        }
+        self.publication.ready(permit)
+    }
+
     pub(crate) fn check_owner(&self, client: &Client) -> Result<(), Error> {
         let shared = client.0.upgrade().ok_or(Error::Closed)?;
         if !Arc::ptr_eq(&shared, &self.shared) || self.previous.is_none() {
@@ -117,6 +147,10 @@ impl Transition {
     // failed from-start setting, and pool replay must use the old TTL policy.
     // Never overwrite a newer resilience writer, even with an identical value.
     pub fn prepare_rollback(&mut self) -> Result<(), Error> {
+        self.publication.recovery()?;
+        self.restore_inputs()
+    }
+    fn restore_inputs(&mut self) -> Result<(), Error> {
         let mut state = self.shared.lock()?;
         if let Some(applied) = self.applied {
             match self
@@ -160,17 +194,27 @@ impl Transition {
         self.restore(false)
     }
     pub fn commit(mut self) -> Result<(), Error> {
-        self.shared.lock()?.transitioning = false;
+        {
+            // Accepted cache then epoch: no waits or callbacks under either.
+            let mut state = self.shared.lock()?;
+            self.publication.commit()?;
+            state.transitioning = false;
+        }
         self.previous.take();
         Ok(())
     }
     pub fn rollback(mut self) -> Result<(), Error> {
+        self.publication.discard();
         self.restore(true)?;
         self.previous.take();
         Ok(())
     }
     fn restore(&mut self, release: bool) -> Result<(), Error> {
-        self.prepare_rollback()?;
+        if release {
+            self.restore_inputs()?;
+        } else {
+            self.prepare_rollback()?;
+        }
         let mut state = self.shared.lock()?;
         if self.notify_recovery {
             delivered(self.shared.source.notify_depth_changed())?;
@@ -182,6 +226,9 @@ impl Transition {
 }
 impl Drop for Transition {
     fn drop(&mut self) {
+        if self.previous.is_some() {
+            self.publication.discard();
+        }
         if self.previous.is_some() && self.restore(true).is_err() {
             self.shared
                 .state

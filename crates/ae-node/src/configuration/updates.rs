@@ -11,6 +11,7 @@ pub(crate) struct FilePolicies<'a> {
 }
 
 mod cache;
+pub(crate) mod publication;
 pub use cache::{Accepted, Client, Error as CacheError, Owner, Snapshot, Transition};
 
 #[derive(Clone, Debug)]

@@ -602,6 +602,8 @@ mod analytics_activation;
 mod connection_configuration;
 #[path = "application/monitoring_configuration.rs"]
 mod monitoring_configuration;
+#[path = "application/monitoring_identity.rs"]
+mod monitoring_identity;
 #[path = "application/network_status.rs"]
 mod network_status;
 #[path = "application/peer_configuration.rs"]

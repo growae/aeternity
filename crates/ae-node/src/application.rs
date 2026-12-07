@@ -71,7 +71,40 @@ impl Options {
         }
     }
 }
+enum PublicationBinding {
+    Immediate(configuration::updates::publication::Permit),
+    ServiceInputs(configuration::updates::publication::Permit),
+    Reload(configuration::updates::publication::Permit),
+}
+impl PublicationBinding {
+    fn permit(&self) -> configuration::updates::publication::Permit {
+        match self {
+            Self::Immediate(p) | Self::ServiceInputs(p) | Self::Reload(p) => p.clone(),
+        }
+    }
+    fn pending(
+        &self,
+        transition: &configuration::updates::Transition,
+        recovery: bool,
+    ) -> Result<(), Error> {
+        if let Self::Reload(permit) = self {
+            transition
+                .publication_pending(permit, recovery)
+                .map_err(|e| Error::at("monitor publication binding", e))?;
+        }
+        Ok(())
+    }
+    fn ready(&self, transition: &configuration::updates::Transition) -> Result<(), Error> {
+        if let Self::Reload(permit) = self {
+            transition
+                .publication_ready(permit)
+                .map_err(|e| Error::at("monitor publication readiness", e))?;
+        }
+        Ok(())
+    }
+}
 pub struct Prepared {
+    publication: PublicationBinding,
     cache_inputs: Option<(Configuration, Arc<Context>)>,
     node: runtime::Prepared,
     storage: Storage,
@@ -97,7 +130,11 @@ impl Prepared {
     pub fn launch(self) -> Result<Running, Error> {
         let node = self
             .node
-            .launch(self.settings, || Ok(Default::default()))
+            .launch_with_monitor_publication(
+                self.settings,
+                || Ok(Default::default()),
+                self.publication.permit(),
+            )
             .map_err(|e| {
                 let phase = match &e.error {
                     runtime::Error::Pow(error)
@@ -115,6 +152,7 @@ impl Prepared {
         node.handle()
             .channel_live_policy(self.cache_inputs.is_none());
         Ok(Running {
+            publication: self.publication,
             cache_inputs: self.cache_inputs,
             node,
             storage: self.storage,
@@ -124,6 +162,7 @@ impl Prepared {
     }
 }
 pub struct Running {
+    publication: PublicationBinding,
     cache_inputs: Option<(Configuration, Arc<Context>)>,
     node: runtime::Running,
     storage: Storage,
@@ -144,8 +183,10 @@ impl Running {
         transition
             .check_owner(&self.storage.configuration())
             .map_err(|e| Error::at("configuration binding", e))?;
+        self.publication.pending(transition, false)?;
         candidate.publish_reload(previous, transition)?;
-        self.settle_client(client).await
+        self.settle_client(client).await?;
+        self.publication.ready(transition)
     }
     pub async fn recover_reload(
         &self,
@@ -155,10 +196,12 @@ impl Running {
         transition
             .check_owner(&self.storage.configuration())
             .map_err(|e| Error::at("configuration binding", e))?;
+        self.publication.pending(transition, true)?;
         transition
             .recover()
             .map_err(|e| Error::at("configuration recovery", e))?;
-        self.settle_client(client).await
+        self.settle_client(client).await?;
+        self.publication.ready(transition)
     }
     pub async fn settle_configuration(&self) -> Result<(), Error> {
         self.settle_client(self.configuration_client()?).await
@@ -222,6 +265,11 @@ impl Running {
             self.cache_inputs = None;
         }
         self.node.handle().channel_live_policy(true);
+        if let PublicationBinding::ServiceInputs(permit) = &self.publication {
+            permit
+                .activate_service_inputs()
+                .map_err(|e| Error::at("monitor publication activation", e))?;
+        }
         Ok(listeners)
     }
     pub async fn shutdown(self) -> Result<runtime::Exit, Error> {

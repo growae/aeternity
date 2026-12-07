@@ -27,17 +27,26 @@ pub struct Rebind {
     plan: Plan,
     storage: Storage,
     install_cache: bool,
+    publication: PublicationBinding,
 }
 impl Rebind {
     pub fn activate(self) -> Result<Prepared, Error> {
+        if let PublicationBinding::Reload(permit) = &self.publication {
+            permit
+                .check_binding()
+                .map_err(|e| Error::at("monitor publication binding", e))?;
+        }
         let open = self
             .plan
             .bootstrap
             .rebind(self.storage.opened())
             .map_err(|e| Error::at("database binding", e))?;
-        self.plan
+        let mut prepared = self
+            .plan
             .assembly
-            .finish(open, self.storage, self.install_cache)
+            .finish(open, self.storage, self.install_cache)?;
+        prepared.publication = self.publication;
+        Ok(prepared)
     }
 }
 
@@ -168,6 +177,9 @@ impl Plan {
             plan: self,
             storage: storage.clone(),
             install_cache: true,
+            publication: PublicationBinding::ServiceInputs(
+                configuration::updates::publication::Permit::service_inputs(),
+            ),
         })
     }
     // A coordinated reload defers cache/policy publication until readiness.
@@ -185,10 +197,14 @@ impl Plan {
             .parent()
             .check(storage.database(), storage.resilience().initial())
             .map_err(|e| Error::at("policy binding", e))?;
+        let permit = transition
+            .bind_publication(&storage.configuration())
+            .map_err(|e| Error::at("monitor publication binding", e))?;
         Ok(Rebind {
             plan: self,
             storage: storage.clone(),
             install_cache: false,
+            publication: PublicationBinding::Reload(permit),
         })
     }
     fn check_storage(&self, storage: &Storage) -> Result<(), Error> {
@@ -334,6 +350,9 @@ impl Assembly {
         node.configure_metrics(&resolved, &mut settings)
             .map_err(|e| Error::at("metrics configuration", e))?;
         Ok(Prepared {
+            publication: PublicationBinding::Immediate(
+                configuration::updates::publication::Permit::immediate(),
+            ),
             cache_inputs: rebind.then(|| (configuration, snapshot.context())),
             node,
             storage,

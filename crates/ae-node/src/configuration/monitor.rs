@@ -171,7 +171,58 @@ fn parse_integer(v: &Value) -> Result<Unsigned, Error> {
     Unsigned::from_field_bytes(&n.to_bytes_be())
         .map_err(|_| Error::Field("monitoring_publisher_integer"))
 }
+// Publisher identity is captured once for a dispatched job. Observer identity
+// remains in Settings for its owner lifetime. Neither type exposes key material
+// through Debug/Display.
+pub(crate) struct PublisherIdentity {
+    pub public_key: AccountPublicKey,
+    pub secret: Option<Arc<Ed25519SecretKey>>,
+}
+impl PublisherIdentity {
+    pub(crate) fn resolve(resolved: &Resolved<'_>) -> Result<Self, Error> {
+        let public = value(resolved, "pubkey", json!(""))?;
+        let public = public
+            .as_str()
+            .ok_or(Error::Field("monitoring_publisher_pubkey"))?;
+        let public_key = AccountPublicKey(
+            api::decode_as(ApiType::AccountPubkey, public)
+                .map_err(|_| Error::Field("monitoring_publisher_pubkey"))?
+                .try_into()
+                .map_err(|_| Error::Field("monitoring_publisher_pubkey"))?,
+        );
+        Self::with_public(resolved, public_key)
+    }
+    fn with_public(resolved: &Resolved<'_>, public_key: AccountPublicKey) -> Result<Self, Error> {
+        let private = value(resolved, "privkey", json!(""))?;
+        let private = private
+            .as_str()
+            .ok_or(Error::Field("monitoring_publisher_privkey"))?;
+        let secret = if private.is_empty() {
+            None
+        } else {
+            let bytes = Zeroizing::new(
+                api::decode_as(ApiType::Signature, private)
+                    .map_err(|_| Error::Field("monitoring_publisher_privkey"))?,
+            );
+            if bytes.len() != 64 {
+                return Err(Error::Field("monitoring_publisher_privkey"));
+            }
+            let key = Ed25519SecretKey::from_seed(bytes[..32].try_into().expect("checked seed"));
+            if key.public_key() != public_key || bytes[32..] != public_key.0 {
+                return Err(Error::Field("monitoring_publisher_key_pair"));
+            }
+            Some(Arc::new(key))
+        };
+        Ok(Self { public_key, secret })
+    }
+}
 impl Settings {
+    pub(crate) fn publisher_identity(&self) -> PublisherIdentity {
+        PublisherIdentity {
+            public_key: self.public_key,
+            secret: self.secret.clone(),
+        }
+    }
     pub fn resolve(resolved: &Resolved<'_>) -> Result<Option<Self>, Error> {
         let public = value(resolved, "pubkey", json!(""))?;
         let public = public
@@ -193,26 +244,8 @@ impl Settings {
         {
             return Ok(None);
         }
-        let private = value(resolved, "privkey", json!(""))?;
-        let private = private
-            .as_str()
-            .ok_or(Error::Field("monitoring_publisher_privkey"))?;
-        let secret = if private.is_empty() {
-            None
-        } else {
-            let bytes = Zeroizing::new(
-                api::decode_as(ApiType::Signature, private)
-                    .map_err(|_| Error::Field("monitoring_publisher_privkey"))?,
-            );
-            if bytes.len() != 64 {
-                return Err(Error::Field("monitoring_publisher_privkey"));
-            }
-            let key = Ed25519SecretKey::from_seed(bytes[..32].try_into().expect("checked seed"));
-            if key.public_key() != public_key || bytes[32..] != public_key.0 {
-                return Err(Error::Field("monitoring_publisher_key_pair"));
-            }
-            Some(Arc::new(key))
-        };
+        let PublisherIdentity { secret, .. } =
+            PublisherIdentity::with_public(resolved, public_key)?;
         let autostart = secret.is_some()
             && value(resolved, "autostart", json!(false))?
                 .as_bool()
@@ -261,6 +294,38 @@ mod tests {
         let mut bytes = vec![9; 32];
         bytes.extend(Ed25519SecretKey::from_seed(&[9; 32]).public_key().0);
         api::encode(ApiType::Signature, &bytes)
+    }
+    #[test]
+    fn publisher_identity_is_independent_of_activation_and_numeric_policy() {
+        let mut ctx = context();
+        ctx.set("aemon".into(), "publisher_pubkey".into(), json!(public()))
+            .unwrap();
+        ctx.set("aemon".into(), "publisher_privkey".into(), json!(private()))
+            .unwrap();
+        ctx.set("aemon".into(), "publisher_interval".into(), json!("unused"))
+            .unwrap();
+        let empty = Configuration::empty();
+        let identity = PublisherIdentity::resolve(&empty.resolve(&ctx).unwrap()).unwrap();
+        assert_eq!(
+            identity.public_key,
+            Ed25519SecretKey::from_seed(&[9; 32]).public_key()
+        );
+        assert!(identity.secret.is_some());
+        // User fields win over application fallback. Public-only identity is
+        // valid even though it cannot sign a newly dispatched job.
+        let user =
+            Configuration::from_value(json!({"monitoring":{"publisher":{"privkey":""}}})).unwrap();
+        assert!(
+            PublisherIdentity::resolve(&user.resolve(&ctx).unwrap())
+                .unwrap()
+                .secret
+                .is_none()
+        );
+        assert!(
+            Settings::resolve(&user.resolve(&ctx).unwrap())
+                .unwrap()
+                .is_none()
+        );
     }
     #[test]
     fn numeric_policy_keeps_unused_field_failures_lazy_and_preserves_wide_integers() {

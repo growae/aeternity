@@ -1,4 +1,5 @@
 // Active aemon application, aeternity fa2a6d7. ISC: repository LICENSE.
+pub use crate::configuration::updates::publication::State as PublicationState;
 mod metrics;
 mod observe;
 pub use observe::{ObservationProgress, ObservationStage};
@@ -38,6 +39,7 @@ pub enum Error {
 }
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Status {
+    pub publication: PublicationState,
     pub running: bool,
     pub joined: bool,
     pub joining: bool,
@@ -85,6 +87,7 @@ struct Command {
 }
 #[derive(Clone)]
 pub struct Handle {
+    publication_permit: crate::configuration::updates::publication::Permit,
     commands: mpsc::SyncSender<Command>,
     command_credits: Arc<AtomicUsize>,
     closing: Arc<AtomicBool>,
@@ -110,12 +113,23 @@ impl Handle {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .clone();
+        status.publication = self.publication_permit.state();
         status.outstanding_commands = self.command_credits.load(Ordering::Acquire);
         status
+    }
+    fn publication_active(&self) -> Result<(), Error> {
+        match self.publication_permit.state() {
+            PublicationState::Active => Ok(()),
+            PublicationState::Pending | PublicationState::Ready => Err(Error::Unavailable),
+            PublicationState::Discarded => Err(Error::Closed),
+        }
     }
     fn send(&self, request: Request) -> Result<(), Error> {
         if self.closing.load(Ordering::Acquire) {
             return Err(Error::Closed);
+        }
+        if !matches!(&request, Request::Stop) {
+            self.publication_active()?;
         }
         self.command_credits
             .fetch_update(Ordering::AcqRel, Ordering::Acquire, |n| {
@@ -148,6 +162,7 @@ impl Handle {
             .lock()
             .unwrap_or_else(|e| e.into_inner());
         self.closing.store(true, Ordering::Release);
+        self.publication_permit.close();
     }
 }
 pub(crate) struct Owner {
@@ -156,10 +171,15 @@ pub(crate) struct Owner {
     thread: Option<thread::JoinHandle<()>>,
 }
 impl Owner {
-    pub fn prepare(settings: Settings, database: Arc<Database>) -> Result<Self, Error> {
+    pub(crate) fn prepare_with_publication(
+        settings: Settings,
+        database: Arc<Database>,
+        publication: crate::configuration::updates::publication::Permit,
+    ) -> Result<Self, Error> {
         let (commands, receiver) = mpsc::sync_channel(8);
         let (bind, parent) = mpsc::channel::<runtime::Handle>();
         let handle = Handle {
+            publication_permit: publication,
             commands,
             command_credits: Arc::new(AtomicUsize::new(0)),
             closing: Arc::new(AtomicBool::new(false)),
@@ -389,11 +409,15 @@ impl Engine {
                 };
                 match request {
                     Request::Start => {
-                        if self.settings.secret.is_none() {
-                            self.record(Error::NoSigningKey);
-                        } else {
-                            publishing = true;
-                            next = Instant::now();
+                        match self.state.publication_active().and_then(|()| {
+                            publish::publisher_identity(&self.parent, &self.settings)
+                        }) {
+                            Ok(identity) if identity.secret.is_some() => {
+                                publishing = true;
+                                next = Instant::now();
+                            }
+                            Ok(_) => self.record(Error::NoSigningKey),
+                            Err(error) => self.record(error),
                         }
                     }
                     // This changes future periodic intent only. A dispatched
@@ -446,7 +470,10 @@ impl Engine {
                     }
                 }
                 if !publisher.busy() {
-                    let due = ready && publishing && Instant::now() >= next;
+                    let due = ready
+                        && self.state.publication_active().is_ok()
+                        && publishing
+                        && Instant::now() >= next;
                     let periodic = due && (pending.is_empty() || prefer_periodic);
                     let reply = if periodic { None } else { pending.pop_front() };
                     if reply.is_some() || periodic {
@@ -489,12 +516,13 @@ impl Engine {
                 status.recovery_pending = self.gap.is_some();
                 status.metric_errors = self.metrics.errors;
             }
-            let pause = if publisher.busy() || !publishing {
-                Duration::from_millis(50)
-            } else {
-                next.saturating_duration_since(Instant::now())
-                    .clamp(Duration::from_millis(1), Duration::from_millis(50))
-            };
+            let pause =
+                if publisher.busy() || !publishing || self.state.publication_active().is_err() {
+                    Duration::from_millis(50)
+                } else {
+                    next.saturating_duration_since(Instant::now())
+                        .clamp(Duration::from_millis(1), Duration::from_millis(50))
+                };
             match receiver.recv_timeout(pause) {
                 Ok(command) => first = Some(command),
                 Err(mpsc::RecvTimeoutError::Timeout) => (),
