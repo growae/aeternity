@@ -81,6 +81,11 @@ fn adjust_transaction(
 #[cfg(test)]
 mod tests;
 
+#[derive(Clone, Copy)]
+pub(super) struct Confirmation {
+    pub hash: Hash256,
+    pub counted: bool,
+}
 #[derive(Clone)]
 pub(super) struct Publication {
     pub hash: Hash256,
@@ -116,6 +121,7 @@ pub(super) struct Job {
     identity: Arc<PublisherIdentity>,
     phase: Mutex<Phase>,
     metric_errors: Mutex<u64>,
+    confirmation: Mutex<Option<Confirmation>>,
 }
 impl Job {
     pub fn new(balance: bool, identity: Arc<PublisherIdentity>) -> Self {
@@ -124,6 +130,7 @@ impl Job {
             identity,
             phase: Mutex::new(Phase::Preparing),
             metric_errors: Mutex::new(0),
+            confirmation: Mutex::new(None),
         }
     }
     fn phase(&self) -> Phase {
@@ -137,6 +144,33 @@ impl Job {
             Phase::Complete(result) => Some(result),
             _ => None,
         }
+    }
+    // One bounded disposition for this owned job, never an external hash cache.
+    // A signed pre-admission candidate may be observed, but only a matching
+    // successful completion can reconcile it. Rejected/replaced candidates
+    // cannot confer acceptance on another hash.
+    pub fn observe_confirmation(&self, hash: Hash256, counted: bool) {
+        let candidate = {
+            let phase = self.phase.lock().unwrap_or_else(|e| e.into_inner());
+            match &*phase {
+                Phase::Submitting(_, signed) => Some(signed.hash()),
+                Phase::Waiting(pending)
+                | Phase::Observing(pending)
+                | Phase::Received(pending, _) => Some(pending.signed.hash()),
+                Phase::Complete(Ok(publication)) => Some(publication.hash),
+                _ => None,
+            }
+        };
+        if candidate == Some(hash) {
+            let mut confirmation = self.confirmation.lock().unwrap_or_else(|e| e.into_inner());
+            match &mut *confirmation {
+                Some(previous) if previous.hash == hash => previous.counted |= counted,
+                _ => *confirmation = Some(Confirmation { hash, counted }),
+            }
+        }
+    }
+    pub fn confirmation(&self) -> Option<Confirmation> {
+        *self.confirmation.lock().unwrap_or_else(|e| e.into_inner())
     }
     pub fn add_metric_errors(&self, errors: u64) {
         let mut current = self.metric_errors.lock().unwrap_or_else(|e| e.into_inner());

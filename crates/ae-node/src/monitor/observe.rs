@@ -51,7 +51,7 @@ fn top_key_height(view: &View) -> Result<u64, Error> {
     }
 }
 impl Engine {
-    pub(super) fn observe(&mut self) -> Result<(), Error> {
+    pub(super) fn observe(&mut self, publication: Option<&publish::Job>) -> Result<(), Error> {
         self.active()?;
         let view = snapshots::Owner::current(&self.database)
             .and_then(|o| o.view())
@@ -98,7 +98,7 @@ impl Engine {
                     });
                     return self.recover_observation(&view);
                 };
-                self.resume_observation(&view, &block, &change)?;
+                self.resume_observation(&view, &block, &change, publication)?;
             }
             self.observation.revision = Some(change.revision);
         }
@@ -158,6 +158,7 @@ impl Engine {
         view: &View,
         block: &Block,
         change: &repo::Change,
+        publication: Option<&publish::Job>,
     ) -> Result<(), Error> {
         let height = block.header().common().height;
         if self
@@ -180,6 +181,7 @@ impl Engine {
             metrics: &mut self.metrics,
             queue: &mut self.observation.queue,
             state: &self.state,
+            publication,
         };
         delivery.resume(
             view,
@@ -234,13 +236,18 @@ struct Effects<'a> {
     metrics: &'a mut metrics::Metrics,
     queue: &'a mut ttl::Queue,
     state: &'a Handle,
+    publication: Option<&'a publish::Job>,
 }
 impl delivery::Effects for Effects<'_> {
     fn emit(&mut self, effect: calculations::Effect) {
         match effect {
             calculations::Effect::Metric(name, value) => self.metrics.value(name, value),
             calculations::Effect::Confirm(hash) => {
-                if self.queue.confirm(&hash) {
+                let confirmed = self.queue.confirm(&hash);
+                if let Some(publication) = self.publication {
+                    publication.observe_confirmation(hash, confirmed);
+                }
+                if confirmed {
                     let mut status = self.state.status.lock().unwrap_or_else(|e| e.into_inner());
                     status.confirmed = status.confirmed.saturating_add(1);
                 }

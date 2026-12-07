@@ -30,6 +30,7 @@ pub(super) struct Completion {
     pub periodic: bool,
     pub reply: Option<Reply>,
     pub metric_errors: u64,
+    pub confirmation: Option<publish::Confirmation>,
 }
 struct Active {
     job: Arc<publish::Job>,
@@ -62,6 +63,9 @@ impl Publisher {
     }
     pub fn busy(&self) -> bool {
         self.active.is_some()
+    }
+    pub fn observation_job(&self) -> Option<Arc<publish::Job>> {
+        self.active.as_ref().map(|active| active.job.clone())
     }
     fn child(
         &self,
@@ -252,6 +256,7 @@ impl Publisher {
             periodic: active.periodic,
             reply: active.reply,
             metric_errors: active.job.metric_errors(),
+            confirmation: active.job.confirmation(),
         })
     }
 }

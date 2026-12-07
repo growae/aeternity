@@ -34,6 +34,7 @@ async fn observation_confirms_and_expires_existing_entries_while_publisher_is_he
     for confirm in [true, false] {
         let lab = Lab::new();
         let (p, settings) = prepared_with_metrics(&lab, false, ownership_config(), false);
+        let db = p.configured().chain().database().clone();
         let running = p.launch(settings, || Ok(Default::default())).unwrap();
         let mut h = running.handle();
         ready(&mut h).await;
@@ -46,6 +47,13 @@ async fn observation_confirms_and_expires_existing_entries_while_publisher_is_he
         let client = monitor.clone();
         let second = tokio::spawn(async move { client.single_transaction().await });
         within(held.entered()).await.unwrap();
+        let accepted = receipt_transactions(&h).await;
+        assert_eq!(accepted.len(), 2);
+        let second_hash = accepted
+            .iter()
+            .find(|tx| tx.hash() != first)
+            .unwrap()
+            .hash();
         let revision = monitor.status().revision.unwrap();
         if confirm {
             blocks(&h, 2, Kind::Any).await;
@@ -77,11 +85,20 @@ async fn observation_confirms_and_expires_existing_entries_while_publisher_is_he
         assert_eq!(monitor.status().queued, 0);
         assert_eq!(monitor.status().last_transaction, Some(first));
         held.release().unwrap();
-        within(second).await.unwrap().unwrap();
+        assert_eq!(within(second).await.unwrap().unwrap(), second_hash);
         assert_eq!(monitor.status().submitted, 2);
-        // A confirmation preceding the late insert is a native permitted
-        // cross-sender order; do not invent a retrospective confirmation.
-        assert_eq!(monitor.status().queued, 1);
+        if confirm {
+            // Explicit Rust robustness: retain the matching observation across
+            // its owned receipt delay, instead of the native cross-sender loss.
+            assert!(db.view().unwrap().location(first).unwrap().is_some());
+            assert!(db.view().unwrap().location(second_hash).unwrap().is_some());
+            assert_eq!(monitor.status().confirmed, 2);
+            assert_eq!(monitor.status().queued, 0);
+        } else {
+            assert_eq!(monitor.status().confirmed, 0);
+            assert_eq!(monitor.status().expired, 1);
+            assert_eq!(monitor.status().queued, 1);
+        }
         assert!(within(running.shutdown()).await.unwrap().status().joined);
         assert!(monitor.status().publisher_joined && monitor.status().joined);
     }
@@ -607,4 +624,301 @@ async fn due_periodic_and_fifo_singles_alternate_without_starvation() {
     assert_eq!(monitor.status().publication_attempts, 7);
     assert!(within(running.shutdown()).await.unwrap().status().joined);
     assert!(monitor.status().publisher_joined && monitor.status().joined);
+}
+
+async fn receipt_transactions(
+    h: &node::Handle,
+) -> Vec<Arc<ae_tx::SignedTransaction<ae_tx::Transaction>>> {
+    let pool = h
+        .pow()
+        .unwrap()
+        .workers()
+        .unwrap()
+        .bindings()
+        .admission
+        .current()
+        .unwrap()
+        .client;
+    within(pool.peek(16, None, None).unwrap()).await.unwrap()
+}
+async fn receipt_observed(monitor: &monitor::Handle, db: &ae_storage::Database) {
+    let revision = db.view().unwrap().status().revision;
+    observed(monitor, "real receipt generation observed", |s| {
+        s.revision == Some(revision)
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn held_receipt_confirmation_is_reconciled_once_without_later_false_expiry() {
+    for persist in [false, true] {
+        for point in [
+            PublicationPoint::BeforeReceipt,
+            PublicationPoint::AfterReceipt,
+            PublicationPoint::BeforeCompletion,
+        ] {
+            let lab = Lab::new();
+            let (p, settings) = prepared_with_metrics(&lab, persist, ownership_config(), false);
+            let db = p.configured().chain().database().clone();
+            let running = p.launch(settings, || Ok(Default::default())).unwrap();
+            let mut h = running.handle();
+            ready(&mut h).await;
+            let monitor = h.monitoring().unwrap();
+            observed(&monitor, "initialized", |s| s.revision.is_some()).await;
+            let mut held = monitor.publication_probe().hold_next(point);
+            let client = monitor.clone();
+            let caller = tokio::spawn(async move { client.single_transaction().await });
+            within(held.entered()).await.unwrap();
+            // This actual pool read is ordered after push and proves acceptance;
+            // the barrier itself never manufactures a successful receipt.
+            let transactions = receipt_transactions(&h).await;
+            assert_eq!(transactions.len(), 1);
+            let hash = transactions[0].hash();
+            let encoded = transactions[0].encode();
+            let TransactionLeaf::Spend(spend) = transactions[0].transaction().leaf() else {
+                panic!("spend")
+            };
+            assert_eq!(spend.ttl(), &2.into());
+            blocks(&h, 1, Kind::Key).await;
+            blocks(&h, 1, Kind::Micro).await;
+            blocks(&h, 1, Kind::Key).await;
+            receipt_observed(&monitor, &db).await;
+            let location = db.view().unwrap().location(hash).unwrap().unwrap();
+            assert_eq!(
+                db.view()
+                    .unwrap()
+                    .transaction(hash)
+                    .unwrap()
+                    .unwrap()
+                    .encode(),
+                encoded
+            );
+            assert!(db.view().unwrap().block(location).unwrap().is_some());
+            assert!(!caller.is_finished());
+            assert_eq!(
+                (
+                    monitor.status().submitted,
+                    monitor.status().confirmed,
+                    monitor.status().queued,
+                    monitor.status().expired
+                ),
+                (0, 0, 0, 0)
+            );
+            held.release().unwrap();
+            assert_eq!(within(caller).await.unwrap().unwrap(), hash);
+            assert_eq!(
+                (
+                    monitor.status().submitted,
+                    monitor.status().confirmed,
+                    monitor.status().queued,
+                    monitor.status().expired
+                ),
+                (1, 1, 0, 0)
+            );
+            assert_eq!(monitor.status().publication_attempts, 1);
+            // Completed generation3 is strictly beyond the accepted TTL2. The
+            // old late insertion would falsely expire here after a real confirmation.
+            blocks(&h, 2, Kind::Key).await;
+            receipt_observed(&monitor, &db).await;
+            assert_eq!(
+                (
+                    monitor.status().confirmed,
+                    monitor.status().expired,
+                    monitor.status().queued
+                ),
+                (1, 0, 0)
+            );
+            assert!(within(running.shutdown()).await.unwrap().status().joined);
+            assert!(monitor.status().publisher_joined && monitor.status().joined);
+        }
+    }
+}
+
+#[tokio::test]
+async fn unrelated_confirmation_does_not_complete_a_signed_unadmitted_candidate() {
+    let lab = Lab::new();
+    let mut config = ownership_config();
+    config["publisher"]["ttl"] = json!(5);
+    let (p, settings) = prepared_with_metrics(&lab, false, config, false);
+    let db = p.configured().chain().database().clone();
+    let running = p.launch(settings, || Ok(Default::default())).unwrap();
+    let mut h = running.handle();
+    ready(&mut h).await;
+    let monitor = h.monitoring().unwrap();
+    observed(&monitor, "initialized", |s| s.revision.is_some()).await;
+    let first = within(monitor.single_transaction()).await.unwrap();
+    let mut held = monitor
+        .publication_probe()
+        .hold_next(PublicationPoint::SubmittingCore);
+    let client = monitor.clone();
+    let caller = tokio::spawn(async move { client.single_transaction().await });
+    within(held.entered()).await.unwrap();
+    // A signed second hash exists, but its push has not happened. The first
+    // queue entry's confirmation must not be attributed to that candidate.
+    let transactions = receipt_transactions(&h).await;
+    assert_eq!(transactions.len(), 1);
+    assert_eq!(transactions[0].hash(), first);
+    blocks(&h, 1, Kind::Key).await;
+    blocks(&h, 1, Kind::Micro).await;
+    blocks(&h, 1, Kind::Key).await;
+    receipt_observed(&monitor, &db).await;
+    assert_eq!(
+        (monitor.status().confirmed, monitor.status().queued),
+        (1, 0)
+    );
+    assert_eq!(monitor.status().publication_attempts, 1);
+    held.release().unwrap();
+    let second = within(caller).await.unwrap().unwrap();
+    assert_ne!(first, second);
+    assert_eq!(
+        (
+            monitor.status().submitted,
+            monitor.status().confirmed,
+            monitor.status().queued
+        ),
+        (2, 1, 1)
+    );
+    assert_eq!(monitor.status().publication_attempts, 2);
+    blocks(&h, 1, Kind::Micro).await;
+    blocks(&h, 1, Kind::Key).await;
+    receipt_observed(&monitor, &db).await;
+    assert!(db.view().unwrap().location(second).unwrap().is_some());
+    assert_eq!(
+        (
+            monitor.status().confirmed,
+            monitor.status().expired,
+            monitor.status().queued
+        ),
+        (2, 0, 0)
+    );
+    assert!(within(running.shutdown()).await.unwrap().status().joined);
+}
+
+#[tokio::test]
+async fn observed_owned_confirmation_survives_gap_rollback_and_receipt_child_restart() {
+    let lab = Lab::new();
+    let (p, settings) = prepared_with_metrics(&lab, false, ownership_config(), false);
+    let db = p.configured().chain().database().clone();
+    let running = p.launch(settings, || Ok(Default::default())).unwrap();
+    let mut h = running.handle();
+    ready(&mut h).await;
+    let monitor = h.monitoring().unwrap();
+    observed(&monitor, "initialized", |s| s.revision.is_some()).await;
+    let mut held = monitor
+        .publication_probe()
+        .hold_next(PublicationPoint::BeforeReceipt);
+    let client = monitor.clone();
+    let caller = tokio::spawn(async move { client.single_transaction().await });
+    within(held.entered()).await.unwrap();
+    let transactions = receipt_transactions(&h).await;
+    assert_eq!(transactions.len(), 1);
+    let hash = transactions[0].hash();
+    blocks(&h, 1, Kind::Key).await;
+    blocks(&h, 1, Kind::Micro).await;
+    blocks(&h, 1, Kind::Key).await;
+    receipt_observed(&monitor, &db).await;
+    assert!(db.view().unwrap().location(hash).unwrap().is_some());
+    assert_eq!(monitor.status().confirmed, 0); // acceptance completion still owned
+    let before = monitor.status().revision.unwrap();
+    let mut observing = monitor.observation_probe().hold_next();
+    within(observing.entered()).await.unwrap();
+    blocks(&h, 65, Kind::Key).await;
+    let missing = db
+        .view()
+        .unwrap()
+        .event(before + 1)
+        .unwrap()
+        .unwrap()
+        .new_tip;
+    db.rollback(
+        ae_chain::repository::rollback::Target::Height(0),
+        Default::default(),
+    )
+    .unwrap();
+    let view = db.view().unwrap();
+    let rolled = view.status().revision;
+    assert!(rolled - before > 64);
+    assert!(view.block(missing).unwrap().is_none());
+    assert!(
+        view.event(rolled)
+            .unwrap()
+            .unwrap()
+            .removed
+            .contains(&missing)
+    );
+    drop(view);
+    let mut recovery = monitor.observation_probe().hold_next();
+    observing.release().unwrap();
+    within(recovery.entered()).await.unwrap();
+    assert!(monitor.status().recovery_pending);
+    assert_eq!(monitor.status().revision, Some(before));
+    recovery.release().unwrap();
+    receipt_observed(&monitor, &db).await;
+    assert_eq!(monitor.status().rollback_recoveries, 1);
+    assert_eq!(monitor.status().last_rollback_witness, Some(rolled));
+    assert_eq!(monitor.status().skipped_observations, rolled - before);
+    assert_eq!(monitor.status().confirmed, 0);
+    // Already emitted confirmation effects are not retroactively undone by
+    // rollback. The same owned Job also survives a real stable-phase unwind.
+    monitor
+        .publication_probe()
+        .exit_next(PublicationPoint::BeforeReceipt);
+    held.release().unwrap();
+    assert_eq!(within(caller).await.unwrap().unwrap(), hash);
+    assert_eq!(monitor.status().publisher_restarts, 1);
+    assert_eq!(monitor.status().publication_attempts, 1);
+    assert_eq!(
+        (
+            monitor.status().submitted,
+            monitor.status().confirmed,
+            monitor.status().expired,
+            monitor.status().queued
+        ),
+        (1, 1, 0, 0)
+    );
+    assert_eq!(monitor.status().failure, None);
+    assert!(within(running.shutdown()).await.unwrap().status().joined);
+}
+
+#[tokio::test]
+async fn joined_shutdown_reconciles_confirmation_before_owned_completion_returns() {
+    let lab = Lab::new();
+    let (p, settings) = prepared_with_metrics(&lab, false, ownership_config(), false);
+    let db = p.configured().chain().database().clone();
+    let running = p.launch(settings, || Ok(Default::default())).unwrap();
+    let mut h = running.handle();
+    ready(&mut h).await;
+    let monitor = h.monitoring().unwrap();
+    observed(&monitor, "initialized", |s| s.revision.is_some()).await;
+    let mut held = monitor
+        .publication_probe()
+        .hold_next(PublicationPoint::BeforeCompletion);
+    let client = monitor.clone();
+    let caller = tokio::spawn(async move { client.single_transaction().await });
+    within(held.entered()).await.unwrap();
+    let transactions = receipt_transactions(&h).await;
+    assert_eq!(transactions.len(), 1);
+    let hash = transactions[0].hash();
+    blocks(&h, 1, Kind::Key).await;
+    blocks(&h, 1, Kind::Micro).await;
+    blocks(&h, 1, Kind::Key).await;
+    receipt_observed(&monitor, &db).await;
+    assert!(db.view().unwrap().location(hash).unwrap().is_some());
+    let closing = tokio::spawn(running.shutdown());
+    observed(&monitor, "actual monitor join started", |s| s.joining).await;
+    assert!(!monitor.status().joined);
+    held.release().unwrap();
+    assert_eq!(within(caller).await.unwrap().unwrap(), hash);
+    assert!(within(closing).await.unwrap().unwrap().status().joined);
+    assert!(monitor.status().publisher_joined && monitor.status().joined);
+    assert_eq!(
+        (
+            monitor.status().submitted,
+            monitor.status().confirmed,
+            monitor.status().expired,
+            monitor.status().queued
+        ),
+        (1, 1, 0, 0)
+    );
+    assert_eq!(monitor.status().publication_attempts, 1);
 }

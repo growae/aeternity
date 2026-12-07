@@ -415,7 +415,18 @@ impl Engine {
                 ) {
                     self.metrics.value("publisher.queue.size", size);
                 }
+                // Preserve the native insertion/size transition, then reconcile
+                // the exact confirmation observed while this receipt was owned.
+                let confirmed = match completion.confirmation {
+                    Some(confirmation) if confirmation.hash == publication.hash => {
+                        self.observation.queue.confirm(&publication.hash) && !confirmation.counted
+                    }
+                    _ => false,
+                };
                 let mut status = self.state.status.lock().unwrap_or_else(|e| e.into_inner());
+                if confirmed {
+                    status.confirmed = status.confirmed.saturating_add(1);
+                }
                 status.submitted = status.submitted.saturating_add(1);
                 status.last_transaction = Some(publication.hash);
                 status.queued = self.observation.queue.len();
@@ -537,7 +548,8 @@ impl Engine {
                     }
                     #[cfg(feature = "test-support")]
                     self.state.observation.before_observation();
-                    if let Err(error) = self.observe() {
+                    let publication = publisher.observation_job();
+                    if let Err(error) = self.observe(publication.as_deref()) {
                         self.record(error);
                     }
                 }
@@ -568,6 +580,7 @@ impl Engine {
                                 periodic,
                                 reply,
                                 metric_errors: 0,
+                                confirmation: None,
                             });
                             if periodic {
                                 match self.schedule() {
