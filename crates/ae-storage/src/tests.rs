@@ -8,6 +8,7 @@ use ae_state::{
 };
 use ae_trie::{NodeWriter, Overlay, OverlayLimits};
 use std::path::PathBuf;
+mod checkpoint_continuation;
 mod memory;
 pub(crate) struct Temp(pub(crate) PathBuf);
 impl Temp {
