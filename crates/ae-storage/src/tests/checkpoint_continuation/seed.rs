@@ -379,7 +379,7 @@ impl Checked {
             }
             .encode(),
         );
-        let entry_limit = if matches!(layout.height, 4188 | 4214) {
+        let entry_limit = if matches!(layout.height, 4188 | 4214 | 4714) {
             // At most six metadata/index entries per declared block, two per
             // signed transaction, and three Patricia nodes per raw leaf plus
             // fixed tree/status/event overhead. This is input-derived, not
@@ -387,6 +387,7 @@ impl Checked {
             let transactions = match layout.height {
                 4188 => 3095,
                 4214 => 3100,
+                4714 => 2127,
                 _ => unreachable!(),
             };
             6 * (259 + layout.microblocks)
@@ -798,7 +799,11 @@ impl Checked {
         Self::fixture_post_aevm(4214)
     }
 
-    // Only these two fixed proof-backed test anchors are accepted.
+    pub(super) fn fixture_4714() -> Self {
+        Self::fixture_post_aevm(4714)
+    }
+
+    // Only these fixed proof-backed test anchors are accepted.
     fn fixture_post_aevm(height: u64) -> Self {
         let (microblocks, transactions, anchor_fee, counts, anchor_hash) = match height {
             4188 => (
@@ -815,9 +820,21 @@ impl Checked {
                 [918, 0, 1, 4, 4, 2, 10, 4],
                 "d39cb156a23e1b9afe312539d81a5e865d4d21d11d11a8bd5d438d16e4d4a67f",
             ),
+            4714 => (
+                160,
+                2127,
+                0u64,
+                [935, 0, 1, 4, 5, 6, 11, 12],
+                "602b7dd985d703d993ce82488d556adc6ade6784f8e5801ab78d100886612dd2",
+            ),
             _ => panic!("unsupported fixed checkpoint"),
         };
-        let captured = if height == 4214 {
+        let captured = if height == 4714 {
+            checked_json(
+                include_str!("../../../tests/fixtures/mainnet_checkpoint_4714_anchor.json"),
+                "e7c33ffde6db88d103de0d4f116210e9bace52570fa8d9efcf0630762b6a5bc0",
+            )
+        } else if height == 4214 {
             checked_json(
                 include_str!("../../../tests/fixtures/mainnet_checkpoint_4214.json"),
                 "eac8575ae5493401a5e66466766efb79e9724c189302bafe380e5244467215d0",
@@ -836,6 +853,13 @@ impl Checked {
         let raw = &captured["raw"];
         assert_eq!(context["network"], "ae_mainnet");
         assert_eq!(raw["network"], "ae_mainnet");
+        if height == 4714 {
+            // The original exporter calls this anchor_hash. The required test
+            // wrapper adds hash/header from the exact authenticated context.
+            assert_eq!(raw["anchor_hash"], raw["hash"]);
+            assert_eq!(raw["hash"], context["anchor"]["hash"]);
+            assert_eq!(raw["header"], context["anchor"]["header"]);
+        }
         assert_eq!(context["selected_key_floor"], height - 256);
         assert_eq!(context["selected_key_ceiling"], height);
         assert_eq!(context["state_floor"], height);
@@ -849,10 +873,31 @@ impl Checked {
         // This fixed golden proof composes the independently tested earlier
         // continuation. It is not a general checkpoint-authentication scheme,
         // and does not parse or execute the whole genesis prefix again.
-        let prior = checked_json(
-            include_str!("../../../tests/fixtures/mainnet_checkpoint_aevm.json"),
-            "55c063c196b90986a4411806e26e71dc5da657eb86a3a3e1b934c58fcbe1a14c",
-        );
+        let prior = if height == 4714 {
+            // Compose only the previous 663-row proof, never recursively parse
+            // its older fixtures. Together with genesis this declares 664 blocks.
+            let mut prior = checked_json(
+                include_str!("../../../tests/fixtures/mainnet_checkpoint_4714.json"),
+                "4ac85a5af68c932373188153da69acbe1064ea39cc002f1337fd56eb520e7795",
+            );
+            let snapshots = prior["tree_snapshots"].as_array().unwrap().clone();
+            assert_eq!(snapshots.len(), 15);
+            for row in prior["rows"].as_array_mut().unwrap() {
+                let object = row.as_object_mut().unwrap();
+                let index = object.remove("tree_snapshot").unwrap().as_u64().unwrap() as usize;
+                let snapshot = snapshots[index].as_object().unwrap();
+                assert_eq!(snapshot.len(), 5);
+                for key in ["naming", "contracts", "calls", "channels", "oracles"] {
+                    assert!(object.insert(key.into(), snapshot[key].clone()).is_none());
+                }
+            }
+            prior
+        } else {
+            checked_json(
+                include_str!("../../../tests/fixtures/mainnet_checkpoint_aevm.json"),
+                "55c063c196b90986a4411806e26e71dc5da657eb86a3a3e1b934c58fcbe1a14c",
+            )
+        };
         assert_eq!(prior["source_commit"], captured["source_commit"]);
         assert_eq!(prior["network"], context["network"]);
         let oracle_prior = (height == 4214).then(|| {
@@ -865,9 +910,19 @@ impl Checked {
         assert_eq!(anchor_proof["source_commit"], captured["source_commit"]);
         assert_eq!(anchor_proof["network"], context["network"]);
         assert_eq!(raw["trees"], anchor_proof["final_trees"]);
-        assert_eq!(prior["rows"].as_array().unwrap().len(), 619);
+        assert_eq!(
+            prior["rows"].as_array().unwrap().len(),
+            if height == 4714 { 662 } else { 619 }
+        );
         let anchor_rows = anchor_proof["rows"].as_array().unwrap();
-        assert_eq!(anchor_rows.len(), if height == 4214 { 31 } else { 619 });
+        assert_eq!(
+            anchor_rows.len(),
+            match height {
+                4214 => 31,
+                4714 => 662,
+                _ => 619,
+            }
+        );
         let anchor = anchor_rows.last().unwrap();
         for field in [
             "block",
@@ -909,7 +964,14 @@ impl Checked {
                 }
             }
         }
-        assert_eq!(call_rows.len(), if height == 4214 { 651 } else { 620 });
+        assert_eq!(
+            call_rows.len(),
+            match height {
+                4214 => 651,
+                4714 => 663,
+                _ => 620,
+            }
+        );
         let mut previous_gas = Unsigned::from(0u64);
         let mut total_context_gas = Unsigned::from(0u64);
         let mut original = BTreeMap::new();
@@ -982,8 +1044,8 @@ impl Checked {
                             ae_tx::TransactionKind::OracleRegister => "register",
                             ae_tx::TransactionKind::OracleExtend => "extend",
                             ae_tx::TransactionKind::ContractCreate => "create",
-                            ae_tx::TransactionKind::OracleQuery if height == 4214 => "query",
-                            ae_tx::TransactionKind::OracleResponse if height == 4214 => "response",
+                            ae_tx::TransactionKind::OracleQuery if height != 4188 => "query",
+                            ae_tx::TransactionKind::OracleResponse if height != 4188 => "response",
                             kind => panic!("unexpected context transaction: {kind:?}"),
                         };
                         *kinds.entry(kind).or_insert(0usize) += 1;
@@ -1016,7 +1078,12 @@ impl Checked {
             previous = Some(block);
         }
         assert_eq!((micro_count, tx_count), (microblocks, transactions));
-        assert_eq!(total_context_gas, 193.into());
+        // The 4714 window has no calls. The earlier 193 constructor gas is
+        // already settled in its authenticated prior anchor, not added again.
+        assert_eq!(
+            total_context_gas,
+            if height == 4714 { 0.into() } else { 193.into() }
+        );
         assert_eq!(fees, anchor_fee.into());
         let mut expected_kinds = BTreeMap::from([
             ("spend", 3089),
@@ -1031,6 +1098,18 @@ impl Checked {
             for kind in ["preclaim", "claim", "update", "query", "response"] {
                 *expected_kinds.entry(kind).or_default() += 1;
             }
+        }
+        if height == 4714 {
+            expected_kinds = BTreeMap::from([
+                ("spend", 2115),
+                ("preclaim", 1),
+                ("claim", 1),
+                ("update", 1),
+                ("register", 2),
+                ("extend", 3),
+                ("query", 2),
+                ("response", 2),
+            ]);
         }
         assert_eq!(kinds, expected_kinds);
         let row = &context["genesis_reference"];
@@ -1055,10 +1134,25 @@ impl Checked {
                 .is_none()
         );
         assert_eq!(original.len(), 259 + microblocks);
-        // Every distinct prior proof row is already in the declared context.
-        // Shared 4188 is deduplicated, without reparsing the genesis prefix.
-        for row in call_rows.values() {
-            let expected = &original[&hash(&row["hash"])].row;
+        // Earlier anchors contain every prior proof row. For 4714 the
+        // direction reverses: all 418 non-genesis context records are a subset
+        // of the 663-row previous proof. Count that full proof plus genesis;
+        // no unsupported old state is materialized from those commitments.
+        let comparisons: Vec<(&J, &J)> = if height == 4714 {
+            assert_eq!(original.len(), 419);
+            assert_eq!(prior["counts"]["continuation_transactions"], 2129);
+            original
+                .iter()
+                .filter(|(h, _)| **h != genesis_hash)
+                .map(|(h, source)| (&source.row, *call_rows.get(h).unwrap()))
+                .collect()
+        } else {
+            call_rows
+                .values()
+                .map(|row| (&original[&hash(&row["hash"])].row, *row))
+                .collect()
+        };
+        for (expected, row) in comparisons {
             for field in [
                 "block",
                 "hash",

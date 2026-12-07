@@ -9,6 +9,7 @@ use std::collections::BTreeMap;
 mod aevm;
 mod continuation;
 mod execution;
+mod expiry_5214;
 mod oracle;
 mod roma_4714;
 mod seed;
