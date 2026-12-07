@@ -6,6 +6,8 @@ pub(super) struct Outputs {
     files: BTreeMap<Sink, RotatingFile>,
     console: Box<dyn Write + Send>,
     rate: rate::Rate,
+    #[cfg(test)]
+    pub(super) synchronizer: Option<Synchronizer>,
 }
 impl Outputs {
     pub fn open(
@@ -22,13 +24,16 @@ impl Outputs {
                     root.join(sink.filename()),
                     limits.file_bytes,
                     if sink == Sink::General { 10 } else { 3 },
-                )?,
+                )?
+                .with_sync_on_rotation(),
             );
         }
         Ok(Self {
             files,
             console,
             rate: Default::default(),
+            #[cfg(test)]
+            synchronizer: None,
         })
     }
     fn expire(&mut self, force: bool) -> Result<(), Error> {
@@ -44,11 +49,17 @@ impl Outputs {
         if dropped != 0 {
             let mut bytes = serde_json::to_vec(&serde_json::json!({"time_ms":now.as_millis(),"level":"warning","sink":Sink::General.filename(),"message":"operational log rate limit","dropped":dropped})).map_err(|_| Error::Encoding)?;
             bytes.push(b'\n');
-            self.files
-                .get_mut(&Sink::General)
-                .expect("owned sink")
-                .write_all(&bytes)?;
+            self.write_file(Sink::General, &bytes)?;
         }
+        Ok(())
+    }
+    fn write_file(&mut self, sink: Sink, bytes: &[u8]) -> Result<(), Error> {
+        let file = self.files.get_mut(&sink).expect("owned sink");
+        // One bounded metadata/reopen check per actual file record, on this
+        // owner thread. Rate-filtered records and console-only output do not
+        // touch the file. A failed refresh never falls back to the old inode.
+        file.refresh()?;
+        file.write_all(bytes)?;
         Ok(())
     }
     fn write(&mut self, r: &Record) -> Result<(bool, bool), Error> {
@@ -63,15 +74,47 @@ impl Outputs {
         self.expire_at(now, false)?;
         let limited = r.file && r.sink == Sink::General && !self.rate.admit(r.hwm);
         if r.file && !limited {
-            self.files
-                .get_mut(&r.sink)
-                .expect("owned sink")
-                .write_all(&r.bytes)?;
+            self.write_file(r.sink, &r.bytes)?;
+            // Native default sync_on=error is independent of the configured
+            // display threshold. Metrics and rate warnings stay Info/Warning.
+            if matches!(
+                r.level,
+                Level::Error | Level::Critical | Level::Alert | Level::Emergency
+            ) {
+                self.sync_file(r.sink)?;
+            }
         }
         if r.console {
             self.console.write_all(&r.bytes)?;
         }
         Ok(((r.file && !limited) || r.console, limited))
+    }
+    fn sync_file(&mut self, sink: Sink) -> Result<(), Error> {
+        let file = self.files.get_mut(&sink).expect("owned sink");
+        #[cfg(test)]
+        if let Some(sync) = &mut self.synchronizer {
+            return sync(sink, file).map_err(Error::from);
+        }
+        file.sync_data().map_err(Error::from)
+    }
+    // Closing is stronger than an ordinary queued Flush acknowledgement. Try
+    // every owned file even if one reports an I/O error, then retain the first
+    // failure. Never refresh/reopen paths or replay records during close.
+    fn finish(&mut self) -> Result<(), Error> {
+        let mut result = Ok(());
+        for sink in Sink::ALL {
+            let flushed = self
+                .files
+                .get_mut(&sink)
+                .expect("owned sink")
+                .flush()
+                .map_err(Error::from);
+            result = result.and(flushed);
+            let synced = self.sync_file(sink);
+            result = result.and(synced);
+        }
+        let console = self.console.flush().map_err(Error::from);
+        result.and(console)
     }
     pub(super) fn flush(&mut self) -> Result<(), Error> {
         for file in self.files.values_mut() {
@@ -86,6 +129,20 @@ pub(super) fn run(shared: Arc<Shared>, mut outputs: Outputs) {
         process(&shared, &mut outputs)
     }))
     .unwrap_or(Err(Error::Worker));
+    // Processing has ended. Close admission before potentially slow final I/O,
+    // keeping a terminal error visible while this worker still owns cleanup.
+    {
+        let mut state = lock(&shared.state);
+        state.status.accepting = false;
+        if let Err(error) = &result {
+            state.status.failure = Some(error.clone());
+        }
+    }
+    // The same worker retains final synchronization even after a write error
+    // or panic. A previous error stays primary; close cannot replay the bytes.
+    let finished = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| outputs.finish()))
+        .unwrap_or(Err(Error::Worker));
+    let result = result.and(finished);
     let mut state = lock(&shared.state);
     state.status.running = false;
     state.status.accepting = false;
@@ -97,7 +154,7 @@ pub(super) fn run(shared: Arc<Shared>, mut outputs: Outputs) {
                     state.status.failed_records = state.status.failed_records.saturating_add(1)
                 }
                 Queued::Flush(send) => {
-                    let _ = send.send(Err(error.clone()));
+                    send.send(Err(error.clone()));
                 }
             }
         }
@@ -128,12 +185,12 @@ fn process(shared: &Shared, outputs: &mut Outputs) -> Result<(), Error> {
         match next {
             (None, true) => {
                 outputs.expire(true)?;
-                return outputs.flush();
+                return Ok(());
             }
             (None, false) => outputs.expire(false)?,
             (Some(Queued::Flush(send)), _) => {
                 let result = outputs.flush();
-                let _ = send.send(result.clone());
+                send.send(result.clone());
                 result?;
             }
             (Some(Queued::Record(record)), _) => match outputs.write(&record) {
@@ -152,3 +209,6 @@ fn process(shared: &Shared, outputs: &mut Outputs) -> Result<(), Error> {
         }
     }
 }
+
+#[cfg(test)]
+type Synchronizer = Box<dyn FnMut(Sink, &mut RotatingFile) -> io::Result<()> + Send>;

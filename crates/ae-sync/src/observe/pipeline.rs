@@ -45,7 +45,30 @@ impl Routing {
         client.retained_destinations(&key).map_err(Error::Routing)
     }
 }
-type Writer = Arc<Mutex<Box<dyn Write + Send>>>;
+// One callback receives the complete formatted metric payload, without a newline.
+// It runs on the owned logger thread; flush must finish its accepted prefix.
+// A filtered file record never changes the independently selected StatsD output.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LogDisposition {
+    Accepted,
+    Filtered,
+}
+pub trait Log: Send {
+    fn line(&mut self, payload: &[u8]) -> io::Result<LogDisposition>;
+    fn flush(&mut self) -> io::Result<()>;
+}
+struct WriterLog(Box<dyn Write + Send>);
+impl Log for WriterLog {
+    fn line(&mut self, payload: &[u8]) -> io::Result<LogDisposition> {
+        self.0.write_all(payload)?;
+        self.0.write_all(b"\n")?;
+        Ok(LogDisposition::Accepted)
+    }
+    fn flush(&mut self) -> io::Result<()> {
+        self.0.flush()
+    }
+}
+type Writer = Arc<Mutex<Box<dyn Log>>>;
 #[derive(Clone)]
 pub struct Config {
     pub limits: report::Limits,
@@ -73,8 +96,11 @@ impl Config {
         *self.routing.lock().unwrap_or_else(|e| e.into_inner()) = source;
     }
     pub fn set_log(&self, writer: Option<Box<dyn Write + Send>>) {
+        self.set_log_output(writer.map(|writer| Box::new(WriterLog(writer)) as Box<dyn Log>));
+    }
+    pub fn set_log_output(&self, output: Option<Box<dyn Log>>) {
         *self.log.lock().unwrap_or_else(|e| e.into_inner()) =
-            writer.map(|w| Arc::new(Mutex::new(w)));
+            output.map(|output| Arc::new(Mutex::new(output)));
     }
     fn destinations(&self, key: routing::Key) -> Result<routing::Destinations, Error> {
         let source = self
@@ -110,7 +136,10 @@ pub struct Info {
     pub retained_bytes: usize,
     pub filtered_log: u64,
     pub filtered_send: u64,
+    // Complete lines accepted by the configured log callback. An asynchronous
+    // output owns its drain/flush; this is not a disk-durability counter.
     pub logged: u64,
+    pub suppressed_log: u64,
     pub sent: u64,
     pub skipped_log: u64,
     pub skipped_send: u64,
@@ -486,14 +515,13 @@ impl Output {
                 .clone();
             if let Some(writer) = writer {
                 let mut writer = writer.lock().unwrap_or_else(|e| e.into_inner());
-                if let Err(e) = writer
-                    .write_all(&line)
-                    .and_then(|()| writer.write_all(b"\n"))
-                {
-                    error = Some(Error::Io(e.kind()));
-                } else {
-                    self.input.lock().info.logged += 1;
-                    written = true;
+                match writer.line(&line) {
+                    Ok(LogDisposition::Accepted) => {
+                        self.input.lock().info.logged += 1;
+                        written = true;
+                    }
+                    Ok(LogDisposition::Filtered) => self.input.lock().info.suppressed_log += 1,
+                    Err(e) => error = Some(Error::Io(e.kind())),
                 }
             } else {
                 self.input.lock().info.skipped_log += 1;

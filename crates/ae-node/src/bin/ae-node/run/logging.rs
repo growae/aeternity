@@ -30,6 +30,12 @@ pub(super) fn check(launch: &Launch, settings: &Settings) -> std::result::Result
     }
     Ok(())
 }
+pub(super) fn bind(launch: &Launch, prepared: &mut application::Prepared) -> Result<()> {
+    if let Some(log) = launch.logging.get() {
+        prepared.configure_metrics_output(Some(Box::new(log.metrics_output())))?;
+    }
+    Ok(())
+}
 pub(super) fn event(launch: &Launch, level: Level, message: &'static str) {
     if let Some(log) = launch.logging.get() {
         // Record admission never waits on file/console I/O. An output failure is

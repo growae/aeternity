@@ -127,6 +127,14 @@ impl Prepared {
     pub fn storage(&self) -> &Storage {
         &self.storage
     }
+    pub fn configure_metrics_output(
+        &mut self,
+        output: Option<Box<dyn ae_sync::observe::pipeline::Log>>,
+    ) -> Result<(), Error> {
+        self.node
+            .configure_metrics_output(output)
+            .map_err(|error| Error::at("metrics output binding", error))
+    }
     pub fn launch(self) -> Result<Running, Error> {
         let node = self
             .node

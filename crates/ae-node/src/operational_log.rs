@@ -9,6 +9,7 @@ use std::{
 };
 use tokio::sync::oneshot;
 
+mod metrics;
 mod rate;
 #[cfg(test)]
 mod tests;
@@ -66,15 +67,17 @@ pub enum Sink {
     Sync,
     Database,
     Stratum,
+    Metrics,
 }
 impl Sink {
-    pub const ALL: [Self; 6] = [
+    pub const ALL: [Self; 7] = [
         Self::General,
         Self::Mining,
         Self::Pow,
         Self::Sync,
         Self::Database,
         Self::Stratum,
+        Self::Metrics,
     ];
     pub fn filename(self) -> &'static str {
         match self {
@@ -84,6 +87,7 @@ impl Sink {
             Self::Sync => "aeternity_sync.log",
             Self::Database => "aeternity_db_gc.log",
             Self::Stratum => "aestratum.log",
+            Self::Metrics => "aeternity_metrics.log",
         }
     }
     fn default_level(self) -> Level {
@@ -187,14 +191,31 @@ pub enum Admission {
 }
 struct Record {
     sink: Sink,
+    level: Level,
     bytes: Vec<u8>,
     file: bool,
     console: bool,
     hwm: Option<u64>,
 }
+enum FlushReply {
+    Async(oneshot::Sender<Result<(), Error>>),
+    Blocking(std::sync::mpsc::SyncSender<Result<(), Error>>),
+}
+impl FlushReply {
+    fn send(self, result: Result<(), Error>) {
+        match self {
+            Self::Async(send) => {
+                let _ = send.send(result);
+            }
+            Self::Blocking(send) => {
+                let _ = send.send(result);
+            }
+        }
+    }
+}
 enum Queued {
     Record(Record),
-    Flush(oneshot::Sender<Result<(), Error>>),
+    Flush(FlushReply),
 }
 struct State {
     settings: Settings,
@@ -235,6 +256,10 @@ impl Owner {
             return Err(Error::Limits);
         }
         let outputs = worker::Outputs::open(&settings.root, limits, console)?;
+        Self::start(settings, limits, outputs)
+    }
+    // Production callers validate policy and open all outputs before spawning.
+    fn start(settings: Settings, limits: Limits, outputs: worker::Outputs) -> Result<Self, Error> {
         let shared = Arc::new(Shared {
             state: Mutex::new(State {
                 console_level: settings.level.unwrap_or(Level::Info),
@@ -376,6 +401,7 @@ impl Handle {
         state.status.accepted = state.status.accepted.saturating_add(1);
         state.queue.push_back(Queued::Record(Record {
             sink,
+            level,
             bytes,
             file,
             console,
@@ -385,22 +411,28 @@ impl Handle {
         self.0.wake.notify_one();
         Ok(Admission::Accepted)
     }
+    fn enqueue_flush(&self, reply: FlushReply) -> Result<(), Error> {
+        let mut state = lock(&self.0.state);
+        if !state.status.accepting {
+            return Err(Error::Closed);
+        }
+        if state.queue.len() >= self.0.limits.records {
+            return Err(Error::Full);
+        }
+        state.queue.push_back(Queued::Flush(reply));
+        state.status.queued = state.queue.len();
+        self.0.wake.notify_one();
+        Ok(())
+    }
     pub async fn flush(&self) -> Result<(), Error> {
-        let receive = {
-            let mut state = lock(&self.0.state);
-            if !state.status.accepting {
-                return Err(Error::Closed);
-            }
-            if state.queue.len() >= self.0.limits.records {
-                return Err(Error::Full);
-            }
-            let (send, receive) = oneshot::channel();
-            state.queue.push_back(Queued::Flush(send));
-            state.status.queued = state.queue.len();
-            self.0.wake.notify_one();
-            receive
-        };
+        let (send, receive) = oneshot::channel();
+        self.enqueue_flush(FlushReply::Async(send))?;
         receive.await.map_err(|_| Error::Worker)?
+    }
+    fn flush_blocking(&self) -> Result<(), Error> {
+        let (send, receive) = std::sync::mpsc::sync_channel(1);
+        self.enqueue_flush(FlushReply::Blocking(send))?;
+        receive.recv().map_err(|_| Error::Worker)?
     }
     pub fn close(&self) {
         let mut state = lock(&self.0.state);

@@ -398,3 +398,6 @@ async fn operational_logging_policy_is_published_after_real_reload_and_preserved
     assert!(!messages.contains(&"debug before removal"));
     assert_eq!(status.failure, None);
 }
+
+#[path = "metrics_output_tests.rs"]
+mod metrics_output;

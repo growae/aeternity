@@ -113,7 +113,8 @@ impl<F: Future<Output = ()>> Transition<'_, F> {
         else {
             return Ok(None);
         };
-        let prepared = prepared?;
+        let mut prepared = prepared?;
+        logging::bind(self.launch, &mut prepared)?;
         if self.owner.is_stopping() {
             return Ok(None);
         }

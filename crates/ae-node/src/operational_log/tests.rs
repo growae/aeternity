@@ -53,7 +53,7 @@ async fn within<T>(future: impl std::future::Future<Output = T>) -> T {
         .unwrap()
 }
 #[tokio::test]
-async fn default_backend_levels_and_explicit_filter_are_real_named_files_without_metric_capture() {
+async fn default_backend_levels_and_explicit_filter_are_real_named_files() {
     let dir = Directory::new();
     let capture = Capture::default();
     let owner =
@@ -86,7 +86,7 @@ async fn default_backend_levels_and_explicit_filter_are_real_named_files_without
         );
         assert!(records.iter().all(|v| v["sink"] == sink.filename()));
     }
-    assert!(!dir.0.join("aeternity_metrics.log").exists());
+    assert!(dir.0.join("aeternity_metrics.log").exists());
     let console = String::from_utf8(lock(&capture.0).clone()).unwrap();
     let console: Vec<serde_json::Value> = console
         .lines()
@@ -105,7 +105,7 @@ async fn default_backend_levels_and_explicit_filter_are_real_named_files_without
     }
     let done = within(owner.shutdown()).await.unwrap();
     assert!(done.joined && !done.running && !done.accepting);
-    assert_eq!((done.accepted, done.written, done.filtered), (9, 9, 9));
+    assert_eq!((done.accepted, done.written, done.filtered), (10, 10, 11));
     assert_eq!(
         handle.record(Sink::General, Level::Info, "closed"),
         Err(Error::Closed)
@@ -297,6 +297,7 @@ fn general_file_rate_uses_actual_write_path_and_console_and_named_sinks_are_inde
         worker::Outputs::open(&dir.0, Limits::default(), Box::new(capture.clone())).unwrap();
     let mut record = Record {
         sink: Sink::General,
+        level: Level::Info,
         bytes: b"{\"message\":\"record\"}\n".to_vec(),
         file: true,
         console: true,
@@ -531,3 +532,252 @@ async fn console_level_returns_previous_and_preserves_files_database_and_accepte
     );
     assert_eq!(h.set_console_log_level(Level::Debug), Err(Error::Closed));
 }
+
+#[cfg(unix)]
+#[tokio::test]
+async fn external_file_replacement_preserves_accepted_bytes_through_policy_change_and_join() {
+    let dir = Directory::new();
+    let (entered, wait) = tokio::sync::oneshot::channel();
+    let (release, receiver) = std::sync::mpsc::channel();
+    let capture = Capture::default();
+    let owner = Owner::with_console(
+        dir.settings(),
+        Limits::default(),
+        Box::new(Gate {
+            entered: Some(entered),
+            release: receiver,
+            capture: capture.clone(),
+        }),
+    )
+    .unwrap();
+    let handle = owner.handle();
+    handle
+        .record(Sink::General, Level::Info, "before external rotation")
+        .unwrap();
+    within(wait).await.unwrap();
+    let path = dir.0.join(Sink::General.filename());
+    let old = dir.0.join("externally-rotated.log");
+    let prefix = std::fs::read(&path).unwrap();
+    assert!(!prefix.is_empty());
+    std::fs::rename(&path, &old).unwrap();
+    std::fs::write(&path, b"operator prefix\n").unwrap();
+    handle
+        .record(Sink::General, Level::Info, "accepted before level change")
+        .unwrap();
+    let mut settings = dir.settings();
+    settings.level = Some(Level::Error);
+    handle.configure(settings).unwrap();
+    assert_eq!(
+        handle.record(Sink::General, Level::Info, "filtered after level change"),
+        Ok(Admission::Filtered)
+    );
+    let closed = owner.shutdown();
+    tokio::pin!(closed);
+    tokio::select! { biased; result=closed.as_mut()=>panic!("joined held record: {result:?}"), _=tokio::task::yield_now()=>() }
+    release.send(()).unwrap();
+    let done = within(closed).await.unwrap();
+    assert!(done.joined && !done.running && !done.accepting);
+    assert_eq!(
+        (
+            done.accepted,
+            done.written,
+            done.filtered,
+            done.failed_records
+        ),
+        (2, 2, 1, 0)
+    );
+    let console = lock(&capture.0).clone();
+    assert!(console.starts_with(&prefix));
+    let suffix = &console[prefix.len()..];
+    let record: serde_json::Value = serde_json::from_slice(suffix).unwrap();
+    assert_eq!(record["message"], "accepted before level change");
+    assert_eq!(std::fs::read(&old).unwrap(), prefix);
+    assert_eq!(
+        std::fs::read(&path).unwrap(),
+        [b"operator prefix\n".as_slice(), suffix].concat()
+    );
+    assert!(!dir.0.join("aeternity.log.1").exists());
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn external_file_reopen_failure_is_visible_and_joins_without_old_inode_fallback() {
+    let dir = Directory::new();
+    let owner = Owner::with_console(
+        dir.settings(),
+        Limits {
+            console: false,
+            ..Limits::default()
+        },
+        Box::new(Capture::default()),
+    )
+    .unwrap();
+    let handle = owner.handle();
+    handle
+        .record(Sink::Sync, Level::Info, "retained old prefix")
+        .unwrap();
+    within(handle.flush()).await.unwrap();
+    let path = dir.0.join(Sink::Sync.filename());
+    let old = dir.0.join("retired-sync.log");
+    let prefix = std::fs::read(&path).unwrap();
+    std::fs::rename(&path, &old).unwrap();
+    std::fs::create_dir(&path).unwrap();
+    assert_eq!(
+        handle.record(Sink::Sync, Level::Info, "must report write failure"),
+        Ok(Admission::Accepted)
+    );
+    let error = within(owner.shutdown()).await.unwrap_err();
+    assert!(matches!(error, Error::Io(_)), "{error:?}");
+    let status = handle.status();
+    assert!(status.joined && !status.running && !status.accepting);
+    assert_eq!(status.failure, Some(error));
+    assert_eq!(
+        (status.accepted, status.written, status.failed_records),
+        (2, 1, 1)
+    );
+    assert_eq!((status.queued, status.queued_bytes), (0, 0));
+    assert_eq!(std::fs::read(&old).unwrap(), prefix);
+    assert!(path.is_dir());
+    assert_eq!(std::fs::read_dir(&path).unwrap().count(), 0);
+    assert_eq!(
+        handle.record(Sink::Sync, Level::Info, "closed"),
+        Err(Error::Closed)
+    );
+}
+
+#[tokio::test]
+async fn metric_info_gate_preserves_raw_payload_boundary_without_console_or_general_hwm() {
+    use ae_sync::observe::pipeline::{Log, LogDisposition};
+    let dir = Directory::new();
+    let capture = Capture::default();
+    let owner =
+        Owner::with_console(dir.settings(), Limits::default(), Box::new(capture.clone())).unwrap();
+    let handle = owner.handle();
+    let mut output = handle.metrics_output();
+    let mut expected = Vec::new();
+    for level in [
+        None,
+        Some(Level::Debug),
+        Some(Level::Info),
+        Some(Level::Warning),
+        Some(Level::Error),
+        Some(Level::None),
+    ] {
+        let mut settings = dir.settings();
+        settings.level = level;
+        handle.configure(settings).unwrap();
+        let payload = b"raw.\xff.metric:0|g\0";
+        let accepted = matches!(level, None | Some(Level::Debug | Level::Info));
+        assert_eq!(
+            output.line(payload).unwrap(),
+            if accepted {
+                LogDisposition::Accepted
+            } else {
+                LogDisposition::Filtered
+            }
+        );
+        if accepted {
+            expected.extend_from_slice(payload);
+            expected.push(b'\n');
+        }
+    }
+    let mut settings = dir.settings();
+    settings.hwm = Some(50);
+    handle.configure(settings).unwrap();
+    handle.set_console_log_level(Level::None).unwrap();
+    // The console-only setter and general-file HWM never shape metric records.
+    for n in 0..55 {
+        let payload = format!("metric.value:{n}|g");
+        assert_eq!(
+            output.line(payload.as_bytes()).unwrap(),
+            LogDisposition::Accepted
+        );
+        expected.extend_from_slice(payload.as_bytes());
+        expected.push(b'\n');
+    }
+    let boundary = vec![b'x'; 65_536];
+    assert_eq!(output.line(&boundary).unwrap(), LogDisposition::Accepted);
+    expected.extend_from_slice(&boundary);
+    expected.push(b'\n');
+    assert_eq!(
+        output.line(&vec![b'y'; 65_537]).unwrap_err().kind(),
+        io::ErrorKind::InvalidInput
+    );
+    // Exercise the dedicated-worker blocking flush acknowledgement, not merely
+    // file visibility or an unrelated asynchronous flush command.
+    let mut output = within(tokio::task::spawn_blocking(move || {
+        output.flush().unwrap();
+        output
+    }))
+    .await
+    .unwrap();
+    assert_eq!(
+        std::fs::read(dir.0.join(Sink::Metrics.filename())).unwrap(),
+        expected
+    );
+    assert!(lock(&capture.0).is_empty());
+    let done = within(owner.shutdown()).await.unwrap();
+    assert_eq!((done.accepted, done.written, done.filtered), (59, 59, 3));
+    assert_eq!(done.rate_dropped, 0);
+    assert!(done.joined && !done.running);
+    assert_eq!(
+        output.line(b"closed").unwrap_err().kind(),
+        io::ErrorKind::BrokenPipe
+    );
+}
+
+#[tokio::test]
+async fn accepted_metric_prefix_drains_after_policy_change_and_owned_shutdown() {
+    use ae_sync::observe::pipeline::{Log, LogDisposition};
+    let dir = Directory::new();
+    let (entered, wait) = tokio::sync::oneshot::channel();
+    let (release, receiver) = std::sync::mpsc::channel();
+    let capture = Capture::default();
+    let owner = Owner::with_console(
+        dir.settings(),
+        Limits::default(),
+        Box::new(Gate {
+            entered: Some(entered),
+            release: receiver,
+            capture: capture.clone(),
+        }),
+    )
+    .unwrap();
+    let handle = owner.handle();
+    handle
+        .record(Sink::General, Level::Info, "held console")
+        .unwrap();
+    within(wait).await.unwrap();
+    let mut output = handle.metrics_output();
+    for payload in [b"metric:1|g".as_slice(), b"metric:2|g"] {
+        assert_eq!(output.line(payload).unwrap(), LogDisposition::Accepted);
+    }
+    let mut settings = dir.settings();
+    settings.level = Some(Level::Error);
+    handle.configure(settings).unwrap();
+    assert_eq!(
+        output.line(b"metric:3|g").unwrap(),
+        LogDisposition::Filtered
+    );
+    let close = owner.shutdown();
+    tokio::pin!(close);
+    tokio::select! { biased; result=close.as_mut()=>panic!("joined held writer: {result:?}"), _=tokio::task::yield_now()=>() }
+    assert_eq!(
+        output.line(b"metric:4|g").unwrap_err().kind(),
+        io::ErrorKind::BrokenPipe
+    );
+    assert!(!handle.status().joined);
+    release.send(()).unwrap();
+    let done = within(close).await.unwrap();
+    assert!(done.joined && !done.running);
+    assert_eq!((done.accepted, done.written, done.filtered), (3, 3, 1));
+    assert_eq!(
+        std::fs::read(dir.0.join(Sink::Metrics.filename())).unwrap(),
+        b"metric:1|g\nmetric:2|g\n"
+    );
+    let console = String::from_utf8(lock(&capture.0).clone()).unwrap();
+    assert_eq!(console.lines().count(), 1);
+    assert!(!console.contains("metric:"));
+}
+
+mod synchronization;

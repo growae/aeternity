@@ -145,6 +145,18 @@ impl Prepared {
         pipeline.set_log(writer);
         Ok(())
     }
+    pub fn configure_metrics_output(
+        &mut self,
+        output: Option<Box<dyn ae_sync::observe::pipeline::Log>>,
+    ) -> Result<(), crate::configuration::metrics::Error> {
+        let pipeline = self
+            .1
+            .as_ref()
+            .and_then(|settings| settings.pipeline.as_ref())
+            .ok_or(crate::configuration::metrics::Error::NotConfigured)?;
+        pipeline.set_log_output(output);
+        Ok(())
+    }
     pub fn configure_metrics(
         &mut self,
         resolved: &Resolved<'_>,

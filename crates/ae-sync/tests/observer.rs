@@ -194,3 +194,145 @@ fn rotation_preserves_existing_oversized_file_and_reports_failure() {
     );
     assert_eq!(fs::read(path).unwrap(), b"new\n");
 }
+
+#[cfg(unix)]
+#[test]
+fn explicit_log_refresh_follows_external_rename_recreate_and_delete_without_duplicate_bytes() {
+    let directory = Directory::new();
+    let path = directory.0.join("external.log");
+    let first = directory.0.join("first.log");
+    let second = directory.0.join("second.log");
+    let mut log = RotatingFile::open(&path, 64, 2).unwrap();
+    log.write_all(b"first\n").unwrap();
+    log.flush().unwrap();
+    fs::rename(&path, &first).unwrap();
+    log.refresh().unwrap();
+    log.write_all(b"second\n").unwrap();
+    log.flush().unwrap();
+    assert_eq!(fs::read(&first).unwrap(), b"first\n");
+    assert_eq!(fs::read(&path).unwrap(), b"second\n");
+    fs::rename(&path, &second).unwrap();
+    fs::write(&path, b"operator prefix\n").unwrap();
+    log.refresh().unwrap();
+    log.write_all(b"third\n").unwrap();
+    log.flush().unwrap();
+    assert_eq!(fs::read(&second).unwrap(), b"second\n");
+    assert_eq!(fs::read(&path).unwrap(), b"operator prefix\nthird\n");
+    fs::remove_file(&path).unwrap();
+    log.refresh().unwrap();
+    log.write_all(b"fourth\n").unwrap();
+    log.flush().unwrap();
+    assert_eq!(fs::read(&path).unwrap(), b"fourth\n");
+    assert_eq!(fs::read(&first).unwrap(), b"first\n");
+    assert_eq!(fs::read(&second).unwrap(), b"second\n");
+    assert!(!path.with_extension("log.1").exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn explicit_log_refresh_reconciles_in_place_truncation_and_external_growth_before_rotation() {
+    use std::os::unix::fs::MetadataExt;
+    let directory = Directory::new();
+    let path = directory.0.join("truncate.log");
+    let mut log = RotatingFile::open(&path, 8, 2).unwrap();
+    log.write_all(b"one\ntwo\n").unwrap();
+    log.flush().unwrap();
+    let inode = fs::metadata(&path).unwrap().ino();
+    fs::OpenOptions::new()
+        .write(true)
+        .open(&path)
+        .unwrap()
+        .set_len(0)
+        .unwrap();
+    assert_eq!(fs::metadata(&path).unwrap().ino(), inode);
+    log.refresh().unwrap();
+    log.write_all(b"tri\n").unwrap();
+    assert_eq!(fs::read(&path).unwrap(), b"tri\n");
+    assert!(!path.with_extension("log.1").exists());
+    fs::OpenOptions::new()
+        .append(true)
+        .open(&path)
+        .unwrap()
+        .write_all(b"for\n")
+        .unwrap();
+    log.refresh().unwrap();
+    log.write_all(b"fiv\n").unwrap();
+    log.flush().unwrap();
+    assert_eq!(
+        fs::read(path.with_extension("log.1")).unwrap(),
+        b"tri\nfor\n"
+    );
+    assert_eq!(fs::read(&path).unwrap(), b"fiv\n");
+    log.refresh().unwrap();
+    log.write_all(b"end\n").unwrap();
+    log.flush().unwrap();
+    assert_eq!(fs::read(&path).unwrap(), b"fiv\nend\n");
+    assert_eq!(
+        fs::read(path.with_extension("log.1")).unwrap(),
+        b"tri\nfor\n"
+    );
+    assert!(!path.with_extension("log.2").exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn explicit_log_refresh_reports_reopen_failure_without_writing_to_retired_file() {
+    let directory = Directory::new();
+    let path = directory.0.join("reopen.log");
+    let old = directory.0.join("retired.log");
+    let mut log = RotatingFile::open(&path, 64, 1).unwrap();
+    log.write_all(b"before\n").unwrap();
+    log.flush().unwrap();
+    fs::rename(&path, &old).unwrap();
+    fs::create_dir(&path).unwrap();
+    assert!(log.refresh().is_err());
+    assert_eq!(fs::read(&old).unwrap(), b"before\n");
+    fs::remove_dir(&path).unwrap();
+    log.refresh().unwrap();
+    log.write_all(b"after\n").unwrap();
+    log.flush().unwrap();
+    assert_eq!(fs::read(&old).unwrap(), b"before\n");
+    assert_eq!(fs::read(&path).unwrap(), b"after\n");
+}
+
+#[cfg(unix)]
+#[test]
+fn explicit_log_refresh_recreates_externally_moved_parent_directories() {
+    let directory = Directory::new();
+    let parent = directory.0.join("current/nested");
+    fs::create_dir_all(&parent).unwrap();
+    let path = parent.join("node.log");
+    let mut log = RotatingFile::open(&path, 64, 1).unwrap();
+    log.write_all(b"old directory\n").unwrap();
+    log.flush().unwrap();
+    let retired = directory.0.join("retired");
+    fs::rename(directory.0.join("current"), &retired).unwrap();
+    assert!(!path.exists());
+    log.refresh().unwrap();
+    log.write_all(b"recreated directory\n").unwrap();
+    log.flush().unwrap();
+    assert_eq!(
+        fs::read(retired.join("nested/node.log")).unwrap(),
+        b"old directory\n"
+    );
+    assert_eq!(fs::read(&path).unwrap(), b"recreated directory\n");
+    let second = directory.0.join("second");
+    fs::rename(directory.0.join("current"), &second).unwrap();
+    fs::create_dir_all(&parent).unwrap();
+    fs::write(&path, b"operator directory prefix\n").unwrap();
+    log.refresh().unwrap();
+    log.write_all(b"new record\n").unwrap();
+    log.flush().unwrap();
+    assert_eq!(
+        fs::read(&path).unwrap(),
+        b"operator directory prefix\nnew record\n"
+    );
+    assert_eq!(
+        fs::read(second.join("nested/node.log")).unwrap(),
+        b"recreated directory\n"
+    );
+    assert_eq!(
+        fs::read(retired.join("nested/node.log")).unwrap(),
+        b"old directory\n"
+    );
+}

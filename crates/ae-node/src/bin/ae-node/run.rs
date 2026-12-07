@@ -183,7 +183,8 @@ async fn generation<F: Future<Output = ()>>(
         ae_node::operational_log::Level::Info,
         "node generation starting",
     );
-    let prepared = plan.clone().open()?;
+    let mut prepared = plan.clone().open()?;
+    logging::bind(launch, &mut prepared)?;
     let identity = prepared.configured().chain().identity().clone();
     let mut active = Active {
         running: Some(prepared.launch()?),

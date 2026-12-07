@@ -431,3 +431,66 @@ async fn cancelled_replacement_keeps_blocked_input_and_its_credits_owned_without
     assert_eq!(packet(&socket).await.0, b"ae.pipeline.fresh.value:4|g");
     owner.finish().await;
 }
+
+#[tokio::test]
+async fn complete_metric_callback_filter_does_not_change_statsd_or_route_disposition() {
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    struct Complete {
+        enabled: Arc<AtomicBool>,
+        lines: Arc<Mutex<Vec<Vec<u8>>>>,
+        flushes: Arc<AtomicUsize>,
+    }
+    impl super::Log for Complete {
+        fn line(&mut self, payload: &[u8]) -> io::Result<LogDisposition> {
+            if !self.enabled.load(Ordering::Acquire) {
+                return Ok(LogDisposition::Filtered);
+            }
+            self.lines.lock().unwrap().push(payload.to_vec());
+            Ok(LogDisposition::Accepted)
+        }
+        fn flush(&mut self) -> io::Result<()> {
+            self.flushes.fetch_add(1, Ordering::Relaxed);
+            Ok(())
+        }
+    }
+    let enabled = Arc::new(AtomicBool::new(true));
+    let lines = Arc::new(Mutex::new(Vec::new()));
+    let flushes = Arc::new(AtomicUsize::new(0));
+    let config = Config::default();
+    config.set_log_output(Some(Box::new(Complete {
+        enabled: enabled.clone(),
+        lines: lines.clone(),
+        flushes: flushes.clone(),
+    })));
+    let (mut owner, socket) = setup(config).await;
+    let client = owner.client();
+    let input = client.input().unwrap();
+    for (n, allowed) in [(1, true), (2, false), (3, true)] {
+        enabled.store(allowed, Ordering::Release);
+        client.report(event("complete", n)).unwrap();
+        assert_eq!(
+            packet(&socket).await.0,
+            format!("ae.pipeline.complete.value:{n}|g").as_bytes()
+        );
+        advance(&mut owner, |_| {
+            input.info().logged + input.info().suppressed_log == n as u64
+        })
+        .await;
+    }
+    owner.finish().await;
+    let info = input.info();
+    assert_eq!((info.sent, info.logged, info.suppressed_log), (3, 2, 1));
+    assert_eq!(
+        (info.filtered_log, info.filtered_send, info.skipped_log),
+        (0, 0, 0)
+    );
+    assert_eq!(
+        *lines.lock().unwrap(),
+        [
+            b"ae.pipeline.complete.value:1|g".to_vec(),
+            b"ae.pipeline.complete.value:3|g".to_vec()
+        ]
+    );
+    assert!(flushes.load(Ordering::Relaxed) > 0);
+    assert!(client.info().joined && info.joined);
+}
