@@ -33,20 +33,28 @@ pub(super) fn micro(micro: &MicroBlock, mut emit: impl FnMut(Effect)) -> Result<
     emit(metric("block.gas.total.micro", total));
     Ok(())
 }
+// The composed adapter keeps the original fixture's selected callback order.
+// Runtime independently delivers these same two production calculations.
+#[cfg(test)]
 pub(super) fn generation(
     height: u64,
     micros: &[MicroBlock],
     public_key: AccountPublicKey,
     mut emit: impl FnMut(Effect),
 ) {
-    let total = micros.iter().map(|m| m.transactions.len()).sum::<usize>();
-    let mut monitoring = 0usize;
-    let mut malformed = false;
+    confirmations(height, micros, public_key, &mut emit);
+    generation_statistics(micros, public_key, emit);
+}
+pub(super) fn confirmations(
+    height: u64,
+    micros: &[MicroBlock],
+    public_key: AccountPublicKey,
+    mut emit: impl FnMut(Effect),
+) {
     for signed in micros.iter().flat_map(|m| &m.transactions) {
         if signed.transaction().view().origin().ok() != Some(public_key) {
             continue;
         }
-        monitoring += 1;
         // Native forwarding to the TTL worker precedes payload parsing.
         emit(Effect::Confirm(signed.hash()));
         let delay = match signed.transaction().leaf() {
@@ -58,23 +66,26 @@ pub(super) fn generation(
         match delay {
             Ok(delay) => emit(metric("confirmation.delay", delay)),
             Err(error) => {
+                // Native catches this callback failure and does not forward TTL.
+                // The independent statistics callback still counts every input.
                 emit(Effect::Failure(error));
-                malformed = true;
-                break;
+                return;
             }
         }
     }
-    // Statistics are an independent native subscriber; its complete count is
-    // preserved even when confirmation payload processing stops early.
-    if malformed {
-        monitoring = micros
-            .iter()
-            .flat_map(|m| &m.transactions)
-            .filter(|s| s.transaction().view().origin().ok() == Some(public_key))
-            .count();
-    } else {
-        emit(Effect::Expire(height));
-    }
+    emit(Effect::Expire(height));
+}
+pub(super) fn generation_statistics(
+    micros: &[MicroBlock],
+    public_key: AccountPublicKey,
+    mut emit: impl FnMut(Effect),
+) {
+    let total = micros.iter().map(|m| m.transactions.len()).sum::<usize>();
+    let monitoring = micros
+        .iter()
+        .flat_map(|m| &m.transactions)
+        .filter(|signed| signed.transaction().view().origin().ok() == Some(public_key))
+        .count();
     emit(metric("gen_stats.tx.total", total));
     emit(metric("gen_stats.tx.monitoring", monitoring));
     emit(metric("gen_stats.microblocks.total", micros.len()));

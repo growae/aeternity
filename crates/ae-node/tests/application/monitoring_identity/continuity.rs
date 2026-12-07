@@ -636,3 +636,112 @@ async fn changed_observer_and_disabled_owner_reset_tracking_explicitly() {
         stop(current).await;
     }
 }
+
+#[tokio::test]
+async fn completed_statistics_prefix_survives_joined_reload_or_witnessed_rollback() {
+    use ae_chain::repository::rollback;
+    for roll_back in [false, true] {
+        let lab = lab(false, true);
+        let original = stage(&lab).unwrap();
+        let running = launch(&lab).await;
+        let database = running.storage().database().clone();
+        let hash = publish(&running, A, 1).await;
+        blocks(&running, 1, Kind::Key).await;
+        blocks(&running, 1, Kind::Micro).await;
+        observed(&running).await;
+        let monitor = running.handle().monitoring().unwrap();
+        let before = monitor.status().revision.unwrap();
+        let generations = monitor.status().generations;
+        let probe = monitor.observation_probe();
+        let mut held = probe.hold_next();
+        within(held.entered()).await.unwrap();
+        blocks(&running, 1, Kind::Key).await;
+        let committed = database.view().unwrap().status().revision;
+        let removed = database.view().unwrap().status().tip.unwrap();
+        let mut query = probe.hold_query(ObservationQuery::Generation(1));
+        held.release().unwrap();
+        within(query.entered()).await.unwrap();
+        let mut retry = probe.hold_next();
+        probe.fail_next_query(ObservationQuery::Generation(1));
+        query.release().unwrap();
+        within(retry.entered()).await.unwrap();
+        let state = monitor.status();
+        let progress = state.observation.unwrap();
+        assert_eq!(state.revision, Some(before));
+        assert_eq!(state.generations, generations);
+        assert_eq!(progress.on_chain_stage, ObservationStage::Generation(1));
+        assert_eq!(progress.statistics_stage, ObservationStage::Complete);
+        assert_eq!((state.confirmed, state.queued), (0, 1));
+        assert_eq!(metric_max(&running, "gen_stats.tx.total"), 1.into());
+        let rolled = if roll_back {
+            database
+                .rollback(rollback::Target::Height(0), Default::default())
+                .unwrap();
+            let view = database.view().unwrap();
+            let revision = view.status().revision;
+            assert!(view.block(removed).unwrap().is_none());
+            assert!(
+                view.event(revision)
+                    .unwrap()
+                    .unwrap()
+                    .removed
+                    .contains(&removed)
+            );
+            Some(revision)
+        } else {
+            None
+        };
+        running.handle().request_shutdown();
+        retry.release().unwrap();
+        let current = replace(&original, &original, running).await;
+        let resumed = current.handle().monitoring().unwrap();
+        let state = resumed.status();
+        assert_eq!(state.continuity, Continuity::Resumed);
+        assert!(state.observation.is_none());
+        // Statistics already emitted in the old owner must never reappear in
+        // the replacement registry, whether confirmation resumes or is abandoned.
+        assert_eq!(metric_max(&current, "gen_stats.tx.total"), 0.into());
+        if let Some(rolled) = rolled {
+            assert_eq!(state.revision, Some(rolled));
+            assert_eq!(
+                (
+                    state.confirmed,
+                    state.expired,
+                    state.queued,
+                    state.generations
+                ),
+                (0, 0, 1, 0)
+            );
+            assert_eq!(state.rollback_recoveries, 1);
+            assert_eq!(state.partially_observed_rollbacks, 1);
+            assert_eq!(state.last_rollback_witness, Some(rolled));
+            // Keep the original accepted TTL rather than inventing confirmation
+            // for a removed micro. Real replacement generations expire it once.
+            blocks(&current, 3, Kind::Key).await;
+            observed(&current).await;
+            assert_eq!((resumed.status().expired, resumed.status().queued), (0, 1));
+            blocks(&current, 1, Kind::Key).await;
+            observed(&current).await;
+            assert_eq!((resumed.status().expired, resumed.status().queued), (1, 0));
+        } else {
+            assert_eq!(state.revision, Some(committed));
+            assert_eq!(
+                (
+                    state.confirmed,
+                    state.expired,
+                    state.queued,
+                    state.generations
+                ),
+                (1, 0, 0, 1)
+            );
+            assert!(database.view().unwrap().location(hash).unwrap().is_some());
+            blocks(&current, 1, Kind::Key).await;
+            observed(&current).await;
+            assert_eq!(
+                (resumed.status().confirmed, resumed.status().generations),
+                (1, 2)
+            );
+        }
+        stop(current).await;
+    }
+}

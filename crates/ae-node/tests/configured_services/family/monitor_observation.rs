@@ -10,13 +10,20 @@ use monitor::{
 // A nonzero calibration sample also avoids the native Plain [0,0] empty case:
 // n minus one counts every real update, including two zero-valued TTL updates.
 async fn count_observation_metrics(h: &node::Handle) {
+    count_observation_metric_names(
+        h,
+        &[
+            "block.propagation_time.key",
+            "block.time_since_prev.key",
+            "publisher.queue.ttl_expired",
+        ],
+    )
+    .await;
+}
+async fn count_observation_metric_names(h: &node::Handle, suffixes: &[&str]) {
     use ae_sync::observe::registry::histogram::Module;
     let registry = h.metrics().unwrap().registry().unwrap();
-    for suffix in [
-        "block.propagation_time.key",
-        "block.time_since_prev.key",
-        "publisher.queue.ttl_expired",
-    ] {
+    for &suffix in suffixes {
         let name = observation_metric_name(suffix);
         let mut options = registry.histogram_options(&name).unwrap();
         assert_eq!(options.config.module, Module::Slots);
@@ -353,6 +360,7 @@ async fn retained_event_resumes_pending_callbacks_on_new_view_after_real_reorg()
     let mut poll = probe.hold_next();
     within(poll.entered()).await.unwrap();
     count_observation_metrics(&h).await;
+    count_observation_metric_names(&h, &["gen_stats.tx.total"]).await;
     blocks(&h, 1, Kind::Key).await;
     let committed = db.view().unwrap().status().revision;
     let old = db.view().unwrap().status().tip.unwrap();
@@ -378,6 +386,14 @@ async fn retained_event_resumes_pending_callbacks_on_new_view_after_real_reorg()
     assert_eq!(
         monitor.status().observation.unwrap().on_chain_stage,
         ObservationStage::Generation(0)
+    );
+    assert_eq!(
+        monitor.status().observation.unwrap().statistics_stage,
+        ObservationStage::Complete
+    );
+    assert_eq!(
+        observation_metric_samples(&h, "gen_stats.tx.total"),
+        1.into()
     );
     assert_eq!(monitor.status().revision, Some(before));
     assert_eq!(
@@ -454,6 +470,11 @@ async fn retained_event_resumes_pending_callbacks_on_new_view_after_real_reorg()
     assert_eq!(progress.stage, ObservationStage::Generation(0));
     assert_eq!(progress.watcher_stage, ObservationStage::Complete);
     assert_eq!(progress.on_chain_stage, ObservationStage::Generation(0));
+    assert_eq!(progress.statistics_stage, ObservationStage::Complete);
+    assert_eq!(
+        observation_metric_samples(&h, "gen_stats.tx.total"),
+        1.into()
+    );
     assert_eq!(progress.last_snapshot_revision, Some(reorganized));
     assert_eq!(progress.resumed_snapshots, 1);
     assert_eq!(status.revision, Some(before));
@@ -477,6 +498,10 @@ async fn retained_event_resumes_pending_callbacks_on_new_view_after_real_reorg()
     assert!(monitor.status().observation.is_none());
     assert_eq!(monitor.status().rollback_recoveries, 0);
     assert_eq!(monitor.status().generations, 2);
+    assert_eq!(
+        observation_metric_samples(&h, "gen_stats.tx.total"),
+        2.into()
+    );
     assert_eq!(
         observation_metric_samples(&h, "block.propagation_time.key"),
         2.into()
@@ -644,6 +669,204 @@ async fn timing_read_refusal_keeps_real_confirmation_expiry_and_owned_receipt_li
             if confirm { (2, 0, 0) } else { (0, 2, 0) }
         );
         assert_eq!(monitor.status().publication_attempts, 2);
+        assert!(within(running.shutdown()).await.unwrap().status().joined);
+        assert!(monitor.status().publisher_joined && monitor.status().joined);
+    }
+}
+
+#[tokio::test]
+async fn independent_statistics_and_confirmation_queries_preserve_real_held_receipt() {
+    for refuse_statistics in [false, true] {
+        let lab = Lab::new();
+        let mut configuration = config(false, true);
+        configuration["publisher"]["fee"] = json!(100_000_000_000_000u64);
+        let (p, settings) = prepared_with_metrics(&lab, false, configuration, true);
+        let db = p.configured().chain().database().clone();
+        let running = p.launch(settings, || Ok(Default::default())).unwrap();
+        let mut h = running.handle();
+        ready(&mut h).await;
+        let monitor = h.monitoring().unwrap();
+        observed(&monitor, "initial independent statistics baseline", |s| {
+            s.revision.is_some()
+        })
+        .await;
+        let probe = monitor.observation_probe();
+        let mut initial = probe.hold_next();
+        within(initial.entered()).await.unwrap();
+        let statistics = [
+            "gen_stats.tx.total",
+            "gen_stats.tx.monitoring",
+            "gen_stats.microblocks.total",
+        ];
+        count_observation_metric_names(&h, &statistics).await;
+        count_observation_metric_names(&h, &["publisher.queue.ttl_expired"]).await;
+        initial.release().unwrap();
+        let first = within(monitor.single_transaction()).await.unwrap();
+        let mut receipt = monitor
+            .publication_probe()
+            .hold_next(PublicationPoint::BeforeReceipt);
+        let client = monitor.clone();
+        let second = tokio::spawn(async move { client.single_transaction().await });
+        within(receipt.entered()).await.unwrap();
+        let pool = h
+            .pow()
+            .unwrap()
+            .workers()
+            .unwrap()
+            .bindings()
+            .admission
+            .current()
+            .unwrap()
+            .client;
+        let accepted = within(pool.peek(10, None, None).unwrap()).await.unwrap();
+        assert_eq!(accepted.len(), 2);
+        let second_hash = accepted
+            .iter()
+            .find(|tx| tx.hash() != first)
+            .unwrap()
+            .hash();
+        blocks(&h, 2, Kind::Any).await;
+        let before = db.view().unwrap().status().revision;
+        observed(&monitor, "key and included micro observed", |s| {
+            s.revision == Some(before)
+        })
+        .await;
+        assert!(db.view().unwrap().location(first).unwrap().is_some());
+        assert!(db.view().unwrap().location(second_hash).unwrap().is_some());
+        let generations = monitor.status().generations;
+        let samples = observation_metric_samples(&h, statistics[0]);
+        let ttl_samples = observation_metric_samples(&h, "publisher.queue.ttl_expired");
+        assert_eq!(
+            (monitor.status().confirmed, monitor.status().queued),
+            (0, 1)
+        );
+        let mut poll = probe.hold_next();
+        within(poll.entered()).await.unwrap();
+        blocks(&h, 1, Kind::Key).await;
+        let committed = db.view().unwrap().status().revision;
+        let target = if refuse_statistics {
+            ObservationQuery::StatisticsGeneration(1)
+        } else {
+            ObservationQuery::Generation(1)
+        };
+        let mut query = probe.hold_query(target);
+        poll.release().unwrap();
+        within(query.entered()).await.unwrap();
+        let mut retry = probe.hold_next();
+        probe.fail_next_query(target);
+        query.release().unwrap();
+        within(retry.entered()).await.unwrap();
+        let state = monitor.status();
+        let progress = state.observation.unwrap();
+        assert_eq!(state.revision, Some(before));
+        assert_eq!(state.generations, generations); // joint prefix still incomplete
+        assert_eq!(progress.watcher_stage, ObservationStage::Complete);
+        assert_eq!(
+            progress.on_chain_stage,
+            if refuse_statistics {
+                ObservationStage::Complete
+            } else {
+                ObservationStage::Generation(1)
+            }
+        );
+        assert_eq!(
+            progress.statistics_stage,
+            if refuse_statistics {
+                ObservationStage::Generation(1)
+            } else {
+                ObservationStage::Complete
+            }
+        );
+        assert_eq!(
+            (state.confirmed, state.queued),
+            if refuse_statistics { (1, 0) } else { (0, 1) }
+        );
+        for metric in statistics {
+            assert_eq!(
+                observation_metric_samples(&h, metric),
+                &samples + if refuse_statistics { 0 } else { 1 }
+            );
+        }
+        assert_eq!(
+            observation_metric_samples(&h, "publisher.queue.ttl_expired"),
+            &ttl_samples + if refuse_statistics { 1 } else { 0 }
+        );
+        assert!(!second.is_finished());
+        // This is a controlled callback refusal in the actual runtime. The
+        // direct test separately proves a genuine diverged backend read error.
+        let mut again = probe.hold_next();
+        probe.fail_next_query(target);
+        retry.release().unwrap();
+        within(again.entered()).await.unwrap();
+        assert_eq!(monitor.status().generations, generations);
+        for metric in statistics {
+            assert_eq!(
+                observation_metric_samples(&h, metric),
+                &samples + if refuse_statistics { 0 } else { 1 }
+            );
+        }
+        // The actual accepted receipt remains owned throughout both failed
+        // observation passes. Finish both callbacks before releasing its gate;
+        // this is not a timing assumption about a publisher thread finishing.
+        assert!(!second.is_finished());
+        again.release().unwrap();
+        observed(
+            &monitor,
+            "independent generation callbacks recovered",
+            |s| s.revision == Some(committed),
+        )
+        .await;
+        assert_eq!(
+            (
+                monitor.status().confirmed,
+                monitor.status().expired,
+                monitor.status().queued
+            ),
+            (1, 0, 0)
+        );
+        assert_eq!(monitor.status().submitted, 1);
+        assert_eq!(monitor.status().generations, generations + 1);
+        for metric in statistics {
+            assert_eq!(observation_metric_samples(&h, metric), &samples + 1);
+        }
+        assert_eq!(
+            observation_metric_samples(&h, "publisher.queue.ttl_expired"),
+            &ttl_samples + 1
+        );
+        receipt.release().unwrap();
+        assert_eq!(within(second).await.unwrap().unwrap(), second_hash);
+        assert_eq!(
+            (
+                monitor.status().submitted,
+                monitor.status().publication_attempts
+            ),
+            (2, 2)
+        );
+        assert_eq!(
+            (
+                monitor.status().confirmed,
+                monitor.status().expired,
+                monitor.status().queued
+            ),
+            (2, 0, 0)
+        );
+        blocks(&h, 1, Kind::Key).await;
+        let following = db.view().unwrap().status().revision;
+        observed(
+            &monitor,
+            "following generation after independent callbacks",
+            |s| s.revision == Some(following),
+        )
+        .await;
+        assert_eq!(
+            (
+                monitor.status().confirmed,
+                monitor.status().expired,
+                monitor.status().queued
+            ),
+            (2, 0, 0)
+        );
+        assert_eq!(monitor.status().generations, generations + 2);
         assert!(within(running.shutdown()).await.unwrap().status().joined);
         assert!(monitor.status().publisher_joined && monitor.status().joined);
     }

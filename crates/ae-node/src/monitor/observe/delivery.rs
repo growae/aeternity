@@ -20,6 +20,7 @@ pub struct Progress {
     pub stage: Stage,
     pub watcher_stage: Stage,
     pub on_chain_stage: Stage,
+    pub statistics_stage: Stage,
     pub last_snapshot_revision: Option<u64>,
     pub resumed_snapshots: u64,
 }
@@ -27,6 +28,7 @@ pub struct Progress {
 pub enum Query {
     PreviousTime,
     Generation(u64),
+    StatisticsGeneration(u64),
 }
 pub(super) trait Effects {
     fn emit(&mut self, effect: calculations::Effect);
@@ -35,13 +37,16 @@ pub(super) trait Effects {
 
 // One current journal event, no retained view, block body or effect vector.
 // Each lane advances only after its entire non-fallible effect prefix returns.
-// The event cursor is still shared: later events wait for both lanes. No native
+// The event cursor is still shared: later events wait for all callbacks. No native
 // cross-worker scheduling or full subscriber independence is claimed.
 // Unwinding during an effect is deliberately left to the terminal owner path.
 pub(in crate::monitor) struct Delivery {
     pub progress: Progress,
     from: u64,
     height: u64,
+    on_chain_completed: u64,
+    statistics_completed: u64,
+    acknowledged_generations: u64,
 }
 impl Delivery {
     pub(super) fn new(revision: u64, hash: Hash256, from: u64, height: u64) -> Self {
@@ -52,11 +57,15 @@ impl Delivery {
                 stage: Stage::Block,
                 watcher_stage: Stage::TopMetrics,
                 on_chain_stage: Stage::Block,
+                statistics_stage: Stage::Generation(from),
                 last_snapshot_revision: None,
                 resumed_snapshots: 0,
             },
             from,
             height,
+            on_chain_completed: 0,
+            statistics_completed: 0,
+            acknowledged_generations: 0,
         }
     }
     pub(super) fn matches(&self, revision: u64, hash: Hash256, height: u64) -> bool {
@@ -65,6 +74,7 @@ impl Delivery {
     pub(super) fn started(&self) -> bool {
         self.progress.on_chain_stage != Stage::Block
             || self.progress.watcher_stage != Stage::TopMetrics
+            || self.statistics_completed != 0
     }
     #[allow(clippy::too_many_arguments)]
     pub(super) fn resume<S: repo::Read>(
@@ -96,7 +106,7 @@ impl Delivery {
         // view. Earlier callbacks retain the actual effects they already made;
         // this is not a transaction spanning snapshots or a replay of history.
         self.progress.last_snapshot_revision = Some(snapshot_revision);
-        // Protocol validation precedes either lane's first effect. This is
+        // Protocol validation precedes every callback's first effect. This is
         // shared immutable input validation, not a watcher query dependency.
         if let Block::Micro(micro) = block {
             ae_protocol::Protocol::try_from(micro.header.common.version)
@@ -104,22 +114,25 @@ impl Delivery {
         }
         let on_chain_block = self.resume_block(view, block, seen, effects);
         let watcher = self.resume_watcher(view, block, &mut clock, &mut before_query, effects);
-        let generation = if on_chain_block.is_ok() {
-            self.resume_generation(view, block, public_key, &mut before_query, effects)
-        } else {
-            // Native on_chain receives its block callback before generation.
-            // Its independent gen_stats worker is outside this bounded slice.
-            Ok(())
-        };
+        let generation = self.resume_generations(
+            view,
+            block,
+            public_key,
+            on_chain_block.is_ok(),
+            &mut before_query,
+            effects,
+        );
         self.progress.stage = if self.progress.on_chain_stage == Stage::Block {
             Stage::Block
         } else if self.progress.watcher_stage != Stage::Complete {
             self.progress.watcher_stage
-        } else {
+        } else if self.progress.on_chain_stage != Stage::Complete {
             self.progress.on_chain_stage
+        } else {
+            self.progress.statistics_stage
         };
         // All eligible work above was attempted. Deterministic error selection
-        // retains the former block/watcher/generation precedence; it does not
+        // retains the former block/watcher/on-chain precedence, then statistics; it does not
         // suppress the other lane. Panics still unwind to the terminal owner.
         on_chain_block.and(watcher).and(generation)
     }
@@ -226,76 +239,149 @@ impl Delivery {
             }
         }
     }
-    fn resume_generation<S: repo::Read>(
+    fn generation_count(&self, block: &Block, mode: HeaderMode) -> Result<u64, Error> {
+        if !matches!(block, Block::Key(_)) {
+            return Ok(0);
+        }
+        if mode == HeaderMode::Hyperchain {
+            return Ok(1);
+        }
+        let count = self.height.saturating_sub(self.from);
+        if count > 4096 {
+            Err(Error::Capacity)
+        } else {
+            Ok(count)
+        }
+    }
+    fn generation_stage(&self, completed: u64, count: u64) -> Stage {
+        if completed == count {
+            Stage::Complete
+        } else {
+            // PoW completed < count <= height-from. PoS has only ordinal0.
+            Stage::Generation(
+                self.from
+                    .checked_add(completed)
+                    .expect("bounded generation ordinal"),
+            )
+        }
+    }
+    fn read_generation<S: repo::Read>(
+        &self,
+        view: &repo::View<S>,
+        block: &Block,
+        height: u64,
+    ) -> Result<Vec<ae_chain::block::MicroBlock>, Error> {
+        if view.config().mode == HeaderMode::Hyperchain {
+            return match calculations::pos_previous_micro(&block.header()) {
+                Some(previous) => match view.require_block(previous).map_err(data)? {
+                    Block::Micro(micro) => Ok(vec![micro]),
+                    _ => Err(Error::Data("hyperchain generation")),
+                },
+                None => Ok(vec![]),
+            };
+        }
+        let key = view
+            .canonical_key(height)
+            .map_err(data)?
+            .ok_or(Error::Data("canonical monitor generation"))?;
+        let generation = repo::serving::generation(view, key, true, limits())
+            .map_err(data)?
+            .ok_or(Error::Data("monitor generation"))?;
+        generation
+            .micros
+            .into_iter()
+            .map(|block| match block {
+                Block::Micro(micro) => Ok(micro),
+                _ => Err(Error::Data("generation microblock")),
+            })
+            .collect()
+    }
+    #[allow(clippy::too_many_arguments)]
+    fn resume_generations<S: repo::Read>(
         &mut self,
         view: &repo::View<S>,
         block: &Block,
         public_key: AccountPublicKey,
+        on_chain_ready: bool,
         before_query: &mut impl FnMut(Query) -> Result<(), Error>,
         effects: &mut impl Effects,
     ) -> Result<(), Error> {
-        let header = block.header();
+        let count = self.generation_count(block, view.config().mode)?;
+        if count == 0 {
+            // A zero-height span / ignored non-key message has no statistics
+            // samples. Completion alone must not create partial-effect evidence.
+            self.progress.statistics_stage = Stage::Complete;
+            if on_chain_ready {
+                self.progress.on_chain_stage = Stage::Complete;
+            }
+            return Ok(());
+        }
+        let mut on_chain_error = None;
+        let mut statistics_error = None;
         loop {
-            match self.progress.on_chain_stage {
-                Stage::Generation(completed) => {
-                    if !matches!(block, Block::Key(_)) {
-                        // Deliberate robustness difference: do not emulate the
-                        // original on_chain non-key function_clause/reset.
-                        self.progress.on_chain_stage = Stage::Complete;
-                        continue;
-                    }
-                    if view.config().mode == HeaderMode::Hyperchain {
-                        before_query(Query::Generation(completed))?;
-                        let micros = match calculations::pos_previous_micro(&header) {
-                            Some(previous) => match view.require_block(previous).map_err(data)? {
-                                Block::Micro(micro) => vec![micro],
-                                _ => return Err(Error::Data("hyperchain generation")),
-                            },
-                            None => vec![],
-                        };
-                        calculations::generation(completed, &micros, public_key, |effect| {
+            let on_chain =
+                on_chain_ready && on_chain_error.is_none() && self.on_chain_completed < count;
+            let statistics = statistics_error.is_none() && self.statistics_completed < count;
+            let ordinal = match (on_chain, statistics) {
+                (true, true) => self.on_chain_completed.min(self.statistics_completed),
+                (true, false) => self.on_chain_completed,
+                (false, true) => self.statistics_completed,
+                (false, false) => break,
+            };
+            let height = self
+                .from
+                .checked_add(ordinal)
+                .expect("bounded generation ordinal");
+            // One ephemeral successful bundle for this immutable view/ordinal.
+            // Never share a refusal or retain decoded data across a resume.
+            let mut shared = None;
+            if on_chain && self.on_chain_completed == ordinal {
+                match before_query(Query::Generation(height))
+                    .and_then(|()| self.read_generation(view, block, height))
+                {
+                    Ok(micros) => {
+                        calculations::confirmations(height, &micros, public_key, |effect| {
                             effects.emit(effect)
                         });
-                        effects.generation_done();
-                        self.progress.on_chain_stage = Stage::Complete;
-                    } else {
-                        if self.height.saturating_sub(self.from) > 4096 {
-                            return Err(Error::Capacity);
-                        }
-                        if completed >= self.height {
-                            self.progress.on_chain_stage = Stage::Complete;
-                            continue;
-                        }
-                        before_query(Query::Generation(completed))?;
-                        let key = view
-                            .canonical_key(completed)
-                            .map_err(data)?
-                            .ok_or(Error::Data("canonical monitor generation"))?;
-                        let generation = repo::serving::generation(view, key, true, limits())
-                            .map_err(data)?
-                            .ok_or(Error::Data("monitor generation"))?;
-                        let micros = generation
-                            .micros
-                            .into_iter()
-                            .map(|block| match block {
-                                Block::Micro(micro) => Ok(micro),
-                                _ => Err(Error::Data("generation microblock")),
-                            })
-                            .collect::<Result<Vec<_>, _>>()?;
-                        calculations::generation(completed, &micros, public_key, |effect| {
-                            effects.emit(effect)
-                        });
-                        effects.generation_done();
-                        // completed < height, so this cannot overflow.
-                        self.progress.on_chain_stage = Stage::Generation(completed + 1);
+                        self.on_chain_completed += 1;
+                        self.progress.on_chain_stage =
+                            self.generation_stage(self.on_chain_completed, count);
+                        shared = Some(micros);
                     }
-                }
-                Stage::Complete => return Ok(()),
-                Stage::Block | Stage::TopMetrics | Stage::PreviousTime => {
-                    unreachable!("generation follows block callback")
+                    Err(error) => on_chain_error = Some(error),
                 }
             }
+            if statistics && self.statistics_completed == ordinal {
+                // This callback gate can refuse even a shared bundle; that is
+                // distinct from a separately attempted backend read failure.
+                match before_query(Query::StatisticsGeneration(height)).and_then(|()| match shared
+                    .take()
+                {
+                    Some(micros) => Ok(micros),
+                    None => self.read_generation(view, block, height),
+                }) {
+                    Ok(micros) => {
+                        calculations::generation_statistics(&micros, public_key, |effect| {
+                            effects.emit(effect)
+                        });
+                        self.statistics_completed += 1;
+                        self.progress.statistics_stage =
+                            self.generation_stage(self.statistics_completed, count);
+                    }
+                    Err(error) => statistics_error = Some(error),
+                }
+            }
+            // Each failed callback stops for this resume, while its peer may
+            // advance in ascending order. Joint acknowledgements never replay.
+            let completed = self.on_chain_completed.min(self.statistics_completed);
+            while self.acknowledged_generations < completed {
+                effects.generation_done();
+                self.acknowledged_generations += 1;
+            }
         }
+        on_chain_error
+            .map_or(Ok(()), Err)
+            .and(statistics_error.map_or(Ok(()), Err))
     }
 }
 

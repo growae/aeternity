@@ -13,6 +13,7 @@ struct Reads {
     values: Arc<BTreeMap<Vec<u8>, Vec<u8>>>,
     fail: Arc<Mutex<Option<Vec<u8>>>>,
     failures: Arc<Mutex<usize>>,
+    reads: Arc<Mutex<BTreeMap<Vec<u8>, usize>>>,
 }
 impl Reads {
     fn fail_once(&self, key: Vec<u8>) {
@@ -29,6 +30,7 @@ impl repo::Read for Reads {
         41
     }
     fn get(&self, key: &[u8]) -> Result<Option<Vec<u8>>, repo::Error> {
+        *self.reads.lock().unwrap().entry(key.to_vec()).or_default() += 1;
         let mut failure = self.fail.lock().unwrap();
         if failure.as_deref() == Some(key) {
             failure.take();
@@ -228,20 +230,35 @@ fn is_watcher_effect(effect: &calculations::Effect) -> bool {
         )
     )
 }
-fn lane_effects(out: &Output, watcher: bool) -> Vec<&calculations::Effect> {
+fn is_statistics_effect(effect: &calculations::Effect) -> bool {
+    matches!(
+        effect,
+        calculations::Effect::Metric(
+            "gen_stats.tx.total" | "gen_stats.tx.monitoring" | "gen_stats.microblocks.total",
+            _
+        )
+    )
+}
+fn lane_effects(out: &Output, lane: u8) -> Vec<&calculations::Effect> {
     out.effects
         .iter()
-        .filter(|effect| is_watcher_effect(effect) == watcher)
+        .filter(|effect| {
+            let actual = if is_watcher_effect(effect) {
+                0
+            } else if is_statistics_effect(effect) {
+                1
+            } else {
+                2
+            };
+            actual == lane
+        })
         .collect()
 }
 fn same_lane_effects(actual: &Output, baseline: &Output) {
     // Native independent workers have no global completion-order guarantee.
     // Compare exact ordered effects within each lane, not a sorted multiset.
-    for watcher in [true, false] {
-        assert_eq!(
-            lane_effects(actual, watcher),
-            lane_effects(baseline, watcher)
-        );
+    for lane in 0..3 {
+        assert_eq!(lane_effects(actual, lane), lane_effects(baseline, lane));
     }
 }
 
@@ -410,7 +427,7 @@ fn later_generation_read_failure_never_reapplies_completed_ttl_or_statistics() {
         &mut baseline,
     )
     .unwrap();
-    assert_eq!(out.effects, baseline.effects);
+    same_lane_effects(&out, &baseline);
 }
 
 #[test]
@@ -590,8 +607,19 @@ fn watcher_progress_marks_partial_delivery_when_block_read_refuses() {
     assert!(delivery.started());
     assert_eq!(seen, [fork]);
     assert_eq!(out.generations, 0);
-    assert_eq!(out.effects.len(), 3);
-    assert!(out.effects.iter().all(is_watcher_effect));
+    assert_eq!(out.effects.len(), 6);
+    assert_eq!(
+        out.effects.iter().filter(|e| is_watcher_effect(e)).count(),
+        3
+    );
+    assert_eq!(
+        out.effects
+            .iter()
+            .filter(|e| is_statistics_effect(e))
+            .count(),
+        3
+    );
+    assert_eq!(delivery.progress.statistics_stage, Stage::Complete);
     finish(&mut delivery, &view, block, &mut seen, &mut out).unwrap();
     let mut baseline = Output::default();
     finish(
@@ -606,4 +634,342 @@ fn watcher_progress_marks_partial_delivery_when_block_read_refuses() {
     assert_eq!(out.generations, 1);
     assert_eq!(delivery.progress.stage, Stage::Complete);
     assert!(seen.is_empty());
+}
+
+fn reads(view: &repo::View<Reads>, key: &[u8]) -> usize {
+    view.source()
+        .reads
+        .lock()
+        .unwrap()
+        .get(key)
+        .copied()
+        .unwrap_or(0)
+}
+
+#[test]
+fn successful_same_view_generation_is_shared_but_failed_reads_are_not() {
+    let (view, blocks) = fixture();
+    let block = &blocks["key11"];
+    let hash = block.hash().unwrap();
+    let key = repo::key(repo::KEYS, 10u64.to_be_bytes());
+    let mut normal = Delivery::new(12, hash, 10, 11);
+    let mut baseline = Output::default();
+    normal
+        .resume_block(&view, block, &mut vec![], &mut baseline)
+        .unwrap();
+    view.source().reads.lock().unwrap().clear();
+    normal
+        .resume_generations(&view, block, public(), true, &mut |_| Ok(()), &mut baseline)
+        .unwrap();
+    assert_eq!(reads(&view, &key), 1); // one successful body traversal, two callbacks
+    assert_eq!(
+        (
+            normal.on_chain_completed,
+            normal.statistics_completed,
+            baseline.generations
+        ),
+        (1, 1, 1)
+    );
+
+    let mut delivery = Delivery::new(12, hash, 10, 11);
+    let mut out = Output::default();
+    delivery
+        .resume_block(&view, block, &mut vec![], &mut out)
+        .unwrap();
+    view.source().reads.lock().unwrap().clear();
+    assert_eq!(
+        delivery.resume_generations(
+            &view,
+            block,
+            public(),
+            true,
+            &mut |query| {
+                if query == Query::Generation(10) {
+                    view.source().fail_once(key.clone());
+                }
+                Ok(())
+            },
+            &mut out
+        ),
+        Err(Error::Data("monitor chain query"))
+    );
+    assert_eq!(reads(&view, &key), 2); // one failed on-chain read, a distinct successful statistics read
+    assert_eq!(
+        (
+            delivery.on_chain_completed,
+            delivery.statistics_completed,
+            out.generations
+        ),
+        (0, 1, 0)
+    );
+    assert_eq!(
+        out.effects
+            .iter()
+            .filter(|e| is_statistics_effect(e))
+            .count(),
+        3
+    );
+    assert!(!out.effects.iter().any(|e| matches!(
+        e,
+        calculations::Effect::Confirm(_) | calculations::Effect::Expire(_)
+    )));
+    let prefix = out.effects.len();
+    view.source().reads.lock().unwrap().clear();
+    assert_eq!(
+        delivery.resume_generations(
+            &view,
+            block,
+            public(),
+            true,
+            &mut |query| {
+                assert_eq!(query, Query::Generation(10));
+                view.source().fail_once(key.clone());
+                Ok(())
+            },
+            &mut out
+        ),
+        Err(Error::Data("monitor chain query"))
+    );
+    assert_eq!(reads(&view, &key), 1);
+    assert_eq!(out.effects.len(), prefix);
+    delivery
+        .resume_generations(&view, block, public(), true, &mut |_| Ok(()), &mut out)
+        .unwrap();
+    assert_eq!(out.generations, 1);
+    same_lane_effects(&out, &baseline);
+}
+
+#[test]
+fn diverged_statistics_cursor_refuses_actual_backend_read_then_resumes_fresh_view() {
+    let (view, blocks) = fixture();
+    let block = &blocks["key11"];
+    let mut delivery = Delivery::new(12, block.hash().unwrap(), 9, 11);
+    let mut out = Output::default();
+    let (hash, ttl) = native_queued(1);
+    out.queue.insert(1, hash, ttl);
+    // This first refusal is deliberately a callback gate over shared successful
+    // data, not a claimed statistics backend failure. On-chain advances twice.
+    assert_eq!(
+        delivery.resume(
+            &view,
+            block,
+            &mut vec![],
+            public(),
+            || Ok(100_000),
+            |query| {
+                if query == Query::StatisticsGeneration(9) {
+                    Err(Error::Unavailable)
+                } else {
+                    Ok(())
+                }
+            },
+            &mut out
+        ),
+        Err(Error::Unavailable)
+    );
+    assert_eq!(
+        (
+            delivery.on_chain_completed,
+            delivery.statistics_completed,
+            out.generations
+        ),
+        (2, 0, 0)
+    );
+    assert_eq!(out.expired, 1);
+    assert_eq!(
+        out.effects
+            .iter()
+            .filter(|e| is_statistics_effect(e))
+            .count(),
+        0
+    );
+    let prefix = out.effects.len();
+    let key = repo::key(repo::KEYS, 9u64.to_be_bytes());
+    view.source().reads.lock().unwrap().clear();
+    // A later resume has no shared bundle: this is a genuine independently
+    // attempted repository read, failing before any statistics effect.
+    assert_eq!(
+        delivery.resume(
+            &view,
+            block,
+            &mut vec![],
+            public(),
+            || Ok(100_000),
+            |query| {
+                assert_eq!(query, Query::StatisticsGeneration(9));
+                view.source().fail_once(key.clone());
+                Ok(())
+            },
+            &mut out
+        ),
+        Err(Error::Data("monitor chain query"))
+    );
+    assert_eq!(reads(&view, &key), 1);
+    assert_eq!(*view.source().failures.lock().unwrap(), 1);
+    assert_eq!(out.effects.len(), prefix);
+    assert_eq!((out.expired, out.generations), (1, 0));
+    let mut values = (*view.source().values).clone();
+    values.insert(
+        repo::STATUS.to_vec(),
+        repo::Status {
+            revision: 13,
+            tip: Some(block.hash().unwrap()),
+        }
+        .encode(),
+    );
+    let fresh = repo::View::load_with_config(
+        Reads {
+            values: Arc::new(values),
+            ..view.source().clone()
+        },
+        view.config().clone(),
+    )
+    .unwrap();
+    fresh.source().reads.lock().unwrap().clear();
+    finish(&mut delivery, &fresh, block, &mut vec![], &mut out).unwrap();
+    assert_eq!(reads(&fresh, &key), 1);
+    assert_eq!(delivery.progress.resumed_snapshots, 1);
+    assert_eq!(delivery.progress.last_snapshot_revision, Some(13));
+    assert_eq!((out.expired, out.generations), (1, 2));
+    assert_eq!(
+        out.effects
+            .iter()
+            .filter(|e| is_statistics_effect(e))
+            .count(),
+        6
+    );
+    let mut baseline = Output::default();
+    finish(
+        &mut Delivery::new(12, block.hash().unwrap(), 9, 11),
+        &view,
+        block,
+        &mut vec![],
+        &mut baseline,
+    )
+    .unwrap();
+    same_lane_effects(&out, &baseline);
+    let prefix = out.effects.len();
+    finish(&mut delivery, &fresh, block, &mut vec![], &mut out).unwrap();
+    assert_eq!((out.effects.len(), out.generations), (prefix, 2));
+}
+
+#[test]
+fn statistics_only_effects_mark_started_without_replaying_block_or_clock() {
+    let (view, blocks) = fixture();
+    let block = &blocks["key11"];
+    let mut delivery = Delivery::new(12, block.hash().unwrap(), 10, 11);
+    let mut out = Output::default();
+    let fork = blocks["micro_fork"].hash().unwrap();
+    let mut seen = vec![fork];
+    view.source()
+        .fail_once(repo::key(repo::KEYS, 10u64.to_be_bytes()));
+    assert_eq!(
+        delivery.resume(
+            &view,
+            block,
+            &mut seen,
+            public(),
+            || Err(Error::Data("clock")),
+            |_| Ok(()),
+            &mut out
+        ),
+        Err(Error::Data("monitor chain query"))
+    );
+    assert_eq!(delivery.progress.on_chain_stage, Stage::Block);
+    assert_eq!(delivery.progress.watcher_stage, Stage::TopMetrics);
+    assert_eq!(delivery.progress.statistics_stage, Stage::Complete);
+    assert_eq!(out.effects.len(), 3);
+    assert!(out.effects.iter().all(is_statistics_effect));
+    assert_eq!(out.generations, 0);
+    assert_eq!(seen, [fork]);
+    assert!(delivery.started());
+    finish(&mut delivery, &view, block, &mut seen, &mut out).unwrap();
+    assert_eq!(out.generations, 1);
+    assert_eq!(
+        out.effects
+            .iter()
+            .filter(|e| is_statistics_effect(e))
+            .count(),
+        3
+    );
+}
+
+#[test]
+fn ignored_or_zero_generation_statistics_are_not_progress_but_empty_pos_key_is() {
+    let (view, blocks) = fixture();
+    for (block, from, height) in [(&blocks["key11"], 11, 11), (&blocks["micro_empty"], 10, 10)] {
+        let mut delivery = Delivery::new(12, block.hash().unwrap(), from, height);
+        let mut out = Output::default();
+        // Isolate only the statistics callback while the other callbacks have
+        // not run. Neither native zero-generation nor non-key notifications emit.
+        delivery
+            .resume_generations(
+                &view,
+                block,
+                public(),
+                false,
+                &mut |_| panic!("no generation read"),
+                &mut out,
+            )
+            .unwrap();
+        assert_eq!(delivery.progress.statistics_stage, Stage::Complete);
+        assert_eq!((delivery.statistics_completed, out.generations), (0, 0));
+        assert!(!delivery.started());
+        assert!(out.effects.is_empty());
+    }
+    let mut values = (*view.source().values).clone();
+    let network = NetworkProfile::custom(
+        b"ae_monitor_delivery".to_vec(),
+        vec![Activation {
+            height: 0,
+            protocol: Protocol::Ceres,
+        }],
+    )
+    .unwrap();
+    values.insert(
+        repo::IDENTITY.to_vec(),
+        repo::Identity::for_algorithm(
+            &network,
+            blocks["key9"].hash().unwrap(),
+            Hash256::ZERO,
+            ConsensusAlgorithm::Hyperchain,
+        )
+        .encode(),
+    );
+    let pos = repo::View::load_with_config(
+        Reads {
+            values: Arc::new(values),
+            ..Default::default()
+        },
+        repo::ReadConfig {
+            mode: HeaderMode::Hyperchain,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    // Unchanged original pos_empty callback input, not an admitted HC history.
+    let block = &blocks["key11_empty"];
+    assert_eq!(calculations::pos_previous_micro(&block.header()), None);
+    let mut delivery = Delivery::new(12, block.hash().unwrap(), 10, 11);
+    let mut out = Output::default();
+    delivery
+        .resume_generations(&pos, block, public(), false, &mut |_| Ok(()), &mut out)
+        .unwrap();
+    assert_eq!(delivery.statistics_completed, 1);
+    assert!(delivery.started());
+    assert_eq!(out.generations, 0);
+    assert_eq!(
+        out.effects,
+        vec![
+            calculations::Effect::Metric("gen_stats.tx.total", 0.into()),
+            calculations::Effect::Metric("gen_stats.tx.monitoring", 0.into()),
+            calculations::Effect::Metric("gen_stats.microblocks.total", 0.into()),
+        ]
+    );
+    // Completing the separate on-chain callback acknowledges this one ordinal.
+    delivery
+        .resume_generations(&pos, block, public(), true, &mut |_| Ok(()), &mut out)
+        .unwrap();
+    assert_eq!(out.generations, 1);
+    assert_eq!(out.effects.last(), Some(&calculations::Effect::Expire(10)));
 }
