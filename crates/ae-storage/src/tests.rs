@@ -11,6 +11,7 @@ use std::path::PathBuf;
 mod ceres_name_transition;
 mod checkpoint_continuation;
 mod fate3_balances_return;
+mod fate3_chess_nested;
 mod fate3_persistent_map;
 mod fate3_token_sequence;
 mod iris_transition;
