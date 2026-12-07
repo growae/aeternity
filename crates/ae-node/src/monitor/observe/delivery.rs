@@ -30,6 +30,40 @@ pub enum Query {
     Generation(u64),
     StatisticsGeneration(u64),
 }
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Subscriber {
+    OnChain,
+    Watcher,
+    Statistics,
+}
+impl Subscriber {
+    pub(super) const ALL: [Self; 3] = [Self::OnChain, Self::Watcher, Self::Statistics];
+    pub(super) fn index(self) -> usize {
+        match self {
+            Self::OnChain => 0,
+            Self::Watcher => 1,
+            Self::Statistics => 2,
+        }
+    }
+}
+pub(super) struct Step {
+    pub units: usize,
+    pub errors: [Option<Error>; 3],
+    pub attempted: [bool; 3],
+}
+impl Step {
+    fn one(lane: Subscriber, result: Result<(), Error>) -> Self {
+        let mut errors = [None, None, None];
+        errors[lane.index()] = result.err();
+        let mut attempted = [false; 3];
+        attempted[lane.index()] = true;
+        Self {
+            units: 1,
+            errors,
+            attempted,
+        }
+    }
+}
 pub(super) trait Effects {
     fn emit(&mut self, effect: calculations::Effect);
     fn generation_done(&mut self);
@@ -37,8 +71,8 @@ pub(super) trait Effects {
 
 // One current journal event, no retained view, block body or effect vector.
 // Each lane advances only after its entire non-fallible effect prefix returns.
-// The event cursor is still shared: later events wait for all callbacks. No native
-// cross-worker scheduling or full subscriber independence is claimed.
+// The bounded window schedules independently ordered subscriber frontiers.
+// Native mailbox topology and unbounded scheduling are not reproduced.
 // Unwinding during an effect is deliberately left to the terminal owner path.
 pub(in crate::monitor) struct Delivery {
     pub progress: Progress,
@@ -76,6 +110,7 @@ impl Delivery {
             || self.progress.watcher_stage != Stage::TopMetrics
             || self.statistics_completed != 0
     }
+    #[cfg(test)]
     #[allow(clippy::too_many_arguments)]
     pub(super) fn resume<S: repo::Read>(
         &mut self,
@@ -86,6 +121,36 @@ impl Delivery {
         mut clock: impl FnMut() -> Result<u128, Error>,
         mut before_query: impl FnMut(Query) -> Result<(), Error>,
         effects: &mut impl Effects,
+    ) -> Result<(), Error> {
+        self.validate(view, block)?;
+        let on_chain_block = self.resume_block(view, block, seen, effects);
+        let watcher = self.resume_watcher(view, block, &mut clock, &mut before_query, effects);
+        let generation = self.resume_generations(
+            view,
+            block,
+            public_key,
+            on_chain_block.is_ok(),
+            &mut before_query,
+            effects,
+        );
+        self.progress.stage = if self.progress.on_chain_stage == Stage::Block {
+            Stage::Block
+        } else if self.progress.watcher_stage != Stage::Complete {
+            self.progress.watcher_stage
+        } else if self.progress.on_chain_stage != Stage::Complete {
+            self.progress.on_chain_stage
+        } else {
+            self.progress.statistics_stage
+        };
+        // All eligible work above was attempted. Deterministic error selection
+        // retains the former block/watcher/on-chain precedence, then statistics; it does not
+        // suppress the other lane. Panics still unwind to the terminal owner.
+        on_chain_block.and(watcher).and(generation)
+    }
+    fn validate<S: repo::Read>(
+        &mut self,
+        view: &repo::View<S>,
+        block: &Block,
     ) -> Result<(), Error> {
         let snapshot_revision = view.status().revision;
         if self
@@ -112,16 +177,24 @@ impl Delivery {
             ae_protocol::Protocol::try_from(micro.header.common.version)
                 .map_err(|_| Error::Data("monitor protocol"))?;
         }
-        let on_chain_block = self.resume_block(view, block, seen, effects);
-        let watcher = self.resume_watcher(view, block, &mut clock, &mut before_query, effects);
-        let generation = self.resume_generations(
-            view,
-            block,
-            public_key,
-            on_chain_block.is_ok(),
-            &mut before_query,
-            effects,
-        );
+        Ok(())
+    }
+    pub(super) fn stage(&self, lane: Subscriber) -> Stage {
+        match lane {
+            Subscriber::OnChain => self.progress.on_chain_stage,
+            Subscriber::Watcher => self.progress.watcher_stage,
+            Subscriber::Statistics => self.progress.statistics_stage,
+        }
+    }
+    pub(super) fn completed(&self, lane: Subscriber) -> bool {
+        self.stage(lane) == Stage::Complete
+    }
+    pub(super) fn pair_ready(&self) -> bool {
+        matches!(self.progress.on_chain_stage, Stage::Generation(_))
+            && matches!(self.progress.statistics_stage, Stage::Generation(_))
+            && self.on_chain_completed == self.statistics_completed
+    }
+    fn refresh_stage(&mut self) {
         self.progress.stage = if self.progress.on_chain_stage == Stage::Block {
             Stage::Block
         } else if self.progress.watcher_stage != Stage::Complete {
@@ -131,10 +204,45 @@ impl Delivery {
         } else {
             self.progress.statistics_stage
         };
-        // All eligible work above was attempted. Deterministic error selection
-        // retains the former block/watcher/on-chain precedence, then statistics; it does not
-        // suppress the other lane. Panics still unwind to the terminal owner.
-        on_chain_block.and(watcher).and(generation)
+    }
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn step<S: repo::Read>(
+        &mut self,
+        lane: Subscriber,
+        pair: bool,
+        view: &repo::View<S>,
+        block: &Block,
+        seen: &mut Vec<Hash256>,
+        public_key: AccountPublicKey,
+        clock: &mut impl FnMut() -> Result<u128, Error>,
+        before_query: &mut impl FnMut(Query) -> Result<(), Error>,
+        effects: &mut impl Effects,
+    ) -> Step {
+        let step = if let Err(error) = self.validate(view, block) {
+            Step::one(lane, Err(error))
+        } else {
+            match lane {
+                Subscriber::OnChain if self.progress.on_chain_stage == Stage::Block => {
+                    Step::one(lane, self.resume_block(view, block, seen, effects))
+                }
+                Subscriber::Watcher => Step::one(
+                    lane,
+                    self.resume_watcher(view, block, clock, before_query, effects),
+                ),
+                Subscriber::OnChain | Subscriber::Statistics => self.generation_steps(
+                    view,
+                    block,
+                    public_key,
+                    lane == Subscriber::OnChain || pair,
+                    lane == Subscriber::Statistics || pair,
+                    if pair { 2 } else { 1 },
+                    before_query,
+                    effects,
+                ),
+            }
+        };
+        self.refresh_stage();
+        step
     }
     fn resume_block<S: repo::Read>(
         &mut self,
@@ -297,31 +405,56 @@ impl Delivery {
             .collect()
     }
     #[allow(clippy::too_many_arguments)]
-    fn resume_generations<S: repo::Read>(
+    fn generation_steps<S: repo::Read>(
         &mut self,
         view: &repo::View<S>,
         block: &Block,
         public_key: AccountPublicKey,
         on_chain_ready: bool,
+        statistics_ready: bool,
+        max_units: usize,
         before_query: &mut impl FnMut(Query) -> Result<(), Error>,
         effects: &mut impl Effects,
-    ) -> Result<(), Error> {
-        let count = self.generation_count(block, view.config().mode)?;
+    ) -> Step {
+        let mut units = 0;
+        let mut attempted = [false; 3];
+        let count = match self.generation_count(block, view.config().mode) {
+            Ok(count) => count,
+            Err(error) => {
+                let lane = if on_chain_ready {
+                    Subscriber::OnChain
+                } else {
+                    Subscriber::Statistics
+                };
+                return Step::one(lane, Err(error));
+            }
+        };
         if count == 0 {
             // A zero-height span / ignored non-key message has no statistics
             // samples. Completion alone must not create partial-effect evidence.
-            self.progress.statistics_stage = Stage::Complete;
             if on_chain_ready {
                 self.progress.on_chain_stage = Stage::Complete;
+                units += 1;
+                attempted[0] = true;
             }
-            return Ok(());
+            if statistics_ready && units < max_units {
+                self.progress.statistics_stage = Stage::Complete;
+                units += 1;
+                attempted[2] = true;
+            }
+            return Step {
+                units,
+                errors: [None, None, None],
+                attempted,
+            };
         }
         let mut on_chain_error = None;
         let mut statistics_error = None;
-        loop {
+        while units < max_units {
             let on_chain =
                 on_chain_ready && on_chain_error.is_none() && self.on_chain_completed < count;
-            let statistics = statistics_error.is_none() && self.statistics_completed < count;
+            let statistics =
+                statistics_ready && statistics_error.is_none() && self.statistics_completed < count;
             let ordinal = match (on_chain, statistics) {
                 (true, true) => self.on_chain_completed.min(self.statistics_completed),
                 (true, false) => self.on_chain_completed,
@@ -336,6 +469,8 @@ impl Delivery {
             // Never share a refusal or retain decoded data across a resume.
             let mut shared = None;
             if on_chain && self.on_chain_completed == ordinal {
+                units += 1;
+                attempted[0] = true;
                 match before_query(Query::Generation(height))
                     .and_then(|()| self.read_generation(view, block, height))
                 {
@@ -351,7 +486,9 @@ impl Delivery {
                     Err(error) => on_chain_error = Some(error),
                 }
             }
-            if statistics && self.statistics_completed == ordinal {
+            if statistics && units < max_units && self.statistics_completed == ordinal {
+                units += 1;
+                attempted[2] = true;
                 // This callback gate can refuse even a shared bundle; that is
                 // distinct from a separately attempted backend read failure.
                 match before_query(Query::StatisticsGeneration(height)).and_then(|()| match shared
@@ -379,9 +516,38 @@ impl Delivery {
                 self.acknowledged_generations += 1;
             }
         }
-        on_chain_error
+        Step {
+            units,
+            errors: [on_chain_error, None, statistics_error],
+            attempted,
+        }
+    }
+    #[cfg(test)]
+    fn resume_generations<S: repo::Read>(
+        &mut self,
+        view: &repo::View<S>,
+        block: &Block,
+        public_key: AccountPublicKey,
+        on_chain_ready: bool,
+        before_query: &mut impl FnMut(Query) -> Result<(), Error>,
+        effects: &mut impl Effects,
+    ) -> Result<(), Error> {
+        let result = self.generation_steps(
+            view,
+            block,
+            public_key,
+            on_chain_ready,
+            true,
+            usize::MAX,
+            before_query,
+            effects,
+        );
+        result
+            .errors
+            .into_iter()
+            .flatten()
+            .next()
             .map_or(Ok(()), Err)
-            .and(statistics_error.map_or(Ok(()), Err))
     }
 }
 

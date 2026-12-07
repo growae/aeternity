@@ -4,7 +4,10 @@ pub(crate) mod continuity;
 pub use continuity::Disposition as Continuity;
 mod metrics;
 mod observe;
-pub use observe::{ObservationProgress, ObservationStage};
+pub use observe::{
+    ObservationFrontier, ObservationProgress, ObservationRemoved, ObservationStage,
+    ObservationSubscriber, ObservationWindow, ObservationWork,
+};
 mod publish;
 mod publisher_owner;
 #[cfg(all(test, feature = "test-support"))]
@@ -65,6 +68,9 @@ pub struct Status {
     pub generations: u64,
     pub revision: Option<u64>,
     pub observation: Option<ObservationProgress>,
+    pub observation_window: ObservationWindow,
+    pub removed_observations: u64,
+    pub last_removed_observation: Option<ObservationRemoved>,
     pub partially_observed_rollbacks: u64,
     // Journal entries skipped after a witnessed rollback, not fictitious
     // block/transaction confirmations. Missing data alone never permits this.
@@ -230,9 +236,10 @@ impl Owner {
                                 status.continuity = disposition;
                                 status.queued = checkpoint.state.queue.len();
                                 status.revision = checkpoint.state.revision;
-                                status.observation =
-                                    checkpoint.state.delivery.as_ref().map(|d| d.progress);
-                                status.recovery_pending = checkpoint.state.gap.is_some();
+                                status.observation = checkpoint.state.window.oldest();
+                                status.recovery_pending = checkpoint.state.window.recovering();
+                                status.observation_window =
+                                    checkpoint.state.window.status(checkpoint.state.revision);
                             }
                             let mut engine = Engine {
                                 settings: Arc::new(settings),
@@ -602,8 +609,10 @@ impl Engine {
                 status.publication_in_flight = publisher.busy();
                 status.queued = self.observation.queue.len();
                 status.revision = self.observation.revision;
-                status.observation = self.observation.delivery.as_ref().map(|d| d.progress);
-                status.recovery_pending = self.observation.gap.is_some();
+                status.observation = self.observation.window.oldest();
+                status.recovery_pending = self.observation.window.recovering();
+                status.observation_window =
+                    self.observation.window.status(self.observation.revision);
                 status.metric_errors = self.metrics.errors;
             }
             let pause = if publisher.busy()

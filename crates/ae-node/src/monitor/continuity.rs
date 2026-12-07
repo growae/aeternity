@@ -24,8 +24,7 @@ pub(super) struct State {
     pub last_height: Option<u64>,
     pub revision: Option<u64>,
     pub seen: Vec<Hash256>,
-    pub gap: Option<observe::Gap>,
-    pub delivery: Option<observe::Delivery>,
+    pub window: observe::Window,
 }
 pub(super) struct Checkpoint {
     pub key: AccountPublicKey,

@@ -339,7 +339,9 @@ async fn retained_gap_and_partial_callback_resume_after_real_rollback_and_reload
     assert_eq!(status.rollback_recoveries, 1);
     assert_eq!(status.partially_observed_rollbacks, 1);
     assert_eq!(status.last_rollback_witness, Some(rolled));
-    assert_eq!(status.skipped_observations, rolled - before);
+    assert_eq!(status.removed_observations, 1);
+    assert_eq!(status.last_removed_observation.unwrap().block, removed);
+    assert_eq!(status.skipped_observations, rolled - first); // only undispatched entries
     assert_eq!(
         (
             status.queued,
@@ -712,7 +714,9 @@ async fn completed_statistics_prefix_survives_joined_reload_or_witnessed_rollbac
                 ),
                 (0, 0, 1, 0)
             );
-            assert_eq!(state.rollback_recoveries, 1);
+            assert_eq!(state.rollback_recoveries, 0);
+            assert_eq!(state.removed_observations, 1);
+            assert_eq!(state.skipped_observations, 0);
             assert_eq!(state.partially_observed_rollbacks, 1);
             assert_eq!(state.last_rollback_witness, Some(rolled));
             // Keep the original accepted TTL rather than inventing confirmation
@@ -742,6 +746,100 @@ async fn completed_statistics_prefix_survives_joined_reload_or_witnessed_rollbac
                 (1, 2)
             );
         }
+        stop(current).await;
+    }
+}
+
+#[tokio::test]
+async fn joined_reload_transfers_distinct_window_frontiers_and_joint_acknowledgements() {
+    for persist in [false, true] {
+        let lab = lab(persist, true);
+        let original = stage(&lab).unwrap();
+        let running = launch(&lab).await;
+        let database = running.storage().database().clone();
+        let first = publish(&running, A, 1).await;
+        blocks(&running, 1, Kind::Key).await;
+        blocks(&running, 1, Kind::Micro).await;
+        observed(&running).await;
+        let second = publish(&running, A, 2).await;
+        assert_eq!(
+            spend(&transaction(&running, second, A, 2).await).ttl(),
+            &3.into()
+        );
+        let monitor = running.handle().monitoring().unwrap();
+        let before = monitor.status().revision.unwrap();
+        assert_eq!(monitor.status().generations, 1);
+        let probe = monitor.observation_probe();
+        let mut held = probe.hold_next();
+        within(held.entered()).await.unwrap();
+        blocks(&running, 1, Kind::Key).await;
+        let failed = database.view().unwrap().status().revision;
+        let mut query = probe.hold_query(ObservationQuery::StatisticsGeneration(1));
+        held.release().unwrap();
+        within(query.entered()).await.unwrap();
+        let mut retry = probe.hold_next();
+        probe.fail_next_query(ObservationQuery::StatisticsGeneration(1));
+        query.release().unwrap();
+        within(retry.entered()).await.unwrap();
+        blocks(&running, 2, Kind::Key).await;
+        let committed = database.view().unwrap().status().revision;
+        let mut pending = probe.hold_next();
+        probe.fail_next_query(ObservationQuery::StatisticsGeneration(1));
+        retry.release().unwrap();
+        within(pending.entered()).await.unwrap();
+        let old = monitor.status();
+        assert_eq!(old.revision, Some(before));
+        assert_eq!(old.observation_window.dispatched_revision, Some(committed));
+        assert_eq!(old.observation_window.occupancy, 3);
+        assert_eq!(
+            old.observation_window.frontiers[2]
+                .pending
+                .unwrap()
+                .revision,
+            failed
+        );
+        assert_eq!(
+            old.observation_window.frontiers[0].completed_revision,
+            Some(committed)
+        );
+        assert_eq!(
+            old.observation_window.frontiers[1].completed_revision,
+            Some(committed)
+        );
+        assert_eq!(
+            (old.confirmed, old.expired, old.queued, old.generations),
+            (1, 0, 1, 1)
+        );
+        assert!(database.view().unwrap().location(first).unwrap().is_some());
+        assert!(database.view().unwrap().location(second).unwrap().is_none());
+        running.handle().request_shutdown();
+        pending.release().unwrap();
+        let current = replace(&original, &original, running).await;
+        let resumed = current.handle().monitoring().unwrap();
+        let now = resumed.status();
+        assert_eq!(now.continuity, Continuity::Resumed);
+        assert_eq!(now.revision, Some(committed));
+        assert_eq!(now.observation_window.occupancy, 0);
+        // The first generation was jointly acknowledged by the prior owner.
+        // Three carried on_chain completions pair only with new statistics.
+        assert_eq!(
+            (now.confirmed, now.expired, now.queued, now.generations),
+            (0, 0, 1, 3)
+        );
+        assert_eq!(metric_max(&current, "block.propagation_time.key"), 0.into());
+        assert_eq!(metric_max(&current, "block.tx.total.micro"), 0.into());
+        assert_eq!(metric_max(&current, "gen_stats.tx.total"), 1.into());
+        blocks(&current, 1, Kind::Key).await;
+        observed(&current).await;
+        assert_eq!(
+            (
+                resumed.status().confirmed,
+                resumed.status().expired,
+                resumed.status().queued,
+                resumed.status().generations
+            ),
+            (0, 1, 0, 4)
+        );
         stop(current).await;
     }
 }

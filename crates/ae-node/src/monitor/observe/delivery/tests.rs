@@ -973,3 +973,575 @@ fn ignored_or_zero_generation_statistics_are_not_progress_but_empty_pos_key_is()
     assert_eq!(out.generations, 1);
     assert_eq!(out.effects.last(), Some(&calculations::Effect::Expire(10)));
 }
+
+// Cross-event scheduling uses the same original decoded callback fixtures and
+// real repository encodings/read paths. These supplied journal records are not
+// consensus-admitted chain evidence; the runtime tests below that boundary use
+// actual commits and owned receipts instead.
+use crate::monitor::observe::window::{WINDOW_CAPACITY, WORK_QUANTUM, Window, Work};
+
+fn journal_view(ids: &[&str]) -> (repo::View<Reads>, BTreeMap<String, Block>) {
+    let (view, blocks) = fixture();
+    let mut values = (*view.source().values).clone();
+    let mut previous = blocks["key9"].hash().unwrap();
+    for (i, id) in ids.iter().enumerate() {
+        let hash = blocks[*id].hash().unwrap();
+        let change = repo::Change {
+            revision: i as u64 + 1,
+            inserted: Some(hash),
+            removed: vec![],
+            discarded: vec![],
+            old_tip: Some(previous),
+            new_tip: hash,
+            ancestor: Some(previous),
+            detached: vec![],
+            attached: vec![hash],
+            requeue: vec![],
+            confirm: vec![],
+        };
+        assert_eq!(repo::Change::decode(&change.encode()).unwrap(), change);
+        values.insert(
+            repo::key(repo::EVENTS, change.revision.to_be_bytes()),
+            change.encode(),
+        );
+        previous = hash;
+    }
+    values.insert(
+        repo::STATUS.to_vec(),
+        repo::Status {
+            revision: ids.len() as u64,
+            tip: Some(previous),
+        }
+        .encode(),
+    );
+    (
+        repo::View::load_with_config(
+            Reads {
+                values: Arc::new(values),
+                ..view.source().clone()
+            },
+            view.config().clone(),
+        )
+        .unwrap(),
+        blocks,
+    )
+}
+struct Observing {
+    window: Window,
+    revision: Option<u64>,
+    height: Option<u64>,
+    seen: Vec<Hash256>,
+    output: Output,
+}
+impl Default for Observing {
+    fn default() -> Self {
+        Self {
+            window: Window::default(),
+            revision: Some(0),
+            height: Some(9),
+            seen: vec![],
+            output: Output::default(),
+        }
+    }
+}
+impl Observing {
+    fn poll(
+        &mut self,
+        view: &repo::View<Reads>,
+        mut query: impl FnMut(Query) -> Result<(), Error>,
+        budget: usize,
+    ) -> super::super::window::Outcome {
+        self.window.poll_with_budget(
+            view,
+            &mut self.revision,
+            &mut self.height,
+            &mut self.seen,
+            public(),
+            &mut || Ok(100_000),
+            &mut query,
+            &mut self.output,
+            budget,
+        )
+    }
+    fn finish(&mut self, view: &repo::View<Reads>) {
+        for _ in 0..64 {
+            assert!(self.poll(view, |_| Ok(()), WORK_QUANTUM).error.is_none());
+            assert!(self.window.status(self.revision).last_work_units <= WORK_QUANTUM);
+            if self.window.status(self.revision).work == Work::Idle {
+                return;
+            }
+        }
+        panic!("bounded fixture did not drain");
+    }
+}
+
+#[test]
+fn cross_event_failed_subscriber_preserves_other_frontiers_and_exact_lane_order() {
+    let (view, blocks) = journal_view(&["key10", "micro1", "micro2", "key11"]);
+    let mut baseline = Output::default();
+    let mut seen = vec![];
+    let mut from = 9;
+    for (i, id) in ["key10", "micro1", "micro2", "key11"]
+        .into_iter()
+        .enumerate()
+    {
+        let block = &blocks[id];
+        let height = block.header().common().height;
+        let mut delivery = Delivery::new(i as u64 + 1, block.hash().unwrap(), from, height);
+        finish(&mut delivery, &view, block, &mut seen, &mut baseline).unwrap();
+        from = height;
+    }
+    for (lane, refused) in [
+        (Subscriber::Watcher, Query::PreviousTime),
+        (Subscriber::OnChain, Query::Generation(9)),
+        (Subscriber::Statistics, Query::StatisticsGeneration(9)),
+    ] {
+        let mut actual = Observing::default();
+        assert_eq!(
+            actual
+                .poll(
+                    &view,
+                    |q| if q == refused {
+                        Err(Error::Unavailable)
+                    } else {
+                        Ok(())
+                    },
+                    WORK_QUANTUM
+                )
+                .error,
+            Some(Error::Unavailable)
+        );
+        let status = actual.window.status(actual.revision);
+        assert_eq!(status.snapshot_revision, Some(4));
+        assert_eq!(status.dispatched_revision, Some(4));
+        assert_eq!(status.retired_revision, Some(0));
+        assert_eq!(status.retired_lag, Some(4));
+        assert_eq!(status.occupancy, 4);
+        assert_eq!(status.work, Work::Pending);
+        for frontier in &status.frontiers {
+            if frontier.subscriber == lane {
+                assert_eq!(frontier.pending.unwrap().revision, 1);
+                assert_eq!(frontier.completed_revision, Some(0));
+                assert_eq!(frontier.error, Some(Error::Unavailable));
+            } else {
+                assert_eq!(frontier.completed_revision, Some(4));
+                assert!(frontier.pending.is_none() && frontier.error.is_none());
+            }
+            assert_eq!(frontier.last_snapshot_revision, Some(4));
+        }
+        if lane == Subscriber::OnChain {
+            // No later micro Block/seen mutation can overtake key10's failed
+            // generation, despite completed watcher/statistics callbacks.
+            assert!(actual.seen.is_empty());
+            assert_eq!(actual.output.generations, 0);
+            assert!(lane_effects(&actual.output, 2).is_empty()); // no later Block or generation effects
+        }
+        actual.finish(&view);
+        assert_eq!(actual.revision, Some(4));
+        assert_eq!(actual.output.generations, baseline.generations);
+        same_lane_effects(&actual.output, &baseline);
+        assert_eq!(actual.seen, seen);
+        let completed = actual.output.effects.len();
+        actual.finish(&view);
+        assert_eq!(actual.output.effects.len(), completed);
+    }
+}
+
+#[test]
+fn cross_event_diverged_statistics_backend_refusal_preserves_later_confirmations() {
+    let (view, _) = journal_view(&["key10", "micro1", "micro2", "key11"]);
+    let mut actual = Observing::default();
+    assert!(
+        actual
+            .poll(
+                &view,
+                |q| if q == Query::StatisticsGeneration(9) {
+                    Err(Error::Unavailable)
+                } else {
+                    Ok(())
+                },
+                WORK_QUANTUM
+            )
+            .error
+            .is_some()
+    );
+    assert_eq!(
+        actual.window.status(actual.revision).frontiers[0].completed_revision,
+        Some(4)
+    );
+    let effects = actual.output.effects.len();
+    let key = repo::key(repo::KEYS, 9u64.to_be_bytes());
+    view.source().reads.lock().unwrap().clear();
+    view.source().fail_once(key.clone());
+    // This is an actual separately attempted canonical-key read after the
+    // on_chain subscriber already finished later events, not a shared-bundle gate.
+    assert_eq!(
+        actual.poll(&view, |_| Ok(()), WORK_QUANTUM).error,
+        Some(Error::Data("monitor chain query"))
+    );
+    assert_eq!(*view.source().failures.lock().unwrap(), 1);
+    assert_eq!(view.source().reads.lock().unwrap().get(&key), Some(&1));
+    assert_eq!(
+        actual.window.status(actual.revision).frontiers[2]
+            .pending
+            .unwrap()
+            .revision,
+        1
+    );
+    assert_eq!(actual.output.effects.len(), effects);
+    actual.finish(&view);
+    let mut baseline = Observing::default();
+    baseline.finish(&view);
+    same_lane_effects(&actual.output, &baseline.output);
+    assert_eq!(actual.output.generations, baseline.output.generations);
+}
+
+#[test]
+fn cross_event_window_backpressure_and_saved_fair_quantum_never_evict_work() {
+    // Alternating callback records keep on_chain micro effects observable; no
+    // consensus admission is claimed for this constructed scheduling workload.
+    let ids: Vec<_> = (0..80)
+        .map(|i| if i % 2 == 0 { "micro1" } else { "micro2" })
+        .collect();
+    let (view, _) = journal_view(&ids);
+    let mut actual = Observing::default();
+    for _ in 0..128 {
+        let outcome = actual.poll(
+            &view,
+            |q| {
+                if q == Query::PreviousTime {
+                    Err(Error::Unavailable)
+                } else {
+                    Ok(())
+                }
+            },
+            WORK_QUANTUM,
+        );
+        let status = actual.window.status(actual.revision);
+        assert!(status.occupancy <= WINDOW_CAPACITY);
+        assert!(status.last_work_units <= WORK_QUANTUM);
+        assert_eq!(outcome.error, Some(Error::Unavailable));
+        if status.backpressured
+            && status.frontiers[0].completed_revision == Some(64)
+            && status.frontiers[2].completed_revision == Some(64)
+        {
+            break;
+        }
+    }
+    let full = actual.window.status(actual.revision);
+    assert_eq!((full.occupancy, full.capacity), (64, 64));
+    assert!(full.backpressured);
+    assert_eq!(
+        (full.dispatched_revision, full.retired_revision),
+        (Some(64), Some(0))
+    );
+    assert_eq!(full.frontiers[1].pending.unwrap().revision, 1);
+    assert_eq!(full.frontiers[0].completed_revision, Some(64));
+    assert_eq!(full.frontiers[2].completed_revision, Some(64));
+    assert_eq!(actual.seen.len(), 64);
+    assert_eq!(full.dispatch_lag, Some(16));
+    // One unit per turn still makes progress because the next scheduling turn
+    // is owned state. Pending returns no error and no fabricated generation.
+    let mut attempts = 0;
+    while actual.window.status(actual.revision).work != Work::Idle {
+        assert!(actual.poll(&view, |_| Ok(()), 1).error.is_none());
+        let status = actual.window.status(actual.revision);
+        assert_eq!(status.last_work_units, 1);
+        assert_eq!(actual.output.generations, 0);
+        attempts += 1;
+        assert!(attempts < 400);
+    }
+    assert_eq!(actual.revision, Some(80));
+    assert_eq!(actual.seen.len(), 80);
+    let mut baseline = Observing::default();
+    baseline.finish(&view);
+    same_lane_effects(&actual.output, &baseline.output);
+}
+
+#[test]
+fn cross_event_aligned_generations_share_only_successful_current_view_reads() {
+    let (view, _) = journal_view(&["key11"]);
+    let mut actual = Observing::default();
+    // Ingestion, Block and watcher are real distinct units. Starting again at
+    // statistics pairs the aligned two generation callbacks within two units.
+    assert!(actual.poll(&view, |_| Ok(()), 3).error.is_none());
+    let pending = actual.window.status(actual.revision);
+    assert_eq!(pending.last_work_units, 3);
+    assert_eq!(pending.work, Work::Pending);
+    assert_eq!(
+        pending.frontiers[0].pending.unwrap().on_chain_stage,
+        Stage::Generation(9)
+    );
+    view.source().reads.lock().unwrap().clear();
+    assert!(actual.poll(&view, |_| Ok(()), 2).error.is_none());
+    assert_eq!(actual.output.generations, 1);
+    let key = repo::key(repo::KEYS, 9u64.to_be_bytes());
+    assert_eq!(view.source().reads.lock().unwrap().get(&key), Some(&1));
+    assert_eq!(
+        actual.window.status(actual.revision).last_units_by_kind,
+        [0, 1, 0, 1, 0]
+    );
+    assert_eq!(actual.window.status(actual.revision).work, Work::Pending);
+    actual.finish(&view);
+    assert_eq!(actual.output.generations, 2);
+    let mut baseline = Observing::default();
+    baseline.finish(&view);
+    same_lane_effects(&actual.output, &baseline.output);
+}
+
+fn revised_view(
+    view: &repo::View<Reads>,
+    edit: impl FnOnce(&mut BTreeMap<Vec<u8>, Vec<u8>>),
+) -> repo::View<Reads> {
+    let mut values = (*view.source().values).clone();
+    edit(&mut values);
+    repo::View::load_with_config(
+        Reads {
+            values: Arc::new(values),
+            ..view.source().clone()
+        },
+        view.config().clone(),
+    )
+    .unwrap()
+}
+fn removal_event(revision: u64, current: Hash256, removed: Hash256) -> repo::Change {
+    let change = repo::Change {
+        revision,
+        inserted: None,
+        removed: vec![removed],
+        discarded: vec![],
+        old_tip: Some(current),
+        new_tip: current,
+        ancestor: Some(current),
+        detached: vec![],
+        attached: vec![],
+        requeue: vec![],
+        confirm: vec![],
+    };
+    assert_eq!(repo::Change::decode(&change.encode()).unwrap(), change);
+    change
+}
+
+#[test]
+fn cross_event_removed_envelope_keeps_seen_and_retained_branch_callbacks() {
+    let (view, blocks) = journal_view(&["micro_fork", "micro1"]);
+    let fork = blocks["micro_fork"].hash().unwrap();
+    let live = blocks["micro1"].hash().unwrap();
+    let mut actual = Observing::default();
+    assert!(
+        actual
+            .poll(
+                &view,
+                |q| if q == Query::PreviousTime {
+                    Err(Error::Unavailable)
+                } else {
+                    Ok(())
+                },
+                WORK_QUANTUM
+            )
+            .error
+            .is_some()
+    );
+    assert_eq!(actual.seen, [fork, live]);
+    let event = removal_event(3, live, fork);
+    let fresh = revised_view(&view, |values| {
+        values.remove(&repo::key(repo::BLOCKS, fork.0));
+        values.insert(repo::key(repo::EVENTS, 3u64.to_be_bytes()), event.encode());
+        values.insert(
+            repo::STATUS.to_vec(),
+            repo::Status {
+                revision: 3,
+                tip: Some(live),
+            }
+            .encode(),
+        );
+    });
+    let result = actual.poll(&fresh, |_| Ok(()), WORK_QUANTUM);
+    assert!(result.error.is_none());
+    assert_eq!(
+        (result.removed, result.partial, result.rebased),
+        (1, 1, None)
+    );
+    let removed = result.last_removed.unwrap();
+    assert_eq!(
+        (removed.revision, removed.block, removed.witness),
+        (1, fork, 3)
+    );
+    assert_eq!(removed.unfinished_subscribers, [false, true, false]);
+    // Discovering the missing body blocks this subscriber for this poll even
+    // when its exact Removed witness is found later in that same poll. The
+    // retained next envelope and no-op journal entry await the next poll.
+    let pending = actual.window.status(actual.revision);
+    assert_eq!(pending.retired_revision, Some(1));
+    assert_eq!(pending.dispatched_revision, Some(3));
+    assert_eq!(pending.work, Work::Pending);
+    assert_eq!(pending.occupancy, 2);
+    assert!(!pending.recovery_pending);
+    assert_eq!(pending.frontiers[1].completed_revision, Some(1));
+    assert_eq!(pending.frontiers[1].pending.unwrap().revision, 2);
+    assert_eq!(pending.frontiers[0].completed_revision, Some(3));
+    assert_eq!(pending.frontiers[2].completed_revision, Some(3));
+    assert_eq!(actual.seen, [fork, live]);
+    let resumed = actual.poll(&fresh, |_| Ok(()), WORK_QUANTUM);
+    assert!(resumed.error.is_none());
+    assert_eq!(
+        (resumed.removed, resumed.partial, resumed.rebased),
+        (0, 0, None)
+    );
+    assert!(resumed.last_removed.is_none());
+    assert_eq!(actual.window.status(actual.revision).work, Work::Idle);
+    assert_eq!(actual.revision, Some(3));
+    assert_eq!(actual.seen, [fork, live]); // no global seen reset for queued removal
+    assert_eq!(actual.output.generations, 0);
+    let after = actual.output.effects.len();
+    let key = blocks["key11"].hash().unwrap();
+    let fourth = revised_view(&fresh, |values| {
+        let event = repo::Change {
+            revision: 4,
+            inserted: Some(key),
+            removed: vec![],
+            discarded: vec![],
+            old_tip: Some(live),
+            new_tip: key,
+            ancestor: Some(live),
+            detached: vec![],
+            attached: vec![key],
+            requeue: vec![],
+            confirm: vec![],
+        };
+        values.insert(repo::key(repo::EVENTS, 4u64.to_be_bytes()), event.encode());
+        values.insert(
+            repo::STATUS.to_vec(),
+            repo::Status {
+                revision: 4,
+                tip: Some(key),
+            }
+            .encode(),
+        );
+    });
+    actual.finish(&fourth);
+    let forks: Vec<_> = actual.output.effects[after..]
+        .iter()
+        .filter(|e| {
+            matches!(
+                e,
+                calculations::Effect::Metric("forks.micro.count" | "forks.micro.height", _)
+            )
+        })
+        .collect();
+    assert_eq!(
+        forks,
+        vec![
+            &calculations::Effect::Metric("forks.micro.count", 1.into()),
+            &calculations::Effect::Metric("forks.micro.height", 1.into())
+        ]
+    );
+    assert!(actual.seen.is_empty());
+    assert_eq!(actual.output.generations, 1);
+}
+
+#[test]
+fn cross_event_dispatch_gap_requires_readable_exact_witness_and_drained_window() {
+    let (view, blocks) = journal_view(&["micro_fork", "micro1", "key11"]);
+    let missing = blocks["micro1"].hash().unwrap();
+    let tip = blocks["key11"].hash().unwrap();
+    let mut actual = Observing::default();
+    assert!(actual.poll(&view, |_| Ok(()), 1).error.is_none()); // first envelope admitted, no callback
+    let unavailable = revised_view(&view, |values| {
+        values.remove(&repo::key(repo::BLOCKS, missing.0));
+    });
+    let refused = repo::key(repo::EVENTS, 3u64.to_be_bytes());
+    unavailable.source().fail_once(refused.clone());
+    let first = actual.poll(
+        &unavailable,
+        |q| {
+            if q == Query::PreviousTime {
+                Err(Error::Unavailable)
+            } else {
+                Ok(())
+            }
+        },
+        WORK_QUANTUM,
+    );
+    assert!(first.error.is_some());
+    assert_eq!(*unavailable.source().failures.lock().unwrap(), 1);
+    let state = actual.window.status(actual.revision);
+    assert_eq!(
+        (
+            state.dispatched_revision,
+            state.retired_revision,
+            state.occupancy
+        ),
+        (Some(1), Some(0), 1)
+    );
+    assert!(state.recovery_pending);
+    // A readable suffix without the exact Removed hash is not authorization.
+    let second = actual.poll(&unavailable, |_| Ok(()), WORK_QUANTUM);
+    assert_eq!(
+        second.error,
+        Some(Error::Data(
+            "missing monitor block without rollback witness"
+        ))
+    );
+    assert_eq!(actual.revision, Some(1));
+    assert_eq!(actual.window.status(actual.revision).occupancy, 0);
+    assert!(!actual.seen.is_empty());
+    let witnessed = revised_view(&unavailable, |values| {
+        values.insert(
+            repo::key(repo::EVENTS, 4u64.to_be_bytes()),
+            removal_event(4, tip, missing).encode(),
+        );
+        values.insert(
+            repo::STATUS.to_vec(),
+            repo::Status {
+                revision: 4,
+                tip: Some(tip),
+            }
+            .encode(),
+        );
+    });
+    let repaired = actual.poll(&witnessed, |_| Ok(()), WORK_QUANTUM);
+    assert!(repaired.error.is_none());
+    assert_eq!(repaired.rebased, Some((3, 4)));
+    assert_eq!(repaired.removed, 0); // undispatched metadata, not a queued delivery
+    assert_eq!(actual.revision, Some(4));
+    assert!(actual.seen.is_empty()); // only this explicit rebaseline clears seen
+    assert_eq!(actual.output.generations, 0); // skipped events are not delivered
+    assert_eq!(actual.window.status(actual.revision).work, Work::Idle);
+}
+
+#[test]
+fn cross_event_gap_limit_retains_state_without_unbounded_journal_scan() {
+    let (view, blocks) = journal_view(&["micro1"]);
+    let missing = blocks["micro1"].hash().unwrap();
+    let far = revised_view(&view, |values| {
+        values.remove(&repo::key(repo::BLOCKS, missing.0));
+        values.insert(
+            repo::STATUS.to_vec(),
+            repo::Status {
+                revision: 4097,
+                tip: Some(blocks["key11"].hash().unwrap()),
+            }
+            .encode(),
+        );
+    });
+    far.source().reads.lock().unwrap().clear();
+    let mut actual = Observing::default();
+    let result = actual.poll(&far, |_| Ok(()), WORK_QUANTUM);
+    assert_eq!(result.error, Some(Error::Capacity));
+    let state = actual.window.status(actual.revision);
+    assert_eq!(
+        (
+            state.dispatched_revision,
+            state.retired_revision,
+            state.occupancy
+        ),
+        (Some(0), Some(0), 0)
+    );
+    assert!(state.recovery_pending);
+    assert_eq!(state.work, Work::Pending);
+    assert_eq!(state.last_units_by_kind, [1, 0, 0, 0, 1]);
+    assert!(actual.output.effects.is_empty());
+    assert_eq!(reads(&far, &repo::key(repo::EVENTS, 2u64.to_be_bytes())), 0);
+    assert_eq!(result.rebased, None);
+}
