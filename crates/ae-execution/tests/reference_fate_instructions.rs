@@ -58,6 +58,8 @@ mod program_tests;
 mod publication_tests;
 #[path = "support/fate_remote.rs"]
 mod remote_tests;
+#[path = "support/fate_resources.rs"]
+mod resource_observation_tests;
 #[path = "support/fate_unicode.rs"]
 mod unicode_tests;
 static FIXTURE: LazyLock<J> = LazyLock::new(|| {

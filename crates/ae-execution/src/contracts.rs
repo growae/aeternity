@@ -26,7 +26,7 @@ use invocation::Invocation;
 mod attach;
 pub(crate) mod authentication;
 pub use attach::process_attach;
-pub use create::{execute_signed_create, process_create};
+pub use create::{execute_signed_create, execute_signed_create_observed, process_create};
 pub mod aevm;
 pub mod fate;
 
@@ -129,6 +129,53 @@ pub fn execute_signed_call<A: NodeWriter + Clone, C: NodeWriter + Clone, O: MapO
     limits: Limits,
     maximum_steps: usize,
 ) -> Result<Receipt, Error> {
+    execute_signed_call_inner(
+        signed,
+        trees,
+        network,
+        context,
+        vm,
+        limits,
+        maximum_steps,
+        None,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn execute_signed_call_observed<A: NodeWriter + Clone, C: NodeWriter + Clone, O: MapOrder>(
+    signed: &ae_tx::SignedTransaction<ContractTransaction>,
+    trees: &mut Trees<A, C>,
+    network: &ae_protocol::NetworkProfile,
+    context: &Context,
+    vm: &fate::Config<'_, O>,
+    limits: Limits,
+    maximum_steps: usize,
+) -> fate::resources::Observed<Receipt> {
+    let mut usage = fate::resources::ResourceUsage::new(limits, maximum_steps);
+    let result = execute_signed_call_inner(
+        signed,
+        trees,
+        network,
+        context,
+        vm,
+        limits,
+        maximum_steps,
+        Some(&mut usage),
+    );
+    fate::resources::Observed { result, usage }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn execute_signed_call_inner<A: NodeWriter + Clone, C: NodeWriter + Clone, O: MapOrder>(
+    signed: &ae_tx::SignedTransaction<ContractTransaction>,
+    trees: &mut Trees<A, C>,
+    network: &ae_protocol::NetworkProfile,
+    context: &Context,
+    vm: &fate::Config<'_, O>,
+    limits: Limits,
+    maximum_steps: usize,
+    observation: Option<&mut fate::resources::ResourceUsage>,
+) -> Result<Receipt, Error> {
     let caller = signed.transaction().signer();
     let signers = if context.ga_authenticated.contains(&caller) {
         vec![]
@@ -138,13 +185,14 @@ pub fn execute_signed_call<A: NodeWriter + Clone, C: NodeWriter + Clone, O: MapO
     signed
         .verify_signers(&signers, network, context.protocol, context.payer.is_some())
         .map_err(crate::Error::from)?;
-    let mut receipt = process_call(
+    let mut receipt = process_call_observed(
         signed.transaction(),
         trees,
         context,
         vm,
         limits,
         maximum_steps,
+        observation,
     )?;
     receipt.transaction_hash = Some(signed.hash());
     Ok(receipt)
@@ -238,12 +286,27 @@ pub fn process_call<A: NodeWriter + Clone, C: NodeWriter + Clone, O: MapOrder>(
     limits: Limits,
     maximum_steps: usize,
 ) -> Result<Receipt, Error> {
+    process_call_observed(tx, trees, context, vm, limits, maximum_steps, None)
+}
+
+fn process_call_observed<A: NodeWriter + Clone, C: NodeWriter + Clone, O: MapOrder>(
+    tx: &ContractTransaction,
+    trees: &mut Trees<A, C>,
+    context: &Context,
+    vm: &fate::Config<'_, O>,
+    limits: Limits,
+    maximum_steps: usize,
+    mut observation: Option<&mut fate::resources::ResourceUsage>,
+) -> Result<Receipt, Error> {
     vm.check()?;
     let prepared = prepare_call(tx, trees, context)?;
     let ContractOperation::Call { call_data, .. } = tx.operation() else {
         unreachable!()
     };
-    let completed = fate::execute(
+    if let Some(usage) = observation.as_deref_mut() {
+        usage.record(fate::resources::Stage::PreparedVmEntry, limits);
+    }
+    let completed = fate::execute_observed(
         Invocation::Contract(tx),
         call_data,
         &prepared.contract,
@@ -254,8 +317,9 @@ pub fn process_call<A: NodeWriter + Clone, C: NodeWriter + Clone, O: MapOrder>(
         vm,
         limits,
         maximum_steps,
+        observation.as_deref_mut(),
     )?;
-    settle(
+    let result = settle(
         Invocation::Contract(tx),
         trees,
         prepared.rollback,
@@ -263,7 +327,11 @@ pub fn process_call<A: NodeWriter + Clone, C: NodeWriter + Clone, O: MapOrder>(
         completed,
         prepared.events,
         vm.control.as_ref(),
-    )
+    );
+    if let Some(usage) = observation {
+        usage.settled = result.is_ok();
+    }
+    result
 }
 fn prepare_call<A: NodeWriter + Clone, C: NodeWriter + Clone>(
     tx: &ContractTransaction,

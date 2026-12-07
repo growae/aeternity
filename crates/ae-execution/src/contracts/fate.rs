@@ -1,3 +1,4 @@
+pub mod resources;
 use super::invocation::Invocation;
 use super::{Completion, Error, Event, big, unsigned};
 use crate::{
@@ -24,6 +25,7 @@ use ae_vm_fate::{
     types::Version,
     value::{ObjectPayload, Value},
 };
+use resources::{ResourceUsage, Stage};
 use std::{borrow::Cow, collections::BTreeMap, sync::Arc};
 
 pub struct Config<'a, O> {
@@ -86,6 +88,50 @@ pub(super) fn execute<A: NodeWriter + Clone, C: NodeWriter + Clone, O: MapOrder>
     )
 }
 #[allow(clippy::too_many_arguments)]
+pub(super) fn execute_observed<A: NodeWriter + Clone, C: NodeWriter + Clone, O: MapOrder>(
+    tx: Invocation<'_>,
+    calldata: &[u8],
+    contract: &Contract,
+    call: Call,
+    allow_init: bool,
+    trees: Trees<A, C>,
+    context: &Context,
+    config: &Config<'_, O>,
+    limits: Limits,
+    maximum_steps: usize,
+    observation: Option<&mut ResourceUsage>,
+) -> Result<Completion<A, C>, Error> {
+    if observation.is_none() {
+        return execute(
+            tx,
+            calldata,
+            contract,
+            call,
+            allow_init,
+            trees,
+            context,
+            config,
+            limits,
+            maximum_steps,
+        );
+    }
+    execute_with_views_inner(
+        tx,
+        calldata,
+        contract,
+        call,
+        allow_init,
+        trees,
+        context,
+        config,
+        limits,
+        maximum_steps,
+        None,
+        None,
+        observation,
+    )
+}
+#[allow(clippy::too_many_arguments)]
 pub(super) fn execute_with_store_key<A: NodeWriter + Clone, C: NodeWriter + Clone, O: MapOrder>(
     tx: Invocation<'_>,
     calldata: &[u8],
@@ -119,6 +165,38 @@ pub(super) fn execute_with_views<A: NodeWriter + Clone, C: NodeWriter + Clone, O
     tx: Invocation<'_>,
     calldata: &[u8],
     contract: &Contract,
+    call: Call,
+    allow_init: bool,
+    trees: Trees<A, C>,
+    context: &Context,
+    config: &Config<'_, O>,
+    limits: Limits,
+    maximum_steps: usize,
+    store_key: Option<[u8; 32]>,
+    onchain: Option<&Trees<A, C>>,
+) -> Result<Completion<A, C>, Error> {
+    execute_with_views_inner(
+        tx,
+        calldata,
+        contract,
+        call,
+        allow_init,
+        trees,
+        context,
+        config,
+        limits,
+        maximum_steps,
+        store_key,
+        onchain,
+        None,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn execute_with_views_inner<A: NodeWriter + Clone, C: NodeWriter + Clone, O: MapOrder>(
+    tx: Invocation<'_>,
+    calldata: &[u8],
+    contract: &Contract,
     mut call: Call,
     allow_init: bool,
     trees: Trees<A, C>,
@@ -128,6 +206,7 @@ pub(super) fn execute_with_views<A: NodeWriter + Clone, C: NodeWriter + Clone, O
     maximum_steps: usize,
     store_key: Option<[u8; 32]>,
     onchain: Option<&Trees<A, C>>,
+    mut observation: Option<&mut ResourceUsage>,
 ) -> Result<Completion<A, C>, Error> {
     let sanitized = onchain.is_none() && sanitize(context, allow_init);
     let vm = match contract.version.vm {
@@ -284,7 +363,21 @@ pub(super) fn execute_with_views<A: NodeWriter + Clone, C: NodeWriter + Clone, O
         metering_floor: config.metering_floor,
         debug: false,
     };
-    let terminal = run(&spec, &env, &host, config, limits, maximum_steps)?;
+    if let Some(usage) = observation.as_deref_mut() {
+        usage.record(Stage::RunStart, limits);
+    }
+    let terminal = run(
+        &spec,
+        &env,
+        &host,
+        config,
+        limits,
+        maximum_steps,
+        observation.as_deref_mut(),
+    )?;
+    if let Some(usage) = observation.as_deref_mut() {
+        usage.outcome(Stage::VmTerminal, &terminal);
+    }
     let (state, return_type, output, mut remaining) = match terminal {
         remote::Outcome::Returned {
             state,
@@ -330,6 +423,9 @@ pub(super) fn execute_with_views<A: NodeWriter + Clone, C: NodeWriter + Clone, O
         .max_bytes
         .checked_sub(output.len())
         .ok_or(Error::ResourceLimit)?;
+    if let Some(usage) = observation.as_deref_mut() {
+        usage.record(Stage::ReturnEncoded, remaining);
+    }
     call.gas_used = unsigned(big(tx.gas()) - &state.program.machine.meter.gas)?;
     if &call.gas_used > tx.gas() {
         return Err(Error::InvalidVmGas);
@@ -352,11 +448,14 @@ pub(super) fn execute_with_views<A: NodeWriter + Clone, C: NodeWriter + Clone, O
                 data: log.payload.clone(),
             });
         }
-        let (trees, _) =
+        let (trees, remaining) =
             state
                 .session
                 .host
                 .final_trees(&trees.calls, &trees.channels, remaining)?;
+        if let Some(usage) = observation {
+            usage.record(Stage::TreesProjected, remaining);
+        }
         Ok(Completion {
             call,
             trees,
@@ -419,6 +518,7 @@ fn resource_error(
 }
 
 type VmStore<C> = Store<OwnedReadView<C>>;
+#[allow(clippy::too_many_arguments)]
 fn run<A: NodeWriter + Clone, C: NodeWriter + Clone, O: MapOrder>(
     spec: &invocation::Spec<'_, VmStore<C>>,
     env: &invocation::Environment,
@@ -426,6 +526,7 @@ fn run<A: NodeWriter + Clone, C: NodeWriter + Clone, O: MapOrder>(
     config: &Config<'_, O>,
     limits: Limits,
     maximum_steps: usize,
+    mut observation: Option<&mut ResourceUsage>,
 ) -> Result<remote::Outcome<VmStore<C>, Host<A, C>>, Error> {
     config.check()?;
     let mut machine_context = config.context.clone();
@@ -443,6 +544,9 @@ fn run<A: NodeWriter + Clone, C: NodeWriter + Clone, O: MapOrder>(
     })
     .setup_invocation(spec, env, host, limits)
     .map_err(|error| resource_error(error.into(), initial_limits, maximum_steps, 0, checkpoint))?;
+    if let Some(usage) = observation.as_deref_mut() {
+        usage.outcome(Stage::SetupComplete, &out);
+    }
     config.check()?;
     let remote::Outcome::Continue {
         mut state,
@@ -453,6 +557,9 @@ fn run<A: NodeWriter + Clone, C: NodeWriter + Clone, O: MapOrder>(
     };
     for attempt in 0..maximum_steps {
         config.check()?;
+        if let Some(usage) = observation.as_deref_mut() {
+            usage.attempted_advances = attempt + 1;
+        }
         match (Executor {
             context: &machine_context,
             order: config.order,
@@ -513,6 +620,9 @@ fn run<A: NodeWriter + Clone, C: NodeWriter + Clone, O: MapOrder>(
                     remaining_limits,
                 );
                 checkpoint.phase(machine::resources::Phase::Finalize, remaining_limits);
+                if let Some(usage) = observation.as_deref_mut() {
+                    usage.record(Stage::BeforeFinalize, remaining_limits);
+                }
                 let result = (Executor {
                     context: &machine_context,
                     order: config.order,

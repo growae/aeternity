@@ -24,6 +24,53 @@ pub fn execute_signed_create<A: NodeWriter + Clone, C: NodeWriter + Clone, O: Ma
     limits: Limits,
     maximum_steps: usize,
 ) -> Result<Receipt, Error> {
+    execute_signed_create_inner(
+        signed,
+        trees,
+        network,
+        context,
+        vm,
+        limits,
+        maximum_steps,
+        None,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn execute_signed_create_observed<A: NodeWriter + Clone, C: NodeWriter + Clone, O: MapOrder>(
+    signed: &ae_tx::SignedTransaction<ContractTransaction>,
+    trees: &mut Trees<A, C>,
+    network: &ae_protocol::NetworkProfile,
+    context: &Context,
+    vm: &fate::Config<'_, O>,
+    limits: Limits,
+    maximum_steps: usize,
+) -> fate::resources::Observed<Receipt> {
+    let mut usage = fate::resources::ResourceUsage::new(limits, maximum_steps);
+    let result = execute_signed_create_inner(
+        signed,
+        trees,
+        network,
+        context,
+        vm,
+        limits,
+        maximum_steps,
+        Some(&mut usage),
+    );
+    fate::resources::Observed { result, usage }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn execute_signed_create_inner<A: NodeWriter + Clone, C: NodeWriter + Clone, O: MapOrder>(
+    signed: &ae_tx::SignedTransaction<ContractTransaction>,
+    trees: &mut Trees<A, C>,
+    network: &ae_protocol::NetworkProfile,
+    context: &Context,
+    vm: &fate::Config<'_, O>,
+    limits: Limits,
+    maximum_steps: usize,
+    observation: Option<&mut fate::resources::ResourceUsage>,
+) -> Result<Receipt, Error> {
     let caller = signed.transaction().signer();
     let signers = if context.ga_authenticated.contains(&caller) {
         vec![]
@@ -33,13 +80,14 @@ pub fn execute_signed_create<A: NodeWriter + Clone, C: NodeWriter + Clone, O: Ma
     signed
         .verify_signers(&signers, network, context.protocol, context.payer.is_some())
         .map_err(crate::Error::from)?;
-    let mut receipt = process_create(
+    let mut receipt = process_create_observed(
         signed.transaction(),
         trees,
         context,
         vm,
         limits,
         maximum_steps,
+        observation,
     )?;
     receipt.transaction_hash = Some(signed.hash());
     Ok(receipt)
@@ -52,6 +100,18 @@ pub fn process_create<A: NodeWriter + Clone, C: NodeWriter + Clone, O: MapOrder>
     vm: &fate::Config<'_, O>,
     limits: Limits,
     maximum_steps: usize,
+) -> Result<Receipt, Error> {
+    process_create_observed(tx, trees, context, vm, limits, maximum_steps, None)
+}
+
+fn process_create_observed<A: NodeWriter + Clone, C: NodeWriter + Clone, O: MapOrder>(
+    tx: &ContractTransaction,
+    trees: &mut Trees<A, C>,
+    context: &Context,
+    vm: &fate::Config<'_, O>,
+    limits: Limits,
+    maximum_steps: usize,
+    observation: Option<&mut fate::resources::ResourceUsage>,
 ) -> Result<Receipt, Error> {
     vm.check()?;
     let (prepared, code) = prepare(
@@ -70,7 +130,7 @@ pub fn process_create<A: NodeWriter + Clone, C: NodeWriter + Clone, O: MapOrder>
             _ => Err(Error::Rejected("bad_init_function")),
         },
     )?;
-    run_prepared(
+    run_prepared_observed(
         Invocation::Contract(tx),
         prepared,
         code,
@@ -79,10 +139,35 @@ pub fn process_create<A: NodeWriter + Clone, C: NodeWriter + Clone, O: MapOrder>
         vm,
         limits,
         maximum_steps,
+        observation,
     )
 }
 #[allow(clippy::too_many_arguments)]
 pub(super) fn run_prepared<A: NodeWriter + Clone, C: NodeWriter + Clone, O: MapOrder>(
+    tx: Invocation<'_>,
+    prepared: PreparedCall<A, C>,
+    code: SophiaCode,
+    trees: &mut Trees<A, C>,
+    context: &Context,
+    vm: &fate::Config<'_, O>,
+    limits: Limits,
+    maximum_steps: usize,
+) -> Result<Receipt, Error> {
+    run_prepared_observed(
+        tx,
+        prepared,
+        code,
+        trees,
+        context,
+        vm,
+        limits,
+        maximum_steps,
+        None,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn run_prepared_observed<A: NodeWriter + Clone, C: NodeWriter + Clone, O: MapOrder>(
     tx: Invocation<'_>,
     prepared: PreparedCall<A, C>,
     mut code: SophiaCode,
@@ -91,6 +176,7 @@ pub(super) fn run_prepared<A: NodeWriter + Clone, C: NodeWriter + Clone, O: MapO
     vm: &fate::Config<'_, O>,
     limits: Limits,
     maximum_steps: usize,
+    mut observation: Option<&mut fate::resources::ResourceUsage>,
 ) -> Result<Receipt, Error> {
     let PreparedCall {
         contract: init,
@@ -140,7 +226,10 @@ pub(super) fn run_prepared<A: NodeWriter + Clone, C: NodeWriter + Clone, O: MapO
                 e => e.into(),
             })?;
     }
-    let completed = fate::execute(
+    if let Some(usage) = observation.as_deref_mut() {
+        usage.record(fate::resources::Stage::PreparedVmEntry, remaining);
+    }
+    let completed = fate::execute_observed(
         tx,
         call_data,
         &init,
@@ -151,8 +240,9 @@ pub(super) fn run_prepared<A: NodeWriter + Clone, C: NodeWriter + Clone, O: MapO
         vm,
         remaining,
         maximum_steps,
+        observation.as_deref_mut(),
     )?;
-    settle(
+    let result = settle(
         tx,
         trees,
         rollback,
@@ -160,7 +250,11 @@ pub(super) fn run_prepared<A: NodeWriter + Clone, C: NodeWriter + Clone, O: MapO
         completed,
         events,
         vm.control.as_ref(),
-    )
+    );
+    if let Some(usage) = observation {
+        usage.settled = result.is_ok();
+    }
+    result
 }
 
 // Creation admission/accounting is shared; each VM supplies its init selector.
