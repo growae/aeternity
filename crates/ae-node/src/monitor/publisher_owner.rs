@@ -48,7 +48,6 @@ pub(super) struct Publisher {
     parent: runtime::Handle,
     state: Handle,
     active: Option<Active>,
-    restarts: RestartBudget,
 }
 impl Publisher {
     pub fn new(engine: &Engine) -> Self {
@@ -58,7 +57,6 @@ impl Publisher {
             parent: engine.parent.clone(),
             state: engine.state.clone(),
             active: None,
-            restarts: RestartBudget::default(),
         }
     }
     pub fn busy(&self) -> bool {
@@ -167,15 +165,15 @@ impl Publisher {
             .failure = Some(error);
         self.parent.request_shutdown();
     }
-    fn allowed_restart(&mut self) -> bool {
-        if !self.restarts.allow(Instant::now()) {
+    fn allowed_restart(&self, restarts: &mut RestartBudget) -> bool {
+        if !restarts.allow(Instant::now()) {
             return false;
         }
         let mut status = self.state.status.lock().unwrap_or_else(|e| e.into_inner());
         status.publisher_restarts = status.publisher_restarts.saturating_add(1);
         true
     }
-    pub fn poll(&mut self) -> Option<Completion> {
+    pub fn poll(&mut self, restarts: &mut RestartBudget) -> Option<Completion> {
         let active = self.active.as_mut()?;
         let _ = active.notification.try_recv();
         if !active.child.as_ref()?.is_finished() {
@@ -205,7 +203,7 @@ impl Publisher {
                 {
                     Some(Error::Closed)
                 }
-                recovery if self.allowed_restart() => match recovery {
+                recovery if self.allowed_restart(restarts) => match recovery {
                     Recovery::Finished => None,
                     Recovery::ResumeReceipt => match self.child(active.job.clone(), None) {
                         Ok((child, notification)) => {
@@ -287,10 +285,12 @@ impl Drop for Publisher {
     }
 }
 
+// The logical monitoring lifetime owns this bounded allowance. Healthy joined
+// runtime replacement transfers it; a new Publisher never replenishes it.
 #[derive(Default)]
-struct RestartBudget(VecDeque<Instant>);
+pub(super) struct RestartBudget(VecDeque<Instant>);
 impl RestartBudget {
-    fn allow(&mut self, now: Instant) -> bool {
+    pub(super) fn allow(&mut self, now: Instant) -> bool {
         while self
             .0
             .front()

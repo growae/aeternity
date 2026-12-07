@@ -248,6 +248,7 @@ impl Owner {
                                 state: worker.clone(),
                                 metrics: metrics::Metrics::default(),
                                 observation: checkpoint.state,
+                                restarts: checkpoint.restarts,
                             };
                             if std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                                 engine.run(receiver)
@@ -272,6 +273,7 @@ impl Owner {
                                 None => Ok(Some(continuity::Checkpoint {
                                     key: checkpoint.key,
                                     state: engine.observation,
+                                    restarts: engine.restarts,
                                 })),
                             }
                         }
@@ -378,6 +380,7 @@ struct Engine {
     state: Handle,
     metrics: metrics::Metrics,
     observation: continuity::State,
+    restarts: publisher_owner::RestartBudget,
 }
 impl Engine {
     fn observation_initialized(&self) -> bool {
@@ -520,7 +523,7 @@ impl Engine {
                 }
                 drop(credit);
             }
-            if let Some(completion) = publisher.poll() {
+            if let Some(completion) = publisher.poll(&mut self.restarts) {
                 let periodic = completion.periodic;
                 self.complete(completion);
                 if periodic {
