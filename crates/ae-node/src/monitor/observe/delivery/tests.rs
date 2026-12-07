@@ -215,6 +215,36 @@ fn finish(
     delivery.resume(view, block, seen, public(), || Ok(100_000), |_| Ok(()), out)
 }
 
+fn is_watcher_effect(effect: &calculations::Effect) -> bool {
+    matches!(
+        effect,
+        calculations::Effect::Metric(
+            "block.propagation_time.key"
+                | "block.propagation_time.micro"
+                | "chain.top.difficulty"
+                | "block.time_since_prev.key"
+                | "block.time_since_prev.micro",
+            _
+        )
+    )
+}
+fn lane_effects(out: &Output, watcher: bool) -> Vec<&calculations::Effect> {
+    out.effects
+        .iter()
+        .filter(|effect| is_watcher_effect(effect) == watcher)
+        .collect()
+}
+fn same_lane_effects(actual: &Output, baseline: &Output) {
+    // Native independent workers have no global completion-order guarantee.
+    // Compare exact ordered effects within each lane, not a sorted multiset.
+    for watcher in [true, false] {
+        assert_eq!(
+            lane_effects(actual, watcher),
+            lane_effects(baseline, watcher)
+        );
+    }
+}
+
 #[test]
 fn repository_read_retry_preserves_top_metric_prefix_once() {
     let (view, blocks) = fixture();
@@ -222,6 +252,16 @@ fn repository_read_retry_preserves_top_metric_prefix_once() {
     let hash = block.hash().unwrap();
     let mut delivery = Delivery::new(12, hash, 10, 11);
     let mut out = Output::default();
+    let (expired, ttl) = native_queued(1);
+    out.queue.insert(1, expired, ttl);
+    let Block::Micro(micro) = &blocks["micro1"] else {
+        unreachable!()
+    };
+    let confirmed = micro.transactions[0].hash();
+    let ae_tx::TransactionLeaf::Spend(spend) = micro.transactions[0].transaction().leaf() else {
+        unreachable!()
+    };
+    out.queue.insert(1, confirmed, spend.ttl().clone());
     let mut seen = vec![];
     let mut arm = true;
     let result = delivery.resume(
@@ -243,14 +283,25 @@ fn repository_read_retry_preserves_top_metric_prefix_once() {
     assert_eq!(result, Err(Error::Data("monitor chain query")));
     assert_eq!(delivery.progress.stage, Stage::PreviousTime);
     assert_eq!(*view.source().failures.lock().unwrap(), 1);
-    assert_eq!(out.effects.len(), 2); // propagation, difficulty
+    assert_eq!(delivery.progress.watcher_stage, Stage::PreviousTime);
+    assert_eq!(delivery.progress.on_chain_stage, Stage::Complete);
+    assert_eq!(
+        (out.generations, out.expired, out.confirmed, out.queue.len()),
+        (1, 1, 1, 0)
+    );
+    assert_eq!(
+        out.effects.iter().filter(|e| is_watcher_effect(e)).count(),
+        2
+    );
+    let prefix = out.effects.len();
     view.source()
         .fail_once(repo::key(repo::KEYS, 10u64.to_be_bytes()));
     assert_eq!(
         finish(&mut delivery, &view, block, &mut seen, &mut out),
         Err(Error::Data("monitor chain query"))
     );
-    assert_eq!(out.effects.len(), 2);
+    assert_eq!(out.effects.len(), prefix);
+    assert_eq!((out.generations, out.expired, out.confirmed), (1, 1, 1));
     assert_eq!(*view.source().failures.lock().unwrap(), 2);
     finish(&mut delivery, &view, block, &mut seen, &mut out).unwrap();
     let mut baseline = Output::default();
@@ -262,7 +313,7 @@ fn repository_read_retry_preserves_top_metric_prefix_once() {
         &mut baseline,
     )
     .unwrap();
-    assert_eq!(out.effects, baseline.effects);
+    same_lane_effects(&out, &baseline);
     assert_eq!(out.generations, 1);
     assert_eq!(delivery.progress.stage, Stage::Complete);
 }
@@ -384,13 +435,32 @@ fn clock_failure_after_block_callback_does_not_repeat_fork_effects() {
     assert_eq!(delivery.progress.stage, Stage::TopMetrics);
     assert!(seen.is_empty());
     assert_eq!(
-        out.effects,
-        vec![
+        &out.effects[..2],
+        &[
             calculations::Effect::Metric("forks.micro.count", 1.into()),
             calculations::Effect::Metric("forks.micro.height", 1.into())
         ]
     );
+    assert_eq!(delivery.progress.on_chain_stage, Stage::Complete);
+    assert_eq!(out.generations, 1);
+    assert!(!out.effects.iter().any(is_watcher_effect));
+    let prefix = out.effects.len();
+    assert_eq!(
+        delivery.resume(
+            &view,
+            block,
+            &mut seen,
+            public(),
+            || Err(Error::Data("clock")),
+            |_| Ok(()),
+            &mut out
+        ),
+        Err(Error::Data("clock"))
+    );
+    assert_eq!(out.effects.len(), prefix);
     finish(&mut delivery, &view, block, &mut seen, &mut out).unwrap();
+    assert_eq!(out.generations, 1);
+    assert_eq!(delivery.progress.watcher_stage, Stage::Complete);
     assert_eq!(
         out.effects
             .iter()
@@ -419,4 +489,121 @@ fn invalid_micro_protocol_does_not_mutate_seen_before_validation() {
         assert_eq!(delivery.progress.stage, Stage::Block);
         assert!(seen.is_empty() && out.effects.is_empty());
     }
+}
+
+#[test]
+fn pending_watcher_completes_while_generation_read_still_refuses() {
+    let (view, blocks) = fixture();
+    let block = &blocks["key11"];
+    let hash = block.hash().unwrap();
+    let mut delivery = Delivery::new(12, hash, 10, 11);
+    let mut out = Output::default();
+    let mut seen = vec![];
+    // Both callbacks fail independently in the same pass. These are genuine
+    // repository reads, armed at the existing callback boundary.
+    let refuse = |query| {
+        if matches!(query, Query::PreviousTime | Query::Generation(10)) {
+            view.source()
+                .fail_once(repo::key(repo::KEYS, 10u64.to_be_bytes()));
+        }
+        Ok(())
+    };
+    assert_eq!(
+        delivery.resume(
+            &view,
+            block,
+            &mut seen,
+            public(),
+            || Ok(100_000),
+            refuse,
+            &mut out
+        ),
+        Err(Error::Data("monitor chain query"))
+    );
+    assert_eq!(*view.source().failures.lock().unwrap(), 2);
+    assert_eq!(delivery.progress.watcher_stage, Stage::PreviousTime);
+    assert_eq!(delivery.progress.on_chain_stage, Stage::Generation(10));
+    assert_eq!(out.generations, 0);
+    // Only the generation read remains unavailable; watcher must finish now.
+    assert_eq!(
+        delivery.resume(
+            &view,
+            block,
+            &mut seen,
+            public(),
+            || Ok(100_000),
+            |query| {
+                if query == Query::Generation(10) {
+                    view.source()
+                        .fail_once(repo::key(repo::KEYS, 10u64.to_be_bytes()));
+                }
+                Ok(())
+            },
+            &mut out
+        ),
+        Err(Error::Data("monitor chain query"))
+    );
+    assert_eq!(*view.source().failures.lock().unwrap(), 3);
+    assert_eq!(delivery.progress.watcher_stage, Stage::Complete);
+    assert_eq!(delivery.progress.stage, Stage::Generation(10));
+    assert_eq!(
+        out.effects.iter().filter(|e| is_watcher_effect(e)).count(),
+        3
+    );
+    assert_eq!(out.generations, 0);
+    finish(&mut delivery, &view, block, &mut seen, &mut out).unwrap();
+    let mut baseline = Output::default();
+    finish(
+        &mut Delivery::new(12, hash, 10, 11),
+        &view,
+        block,
+        &mut vec![],
+        &mut baseline,
+    )
+    .unwrap();
+    same_lane_effects(&out, &baseline);
+    assert_eq!(out.generations, 1);
+    assert_eq!(delivery.progress.stage, Stage::Complete);
+}
+
+#[test]
+fn watcher_progress_marks_partial_delivery_when_block_read_refuses() {
+    let (view, blocks) = fixture();
+    let block = &blocks["key11"];
+    let hash = block.hash().unwrap();
+    let mut delivery = Delivery::new(12, hash, 10, 11);
+    let fork = blocks["micro_fork"].hash().unwrap();
+    let mut seen = vec![fork];
+    let mut out = Output::default();
+    // The on_chain fork lookup fails before any of its effects. The watcher
+    // has its own successful reads; neither success erases the other's work.
+    view.source()
+        .fail_once(repo::key(repo::KEYS, 10u64.to_be_bytes()));
+    assert_eq!(
+        finish(&mut delivery, &view, block, &mut seen, &mut out),
+        Err(Error::Data("monitor chain query"))
+    );
+    assert_eq!(*view.source().failures.lock().unwrap(), 1);
+    assert_eq!(delivery.progress.stage, Stage::Block);
+    assert_eq!(delivery.progress.on_chain_stage, Stage::Block);
+    assert_eq!(delivery.progress.watcher_stage, Stage::Complete);
+    assert!(delivery.started());
+    assert_eq!(seen, [fork]);
+    assert_eq!(out.generations, 0);
+    assert_eq!(out.effects.len(), 3);
+    assert!(out.effects.iter().all(is_watcher_effect));
+    finish(&mut delivery, &view, block, &mut seen, &mut out).unwrap();
+    let mut baseline = Output::default();
+    finish(
+        &mut Delivery::new(12, hash, 10, 11),
+        &view,
+        block,
+        &mut vec![fork],
+        &mut baseline,
+    )
+    .unwrap();
+    same_lane_effects(&out, &baseline);
+    assert_eq!(out.generations, 1);
+    assert_eq!(delivery.progress.stage, Stage::Complete);
+    assert!(seen.is_empty());
 }

@@ -216,19 +216,34 @@ async fn pending_query_phase_crosses_reload_without_reemitting_completed_prefix(
         monitor.status().observation.unwrap().stage,
         ObservationStage::PreviousTime
     );
+    assert_eq!(
+        monitor.status().observation.unwrap().on_chain_stage,
+        ObservationStage::Complete
+    );
+    assert_eq!(monitor.status().generations, 1);
     running.handle().request_shutdown();
     retry.release().unwrap();
     let current = replace(&original, &original, running).await;
     let resumed = current.handle().monitoring().unwrap();
     assert_eq!(resumed.status().continuity, Continuity::Resumed);
     assert_eq!(resumed.status().observation, None);
-    assert_eq!(resumed.status().generations, 1);
+    assert_eq!(resumed.status().generations, 0);
     assert_eq!(resumed.status().queued, 1);
     // The new registry is empty for an already completed callback, rather than
     // replaying the previous owner's sample. No slot-count interpretation.
     assert_eq!(metric_max(&current, "block.propagation_time.key"), 0.into());
     assert_eq!(metric_value(&current, "chain.top.difficulty"), 0.into());
     assert_eq!(resumed.status().expired, 0);
+    // The generation lane also completed in the old owner. No duplicate TTL
+    // or generation samples appear in the replacement's fresh registry.
+    assert_eq!(
+        metric_max(&current, "publisher.queue.ttl_expired"),
+        0.into()
+    );
+    assert_eq!(
+        metric_max(&current, "gen_stats.microblocks.total"),
+        0.into()
+    );
     stop(current).await;
 }
 
@@ -270,6 +285,11 @@ async fn retained_gap_and_partial_callback_resume_after_real_rollback_and_reload
         ObservationStage::PreviousTime
     );
     assert!(metric_max(&running, "block.propagation_time.key") > 0.into());
+    assert_eq!(
+        monitor.status().observation.unwrap().on_chain_stage,
+        ObservationStage::Complete
+    );
+    assert_eq!(monitor.status().generations, 1);
     // Place the real removed-witness event beyond a single64-event recovery
     // poll. The queue remains observer-owned while ordinary commits advance.
     blocks(&running, 65, Kind::Key).await;
@@ -299,6 +319,11 @@ async fn retained_gap_and_partial_callback_resume_after_real_rollback_and_reload
         ObservationStage::PreviousTime
     );
     assert_eq!(pending.rollback_recoveries, 0);
+    assert_eq!(pending.generations, 1);
+    assert_eq!(
+        pending.observation.unwrap().on_chain_stage,
+        ObservationStage::Complete
+    );
     assert_eq!(
         (pending.queued, pending.confirmed, pending.expired),
         (1, 0, 0)
