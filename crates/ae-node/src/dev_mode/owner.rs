@@ -45,6 +45,7 @@ impl Owner {
                     let mut engine = Engine {
                         policy: policy::Policy::new(config.settings),
                         clock: config.clock,
+                        logging: config.logging,
                         database,
                         parent: parent.clone(),
                         state: state.clone(),
@@ -183,6 +184,7 @@ struct Events {
 struct Engine {
     policy: policy::Policy,
     clock: Arc<dyn Clock>,
+    logging: Option<crate::operational_log::Handle>,
     database: Arc<Database>,
     parent: runtime::Handle,
     state: Handle,
@@ -369,6 +371,9 @@ impl Engine {
             for effect in event.effects() {
                 if let Effect::TopChanged(block) = effect {
                     self.policy.top(block.kind, self.clock.now())?;
+                    if let Some(log) = &self.logging {
+                        let _ = event_log::top(log, &self.database, block);
+                    }
                     self.state.update(|s| s.top_events += 1);
                 }
             }
@@ -386,7 +391,7 @@ impl Engine {
         }
         let batch = pool
             .client
-            .events_after(&pool.cursor, 64)
+            .events_after(&pool.cursor, event_log::BATCH)
             .map_err(|error| match error {
                 worker::events::ReadError::Lagged { missed, .. } => Error::FeedGap {
                     source: "pool",
@@ -396,6 +401,12 @@ impl Engine {
             })?;
         if batch.closed {
             return Err(Error::Closed);
+        }
+        if let Some(log) = &self.logging {
+            // Native logs the consumed hashes even when automatic emission is
+            // disabled. Admission is bounded and never waits for output I/O;
+            // its disposition cannot replay a feed or change an owned command.
+            let _ = event_log::pool(log, batch.events.iter().map(|e| e.transaction.hash()));
         }
         for event in &batch.events {
             self.state.update(|s| s.pool_events += 1);
@@ -600,6 +611,9 @@ impl Engine {
                             self.policy.auto(true);
                             response.send(Ok(Reply::Applied));
                         } else {
+                            if let Some(log) = &self.logging {
+                                let _ = event_log::existing(log, transactions.len());
+                            }
                             self.pending = Some(Intent {
                                 command: Command::Until {
                                     hashes: transactions

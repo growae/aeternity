@@ -1,6 +1,7 @@
 // Owned aedevmode application; its consensus commands remain in ae-sync.
 pub use crate::configuration::dev_mode::Settings;
 pub use crate::configuration::updates::publication::State as PublicationState;
+pub(crate) mod event_log;
 mod owner;
 mod policy;
 use ae_chain::publication::Kind;
@@ -30,13 +31,18 @@ impl Clock for SystemClock {
 pub(crate) struct Config {
     settings: Settings,
     clock: Arc<dyn Clock>,
+    logging: Option<crate::operational_log::Handle>,
 }
 impl Config {
     pub(crate) fn new(settings: Settings) -> Self {
         Self {
             settings,
             clock: Arc::new(SystemClock),
+            logging: None,
         }
+    }
+    pub(crate) fn logging(&mut self, logging: Option<crate::operational_log::Handle>) {
+        self.logging = logging;
     }
     pub(crate) fn clock(&mut self, clock: Arc<dyn Clock>) {
         self.clock = clock;

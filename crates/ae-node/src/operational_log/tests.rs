@@ -783,3 +783,9 @@ async fn accepted_metric_prefix_drains_after_policy_change_and_owned_shutdown() 
 mod synchronization;
 
 mod daily;
+
+#[path = "tests/development_events.rs"]
+mod development_events;
+
+#[path = "tests/development_progress.rs"]
+mod development_progress;

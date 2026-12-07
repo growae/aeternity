@@ -401,3 +401,6 @@ async fn operational_logging_policy_is_published_after_real_reload_and_preserved
 
 #[path = "metrics_output_tests.rs"]
 mod metrics_output;
+
+#[path = "development_logging_tests.rs"]
+mod development_logging;

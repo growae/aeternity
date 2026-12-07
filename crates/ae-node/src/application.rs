@@ -127,6 +127,12 @@ impl Prepared {
     pub fn storage(&self) -> &Storage {
         &self.storage
     }
+    pub fn configure_development_logging(
+        &mut self,
+        logging: Option<crate::operational_log::Handle>,
+    ) {
+        self.node.configure_development_logging(logging);
+    }
     pub fn configure_metrics_output(
         &mut self,
         output: Option<Box<dyn ae_sync::observe::pipeline::Log>>,

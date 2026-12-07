@@ -490,3 +490,9 @@ async fn a_small_retained_pool_gap_is_reported_without_scanning_or_resubmission(
         assert_eq!(db.view().unwrap().location(tx.hash()).unwrap(), None);
     }
 }
+
+#[path = "dev_mode/logging.rs"]
+mod logging;
+
+#[path = "dev_mode/progress.rs"]
+mod progress;

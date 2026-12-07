@@ -138,6 +138,14 @@ impl Prepared {
             });
         Ok(())
     }
+    pub fn configure_development_logging(
+        &mut self,
+        logging: Option<crate::operational_log::Handle>,
+    ) {
+        if let Some(config) = &mut self.3 {
+            config.logging(logging);
+        }
+    }
     pub(crate) fn retain_http_configuration(
         &mut self,
         client: crate::configuration::updates::Client,
