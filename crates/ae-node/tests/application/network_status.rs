@@ -12,6 +12,9 @@ async fn network_status_uses_live_configuration_and_actual_replaced_analytics_wi
             for initially in [false, true] {
                 let lab = Lab::new(kind, false);
                 let mut config = lab.config();
+                config["system"]["dev_mode"] = json!(false);
+                config["system"]["offline_mode"] = json!(true);
+                config["mining"]["strictly_follow_top"] = json!(true);
                 config["chain"]["persist"] = json!(persist);
                 config["sync"]["peer_analytics"] = json!(initially);
                 config["http"]["internal"]["debug_endpoints"] = json!(true);

@@ -371,7 +371,7 @@ async fn configured_hyperchain_disabled_modes_retain_policy_until_network_activa
     let parent = Parent::start();
     for persist in [false, true] {
         for mode in [
-            json!({"dev_mode":true}),
+            json!({"dev_mode":false,"offline_mode":true}),
             json!({"offline_mode":true}),
             json!({"maintenance_mode":true}),
         ] {

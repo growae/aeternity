@@ -20,6 +20,9 @@ fn setup(persist: bool) -> (Lab, ae_crypto::Ed25519SecretKey, Value) {
         ae_codec::api::encode(ae_codec::api::ApiType::AccountPubkey, &payer.public_key().0);
     lab.write("alloc.json", &json!({address:1_000_000_000_000_000_000u64}));
     let mut config = lab.config();
+    config["system"]["dev_mode"] = json!(false);
+    config["system"]["offline_mode"] = json!(true);
+    config["mining"]["strictly_follow_top"] = json!(true);
     config["chain"]["persist"] = json!(persist);
     config["mining"]["min_miner_gas_price"] = json!(1_000_000);
     config["http"]["endpoints"]["node_settings"] = json!(true);

@@ -10,7 +10,12 @@ async fn network_status_uses_hyperchain_analytics_and_live_cache_in_both_stores(
     for persist in [false, true] {
         for initial in [false, true] {
             for networked in [false, true] {
-                let lab = Hc::new(8, json!({"dev_mode":!networked}), &parent);
+                let mode = if networked {
+                    json!({"dev_mode":false})
+                } else {
+                    json!({"dev_mode":false,"offline_mode":true})
+                };
+                let lab = Hc::new(8, mode, &parent);
                 let (configuration, options) = application_inputs(&lab, persist);
                 let mut value = configuration.user_map().clone();
                 value["sync"]["peer_analytics"] = json!(initial);

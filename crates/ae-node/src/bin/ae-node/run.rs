@@ -4,6 +4,8 @@ use std::{
     collections::BTreeMap, ffi::OsString, future::Future, path::PathBuf, pin::Pin, time::Duration,
 };
 
+#[path = "run/logging.rs"]
+mod logging;
 #[path = "run/reload.rs"]
 mod reload;
 use reload::{Active, Transition};
@@ -14,6 +16,7 @@ struct Launch {
     cwd: PathBuf,
     environment: BTreeMap<OsString, OsString>,
     executable: PathBuf,
+    logging: std::sync::OnceLock<ae_node::operational_log::Handle>,
 }
 
 pub(super) async fn run(
@@ -85,6 +88,7 @@ async fn inner(
         cwd: std::env::current_dir()?,
         environment: std::env::vars_os().collect(),
         executable: std::env::current_exe()?,
+        logging: Default::default(),
     };
     let mut owner = control::Owner::new();
     let control = launch
@@ -93,10 +97,12 @@ async fn inner(
         .as_deref()
         .map(|p| control::Server::bind(p, owner.handle()))
         .transpose()?;
+    let mut log_owner = None;
     let result: Result<()> = async {
         loop {
             if !generation(
                 &launch,
+                &mut log_owner,
                 &mut owner,
                 control.as_ref(),
                 &mut notification,
@@ -121,19 +127,36 @@ async fn inner(
         Some(server) => server.join().await,
         None => Ok(()),
     };
+    logging::event(
+        &launch,
+        if result.is_ok() && joined.is_ok() {
+            ae_node::operational_log::Level::Info
+        } else {
+            ae_node::operational_log::Level::Error
+        },
+        "release services joined",
+    );
+    let logged = match log_owner {
+        Some(owner) => owner.shutdown().await.map(|_| ()),
+        None => Ok(()),
+    };
     #[cfg(unix)]
     if let Some(monitor) = progress.monitor {
-        let notified = monitor.finish(result.is_ok() && joined.is_ok()).await;
-        if result.is_ok() && joined.is_ok() {
+        let notified = monitor
+            .finish(result.is_ok() && joined.is_ok() && logged.is_ok())
+            .await;
+        if result.is_ok() && joined.is_ok() && logged.is_ok() {
             notified?;
         }
     }
     result?;
     joined?;
+    logged?;
     Ok(())
 }
 async fn generation<F: Future<Output = ()>>(
     launch: &Launch,
+    log_owner: &mut Option<ae_node::operational_log::Owner>,
     owner: &mut control::Owner,
     control: Option<&control::Server>,
     notification: &mut Option<ae_node::release::daemon::Notification>,
@@ -154,6 +177,12 @@ async fn generation<F: Future<Output = ()>>(
             .arguments
             .clone()
             .stage(&launch.cwd, &launch.environment, &launch.executable)?;
+    logging::prepare(launch, log_owner, &plan)?;
+    logging::event(
+        launch,
+        ae_node::operational_log::Level::Info,
+        "node generation starting",
+    );
     let prepared = plan.clone().open()?;
     let identity = prepared.configured().chain().identity().clone();
     let mut active = Active {
@@ -212,9 +241,14 @@ async fn generation<F: Future<Output = ()>>(
                     failure = Some(Box::new(error));
                 }
             } else {
+                logging::event(
+                    launch,
+                    ae_node::operational_log::Level::Info,
+                    "node generation ready",
+                );
                 loop {
                     // Terminal receipts free bounded production output capacity.
-                    while handle.try_output().is_some() {}
+                    logging::drain(launch, &handle);
                     let status = handle.status();
                     if !status.running || status.failure.is_some() {
                         break;

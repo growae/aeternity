@@ -7,10 +7,12 @@ pub mod bootstrap;
 pub mod channels;
 pub mod cli;
 pub mod configuration;
+pub mod dev_mode;
 pub mod dry_run_worker;
 pub mod http;
 pub mod hyperchain;
 pub mod monitor;
+pub mod operational_log;
 pub mod pow;
 #[cfg(unix)]
 mod private_socket;

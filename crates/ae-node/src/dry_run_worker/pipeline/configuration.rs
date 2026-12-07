@@ -61,6 +61,11 @@ impl Settings {
     ) -> Result<crate::channels::application::Owner, crate::channels::application::Error> {
         crate::channels::application::Owner::prepare(&self.snapshot.resolved())
     }
+    pub(crate) fn development_emitter(
+        &self,
+    ) -> Result<Option<crate::configuration::dev_mode::Settings>, Error> {
+        crate::configuration::dev_mode::Settings::resolve(&self.snapshot.resolved())
+    }
     pub(crate) fn monitoring(
         &self,
     ) -> Result<Option<crate::configuration::monitor::Settings>, Error> {

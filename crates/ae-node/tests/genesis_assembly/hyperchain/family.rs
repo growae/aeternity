@@ -13,6 +13,8 @@ mod beneficiary;
 mod core;
 #[path = "family/delete_transaction.rs"]
 mod delete_transaction;
+#[path = "family/development.rs"]
+mod development;
 #[cfg(unix)]
 #[path = "family/gas_price.rs"]
 mod gas_price;
@@ -58,7 +60,7 @@ async fn application_policy_reload_updates_hyperchain_in_both_modes() {
 async fn application_assembly(persist: bool, rebind: bool, policy_reload: bool) {
     use ae_node::application::Prepared;
     let parent = Parent::start();
-    let lab = Hc::new(8, json!({"dev_mode":true}), &parent);
+    let lab = Hc::new(8, json!({"dev_mode":false,"offline_mode":true}), &parent);
     let (config, options) = application_inputs(&lab, persist);
     let prepared = Prepared::load(
         &config,

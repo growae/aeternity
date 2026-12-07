@@ -66,6 +66,11 @@ async fn application_owned_failure_snapshot_survives_workers_reload_rollback_and
                 ae_codec::api::encode(ae_codec::api::ApiType::AccountPubkey, &payer.public_key().0);
             lab.write("alloc.json", &json!({account:1_000_000_000_000_000_000u64}));
             let mut config = lab.config();
+            if !normal {
+                config["system"]["dev_mode"] = json!(false);
+                config["system"]["offline_mode"] = json!(true);
+                config["mining"]["strictly_follow_top"] = json!(true);
+            }
             config["chain"]["persist"] = json!(persist);
             config["mining"]["min_miner_gas_price"] = json!(1_000_000);
             config["mempool"] = json!({"nonce_offset":100,"tx_failures":{"spend_tx":{"fallback":native["after_patch"]}}});

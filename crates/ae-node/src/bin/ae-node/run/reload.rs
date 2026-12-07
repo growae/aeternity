@@ -26,7 +26,7 @@ impl<F: Future<Output = ()>> Transition<'_, F> {
         let mut failure = None;
         loop {
             if let Some(handle) = &active {
-                while handle.try_output().is_some() {}
+                logging::drain(self.launch, handle);
                 let status = handle.status();
                 if !self.owner.is_stopping() && (!status.running || status.failure.is_some()) {
                     failure.get_or_insert("active runtime failed during reload");
@@ -82,6 +82,15 @@ impl<F: Future<Output = ()>> Transition<'_, F> {
         let exit = exit?;
         admin_result?;
         let status = exit.status();
+        logging::event(
+            self.launch,
+            if failed || status.failure.is_some() {
+                ae_node::operational_log::Level::Error
+            } else {
+                ae_node::operational_log::Level::Info
+            },
+            "node generation joined",
+        );
         emit(
             serde_json::json!({"event":"stopped","joined":status.joined,"failed":failed || status.failure.is_some()}),
         )?;
@@ -182,15 +191,37 @@ impl<F: Future<Output = ()>> Transition<'_, F> {
             Ok(candidate) => candidate,
             Err(error) => {
                 eprintln!("reload rejected: {error}");
+                logging::event(
+                    self.launch,
+                    ae_node::operational_log::Level::Warning,
+                    "reload rejected",
+                );
                 configuration.commit()?;
                 self.owner.finish_reload(control::ReloadResult::Rejected);
                 return Ok(!self.owner.is_stopping());
             }
         };
+        let log_settings = candidate.logging()?;
+        if let Err(error) = logging::check(self.launch, &log_settings) {
+            eprintln!("reload rejected: {error}");
+            logging::event(
+                self.launch,
+                ae_node::operational_log::Level::Warning,
+                "reload rejected: log root requires process restart",
+            );
+            configuration.commit()?;
+            self.owner.finish_reload(control::ReloadResult::Rejected);
+            return Ok(!self.owner.is_stopping());
+        }
         let bound = match candidate.clone().bind_reload(&storage, &configuration) {
             Ok(bound) => bound,
             Err(error) => {
                 eprintln!("reload rejected: {error}");
+                logging::event(
+                    self.launch,
+                    ae_node::operational_log::Level::Warning,
+                    "reload rejected",
+                );
                 configuration.commit()?;
                 self.owner.finish_reload(control::ReloadResult::Rejected);
                 return Ok(!self.owner.is_stopping());
@@ -220,6 +251,14 @@ impl<F: Future<Output = ()>> Transition<'_, F> {
             Ok(true) => {
                 *previous = candidate;
                 configuration.commit()?;
+                if let Some(log) = self.launch.logging.get() {
+                    log.configure(log_settings)?;
+                }
+                logging::event(
+                    self.launch,
+                    ae_node::operational_log::Level::Info,
+                    "reload applied",
+                );
                 self.owner.finish_reload(control::ReloadResult::Applied);
                 Ok(true)
             }
@@ -229,6 +268,11 @@ impl<F: Future<Output = ()>> Transition<'_, F> {
                     return Ok(false);
                 }
                 eprintln!("reload activation failed: {error}");
+                logging::event(
+                    self.launch,
+                    ae_node::operational_log::Level::Error,
+                    "reload activation failed",
+                );
                 self.stop(active, true).await?;
                 if self.owner.is_stopping() {
                     return Ok(false);
@@ -248,6 +292,11 @@ impl<F: Future<Output = ()>> Transition<'_, F> {
                     return Ok(false);
                 }
                 configuration.commit()?;
+                logging::event(
+                    self.launch,
+                    ae_node::operational_log::Level::Warning,
+                    "reload recovered previous configuration",
+                );
                 self.owner.finish_reload(control::ReloadResult::Recovered);
                 Ok(true)
             }
@@ -304,6 +353,7 @@ mod tests {
                 cwd: dir.clone(),
                 environment: Default::default(),
                 executable: dir.join("node"),
+                logging: Default::default(),
             };
             let mut owner = control::Owner::new();
             owner.ready().unwrap();

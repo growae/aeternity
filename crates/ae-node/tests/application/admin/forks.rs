@@ -4,6 +4,13 @@ use super::*;
 fn forks_cli_preserves_output_framing_and_reports_missing_selected_keys() {
     for normal in [true, false] {
         let lab = Lab::new("on_demand", normal);
+        if !normal {
+            let mut config = lab.config();
+            config["system"]["dev_mode"] = json!(false);
+            config["system"]["offline_mode"] = json!(true);
+            config["mining"]["strictly_follow_top"] = json!(true);
+            lab.write("node.json", &config);
+        }
         let directory = socket::Directory::new();
         let path = directory.path();
         let mut cmd = lab.command();

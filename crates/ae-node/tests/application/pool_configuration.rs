@@ -72,6 +72,11 @@ async fn live_pool_policy_changes_admission_expiry_reentry_and_http_without_chai
                 ae_codec::api::encode(ae_codec::api::ApiType::AccountPubkey, &payer.public_key().0);
             lab.write("alloc.json", &json!({account:1_000_000_000_000_000_000u64}));
             let mut config = lab.config();
+            if !normal {
+                config["system"]["dev_mode"] = json!(false);
+                config["system"]["offline_mode"] = json!(true);
+                config["mining"]["strictly_follow_top"] = json!(true);
+            }
             config["chain"]["persist"] = json!(persist);
             config["http"]["endpoints"]["node_settings"] = json!(true);
             lab.write("node.json", &config);
@@ -305,6 +310,9 @@ async fn pool_configuration_reload_preserves_overrides_and_recovers_one_authorit
             ae_codec::api::encode(ae_codec::api::ApiType::AccountPubkey, &payer.public_key().0);
         lab.write("alloc.json", &json!({account:1_000_000_000_000_000_000u64}));
         let mut config = lab.config();
+        config["system"]["dev_mode"] = json!(false);
+        config["system"]["offline_mode"] = json!(true);
+        config["mining"]["strictly_follow_top"] = json!(true);
         config["chain"]["persist"] = json!(persist);
         lab.write("node.json", &config);
         let original = stage(&lab).unwrap();
@@ -461,6 +469,9 @@ async fn signed_and_wide_pool_ttls_survive_live_updates_http_and_worker_replay()
             ae_codec::api::encode(ae_codec::api::ApiType::AccountPubkey, &payer.public_key().0);
         lab.write("alloc.json", &json!({address:1_000_000_000_000_000_000u64}));
         let mut config = lab.config();
+        config["system"]["dev_mode"] = json!(false);
+        config["system"]["offline_mode"] = json!(true);
+        config["mining"]["strictly_follow_top"] = json!(true);
         config["chain"]["persist"] = json!(persist);
         config["http"]["endpoints"]["node_settings"] = json!(true);
         lab.write("node.json", &config);

@@ -43,6 +43,11 @@ pub(super) async fn stop(running: application::Running) {
 #[tokio::test]
 async fn http_status_observers_settle_after_requests_and_join_on_shutdown() {
     let lab = Lab::new("on_demand", false);
+    let mut config = lab.config();
+    config["system"]["dev_mode"] = json!(false);
+    config["system"]["offline_mode"] = json!(true);
+    config["mining"]["strictly_follow_top"] = json!(true);
+    lab.write("node.json", &config);
     let mut running = stage(&lab).unwrap().open().unwrap().launch().unwrap();
     // Observers created before listener ownership is published must attach to
     // it, and cloned observers must each consume their own status updates.

@@ -28,6 +28,7 @@ pub(crate) struct Information {
     pub network: ae_protocol::NetworkProfile,
     pub channel_services: crate::channels::application::Handle,
     pub monitoring: Option<crate::monitor::Handle>,
+    pub development: Option<crate::dev_mode::Handle>,
     pub channel_registry: Arc<crate::channels::registry::Hub>,
     pub channel_authentication: Arc<crate::channels::authentication::Bound>,
     pub channel_watches: Arc<crate::channels::watch::Bound>,
@@ -112,8 +113,31 @@ pub struct Prepared(
     PreparedInner,
     Option<observe::statsd::Settings>,
     Option<crate::configuration::updates::Client>,
+    Option<crate::dev_mode::Config>,
 );
 impl Prepared {
+    // Optional application composition is explicit for embedded core runtimes.
+    // Full application assembly always calls this, including joined reload.
+    pub fn configure_development_emitter(
+        &mut self,
+    ) -> Result<(), crate::configuration::resolution::Error> {
+        self.configure_development_emitter_with_clock(Arc::new(crate::dev_mode::SystemClock))
+    }
+    pub fn configure_development_emitter_with_clock(
+        &mut self,
+        clock: Arc<dyn crate::dev_mode::Clock>,
+    ) -> Result<(), crate::configuration::resolution::Error> {
+        self.3 = self
+            .configured()
+            .dry_run()
+            .development_emitter()?
+            .map(|settings| {
+                let mut config = crate::dev_mode::Config::new(settings);
+                config.clock(clock);
+                config
+            });
+        Ok(())
+    }
     pub(crate) fn retain_http_configuration(
         &mut self,
         client: crate::configuration::updates::Client,
@@ -153,7 +177,7 @@ impl Prepared {
                     )
                 });
                 configured_pow::Prepared::try_new(open, rules, p.importer, p.snapshots)
-                    .map(|p| Self(PreparedInner::Pow(Box::new(p)), None, None))
+                    .map(|p| Self(PreparedInner::Pow(Box::new(p)), None, None, None))
                     .map_err(|f| {
                         Box::new(PrepareFailure {
                             error: PrepareError::Pow(f.error),
@@ -162,7 +186,7 @@ impl Prepared {
                     })
             }
             Family::Hyperchain => hc::Prepared::new(open, config.hyperchain)
-                .map(|p| Self(PreparedInner::Hyperchain(Box::new(p)), None, None))
+                .map(|p| Self(PreparedInner::Hyperchain(Box::new(p)), None, None, None))
                 .map_err(|f| {
                     Box::new(PrepareFailure {
                         error: PrepareError::Hyperchain(f.error),
@@ -209,6 +233,7 @@ pub enum Error {
     UnsupportedControl,
     Metrics(observe::Error),
     Monitoring(crate::monitor::Error),
+    Development(crate::dev_mode::Error),
     MonitoringConfiguration(crate::configuration::resolution::Error),
     Http(http::Error),
     ChannelCache(crate::channels::cache::Failure),
@@ -366,6 +391,7 @@ pub struct Handle {
     http_updates: Option<http::Handle>,
     channel_updates: crate::channels::application::Updates,
     notice_next: Arc<AtomicBool>,
+    development_updates: Option<crate::dev_mode::Handle>,
     pub(crate) information: Arc<Information>,
 }
 impl Handle {
@@ -396,6 +422,17 @@ impl Handle {
             Some(metrics) => metrics.apply(status),
             None => status,
         };
+        if let Some(development) = &self.information.development {
+            let development = development.status();
+            // Prepared-owner readiness does not wait for a candidate permit.
+            // Bootstrap completion is a separate post-activation status.
+            status.ready &= development.running && development.failure.is_none();
+            status.running |= development.running;
+            status.joined &= development.joined;
+            if let Some(error) = development.failure {
+                status.failure = Some(Error::Development(error));
+            }
+        }
         if let Some(monitor) = &self.information.monitoring {
             let monitoring = monitor.status();
             status.ready &= monitoring.running && monitoring.failure.is_none();
@@ -439,6 +476,9 @@ impl Handle {
     pub fn metrics(&self) -> Option<observe::statsd::Client> {
         self.metrics.as_ref().map(|m| m.client.clone())
     }
+    pub fn development_emitter(&self) -> Option<crate::dev_mode::Handle> {
+        self.information.development.clone()
+    }
     pub fn monitoring(&self) -> Option<crate::monitor::Handle> {
         self.information.monitoring.clone()
     }
@@ -477,6 +517,7 @@ impl Handle {
         tokio::select! {
             result = changed => result?,
             _ = self.channel_updates.changed() => (),
+            _ = async { self.development_updates.as_mut().expect("development updates").changed().await }, if self.development_updates.is_some() => (),
             _ = async { self.metrics.as_mut().expect("configured metrics").changed().await }, if self.metrics.is_some() => (),
             _ = async { self.http.as_mut().expect("HTTP ownership subscription").changed().await }, if self.http.as_ref().is_some_and(|slot| slot.has_changed().is_ok()) => { self.http_updates = self.http(); },
             result = async { self.http_updates.as_mut().expect("configured HTTP").changed().await }, if self.http_updates.as_ref().is_some_and(|h| !h.status().joined) => { result.map_err(Error::Http)?; },
@@ -484,6 +525,9 @@ impl Handle {
         Ok(self.status())
     }
     pub fn request_shutdown(&self) {
+        if let Some(development) = &self.information.development {
+            development.close();
+        }
         if let Some(monitor) = &self.information.monitoring {
             monitor.close();
         }
@@ -584,6 +628,14 @@ impl Handle {
         }
     }
     pub fn take_exit(&self) -> Option<Exit> {
+        if self
+            .information
+            .development
+            .as_ref()
+            .is_some_and(|owner| !owner.status().joined)
+        {
+            return None;
+        }
         if !self.information.channel_services.joined()
             || !self.information.channel_cache.finished()
             || !self.information.channel_watches.hub.finished()
@@ -624,6 +676,7 @@ enum RunningInner {
     Hyperchain(hyperchain::Running<Otp26>),
 }
 pub struct Running {
+    development_owner: Option<crate::dev_mode::Owner>,
     monitoring_owner: Option<crate::monitor::Owner>,
     channel_services_owner: crate::channels::application::Owner,
     channel_registry_owner: crate::channels::registry::Owner,
@@ -698,6 +751,7 @@ impl Running {
                 RunningInner::Hyperchain(r) => HandleInner::Hyperchain(r.handle()),
             },
             notice_next: self.notice_next.clone(),
+            development_updates: self.information.development.clone(),
             metrics: self.metrics.as_ref().map(metrics::Owner::view),
             http: Some(self.http_handle.subscribe()),
             http_updates: None,
@@ -705,6 +759,7 @@ impl Running {
         }
     }
     pub async fn wait(self) -> Result<Exit, Error> {
+        let development_owner = self.development_owner;
         let monitoring_owner = self.monitoring_owner;
         let channel_services_owner = self.channel_services_owner;
         // This guard also closes the cache if the waiting future is dropped.
@@ -730,6 +785,12 @@ impl Running {
                 .await
                 .map(|e| Exit::Hyperchain(Box::new(e)))
                 .map_err(|error| Error::Hyperchain(Box::new(error))),
+        };
+        // Command workers retire before the emitter consumes its last receipt;
+        // accepted commands retain their exact terminal reports through close.
+        let development = match development_owner {
+            Some(owner) => owner.finish().await,
+            None => Ok(()),
         };
         // The family owner has joined its pool first. A monitoring publication
         // already accepted by that pool retains its completion receipt during
@@ -757,6 +818,7 @@ impl Running {
         channel_services_owner.finish().await;
         cache.map_err(Error::ChannelCache)?;
         monitoring.map_err(Error::Monitoring)?;
+        development.map_err(Error::Development)?;
         exit.map(|inner| match http {
             Some(status) => Exit::Http {
                 inner: Box::new(inner),

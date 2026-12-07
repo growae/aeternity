@@ -1087,3 +1087,6 @@ async fn graceful_metrics_stop_keeps_routing_alive_until_queued_output_is_disabl
         b"shutdown.value:1|g\nshutdown.value:1|g\n"
     );
 }
+
+#[path = "family/dev_mode.rs"]
+mod dev_mode;

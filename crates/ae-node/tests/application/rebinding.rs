@@ -198,6 +198,9 @@ async fn retained_storage_keeps_blocks_pending_transactions_and_gas_policy_in_bo
             &json!({account.clone():1_000_000_000_000_000_000u64}),
         );
         let mut config = lab.config();
+        config["system"]["dev_mode"] = json!(false);
+        config["system"]["offline_mode"] = json!(true);
+        config["mining"]["strictly_follow_top"] = json!(true);
         config["chain"]["persist"] = json!(persist);
         lab.write("node.json", &config);
         let original = stage(&lab).unwrap();

@@ -1,0 +1,69 @@
+use super::*;
+use ae_node::operational_log::{Error, Handle, Level, Limits, Owner, Settings, Sink};
+
+pub(super) fn prepare(
+    launch: &Launch,
+    owner: &mut Option<Owner>,
+    plan: &application::Plan,
+) -> Result<()> {
+    let settings = plan.logging()?;
+    check(launch, &settings)?;
+    if let Some(log) = launch.logging.get() {
+        log.configure(settings)?;
+    } else {
+        let next = Owner::open(settings, Limits::default())?;
+        launch
+            .logging
+            .set(next.handle())
+            .map_err(|_| Error::Worker)?;
+        *owner = Some(next);
+    }
+    Ok(())
+}
+pub(super) fn check(launch: &Launch, settings: &Settings) -> std::result::Result<(), Error> {
+    if launch
+        .logging
+        .get()
+        .is_some_and(|log| log.settings().root != settings.root)
+    {
+        return Err(Error::RootChanged);
+    }
+    Ok(())
+}
+pub(super) fn event(launch: &Launch, level: Level, message: &'static str) {
+    if let Some(log) = launch.logging.get() {
+        // Record admission never waits on file/console I/O. An output failure is
+        // retained in logger status and returned by the final owned join.
+        let _ = log.record(Sink::General, level, message);
+    }
+}
+pub(super) fn drain(launch: &Launch, runtime: &ae_node::runtime::Handle) {
+    while let Some(output) = runtime.try_output() {
+        if let Some(log) = launch.logging.get() {
+            output_summary(log, &output);
+        }
+        // Releasing the actual output also releases bounded production credit.
+    }
+}
+fn output_summary(log: &Handle, output: &ae_node::runtime::Output) {
+    use ae_node::{pow, runtime};
+    let (sink, message) = match output {
+        runtime::Output::Cuckoo(value) | runtime::Output::OnDemand(value) => match value {
+            pow::Output::Stratum(_) => (Sink::Stratum, "Stratum output received"),
+            pow::Output::StratumRetired(_) => (Sink::Stratum, "Stratum generation retired"),
+            pow::Output::Production(_) => (Sink::Mining, "block production output received"),
+            pow::Output::Retired(_) => (Sink::Mining, "block production generation retired"),
+            pow::Output::Command { .. } => (Sink::Mining, "block production command completed"),
+            pow::Output::CommandsRetired { .. } => {
+                (Sink::Mining, "block production command generation retired")
+            }
+        },
+        runtime::Output::Hyperchain(_) => (Sink::Mining, "Hyperchain conductor output received"),
+        runtime::Output::HyperchainProduction(_) => {
+            (Sink::Mining, "Hyperchain production notice received")
+        }
+    };
+    // These bounded Rust summaries intentionally do not serialize arbitrary
+    // runtime/configuration bodies or promise Lager's historical text format.
+    let _ = log.record(sink, Level::Info, message);
+}

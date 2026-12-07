@@ -38,6 +38,9 @@ fn autostart(config: &mut Value) {
 fn foreground_memory_chain_advances_resets_and_preserves_an_existing_disk_chain() {
     let lab = Lab::new("on_demand", false);
     let mut config = lab.config();
+    config["system"]["dev_mode"] = json!(false);
+    config["system"]["offline_mode"] = json!(true);
+    config["mining"]["strictly_follow_top"] = json!(true);
     config["chain"]["persist"] = json!(false);
     autostart(&mut config);
     lab.write("node.json", &config);
@@ -91,6 +94,9 @@ fn foreground_memory_includes_a_funded_transaction_and_restarts_empty_after_kill
         &json!({account.clone():1_000_000_000_000_000_000u64}),
     );
     let mut config = lab.config();
+    config["system"]["dev_mode"] = json!(false);
+    config["system"]["offline_mode"] = json!(true);
+    config["mining"]["strictly_follow_top"] = json!(true);
     config["chain"]["persist"] = json!(false);
     autostart(&mut config);
     lab.write("node.json", &config);
@@ -180,6 +186,9 @@ fn foreground_memory_ignores_native_markers_and_unusable_database_paths() {
     for native in [false, true] {
         let lab = Lab::new("on_demand", false);
         let mut config = lab.config();
+        config["system"]["dev_mode"] = json!(false);
+        config["system"]["offline_mode"] = json!(true);
+        config["mining"]["strictly_follow_top"] = json!(true);
         config["chain"]["persist"] = json!(false);
         lab.write("node.json", &config);
         if native {

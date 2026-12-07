@@ -123,6 +123,27 @@ impl Prepared {
                 }));
             }
         };
+        let development_config = self.3.clone();
+        let development = match development_config
+            .clone()
+            .map(|config| {
+                crate::dev_mode::Owner::prepare(
+                    config,
+                    self.configured().chain().database().clone(),
+                    permit.clone(),
+                )
+            })
+            .transpose()
+        {
+            Ok(owner) => owner,
+            Err(error) => {
+                return Err(Box::new(StartError {
+                    error: Error::Development(error),
+                    prepared: self,
+                    settings,
+                }));
+            }
+        };
         let metrics_config = self.1.clone();
         let mut channel_services = match self.configured().dry_run().channel_services() {
             Ok(owner) => owner,
@@ -137,6 +158,7 @@ impl Prepared {
         channel_services.set_configuration(self.2.clone());
         let information = Arc::new(Information {
             monitoring: monitoring.as_ref().map(crate::monitor::Owner::handle),
+            development: development.as_ref().map(crate::dev_mode::Owner::handle),
             network: self.configured().chain().settings().profile().clone(),
             channel_services: channel_services.handle(),
             channel_registry: Arc::new(crate::channels::registry::Hub::default()),
@@ -228,6 +250,7 @@ impl Prepared {
                                 PreparedInner::Pow(Box::new(e.prepared)),
                                 metrics_config,
                                 self.2,
+                                development_config,
                             ),
                             settings: Settings::Cuckoo(s),
                         }));
@@ -244,6 +267,7 @@ impl Prepared {
                                 PreparedInner::Pow(Box::new(e.prepared)),
                                 metrics_config,
                                 self.2,
+                                development_config,
                             ),
                             settings: Settings::OnDemandAutomatic(s),
                         }));
@@ -260,6 +284,7 @@ impl Prepared {
                                 PreparedInner::Pow(Box::new(e.prepared)),
                                 metrics_config,
                                 self.2,
+                                development_config,
                             ),
                             settings: Settings::OnDemand(s),
                         }));
@@ -303,6 +328,7 @@ impl Prepared {
                                 PreparedInner::Hyperchain(Box::new(prepared)),
                                 metrics_config,
                                 self.2,
+                                development_config,
                             ),
                             settings: Settings::Hyperchain(Box::new(Hyperchain {
                                 config,
@@ -320,6 +346,7 @@ impl Prepared {
         };
         channel_services.activate();
         let mut running = Running {
+            development_owner: development,
             monitoring_owner: monitoring,
             channel_services_owner: channel_services,
             channel_registry_owner: crate::channels::registry::Owner(
@@ -344,6 +371,10 @@ impl Prepared {
             application.bind(running.handle());
         }
         running.metrics = application;
+        let development_parent = running.handle().without_http();
+        if let Some(development) = &mut running.development_owner {
+            development.bind(development_parent);
+        }
         let monitor_parent = running.handle().without_http();
         if let Some(monitor) = &mut running.monitoring_owner {
             monitor.bind(monitor_parent);

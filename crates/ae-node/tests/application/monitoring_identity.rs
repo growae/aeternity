@@ -32,6 +32,9 @@ fn lab(persist: bool, signing: bool) -> Lab {
         }),
     );
     let mut config = lab.config();
+    config["system"]["dev_mode"] = json!(false);
+    config["system"]["offline_mode"] = json!(true);
+    config["mining"]["strictly_follow_top"] = json!(true);
     config["chain"]["persist"] = json!(persist);
     config["mining"]["min_miner_gas_price"] = json!(1_000_000_000u64);
     config["monitoring"] = json!({"active":true,"publisher":{
@@ -579,3 +582,6 @@ mod activation;
 #[cfg(feature = "test-support")]
 #[path = "monitoring_identity/continuity.rs"]
 mod continuity;
+
+#[path = "monitoring_identity/cold_restart.rs"]
+mod cold_restart;

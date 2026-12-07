@@ -51,6 +51,9 @@ async fn policy_recovery_matches_native_nonzero_finalization_and_preserves_newer
         for case in fixture["scenarios"].as_array().unwrap() {
             let lab = Lab::new("on_demand", false);
             let mut config = lab.config();
+            config["system"]["dev_mode"] = json!(false);
+            config["system"]["offline_mode"] = json!(true);
+            config["mining"]["strictly_follow_top"] = json!(true);
             config["chain"]["persist"] = json!(persist);
             config["sync"]["sync_allowed_height_from_top"] = json!(3);
             config["sync"]["resist_forks_from_start"] = json!(false);

@@ -4,6 +4,9 @@ use super::*;
 fn foreground_on_demand_without_beneficiary_serves_stopped_chain_and_reopens() {
     let lab = Lab::new("on_demand", false);
     let mut cfg = lab.config();
+    cfg["system"]["dev_mode"] = json!(false);
+    cfg["system"]["offline_mode"] = json!(true);
+    cfg["mining"]["strictly_follow_top"] = json!(true);
     cfg["mining"].as_object_mut().unwrap().remove("beneficiary");
     lab.write("node.json", &cfg);
     for round in 0..2 {
@@ -37,6 +40,9 @@ fn foreground_on_demand_without_beneficiary_serves_stopped_chain_and_reopens() {
 fn foreground_on_demand_without_beneficiary_reports_autostart_failure() {
     let lab = Lab::new("on_demand", false);
     let mut cfg = lab.config();
+    cfg["system"]["dev_mode"] = json!(false);
+    cfg["system"]["offline_mode"] = json!(true);
+    cfg["mining"]["strictly_follow_top"] = json!(true);
     cfg["mining"].as_object_mut().unwrap().remove("beneficiary");
     cfg["mining"]["autostart"] = json!(true);
     lab.write("node.json", &cfg);

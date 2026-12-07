@@ -60,10 +60,12 @@ impl Plan {
         if !options.cwd.is_absolute() {
             return Err(Error::at("working directory", "absolute path required"));
         }
+        let configuration = configuration::dev_mode::suggest_beneficiary(configuration, &context)
+            .map_err(|e| Error::at("development beneficiary suggestion", e))?;
         let snapshot = configuration
             .capture(context)
             .map_err(|e| Error::at("configuration capture", e))?;
-        Self::from_snapshot(configuration.clone(), snapshot, specification, options)
+        Self::from_snapshot(configuration, snapshot, specification, options)
     }
     fn from_snapshot(
         configuration: Configuration,
@@ -74,6 +76,8 @@ impl Plan {
         let resolved = snapshot.resolved();
         options.database = options.cwd.join(&options.database);
         check_database(&resolved, &options.database)?;
+        configuration::logging::resolve(&resolved, &options.cwd)
+            .map_err(|e| Error::at("logging configuration", e))?;
         let stratum_directory = options.cwd.join(
             resolved
                 .data_directory("aestratum")
@@ -154,6 +158,14 @@ impl Plan {
     }
     pub fn configuration(&self) -> &Snapshot {
         &self.assembly.snapshot
+    }
+    pub fn logging(
+        &self,
+    ) -> Result<crate::operational_log::Settings, configuration::logging::Error> {
+        configuration::logging::resolve(
+            &self.assembly.snapshot.resolved(),
+            &self.assembly.options.cwd,
+        )
     }
     pub fn database(&self) -> &std::path::Path {
         &self.assembly.options.database
@@ -287,6 +299,10 @@ impl Assembly {
         let resolved = snapshot.resolved();
         let mut node = runtime::Prepared::new(open, options.preparation)
             .map_err(|e| Error::at("consensus preparation", e.error))?;
+        // The native dev role owns a separate aedevmode application. Lower-
+        // level runtime embeddings omit that app unless explicitly configured.
+        node.configure_development_emitter()
+            .map_err(|e| Error::at("development emitter configuration", e))?;
         // Native conductor options precede mode-specific reward-key effects.
         // Instance configuration is consumed after mode setup in settings().
         let production = production::Plan::resolve(&resolved, node.family(), stratum_enabled)?;

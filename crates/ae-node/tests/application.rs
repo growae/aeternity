@@ -608,3 +608,6 @@ mod monitoring_identity;
 mod network_status;
 #[path = "application/peer_configuration.rs"]
 mod peer_configuration;
+
+#[path = "application/dev_mode.rs"]
+mod dev_mode;
