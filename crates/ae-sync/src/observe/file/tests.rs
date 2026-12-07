@@ -96,3 +96,37 @@ fn rotation_sync_failure_keeps_current_descriptor_and_unwritten_suffix() {
     assert_eq!(fs::read(history).unwrap(), b"abc");
     assert_eq!(fs::read(path).unwrap(), b"de");
 }
+
+#[cfg(unix)]
+#[test]
+fn explicit_rotation_preserves_empty_history_sync_and_external_replacement() {
+    let dir = Directory::new();
+    let path = dir.0.join("daily.log");
+    let retired = dir.0.join("external.log");
+    let mut file = RotatingFile::open(&path, 8, 2)
+        .unwrap()
+        .with_sync_on_rotation();
+    let synced = Arc::new(Mutex::new(Vec::new()));
+    let observed = synced.clone();
+    file.synchronizer = Some(Box::new(move |actual| {
+        actual.sync_data()?;
+        observed.lock().unwrap().push(actual.metadata()?.len());
+        Ok(())
+    }));
+    file.rotate_now().unwrap();
+    assert_eq!(fs::read(dir.0.join("daily.log.1")).unwrap(), b"");
+    file.write_all(b"old").unwrap();
+    fs::rename(&path, &retired).unwrap();
+    fs::write(&path, b"operator").unwrap();
+    file.rotate_now().unwrap();
+    assert_eq!(fs::read(&retired).unwrap(), b"old");
+    assert_eq!(fs::read(dir.0.join("daily.log.1")).unwrap(), b"operator");
+    assert_eq!(fs::read(dir.0.join("daily.log.2")).unwrap(), b"");
+    assert_eq!(fs::read(&path).unwrap(), b"");
+    file.write_all(b"new").unwrap();
+    file.rotate_now().unwrap();
+    assert_eq!(fs::read(dir.0.join("daily.log.1")).unwrap(), b"new");
+    assert_eq!(fs::read(dir.0.join("daily.log.2")).unwrap(), b"operator");
+    assert!(!dir.0.join("daily.log.3").exists());
+    assert_eq!(*synced.lock().unwrap(), [0, 3, 8, 3]);
+}

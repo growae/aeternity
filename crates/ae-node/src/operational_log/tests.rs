@@ -781,3 +781,5 @@ async fn accepted_metric_prefix_drains_after_policy_change_and_owned_shutdown() 
 }
 
 mod synchronization;
+
+mod daily;

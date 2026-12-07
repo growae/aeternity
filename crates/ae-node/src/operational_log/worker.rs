@@ -6,6 +6,9 @@ pub(super) struct Outputs {
     files: BTreeMap<Sink, RotatingFile>,
     console: Box<dyn Write + Send>,
     rate: rate::Rate,
+    calendar: calendar::Daily,
+    #[cfg(test)]
+    pub(super) rotator: Option<Rotator>,
     #[cfg(test)]
     pub(super) synchronizer: Option<Synchronizer>,
 }
@@ -15,6 +18,16 @@ impl Outputs {
         limits: Limits,
         console: Box<dyn Write + Send>,
     ) -> Result<Self, Error> {
+        Self::open_with_clock(root, limits, console, Box::new(calendar::SystemClock))
+    }
+    pub(super) fn open_with_clock(
+        root: &Path,
+        limits: Limits,
+        console: Box<dyn Write + Send>,
+        clock: Box<dyn calendar::Clock>,
+    ) -> Result<Self, Error> {
+        // Fail visibly before opening output files if local time is unavailable.
+        let calendar = calendar::Daily::new(clock)?;
         std::fs::create_dir_all(root)?;
         let mut files = BTreeMap::new();
         for sink in Sink::ALL {
@@ -32,9 +45,37 @@ impl Outputs {
             files,
             console,
             rate: Default::default(),
+            calendar,
+            #[cfg(test)]
+            rotator: None,
             #[cfg(test)]
             synchronizer: None,
         })
+    }
+    fn rotate_file(&mut self, sink: Sink) -> Result<(), Error> {
+        let file = self.files.get_mut(&sink).expect("owned sink");
+        #[cfg(test)]
+        if let Some(rotate) = &mut self.rotator {
+            return rotate(sink, file).map_err(Error::from);
+        }
+        file.rotate_now().map_err(Error::from)
+    }
+    fn rotate_due(&mut self) -> Result<(), Error> {
+        if !self.calendar.due() {
+            return Ok(());
+        }
+        // The single output owner serializes the seven files with writes. Keep
+        // the first returned I/O error while attempting the other files once.
+        let mut result = Ok(());
+        for sink in Sink::ALL {
+            let rotated = self.rotate_file(sink);
+            result = result.and(rotated);
+        }
+        result?;
+        // Native samples local time again after the handled rotation. A late
+        // event rotates once, with no loop backfilling missed calendar days.
+        self.calendar.rearm()?;
+        Ok(())
     }
     fn expire(&mut self, force: bool) -> Result<(), Error> {
         self.expire_at(
@@ -165,35 +206,46 @@ pub(super) fn run(shared: Arc<Shared>, mut outputs: Outputs) {
 }
 fn process(shared: &Shared, outputs: &mut Outputs) -> Result<(), Error> {
     loop {
+        // Due calendar work wins before the next queued item, but does not
+        // interrupt an in-progress write. Eligibility is captured here: work
+        // already claimed before a concurrent close remains owned through join.
+        // Once closing is observed, drain the accepted prefix without another
+        // calendar event. No timer calculation or I/O owns this lock.
+        let accepting = { lock(&shared.state).status.accepting };
+        if accepting {
+            outputs.rotate_due()?;
+        }
+        let wait = outputs.calendar.remaining().min(Duration::from_millis(100));
         let next = {
             let mut state = lock(&shared.state);
             if state.queue.is_empty() && state.status.accepting {
                 let (next, _) = shared
                     .wake
-                    .wait_timeout(state, Duration::from_millis(100))
+                    .wait_timeout(state, wait)
                     .unwrap_or_else(|e| e.into_inner());
-                state = next;
+                drop(next);
+                None
+            } else {
+                let item = state.queue.pop_front();
+                if let Some(Queued::Record(r)) = &item {
+                    state.status.queued_bytes -= r.bytes.len();
+                }
+                state.status.queued = state.queue.len();
+                Some(item)
             }
-            let item = state.queue.pop_front();
-            if let Some(Queued::Record(r)) = &item {
-                state.status.queued_bytes -= r.bytes.len();
-            }
-            state.status.queued = state.queue.len();
-            let done = item.is_none() && !state.status.accepting;
-            (item, done)
         };
         match next {
-            (None, true) => {
+            None => outputs.expire(false)?,
+            Some(None) => {
                 outputs.expire(true)?;
                 return Ok(());
             }
-            (None, false) => outputs.expire(false)?,
-            (Some(Queued::Flush(send)), _) => {
+            Some(Some(Queued::Flush(send))) => {
                 let result = outputs.flush();
                 send.send(result.clone());
                 result?;
             }
-            (Some(Queued::Record(record)), _) => match outputs.write(&record) {
+            Some(Some(Queued::Record(record))) => match outputs.write(&record) {
                 Ok((written, limited)) => {
                     let mut state = lock(&shared.state);
                     state.status.written = state.status.written.saturating_add(u64::from(written));
@@ -212,3 +264,6 @@ fn process(shared: &Shared, outputs: &mut Outputs) -> Result<(), Error> {
 
 #[cfg(test)]
 type Synchronizer = Box<dyn FnMut(Sink, &mut RotatingFile) -> io::Result<()> + Send>;
+
+#[cfg(test)]
+type Rotator = Box<dyn FnMut(Sink, &mut RotatingFile) -> io::Result<()> + Send>;

@@ -85,6 +85,13 @@ impl RotatingFile {
         self.bytes = bytes;
         Ok(())
     }
+    // Explicit caller-owned rotation, including empty files. Reconcile an
+    // ordinary external replacement first, then use the same synchronization,
+    // strict size-history policy and one-based backup names as size rotation.
+    pub fn rotate_now(&mut self) -> io::Result<()> {
+        self.refresh()?;
+        self.rotate()
+    }
     fn backup(&self, n: usize) -> PathBuf {
         let mut path = self.path.as_os_str().to_owned();
         path.push(format!(".{n}"));

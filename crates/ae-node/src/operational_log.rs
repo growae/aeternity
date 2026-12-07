@@ -9,6 +9,7 @@ use std::{
 };
 use tokio::sync::oneshot;
 
+mod calendar;
 mod metrics;
 mod rate;
 #[cfg(test)]
@@ -146,6 +147,14 @@ impl Limits {
         Ok(self)
     }
 }
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ClockError {
+    UnixTimestamp,
+    LocalOffset,
+    LocalDateTime,
+    InvalidCivilTime,
+    Deadline,
+}
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Error {
     Limits,
@@ -155,6 +164,7 @@ pub enum Error {
     Full,
     RecordTooLarge,
     Encoding,
+    Clock(ClockError),
     Io(io::ErrorKind),
     Worker,
 }
@@ -164,6 +174,11 @@ impl fmt::Display for Error {
     }
 }
 impl std::error::Error for Error {}
+impl From<ClockError> for Error {
+    fn from(error: ClockError) -> Self {
+        Self::Clock(error)
+    }
+}
 impl From<io::Error> for Error {
     fn from(e: io::Error) -> Self {
         Self::Io(e.kind())
