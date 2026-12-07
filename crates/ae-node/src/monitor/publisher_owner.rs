@@ -110,6 +110,7 @@ impl Publisher {
         &mut self,
         periodic: bool,
         reply: Option<Reply>,
+        baselined: bool,
     ) -> Result<(), (Error, Option<Reply>)> {
         if self.busy() {
             return Err((Error::Busy, reply));
@@ -123,6 +124,21 @@ impl Publisher {
             Ok(identity) => identity,
             Err(error) => return Err((error, reply)),
         };
+        if !baselined {
+            // Preserve permit/configuration errors above and the existing
+            // ready-parent missing-key result before refusing this new job.
+            // No child, nonce read, signed candidate or pool receipt exists yet.
+            let error = if self.state.closing.load(Ordering::Acquire) {
+                Error::Closed
+            } else if let Err(error) = self.state.publication_active() {
+                error
+            } else if self.parent.status().ready && identity.secret.is_none() {
+                Error::NoSigningKey
+            } else {
+                Error::Unavailable
+            };
+            return Err((error, reply));
+        }
         let job = Arc::new(publish::Job::new(periodic, identity));
         let (child, notification) = match self.child(job.clone(), None) {
             Ok(child) => child,

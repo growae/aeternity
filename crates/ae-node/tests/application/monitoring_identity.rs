@@ -343,7 +343,21 @@ async fn blocks(
         .client
         .submit(Command::Blocks { count, kind })
         .unwrap();
-    let done = within(request.wait()).await.unwrap();
+    // Ordinary production reports retain bounded output credits. Consume them
+    // while the real command runs so a long batch can advance its producer.
+    let done = within(async {
+        let waiting = request.wait();
+        tokio::pin!(waiting);
+        loop {
+            tokio::select! {
+                result = &mut waiting => break result.unwrap(),
+                _ = tokio::time::sleep(Duration::from_millis(2)) => {
+                    while h.try_output().is_some() {}
+                }
+            }
+        }
+    })
+    .await;
     assert!(done.result.as_ref().unwrap().command.result.is_ok());
 }
 fn metric_max(running: &application::Running, suffix: &str) -> num_bigint::BigInt {
@@ -561,3 +575,7 @@ async fn repeated_start_during_single_keeps_one_due_periodic_job_without_resched
 #[cfg(feature = "test-support")]
 #[path = "monitoring_identity/activation.rs"]
 mod activation;
+
+#[cfg(feature = "test-support")]
+#[path = "monitoring_identity/continuity.rs"]
+mod continuity;

@@ -21,3 +21,7 @@ pub mod stratum;
 #[cfg(all(test, unix))]
 #[path = "../tests/common/admin_socket.rs"]
 mod test_socket;
+
+#[cfg(test)]
+#[path = "../tests/common/execution_profile.rs"]
+mod test_execution_profile;

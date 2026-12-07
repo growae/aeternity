@@ -60,6 +60,7 @@ impl Prepared {
             settings,
             outputs,
             crate::configuration::updates::publication::Permit::immediate(),
+            None,
         )
     }
     pub(crate) fn launch_with_monitor_publication<F>(
@@ -67,6 +68,7 @@ impl Prepared {
         settings: Settings,
         outputs: F,
         permit: crate::configuration::updates::publication::Permit,
+        continuity: Option<crate::monitor::continuity::Parent>,
     ) -> Result<Running, Box<StartError>>
     where
         F: FnMut() -> Result<observe::Outputs, observe::Error> + Send + 'static,
@@ -91,12 +93,23 @@ impl Prepared {
                 }));
             }
         };
+        let mut continuity = match continuity.map(|parent| parent.reserve()).transpose() {
+            Ok(reservation) => reservation,
+            Err(error) => {
+                return Err(Box::new(StartError {
+                    error: Error::Monitoring(error),
+                    prepared: self,
+                    settings,
+                }));
+            }
+        };
         let monitoring = match monitor_settings
             .map(|monitor| {
                 crate::monitor::Owner::prepare_with_publication(
                     monitor,
                     self.configured().chain().database().clone(),
                     permit.clone(),
+                    continuity.take(),
                 )
             })
             .transpose()
@@ -334,6 +347,11 @@ impl Prepared {
         let monitor_parent = running.handle().without_http();
         if let Some(monitor) = &mut running.monitoring_owner {
             monitor.bind(monitor_parent);
+        }
+        if let Some(continuity) = continuity {
+            // No monitoring thread exists. Only a successfully launched
+            // disabled runtime resets retained observation custody.
+            continuity.disabled();
         }
         Ok(running)
     }

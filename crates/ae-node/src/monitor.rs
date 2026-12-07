@@ -1,10 +1,14 @@
 // Active aemon application, aeternity fa2a6d7. ISC: repository LICENSE.
 pub use crate::configuration::updates::publication::State as PublicationState;
+pub(crate) mod continuity;
+pub use continuity::Disposition as Continuity;
 mod metrics;
 mod observe;
 pub use observe::{ObservationProgress, ObservationStage};
 mod publish;
 mod publisher_owner;
+#[cfg(all(test, feature = "test-support"))]
+mod startup_tests;
 #[cfg(feature = "test-support")]
 pub mod test_support;
 mod ttl;
@@ -36,9 +40,13 @@ pub enum Error {
     WorkerPanicked,
     RestartExhausted,
     JoinFailed,
+    UnjoinedState,
+    UncertainState,
+    UninitializedState,
 }
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Status {
+    pub continuity: Continuity,
     pub publication: PublicationState,
     pub running: bool,
     pub joined: bool,
@@ -168,14 +176,20 @@ impl Handle {
 pub(crate) struct Owner {
     handle: Handle,
     bind: Option<mpsc::Sender<runtime::Handle>>,
-    thread: Option<thread::JoinHandle<()>>,
+    thread: Option<thread::JoinHandle<continuity::Completion>>,
+    continuity: Option<continuity::Reservation>,
 }
 impl Owner {
     pub(crate) fn prepare_with_publication(
         settings: Settings,
         database: Arc<Database>,
         publication: crate::configuration::updates::publication::Permit,
+        continuity: Option<continuity::Reservation>,
     ) -> Result<Self, Error> {
+        let continuity = match continuity {
+            Some(continuity) => continuity,
+            None => continuity::Parent::default().reserve()?,
+        };
         let (commands, receiver) = mpsc::sync_channel(8);
         let (bind, parent) = mpsc::channel::<runtime::Handle>();
         let handle = Handle {
@@ -196,48 +210,82 @@ impl Owner {
             publication: Default::default(),
         };
         let worker = handle.clone();
-        let thread = thread::Builder::new()
-            .name("aemon".into())
-            .spawn(move || {
-                if let Ok(parent) = parent.recv() {
-                    let mut engine = Engine {
-                        settings: Arc::new(settings),
-                        database,
-                        parent: parent.clone(),
-                        state: worker.clone(),
-                        metrics: metrics::Metrics::default(),
-                        queue: ttl::Queue::default(),
-                        last_height: None,
-                        revision: None,
-                        seen: vec![],
-                        gap: None,
-                        delivery: None,
-                    };
-                    if std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                        engine.run(receiver)
-                    }))
-                    .is_err()
-                    {
-                        worker
-                            .status
-                            .lock()
-                            .unwrap_or_else(|e| e.into_inner())
-                            .failure = Some(Error::WorkerPanicked);
-                        // An unobserved terminal monitor failure must not leave a
-                        // configured publisher apparently healthy and running.
-                        parent.request_shutdown();
+        let (continuity, thread) = continuity.spawn(|start| {
+            thread::Builder::new().name("aemon".into()).spawn(move || {
+                let result = if let Ok(parent) = parent.recv() {
+                    match start.begin(settings.public_key) {
+                        Err(error) => {
+                            worker
+                                .status
+                                .lock()
+                                .unwrap_or_else(|e| e.into_inner())
+                                .failure = Some(error.clone());
+                            parent.request_shutdown();
+                            Err(error)
+                        }
+                        Ok((checkpoint, disposition)) => {
+                            {
+                                let mut status =
+                                    worker.status.lock().unwrap_or_else(|e| e.into_inner());
+                                status.continuity = disposition;
+                                status.queued = checkpoint.state.queue.len();
+                                status.revision = checkpoint.state.revision;
+                                status.observation =
+                                    checkpoint.state.delivery.as_ref().map(|d| d.progress);
+                                status.recovery_pending = checkpoint.state.gap.is_some();
+                            }
+                            let mut engine = Engine {
+                                settings: Arc::new(settings),
+                                database,
+                                parent: parent.clone(),
+                                state: worker.clone(),
+                                metrics: metrics::Metrics::default(),
+                                observation: checkpoint.state,
+                            };
+                            if std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                                engine.run(receiver)
+                            }))
+                            .is_err()
+                            {
+                                worker
+                                    .status
+                                    .lock()
+                                    .unwrap_or_else(|e| e.into_inner())
+                                    .failure = Some(Error::WorkerPanicked);
+                                parent.request_shutdown();
+                            }
+                            let failure = worker
+                                .status
+                                .lock()
+                                .unwrap_or_else(|e| e.into_inner())
+                                .failure
+                                .clone();
+                            match failure {
+                                Some(error) => Err(error),
+                                None => Ok(Some(continuity::Checkpoint {
+                                    key: checkpoint.key,
+                                    state: engine.observation,
+                                })),
+                            }
+                        }
                     }
-                }
+                } else {
+                    // Never bound: the untouched reservation is returned
+                    // only by the actual join owner, not by this worker.
+                    Ok(None)
+                };
                 worker.close();
                 let mut status = worker.status.lock().unwrap_or_else(|e| e.into_inner());
                 status.running = false;
                 status.publishing = false;
+                result
             })
-            .map_err(|_| Error::Unavailable)?;
+        })?;
         Ok(Self {
             handle,
             bind: Some(bind),
             thread: Some(thread),
+            continuity: Some(continuity),
         })
     }
     pub fn handle(&self) -> Handle {
@@ -253,23 +301,19 @@ impl Owner {
             return Err(Error::JoinFailed);
         };
         let handle = self.handle.clone();
-        // The blocking task retains the join and final status even if the
-        // caller drops this future after the task has started.
+        let continuity = self
+            .continuity
+            .take()
+            .expect("monitor join owns reservation");
+        // The blocking task retains both join and continuity custody even if
+        // the waiting future is dropped. No state is reusable before join.
         match tokio::task::spawn_blocking(move || {
             handle
                 .status
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
                 .joining = true;
-            let joined = thread.join();
-            let mut status = handle.status.lock().unwrap_or_else(|e| e.into_inner());
-            status.joined = true;
-            status.joining = false;
-            status.running = false;
-            if joined.is_err() {
-                status.failure = Some(Error::WorkerPanicked);
-            }
-            status.failure.clone().map_or(Ok(()), Err)
+            Self::joined(&handle, continuity, thread.join())
         })
         .await
         {
@@ -284,11 +328,40 @@ impl Owner {
             }
         }
     }
+    fn joined(
+        handle: &Handle,
+        continuity: continuity::Reservation,
+        joined: thread::Result<continuity::Completion>,
+    ) -> Result<(), Error> {
+        let result = joined.unwrap_or(Err(Error::WorkerPanicked));
+        let failure = result.as_ref().err().cloned();
+        // Actual join already completed. Publish custody before joined status,
+        // so an observer of joined=true can immediately attempt replacement.
+        continuity.joined(result);
+        {
+            let mut status = handle.status.lock().unwrap_or_else(|e| e.into_inner());
+            status.joined = true;
+            status.joining = false;
+            status.running = false;
+            if let Some(error) = failure {
+                status.failure = Some(error);
+            }
+            status.failure.clone().map_or(Ok(()), Err)
+        }
+    }
 }
 impl Drop for Owner {
     fn drop(&mut self) {
         self.handle.close();
-        self.bind.take();
+        // Failed runtime launch before binding: the thread can only be
+        // waiting for this sender. Joining restores the untouched state.
+        if self.bind.take().is_some()
+            && let (Some(thread), Some(continuity)) = (self.thread.take(), self.continuity.take())
+        {
+            let _ = Self::joined(&self.handle, continuity, thread.join());
+        }
+        // A bound unawaited owner does not claim a join. Its reservation drops
+        // as Unjoined; a later launch cannot reuse uncertain progress.
     }
 }
 struct Engine {
@@ -297,14 +370,12 @@ struct Engine {
     parent: runtime::Handle,
     state: Handle,
     metrics: metrics::Metrics,
-    queue: ttl::Queue,
-    last_height: Option<u64>,
-    revision: Option<u64>,
-    seen: Vec<Hash256>,
-    gap: Option<observe::Gap>,
-    delivery: Option<observe::Delivery>,
+    observation: continuity::State,
 }
 impl Engine {
+    fn observation_initialized(&self) -> bool {
+        self.observation.revision.is_some() && self.observation.last_height.is_some()
+    }
     fn publisher_policy(&self) -> Result<Arc<crate::configuration::monitor::Policy>, Error> {
         match &self.parent.information.configuration {
             Some(source) => source.monitoring_policy().map_err(Error::Configuration),
@@ -337,16 +408,17 @@ impl Engine {
         let result = match completion.result {
             Ok(publication) => {
                 self.metrics.value("publisher.post_tx.success", 1);
-                if let Some(size) =
-                    self.queue
-                        .insert(publication.height, publication.hash, publication.ttl)
-                {
+                if let Some(size) = self.observation.queue.insert(
+                    publication.height,
+                    publication.hash,
+                    publication.ttl,
+                ) {
                     self.metrics.value("publisher.queue.size", size);
                 }
                 let mut status = self.state.status.lock().unwrap_or_else(|e| e.into_inner());
                 status.submitted = status.submitted.saturating_add(1);
                 status.last_transaction = Some(publication.hash);
-                status.queued = self.queue.len();
+                status.queued = self.observation.queue.len();
                 Ok(publication.hash)
             }
             Err(error) => {
@@ -470,7 +542,11 @@ impl Engine {
                     }
                 }
                 if !publisher.busy() {
+                    // A fresh observer establishes its actual current cursor before
+                    // any new job can publish. Later query errors keep that cursor.
+                    let baselined = self.observation_initialized();
                     let due = ready
+                        && baselined
                         && self.state.publication_active().is_ok()
                         && publishing
                         && Instant::now() >= next;
@@ -481,10 +557,10 @@ impl Engine {
                         // selection of its peer. This does not cancel or alter
                         // an already dispatched publication or its fee retries.
                         prefer_periodic = !periodic;
-                        let attempt = if self.queue.len() >= 16_384 {
+                        let attempt = if self.observation.queue.len() >= 16_384 {
                             Err((Error::Capacity, reply))
                         } else {
-                            publisher.start(periodic, reply)
+                            publisher.start(periodic, reply, baselined)
                         };
                         if let Err((error, reply)) = attempt {
                             self.complete(publisher_owner::Completion {
@@ -510,19 +586,22 @@ impl Engine {
                 let mut status = self.state.status.lock().unwrap_or_else(|e| e.into_inner());
                 status.publishing = publishing;
                 status.publication_in_flight = publisher.busy();
-                status.queued = self.queue.len();
-                status.revision = self.revision;
-                status.observation = self.delivery.as_ref().map(|d| d.progress);
-                status.recovery_pending = self.gap.is_some();
+                status.queued = self.observation.queue.len();
+                status.revision = self.observation.revision;
+                status.observation = self.observation.delivery.as_ref().map(|d| d.progress);
+                status.recovery_pending = self.observation.gap.is_some();
                 status.metric_errors = self.metrics.errors;
             }
-            let pause =
-                if publisher.busy() || !publishing || self.state.publication_active().is_err() {
-                    Duration::from_millis(50)
-                } else {
-                    next.saturating_duration_since(Instant::now())
-                        .clamp(Duration::from_millis(1), Duration::from_millis(50))
-                };
+            let pause = if publisher.busy()
+                || !publishing
+                || !self.observation_initialized()
+                || self.state.publication_active().is_err()
+            {
+                Duration::from_millis(50)
+            } else {
+                next.saturating_duration_since(Instant::now())
+                    .clamp(Duration::from_millis(1), Duration::from_millis(50))
+            };
             match receiver.recv_timeout(pause) {
                 Ok(command) => first = Some(command),
                 Err(mpsc::RecvTimeoutError::Timeout) => (),
@@ -531,7 +610,7 @@ impl Engine {
         }
         let mut status = self.state.status.lock().unwrap_or_else(|e| e.into_inner());
         status.publication_in_flight = false;
-        status.queued = self.queue.len();
+        status.queued = self.observation.queue.len();
         status.metric_errors = self.metrics.errors;
     }
 }

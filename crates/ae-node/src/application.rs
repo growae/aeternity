@@ -134,6 +134,7 @@ impl Prepared {
                 self.settings,
                 || Ok(Default::default()),
                 self.publication.permit(),
+                Some(self.storage.monitoring()),
             )
             .map_err(|e| {
                 let phase = match &e.error {

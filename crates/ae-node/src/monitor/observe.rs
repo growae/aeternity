@@ -57,22 +57,22 @@ impl Engine {
             .and_then(|o| o.view())
             .map_err(|_| Error::Unavailable)?
             .value;
-        if self.revision.is_none() {
+        if self.observation.revision.is_none() {
             let height = top_key_height(&view)?;
-            self.revision = Some(view.status().revision);
-            self.last_height = Some(height);
+            self.observation.revision = Some(view.status().revision);
+            self.observation.last_height = Some(height);
             return Ok(());
         }
-        if self.gap.is_some() {
+        if self.observation.gap.is_some() {
             return self.recover_observation(&view);
         }
         for _ in 0..64 {
-            let revision = self.revision.expect("initialized");
+            let revision = self.observation.revision.expect("initialized");
             if revision > view.status().revision {
                 return Err(Error::Data("monitor journal revision regressed"));
             }
             if revision == view.status().revision {
-                if self.delivery.is_some() {
+                if self.observation.delivery.is_some() {
                     return Err(Error::Data("missing pending monitor journal event"));
                 }
                 break;
@@ -81,7 +81,7 @@ impl Engine {
                 .event(revision + 1)
                 .map_err(data)?
                 .ok_or(Error::Data("missing monitor journal event"))?;
-            if self.delivery.as_ref().is_some_and(|d| {
+            if self.observation.delivery.as_ref().is_some_and(|d| {
                 d.progress.revision != change.revision
                     || d.progress.block != change.new_tip
                     || change.old_tip == Some(change.new_tip)
@@ -90,7 +90,7 @@ impl Engine {
             }
             if change.old_tip != Some(change.new_tip) {
                 let Some(block) = view.block(change.new_tip).map_err(data)? else {
-                    self.gap = Some(Gap {
+                    self.observation.gap = Some(Gap {
                         before: revision,
                         hash: change.new_tip,
                         next: change.revision.checked_add(1).ok_or(Error::Capacity)?,
@@ -100,12 +100,16 @@ impl Engine {
                 };
                 self.resume_observation(&view, &block, &change)?;
             }
-            self.revision = Some(change.revision);
+            self.observation.revision = Some(change.revision);
         }
         Ok(())
     }
     fn recover_rollback(&mut self, view: &View) -> Result<(), Error> {
-        let gap = self.gap.as_mut().expect("missing block observation");
+        let gap = self
+            .observation
+            .gap
+            .as_mut()
+            .expect("missing block observation");
         let skipped = view
             .status()
             .revision
@@ -135,10 +139,10 @@ impl Engine {
                     "missing monitor block without rollback witness",
                 ))?;
                 let height = top_key_height(view)?;
-                self.revision = Some(view.status().revision);
-                self.last_height = Some(height);
-                self.seen.clear();
-                self.gap = None;
+                self.observation.revision = Some(view.status().revision);
+                self.observation.last_height = Some(height);
+                self.observation.seen.clear();
+                self.observation.gap = None;
                 let mut status = self.state.status.lock().unwrap_or_else(|e| e.into_inner());
                 status.skipped_observations = status.skipped_observations.saturating_add(skipped);
                 status.rollback_recoveries = status.rollback_recoveries.saturating_add(1);
@@ -157,29 +161,30 @@ impl Engine {
     ) -> Result<(), Error> {
         let height = block.header().common().height;
         if self
+            .observation
             .delivery
             .as_ref()
             .is_some_and(|delivery| !delivery.matches(change.revision, change.new_tip, height))
         {
             return Err(Error::Data("monitor pending event changed"));
         }
-        let delivery = self.delivery.get_or_insert_with(|| {
+        let delivery = self.observation.delivery.get_or_insert_with(|| {
             Delivery::new(
                 change.revision,
                 change.new_tip,
-                self.last_height.unwrap_or(height),
+                self.observation.last_height.unwrap_or(height),
                 height,
             )
         });
         let mut effects = Effects {
             metrics: &mut self.metrics,
-            queue: &mut self.queue,
+            queue: &mut self.observation.queue,
             state: &self.state,
         };
         delivery.resume(
             view,
             block,
-            &mut self.seen,
+            &mut self.observation.seen,
             self.settings.public_key,
             || {
                 SystemTime::now()
@@ -200,14 +205,19 @@ impl Engine {
             },
             &mut effects,
         )?;
-        self.last_height = Some(height);
-        self.delivery = None;
+        self.observation.last_height = Some(height);
+        self.observation.delivery = None;
         Ok(())
     }
     fn recover_observation(&mut self, view: &View) -> Result<(), Error> {
         let result = self.recover_rollback(view);
-        if result.is_ok() && self.gap.is_none() {
-            if self.delivery.as_ref().is_some_and(Delivery::started) {
+        if result.is_ok() && self.observation.gap.is_none() {
+            if self
+                .observation
+                .delivery
+                .as_ref()
+                .is_some_and(Delivery::started)
+            {
                 let mut status = self.state.status.lock().unwrap_or_else(|e| e.into_inner());
                 status.partially_observed_rollbacks =
                     status.partially_observed_rollbacks.saturating_add(1);
@@ -215,7 +225,7 @@ impl Engine {
             // Only the existing exact removed-witness recovery authorizes
             // abandoning a pending callback. Already applied effects are not
             // undone or replayed; the next real event starts a new delivery.
-            self.delivery = None;
+            self.observation.delivery = None;
         }
         result
     }

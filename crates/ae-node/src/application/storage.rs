@@ -13,6 +13,7 @@ struct Inner {
     configuration: configuration::updates::Owner,
     resilience: ae_sync::resilience::Parent,
     initial_pool: Arc<ae_mempool::pool::Config>,
+    monitoring: crate::monitor::continuity::Parent,
 }
 impl Storage {
     pub(super) fn new(
@@ -45,7 +46,11 @@ impl Storage {
             resilience,
             configuration,
             initial_pool,
+            monitoring: Default::default(),
         })))
+    }
+    pub(super) fn monitoring(&self) -> crate::monitor::continuity::Parent {
+        self.0.monitoring.clone()
     }
     pub(super) fn parent(&self) -> &ae_sync::resilience::Parent {
         &self.0.resilience

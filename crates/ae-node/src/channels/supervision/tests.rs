@@ -14,8 +14,7 @@ use ae_types::AccountPublicKey;
 use serde_json::json;
 use std::{path::PathBuf, sync::Arc, time::Duration};
 
-#[path = "../../../tests/common/execution_profile.rs"]
-mod profile;
+use crate::test_execution_profile as profile;
 
 pub(crate) fn native() -> serde_json::Value {
     serde_json::from_str(include_str!(

@@ -1,0 +1,523 @@
+use super::*;
+use crate::{
+    bootstrap::configured,
+    configuration::{
+        Configuration,
+        execution::Specification,
+        resolution::{Context, Directories},
+        updates::publication::{Issuer, Permit},
+    },
+};
+use ae_codec::api::{self, ApiType};
+use ae_crypto::Ed25519SecretKey;
+use ae_state::Trees;
+use ae_storage::{pool::worker, snapshots};
+use ae_sync::{
+    chain::on_demand::control::{Command as BlockCommand, Kind},
+    keys,
+};
+use ae_tx::TransactionLeaf;
+use ae_types::AccountPublicKey;
+use serde_json::json;
+use std::{
+    future::{Future, poll_fn},
+    path::PathBuf,
+    sync::atomic::AtomicU64,
+    task::Poll,
+};
+use test_support::PublicationPoint;
+
+use crate::test_execution_profile as profile;
+
+async fn within<T>(future: impl Future<Output = T>) -> T {
+    tokio::time::timeout(Duration::from_secs(20), future)
+        .await
+        .expect("bounded monitor startup test")
+}
+async fn until(mut condition: impl FnMut() -> bool) {
+    within(async {
+        while !condition() {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await;
+}
+fn signer() -> Ed25519SecretKey {
+    Ed25519SecretKey::from_seed(&[41; 32])
+}
+fn settings(autostart: bool, secret: bool) -> Settings {
+    Settings {
+        public_key: signer().public_key(),
+        secret: secret.then(|| Arc::new(signer())),
+        autostart,
+        amount: 20_000.into(),
+        fee: 100_000_000_000_000u64.into(),
+        ttl: 10.into(),
+        interval: Duration::from_secs(3600),
+    }
+}
+struct Clock(AtomicU64);
+impl ae_sync::chain::pow::generator::Clock for Clock {
+    fn unix_millis(&self) -> i128 {
+        self.0.fetch_add(1000, Ordering::Relaxed) as i128
+    }
+}
+// The parent runs the normal small on-demand workers with monitoring disabled.
+// Tests prepare the actual monitor Owner before binding so barriers are armed
+// before its first observation; no runtime launch or chain hook is necessary.
+struct Node {
+    directory: PathBuf,
+    running: Option<runtime::Running>,
+    handle: runtime::Handle,
+    database: Arc<Database>,
+}
+impl Node {
+    async fn start(persist: bool) -> Self {
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        let directory = std::env::temp_dir().join(format!(
+            "ae-monitor-baseline-{}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        ));
+        std::fs::create_dir_all(&directory).unwrap();
+        std::fs::write(
+            directory.join("alloc.json"),
+            serde_json::to_vec(&json!({
+                api::encode(ApiType::AccountPubkey, &signer().public_key().0):
+                    1_000_000_000_000_000_000u64
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        let config = Configuration::from_value(json!({
+            "fork_management":{"network_id":"ae_monitor_baseline"},
+            "system":{"dev_mode":true,"custom_prefunded_accs_file":"alloc.json"},
+            "chain":{"persist":persist,"hard_forks":{"1":0,"6":1},
+                "consensus":{"0":{"type":"on_demand"}}}
+        }))
+        .unwrap();
+        let context = Context::new(Directories {
+            home: "release".into(),
+            data: "data".into(),
+            log: "log".into(),
+        })
+        .unwrap();
+        let trees = Trees {
+            accounts: Default::default(),
+            calls: Default::default(),
+            channels: Default::default(),
+            contracts: Default::default(),
+            names: Default::default(),
+            oracles: Default::default(),
+        };
+        let open = configured::Prepared::load(
+            &config.resolve(&context).unwrap(),
+            None,
+            &directory,
+            &trees,
+            &Specification::from_value(&profile::default_value()).unwrap(),
+            Default::default(),
+            &6_000_000.into(),
+            Default::default(),
+            Default::default(),
+        )
+        .unwrap()
+        .open("chain", Default::default())
+        .unwrap();
+        let database = open.chain().database().clone();
+        let prepared = runtime::Prepared::new(open, Default::default()).unwrap();
+        let mut commands = crate::pow::Config::with_production(crate::pow::Commands::new(
+            AccountPublicKey([42; 32]),
+        ));
+        commands.workers.keys = Some(keys::Config::new(
+            directory.join("keys"),
+            b"isolated monitor fixture".to_vec(),
+        ));
+        commands.workers.admission.origins_interval = None;
+        commands.connections.network.listen = Some(std::net::SocketAddrV4::new(
+            std::net::Ipv4Addr::LOCALHOST,
+            0,
+        ));
+        commands.connections.network.startup.include_default_peers = false;
+        commands
+            .connections
+            .network
+            .registry
+            .policy
+            .maximum_outbound = 0.into();
+        commands.connections.network.registry.policy.maximum_probes = 0.into();
+        commands.poll = Duration::from_millis(2);
+        let running = prepared
+            .launch(
+                runtime::Settings::OnDemand(Box::new(runtime::OnDemand {
+                    config: commands,
+                    clock: Arc::new(Clock(AtomicU64::new(1_000_000))),
+                })),
+                || Ok(Default::default()),
+            )
+            .unwrap();
+        let mut handle = running.handle();
+        within(async {
+            while !handle.status().ready {
+                assert!(handle.status().running && handle.status().failure.is_none());
+                handle.changed().await.unwrap();
+            }
+        })
+        .await;
+        assert!(handle.monitoring().is_none());
+        Self {
+            directory,
+            running: Some(running),
+            handle,
+            database,
+        }
+    }
+    fn owner(&self, settings: Settings, permit: Permit, parent: &continuity::Parent) -> Owner {
+        Owner::prepare_with_publication(
+            settings,
+            self.database.clone(),
+            permit,
+            Some(parent.reserve().unwrap()),
+        )
+        .unwrap()
+    }
+    fn pool(&self) -> worker::Client {
+        self.handle
+            .worker_bindings()
+            .unwrap()
+            .admission
+            .current()
+            .unwrap()
+            .client
+    }
+    async fn saturate_snapshots(&self) -> Vec<ae_chain::repository::View<snapshots::Reader>> {
+        let owner = snapshots::Owner::current(&self.database).unwrap();
+        until(|| owner.live_snapshots() == 0).await;
+        let readers = (0..snapshots::Config::default().maximum_snapshots)
+            .map(|_| owner.view().unwrap().value)
+            .collect::<Vec<_>>();
+        assert_eq!(readers.len(), 8);
+        assert_eq!(owner.live_snapshots(), 8);
+        assert!(matches!(owner.view(), Err(snapshots::Error::ResourceLimit)));
+        readers
+    }
+    async fn block(&self, kind: Kind) {
+        let request = self
+            .handle
+            .commands()
+            .unwrap()
+            .client
+            .submit(BlockCommand::Blocks { count: 1, kind })
+            .unwrap();
+        let completed = within(async {
+            let waiting = request.wait();
+            tokio::pin!(waiting);
+            loop {
+                tokio::select! {
+                    result = &mut waiting => break result.unwrap(),
+                    _ = tokio::time::sleep(Duration::from_millis(2)) => {
+                        while self.handle.try_output().is_some() {}
+                    }
+                }
+            }
+        })
+        .await;
+        assert!(completed.result.as_ref().unwrap().command.result.is_ok());
+    }
+    async fn check_spend_and_confirm(&self, monitor: &Handle, hash: Hash256) {
+        let transactions = within(self.pool().peek(10, None, None).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(transactions.len(), 1);
+        assert_eq!(transactions[0].hash(), hash);
+        let TransactionLeaf::Spend(spend) = transactions[0].transaction().leaf() else {
+            panic!("real monitor self-spend");
+        };
+        assert_eq!(spend.sender(), signer().public_key());
+        assert_eq!(spend.recipient().value, signer().public_key().0);
+        assert_eq!(spend.nonce(), &1.into());
+        assert_eq!(spend.ttl(), &10.into());
+        assert_eq!(spend.fee(), &100_000_000_000_000u64.into());
+        self.block(Kind::Key).await;
+        self.block(Kind::Micro).await;
+        self.block(Kind::Key).await;
+        let revision = self.database.view().unwrap().status().revision;
+        until(|| monitor.status().revision == Some(revision)).await;
+        assert!(
+            self.database
+                .view()
+                .unwrap()
+                .location(hash)
+                .unwrap()
+                .is_some()
+        );
+        assert_eq!(
+            (
+                monitor.status().submitted,
+                monitor.status().confirmed,
+                monitor.status().expired,
+                monitor.status().queued
+            ),
+            (1, 1, 0, 0)
+        );
+    }
+    async fn stop(mut self) {
+        let exit = within(self.running.take().unwrap().shutdown())
+            .await
+            .unwrap();
+        assert!(exit.status().joined);
+    }
+}
+impl Drop for Node {
+    fn drop(&mut self) {
+        self.handle.request_shutdown();
+        self.running.take();
+        let _ = std::fs::remove_dir_all(&self.directory);
+    }
+}
+fn no_publication(monitor: &Handle) {
+    let status = monitor.status();
+    assert_eq!(status.revision, None);
+    assert_eq!(
+        (status.submitted, status.queued, status.publication_attempts),
+        (0, 0, 0)
+    );
+    assert!(!status.publisher_running && !status.publication_in_flight);
+    assert!(status.publisher_joined);
+}
+
+#[tokio::test]
+async fn initial_snapshot_refusal_defers_periodic_until_baseline_in_both_backends() {
+    for persist in [false, true] {
+        let node = Node::start(persist).await;
+        let parent = continuity::Parent::default();
+        let mut owner = node.owner(settings(true, true), Permit::immediate(), &parent);
+        let monitor = owner.handle();
+        let mut first = monitor.observation_probe().hold_next();
+        let mut publication = monitor
+            .publication_probe()
+            .hold_next(PublicationPoint::BeforePreparation);
+        let readers = node.saturate_snapshots().await;
+        owner.bind(node.handle.clone());
+        within(first.entered()).await.unwrap();
+        let mut retry = monitor.observation_probe().hold_next();
+        first.release().unwrap();
+        within(retry.entered()).await.unwrap();
+        assert_eq!(monitor.status().last_error, Some(Error::Unavailable));
+        assert!(monitor.status().publishing);
+        no_publication(&monitor);
+        drop(readers);
+        assert!(
+            within(node.pool().peek(10, None, None).unwrap())
+                .await
+                .unwrap()
+                .is_empty()
+        );
+        retry.release().unwrap();
+        // The one-hour interval was not scheduled on a refused baseline read.
+        // Only an actual child reaching its real preparation boundary releases this.
+        within(publication.entered()).await.unwrap();
+        until(|| monitor.status().revision.is_some()).await;
+        publication.release().unwrap();
+        until(|| monitor.status().submitted == 1).await;
+        monitor.stop_publishing().unwrap();
+        until(|| !monitor.status().publishing).await;
+        let hash = monitor.status().last_transaction.unwrap();
+        node.check_spend_and_confirm(&monitor, hash).await;
+        within(owner.finish()).await.unwrap();
+        assert!(monitor.status().joined);
+        node.stop().await;
+    }
+}
+
+#[tokio::test]
+async fn initial_single_refusal_preserves_missing_key_precedence_and_never_replays() {
+    for secret in [true, false] {
+        let node = Node::start(false).await;
+        let parent = continuity::Parent::default();
+        let mut owner = node.owner(settings(false, secret), Permit::immediate(), &parent);
+        let monitor = owner.handle();
+        let mut first = monitor.observation_probe().hold_next();
+        let readers = node.saturate_snapshots().await;
+        // Poll exactly once to enqueue the real Single before binding the owner.
+        let mut single = Box::pin(monitor.single_transaction());
+        poll_fn(|cx| {
+            assert!(single.as_mut().poll(cx).is_pending());
+            Poll::Ready(())
+        })
+        .await;
+        assert_eq!(monitor.status().outstanding_commands, 1);
+        owner.bind(node.handle.clone());
+        within(first.entered()).await.unwrap();
+        let mut retry = monitor.observation_probe().hold_next();
+        first.release().unwrap();
+        within(retry.entered()).await.unwrap();
+        assert_eq!(
+            within(single).await,
+            Err(if secret {
+                Error::Unavailable
+            } else {
+                Error::NoSigningKey
+            })
+        );
+        no_publication(&monitor);
+        assert_eq!(monitor.status().outstanding_commands, 0);
+        drop(readers);
+        retry.release().unwrap();
+        until(|| monitor.status().revision.is_some()).await;
+        assert!(
+            within(node.pool().peek(10, None, None).unwrap())
+                .await
+                .unwrap()
+                .is_empty()
+        );
+        assert_eq!(monitor.status().submitted, 0);
+        if secret {
+            let hash = within(monitor.single_transaction()).await.unwrap();
+            node.check_spend_and_confirm(&monitor, hash).await;
+        } else {
+            assert_eq!(
+                within(monitor.single_transaction()).await,
+                Err(Error::NoSigningKey)
+            );
+            assert_eq!(monitor.status().submitted, 0);
+        }
+        within(owner.finish()).await.unwrap();
+        node.stop().await;
+    }
+}
+
+#[tokio::test]
+async fn initial_single_keeps_pending_ready_and_discarded_permit_errors() {
+    let node = Node::start(false).await;
+    let parent = continuity::Parent::default();
+    let issuer = Issuer::default();
+    let permit = issuer.bind().unwrap();
+    let owner = node.owner(settings(false, false), permit.clone(), &parent);
+    let monitor = owner.handle();
+    assert_eq!(
+        within(monitor.single_transaction()).await,
+        Err(Error::Unavailable)
+    );
+    issuer.ready(&permit).unwrap();
+    assert_eq!(monitor.status().publication, PublicationState::Ready);
+    assert_eq!(
+        within(monitor.single_transaction()).await,
+        Err(Error::Unavailable)
+    );
+    issuer.discard();
+    assert_eq!(
+        within(monitor.single_transaction()).await,
+        Err(Error::Closed)
+    );
+    assert_eq!(monitor.status().outstanding_commands, 0);
+    no_publication(&monitor);
+    within(owner.finish()).await.unwrap();
+    assert!(monitor.status().joined);
+    drop(parent.reserve().unwrap());
+    node.stop().await;
+}
+
+#[tokio::test]
+async fn closing_before_first_baseline_joins_an_empty_reusable_capsule() {
+    let node = Node::start(false).await;
+    let parent = continuity::Parent::default();
+    let mut owner = node.owner(settings(true, true), Permit::immediate(), &parent);
+    let monitor = owner.handle();
+    let mut first = monitor.observation_probe().hold_next();
+    let readers = node.saturate_snapshots().await;
+    owner.bind(node.handle.clone());
+    within(first.entered()).await.unwrap();
+    let mut retry = monitor.observation_probe().hold_next();
+    first.release().unwrap();
+    within(retry.entered()).await.unwrap();
+    no_publication(&monitor);
+    monitor.close();
+    drop(readers);
+    retry.release().unwrap();
+    within(owner.finish()).await.unwrap();
+    assert!(monitor.status().joined);
+    assert_eq!(monitor.status().queued, 0);
+    assert_eq!(monitor.status().revision, None);
+    // No invented checkpoint and no uninitialized queued hash to park.
+    drop(parent.reserve().unwrap());
+    node.stop().await;
+}
+
+#[tokio::test]
+async fn later_observation_read_refusal_keeps_dispatch_and_owned_receipt_live() {
+    let node = Node::start(false).await;
+    let parent = continuity::Parent::default();
+    let mut owner = node.owner(settings(false, true), Permit::immediate(), &parent);
+    let monitor = owner.handle();
+    owner.bind(node.handle.clone());
+    until(|| monitor.status().revision.is_some()).await;
+    let baseline = monitor.status().revision;
+    let mut first = monitor.observation_probe().hold_next();
+    within(first.entered()).await.unwrap();
+    let readers = node.saturate_snapshots().await;
+    let mut single = Box::pin(monitor.single_transaction());
+    poll_fn(|cx| {
+        assert!(single.as_mut().poll(cx).is_pending());
+        Poll::Ready(())
+    })
+    .await;
+    let mut second = monitor.observation_probe().hold_next();
+    first.release().unwrap();
+    within(second.entered()).await.unwrap();
+    // This iteration has consumed the Single. Its next read still really fails,
+    // but the already-established baseline must allow the new publisher child.
+    let mut third = monitor.observation_probe().hold_next();
+    let mut preparing = monitor
+        .publication_probe()
+        .hold_next(PublicationPoint::BeforePreparation);
+    second.release().unwrap();
+    within(preparing.entered()).await.unwrap();
+    within(third.entered()).await.unwrap();
+    assert_eq!(monitor.status().revision, baseline);
+    assert_eq!(monitor.status().last_error, Some(Error::Unavailable));
+    assert!(monitor.status().publication_in_flight);
+    drop(readers);
+    let mut receipt = monitor
+        .publication_probe()
+        .hold_next(PublicationPoint::BeforeReceipt);
+    preparing.release().unwrap();
+    within(receipt.entered()).await.unwrap();
+    assert_eq!(monitor.status().publication_attempts, 1);
+    // One real ticket remains owned while observation recovers. No transaction
+    // is mined before completion in this test; late confirmation ordering is separate.
+    third.release().unwrap();
+    receipt.release().unwrap();
+    let hash = within(single).await.unwrap();
+    assert_eq!(monitor.status().publication_attempts, 1);
+    node.check_spend_and_confirm(&monitor, hash).await;
+    within(owner.finish()).await.unwrap();
+    assert!(monitor.status().publisher_joined && monitor.status().joined);
+    node.stop().await;
+}
+
+#[tokio::test]
+async fn closing_during_first_observation_keeps_queued_single_closed_precedence() {
+    let node = Node::start(false).await;
+    let parent = continuity::Parent::default();
+    let mut owner = node.owner(settings(false, false), Permit::immediate(), &parent);
+    let monitor = owner.handle();
+    let mut observation = monitor.observation_probe().hold_next();
+    let mut single = Box::pin(monitor.single_transaction());
+    poll_fn(|cx| {
+        assert!(single.as_mut().poll(cx).is_pending());
+        Poll::Ready(())
+    })
+    .await;
+    owner.bind(node.handle.clone());
+    within(observation.entered()).await.unwrap();
+    assert!(node.handle.status().ready);
+    monitor.close();
+    observation.release().unwrap();
+    assert_eq!(within(single).await, Err(Error::Closed));
+    within(owner.finish()).await.unwrap();
+    no_publication(&monitor);
+    assert!(monitor.status().joined);
+    assert_eq!(monitor.status().outstanding_commands, 0);
+    node.stop().await;
+}
