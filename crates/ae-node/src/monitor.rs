@@ -517,6 +517,31 @@ impl Engine {
             crate::configuration::resolution::Error::Field("monitoring_publisher_interval"),
         ))
     }
+    fn poll_statistics(&mut self) {
+        self.statistics
+            .retain(|query| self.observation.window.accepts_statistics(query));
+        self.statistics.poll(&mut self.restarts, Instant::now);
+        if let Some((query, error)) = self.statistics.take_error()
+            && self
+                .observation
+                .window
+                .statistics_error(query, error.clone())
+        {
+            self.record(error);
+        }
+        if let Some(error) = self.statistics.take_notice() {
+            self.record(error);
+        }
+        if let Some(error) = self.statistics.failure().cloned() {
+            self.state
+                .status
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .failure = Some(error);
+            self.state.close();
+            self.parent.request_shutdown();
+        }
+    }
     fn run(&mut self, receiver: mpsc::Receiver<Command>) {
         use std::collections::VecDeque;
         let mut publishing = self.settings.autostart;
@@ -531,6 +556,7 @@ impl Engine {
         let mut pending = VecDeque::<publisher_owner::Reply>::new();
         let mut first = None;
         loop {
+            self.poll_statistics();
             // At most eight commands, including parked replies, exist. Drain
             // controls every tick so Stop is not blocked behind a publication.
             for _ in 0..8 {
@@ -582,7 +608,7 @@ impl Engine {
                 for reply in pending.drain(..) {
                     let _ = reply.sender.send(Err(Error::Closed));
                 }
-                if !publisher.busy() {
+                if !publisher.busy() && self.statistics.joined() {
                     break;
                 }
             } else {

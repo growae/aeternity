@@ -3,7 +3,7 @@ use super::{
     delivery::{Delivery, Effects, Progress, Query, Subscriber},
     top_key_height,
 };
-use crate::monitor::statistics_owner::Acquisition;
+use crate::monitor::statistics_owner::{Acquisition, Query as StatisticsQuery};
 use ae_chain::repository as repo;
 use ae_types::{AccountPublicKey, Hash256};
 use std::collections::VecDeque;
@@ -204,6 +204,25 @@ impl Window {
     pub(in crate::monitor) fn recovering(&self) -> bool {
         self.gap.is_some() || self.entries.iter().any(|e| e.gap.is_some())
     }
+    pub(in crate::monitor) fn accepts_statistics(&self, query: StatisticsQuery) -> bool {
+        self.entries.iter().any(|e| {
+            e.removed.is_none()
+                && e.delivery
+                    .as_ref()
+                    .is_some_and(|d| d.accepts_statistics(query))
+        })
+    }
+    pub(in crate::monitor) fn statistics_error(
+        &mut self,
+        query: StatisticsQuery,
+        error: Error,
+    ) -> bool {
+        if !self.accepts_statistics(query) {
+            return false;
+        }
+        self.errors[3] = Some(error);
+        true
+    }
     fn frontier(&self, lane: Subscriber) -> Option<usize> {
         self.entries.iter().position(|e| !e.settled(lane))
     }
@@ -267,10 +286,12 @@ impl Window {
         effects: &mut impl Effects,
         statistics: &mut impl Acquisition<S>,
         blocked: &mut [bool; 5],
+        statistics_pending: &mut bool,
         remaining: usize,
     ) {
         let index = self.frontier(lane).expect("eligible frontier");
-        let paired = remaining >= 2
+        let paired = statistics.can_share()
+            && remaining >= 2
             && lane != Subscriber::Watcher
             && !blocked[1]
             && !blocked[3]
@@ -331,12 +352,18 @@ impl Window {
             statistics,
         );
         debug_assert_eq!(step.units, step.attempted.iter().filter(|b| **b).count());
+        blocked[3] |= step.pending;
+        *statistics_pending |= step.pending;
         for (i, error) in step.errors.into_iter().enumerate() {
             if step.attempted[i] {
                 self.units[i + 1] += 1;
                 self.used[i] = Some(view.status().revision);
                 blocked[i + 1] |= error.is_some();
-                self.errors[i + 1] = error;
+                // Pending has no new result: retain the last observable error
+                // without reporting it again or treating it as success.
+                if i != 2 || !step.pending {
+                    self.errors[i + 1] = error;
+                }
             }
         }
     }
@@ -530,6 +557,7 @@ impl Window {
             return out;
         }
         let mut blocked = [false; 5];
+        let mut statistics_pending = false;
         let mut idle = 0;
         while self.units.iter().sum::<usize>() < budget && idle < 5 {
             let turn = self.turn;
@@ -571,6 +599,7 @@ impl Window {
                     effects,
                     statistics,
                     &mut blocked,
+                    &mut statistics_pending,
                     budget - self.units.iter().sum::<usize>(),
                 ),
                 4 => {
@@ -581,7 +610,14 @@ impl Window {
                 _ => unreachable!(),
             }
             self.retire(revision, height);
+            statistics.retain(|query| self.accepts_statistics(query));
+            // A child now owns this Reader. No later operation in this poll
+            // may enqueue behind its backend read; next tick captures a new view.
+            if statistics.yielded() {
+                break;
+            }
         }
+        statistics.retain(|query| self.accepts_statistics(query));
         self.work = if !self.entries.is_empty()
             || self.recovering()
             || self
@@ -596,7 +632,7 @@ impl Window {
         // Preserve the former block/watcher/generation preference for reporting,
         // while no returned error stopped another eligible subscriber's work.
         out.error = [1, 2, 3, 0, 4].into_iter().find_map(|i| {
-            if blocked[i] {
+            if blocked[i] && !(i == 3 && statistics_pending) {
                 self.errors[i].clone()
             } else {
                 None

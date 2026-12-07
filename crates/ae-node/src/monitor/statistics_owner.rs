@@ -17,6 +17,7 @@ use std::{
         atomic::{AtomicBool, Ordering},
         mpsc,
     },
+    task::Poll,
     thread,
     time::Instant,
 };
@@ -30,6 +31,8 @@ pub struct Status {
     pub requests: u64,
     pub completed: u64,
     pub restarts: u64,
+    pub acquisition_snapshot: Option<u64>,
+    pub validation_snapshot: Option<u64>,
 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Generation {
@@ -88,7 +91,17 @@ pub(super) trait Acquisition<S: repo::Read> {
         view: &repo::View<S>,
         query: Query,
         shared: Option<Vec<MicroBlock>>,
-    ) -> Result<calculations::Counts, Error>;
+    ) -> Poll<Result<calculations::Counts, Error>>;
+    fn can_share(&self) -> bool {
+        true
+    }
+    fn new_attempt(&self) -> bool {
+        true
+    }
+    fn yielded(&self) -> bool {
+        false
+    }
+    fn retain(&mut self, _accepts: impl Fn(Query) -> bool) {}
 }
 #[cfg(test)]
 pub(super) struct Inline;
@@ -99,9 +112,12 @@ impl<S: repo::Read> Acquisition<S> for Inline {
         view: &repo::View<S>,
         query: Query,
         shared: Option<Vec<MicroBlock>>,
-    ) -> Result<calculations::Counts, Error> {
-        let micros = shared.map_or_else(|| query.generation.read(view), Ok)?;
-        Ok(calculations::Counts::of(&micros, query.public_key))
+    ) -> Poll<Result<calculations::Counts, Error>> {
+        Poll::Ready(
+            shared
+                .map_or_else(|| query.generation.read(view), Ok)
+                .map(|micros| calculations::Counts::of(&micros, query.public_key)),
+        )
     }
 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -112,30 +128,76 @@ struct Identity {
     snapshot_revision: u64,
     query: Query,
 }
-enum Input<S> {
-    Shared(Vec<MicroBlock>),
-    Read(Box<repo::View<S>>),
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Witness {
+    Pow {
+        key: Hash256,
+        closing: Hash256,
+    },
+    Pos {
+        event: Hash256,
+        previous: Option<Hash256>,
+    },
+}
+impl Witness {
+    fn read<S: repo::Read>(view: &repo::View<S>, query: Query) -> Result<Self, Error> {
+        match query.generation {
+            Generation::Pow(height) => {
+                let key = view
+                    .canonical_key(height)
+                    .map_err(data)?
+                    .ok_or(Error::Data("statistics generation key"))?;
+                let next = height.checked_add(1).ok_or(Error::StatisticsProtocol)?;
+                let closing = view
+                    .canonical_key(next)
+                    .map_err(data)?
+                    .ok_or(Error::Data("statistics closing key"))?;
+                Ok(Self::Pow { key, closing })
+            }
+            Generation::Pos(previous) => Ok(Self::Pos {
+                event: query.event,
+                previous,
+            }),
+        }
+    }
+}
+struct Input<S> {
+    view: Box<repo::View<S>>,
+    shared: Option<Vec<MicroBlock>>,
 }
 struct Request<S> {
     identity: Identity,
     input: Input<S>,
 }
+struct Acquired {
+    counts: calculations::Counts,
+    witness: Witness,
+}
 struct Reply {
     identity: Identity,
-    result: Result<calculations::Counts, Error>,
+    result: Result<Acquired, Error>,
+}
+struct Active {
+    identity: Identity,
+    result: Option<Result<Acquired, Error>>,
+    obsolete: bool,
 }
 struct Child<S> {
-    sender: mpsc::SyncSender<Request<S>>,
+    sender: Option<mpsc::SyncSender<Request<S>>>,
     replies: mpsc::Receiver<Reply>,
     thread: thread::JoinHandle<()>,
 }
 pub(super) struct Owner<S> {
     child: Option<Child<S>>,
+    active: Option<Active>,
     closing: Arc<AtomicBool>,
     admission_gate: Arc<Mutex<()>>,
     status: Status,
     observed: Arc<Mutex<Status>>,
     failure: Option<Error>,
+    notice: Option<Error>,
+    deferred: bool,
+    dispatched: bool,
     #[cfg(feature = "test-support")]
     probe: super::test_support::StatisticsProbe,
 }
@@ -148,14 +210,18 @@ impl<S> Owner<S> {
     ) -> Self {
         let owner = Self {
             child: None,
+            active: None,
             closing,
             admission_gate,
-            observed,
             status: Status {
                 joined: true,
                 ..Default::default()
             },
+            observed,
             failure: None,
+            notice: None,
+            deferred: false,
+            dispatched: false,
             #[cfg(feature = "test-support")]
             probe,
         };
@@ -171,35 +237,152 @@ impl<S> Owner<S> {
     pub(super) fn failure(&self) -> Option<&Error> {
         self.failure.as_ref()
     }
-    // No timeout/detach: an in-progress backend call and its actual join can
-    // block. Closing the bounded sender cannot invent a completed request.
+    pub(super) fn take_notice(&mut self) -> Option<Error> {
+        self.notice.take()
+    }
+    pub(super) fn joined(&self) -> bool {
+        self.child.is_none() && self.active.is_none()
+    }
+    fn terminal(&mut self, error: Error) -> Error {
+        self.failure = Some(error.clone());
+        if let Some(child) = &mut self.child {
+            child.sender.take();
+        }
+        error
+    }
+    fn discard(&mut self) {
+        if let Some(active) = &mut self.active {
+            active.obsolete = true;
+            if active.result.is_some() {
+                self.active = None;
+            }
+        }
+    }
+    pub(super) fn retain(&mut self, accepts: impl Fn(Query) -> bool) {
+        if self
+            .active
+            .as_ref()
+            .is_some_and(|a| !accepts(a.identity.query))
+        {
+            self.discard();
+        }
+    }
+    pub(super) fn take_error(&mut self) -> Option<(Query, Error)> {
+        if self.closing.load(Ordering::Acquire) {
+            self.discard();
+            return None;
+        }
+        let active = self.active.as_mut()?;
+        if active.obsolete || !active.result.as_ref().is_some_and(Result::is_err) {
+            return None;
+        }
+        let active = self.active.take().expect("error slot");
+        self.deferred = true;
+        Some((
+            active.identity.query,
+            active.result.expect("ready error").err().expect("error"),
+        ))
+    }
+    // Used only after the normal loop has observed quiescence, or as a final
+    // ownership fallback. A backend that never returns cannot be forcibly joined.
     pub(super) fn finish(&mut self) {
-        if let Some(child) = self.child.take() {
-            drop(child.sender);
+        if let Some(mut child) = self.child.take() {
+            child.sender.take();
             let _ = child.thread.join();
         }
+        self.active = None;
         self.status.running = false;
         self.status.in_flight = false;
         self.status.joined = true;
         self.publish();
     }
-    fn terminal(&mut self, error: Error) -> Error {
-        self.failure = Some(error.clone());
-        error
-    }
-    fn lost(&mut self, budget: &mut RestartBudget, now: impl FnOnce() -> Instant) -> Error {
-        // The child can only read/count, including on an unknown unwind. Join
-        // precedes allowance accounting; no replacement occurs in this poll.
-        self.finish();
-        if self.closing.load(Ordering::Acquire) {
-            return Error::Closed;
+    // Called once per coordinator tick, even when no fresh snapshot is available.
+    // No blocking receive/send/join of a still-running thread is permitted here.
+    pub(super) fn poll(&mut self, budget: &mut RestartBudget, now: impl FnOnce() -> Instant) {
+        self.deferred = false;
+        self.dispatched = false;
+        let closing = self.closing.load(Ordering::Acquire);
+        if closing {
+            if let Some(child) = &mut self.child {
+                child.sender.take();
+            }
+            self.discard();
         }
-        if !budget.allow(now()) {
-            return self.terminal(Error::RestartExhausted);
+        self.receive(closing);
+        if self.child.as_ref().is_some_and(|c| c.thread.is_finished()) {
+            // The thread may have queued its final reply after the first probe.
+            self.receive(closing);
+            let mut child = self.child.take().expect("finished child");
+            child.sender.take();
+            let _ = child.thread.join();
+            self.status.running = false;
+            self.status.joined = true;
+            self.status.in_flight = false;
+            if closing {
+                self.active = None;
+            } else if self.failure.is_none() {
+                let error = if budget.allow(now()) {
+                    self.status.restarts = self.status.restarts.saturating_add(1);
+                    Error::StatisticsChildExited
+                } else {
+                    self.terminal(Error::RestartExhausted)
+                };
+                self.deferred = true;
+                match &mut self.active {
+                    Some(a) if a.obsolete => {
+                        self.active = None;
+                        self.notice = Some(error);
+                    }
+                    Some(a) if a.result.is_none() => a.result = Some(Err(error)),
+                    _ => self.notice = Some(error),
+                }
+            }
         }
-        self.status.restarts = self.status.restarts.saturating_add(1);
+        if closing && self.child.is_none() {
+            self.active = None;
+        }
         self.publish();
-        Error::StatisticsChildExited
+    }
+    fn receive(&mut self, closing: bool) {
+        let received = self.child.as_ref().map(|c| c.replies.try_recv());
+        match received {
+            Some(Ok(reply)) => {
+                if self
+                    .active
+                    .as_ref()
+                    .is_none_or(|a| a.identity != reply.identity)
+                {
+                    self.terminal(Error::StatisticsProtocol);
+                } else {
+                    self.status.completed = self.status.completed.saturating_add(1);
+                    self.status.in_flight = false;
+                    let active = self.active.as_mut().expect("matched slot");
+                    if active.obsolete || closing {
+                        self.active = None;
+                    } else {
+                        active.result = Some(reply.result);
+                    }
+                }
+            }
+            Some(Err(mpsc::TryRecvError::Disconnected)) => {
+                // Thread-local destruction may still be running. Wait for
+                // is_finished, not merely channel disconnect, before joining.
+                if let Some(child) = &mut self.child {
+                    child.sender.take();
+                }
+            }
+            Some(Err(mpsc::TryRecvError::Empty)) | None => (),
+        }
+    }
+    fn can_admit(&self) -> bool {
+        self.active.is_none()
+            && !self.deferred
+            && self.failure.is_none()
+            && !self.closing.load(Ordering::Acquire)
+            && self
+                .child
+                .as_ref()
+                .is_none_or(|c| c.sender.is_some() && !c.thread.is_finished())
     }
 }
 impl<S> Drop for Owner<S> {
@@ -227,8 +410,8 @@ impl<S: repo::Read + Send + 'static> Owner<S> {
                         return;
                     }
                     let identity = request.identity;
-                    // evaluate consumes/drops the moved bundle or cloned view before
-                    // exposing only the three scalar counts to the parent.
+                    // All inputs, including the shared Reader's final join, are
+                    // dropped before a scalar completion is exposed to the parent.
                     let result = evaluate(request.input, identity.query);
                     if reply.send(Reply { identity, result }).is_err() {
                         return;
@@ -241,7 +424,7 @@ impl<S: repo::Read + Send + 'static> Owner<S> {
             })
             .map_err(|_| self.terminal(Error::StatisticsStartFailed))?;
         self.child = Some(Child {
-            sender,
+            sender: Some(sender),
             replies,
             thread,
         });
@@ -251,36 +434,105 @@ impl<S: repo::Read + Send + 'static> Owner<S> {
         self.publish();
         Ok(())
     }
+    // Existing calculation/recovery unit tests drive a whole logical callback.
+    // This convenience is absent from production builds; the new scheduling
+    // cases exercise Adapter directly and never use this waiting bridge.
+    #[cfg(all(test, feature = "test-support"))]
     pub(super) fn query(
         &mut self,
         view: &repo::View<S>,
         query: Query,
-        shared: Option<Vec<MicroBlock>>,
+        mut shared: Option<Vec<MicroBlock>>,
         budget: &mut RestartBudget,
         now: impl FnOnce() -> Instant,
     ) -> Result<calculations::Counts, Error> {
-        // Share the monitor's close fence only through admission. Never hold it
-        // during a backend result wait, child join or restart accounting.
-        let admission_gate = self.admission_gate.clone();
-        let admission = admission_gate.lock().unwrap_or_else(|e| e.into_inner());
+        let sample = now();
+        let deadline = Instant::now() + std::time::Duration::from_secs(10);
+        loop {
+            self.poll(budget, || sample);
+            if self.closing.load(Ordering::Acquire) {
+                if self.joined() {
+                    return Err(Error::Closed);
+                }
+            } else {
+                if let Some((_, error)) = self.take_error() {
+                    return Err(error);
+                }
+                let ready = self.active.as_ref().is_some_and(|a| {
+                    a.identity.query == query && a.result.as_ref().is_some_and(Result::is_ok)
+                });
+                if !ready && let Some(error) = self.take_notice() {
+                    return Err(error);
+                }
+                if let Poll::Ready(result) = self.acquire(view, query, shared.take()) {
+                    return result;
+                }
+            }
+            assert!(
+                Instant::now() < deadline,
+                "statistics unit completion deadline"
+            );
+            std::thread::yield_now();
+        }
+    }
+
+    fn acquire(
+        &mut self,
+        view: &repo::View<S>,
+        query: Query,
+        shared: Option<Vec<MicroBlock>>,
+    ) -> Poll<Result<calculations::Counts, Error>> {
         if self.closing.load(Ordering::Acquire) {
-            return Err(Error::Closed);
+            return Poll::Ready(Err(Error::Closed));
         }
         if let Some(error) = &self.failure {
-            return Err(error.clone());
+            return Poll::Ready(Err(error.clone()));
         }
-        if self.child.as_ref().is_some_and(|c| c.thread.is_finished()) {
-            drop(admission);
-            return Err(self.lost(budget, now));
+        if let Some(active) = &self.active {
+            if active.obsolete || active.identity.query != query {
+                return Poll::Pending;
+            }
+            let Some(Ok(acquired)) = &active.result else {
+                return Poll::Pending;
+            };
+            if active.identity.source != view.source().source_id() {
+                return Poll::Ready(Err(self.terminal(Error::StatisticsProtocol)));
+            }
+            self.status.validation_snapshot = Some(view.status().revision);
+            let witness = match Witness::read(view, query) {
+                Ok(witness) => witness,
+                Err(error) => {
+                    self.publish();
+                    return Poll::Ready(Err(error));
+                }
+            };
+            if witness != acquired.witness {
+                self.active = None;
+                self.deferred = true;
+                self.publish();
+                return Poll::Pending;
+            }
+            let counts = acquired.counts;
+            self.active = None;
+            self.publish();
+            return Poll::Ready(Ok(counts));
         }
-        if self.child.is_none() {
-            self.start()?;
+        if !self.can_admit() {
+            return Poll::Pending;
         }
-        let request = self
-            .status
-            .requests
-            .checked_add(1)
-            .ok_or_else(|| self.terminal(Error::StatisticsProtocol))?;
+        let gate = self.admission_gate.clone();
+        let _admission = gate.lock().unwrap_or_else(|e| e.into_inner());
+        if self.closing.load(Ordering::Acquire) {
+            return Poll::Ready(Err(Error::Closed));
+        }
+        if self.child.is_none()
+            && let Err(error) = self.start()
+        {
+            return Poll::Ready(Err(error));
+        }
+        let Some(request) = self.status.requests.checked_add(1) else {
+            return Poll::Ready(Err(self.terminal(Error::StatisticsProtocol)));
+        };
         let identity = Identity {
             owner: self.status.generation,
             request,
@@ -288,44 +540,55 @@ impl<S: repo::Read + Send + 'static> Owner<S> {
             snapshot_revision: view.status().revision,
             query,
         };
-        let input = shared.map_or_else(|| Input::Read(Box::new(view.clone())), Input::Shared);
-        let child = self.child.as_ref().expect("started child");
-        if child.sender.send(Request { identity, input }).is_err() {
-            drop(admission);
-            return Err(self.lost(budget, now));
-        }
-        self.status.requests = request;
-        self.status.in_flight = true;
-        self.publish();
-        drop(admission);
-        let received = child.replies.recv();
-        self.status.in_flight = false;
-        let reply = match received {
-            Ok(reply) => reply,
-            Err(_) => return Err(self.lost(budget, now)),
+        let request = Request {
+            identity,
+            input: Input {
+                view: Box::new(view.clone()),
+                shared,
+            },
         };
-        if reply.identity != identity {
-            self.finish();
-            return Err(self.terminal(Error::StatisticsProtocol));
+        match self
+            .child
+            .as_ref()
+            .expect("started child")
+            .sender
+            .as_ref()
+            .expect("open sender")
+            .try_send(request)
+        {
+            Ok(()) => {
+                self.active = Some(Active {
+                    identity,
+                    result: None,
+                    obsolete: false,
+                });
+                self.status.requests = identity.request;
+                self.status.in_flight = true;
+                self.status.acquisition_snapshot = Some(identity.snapshot_revision);
+                self.dispatched = true;
+                self.publish();
+                Poll::Pending
+            }
+            Err(mpsc::TrySendError::Disconnected(_)) => {
+                self.child.as_mut().expect("child").sender.take();
+                self.deferred = true;
+                Poll::Pending
+            }
+            Err(mpsc::TrySendError::Full(_)) => {
+                Poll::Ready(Err(self.terminal(Error::StatisticsProtocol)))
+            }
         }
-        self.status.completed = self.status.completed.saturating_add(1);
-        self.publish();
-        if self.closing.load(Ordering::Acquire) {
-            return Err(Error::Closed);
-        }
-        reply.result
     }
 }
-fn evaluate<S: repo::Read>(input: Input<S>, query: Query) -> Result<calculations::Counts, Error> {
-    let micros = match input {
-        Input::Shared(micros) => micros,
-        Input::Read(view) => query.generation.read(&view)?,
-    };
-    Ok(calculations::Counts::of(&micros, query.public_key))
+fn evaluate<S: repo::Read>(input: Input<S>, query: Query) -> Result<Acquired, Error> {
+    let Input { view, shared } = input;
+    let micros = shared.map_or_else(|| query.generation.read(&view), Ok)?;
+    let witness = Witness::read(&view, query)?;
+    let counts = calculations::Counts::of(&micros, query.public_key);
+    Ok(Acquired { counts, witness })
 }
 pub(super) struct Adapter<'a, S> {
     pub owner: &'a mut Owner<S>,
-    pub budget: &'a mut RestartBudget,
 }
 impl<S: repo::Read + Send + 'static> Acquisition<S> for Adapter<'_, S> {
     fn acquire(
@@ -333,8 +596,19 @@ impl<S: repo::Read + Send + 'static> Acquisition<S> for Adapter<'_, S> {
         view: &repo::View<S>,
         query: Query,
         shared: Option<Vec<MicroBlock>>,
-    ) -> Result<calculations::Counts, Error> {
-        self.owner
-            .query(view, query, shared, self.budget, Instant::now)
+    ) -> Poll<Result<calculations::Counts, Error>> {
+        self.owner.acquire(view, query, shared)
+    }
+    fn can_share(&self) -> bool {
+        self.owner.can_admit()
+    }
+    fn new_attempt(&self) -> bool {
+        self.owner.can_admit()
+    }
+    fn yielded(&self) -> bool {
+        self.owner.dispatched
+    }
+    fn retain(&mut self, accepts: impl Fn(Query) -> bool) {
+        self.owner.retain(accepts);
     }
 }

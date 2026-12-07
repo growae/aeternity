@@ -73,7 +73,6 @@ impl Engine {
         };
         let mut statistics = super::statistics_owner::Adapter {
             owner: &mut self.statistics,
-            budget: &mut self.restarts,
         };
         let result = window.poll_with_statistics(
             &view,

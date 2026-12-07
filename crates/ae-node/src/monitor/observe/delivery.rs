@@ -5,6 +5,7 @@ use ae_chain::{block::Block, repository as repo};
 use ae_codec::headers::HeaderMode;
 use ae_types::{AccountPublicKey, Hash256};
 use num_bigint::BigInt;
+use std::task::Poll;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Stage {
@@ -51,6 +52,7 @@ pub(super) struct Step {
     pub units: usize,
     pub errors: [Option<Error>; 3],
     pub attempted: [bool; 3],
+    pub pending: bool,
 }
 impl Step {
     fn one(lane: Subscriber, result: Result<(), Error>) -> Self {
@@ -62,6 +64,7 @@ impl Step {
             units: 1,
             errors,
             attempted,
+            pending: false,
         }
     }
 }
@@ -189,6 +192,12 @@ impl Delivery {
     }
     pub(super) fn completed(&self, lane: Subscriber) -> bool {
         self.stage(lane) == Stage::Complete
+    }
+    pub(super) fn accepts_statistics(&self, query: StatisticsQuery) -> bool {
+        self.progress.revision == query.event_revision
+            && self.progress.block == query.event
+            && !self.completed(Subscriber::Statistics)
+            && self.statistics_completed == query.ordinal
     }
     pub(super) fn pair_ready(&self) -> bool {
         matches!(self.progress.on_chain_stage, Stage::Generation(_))
@@ -427,15 +436,19 @@ impl Delivery {
                 units,
                 errors: [None, None, None],
                 attempted,
+                pending: false,
             };
         }
         let mut on_chain_error = None;
         let mut statistics_error = None;
+        let mut statistics_pending = false;
         while units < max_units {
             let on_chain =
                 on_chain_ready && on_chain_error.is_none() && self.on_chain_completed < count;
-            let statistics =
-                statistics_ready && statistics_error.is_none() && self.statistics_completed < count;
+            let statistics = statistics_ready
+                && !statistics_pending
+                && statistics_error.is_none()
+                && self.statistics_completed < count;
             let ordinal = match (on_chain, statistics) {
                 (true, true) => self.on_chain_completed.min(self.statistics_completed),
                 (true, false) => self.on_chain_completed,
@@ -472,26 +485,30 @@ impl Delivery {
                 attempted[2] = true;
                 // This callback gate can refuse even a shared bundle; that is
                 // distinct from a separately attempted backend read failure.
-                match before_query(Query::StatisticsGeneration(height)).and_then(|()| {
-                    acquisition.acquire(
-                        view,
-                        StatisticsQuery {
-                            event_revision: self.progress.revision,
-                            event: self.progress.block,
-                            ordinal,
-                            generation: Generation::of(block, view.config().mode, height),
-                            public_key,
-                        },
-                        shared.take(),
-                    )
-                }) {
-                    Ok(counts) => {
+                let query = StatisticsQuery {
+                    event_revision: self.progress.revision,
+                    event: self.progress.block,
+                    ordinal,
+                    generation: Generation::of(block, view.config().mode, height),
+                    public_key,
+                };
+                let result = if acquisition.new_attempt() {
+                    match before_query(Query::StatisticsGeneration(height)) {
+                        Ok(()) => acquisition.acquire(view, query, shared.take()),
+                        Err(error) => Poll::Ready(Err(error)),
+                    }
+                } else {
+                    acquisition.acquire(view, query, None)
+                };
+                match result {
+                    Poll::Ready(Ok(counts)) => {
                         counts.emit(|effect| effects.emit(effect));
                         self.statistics_completed += 1;
                         self.progress.statistics_stage =
                             self.generation_stage(self.statistics_completed, count);
                     }
-                    Err(error) => statistics_error = Some(error),
+                    Poll::Ready(Err(error)) => statistics_error = Some(error),
+                    Poll::Pending => statistics_pending = true,
                 }
             }
             // Each failed callback stops for this resume, while its peer may
@@ -501,11 +518,15 @@ impl Delivery {
                 effects.generation_done();
                 self.acknowledged_generations += 1;
             }
+            if acquisition.yielded() {
+                break;
+            }
         }
         Step {
             units,
             errors: [on_chain_error, None, statistics_error],
             attempted,
+            pending: statistics_pending,
         }
     }
     #[cfg(test)]

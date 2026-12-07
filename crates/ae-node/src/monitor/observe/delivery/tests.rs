@@ -1585,6 +1585,23 @@ mod statistics_child {
             }
         }
     }
+    struct Synchronous<'a> {
+        owner: &'a mut statistics_owner::Owner<Reads>,
+        budget: &'a mut RestartBudget,
+    }
+    impl statistics_owner::Acquisition<Reads> for Synchronous<'_> {
+        fn acquire(
+            &mut self,
+            view: &repo::View<Reads>,
+            query: Request,
+            shared: Option<Vec<ae_chain::block::MicroBlock>>,
+        ) -> std::task::Poll<Result<calculations::Counts, Error>> {
+            std::task::Poll::Ready(
+                self.owner
+                    .query(view, query, shared, self.budget, Instant::now),
+            )
+        }
+    }
     impl Child {
         fn poll(
             &mut self,
@@ -1593,7 +1610,7 @@ mod statistics_child {
             mut gate: impl FnMut(Query) -> Result<(), Error>,
             units: usize,
         ) -> super::super::super::window::Outcome {
-            let mut adapter = statistics_owner::Adapter {
+            let mut adapter = Synchronous {
                 owner: &mut self.owner,
                 budget: &mut self.budget,
             };
@@ -1651,7 +1668,11 @@ mod statistics_child {
                 .is_none()
         );
         let key9 = repo::key(repo::KEYS, 9u64.to_be_bytes());
-        assert_eq!(reads(&view, &key9), 1);
+        assert_eq!(reads(&view, &key9), 3); // acquisition plus child/fresh selection metadata
+        let key9_hash = view.canonical_key(9).unwrap().unwrap();
+        // One empty-generation walk reads its opening key and terminal key.
+        // Sharing prevents a second walk, which would add two more body reads.
+        assert_eq!(reads(&view, &repo::key(repo::BLOCKS, key9_hash.0)), 2);
         assert_eq!(actual.output.generations, 1);
         assert_eq!(
             (
@@ -1687,8 +1708,11 @@ mod statistics_child {
             child.poll(&mut actual, &view, |_| Ok(()), 2).error,
             Some(Error::Data("monitor chain query"))
         );
-        // A refused on_chain read is never shared: the real child reads again.
-        assert_eq!(reads(&view, &key9), 2);
+        // Refused on_chain acquisition, child retry, then two scalar witness reads.
+        assert_eq!(reads(&view, &key9), 4);
+        let key9_hash = view.canonical_key(9).unwrap().unwrap();
+        // The refused on_chain lookup read no body; the child walks once.
+        assert_eq!(reads(&view, &repo::key(repo::BLOCKS, key9_hash.0)), 2);
         assert_eq!(*view.source().failures.lock().unwrap(), 1);
         assert_eq!(child.owner.status().completed, 1);
         assert_eq!(child.owner.status().restarts, 0);
@@ -2006,3 +2030,7 @@ mod statistics_child {
         assert!(matches!(parent.reserve(), Err(Error::UncertainState)));
     }
 }
+
+#[cfg(feature = "test-support")]
+#[path = "tests/nonblocking.rs"]
+mod nonblocking;

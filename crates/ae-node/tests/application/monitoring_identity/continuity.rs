@@ -5,6 +5,42 @@ use monitor::{
     test_support::{ObservationQuery, PublicationPoint},
 };
 
+// Preserve the refused peer callback while real child completion crosses later
+// coordinator ticks. Every extra tick re-arms the same fault before release;
+// the returned acknowledged hold keeps all original prefix/effect assertions
+// parked. This adds bounded controlled refusals, not synthetic statistics.
+async fn statistics_complete_while_refused(
+    monitor: &monitor::Handle,
+    mut held: monitor::test_support::ObservationHold,
+    query: ObservationQuery,
+) -> monitor::test_support::ObservationHold {
+    let probe = monitor.observation_probe();
+    within(async {
+        for ticks in 0..32 {
+            let state = monitor.status();
+            let progress = state.observation.expect("retained partial observation");
+            if progress.statistics_stage == ObservationStage::Complete {
+                return held;
+            }
+            assert!(
+                !state.joining,
+                "unexpected close at statistics barrier tick {ticks}"
+            );
+            let mut next = probe.hold_next();
+            probe.fail_next_query(query);
+            held.release().unwrap();
+            next.entered().await.unwrap();
+            held = next;
+        }
+        let state = monitor.status();
+        panic!(
+            "statistics completion exceeded 32 controlled ticks: progress={:?}, child={:?}",
+            state.observation, state.statistics
+        );
+    })
+    .await
+}
+
 fn metric_value(running: &application::Running, suffix: &str) -> num_bigint::BigInt {
     use ae_sync::{
         observe::{
@@ -280,6 +316,8 @@ async fn retained_gap_and_partial_callback_resume_after_real_rollback_and_reload
     probe.fail_next_query(ObservationQuery::PreviousTime);
     query.release().unwrap();
     within(retry.entered()).await.unwrap();
+    retry =
+        statistics_complete_while_refused(&monitor, retry, ObservationQuery::PreviousTime).await;
     assert_eq!(
         monitor.status().observation.unwrap().stage,
         ObservationStage::PreviousTime
@@ -667,6 +705,8 @@ async fn completed_statistics_prefix_survives_joined_reload_or_witnessed_rollbac
         probe.fail_next_query(ObservationQuery::Generation(1));
         query.release().unwrap();
         within(retry.entered()).await.unwrap();
+        retry = statistics_complete_while_refused(&monitor, retry, ObservationQuery::Generation(1))
+            .await;
         let state = monitor.status();
         let progress = state.observation.unwrap();
         assert_eq!(state.revision, Some(before));
@@ -928,4 +968,146 @@ async fn held_statistics_acquisition_joins_before_warm_resume_without_replaying_
         stop(current).await;
         assert!(resumed.status().statistics.joined);
     }
+}
+
+#[tokio::test]
+async fn cancelled_join_drains_publication_while_statistics_read_retains_warm_custody() {
+    use monitor::test_support::StatisticsPoint;
+    let lab = lab(false, true);
+    let original = stage(&lab).unwrap();
+    let running = launch(&lab).await;
+    let storage = running.storage().clone();
+    let database = storage.database().clone();
+    let first = publish(&running, A, 1).await;
+    blocks(&running, 1, Kind::Key).await;
+    blocks(&running, 1, Kind::Micro).await;
+    observed(&running).await;
+    let monitor = running.handle().monitoring().unwrap();
+    let before = monitor.status().revision.unwrap();
+    let probe = monitor.observation_probe();
+    let mut poll = probe.hold_next();
+    within(poll.entered()).await.unwrap();
+    blocks(&running, 1, Kind::Key).await;
+    let committed = database.view().unwrap().status().revision;
+    let mut read = monitor
+        .statistics_probe()
+        .hold_next(StatisticsPoint::BeforeAcquisition);
+    poll.release().unwrap();
+    within(read.entered()).await.unwrap();
+    until(|| monitor.status().confirmed == 1 && monitor.status().statistics.in_flight).await;
+    let mut receipt = monitor
+        .publication_probe()
+        .hold_next(PublicationPoint::BeforeCompletion);
+    let client = monitor.clone();
+    let caller = tokio::spawn(async move { client.single_transaction().await });
+    within(receipt.entered()).await.unwrap();
+    let snapshots = ae_storage::snapshots::Owner::current(&database).unwrap();
+    assert!(snapshots.live_snapshots() >= 1);
+    let waiting = tokio::spawn(running.shutdown());
+    until(|| monitor.status().joining).await;
+    assert_eq!(monitor.stop_publishing(), Err(monitor::Error::Closed));
+    assert_eq!(
+        within(monitor.single_transaction()).await,
+        Err(monitor::Error::Closed)
+    );
+    assert!(!monitor.status().joined && !monitor.status().statistics.joined);
+    waiting.abort();
+    assert!(matches!(waiting.await,Err(error) if error.is_cancelled()));
+    receipt.release().unwrap();
+    let second = within(caller).await.unwrap().unwrap();
+    until(|| monitor.status().publisher_joined && monitor.status().submitted == 2).await;
+    assert!(!monitor.status().joined && !monitor.status().statistics.joined);
+    assert_eq!(monitor.status().revision, Some(before));
+    assert_eq!(
+        (monitor.status().confirmed, monitor.status().queued),
+        (1, 1)
+    );
+    // A cancelled waiter cannot manufacture joined custody while this actual
+    // read still owns a snapshot. Its result is discarded during closing.
+    read.release().unwrap();
+    until(|| monitor.status().joined).await;
+    assert!(monitor.status().statistics.joined);
+    assert_eq!(monitor.status().statistics.restarts, 0);
+    assert_eq!(snapshots.live_snapshots(), 0);
+    drop(snapshots);
+    let mut current = original
+        .bind(&storage)
+        .unwrap()
+        .activate()
+        .unwrap()
+        .launch()
+        .unwrap();
+    within(current.start_http()).await.unwrap();
+    observed(&current).await;
+    let resumed = current.handle().monitoring().unwrap();
+    assert_eq!(resumed.status().continuity, Continuity::Resumed);
+    assert_eq!(resumed.status().revision, Some(committed));
+    assert_eq!(
+        (
+            resumed.status().submitted,
+            resumed.status().confirmed,
+            resumed.status().queued,
+            resumed.status().generations
+        ),
+        (0, 0, 1, 1)
+    );
+    assert_eq!(metric_max(&current, "gen_stats.tx.total"), 1.into());
+    assert!(database.view().unwrap().location(first).unwrap().is_some());
+    transaction(&current, second, A, 2).await;
+    let view = database.view().unwrap();
+    let previous = view.status();
+    let previous_tip = previous.tip.unwrap();
+    let previous_height = view
+        .require_block(previous_tip)
+        .unwrap()
+        .header()
+        .common()
+        .height;
+    drop(view);
+    // The newly reconstructed producer has no leadership. The ordinary Micro
+    // command first commits a leadership key, then the requested microblock.
+    blocks(&current, 1, Kind::Micro).await;
+    let view = database.view().unwrap();
+    assert_eq!(view.status().revision, previous.revision + 2);
+    let leadership = view.event(previous.revision + 1).unwrap().unwrap().new_tip;
+    let micro = view.event(previous.revision + 2).unwrap().unwrap().new_tip;
+    assert_eq!(view.status().tip, Some(micro));
+    let leadership_block = view.require_block(leadership).unwrap();
+    assert!(matches!(leadership_block, ae_chain::block::Block::Key(_)));
+    let leadership_header = leadership_block.header();
+    assert_eq!(leadership_header.common().height, previous_height + 1);
+    assert_eq!(leadership_header.common().previous_hash, previous_tip.0);
+    let micro_block = view.require_block(micro).unwrap();
+    assert!(matches!(micro_block, ae_chain::block::Block::Micro(_)));
+    let micro_header = micro_block.header();
+    assert_eq!(micro_header.common().height, previous_height + 1);
+    assert_eq!(micro_header.common().previous_hash, leadership.0);
+    assert_eq!(micro_header.common().previous_key_hash, leadership.0);
+    drop(view);
+    blocks(&current, 1, Kind::Key).await;
+    let view = database.view().unwrap();
+    assert_eq!(view.status().revision, previous.revision + 3);
+    let closing = view.status().tip.unwrap();
+    assert_eq!(
+        view.event(previous.revision + 3).unwrap().unwrap().new_tip,
+        closing
+    );
+    let closing_block = view.require_block(closing).unwrap();
+    assert!(matches!(closing_block, ae_chain::block::Block::Key(_)));
+    let closing_header = closing_block.header();
+    assert_eq!(closing_header.common().height, previous_height + 2);
+    assert_eq!(closing_header.common().previous_hash, micro.0);
+    assert_eq!(closing_header.common().previous_key_hash, leadership.0);
+    drop(view);
+    observed(&current).await;
+    assert_eq!(
+        (
+            resumed.status().confirmed,
+            resumed.status().queued,
+            resumed.status().generations
+        ),
+        (1, 0, 3) // resumed generation plus leadership and closing-key generations
+    );
+    stop(current).await;
+    assert!(resumed.status().statistics.joined);
 }
