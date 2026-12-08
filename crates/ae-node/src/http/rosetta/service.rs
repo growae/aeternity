@@ -39,6 +39,7 @@ pub(in crate::http) struct Request {
     pub body: post::Body,
     pub importer: Option<Arc<ae_sync::chain::Importer>>,
     pub replay: Option<crate::http::dry_run::service::Service>,
+    pub read_jobs: crate::http::jobs::Handle,
 }
 pub(in crate::http) async fn submit(
     posts: &post::Service,
@@ -56,6 +57,8 @@ pub(in crate::http) async fn submit(
     let owner = parent.clone();
     let executor = tokio::runtime::Handle::current();
     let mutation = request.operation == Operation::Submit;
+    #[cfg(feature = "test-support")]
+    let read_probe = config.read_probe.clone();
     let pending = reservation
         .submit(move |cancel| {
             let Request {
@@ -63,6 +66,7 @@ pub(in crate::http) async fn submit(
                 body,
                 importer,
                 replay,
+                read_jobs,
             } = request;
             let raw = match &body {
                 post::Body::Complete(v) => schema::Body::Complete(v),
@@ -83,6 +87,34 @@ pub(in crate::http) async fn submit(
                 }
             };
             check()?;
+            // Unlike GET dispatch, the real Rosetta body schema runs in this
+            // owned worker. Keep its failures before read-queue admission.
+            let _read_lease = if !operation.update() {
+                Some(executor.block_on(async {
+                    let waiting = read_jobs.ask();
+                    tokio::pin!(waiting);
+                    let lease = loop {
+                        tokio::select! {
+                            result = &mut waiting => break result.map_err(crate::http::jobs::failure)?,
+                            _ = tokio::time::sleep(std::time::Duration::from_millis(10)) => { check()?; }
+                        }
+                    };
+                    check()?;
+                    #[cfg(feature = "test-support")]
+                    {
+                        let observed = read_probe.after_admit();
+                        tokio::pin!(observed);
+                        loop {
+                            tokio::select! {
+                                _ = &mut observed => break,
+                                _ = tokio::time::sleep(std::time::Duration::from_millis(10)) => { check()?; }
+                            }
+                        }
+                        check()?;
+                    }
+                    Ok::<_, Response>(lease)
+                })?)
+            } else { None };
             if operation == Operation::Block {
                 let check_owner=|| {
                     check()?;

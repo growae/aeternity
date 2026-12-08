@@ -573,12 +573,14 @@ pub(super) async fn exchange(
     config: Arc<Config>,
     posts: super::post::Service,
     dry_service: Option<super::dry_run::service::Service>,
+    read_jobs: super::jobs::Handle,
 ) {
     let services = Services {
         parent: &parent,
         config: &config,
         posts: &posts,
         dry_service: dry_service.as_ref(),
+        read_jobs: &read_jobs,
     };
     connection(stream, &config, &services).await;
 }
@@ -651,6 +653,7 @@ struct Services<'a> {
     config: &'a Config,
     posts: &'a super::post::Service,
     dry_service: Option<&'a super::dry_run::service::Service>,
+    read_jobs: &'a super::jobs::Handle,
 }
 async fn respond(
     stream: &mut Socket,
@@ -664,6 +667,7 @@ async fn respond(
         config,
         posts,
         dry_service,
+        read_jobs,
     } = *services;
     // Capture one owner before the header marker. Cached height does not need
     // a read-work slot, so preflight and overload responses keep their marker.
@@ -690,17 +694,17 @@ async fn respond(
             false,
         ),
     };
-    let selected = if matches!(preplan, Ok((Operation::Current { .. }, _))) || height.is_none() {
-        selected(parent, config, captured.as_ref()).await
-    } else {
-        Err(Response::unavailable(false))
-    };
     if height.is_none() {
-        height = selected.as_ref().ok().map(|s| s.height);
+        // This is only the pre-handler height marker, not the Current payload.
+        // A queued Current request must read its payload after admission.
+        height = selected(parent, config, captured.as_ref())
+            .await
+            .ok()
+            .map(|s| s.height);
     }
     let mut cache_credits = None;
     let mut cache_headers = Headers::new();
-    let plan = match preplan {
+    let mut plan = match preplan {
         Ok((operation, v3)) => {
             let outcome = tokio::select! {
                 result = super::cache::evaluate(parent, config, captured.as_ref(), &operation, &request.method, &request.headers) => result,
@@ -720,6 +724,24 @@ async fn respond(
             }
         }
         Err(response) => Err(response),
+    };
+    let mut read_lease = None;
+    if plan.as_ref().is_ok_and(|(operation, _)| {
+        super::jobs::is_read(operation) && !matches!(operation, Operation::Rosetta(_))
+    }) {
+        let admitted = tokio::select! {
+            result = super::jobs::admit(read_jobs, parent, config) => result,
+            _ = input.monitor(stream, config.header_bytes) => Err(Response::empty(400)),
+        };
+        match admitted {
+            Ok(lease) => read_lease = Some(lease),
+            Err(response) => plan = Err(response),
+        }
+    }
+    let selected = if matches!(plan, Ok((Operation::Current { .. }, _))) {
+        selected(parent, config, captured.as_ref()).await
+    } else {
+        Err(Response::unavailable(false))
     };
     let headers = request.headers;
     let query = request.query;
@@ -795,6 +817,7 @@ async fn respond(
                 body: super::post::Body::Complete(Vec::new()),
                 importer: captured.clone(),
                 replay: dry_service.cloned(),
+                read_jobs: read_jobs.clone(),
             };
             match rosetta(
                 stream,
@@ -1095,6 +1118,9 @@ async fn respond(
         }
         Err(_) => Err(Response::unavailable(false)),
     };
+    // The native job ends with the dispatcher callback, not the HTTP writer.
+    // Query/render credits below retain their independent existing lifetime.
+    drop(read_lease);
     let mut response = rendered.unwrap_or_else(|| dispatch(plan, result));
     response.cache_headers(cache_headers);
     response.stamp(config, &headers, height);

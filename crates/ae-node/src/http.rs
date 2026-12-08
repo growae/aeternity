@@ -24,6 +24,7 @@ mod ends;
 pub(crate) mod gas;
 mod hyperchain;
 mod internal;
+pub(crate) mod jobs;
 mod json;
 mod key;
 pub mod key_block;
@@ -97,6 +98,8 @@ pub struct Config {
     pub timeout: Duration,
     #[cfg(feature = "test-support")]
     pub output_probe: test_support::OutputProbe,
+    #[cfg(feature = "test-support")]
+    pub read_probe: test_support::ReadProbe,
 }
 impl Default for Config {
     fn default() -> Self {
@@ -114,6 +117,8 @@ impl Default for Config {
             timeout: Duration::from_secs(30),
             #[cfg(feature = "test-support")]
             output_probe: Default::default(),
+            #[cfg(feature = "test-support")]
+            read_probe: Default::default(),
         }
     }
 }
@@ -242,6 +247,7 @@ impl BoundListener {
         self,
         parent: runtime::Handle,
         dry_run: Option<dry_run::service::Service>,
+        read_jobs: jobs::Handle,
     ) -> Listener {
         let Self {
             listener,
@@ -249,6 +255,8 @@ impl BoundListener {
             posts,
             address,
         } = self;
+        #[cfg(feature = "test-support")]
+        config.read_probe.bind(read_jobs.clone());
         let state = Status {
             address,
             running: true,
@@ -267,7 +275,13 @@ impl BoundListener {
             listeners: Arc::default(),
         };
         let task = tokio::spawn(run(
-            parent, config, posts, dry_run, listener, stopping, publish,
+            parent,
+            config,
+            posts,
+            (dry_run, read_jobs),
+            listener,
+            stopping,
+            publish,
         ));
         Listener {
             handle,
@@ -302,11 +316,12 @@ async fn run(
     mut parent: runtime::Handle,
     config: Arc<Config>,
     posts: post::Service,
-    dry_run: Option<dry_run::service::Service>,
+    services: (Option<dry_run::service::Service>, jobs::Handle),
     listener: TcpListener,
     mut stopping: watch::Receiver<bool>,
     publish: watch::Sender<Status>,
 ) -> Status {
+    let (dry_run, read_jobs) = services;
     let mut state = publish.borrow().clone();
     let mut clients = JoinSet::new();
     let listener = Arc::new(listener);
@@ -340,12 +355,13 @@ async fn run(
                         let config = config.clone(); let parent = parent.clone();
                         let posts = posts.clone();
                         let dry_run = dry_run.clone();
+                        let read_jobs = read_jobs.clone();
                         clients.spawn(async move {
                             if config.target==Target::Channel {
                                 let channels=parent.information.channel_services.clone();
                                 channels.serve(stream,parent,config.websocket_config()).await;
                             } else {
-                                transport::exchange(stream, parent, config, posts, dry_run).await;
+                                transport::exchange(stream, parent, config, posts, dry_run, read_jobs).await;
                             }
                         });
                         publish.send_replace(state.clone());

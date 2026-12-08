@@ -41,6 +41,9 @@ mod peers;
 mod pending_transactions;
 #[path = "http/post.rs"]
 mod post;
+#[cfg(feature = "test-support")]
+#[path = "http/read_jobs.rs"]
+mod read_jobs;
 #[path = "http/rosetta.rs"]
 mod rosetta;
 #[path = "http/settings.rs"]

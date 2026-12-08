@@ -33,8 +33,11 @@ impl Default for Policy {
 }
 impl Policy {
     pub fn resolve(resolved: &Resolved<'_>) -> Result<Self, Error> {
+        Self::resolve_named(resolved, "sc_ws_handlers")
+    }
+    pub(crate) fn resolve_named(resolved: &Resolved<'_>, queue: &str) -> Result<Self, Error> {
         let parameter = |name| {
-            let path = ["regulators", "sc_ws_handlers", name];
+            let path = ["regulators", queue, name];
             // aec_jobs_queues:param ignores a field without a schema default.
             let Some(default) = schema_default(&path) else {
                 return Ok(None);

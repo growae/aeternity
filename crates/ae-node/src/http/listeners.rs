@@ -32,6 +32,16 @@ impl Running {
             }
             config.validate()?;
         }
+        // One captured application policy and one owner for every HTTP target.
+        // This is separate from importer credits and channel startup jobs.
+        let policy = parent
+            .information
+            .dry_run
+            .http_startup()
+            .map_err(|_| Error::Configuration)?
+            .read_policy;
+        let read_jobs =
+            jobs::Owner::new(policy, Default::default()).map_err(|_| Error::Configuration)?;
         let mut bound = Vec::with_capacity(configs.len());
         for config in configs {
             bound.push(BoundListener::bind(config).await?);
@@ -45,7 +55,7 @@ impl Running {
         let dry_run = dry_run.map(dry_run::service::Owner::into_worker);
         let listeners: Vec<_> = bound
             .into_iter()
-            .map(|b| b.start(parent.clone(), service.clone()))
+            .map(|b| b.start(parent.clone(), service.clone(), read_jobs.handle()))
             .collect();
         let handles: Arc<[Handle]> = listeners.iter().map(Listener::handle).collect();
         let (publish, status) = watch::channel(aggregate(&handles));
@@ -59,6 +69,7 @@ impl Running {
             move || parent.request_shutdown(),
             listeners,
             dry_run,
+            read_jobs,
             stopping,
             publish,
         ));
@@ -116,6 +127,7 @@ async fn run_group(
     stop_parent: impl FnOnce(),
     listeners: Vec<Listener>,
     dry_run: Option<ae_sync::dry_run::Worker>,
+    read_jobs: jobs::Owner,
     mut stopping: watch::Receiver<bool>,
     publish: watch::Sender<Status>,
 ) -> Status {
@@ -137,6 +149,9 @@ async fn run_group(
             _ = tokio::time::sleep(Duration::from_millis(10)) => (),
         }
     }
+    // Close queued admission before cancelling/joining requests. Actual leases
+    // finish with their callbacks, including the owned Rosetta worker.
+    read_jobs.close();
     for listener in &listeners {
         listener.handle.request_shutdown();
     }
@@ -150,6 +165,7 @@ async fn run_group(
     if let Some(owner) = dry_run {
         owner.shutdown().await;
     }
+    read_jobs.shutdown().await;
     let state = aggregate_states(states.into_iter());
     if state.failure.is_some() {
         stop_parent();
@@ -219,6 +235,7 @@ mod tests {
             || (),
             vec![listener],
             Some(worker),
+            jobs::Owner::new(jobs::Policy::default(), Default::default()).unwrap(),
             stopping,
             publish,
         ));

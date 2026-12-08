@@ -62,3 +62,64 @@ impl OutputHold {
         self.release.closed().await;
     }
 }
+
+// Observe the real shared queue and pause only an actually admitted callback.
+// This cannot grant credit, produce responses or replace backend work.
+#[derive(Default)]
+struct ReadState {
+    queue: Option<crate::channels::websocket::jobs::Handle>,
+    gate: Option<(oneshot::Sender<()>, oneshot::Receiver<()>)>,
+}
+#[derive(Clone, Default)]
+pub struct ReadProbe(Arc<Mutex<ReadState>>);
+impl std::fmt::Debug for ReadProbe {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ReadProbe").finish_non_exhaustive()
+    }
+}
+pub struct ReadHold {
+    entered: oneshot::Receiver<()>,
+    release: oneshot::Sender<()>,
+}
+impl ReadProbe {
+    pub(super) fn bind(&self, queue: crate::channels::websocket::jobs::Handle) {
+        self.0.lock().unwrap().queue = Some(queue);
+    }
+    pub fn status(&self) -> Option<crate::channels::websocket::jobs::Status> {
+        self.0.lock().unwrap().queue.as_ref().map(|q| q.status())
+    }
+    pub fn hold_next(&self) -> ReadHold {
+        let (entered, arrived) = oneshot::channel();
+        let (release, released) = oneshot::channel();
+        assert!(
+            self.0
+                .lock()
+                .unwrap()
+                .gate
+                .replace((entered, released))
+                .is_none()
+        );
+        ReadHold {
+            entered: arrived,
+            release,
+        }
+    }
+    pub(super) async fn after_admit(&self) {
+        let gate = self.0.lock().unwrap().gate.take();
+        if let Some((entered, release)) = gate {
+            let _ = entered.send(());
+            let _ = release.await;
+        }
+    }
+}
+impl ReadHold {
+    pub async fn entered(&mut self) -> Result<(), oneshot::error::RecvError> {
+        (&mut self.entered).await
+    }
+    pub fn release(self) -> bool {
+        self.release.send(()).is_ok()
+    }
+    pub async fn cancelled(&mut self) {
+        self.release.closed().await;
+    }
+}
