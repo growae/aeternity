@@ -149,8 +149,18 @@ impl<O: MapOrder + Send + Sync + 'static> Session<O> {
                         target_selected: canonical,
                     });
                 }
-                Assignment::Wait { capacity } => {
+                Assignment::Wait(reason) => {
                     self.phase(Phase::Waiting);
+                    if reason == shared::Wait::NativeBreak {
+                        capacity_since = None;
+                        // Returning the old callback releases its lease before
+                        // the replacement worker's fixed native delay. Retain
+                        // membership and peer generation, not another task.
+                        drop(self.continuation.take());
+                        self.continuation = Some(self.context.regulator.resume().await?);
+                        continue;
+                    }
+                    let capacity = reason == shared::Wait::Capacity;
                     if capacity {
                         let start = *capacity_since.get_or_insert_with(tokio::time::Instant::now);
                         if start.elapsed() >= self.context.config.capacity_timeout {

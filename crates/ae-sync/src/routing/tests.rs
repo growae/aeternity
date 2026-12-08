@@ -478,3 +478,112 @@ fn observer_metric_identities_preserve_original_predefined_and_probe_types() {
         assert_eq!(key.datapoint, Part::atom(name.rsplit_once('.').unwrap().1));
     }
 }
+
+#[test]
+fn cold_histogram_rules_keep_native_point_types_and_cached_routes() {
+    let metric = Entry {
+        name: ["ae", "epoch", "cold", "latency"].map(Part::atom).to_vec(),
+        kind: "histogram".into(),
+        enabled: true,
+    };
+    let explicit = Rule {
+        name: b"ae.epoch.cold.latency".to_vec(),
+        kind: b"histogram".to_vec(),
+        datapoints: b"n,mean,min,max,median,50,75,90,95,99,999".to_vec(),
+        actions: b"send".to_vec(),
+    };
+    let fallback = Rule {
+        actions: b"none".to_vec(),
+        ..Default::default()
+    };
+    let points: Vec<_> = ["n", "mean", "min", "max", "median"]
+        .into_iter()
+        .map(Part::atom)
+        .chain([50, 75, 90, 95, 99, 999].map(|n| Part::Integer(n.into())))
+        .collect();
+    let mut engine =
+        Engine::new(Default::default(), vec![metric.clone()], standard_atoms()).unwrap();
+    assert!(engine.cells().is_empty());
+    // Populate directly from configuration: no report or typed route has warmed atoms.
+    engine
+        .check_config(vec![explicit.clone(), fallback.clone()])
+        .unwrap();
+    assert_eq!(engine.cells().len(), 12);
+    for point in &points {
+        assert_eq!(
+            engine
+                .cached(&Key {
+                    name: metric.name.clone(),
+                    datapoint: point.clone()
+                })
+                .unwrap(),
+            Some(vec!["send".into()])
+        );
+    }
+    let key = Key {
+        name: metric.name.clone(),
+        datapoint: Part::atom("mean"),
+    };
+    engine
+        .check_config(vec![
+            Rule {
+                actions: b"log".to_vec(),
+                ..explicit.clone()
+            },
+            fallback.clone(),
+        ])
+        .unwrap();
+    assert_eq!(engine.cached(&key).unwrap(), Some(vec!["send".into()]));
+    assert!(engine.delete(&key, Destination::Send).unwrap());
+    engine
+        .check_config(vec![explicit.clone(), fallback.clone()])
+        .unwrap();
+    assert_eq!(
+        engine.cached(&key).unwrap(),
+        Some(vec![]),
+        "insert_new preserves an explicit empty cell"
+    );
+    assert_eq!(
+        engine
+            .cached(&Key {
+                name: metric.name.clone(),
+                datapoint: Part::atom("default")
+            })
+            .unwrap(),
+        Some(vec![])
+    );
+    assert_eq!(
+        engine.select(
+            b"type=histogram/ae.epoch.cold.latency/not_a_histogram_point",
+            std::slice::from_ref(&metric),
+            false
+        ),
+        Err(Error::InvalidRule)
+    );
+    // Explicit caller atom sets remain authoritative; only the default catalog changes.
+    let mut limited_atoms = standard_atoms();
+    for point in ["n", "mean", "min", "max", "median"] {
+        limited_atoms.remove(point);
+    }
+    let mut limited = Engine::new(Default::default(), vec![metric], limited_atoms).unwrap();
+    limited.check_config(vec![explicit, fallback]).unwrap();
+    assert_eq!(limited.cells().len(), 1);
+    assert_eq!(limited.cells()[0].key.datapoint, Part::atom("default"));
+    assert!(
+        matches!(
+            Engine::new(
+                Config {
+                    limits: Limits {
+                        atoms: standard_atoms().len() - 1,
+                        ..Default::default()
+                    },
+                    ..Default::default()
+                },
+                vec![],
+                standard_atoms()
+            ),
+            Err(Error::Limit)
+        ),
+        "the fixed atoms still consume the existing local quota"
+    );
+}

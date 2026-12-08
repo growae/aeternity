@@ -135,6 +135,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "ae-jobs"
+version = "0.1.0"
+dependencies = [
+ "num-bigint",
+ "num-traits",
+ "serde_json",
+ "tokio",
+]
+
+[[package]]
 name = "ae-mempool"
 version = "0.1.0"
 dependencies = [
@@ -300,6 +310,7 @@ dependencies = [
  "ae-crypto",
  "ae-execution",
  "ae-hyperchain",
+ "ae-jobs",
  "ae-mempool",
  "ae-p2p",
  "ae-protocol",

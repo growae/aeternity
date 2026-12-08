@@ -511,3 +511,142 @@ fn native_gossip_runtime_worker() {
         println!("Native gossip bytes, malformed-entry isolation, actual durable and vote admission, original native type routing, and joined shutdown passed");
     });
 }
+
+#[tokio::test]
+async fn regulated_real_fanout_counts_one_outcome_per_event_and_preserves_delivery() {
+    use ae_sync::{
+        jobs,
+        observe::{
+            registry::{
+                self,
+                queues::{self, Outcome, Queue},
+            },
+            reporter::Points,
+        },
+        routing::Part,
+    };
+    use std::sync::Arc;
+    within(async {
+        let node = Node::new();
+        let store = Arc::new(registry::Store::new(Default::default()).unwrap());
+        let mut metrics = registry::Owner::spawn(store.clone()).unwrap();
+        queues::install(&store);
+        let metric = metrics.client();
+        let count = |outcome| {
+            let registry::Reading::Values(values) = metric
+                .get_value(
+                    &queues::name(Queue::SyncGossip, outcome, false),
+                    &Points::One(Part::atom("value")),
+                )
+                .unwrap()
+            else {
+                panic!("queue counter")
+            };
+            assert_eq!(values.len(), 1);
+            values[0].1.clone()
+        };
+        let queue = jobs::Owner::new(
+            jobs::Policy {
+                counter: Some(1.into()),
+                max_size: Some(1.into()),
+                ..gossip::default_regulator_policy()
+            },
+            Default::default(),
+        )
+        .unwrap();
+        let q = queue.handle();
+        let held = q.ask().await.unwrap();
+        let regulator = gossip::Regulator::new(q.clone())
+            .with_registry(metric.clone())
+            .unwrap();
+        let (peers, incoming, pool_task) = node.service(Default::default());
+        let mut config = gossip::Config::default();
+        config.policy.enabled = false;
+        let (handle, events, service) = gossip::create_with_regulator(
+            node.db.clone(),
+            node.client(),
+            peers.clone(),
+            incoming,
+            NetworkProfile::mainnet(),
+            ConsensusType::Pow,
+            config,
+            regulator,
+        )
+        .unwrap();
+        let mut running = Running {
+            handle,
+            _events: events,
+            peers,
+            task: tokio::spawn(service.run()),
+            pool_task,
+        };
+        let (a, (remote_a, mut events_a, driver_a)) = pair(63, 64).await;
+        let (b, (remote_b, mut events_b, driver_b)) = pair(63, 65).await;
+        let driver_a = tokio::spawn(driver_a.run());
+        let driver_b = tokio::spawn(driver_b.run());
+        for established in [a, b] {
+            running
+                .peers
+                .attach(connection(established), false)
+                .unwrap()
+                .wait()
+                .await
+                .unwrap();
+        }
+        let tx = transaction();
+        // Three ordinary committed feed events, never a traffic stress case.
+        node.client().force_push(tx.clone()).unwrap().await.unwrap();
+        status(&mut running.handle, |s| s.counts.suppressed == 1).await;
+        assert_eq!(q.status().waiting, 0);
+        assert_eq!(count(Outcome::Accepted), registry::Value::Integer(0.into()));
+        running
+            .handle
+            .set_policy(gossip::Policy {
+                enabled: true,
+                ..config.policy
+            })
+            .unwrap();
+        node.client().force_push(tx.clone()).unwrap().await.unwrap();
+        within(async {
+            while q.status().waiting != 1 {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await;
+        assert_eq!(running.handle.status().counts.sent, 0);
+        assert_eq!(count(Outcome::Accepted), registry::Value::Integer(0.into()));
+        node.client().force_push(tx.clone()).unwrap().await.unwrap();
+        status(&mut running.handle, |s| {
+            s.last_error == Some(gossip::Error::Regulator(jobs::Error::Rejected))
+        })
+        .await;
+        assert_eq!(count(Outcome::Rejected), registry::Value::Integer(1.into()));
+        assert_eq!(q.status().waiting, 1);
+        assert_eq!(running.handle.status().counts.sent, 0);
+        drop(held);
+        assert_eq!(received(&mut events_a).await, vec![tx.encode()]);
+        assert_eq!(received(&mut events_b).await, vec![tx.encode()]);
+        let result = status(&mut running.handle, |s| s.counts.sent == 2).await;
+        assert_eq!(result.counts.fanout_events, 2);
+        assert_eq!(result.counts.send_failed, 1);
+        assert_eq!(count(Outcome::Accepted), registry::Value::Integer(1.into()));
+        assert_eq!(count(Outcome::Rejected), registry::Value::Integer(1.into()));
+        assert_eq!(
+            node.db.pool_view().unwrap().members(10).unwrap(),
+            vec![tx.hash()]
+        );
+        assert!(!remote_a.is_closed() && !remote_b.is_closed());
+        stop(running).await;
+        within(driver_a).await.unwrap();
+        within(driver_b).await.unwrap();
+        assert!(
+            !q.status().closed,
+            "caller-owned queue survives child service"
+        );
+        queue.finish().await;
+        assert_eq!((q.status().active, q.status().waiting), (0, 0));
+        metrics.finish().await;
+        assert_eq!(store.histogram_usage().workers, 0);
+    })
+    .await;
+}

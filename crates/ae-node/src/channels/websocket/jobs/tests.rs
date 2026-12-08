@@ -4,7 +4,8 @@ use crate::configuration::{
     resolution::{Context, Directories},
 };
 use serde_json::{Value, json};
-use std::task::Poll;
+use std::{task::Poll, time::Duration};
+use tokio::time::Instant;
 
 macro_rules! poll {
     ($future:expr) => {
@@ -47,35 +48,6 @@ fn native_queue_configuration_and_rate_counter_timeout_vectors() {
                 "{row}"
             );
         }
-    }
-    for row in data["rate"].as_array().unwrap() {
-        let rate = row[0].as_f64().unwrap();
-        let elapsed = row[1].as_i64().unwrap();
-        assert_eq!(
-            rate_quota(1000.0 / rate, (elapsed >= 0).then_some(elapsed as u64)),
-            row[2].as_u64().unwrap() as usize,
-            "{row}"
-        );
-    }
-    for row in data["counter"].as_array().unwrap() {
-        let limit = row[0].as_i64().unwrap();
-        let active = row[1].as_u64().unwrap() as usize;
-        assert_eq!(
-            bound(&Some(limit.into())).saturating_sub(active),
-            row[2].as_u64().unwrap() as usize,
-            "{row}"
-        );
-    }
-    for row in data["expired"].as_array().unwrap() {
-        assert_eq!(
-            expired(
-                row[0].as_u64().unwrap(),
-                row[1].as_u64().unwrap(),
-                row[2].as_i64().unwrap()
-            ),
-            row[3] == 1,
-            "{row}"
-        );
     }
 }
 
@@ -251,45 +223,6 @@ async fn rate_timer_wakes_without_release_and_depleted_counter_still_expires() {
     owner.shutdown().await;
 }
 
-#[test]
-fn accumulated_rate_credits_dispatch_fifo_burst_and_reset_fraction() {
-    let owner = Owner::new(
-        Policy {
-            counter: Some(2.into()),
-            rate: Some(3.into()),
-            ..Default::default()
-        },
-        Limits::default(),
-    )
-    .unwrap();
-    let mut state = owner.0.state.lock().unwrap();
-    let entries = (0..4)
-        .map(|_| {
-            Arc::new(Entry {
-                state: AtomicU8::new(WAITING),
-                since: 0,
-            })
-        })
-        .collect::<Vec<_>>();
-    state.queue.extend(entries.iter().cloned());
-    assert!(state.pump(0, owner.0.limits));
-    assert_eq!(state.active, 1);
-    assert!(!state.pump(333_333, owner.0.limits));
-    assert!(state.pump(333_334, owner.0.limits));
-    assert_eq!(state.active, 2);
-    state.active = 0;
-    assert!(state.pump(1_333_334, owner.0.limits));
-    assert_eq!(state.active, 2);
-    assert!(state.queue.is_empty());
-    assert!(
-        entries
-            .iter()
-            .all(|e| e.state.load(Ordering::Relaxed) == ACTIVE)
-    );
-    assert_eq!(rate_quota(state.interval_ms.unwrap(), Some(333_333)), 0);
-    drop(state);
-}
-
 #[tokio::test]
 async fn signed_native_limits_and_expired_grants_are_not_silently_unlimited() {
     let owner = Owner::new(
@@ -335,4 +268,153 @@ async fn signed_native_limits_and_expired_grants_are_not_silently_unlimited() {
     let mut unpolled = Box::pin(handle.ask());
     assert!(matches!(poll!(unpolled.as_mut()), Poll::Ready(Ok(_))));
     assert_eq!(handle.status().active, 0);
+}
+
+#[test]
+fn sync_gossip_startup_policy_uses_native_defaults_and_schema_overrides() {
+    let context = Context::new(Directories {
+        home: "/release".into(),
+        data: "data".into(),
+        log: "log".into(),
+    })
+    .unwrap();
+    let empty = Configuration::from_value(json!({})).unwrap();
+    let policy = Policy::resolve_named(&empty.resolve(&context).unwrap(), "sync_gossip").unwrap();
+    assert_eq!(
+        policy.parameters(),
+        ae_sync::gossip::default_regulator_policy()
+    );
+    let config = Configuration::from_value(
+        json!({"regulators":{"sync_gossip":{"counter":1,"rate":20,"max_size":2,"max_time":25}}}),
+    )
+    .unwrap();
+    let effective = config
+        .with_environment(&[("AE__REGULATORS__SYNC_GOSSIP__COUNTER".into(), "3".into())].into())
+        .unwrap();
+    assert_eq!(
+        Policy::resolve_named(&effective.resolve(&context).unwrap(), "sync_gossip")
+            .unwrap()
+            .counter,
+        Some(3.into())
+    );
+    let p = Policy::resolve_named(&config.resolve(&context).unwrap(), "sync_gossip").unwrap();
+    assert_eq!(
+        p,
+        Policy {
+            counter: Some(1.into()),
+            rate: Some(20.into()),
+            max_size: Some(2.into()),
+            max_time_ms: Some(25.into())
+        }
+    );
+    let zero = Configuration::from_value(
+        json!({"regulators":{"sync_gossip":{"counter":0,"rate":0,"max_size":0,"max_time":0}}}),
+    )
+    .unwrap();
+    let p = Policy::resolve_named(&zero.resolve(&context).unwrap(), "sync_gossip").unwrap();
+    assert_eq!(
+        p,
+        Policy {
+            counter: None,
+            rate: Some(10.into()),
+            max_size: None,
+            max_time_ms: None
+        }
+    );
+}
+
+#[test]
+fn sync_tasks_startup_policy_uses_native_defaults_and_schema_overrides() {
+    let context = Context::new(Directories {
+        home: "/release".into(),
+        data: "data".into(),
+        log: "log".into(),
+    })
+    .unwrap();
+    let empty = Configuration::from_value(json!({})).unwrap();
+    let policy = Policy::resolve_named(&empty.resolve(&context).unwrap(), "sync_tasks").unwrap();
+    assert_eq!(
+        policy.parameters(),
+        ae_sync::chain::sync::default_regulator_policy()
+    );
+    let config = Configuration::from_value(
+        json!({"regulators":{"sync_tasks":{"counter":1,"rate":20,"max_size":2,"max_time":25}}}),
+    )
+    .unwrap();
+    let effective = config
+        .with_environment(&[("AE__REGULATORS__SYNC_TASKS__COUNTER".into(), "3".into())].into())
+        .unwrap();
+    assert_eq!(
+        Policy::resolve_named(&effective.resolve(&context).unwrap(), "sync_tasks")
+            .unwrap()
+            .counter,
+        Some(3.into())
+    );
+    let p = Policy::resolve_named(&config.resolve(&context).unwrap(), "sync_tasks").unwrap();
+    assert_eq!(
+        p,
+        Policy {
+            counter: Some(1.into()),
+            rate: Some(20.into()),
+            max_size: Some(2.into()),
+            max_time_ms: Some(25.into())
+        }
+    );
+    let zero = Configuration::from_value(
+        json!({"regulators":{"sync_tasks":{"counter":0,"rate":0,"max_size":0,"max_time":0}}}),
+    )
+    .unwrap();
+    let p = Policy::resolve_named(&zero.resolve(&context).unwrap(), "sync_tasks").unwrap();
+    assert_eq!(
+        p,
+        Policy {
+            counter: None,
+            rate: Some(10.into()),
+            max_size: None,
+            max_time_ms: None
+        }
+    );
+    let effective = empty
+        .with_environment(
+            &[
+                (
+                    "AE__REGULATORS__SYNC_TASKS".into(),
+                    r#"{"counter":2,"rate":4,"max_time":9}"#.into(),
+                ),
+                ("AE__REGULATORS__SYNC_TASKS__COUNTER".into(), "3".into()),
+            ]
+            .into(),
+        )
+        .unwrap();
+    assert_eq!(
+        Policy::resolve_named(&effective.resolve(&context).unwrap(), "sync_tasks").unwrap(),
+        Policy {
+            counter: Some(3.into()),
+            rate: Some(4.into()),
+            max_size: None,
+            max_time_ms: Some(9.into())
+        }
+    );
+    let negative = Configuration::from_value(json!({"regulators":{"sync_tasks":{
+        "counter":-1,"rate":-2,"max_size":-3,"max_time":-4
+    }}}))
+    .unwrap();
+    let p = Policy::resolve_named(&negative.resolve(&context).unwrap(), "sync_tasks").unwrap();
+    assert_eq!(
+        p,
+        Policy {
+            counter: Some((-1).into()),
+            rate: Some((-2).into()),
+            max_size: Some((-3).into()),
+            max_time_ms: Some((-4).into())
+        }
+    );
+    let owner = ae_sync::jobs::Owner::new(p.parameters(), Default::default()).unwrap();
+    assert_eq!(
+        (
+            owner.handle().status().active,
+            owner.handle().status().waiting
+        ),
+        (0, 0)
+    );
 }

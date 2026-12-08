@@ -22,7 +22,9 @@ pub struct Service {
     active: usize,
     next_id: u64,
     feeding: bool,
-    sending: bool,
+    fanouts: usize,
+    regulator: Regulator,
+    queue_owner: Option<crate::jobs::Owner>,
     random: RandomState,
     round: u64,
     jobs: blocking::Pool,
@@ -48,6 +50,8 @@ impl Service {
         binding: crate::bindings::Admission,
         lease: Arc<()>,
         feed_generation: u64,
+        regulator: Regulator,
+        queue_owner: Option<crate::jobs::Owner>,
     ) -> Self {
         Self {
             feed_client: context.admission.clone(),
@@ -72,7 +76,9 @@ impl Service {
             active: 0,
             next_id: 0,
             feeding: false,
-            sending: false,
+            fanouts: 0,
+            regulator,
+            queue_owner,
             random: RandomState::new(),
             round: 0,
             jobs,
@@ -93,6 +99,10 @@ impl Service {
         self.feed_jobs.stop();
         self.jobs.join().await;
         self.feed_jobs.join().await;
+        if let Some(owner) = &self.queue_owner {
+            owner.finish().await;
+        }
+        self.fanouts = 0;
         self.active = 0;
         self.current.running = false;
         self.refresh();
@@ -113,7 +123,7 @@ impl Service {
             }
             self.schedule();
             self.refresh();
-            let available = self.active < self.context.config.operations;
+            let available = self.active + self.fanouts < self.context.config.operations;
             tokio::select! {
                 _ = self.stopped.changed() => {
                     if *self.stopped.borrow() || self.stopped.has_changed().is_err() {break;}
@@ -129,10 +139,10 @@ impl Service {
                 event = self.incoming.recv(), if available => match event {
                     Some(event)=>self.incoming(event),None=>break,
                 },
-                vote = self.vote_events.recv(), if !self.sending && self.pending.is_empty() => {
+                vote = self.vote_events.recv(), if available && self.pending.is_empty() => {
                     if let Some(tx)=vote {self.pending.push_back(tx);}
                 },
-                vote = async { match &mut self.vote_consumer {Some(c)=>c.recv().await,None=>std::future::pending().await} }, if !self.sending && self.pending.is_empty() => {
+                vote = async { match &mut self.vote_consumer {Some(c)=>c.recv().await,None=>std::future::pending().await} }, if available && self.pending.is_empty() => {
                     match vote {
                         Some(publication)=>{self.pending.push_back(publication.transaction.clone());self.pending_vote=Some(publication);}
                         None=>{self.current.last_error=Some(Error::Closed);break;}
@@ -154,7 +164,7 @@ impl Service {
         // resolve an available binding before their single receive attempt;
         // accepted tickets are never redirected or resubmitted.
         self.context.admission = bound.client.clone();
-        if self.feeding || self.sending || !self.pending.is_empty() {
+        if self.feeding || self.fanouts != 0 || !self.pending.is_empty() {
             return;
         }
         let recover = match self.current.feed {
@@ -182,8 +192,16 @@ impl Service {
         }
     }
     fn schedule(&mut self) {
-        if !self.sending && !self.pending.is_empty() {
+        while self.active + self.fanouts < self.context.config.operations
+            && !self.pending.is_empty()
+        {
             if self.current.policy.enabled {
+                let Some(next) = self.next_id.checked_add(1) else {
+                    self.current.last_error = Some(Error::IdExhausted);
+                    break;
+                };
+                let id = self.next_id;
+                self.next_id = next;
                 let tx = self.pending.pop_front().unwrap();
                 let publication = self.pending_vote.take();
                 let ctx = self.context.clone();
@@ -193,14 +211,17 @@ impl Service {
                 let random = self.random.clone();
                 let round = self.round;
                 self.round = self.round.wrapping_add(1);
-                self.sending = true;
+                self.fanouts += 1;
+                let regulator = self.regulator.clone();
                 let timeout = ctx.config.fanout_timeout;
-                self.tasks.insert(Key::Fanout, async move {
+                self.tasks.insert(Key::Fanout(id), async move {
                     let result = operations::bounded(
                         timeout,
-                        operations::fanout(ctx, jobs, peers, tx, policy, random, round),
+                        operations::fanout(ctx, jobs, peers, tx, policy, random, round, regulator),
                     )
                     .await;
+                    // Vote publication custody continues through transport receipts,
+                    // independently of the shorter native jobs dispatch lease.
                     drop(publication);
                     Done::Fanout(result)
                 });
@@ -214,7 +235,10 @@ impl Service {
                 self.pending_vote.take();
             }
         }
-        if !self.feeding && !self.sending && self.pending.is_empty() {
+        if !self.feeding
+            && self.active + self.fanouts < self.context.config.operations
+            && self.pending.is_empty()
+        {
             let admission = self.feed_client.clone();
             let jobs = self.feed_jobs.clone();
             match self.current.feed {
@@ -329,8 +353,8 @@ impl Service {
                     }
                 }
             }
-            (Key::Fanout, Done::Fanout(result)) => {
-                self.sending = false;
+            (Key::Fanout(_), Done::Fanout(result)) => {
+                self.fanouts -= 1;
                 self.current.counts.fanout_events =
                     self.current.counts.fanout_events.saturating_add(1);
                 match result {

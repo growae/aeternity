@@ -212,6 +212,13 @@ pub fn standard_atoms() -> BTreeSet<String> {
         "gauge",
         "counter",
         "histogram",
+        // The native startup creates histogram probes before routing rules.
+        // Loading exometer_histogram makes these fixed datapoint atoms known.
+        "n",
+        "mean",
+        "min",
+        "max",
+        "median",
         "timer",
         "meter",
         "set",

@@ -105,6 +105,12 @@ async fn composed_owner_restarts_all_connections_preserves_commits_and_independe
     .unwrap();
     let task = tokio::spawn(service.run());
     let mut first = ready(&mut handle, 1).await;
+    let first_queue = first.gossip.regulator();
+    let first_tasks = first.sync.regulator().handle();
+    let retained_tasks_lease = first_tasks.ask().await.unwrap();
+    assert_eq!(first_tasks.status().active, 1);
+    let retained_dispatch_lease = first_queue.ask().await.unwrap();
+    assert_eq!(first_queue.status().active, 1);
     let (client, _events, driver) = remote(&node, &first).await;
     response(&client, &ping(&node, 1, false)).await;
     within(async {
@@ -125,6 +131,22 @@ async fn composed_owner_restarts_all_connections_preserves_commits_and_independe
     let old_cursor = old_events.cursor();
     first.peer.shutdown();
     let second = ready(&mut handle, 2).await;
+    let second_queue = second.gossip.regulator();
+    let second_tasks = second.sync.regulator().handle();
+    assert!(!first_tasks.status().closed);
+    assert_eq!(second_tasks.status().active, 1);
+    drop(retained_tasks_lease);
+    assert_eq!(
+        (first_tasks.status().active, second_tasks.status().active),
+        (0, 0)
+    );
+    assert!(!first_queue.status().closed);
+    assert_eq!(second_queue.status().active, 1);
+    drop(retained_dispatch_lease);
+    assert_eq!(
+        (first_queue.status().active, second_queue.status().active),
+        (0, 0)
+    );
     within(driver).await.unwrap();
     assert!(client.is_closed());
     closed(&first);
@@ -148,6 +170,8 @@ async fn composed_owner_restarts_all_connections_preserves_commits_and_independe
     within(driver).await.unwrap();
     closed(&second);
     assert!(status.joined && !status.running);
+    assert!(first_queue.status().closed && second_queue.status().closed);
+    assert!(first_tasks.status().closed && second_tasks.status().closed);
     assert_eq!(status.error, None);
     assert_eq!(status.restart_attempts, 1);
     assert_eq!(status.starts, 2);

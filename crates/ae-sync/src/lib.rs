@@ -40,3 +40,6 @@ pub mod resilience;
 pub mod votes;
 
 pub mod child_process;
+
+// Dependency-neutral queue engine, shared with node frontends.
+pub use ae_jobs as jobs;

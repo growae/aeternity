@@ -8,6 +8,7 @@ mod chains;
 mod merge;
 mod schedule;
 pub use chains::{Chain, Comparison, Side, TaskMatch, match_tasks};
+pub(crate) use schedule::Decision;
 pub use schedule::{Effect, Item, NextPool, Ready, ResultInput, Scheduler, State, Work};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

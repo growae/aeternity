@@ -49,6 +49,22 @@ pub enum Work {
     Generation(Point),
     Post(Vec<Item>),
 }
+// Additional routing information for the asynchronous owner only. Public native
+// scheduling projections still return Work::Break for both waiting reasons.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Decision {
+    Work(Work),
+    NativeBreak,
+    LocalWait,
+}
+impl Decision {
+    fn work(self) -> Work {
+        match self {
+            Self::Work(work) => work,
+            Self::NativeBreak | Self::LocalWait => Work::Break,
+        }
+    }
+}
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ResultInput {
     Agreed(Point),
@@ -274,18 +290,29 @@ impl Scheduler {
         fill_allowed: bool,
         agree_allowed: bool,
     ) -> Result<Work, Error> {
+        self.next_classified(leased, fill_allowed, agree_allowed)
+            .map(Decision::work)
+    }
+    pub(crate) fn next_classified(
+        &mut self,
+        leased: &[Hash256],
+        fill_allowed: bool,
+        agree_allowed: bool,
+    ) -> Result<Decision, Error> {
         self.update(|s, l| {
             loop {
                 // Original pp_sync_task evaluates an invalid pending-list printer
                 // on this branch. Keep the intended break instead of that crash.
                 if s.suspect {
-                    return Ok(Work::Break);
+                    // Public projection is unchanged; the native outer peer
+                    // check aborts suspect tasks, so this is no delayed producer.
+                    return Ok(Decision::LocalWait);
                 }
                 let Some(agreed) = s.agreed else {
                     return Ok(if agree_allowed {
-                        Work::Agree
+                        Decision::Work(Work::Agree)
                     } else {
-                        Work::Break
+                        Decision::LocalWait
                     });
                 };
                 let prefix = s.pool.iter().take_while(|i| i.got.is_some()).count();
@@ -302,12 +329,12 @@ impl Scheduler {
                     && let Some(items) = s.pending.pop_front()
                 {
                     s.adding = items;
-                    return Ok(Work::Post(s.adding.clone()));
+                    return Ok(Decision::Work(Work::Post(s.adding.clone())));
                 }
                 if !s.pool.is_empty() {
                     if fill_allowed && matches!(s.next_pool, NextPool::None) && s.workers.len() > 2
                     {
-                        return Ok(fill(s, agreed, l));
+                        return Ok(Decision::Work(fill(s, agreed, l)));
                     }
                     let Some(index) = s
                         .pool
@@ -317,14 +344,16 @@ impl Scheduler {
                         .min_by_key(|(_, i)| (i.attempts, i.point.height))
                         .map(|(i, _)| i)
                     else {
-                        return Ok(Work::Break);
+                        // All remaining generations are already held by this
+                        // Rust coordinator; native workers can request them again.
+                        return Ok(Decision::LocalWait);
                     };
                     let item = &mut s.pool[index];
                     item.attempts = item.attempts.checked_add(1).ok_or(Error::Overflow)?;
-                    return Ok(Work::Generation(item.point));
+                    return Ok(Decision::Work(Work::Generation(item.point)));
                 }
                 if s.pending.len().saturating_sub(1) > l.forward_chunks {
-                    return Ok(Work::Break);
+                    return Ok(Decision::NativeBreak);
                 }
                 if matches!(s.next_pool, NextPool::Ready(_)) {
                     let NextPool::Ready(items) =
@@ -337,9 +366,9 @@ impl Scheduler {
                     continue;
                 }
                 return Ok(if fill_allowed {
-                    fill(s, agreed, l)
+                    Decision::Work(fill(s, agreed, l))
                 } else {
-                    Work::Break
+                    Decision::LocalWait
                 });
             }
         })

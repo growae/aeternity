@@ -419,3 +419,83 @@ fn local_queue_limits_and_invalid_transitions_are_atomic() {
         Err(Error::Order)
     );
 }
+
+#[test]
+fn native_backlog_classification_preserves_public_break_and_local_waits() {
+    let limits = Limits {
+        chunk: 1,
+        forward_chunks: 0,
+        ..Default::default()
+    };
+    let mut s = Scheduler::new(c(), limits).unwrap();
+    assert_eq!(
+        s.next_classified(&[], false, false).unwrap(),
+        Decision::LocalWait
+    );
+    s.apply(ResultInput::Agreed(p(0))).unwrap();
+    assert_eq!(
+        s.next_classified(&[], false, true).unwrap(),
+        Decision::LocalWait
+    );
+    s.apply(ResultInput::Hashes {
+        first_height: 1,
+        items: vec![Item::missing(p(1))],
+    })
+    .unwrap();
+    let before = s.state().clone();
+    assert_eq!(
+        s.next_classified(&[p(1).hash], false, false).unwrap(),
+        Decision::LocalWait
+    );
+    assert_eq!(s.state(), &before);
+    s.apply(ResultInput::Generation {
+        point: p(1),
+        ready: Ready {
+            peer: PeerPublicKey([1; 32]),
+            ticket: 1,
+        },
+    })
+    .unwrap();
+    assert!(matches!(
+        s.next_classified(&[], false, false).unwrap(),
+        Decision::Work(Work::Post(_))
+    ));
+    // Real model transitions fill two pending chunks while the first post is held.
+    for h in 2..=3 {
+        s.apply(ResultInput::Hashes {
+            first_height: h,
+            items: vec![Item::missing(p(h))],
+        })
+        .unwrap();
+        s.apply(ResultInput::Generation {
+            point: p(h),
+            ready: Ready {
+                peer: PeerPublicKey([1; 32]),
+                ticket: h,
+            },
+        })
+        .unwrap();
+        let mut legacy = s.clone();
+        let classified = s.next_classified(&[], false, false).unwrap();
+        assert_eq!(
+            legacy.next_available(&[], false, false).unwrap(),
+            Work::Break
+        );
+        assert_eq!(s.state(), legacy.state());
+        assert_eq!(
+            classified,
+            if h == 3 {
+                Decision::NativeBreak
+            } else {
+                Decision::LocalWait
+            }
+        );
+    }
+    assert_eq!(s.state().adding.len(), 1);
+    assert_eq!(s.state().pending.len(), 2);
+    s.apply(ResultInput::Posted).unwrap();
+    assert!(matches!(
+        s.next_classified(&[], false, false).unwrap(),
+        Decision::Work(Work::Post(_))
+    ));
+}

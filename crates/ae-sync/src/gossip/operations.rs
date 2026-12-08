@@ -376,6 +376,43 @@ pub(super) async fn recover(
         .map(FeedResult::Snapshot)
         .map_err(Error::Worker)
 }
+struct PreparedFanout {
+    peers: Vec<net::Client>,
+    message: net::Prepared,
+}
+fn prepare_fanout(
+    context: &Context,
+    mut clients: Vec<net::Client>,
+    tx: &Signed,
+    policy: Policy,
+    random: RandomState,
+    round: u64,
+) -> Result<Option<PreparedFanout>, Error> {
+    clients.retain(|c| !c.is_closed() && !c.is_disconnecting());
+    clients.sort_by_cached_key(|c| random.hash_one((round, c.peer().0)));
+    clients.truncate(policy.max_peers);
+    if clients.is_empty() {
+        return Ok(None);
+    }
+    let view = context.db.view().map_err(|_| Error::Storage)?;
+    let mut config = view.config().transaction_record();
+    config.max_record_bytes = config.max_record_bytes.min(context.config.input_bytes);
+    ae_tx::storage::encode(tx, config).map_err(|_| Error::Protocol)?;
+    let message = Message::new(
+        Kind::Transactions,
+        1,
+        BTreeMap::from([("txs".into(), Value::List(vec![Value::Binary(tx.encode())]))]),
+        context.config.messages,
+    )
+    .map_err(|_| Error::Protocol)?;
+    let message =
+        net::Prepared::new(&message, context.config.messages).map_err(|_| Error::Protocol)?;
+    Ok(Some(PreparedFanout {
+        peers: clients,
+        message,
+    }))
+}
+#[allow(clippy::too_many_arguments)]
 pub(super) async fn fanout(
     context: Context,
     jobs: blocking::Pool,
@@ -384,6 +421,7 @@ pub(super) async fn fanout(
     policy: Policy,
     random: RandomState,
     round: u64,
+    regulator: Regulator,
 ) -> Result<Fanout, Error> {
     if policy.max_peers == 0 {
         return Ok(Fanout { sent: 0, failed: 0 });
@@ -394,45 +432,38 @@ pub(super) async fn fanout(
         .wait()
         .await
         .map_err(|_| Error::Closed)?;
-    let tickets = jobs
-        .submit_wait(context.config.input_bytes, move |cancel| {
-            if cancel.cancelled() {
-                return Err(Error::Closed);
-            }
-            let mut clients: Vec<_> = clients
-                .into_iter()
-                .filter(|c| !c.is_closed() && !c.is_disconnecting())
-                .collect();
-            clients.sort_by_cached_key(|c| random.hash_one((round, c.peer().0)));
-            clients.truncate(policy.max_peers);
-            if clients.is_empty() {
-                return Ok(vec![]);
-            }
-            let view = context.db.view().map_err(|_| Error::Storage)?;
-            let mut config = view.config().transaction_record();
-            config.max_record_bytes = config.max_record_bytes.min(context.config.input_bytes);
-            // Storage encoding checks nested values and metadata before wire encode.
-            ae_tx::storage::encode(&tx, config).map_err(|_| Error::Protocol)?;
-            let message = Message::new(
-                Kind::Transactions,
-                1,
-                BTreeMap::from([("txs".into(), Value::List(vec![Value::Binary(tx.encode())]))]),
-                context.config.messages,
-            )
-            .map_err(|_| Error::Protocol)?;
-            let prepared = net::Prepared::new(&message, context.config.messages)
-                .map_err(|_| Error::Protocol)?;
-            let mut tickets = Vec::with_capacity(clients.len());
-            for client in clients {
-                if cancel.cancelled() {
-                    return Err(Error::Closed);
-                }
-                tickets.push(client.send_prepared(&prepared));
-            }
-            Ok(tickets)
-        })
+    let executor = jobs.executor();
+    let (prepared, ready) = oneshot::channel();
+    // One logical reservation covers preparation, waiting and dispatch. Waiting
+    // for jobs admission occupies no blocking thread and cannot multiply quota.
+    let pending = jobs
+        .reserve_wait(context.config.input_bytes)
         .await?
-        .await??;
+        .deferred(move |task| {
+            if task.cancellation().cancelled() {
+                task.complete(Err(Error::Closed));
+                return;
+            }
+            match prepare_fanout(&context, clients, &tx, policy, random, round) {
+                Ok(Some(packet)) => {
+                    let _ = prepared.send((packet, task));
+                }
+                Ok(None) => task.complete(Ok(vec![])),
+                Err(error) => task.complete(Err(error)),
+            }
+        })?;
+    if let Ok((packet, task)) = ready.await {
+        match regulator.ask().await {
+            Ok(lease) => task.schedule(&executor, move |task| {
+                let result = dispatch(packet, lease, || task.cancellation().cancelled());
+                task.complete(result);
+                // Native send_tx is a cast: done follows command submission,
+                // not the later socket acknowledgement collected below.
+            }),
+            Err(error) => task.complete(Err(error)),
+        }
+    }
+    let tickets = pending.await??;
     let mut result = Fanout { sent: 0, failed: 0 };
     for ticket in tickets {
         match ticket {
@@ -445,3 +476,20 @@ pub(super) async fn fanout(
     }
     Ok(result)
 }
+
+fn dispatch(
+    packet: PreparedFanout,
+    _lease: crate::jobs::Lease,
+    mut cancelled: impl FnMut() -> bool,
+) -> Result<Vec<Result<net::Ticket, net::Error>>, Error> {
+    let mut tickets = Vec::with_capacity(packet.peers.len());
+    for client in packet.peers {
+        if cancelled() {
+            return Err(Error::Closed);
+        }
+        tickets.push(client.send_prepared(&packet.message));
+    }
+    Ok(tickets)
+}
+#[cfg(test)]
+mod tests;

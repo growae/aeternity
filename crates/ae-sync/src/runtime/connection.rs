@@ -29,6 +29,8 @@ pub struct Config {
     pub network: network::Config,
     pub analytics_limits: crate::analytics::NetworkLimits,
     pub gossip: gossip::Config,
+    pub gossip_regulator: crate::jobs::Policy,
+    pub tasks_regulator: crate::jobs::Policy,
     pub peer: peer::Config,
     pub importer: chain::Config,
     pub sync: sync::Config,
@@ -43,6 +45,8 @@ impl Default for Config {
             network: Default::default(),
             analytics_limits: Default::default(),
             gossip: Default::default(),
+            gossip_regulator: gossip::default_regulator_policy(),
+            tasks_regulator: sync::default_regulator_policy(),
             peer: Default::default(),
             importer: Default::default(),
             sync: Default::default(),
@@ -160,6 +164,8 @@ pub struct Service<O, F> {
     cache: Option<admission::CacheController>,
     config: Config,
     outputs: F,
+    gossip_queue: crate::jobs::Owner,
+    tasks_queue: crate::jobs::Owner,
     stopped: watch::Receiver<bool>,
     published: watch::Sender<Status>,
     generation: watch::Sender<Option<Generation>>,
@@ -373,6 +379,10 @@ where
         .as_ref()
         .map(|source| source.acquire().map_err(|_| Error::Configuration))
         .transpose()?;
+    let gossip_queue = crate::jobs::Owner::new(config.gossip_regulator.clone(), Default::default())
+        .map_err(|_| Error::Configuration)?;
+    let tasks_queue = crate::jobs::Owner::new(config.tasks_regulator.clone(), Default::default())
+        .map_err(|_| Error::Configuration)?;
     let current = Status {
         running: true,
         ..Default::default()
@@ -393,6 +403,8 @@ where
             cache,
             config,
             outputs,
+            gossip_queue,
+            tasks_queue,
             stopped,
             published,
             generation,
@@ -578,6 +590,8 @@ where
                     &self.dependencies,
                     &self.config,
                     &mut self.outputs,
+                    self.gossip_queue.handle(),
+                    self.tasks_queue.handle(),
                     self.cache.as_mut(),
                     number,
                 )
@@ -643,6 +657,9 @@ where
             // OTP timestamps the restart decision before terminating siblings.
             // A slow joined teardown must not move the attempt across a second.
             let restart_at = origin.elapsed().as_secs();
+            if self.stopping() || terminal.is_some() {
+                self.tasks_queue.close();
+            }
             group.shutdown().await;
             self.current.terminated_generations += 1;
             // A failed listener can close consumers before its own cleanup
@@ -678,6 +695,8 @@ where
             // Yield between attempts; no invented backoff changes the budget.
             tokio::task::yield_now().await;
         }
+        self.tasks_queue.finish().await;
+        self.gossip_queue.finish().await;
         self.current.running = false;
         self.current.ready = false;
         self.current.joined = true;

@@ -16,12 +16,15 @@ use std::{
 };
 use tokio::sync::{OwnedSemaphorePermit, Semaphore, mpsc, oneshot, watch};
 mod operations;
+mod regulator;
+pub use regulator::{Regulator, default_policy as default_regulator_policy};
 mod service;
 pub use service::Service;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Error {
     Configuration,
+    Regulator(crate::jobs::Error),
     VoteWorker(crate::votes::Error),
     Busy,
     Closed,
@@ -212,8 +215,13 @@ pub struct Handle {
     stop: watch::Sender<bool>,
     status: watch::Receiver<Status>,
     config: Config,
+    regulator: Regulator,
 }
 impl Handle {
+    pub fn regulator(&self) -> crate::jobs::Handle {
+        self.regulator.handle()
+    }
+
     pub(crate) fn uses_database(&self, db: &Arc<Database>) -> bool {
         self.database.ptr_eq(&Arc::downgrade(db))
     }
@@ -389,6 +397,76 @@ pub fn create_with_votes(
     config: Config,
     managed_votes: Option<crate::votes::Binding>,
 ) -> Result<(Handle, Events, Service), Error> {
+    create_regulated(
+        db,
+        binding,
+        peers,
+        incoming,
+        network,
+        consensus,
+        config,
+        managed_votes,
+        None,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn create_with_regulator(
+    db: Arc<Database>,
+    admission: worker::Client,
+    peers: impl Into<pool::Reader>,
+    incoming: pool::Events,
+    network: NetworkProfile,
+    consensus: ConsensusType,
+    config: Config,
+    regulator: Regulator,
+) -> Result<(Handle, Events, Service), Error> {
+    if !admission.uses_database(&db) {
+        return Err(Error::Configuration);
+    }
+    let binding = crate::bindings::Admission::fixed(&db, admission);
+    create_regulated_bound(
+        db, binding, peers, incoming, network, consensus, config, None, regulator,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn create_regulated_bound(
+    db: Arc<Database>,
+    binding: crate::bindings::Admission,
+    peers: impl Into<pool::Reader>,
+    incoming: pool::Events,
+    network: NetworkProfile,
+    consensus: ConsensusType,
+    config: Config,
+    managed_votes: Option<crate::votes::Binding>,
+    regulator: Regulator,
+) -> Result<(Handle, Events, Service), Error> {
+    create_regulated(
+        db,
+        binding,
+        peers,
+        incoming,
+        network,
+        consensus,
+        config,
+        managed_votes,
+        Some(regulator),
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn create_regulated(
+    db: Arc<Database>,
+    binding: crate::bindings::Admission,
+    peers: impl Into<pool::Reader>,
+    incoming: pool::Events,
+    network: NetworkProfile,
+    consensus: ConsensusType,
+    config: Config,
+    managed_votes: Option<crate::votes::Binding>,
+    regulator: Option<Regulator>,
+) -> Result<(Handle, Events, Service), Error> {
     if binding.managed() && (consensus == ConsensusType::Pos) != managed_votes.is_some() {
         return Err(Error::Configuration);
     }
@@ -408,6 +486,17 @@ pub fn create_with_votes(
         .transpose()
         .map_err(Error::VoteWorker)?;
     config.validate()?;
+    let owner = if regulator.is_none() {
+        Some(
+            crate::jobs::Owner::new(regulator::default_policy(), Default::default())
+                .map_err(Error::Regulator)?,
+        )
+    } else {
+        None
+    };
+    let regulator =
+        regulator.unwrap_or_else(|| Regulator::new(owner.as_ref().expect("local queue").handle()));
+
     if !binding.uses_database(&db) {
         return Err(Error::Configuration);
     }
@@ -476,6 +565,8 @@ pub fn create_with_votes(
         binding,
         snapshot.lease,
         snapshot.generation,
+        regulator.clone(),
+        owner,
     );
     Ok((
         Handle {
@@ -486,6 +577,7 @@ pub fn create_with_votes(
             stop,
             status: view,
             config,
+            regulator,
         },
         Events(events),
         service,
@@ -494,7 +586,7 @@ pub fn create_with_votes(
 #[derive(Clone, PartialEq, Eq)]
 enum Key {
     Feed,
-    Fanout,
+    Fanout(u64),
     Operation(u64),
 }
 enum FeedResult {

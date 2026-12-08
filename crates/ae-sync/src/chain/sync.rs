@@ -25,8 +25,11 @@ pub mod blocks;
 pub mod coordination;
 pub mod lifecycle;
 pub mod metrics;
+pub mod node_info;
 pub mod query;
+mod regulator;
 mod service;
+pub use regulator::{Regulator, default_policy as default_regulator_policy};
 mod session;
 mod shared;
 pub mod statistics;
@@ -150,6 +153,7 @@ impl Config {
 pub enum Error {
     Events(crate::events::Error),
     Configuration,
+    Regulator(crate::jobs::Error),
     Busy,
     Closed,
     Stale,
@@ -321,6 +325,7 @@ pub struct Status {
 }
 #[derive(Clone)]
 pub struct Handle {
+    node_info: node_info::Client,
     queries: Weak<dyn query::Source>,
     membership: PeerSet,
     database: std::sync::Weak<Database>,
@@ -332,8 +337,12 @@ pub struct Handle {
     events: crate::events::Feed<lifecycle::Event>,
     logs: crate::events::Feed<metrics::Log>,
     logs_origin: crate::events::Cursor,
+    regulator: Regulator,
 }
 impl Handle {
+    pub fn regulator(&self) -> Regulator {
+        self.regulator.clone()
+    }
     pub fn peers_in_sync(&self) -> Result<Vec<PeerPublicKey>, Error> {
         self.membership.peers()
     }
@@ -398,6 +407,7 @@ enum Action {
 }
 type HeaderLane = (net::Generation, Weak<tokio::sync::Mutex<()>>);
 struct Context<O> {
+    regulator: Regulator,
     importer: Arc<Importer<O>>,
     network: network::Handle,
     config: Config,
@@ -453,6 +463,73 @@ pub(crate) fn create_bound<O: MapOrder + Send + Sync + 'static>(
     incoming: peer::Events,
     config: Config,
     binding: Option<crate::bindings::Binding<crate::resilience::Client>>,
+) -> Result<(Handle, Events, Service<O>), Error> {
+    let owner = crate::jobs::Owner::new(default_regulator_policy(), Default::default())
+        .map_err(Error::Regulator)?;
+    let regulator = Regulator::new(owner.handle());
+    create_inner(
+        importer,
+        network,
+        application,
+        incoming,
+        config,
+        binding,
+        regulator,
+        Some(owner),
+    )
+}
+
+// An injected queue belongs to its caller. A sync child only retires its own
+// requests/leases; its shutdown does not close a parent's shared queue.
+pub fn create_with_regulator<O: MapOrder + Send + Sync + 'static>(
+    importer: Importer<O>,
+    network: network::Handle,
+    application: peer::Handle,
+    incoming: peer::Events,
+    config: Config,
+    regulator: Regulator,
+) -> Result<(Handle, Events, Service<O>), Error> {
+    create_regulated_bound(
+        importer,
+        network,
+        application,
+        incoming,
+        config,
+        None,
+        regulator,
+    )
+}
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn create_regulated_bound<O: MapOrder + Send + Sync + 'static>(
+    importer: Importer<O>,
+    network: network::Handle,
+    application: peer::Handle,
+    incoming: peer::Events,
+    config: Config,
+    binding: Option<crate::bindings::Binding<crate::resilience::Client>>,
+    regulator: Regulator,
+) -> Result<(Handle, Events, Service<O>), Error> {
+    create_inner(
+        importer,
+        network,
+        application,
+        incoming,
+        config,
+        binding,
+        regulator,
+        None,
+    )
+}
+#[allow(clippy::too_many_arguments)]
+fn create_inner<O: MapOrder + Send + Sync + 'static>(
+    importer: Importer<O>,
+    network: network::Handle,
+    application: peer::Handle,
+    incoming: peer::Events,
+    config: Config,
+    binding: Option<crate::bindings::Binding<crate::resilience::Client>>,
+    regulator: Regulator,
+    local_regulator: Option<crate::jobs::Owner>,
 ) -> Result<(Handle, Events, Service<O>), Error> {
     config.validate()?;
     let policy_source = match binding {
@@ -520,6 +597,7 @@ pub(crate) fn create_bound<O: MapOrder + Send + Sync + 'static>(
     let database = Arc::downgrade(&importer.context.db);
     let event_owner = Arc::new(());
     let context = Arc::new(Context {
+        regulator: regulator.clone(),
         importer: Arc::new(importer),
         network,
         config,
@@ -531,6 +609,8 @@ pub(crate) fn create_bound<O: MapOrder + Send + Sync + 'static>(
         shared: Mutex::new(book),
         headers: Mutex::new(BTreeMap::new()),
     });
+    let (node_info, node_info_owner) =
+        node_info::Owner::new(regulator.clone(), context.network.peers(), &context.config);
     let membership: Arc<dyn PeerMembership> = context.clone();
     let membership = PeerSet(Arc::downgrade(&membership));
     let queries: Arc<dyn query::Source> = context.clone();
@@ -539,6 +619,7 @@ pub(crate) fn create_bound<O: MapOrder + Send + Sync + 'static>(
         .map_err(|_| Error::Configuration)?;
     Ok((
         Handle {
+            node_info,
             queries: Arc::downgrade(&queries),
             membership,
             database,
@@ -550,6 +631,7 @@ pub(crate) fn create_bound<O: MapOrder + Send + Sync + 'static>(
             events: business_events,
             logs,
             logs_origin,
+            regulator,
         },
         Events {
             receiver: events,
@@ -566,6 +648,8 @@ pub(crate) fn create_bound<O: MapOrder + Send + Sync + 'static>(
             status,
             current,
             policy_config,
+            local_regulator,
+            node_info_owner,
         ),
     ))
 }

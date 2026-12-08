@@ -8,6 +8,7 @@ struct Session<O> {
     client: net::Client,
     progress: Progress,
     published: watch::Sender<Progress>,
+    continuation: Option<crate::jobs::Lease>,
 }
 impl<O: MapOrder + Send + Sync + 'static> Session<O> {
     fn publish(&self) {
@@ -132,6 +133,9 @@ impl<O: MapOrder + Send + Sync + 'static> Session<O> {
         self.coordinate(header).await
     }
     async fn operation(&mut self, action: Action) -> Result<Finish, Error> {
+        // Native initial Start/Forward callbacks use raw jobs:run on this same
+        // queue. Only later delayed continuations publish wrapper outcomes.
+        self.continuation = Some(self.context.regulator.raw().await?);
         match action {
             Action::Start(hash) => self.start(hash).await,
             Action::Forward(hash) => {
@@ -152,8 +156,11 @@ pub(super) async fn run<O: MapOrder + Send + Sync + 'static>(
         client,
         progress: Progress::default(),
         published,
+        continuation: None,
     };
     let result = session.operation(action).await;
+    // jobs:done follows callback return, before unrelated transport teardown.
+    drop(session.continuation.take());
     // A cancelled/expired wire request closes its generation. Observe the
     // driver teardown before reporting that this task has finished.
     if session.client.is_closed() {

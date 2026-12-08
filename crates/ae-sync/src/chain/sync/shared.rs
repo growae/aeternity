@@ -45,8 +45,14 @@ pub(super) enum Operation<O> {
     Post(Vec<(Item, Payload<O>)>),
     Forward(Hash256),
 }
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Wait {
+    Capacity,
+    Coordination,
+    NativeBreak,
+}
 pub(super) enum Assignment<O> {
-    Wait { capacity: bool },
+    Wait(Wait),
     Run(Lease, Operation<O>),
     Finished,
 }

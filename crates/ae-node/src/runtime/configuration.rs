@@ -35,6 +35,38 @@ fn pow<P>(core: &Core, target: &mut crate::pow::Config<P>) -> Result<(), Error> 
     Ok(())
 }
 impl Settings {
+    pub(crate) fn configure_gossip_regulator(
+        &mut self,
+        resolved: &Resolved<'_>,
+    ) -> Result<(), crate::channels::websocket::jobs::Error> {
+        let policy =
+            crate::channels::websocket::jobs::Policy::resolve_named(resolved, "sync_gossip")?;
+        crate::channels::websocket::jobs::Owner::new(policy.clone(), Default::default())?;
+        let connections = match self {
+            Self::Cuckoo(s) | Self::OnDemandAutomatic(s) => &mut s.config.connections,
+            Self::OnDemand(s) => &mut s.config.connections,
+            Self::Hyperchain(s) => &mut s.config.connections,
+        };
+        connections.gossip_regulator = policy.parameters();
+        Ok(())
+    }
+
+    pub(crate) fn configure_tasks_regulator(
+        &mut self,
+        resolved: &Resolved<'_>,
+    ) -> Result<(), crate::channels::websocket::jobs::Error> {
+        let policy =
+            crate::channels::websocket::jobs::Policy::resolve_named(resolved, "sync_tasks")?;
+        crate::channels::websocket::jobs::Owner::new(policy.clone(), Default::default())?;
+        let connections = match self {
+            Self::Cuckoo(s) | Self::OnDemandAutomatic(s) => &mut s.config.connections,
+            Self::OnDemand(s) => &mut s.config.connections,
+            Self::Hyperchain(s) => &mut s.config.connections,
+        };
+        connections.tasks_regulator = policy.parameters();
+        Ok(())
+    }
+
     pub(crate) fn retain_analytics_owner(&mut self, owner: ae_sync::analytics::Owner) {
         let target = match self {
             Self::Cuckoo(s) | Self::OnDemandAutomatic(s) => &mut s.config.workers.analytics_owner,

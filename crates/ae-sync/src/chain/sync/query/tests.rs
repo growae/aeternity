@@ -43,7 +43,13 @@ async fn setup() -> (
     };
     let reads = blocking::Pool::new(1, config.read_jobs, config.read_bytes).unwrap();
     let (stop, requested) = watch::channel(false);
+    let regulator_owner = crate::jobs::Owner::new(
+        crate::chain::sync::default_regulator_policy(),
+        Default::default(),
+    )
+    .unwrap();
     let context = Arc::new(Context {
+        regulator: crate::chain::sync::Regulator::new(regulator_owner.handle()),
         importer: Arc::new(importer),
         network,
         config,

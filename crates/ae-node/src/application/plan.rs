@@ -361,6 +361,12 @@ impl Assembly {
             .map_err(|e| Error::at("core services", e))?;
         settings.retain_resilience(storage.parent());
         settings
+            .configure_gossip_regulator(&resolved)
+            .map_err(|e| Error::at("gossip regulator", e))?;
+        settings
+            .configure_tasks_regulator(&resolved)
+            .map_err(|e| Error::at("sync tasks regulator", e))?;
+        settings
             .retain_gossip_configuration(Arc::new(storage.configuration()))
             .map_err(|e| Error::at("gossip configuration", e))?;
         node.configure_live_network(

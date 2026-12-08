@@ -5,7 +5,9 @@ use ae_protocol::{ConsensusType, NetworkProfile};
 use common::{Node, ledger_fixtures as fixtures, within};
 use std::sync::atomic::AtomicU64;
 use tokio::{net::TcpStream, task::JoinHandle};
+mod node_info;
 mod recovery;
+mod regulator;
 
 const WEIGHT: usize = 80 << 20;
 fn importer(node: &Node) -> Importer {
@@ -61,6 +63,37 @@ struct Running {
 }
 impl Running {
     async fn new(node: &Node, source: &Node, importer: Importer) -> Self {
+        Self::configured(
+            node,
+            source,
+            importer,
+            Config {
+                read_bytes: 3 * WEIGHT,
+                ..Default::default()
+            },
+            None,
+        )
+        .await
+    }
+    async fn configured(
+        node: &Node,
+        source: &Node,
+        importer: Importer,
+        sync_config: Config,
+        regulator: Option<Regulator>,
+    ) -> Self {
+        let mut running = Self::empty(node, importer, sync_config, regulator).await;
+        for n in 0..3 {
+            running.connect(node, source, n).await;
+        }
+        running
+    }
+    async fn empty(
+        node: &Node,
+        importer: Importer,
+        sync_config: Config,
+        regulator: Option<Regulator>,
+    ) -> Self {
         let identity = Arc::new(noise::Identity::from_secret([1; 32]));
         let mut config = network::Config {
             listen: Some("127.0.0.1:0".parse().unwrap()),
@@ -99,17 +132,24 @@ impl Running {
         )
         .unwrap();
         let application_task = tokio::spawn(service.run());
-        let (handle, events, service) = create(
-            importer,
-            network.clone(),
-            application.clone(),
-            events,
-            Config {
-                read_bytes: 3 * WEIGHT,
-                ..Default::default()
-            },
-        )
-        .unwrap();
+        let created = match regulator {
+            Some(regulator) => create_with_regulator(
+                importer,
+                network.clone(),
+                application.clone(),
+                events,
+                sync_config,
+                regulator,
+            ),
+            None => create(
+                importer,
+                network.clone(),
+                application.clone(),
+                events,
+                sync_config,
+            ),
+        };
+        let (handle, events, service) = created.unwrap();
         let context = service.context.clone();
         let task = tokio::spawn(service.run());
         within(async {
@@ -118,7 +158,7 @@ impl Running {
             }
         })
         .await;
-        let mut running = Self {
+        Self {
             handle,
             context,
             _events: Some(events),
@@ -131,11 +171,7 @@ impl Running {
             application_task,
             peers: vec![],
             identity,
-        };
-        for n in 0..3 {
-            running.connect(node, source, n).await;
         }
-        running
     }
     async fn connect(&mut self, node: &Node, source: &Node, n: u8) {
         let id = noise::Identity::from_secret([n + 9; 32]);

@@ -12,6 +12,8 @@ struct Lane {
 }
 pub struct Service<O: MapOrder + Send + Sync + 'static = Otp26> {
     context: Arc<Context<O>>,
+    local_regulator: Option<crate::jobs::Owner>,
+    node_info: node_info::Owner,
     application: peer::Handle,
     incoming: peer::Events,
     forwarded: mpsc::Sender<peer::Event>,
@@ -42,8 +44,12 @@ impl<O: MapOrder + Send + Sync + 'static> Service<O> {
         published: watch::Sender<Status>,
         current: Status,
         policy_config: watch::Receiver<ae_chain::resilience::Config>,
+        local_regulator: Option<crate::jobs::Owner>,
+        node_info: node_info::Owner,
     ) -> Self {
         Self {
+            node_info,
+            local_regulator,
             metrics,
             blocks: blocks::Owner::new(context.clone()),
             lifecycle: lifecycle::Owner::new(context.clone()),
@@ -306,6 +312,7 @@ impl<O: MapOrder + Send + Sync + 'static> Service<O> {
                 _ = self.stopped.changed() => break,
                 _ = self.forwarded.closed() => break,
                 _ = self.changed.changed() => (),
+                _ = self.node_info.next() => (),
                 _ = refresh.tick() => self.lifecycle.refresh(),
                 result = self.metrics.next(self.context.clone()) => if let Err(error) = result { self.current.last_error = Some(error); break; },
                 _ = self.policy_config.changed() => (),
@@ -331,6 +338,9 @@ impl<O: MapOrder + Send + Sync + 'static> Service<O> {
             }
         }
         self.context.stopped.store(true, Ordering::Release);
+        if let Some(owner) = &self.local_regulator {
+            owner.close();
+        }
         let mut monitors: Vec<_> = self
             .lanes
             .values()
@@ -352,6 +362,7 @@ impl<O: MapOrder + Send + Sync + 'static> Service<O> {
         self.tasks.clear();
         self.lanes.clear();
         self.ready.clear();
+        self.node_info.finish().await;
         self.context.importer.stop_owned();
         self.context.reads.stop();
         self.context.importer.settle().await;
@@ -367,6 +378,9 @@ impl<O: MapOrder + Send + Sync + 'static> Service<O> {
             .unwrap_or_else(|e| e.into_inner())
             .close_events();
         self.current.lifecycle.pending = false;
+        if let Some(owner) = &self.local_regulator {
+            owner.finish().await;
+        }
         self.current.running = false;
         self.current.joined = true;
         self.current.active.clear();
@@ -378,6 +392,9 @@ impl<O: MapOrder + Send + Sync + 'static> Service<O> {
 }
 impl<O: MapOrder + Send + Sync + 'static> Drop for Service<O> {
     fn drop(&mut self) {
+        if let Some(owner) = &self.local_regulator {
+            owner.close();
+        }
         self.lifecycle.cancel();
         self.metrics.cancel();
         self.current.metrics = self.metrics.status();

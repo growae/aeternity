@@ -32,7 +32,11 @@ impl<O: MapOrder + Send + Sync + 'static> Book<O> {
         let allow_fill = !exhausted && !busy.iter().any(|k| matches!(k, Kind::Fill { .. }));
         let allow_agree = !exhausted && !busy.iter().any(|k| matches!(k, Kind::Agree));
         let mut model = g.model.clone();
-        let work = model.next_available(&excluded, allow_fill, allow_agree)?;
+        let (work, wait) = match model.next_classified(&excluded, allow_fill, allow_agree)? {
+            coordination::Decision::Work(work) => (work, Wait::Coordination),
+            coordination::Decision::LocalWait => (Work::Break, Wait::Coordination),
+            coordination::Decision::NativeBreak => (Work::Break, Wait::NativeBreak),
+        };
         let (kind, operation) = match work {
             Work::Agree => (Kind::Agree, Operation::Agree(model.state().chain.target())),
             Work::Fill { from, target } => (Kind::Fill { from }, Operation::Fill { from, target }),
@@ -44,7 +48,7 @@ impl<O: MapOrder + Send + Sync + 'static> Book<O> {
                 // available. Head requests can use that lane across chains.
                 if point.hash != first.hash && (slots <= 1 || bytes / weight <= 1) {
                     if excluded.contains(&first.hash) || g.model.state().pool[0].got.is_some() {
-                        return Ok(Assignment::Wait { capacity: true });
+                        return Ok(Assignment::Wait(Wait::Capacity));
                     }
                     model = g.model.clone();
                     let skip: Vec<_> = g
@@ -57,13 +61,13 @@ impl<O: MapOrder + Send + Sync + 'static> Book<O> {
                         .chain(excluded.iter().copied())
                         .collect();
                     let Work::Generation(p) = model.next_available(&skip, false, false)? else {
-                        return Ok(Assignment::Wait { capacity: true });
+                        return Ok(Assignment::Wait(Wait::Capacity));
                     };
                     point = p;
                 }
                 let reserved = match context.importer.reserve_download(&context.network, client) {
                     Ok(reserved) => reserved,
-                    Err(chain::Error::Busy) => return Ok(Assignment::Wait { capacity: true }),
+                    Err(chain::Error::Busy) => return Ok(Assignment::Wait(Wait::Capacity)),
                     Err(error) => {
                         return Err(Error::Import(chain::Failure {
                             error,
@@ -113,11 +117,11 @@ impl<O: MapOrder + Send + Sync + 'static> Book<O> {
                     }) {
                         return Err(Error::Stale);
                     } else {
-                        return Ok(Assignment::Wait { capacity: false });
+                        return Ok(Assignment::Wait(Wait::Coordination));
                     }
                 } else {
                     g.model = model;
-                    return Ok(Assignment::Wait { capacity: false });
+                    return Ok(Assignment::Wait(wait));
                 }
             }
         };

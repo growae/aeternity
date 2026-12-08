@@ -494,3 +494,136 @@ async fn complete_metric_callback_filter_does_not_change_statsd_or_route_disposi
     assert!(flushes.load(Ordering::Relaxed) > 0);
     assert!(client.info().joined && info.joined);
 }
+
+#[tokio::test]
+async fn cold_histogram_configuration_routes_first_reports_without_warming_atoms() {
+    let metric = routing::Entry {
+        name: ["ae", "epoch", "cold", "latency"].map(Part::atom).to_vec(),
+        kind: "histogram".into(),
+        enabled: true,
+    };
+    let rules = vec![
+        routing::Rule {
+            name: b"ae.epoch.cold.latency".to_vec(),
+            kind: b"histogram".to_vec(),
+            datapoints: b"n,mean,min,max,median,50,75,90,95,99,999".to_vec(),
+            actions: b"send".to_vec(),
+        },
+        routing::Rule {
+            actions: b"none".to_vec(),
+            ..Default::default()
+        },
+    ];
+    let routing = routing::Owner::new(routing::Setup {
+        config: routing::Config {
+            rules: rules.clone(),
+            ..Default::default()
+        },
+        entries: vec![metric.clone()],
+        ..Default::default()
+    })
+    .unwrap();
+    let store = routing.store();
+    let worker = routing::Worker::spawn(store.clone()).unwrap();
+    let routes = worker.client();
+    tokio::time::timeout(Duration::from_secs(5), routes.check_config(rules).unwrap())
+        .await
+        .unwrap()
+        .unwrap();
+    let points: Vec<_> = ["n", "mean", "min", "max", "median"]
+        .into_iter()
+        .map(Part::atom)
+        .chain([50, 75, 90, 95, 99, 999].map(|n| Part::Integer(n.into())))
+        .collect();
+    let cells = store.cells().unwrap();
+    assert_eq!(cells.len(), 12);
+    for point in &points {
+        assert_eq!(
+            store
+                .cached(&Key {
+                    name: metric.name.clone(),
+                    datapoint: point.clone()
+                })
+                .unwrap(),
+            Some(vec!["send".into()])
+        );
+    }
+    let config = Config::default();
+    config.set_routing(Some(Routing::Fixed(routes.clone())));
+    let log = Log::default();
+    config.set_log(Some(Box::new(log.clone())));
+    let (mut owner, socket) = setup(config).await;
+    let client = owner.client();
+    let input = client.input().unwrap();
+    assert_eq!(
+        input.info().accepted,
+        0,
+        "routes exist before the first report"
+    );
+    // Eleven ordinary first reports, drained one at a time within one fixed phase.
+    tokio::time::timeout(Duration::from_secs(5), async {
+        for (point, suffix) in points.into_iter().zip([
+            "n", "mean", "min", "max", "median", "50", "75", "90", "95", "99", "999",
+        ]) {
+            let event = report::Options::default()
+                .event(
+                    Key {
+                        name: metric.name.clone(),
+                        datapoint: point,
+                    },
+                    report::Value::Integer(0.into()),
+                    report::Extra::Undefined,
+                    report::Limits::default(),
+                )
+                .unwrap();
+            client.report(event).unwrap();
+            assert_eq!(
+                packet(&socket).await.0,
+                format!("ae.epoch.cold.latency.{suffix}:0|g").as_bytes()
+            );
+        }
+    })
+    .await
+    .unwrap();
+    let filtered = report::Options::default()
+        .event(
+            Key {
+                name: metric.name,
+                datapoint: Part::atom("unselected"),
+            },
+            report::Value::Integer(0.into()),
+            report::Extra::Undefined,
+            report::Limits::default(),
+        )
+        .unwrap();
+    client.report(filtered).unwrap();
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while input.info().pending != 0 || input.info().filtered_send != 1 {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+    owner.finish().await;
+    assert!(client.info().joined && input.info().joined);
+    assert_eq!(
+        (
+            input.info().accepted,
+            input.info().sent,
+            input.info().logged,
+            input.info().filtered_send,
+            input.info().dropped
+        ),
+        (12, 11, 0, 1, 0)
+    );
+    assert!(log.0.lock().unwrap().is_empty());
+    assert_eq!(
+        store.cells().unwrap(),
+        cells,
+        "reporting preserves configuration cache cells"
+    );
+    worker.shutdown().unwrap();
+    assert!(!routes.info().running && routes.info().pending == 0);
+    drop(routing);
+    assert!(store.is_closed());
+}

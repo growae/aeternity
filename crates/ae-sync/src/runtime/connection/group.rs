@@ -40,6 +40,8 @@ impl<O: MapOrder + Clone + Send + Sync + 'static> Group<O> {
         dependencies: &super::super::workers::Bindings,
         config: &Config,
         outputs: &mut F,
+        gossip_queue: crate::jobs::Handle,
+        tasks_queue: crate::jobs::Handle,
         cache: Option<&mut admission::CacheController>,
         number: u64,
     ) -> Result<Generation, Failure>
@@ -90,7 +92,8 @@ impl<O: MapOrder + Clone + Send + Sync + 'static> Group<O> {
         self.add(Child::Network, move || handle.shutdown(), async move {
             Failure::new(Child::Network, service.run().await.status.failure)
         });
-        let (gossip, incoming, service) = gossip::create_with_votes(
+        let regulator = gossip::Regulator::new(gossip_queue);
+        let (gossip, incoming, service) = gossip::create_regulated_bound(
             db.clone(),
             dependencies.admission.clone(),
             network.peers(),
@@ -99,6 +102,7 @@ impl<O: MapOrder + Clone + Send + Sync + 'static> Group<O> {
             consensus,
             config.gossip,
             dependencies.votes.clone(),
+            regulator.clone(),
         )
         .map_err(|e| Failure::new(Child::Gossip, e))?;
         let handle = gossip.clone();
@@ -121,13 +125,15 @@ impl<O: MapOrder + Clone + Send + Sync + 'static> Group<O> {
         self.add(Child::Peer, move || handle.shutdown(), async move {
             Failure::new(Child::Peer, service.run().await.last_error)
         });
-        let (sync, incoming, service) = sync::create_bound(
+        let tasks_regulator = sync::Regulator::new(tasks_queue);
+        let (sync, incoming, service) = sync::create_regulated_bound(
             self.importer.as_ref().expect("prepared importer").shared(),
             network.clone(),
             peer.clone(),
             incoming,
             config.sync.clone(),
             dependencies.resilience.clone(),
+            tasks_regulator.clone(),
         )
         .map_err(|e| Failure::new(Child::Sync, e))?;
         let handle = sync.clone();
@@ -161,6 +167,18 @@ impl<O: MapOrder + Clone + Send + Sync + 'static> Group<O> {
             None
         };
         let outputs = outputs().map_err(|e| Failure::new(Child::Observer, e))?;
+        if let Some(registry) = outputs
+            .metrics
+            .as_ref()
+            .and_then(observe::statsd::Client::registry)
+        {
+            regulator
+                .bind_registry(registry.clone())
+                .map_err(|e| Failure::new(Child::Gossip, e))?;
+            tasks_regulator
+                .bind_registry(registry)
+                .map_err(|e| Failure::new(Child::Sync, e))?;
+        }
         let (observer, service) = observe::create_bound(
             observe::Sources {
                 database: db.clone(),
