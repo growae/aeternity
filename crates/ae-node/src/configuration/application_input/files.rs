@@ -9,6 +9,8 @@ use std::{
 };
 
 const MAX_FILES: usize = 64;
+#[path = "preprocessing.rs"]
+mod preprocessing;
 pub(super) fn select(
     explicit: &[PathBuf],
     cwd: &Path,
@@ -21,48 +23,11 @@ pub(super) fn select(
     if !explicit.is_empty() {
         return Ok(explicit.iter().map(|p| cwd.join(p)).collect());
     }
-    let configured = env
-        .get(&OsString::from("RELX_CONFIG_PATH"))
-        .filter(|s| !s.is_empty());
-    let path = if let Some(path) = configured {
-        let path = PathBuf::from(path);
-        // The native script preprocesses relative paths before changing cwd,
-        // then passes them to the VM afterward. Do not silently choose one of
-        // these different anchors in the Rust standalone entrypoint.
-        if !path.is_absolute() {
-            return Err(Error::Unsupported("relative RELX_CONFIG_PATH"));
-        }
-        path
-    } else {
-        release.join("sys.config")
-    };
-    let append = |suffix: &str| {
-        let mut name = path.as_os_str().to_os_string();
-        name.push(suffix);
-        PathBuf::from(name)
-    };
-    let src = append(".src");
-    let orig = append(".orig");
-    if src.try_exists()? || orig.try_exists()? {
-        return Err(Error::Unsupported("release config preprocessing"));
-    }
-    if configured.is_none() && !path.try_exists()? {
-        return Ok(Vec::new());
-    }
-    if [
-        "RELX_REPLACE_OS_VARS",
-        "RELX_OUT_FILE_PATH",
-        "RELX_MULTI_NODE",
-    ]
-    .iter()
-    .any(|name| {
-        env.get(&OsString::from(name))
-            .is_some_and(|s| !s.is_empty())
-    }) {
-        return Err(Error::Unsupported("release config preprocessing"));
-    }
-    Ok(vec![path])
+    Ok(preprocessing::prepare(cwd, release, None, env)?
+        .into_iter()
+        .collect())
 }
+
 fn normalized(path: &Path) -> Result<PathBuf, Error> {
     let file = path.file_name().ok_or(Error::Shape)?;
     let mut name = file.to_os_string();

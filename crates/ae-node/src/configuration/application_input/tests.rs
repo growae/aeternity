@@ -303,10 +303,11 @@ fn encoding_selection_preprocessing_and_input_budgets_are_explicit() {
         vec![path.clone()]
     );
     lab.write("sys.config.src", b"[].");
-    assert!(matches!(
-        files::select(&[], &lab.0, &lab.0, &environment),
-        Err(Error::Unsupported(_))
-    ));
+    assert_eq!(
+        files::select(&[], &lab.0, &lab.0, &environment).unwrap(),
+        vec![path.clone()]
+    );
+    assert_eq!(std::fs::read(&path).unwrap(), b"[].\n");
     // Explicit VM-style files bypass release preprocessing selection.
     assert_eq!(
         files::select(&[PathBuf::from("other")], &lab.0, &lab.0, &environment).unwrap(),

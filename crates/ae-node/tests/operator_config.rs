@@ -1,4 +1,4 @@
-//! Five bounded CLI calls: two early startup refusals and three offline paths.
+//! Seven bounded CLI calls: startup refusal/preprocessing and offline paths.
 use std::{
     fs,
     io::Read,
@@ -144,4 +144,37 @@ fn help_messages_hash_and_keys_gen_do_not_read_operator_inputs() {
     assert!(error.is_empty());
     assert_eq!(fs::read_dir(&lab.0).unwrap().count(), 1);
     assert!(!lab.0.join("generated_keys").exists());
+}
+
+#[test]
+fn release_source_preprocessing_runs_at_generation_capture_after_early_dispatch() {
+    let lab = Lab::new();
+    let source = b"[{jobs,[{samplers,[]},{sample_interval,${PERIOD:-12000}}]}].";
+    fs::write(lab.0.join("sys.config"), b"unchanged sentinel").unwrap();
+    fs::write(lab.0.join("sys.config.src"), source).unwrap();
+    let (status, _, error) = call(&lab, &["--help"]);
+    assert_eq!(status, 0);
+    assert!(error.is_empty());
+    assert_eq!(
+        fs::read(lab.0.join("sys.config")).unwrap(),
+        b"unchanged sentinel"
+    );
+    // Generation capture expands/parses the source before the missing profile
+    // is read. No application/database or service activation is requested.
+    let (status, _, error) = call(&lab, &["--execution-profile", "absent.json"]);
+    assert_ne!(status, 0);
+    assert!(
+        String::from_utf8(error)
+            .unwrap()
+            .contains("execution profile file")
+    );
+    assert_eq!(
+        fs::read(lab.0.join("sys.config")).unwrap(),
+        b"[{jobs,[{samplers,[]},{sample_interval,12000}]}].\n"
+    );
+    assert_eq!(fs::read(lab.0.join("sys.config.src")).unwrap(), source);
+    assert!(!lab.0.join("sys.config.orig").exists());
+    for name in ["chain", "keys", "admin.sock"] {
+        assert!(!lab.0.join(name).exists());
+    }
 }

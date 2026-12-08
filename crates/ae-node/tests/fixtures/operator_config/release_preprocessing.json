@@ -1,0 +1,233 @@
+{
+  "schema": 1,
+  "cases": [
+    {
+      "input": {
+        "id": "release_root_without_replacement",
+        "files": {
+          "release/sys.config": "5b7b6a6f62732c5b7b73616d706c6572732c5b5d7d5d7d5d2e0a"
+        },
+        "environment": {},
+        "directories": [],
+        "explicit_config_path": null
+      },
+      "output": {
+        "selected_relative_path": "release/sys.config",
+        "after": [
+          {
+            "relative_path": "release/sys.config",
+            "hex": "5b7b6a6f62732c5b7b73616d706c6572732c5b5d7d5d7d5d2e0a"
+          }
+        ]
+      }
+    },
+    {
+      "input": {
+        "id": "version_directory_fallback",
+        "files": {
+          "release/releases/fixture/sys.config": "5b7b6a6f62732c5b7b73616d706c655f696e74657276616c2c31323030307d5d7d5d2e0a"
+        },
+        "environment": {},
+        "directories": [],
+        "explicit_config_path": null
+      },
+      "output": {
+        "selected_relative_path": "release/releases/fixture/sys.config",
+        "after": [
+          {
+            "relative_path": "release/releases/fixture/sys.config",
+            "hex": "5b7b6a6f62732c5b7b73616d706c655f696e74657276616c2c31323030307d5d7d5d2e0a"
+          }
+        ]
+      }
+    },
+    {
+      "input": {
+        "id": "src_precedes_input_and_orig_without_flag",
+        "files": {
+          "release/sys.config": "696e7075742073656e74696e656c0a",
+          "release/sys.config.orig": "6f7269672073656e74696e656c0a",
+          "release/sys.config.src": "6d697373696e673d247b4d495353494e477d3b656d7074793d247b454d5054597d3b76616c75653d247b56414c55457d0a6d697373696e675f64656661756c743d247b4d495353494e473a2d66616c6c6261636b7d3b656d7074795f64656661756c743d247b454d5054593a2d66616c6c6261636b7d3b76616c75655f64656661756c743d247b56414c55453a2d66616c6c6261636b7d0a"
+        },
+        "environment": {
+          "EMPTY": "",
+          "VALUE": "present"
+        },
+        "directories": [],
+        "explicit_config_path": null
+      },
+      "output": {
+        "selected_relative_path": "release/sys.config",
+        "after": [
+          {
+            "relative_path": "release/sys.config",
+            "hex": "6d697373696e673d3b656d7074793d3b76616c75653d70726573656e740a6d697373696e675f64656661756c743d66616c6c6261636b3b656d7074795f64656661756c743d66616c6c6261636b3b76616c75655f64656661756c743d70726573656e740a"
+          },
+          {
+            "relative_path": "release/sys.config.orig",
+            "hex": "6f7269672073656e74696e656c0a"
+          },
+          {
+            "relative_path": "release/sys.config.src",
+            "hex": "6d697373696e673d247b4d495353494e477d3b656d7074793d247b454d5054597d3b76616c75653d247b56414c55457d0a6d697373696e675f64656661756c743d247b4d495353494e473a2d66616c6c6261636b7d3b656d7074795f64656661756c743d247b454d5054593a2d66616c6c6261636b7d3b76616c75655f64656661756c743d247b56414c55453a2d66616c6c6261636b7d0a"
+          }
+        ]
+      }
+    },
+    {
+      "input": {
+        "id": "replace_in_place_creates_orig",
+        "files": {
+          "release/sys.config": "6d697373696e673d247b4d495353494e477d3b656d7074793d247b454d5054597d3b76616c75653d247b56414c55457d0a6d697373696e675f64656661756c743d247b4d495353494e473a2d66616c6c6261636b7d3b656d7074795f64656661756c743d247b454d5054593a2d66616c6c6261636b7d3b76616c75655f64656661756c743d247b56414c55453a2d66616c6c6261636b7d0a"
+        },
+        "environment": {
+          "RELX_REPLACE_OS_VARS": "true",
+          "EMPTY": "",
+          "VALUE": "present"
+        },
+        "directories": [],
+        "explicit_config_path": null
+      },
+      "output": {
+        "selected_relative_path": "release/sys.config",
+        "after": [
+          {
+            "relative_path": "release/sys.config",
+            "hex": "6d697373696e673d3b656d7074793d3b76616c75653d70726573656e740a6d697373696e675f64656661756c743d66616c6c6261636b3b656d7074795f64656661756c743d66616c6c6261636b3b76616c75655f64656661756c743d70726573656e740a"
+          },
+          {
+            "relative_path": "release/sys.config.orig",
+            "hex": "6d697373696e673d247b4d495353494e477d3b656d7074793d247b454d5054597d3b76616c75653d247b56414c55457d0a6d697373696e675f64656661756c743d247b4d495353494e473a2d66616c6c6261636b7d3b656d7074795f64656661756c743d247b454d5054593a2d66616c6c6261636b7d3b76616c75655f64656661756c743d247b56414c55453a2d66616c6c6261636b7d0a"
+          }
+        ]
+      }
+    },
+    {
+      "input": {
+        "id": "orig_preferred_with_nonempty_false_flag",
+        "files": {
+          "release/sys.config": "6f6c6420657870616e6465642076616c75650a",
+          "release/sys.config.orig": "6d697373696e673d247b4d495353494e477d3b656d7074793d247b454d5054597d3b76616c75653d247b56414c55457d0a6d697373696e675f64656661756c743d247b4d495353494e473a2d66616c6c6261636b7d3b656d7074795f64656661756c743d247b454d5054593a2d66616c6c6261636b7d3b76616c75655f64656661756c743d247b56414c55453a2d66616c6c6261636b7d0a"
+        },
+        "environment": {
+          "RELX_REPLACE_OS_VARS": "false",
+          "EMPTY": "",
+          "VALUE": "present"
+        },
+        "directories": [],
+        "explicit_config_path": null
+      },
+      "output": {
+        "selected_relative_path": "release/sys.config",
+        "after": [
+          {
+            "relative_path": "release/sys.config",
+            "hex": "6d697373696e673d3b656d7074793d3b76616c75653d70726573656e740a6d697373696e675f64656661756c743d66616c6c6261636b3b656d7074795f64656661756c743d66616c6c6261636b3b76616c75655f64656661756c743d70726573656e740a"
+          },
+          {
+            "relative_path": "release/sys.config.orig",
+            "hex": "6d697373696e673d247b4d495353494e477d3b656d7074793d247b454d5054597d3b76616c75653d247b56414c55457d0a6d697373696e675f64656661756c743d247b4d495353494e473a2d66616c6c6261636b7d3b656d7074795f64656661756c743d247b454d5054593a2d66616c6c6261636b7d3b76616c75655f64656661756c743d247b56414c55453a2d66616c6c6261636b7d0a"
+          }
+        ]
+      }
+    },
+    {
+      "input": {
+        "id": "disabled_restores_orig_literal",
+        "files": {
+          "release/sys.config": "657870616e6465642076616c75650a",
+          "release/sys.config.orig": "6d697373696e673d247b4d495353494e477d3b656d7074793d247b454d5054597d3b76616c75653d247b56414c55457d0a6d697373696e675f64656661756c743d247b4d495353494e473a2d66616c6c6261636b7d3b656d7074795f64656661756c743d247b454d5054593a2d66616c6c6261636b7d3b76616c75655f64656661756c743d247b56414c55453a2d66616c6c6261636b7d0a"
+        },
+        "environment": {
+          "EMPTY": "",
+          "VALUE": "present",
+          "RELX_REPLACE_OS_VARS": ""
+        },
+        "directories": [],
+        "explicit_config_path": null
+      },
+      "output": {
+        "selected_relative_path": "release/sys.config",
+        "after": [
+          {
+            "relative_path": "release/sys.config",
+            "hex": "6d697373696e673d247b4d495353494e477d3b656d7074793d247b454d5054597d3b76616c75653d247b56414c55457d0a6d697373696e675f64656661756c743d247b4d495353494e473a2d66616c6c6261636b7d3b656d7074795f64656661756c743d247b454d5054593a2d66616c6c6261636b7d3b76616c75655f64656661756c743d247b56414c55453a2d66616c6c6261636b7d0a"
+          },
+          {
+            "relative_path": "release/sys.config.orig",
+            "hex": "6d697373696e673d247b4d495353494e477d3b656d7074793d247b454d5054597d3b76616c75653d247b56414c55457d0a6d697373696e675f64656661756c743d247b4d495353494e473a2d66616c6c6261636b7d3b656d7074795f64656661756c743d247b454d5054593a2d66616c6c6261636b7d3b76616c75655f64656661756c743d247b56414c55453a2d66616c6c6261636b7d0a"
+          }
+        ]
+      }
+    },
+    {
+      "input": {
+        "id": "existing_output_directory_and_nonempty_multinode",
+        "files": {
+          "release/sys.config": "6d697373696e673d247b4d495353494e477d3b656d7074793d247b454d5054597d3b76616c75653d247b56414c55457d0a6d697373696e675f64656661756c743d247b4d495353494e473a2d66616c6c6261636b7d3b656d7074795f64656661756c743d247b454d5054593a2d66616c6c6261636b7d3b76616c75655f64656661756c743d247b56414c55453a2d66616c6c6261636b7d0a"
+        },
+        "environment": {
+          "RELX_REPLACE_OS_VARS": "1",
+          "RELX_MULTI_NODE": "false",
+          "NAME": "node1@local",
+          "EMPTY": "",
+          "VALUE": "present"
+        },
+        "directories": [
+          "output space"
+        ],
+        "explicit_config_path": "release/sys.config",
+        "output_directory": "output space"
+      },
+      "output": {
+        "selected_relative_path": "output space/sys.node1@local.config",
+        "after": [
+          {
+            "relative_path": "output space/sys.node1@local.config",
+            "hex": "6d697373696e673d3b656d7074793d3b76616c75653d70726573656e740a6d697373696e675f64656661756c743d66616c6c6261636b3b656d7074795f64656661756c743d66616c6c6261636b3b76616c75655f64656661756c743d70726573656e740a"
+          },
+          {
+            "relative_path": "release/sys.config",
+            "hex": "6d697373696e673d247b4d495353494e477d3b656d7074793d247b454d5054597d3b76616c75653d247b56414c55457d0a6d697373696e675f64656661756c743d247b4d495353494e473a2d66616c6c6261636b7d3b656d7074795f64656661756c743d247b454d5054593a2d66616c6c6261636b7d3b76616c75655f64656661756c743d247b56414c55453a2d66616c6c6261636b7d0a"
+          }
+        ]
+      }
+    },
+    {
+      "input": {
+        "id": "nonexistent_output_directory_falls_back_explicit_path",
+        "files": {
+          "inputs/custom.name.config": "6d697373696e673d247b4d495353494e477d3b656d7074793d247b454d5054597d3b76616c75653d247b56414c55457d0a6d697373696e675f64656661756c743d247b4d495353494e473a2d66616c6c6261636b7d3b656d7074795f64656661756c743d247b454d5054593a2d66616c6c6261636b7d3b76616c75655f64656661756c743d247b56414c55453a2d66616c6c6261636b7d0a",
+          "release/sys.config": "756e63686f73656e20726f6f740a"
+        },
+        "environment": {
+          "RELX_REPLACE_OS_VARS": "1",
+          "RELX_MULTI_NODE": "",
+          "NAME": "unused",
+          "EMPTY": "",
+          "VALUE": "present"
+        },
+        "directories": [],
+        "explicit_config_path": "inputs/custom.name.config",
+        "output_directory": "missing-output"
+      },
+      "output": {
+        "selected_relative_path": "inputs/custom.name.config",
+        "after": [
+          {
+            "relative_path": "inputs/custom.name.config",
+            "hex": "6d697373696e673d3b656d7074793d3b76616c75653d70726573656e740a6d697373696e675f64656661756c743d66616c6c6261636b3b656d7074795f64656661756c743d66616c6c6261636b3b76616c75655f64656661756c743d70726573656e740a"
+          },
+          {
+            "relative_path": "inputs/custom.name.config.orig",
+            "hex": "6d697373696e673d247b4d495353494e477d3b656d7074793d247b454d5054597d3b76616c75653d247b56414c55457d0a6d697373696e675f64656661756c743d247b4d495353494e473a2d66616c6c6261636b7d3b656d7074795f64656661756c743d247b454d5054593a2d66616c6c6261636b7d3b76616c75655f64656661756c743d247b56414c55453a2d66616c6c6261636b7d0a"
+          },
+          {
+            "relative_path": "release/sys.config",
+            "hex": "756e63686f73656e20726f6f740a"
+          }
+        ]
+      }
+    }
+  ]
+}

@@ -1,0 +1,278 @@
+use super::super::super::Snapshot;
+use super::*;
+use serde_json::Value;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+struct Lab(PathBuf);
+impl Lab {
+    fn new() -> Self {
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        let root = std::env::temp_dir().join(format!(
+            "ae-release-config-{}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        ));
+        std::fs::create_dir(&root).unwrap();
+        Self(root)
+    }
+    fn write(&self, path: &str, bytes: &[u8]) {
+        let path = self.0.join(path);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, bytes).unwrap();
+    }
+}
+impl Drop for Lab {
+    fn drop(&mut self) {
+        std::fs::remove_dir_all(&self.0).unwrap();
+    }
+}
+fn files(root: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
+    fn visit(root: &Path, directory: &Path, out: &mut BTreeMap<PathBuf, Vec<u8>>) {
+        for entry in std::fs::read_dir(directory).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                visit(root, &path, out);
+            } else {
+                out.insert(
+                    path.strip_prefix(root).unwrap().into(),
+                    std::fs::read(path).unwrap(),
+                );
+            }
+        }
+    }
+    let mut out = BTreeMap::new();
+    visit(root, root, &mut out);
+    out
+}
+
+#[test]
+fn original_release_selection_and_file_effects_match_eight_fixed_cases() {
+    let fixture: Value = serde_json::from_str(include_str!(
+        "../../../../tests/fixtures/operator_config/release_preprocessing.json"
+    ))
+    .unwrap();
+    assert_eq!(fixture["cases"].as_array().unwrap().len(), 8);
+    for row in fixture["cases"].as_array().unwrap() {
+        let lab = Lab::new();
+        let input = &row["input"];
+        for (path, hex) in input["files"].as_object().unwrap() {
+            lab.write(path, &hex::decode(hex.as_str().unwrap()).unwrap());
+        }
+        for path in input["directories"].as_array().unwrap() {
+            std::fs::create_dir_all(lab.0.join(path.as_str().unwrap())).unwrap();
+        }
+        let mut env = input["environment"]
+            .as_object()
+            .unwrap()
+            .iter()
+            .map(|(k, v)| (OsString::from(k), OsString::from(v.as_str().unwrap())))
+            .collect::<BTreeMap<_, _>>();
+        if let Some(path) = input["explicit_config_path"].as_str() {
+            env.insert("RELX_CONFIG_PATH".into(), lab.0.join(path).into_os_string());
+        }
+        if let Some(path) = input["output_directory"].as_str() {
+            env.insert(
+                "RELX_OUT_FILE_PATH".into(),
+                lab.0.join(path).into_os_string(),
+            );
+        }
+        // The native adapter has an explicit REL_DIR. This does not imply that
+        // the standalone Rust CLI can discover a native release version.
+        let selected = prepare(
+            &lab.0,
+            &lab.0.join("release"),
+            Some(&lab.0.join("release/releases/fixture")),
+            &env,
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(
+            selected,
+            lab.0
+                .join(row["output"]["selected_relative_path"].as_str().unwrap()),
+            "{}",
+            input["id"]
+        );
+        let expected = row["output"]["after"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|value| {
+                (
+                    PathBuf::from(value["relative_path"].as_str().unwrap()),
+                    hex::decode(value["hex"].as_str().unwrap()).unwrap(),
+                )
+            })
+            .collect();
+        assert_eq!(files(&lab.0), expected, "{}", input["id"]);
+    }
+}
+
+#[test]
+fn root_source_only_respects_known_version_fallback_and_explicit_vm_bypass() {
+    let lab = Lab::new();
+    lab.write("release/sys.config.src", b"root source must not win\n");
+    lab.write(
+        "release/releases/known/sys.config",
+        b"[{jobs,[{samplers,[]}]}].\n",
+    );
+    let env = BTreeMap::new();
+    assert_eq!(
+        prepare(
+            &lab.0,
+            &lab.0.join("release"),
+            Some(&lab.0.join("release/releases/known")),
+            &env
+        )
+        .unwrap(),
+        Some(lab.0.join("release/releases/known/sys.config"))
+    );
+    assert!(!lab.0.join("release/sys.config").exists());
+    assert!(matches!(
+        prepare(&lab.0, &lab.0.join("release"), None, &env),
+        Err(Error::Unsupported("native release version directory"))
+    ));
+    // A real base file makes add_path choose the root, then .src takes priority.
+    lab.write("release/sys.config", b"old\n");
+    assert_eq!(
+        prepare(
+            &lab.0,
+            &lab.0.join("release"),
+            Some(&lab.0.join("release/releases/known")),
+            &env
+        )
+        .unwrap(),
+        Some(lab.0.join("release/sys.config"))
+    );
+    assert_eq!(
+        std::fs::read(lab.0.join("release/sys.config")).unwrap(),
+        b"root source must not win\n"
+    );
+    lab.write("vm.config", b"[{jobs,[{samplers,[]}]}].\n");
+    let before = files(&lab.0);
+    let snapshot = Snapshot::capture(
+        &[PathBuf::from("vm.config")],
+        &lab.0,
+        &lab.0.join("release"),
+        &env,
+    )
+    .unwrap();
+    assert!(
+        snapshot
+            .environment()
+            .unwrap()
+            .get("jobs", "samplers")
+            .is_some()
+    );
+    assert_eq!(files(&lab.0), before);
+}
+
+#[test]
+fn literal_expansion_limits_and_unsupported_templates_precede_file_writes() {
+    let env = BTreeMap::from([(OsString::from("VALUE"), OsString::from("one&two"))]);
+    assert_eq!(
+        substitute(b"${VALUE} ${MISSING:-plain} ${MISSING}\nlast", &env).unwrap(),
+        b"one&two plain \nlast\n"
+    );
+    assert_eq!(
+        substitute(b"prefix ${unfinished", &env).unwrap(),
+        b"prefix ${unfinished\n"
+    );
+    assert_eq!(substitute(b"", &env).unwrap(), b"");
+    let joined = BTreeMap::from([(OsString::from("VALUE"), OsString::from("$"))]);
+    assert!(matches!(
+        substitute(b"${VALUE}{OTHER}", &joined),
+        Err(Error::Unsupported(_))
+    ));
+    let lab = Lab::new();
+    let mut env = BTreeMap::from([(
+        OsString::from("RELX_REPLACE_OS_VARS"),
+        OsString::from("false"),
+    )]);
+    for template in [b"${MISSING:-a.b}".as_slice(), b"${A[B]}", b"${VALUE}"] {
+        lab.write("sys.config", template);
+        env.insert("VALUE".into(), "${OTHER}".into());
+        let before = files(&lab.0);
+        assert!(matches!(
+            prepare(&lab.0, &lab.0, None, &env),
+            Err(Error::Unsupported(_))
+        ));
+        assert_eq!(files(&lab.0), before);
+        assert!(!lab.0.join("sys.config.orig").exists());
+    }
+    // The native awk output-name helper operates on the full path as lines.
+    // This profile refuses a newline in either input or output directory.
+    lab.write("line\n/sys.config", b"[].");
+    lab.write("plain/sys.config", b"[].");
+    std::fs::create_dir(lab.0.join("output\n")).unwrap();
+    for (input, output) in [
+        ("line\n/sys.config", None),
+        ("plain/sys.config", Some("output\n")),
+    ] {
+        let mut paths = BTreeMap::from([
+            (
+                OsString::from("RELX_CONFIG_PATH"),
+                lab.0.join(input).into_os_string(),
+            ),
+            (OsString::from("RELX_REPLACE_OS_VARS"), OsString::from("1")),
+        ]);
+        if let Some(output) = output {
+            paths.insert(
+                "RELX_OUT_FILE_PATH".into(),
+                lab.0.join(output).into_os_string(),
+            );
+        }
+        let before = files(&lab.0);
+        assert!(matches!(
+            prepare(&lab.0, &lab.0, None, &paths),
+            Err(Error::Unsupported("line-oriented release path"))
+        ));
+        assert_eq!(files(&lab.0), before);
+    }
+    let mut out = vec![0; MAX_BYTES];
+    assert_eq!(append(&mut out, b"x"), Err(Error::Limit));
+    assert_eq!(out.len(), MAX_BYTES);
+}
+
+#[test]
+fn generation_capture_preprocesses_once_and_retains_the_typed_snapshot() {
+    let lab = Lab::new();
+    lab.write("sys.config", b"old contents\n");
+    lab.write(
+        "sys.config.src",
+        b"[{jobs,[{samplers,[]},{sample_interval,${PERIOD:-12000}}]}].",
+    );
+    let mut env = BTreeMap::from([(OsString::from("PERIOD"), OsString::from("13000"))]);
+    let first = Snapshot::capture(&[], &lab.0, &lab.0, &env).unwrap();
+    assert_eq!(
+        first.environment().unwrap().get("jobs", "sample_interval"),
+        Some(&super::super::super::Term::Integer(13000.into()))
+    );
+    assert_eq!(
+        std::fs::read(lab.0.join("sys.config")).unwrap(),
+        b"[{jobs,[{samplers,[]},{sample_interval,13000}]}].\n"
+    );
+    env.insert("PERIOD".into(), "14000".into());
+    lab.write(
+        "sys.config.src",
+        b"[{jobs,[{samplers,[]},{sample_interval,${PERIOD}}]}].",
+    );
+    let retained = first.clone();
+    assert_eq!(
+        retained.environment().unwrap().applications(),
+        first.environment().unwrap().applications()
+    );
+    assert_eq!(
+        std::fs::read(lab.0.join("sys.config")).unwrap(),
+        b"[{jobs,[{samplers,[]},{sample_interval,13000}]}].\n"
+    );
+    let second = Snapshot::capture(&[], &lab.0, &lab.0, &env).unwrap();
+    assert_eq!(
+        second.environment().unwrap().get("jobs", "sample_interval"),
+        Some(&super::super::super::Term::Integer(14000.into()))
+    );
+    assert_eq!(
+        first.environment().unwrap().get("jobs", "sample_interval"),
+        Some(&super::super::super::Term::Integer(13000.into()))
+    );
+}
