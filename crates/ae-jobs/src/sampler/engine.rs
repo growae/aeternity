@@ -19,14 +19,19 @@ const PERIOD: Duration = Duration::from_secs(10);
 pub(super) trait Callback: Send + 'static {
     type Value: Clone + Send + 'static;
     type SampleError: Copy + Send + 'static;
+    type Report: Clone + Default + Send + 'static;
     fn sample(&mut self) -> Result<(), Self::SampleError>;
     fn latest(&self) -> Option<&Self::Value>;
     fn history_len(&self) -> usize;
-    fn level(&self) -> BigInt;
-    fn publish(&self, feedback: &feedback::Handle, level: &BigInt) -> Result<(), feedback::Error>;
+    fn report(&self) -> Self::Report;
+    fn publish(
+        &self,
+        feedback: &feedback::Handle,
+        report: &Self::Report,
+    ) -> Result<(), feedback::Error>;
 }
 #[derive(Clone, Debug)]
-pub(super) struct Status<V, E> {
+pub(super) struct Status<V, E, R = BigInt> {
     pub samples: u64,
     pub successful: u64,
     pub sample_errors: u64,
@@ -34,14 +39,14 @@ pub(super) struct Status<V, E> {
     pub redundant_reports: u64,
     pub history_len: usize,
     pub latest: Option<V>,
-    pub level: BigInt,
+    pub report: R,
     pub modified: bool,
     pub last_sample_error: Option<E>,
     pub failure: Option<Error>,
     pub closed: bool,
     pub joined: bool,
 }
-impl<V, E> Default for Status<V, E> {
+impl<V, E, R: Default> Default for Status<V, E, R> {
     fn default() -> Self {
         Self {
             samples: 0,
@@ -51,7 +56,7 @@ impl<V, E> Default for Status<V, E> {
             redundant_reports: 0,
             history_len: 0,
             latest: None,
-            level: BigInt::from(0),
+            report: R::default(),
             modified: false,
             last_sample_error: None,
             failure: None,
@@ -60,12 +65,12 @@ impl<V, E> Default for Status<V, E> {
         }
     }
 }
-struct Shared<V, E> {
+struct Shared<V, E, R> {
     closed: AtomicBool,
     stop: watch::Sender<bool>,
-    status: Mutex<Status<V, E>>,
+    status: Mutex<Status<V, E, R>>,
 }
-impl<V, E> Shared<V, E> {
+impl<V, E, R> Shared<V, E, R> {
     fn close(&self) {
         self.closed.store(true, Ordering::Release);
         self.status.lock().unwrap_or_else(|e| e.into_inner()).closed = true;
@@ -84,11 +89,11 @@ enum Event {
     Sample,
     Report,
 }
-pub(super) struct Handle<V, E> {
+pub(super) struct Handle<V, E, R = BigInt> {
     sender: mpsc::Sender<Event>,
-    shared: Arc<Shared<V, E>>,
+    shared: Arc<Shared<V, E, R>>,
 }
-impl<V: Clone, E: Copy> Clone for Handle<V, E> {
+impl<V: Clone, E: Copy, R: Clone> Clone for Handle<V, E, R> {
     fn clone(&self) -> Self {
         Self {
             sender: self.sender.clone(),
@@ -96,8 +101,8 @@ impl<V: Clone, E: Copy> Clone for Handle<V, E> {
         }
     }
 }
-impl<V: Clone, E: Copy> Handle<V, E> {
-    pub fn status(&self) -> Status<V, E> {
+impl<V: Clone, E: Copy, R: Clone> Handle<V, E, R> {
+    pub fn status(&self) -> Status<V, E, R> {
         self.shared
             .status
             .lock()
@@ -125,12 +130,18 @@ struct Tasks {
     ticker_result: Option<Result<(), Error>>,
     worker_result: Option<Result<(), Error>>,
 }
-pub(super) struct Owner<V: Clone + Send + 'static, E: Copy + Send + 'static> {
-    handle: Handle<V, E>,
+pub(super) struct Owner<
+    V: Clone + Send + 'static,
+    E: Copy + Send + 'static,
+    R: Clone + Default + Send + 'static = BigInt,
+> {
+    handle: Handle<V, E, R>,
     tasks: AsyncMutex<Tasks>,
 }
-impl<V: Clone + Send + 'static, E: Copy + Send + 'static> Owner<V, E> {
-    pub(super) fn start<C: Callback<Value = V, SampleError = E>>(
+impl<V: Clone + Send + 'static, E: Copy + Send + 'static, R: Clone + Default + Send + 'static>
+    Owner<V, E, R>
+{
+    pub(super) fn start<C: Callback<Value = V, SampleError = E, Report = R>>(
         runtime: tokio::runtime::Handle,
         callback: C,
         feedback: feedback::Handle,
@@ -162,7 +173,7 @@ impl<V: Clone + Send + 'static, E: Copy + Send + 'static> Owner<V, E> {
             }),
         })
     }
-    pub fn handle(&self) -> Handle<V, E> {
+    pub fn handle(&self) -> Handle<V, E, R> {
         self.handle.clone()
     }
     pub fn close(&self) {
@@ -206,7 +217,9 @@ impl<V: Clone + Send + 'static, E: Copy + Send + 'static> Owner<V, E> {
         result
     }
 }
-impl<V: Clone + Send + 'static, E: Copy + Send + 'static> Drop for Owner<V, E> {
+impl<V: Clone + Send + 'static, E: Copy + Send + 'static, R: Clone + Default + Send + 'static> Drop
+    for Owner<V, E, R>
+{
     fn drop(&mut self) {
         self.close();
         let tasks = self.tasks.get_mut();
@@ -215,8 +228,8 @@ impl<V: Clone + Send + 'static, E: Copy + Send + 'static> Drop for Owner<V, E> {
     }
 }
 
-async fn tick<V: Clone + Send + 'static, E: Copy + Send + 'static>(
-    shared: Arc<Shared<V, E>>,
+async fn tick<V: Clone + Send + 'static, E: Copy + Send + 'static, R: Clone + Send + 'static>(
+    shared: Arc<Shared<V, E, R>>,
     sender: mpsc::Sender<Event>,
     mut next: Instant,
 ) -> Result<(), Error> {
@@ -256,7 +269,7 @@ async fn tick<V: Clone + Send + 'static, E: Copy + Send + 'static>(
 }
 
 async fn work<C: Callback>(
-    shared: Arc<Shared<C::Value, C::SampleError>>,
+    shared: Arc<Shared<C::Value, C::SampleError, C::Report>>,
     sender: mpsc::Sender<Event>,
     mut receiver: mpsc::Receiver<Event>,
     mut callback: C,
@@ -264,7 +277,7 @@ async fn work<C: Callback>(
 ) -> Result<(), Error> {
     let mut stop = shared.stop.subscribe();
     let mut modified = false;
-    let mut level = BigInt::from(0);
+    let mut report = C::Report::default();
     loop {
         if shared.closed.load(Ordering::Acquire) {
             return Ok(());
@@ -279,7 +292,7 @@ async fn work<C: Callback>(
                 // No sampler mutex is held while the supplied sampler callback runs.
                 // A synchronous adapter must return for orderly shutdown to join.
                 let result = callback.sample();
-                level = callback.level();
+                report = callback.report();
                 modified = true;
                 {
                     let mut status = shared.status.lock().unwrap_or_else(|e| e.into_inner());
@@ -296,7 +309,7 @@ async fn work<C: Callback>(
                     }
                     status.history_len = callback.history_len();
                     status.latest = callback.latest().cloned();
-                    status.level = level.clone();
+                    status.report = report.clone();
                     status.modified = true;
                 }
                 if shared.closed.load(Ordering::Acquire) {
@@ -325,7 +338,7 @@ async fn work<C: Callback>(
                     .lock()
                     .unwrap_or_else(|e| e.into_inner())
                     .modified = false;
-                if let Err(error) = callback.publish(&feedback, &level) {
+                if let Err(error) = callback.publish(&feedback, &report) {
                     let error = Error::Feedback(error);
                     shared.failed(error);
                     return Err(error);

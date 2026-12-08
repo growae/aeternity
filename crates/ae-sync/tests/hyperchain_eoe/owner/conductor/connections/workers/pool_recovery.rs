@@ -275,3 +275,164 @@ async fn optional_feedback_samples_live_conductor_pool_across_replacement_and_jo
     assert!(producer.current().unwrap().client.info().running);
     assert!(shutdown(c).pool.unwrap().joined);
 }
+
+#[tokio::test]
+async fn grouped_feedback_uses_direct_conductor_binding_and_retains_cpu_history() {
+    use ae_sync::jobs::sampler::cpu;
+    use std::sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    };
+    let calls = Arc::new(AtomicUsize::new(0));
+    let reads = Arc::new(AtomicUsize::new(0));
+    let node = Node::new(1);
+    let mut c = policy_producer(&node);
+    let producer = c.pool_binding();
+    let txs = transactions(1);
+    c.pool()
+        .push(txs[0].clone(), ae_mempool::pool::Event::Created, false)
+        .unwrap()
+        .wait()
+        .unwrap();
+    let feedback = ae_sync::tx_pool_feedback::Config {
+        thresholds: vec![(1.into(), 1.into()), (2.into(), 2.into())],
+        cpu: Some(ae_sync::tx_pool_feedback::CpuConfig::native_fallback({
+            let calls = calls.clone();
+            let reads = reads.clone();
+            Arc::new(move || {
+                calls.fetch_add(1, Ordering::SeqCst);
+                let reads = reads.clone();
+                Ok(Box::new(move || {
+                    reads.fetch_add(1, Ordering::SeqCst);
+                    Ok(cpu::Reading::PerCpu(vec![cpu::Number::Integer(80.into())]))
+                }) as Box<dyn cpu::Source>)
+            })
+        })),
+        ..Default::default()
+    };
+    let config = optional::Config {
+        tx_pool_push: Some(feedback),
+        gc: None,
+        pool_gc: None,
+        capabilities: None,
+        poll: Duration::from_millis(1),
+        ..Default::default()
+    };
+    let (mut h, service) = optional::create(&mut c, config).unwrap();
+    assert_eq!(calls.load(Ordering::SeqCst), 0);
+    let task = tokio::spawn(service.run());
+    // Startup awaits the owned blocking threads. Pause only after readiness
+    // so Tokio cannot auto-advance its deadline while they are running.
+    worker_ready(&mut h).await;
+    assert_eq!(
+        (calls.load(Ordering::SeqCst), reads.load(Ordering::SeqCst)),
+        (1, 1)
+    );
+    tokio::time::pause();
+    let queue = h.bindings().tx_pool_push.unwrap();
+    let held = queue.ask().await.unwrap();
+    assert_eq!(
+        h.status()
+            .tx_pool_push
+            .as_ref()
+            .unwrap()
+            .group
+            .as_ref()
+            .unwrap()
+            .samples,
+        0
+    );
+    tokio::time::advance(Duration::from_millis(10_002)).await;
+    for _ in 0..256 {
+        if h.status()
+            .tx_pool_push
+            .as_ref()
+            .unwrap()
+            .group
+            .as_ref()
+            .unwrap()
+            .reports
+            == 1
+        {
+            break;
+        }
+        tokio::time::advance(Duration::from_millis(2)).await;
+        tokio::task::yield_now().await;
+    }
+    let first = h.status().tx_pool_push.unwrap().group.unwrap();
+    assert_eq!(
+        (
+            first.samples,
+            first.reports,
+            first.mempool.latest,
+            first.mempool.level,
+            first.mempool.history_len
+        ),
+        (1, 1, Some(1.into()), 1.into(), 1)
+    );
+    assert_eq!(first.cpu.as_ref().unwrap().history_len, 1);
+    assert_eq!(
+        first.cpu.as_ref().unwrap().latest,
+        Some(cpu::Value::Number(cpu::Number::Integer(80.into())))
+    );
+    assert!(h.status().tx_pool_push.unwrap().sampler.is_none());
+    c.request_pool_restart(1).unwrap();
+    replaced(&mut c, 2);
+    c.pool()
+        .push(txs[1].clone(), ae_mempool::pool::Event::Created, false)
+        .unwrap()
+        .wait()
+        .unwrap();
+    assert_eq!(
+        queue.status().active,
+        1,
+        "replacement retains the queue lease"
+    );
+    tokio::time::advance(Duration::from_millis(10_002)).await;
+    for _ in 0..256 {
+        if h.status()
+            .tx_pool_push
+            .as_ref()
+            .unwrap()
+            .group
+            .as_ref()
+            .unwrap()
+            .reports
+            == 2
+        {
+            break;
+        }
+        tokio::time::advance(Duration::from_millis(2)).await;
+        tokio::task::yield_now().await;
+    }
+    let second = h.status().tx_pool_push.unwrap().group.unwrap();
+    assert_eq!(
+        (
+            second.samples,
+            second.reports,
+            second.mempool.latest,
+            second.mempool.level,
+            second.mempool.history_len
+        ),
+        (2, 2, Some(2.into()), 2.into(), 2)
+    );
+    assert_eq!(second.cpu.as_ref().unwrap().history_len, 2);
+    assert_eq!(
+        second.cpu.as_ref().unwrap().latest,
+        first.cpu.as_ref().unwrap().latest
+    );
+    assert_eq!(
+        (calls.load(Ordering::SeqCst), reads.load(Ordering::SeqCst)),
+        (1, 3)
+    );
+    assert!(h.status().tx_pool_push.unwrap().sampler.is_none());
+    tokio::time::resume();
+    drop(held);
+    h.shutdown();
+    let status = within(task).await.unwrap();
+    assert!(status.joined && status.error.is_none());
+    assert!(status.tx_pool_push.unwrap().group.unwrap().joined);
+    assert!(queue.status().closed && !producer.is_closed());
+    assert!(producer.current().unwrap().client.info().running);
+    assert!(shutdown(c).pool.unwrap().joined);
+}

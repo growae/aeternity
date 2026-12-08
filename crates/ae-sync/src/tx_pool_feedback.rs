@@ -7,6 +7,74 @@ use crate::{
     },
 };
 use num_bigint::BigInt;
+use sampler::{cpu, group};
+use std::sync::Arc;
+
+/// The embedding supplies acquisition explicitly. Cloning settings does not
+/// create or read a source; the root invokes the factory only at actual start.
+pub type CpuSourceFactory =
+    Arc<dyn Fn() -> Result<Box<dyn cpu::Source>, cpu::ReadError> + Send + Sync + 'static>;
+#[derive(Clone)]
+pub struct CpuConfig {
+    pub levels: Vec<(cpu::Number, BigInt)>,
+    pub factory: CpuSourceFactory,
+}
+impl std::fmt::Debug for CpuConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("CpuConfig")
+            .field("levels", &self.levels)
+            .field("factory", &"explicit source factory")
+            .finish()
+    }
+}
+impl CpuConfig {
+    pub fn native_fallback(factory: CpuSourceFactory) -> Self {
+        Self {
+            levels: vec![
+                (cpu::Number::Integer(80.into()), 1.into()),
+                (cpu::Number::Integer(90.into()), 2.into()),
+                (cpu::Number::Integer(100.into()), 3.into()),
+            ],
+            factory,
+        }
+    }
+    fn bounded(&self, bounds: Bounds) -> Result<(), Error> {
+        let maximum = Bounds::default();
+        let limit = || Error::Feedback(feedback::Error::Scalar(jobs::scalar::Error::Limit));
+        if bounds.entries == 0
+            || bounds.entries > maximum.entries
+            || bounds.text_bytes == 0
+            || bounds.text_bytes > maximum.text_bytes
+            || bounds.integer_bits == 0
+            || bounds.integer_bits > maximum.integer_bits
+            || self.levels.len() > bounds.entries
+        {
+            return Err(limit());
+        }
+        for (threshold, level) in &self.levels {
+            if level.bits() > bounds.integer_bits
+                || matches!(threshold, cpu::Number::Integer(value) if value.bits() > bounds.integer_bits)
+            {
+                return Err(limit());
+            }
+        }
+        Ok(())
+    }
+    fn levels(&self, bounds: Bounds) -> Result<cpu::Levels, Error> {
+        self.bounded(bounds)?;
+        cpu::Levels::new(self.levels.clone(), bounds)
+            .map_err(|error| Error::Cpu(cpu::Error::Sample(error)))
+    }
+    /// Pure borrowed preflight; validation never invokes the factory or reads CPU.
+    pub fn validate(&self, bounds: Bounds, pending_events: usize) -> Result<(), Error> {
+        cpu::validate(cpu::Settings {
+            levels: self.levels(bounds)?,
+            bounds,
+            pending_events,
+        })
+        .map_err(Error::Cpu)
+    }
+}
 
 #[derive(Clone, Debug)]
 pub struct Config {
@@ -15,6 +83,7 @@ pub struct Config {
     pub feedback: feedback::IndicatorSettings,
     pub thresholds: Vec<(BigInt, BigInt)>,
     pub pending_samples: usize,
+    pub cpu: Option<CpuConfig>,
 }
 impl Default for Config {
     fn default() -> Self {
@@ -32,6 +101,7 @@ impl Default for Config {
             },
             thresholds: (1..=4).map(|n| ((n * 1000).into(), n.into())).collect(),
             pending_samples: 16,
+            cpu: None,
         }
     }
 }
@@ -39,6 +109,8 @@ impl Default for Config {
 pub enum Error {
     Feedback(feedback::Error),
     Sampler(sampler::Error),
+    Cpu(cpu::Error),
+    Group(group::Error),
     Closed,
     Started,
 }
@@ -63,6 +135,9 @@ impl Config {
             || self.thresholds.len() > bounds.entries
         {
             return Err(limit());
+        }
+        if let Some(cpu) = &self.cpu {
+            cpu.bounded(bounds)?;
         }
         for list in [
             &self.feedback.counter_modifiers,
@@ -107,11 +182,27 @@ impl Config {
             pending_events: self.pending_samples,
         })
     }
+    fn group_settings(&self) -> Result<group::Settings, Error> {
+        Ok(group::Settings {
+            mempool_thresholds: self.sampler()?.thresholds,
+            cpu_levels: self
+                .cpu
+                .as_ref()
+                .map(|cpu| cpu.levels(self.feedback.bounds))
+                .transpose()?,
+            bounds: self.feedback.bounds,
+            pending_events: self.pending_samples,
+        })
+    }
     pub fn validate(&self) -> Result<(), Error> {
         self.bounded()?;
         feedback::validate_indicators(self.policy.clone(), self.limits, self.feedback.clone())
             .map_err(Error::Feedback)?;
-        sampler::validate(self.sampler()?).map_err(Error::Sampler)
+        if self.cpu.is_some() {
+            group::validate(self.group_settings()?).map_err(Error::Group)
+        } else {
+            sampler::validate(self.sampler()?).map_err(Error::Sampler)
+        }
     }
 }
 
@@ -137,10 +228,16 @@ impl sampler::Source for CurrentPool {
 pub struct Status {
     pub queue: jobs::Status,
     pub sampler: Option<sampler::Status>,
+    /// Present only for explicitly configured CPU grouping. There is no invented
+    /// combined scalar level; component histories/errors retain their own types.
+    pub group: Option<group::Status>,
 }
 pub(crate) struct Owner {
     queue: feedback::Owner,
     sampler: Option<sampler::Owner>,
+    // These are mutually exclusive: start rejects either occupied slot and
+    // chooses exactly one branch. Only this implementation writes the slots.
+    group: Option<group::Owner>,
     source: bindings::Admission,
     config: Config,
 }
@@ -156,6 +253,7 @@ impl Owner {
         Ok(Self {
             queue,
             sampler: None,
+            group: None,
             source,
             config,
         })
@@ -164,8 +262,22 @@ impl Owner {
         self.queue.handle()
     }
     pub(crate) fn start(&mut self) -> Result<(), Error> {
-        if self.sampler.is_some() {
+        if self.sampler.is_some() || self.group.is_some() {
             return Err(Error::Started);
+        }
+        if let Some(cpu) = &self.config.cpu {
+            let settings = self.config.group_settings()?;
+            let factory = cpu.factory.clone();
+            self.group = Some(
+                group::Owner::new(
+                    CurrentPool(self.source.clone()),
+                    self.queue.handle(),
+                    settings,
+                    Some(Box::new(move || factory())),
+                )
+                .map_err(Error::Group)?,
+            );
+            return Ok(());
         }
         self.sampler = Some(
             sampler::Owner::new(
@@ -181,11 +293,21 @@ impl Owner {
         Status {
             queue: self.queue.handle().status(),
             sampler: self.sampler.as_ref().map(|s| s.handle().status()),
+            group: self.group.as_ref().map(|s| s.handle().status()),
         }
     }
     pub(crate) fn healthy(&self) -> Result<(), Error> {
         if let Some(s) = &self.sampler {
             let status = s.handle().status();
+            if let Some(error) = status.failure {
+                return Err(Error::Sampler(error));
+            }
+            if status.closed {
+                return Err(Error::Closed);
+            }
+        }
+        if let Some(group) = &self.group {
+            let status = group.handle().status();
             if let Some(error) = status.failure {
                 return Err(Error::Sampler(error));
             }
@@ -201,6 +323,9 @@ impl Owner {
     pub(crate) async fn stop_sampling(&self) -> Result<(), Error> {
         if let Some(sampler) = &self.sampler {
             sampler.finish().await.map_err(Error::Sampler)?;
+        }
+        if let Some(group) = &self.group {
+            group.finish().await.map_err(Error::Sampler)?;
         }
         Ok(())
     }

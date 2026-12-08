@@ -303,3 +303,115 @@ async fn staging_does_not_reserve_listener_ports_and_failed_activation_can_be_jo
     stop(running).await;
     drop(TcpListener::bind(address).unwrap());
 }
+
+#[tokio::test]
+async fn explicit_cpu_plan_preflight_defers_acquisition_until_each_real_launch() {
+    use ae_node::configuration::{
+        Configuration,
+        execution::Specification,
+        resolution::{Context, Directories},
+    };
+    use ae_sync::{
+        jobs::{sampler::cpu, scalar::Bounds},
+        tx_pool_feedback::CpuConfig,
+    };
+    use std::sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    };
+    let lab = Lab::new("on_demand", false);
+    let mut value = lab.config();
+    value["system"]["dev_mode"] = json!(false);
+    value["system"]["offline_mode"] = json!(true);
+    value["mining"]["strictly_follow_top"] = json!(true);
+    let configuration = Configuration::from_value(value).unwrap();
+    let context = Arc::new(
+        Context::new(Directories {
+            home: lab.0.to_str().unwrap().into(),
+            data: lab.0.join("data").to_str().unwrap().into(),
+            log: lab.0.join("logs").to_str().unwrap().into(),
+        })
+        .unwrap(),
+    );
+    let profile = Specification::from_value(&profile::default_value()).unwrap();
+    let calls = Arc::new(AtomicUsize::new(0));
+    let reads = Arc::new(AtomicUsize::new(0));
+    let cpu = CpuConfig::native_fallback({
+        let calls = calls.clone();
+        let reads = reads.clone();
+        Arc::new(move || {
+            calls.fetch_add(1, Ordering::SeqCst);
+            let reads = reads.clone();
+            Ok(Box::new(move || {
+                reads.fetch_add(1, Ordering::SeqCst);
+                Ok(cpu::Reading::PerCpu(vec![cpu::Number::Integer(80.into())]))
+            }) as Box<dyn cpu::Source>)
+        })
+    });
+    let mut options = application::Options::new(
+        lab.0.clone(),
+        lab.0.join("chain"),
+        ae_node::http::DryRunConfig::new(
+            PathBuf::from(env!("CARGO_BIN_EXE_ae-dry-run-worker")),
+            lab.0.join("dry-run"),
+        ),
+    );
+    assert!(options.cpu_sampler.is_none());
+    options.cpu_sampler = Some(CpuConfig {
+        levels: vec![(cpu::Number::Integer(0.into()), 1.into()); Bounds::default().entries + 1],
+        ..cpu.clone()
+    });
+    assert_eq!(
+        Plan::load(&configuration, context.clone(), &profile, options.clone())
+            .err()
+            .unwrap()
+            .phase,
+        "CPU sampler configuration"
+    );
+    assert!(!lab.0.join("chain").exists());
+    assert!(!lab.0.join("keys").exists());
+    assert_eq!(
+        (calls.load(Ordering::SeqCst), reads.load(Ordering::SeqCst)),
+        (0, 0)
+    );
+    options.cpu_sampler = Some(cpu);
+    let plan = Plan::load(&configuration, context, &profile, options).unwrap();
+    assert_eq!(
+        (calls.load(Ordering::SeqCst), reads.load(Ordering::SeqCst)),
+        (0, 0)
+    );
+    for activation in 1..=2 {
+        let prepared = plan.clone().open().unwrap();
+        assert_eq!(
+            calls.load(Ordering::SeqCst),
+            activation - 1,
+            "open is still acquisition-free"
+        );
+        let running = prepared.launch().unwrap();
+        let mut handle = running.handle();
+        tokio::time::timeout(Duration::from_secs(10), async {
+            while !handle.status().ready {
+                assert!(
+                    handle.status().running && handle.status().failure.is_none(),
+                    "{:?}",
+                    handle.status()
+                );
+                handle.changed().await.unwrap();
+            }
+        })
+        .await
+        .unwrap();
+        let workers = handle.pow().unwrap().workers().unwrap();
+        let feedback = workers.status().tx_pool_push.unwrap();
+        assert!(feedback.sampler.is_none());
+        assert_eq!(feedback.group.unwrap().samples, 0);
+        assert_eq!(
+            (calls.load(Ordering::SeqCst), reads.load(Ordering::SeqCst)),
+            (activation, activation)
+        );
+        stop(running).await;
+        let status = workers.status();
+        assert!(status.joined && !status.running);
+        assert!(status.tx_pool_push.unwrap().group.unwrap().joined);
+    }
+}

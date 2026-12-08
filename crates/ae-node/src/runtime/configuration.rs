@@ -37,6 +37,45 @@ fn pow<P>(core: &Core, target: &mut crate::pow::Config<P>) -> Result<(), Error> 
     Ok(())
 }
 impl Settings {
+    /// CPU is an explicit embedding option, not a YAML/environment setting.
+    /// None preserves existing behavior and performs no extra preflight.
+    pub(crate) fn validate_cpu_sampler(
+        resolved: &Resolved<'_>,
+        cpu: Option<&ae_sync::tx_pool_feedback::CpuConfig>,
+    ) -> Result<(), tx_pool_push::Error> {
+        if let Some(cpu) = cpu {
+            let mut config = tx_pool_push::resolve(resolved, None)?;
+            cpu.validate(config.feedback.bounds, config.pending_samples)
+                .map_err(tx_pool_push::Error::Owner)?;
+            config.cpu = Some(cpu.clone());
+            config.validate().map_err(tx_pool_push::Error::Owner)?;
+        }
+        Ok(())
+    }
+    pub(crate) fn configure_cpu_sampler(
+        &mut self,
+        cpu: Option<&ae_sync::tx_pool_feedback::CpuConfig>,
+    ) -> Result<(), tx_pool_push::Error> {
+        // Explicit Some overrides a prior typed option; None leaves it intact.
+        let Some(cpu) = cpu else {
+            return Ok(());
+        };
+        let target = match self {
+            Self::Cuckoo(s) | Self::OnDemandAutomatic(s) => &mut s.config.workers.tx_pool_push,
+            Self::OnDemand(s) => &mut s.config.workers.tx_pool_push,
+            Self::Hyperchain(s) => &mut s.config.workers.tx_pool_push,
+        };
+        let prior = target.as_ref().ok_or(tx_pool_push::Error::Configuration)?;
+        // Full borrowed validation precedes copying the resolved prior settings.
+        prior.validate().map_err(tx_pool_push::Error::Owner)?;
+        cpu.validate(prior.feedback.bounds, prior.pending_samples)
+            .map_err(tx_pool_push::Error::Owner)?;
+        let mut candidate = prior.clone();
+        candidate.cpu = Some(cpu.clone());
+        candidate.validate().map_err(tx_pool_push::Error::Owner)?;
+        *target = Some(candidate);
+        Ok(())
+    }
     pub(crate) fn configure_pool_push_regulator(
         &mut self,
         resolved: &Resolved<'_>,

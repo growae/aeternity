@@ -12,6 +12,7 @@ use std::{
 };
 pub mod cpu;
 mod engine;
+pub mod group;
 const HISTORY: usize = 10;
 const KEY: &[u8] = b"mempool.size";
 
@@ -130,9 +131,15 @@ struct Mempool<S> {
     thresholds: Thresholds,
     history: History,
 }
+impl<S: Source> Mempool<S> {
+    fn level(&self) -> BigInt {
+        self.thresholds.level(self.history.latest())
+    }
+}
 impl<S: Source> engine::Callback for Mempool<S> {
     type Value = BigInt;
     type SampleError = SampleError;
+    type Report = BigInt;
     fn sample(&mut self) -> Result<(), SampleError> {
         self.source.sample().and_then(|size| {
             self.history
@@ -146,8 +153,8 @@ impl<S: Source> engine::Callback for Mempool<S> {
     fn history_len(&self) -> usize {
         self.history.len()
     }
-    fn level(&self) -> BigInt {
-        self.thresholds.level(self.history.latest())
+    fn report(&self) -> BigInt {
+        self.level()
     }
     fn publish(&self, feedback: &feedback::Handle, level: &BigInt) -> Result<(), feedback::Error> {
         feedback.set_local(KEY, level)
@@ -166,7 +173,7 @@ impl Handle {
             redundant_reports: s.redundant_reports,
             history_len: s.history_len,
             latest: s.latest,
-            level: s.level,
+            level: s.report,
             modified: s.modified,
             last_sample_error: s.last_sample_error,
             failure: s.failure,

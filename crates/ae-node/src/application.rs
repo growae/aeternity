@@ -56,6 +56,9 @@ pub struct Options {
     pub dry_run: http::DryRunConfig,
     pub plugin_environment: std::collections::BTreeMap<String, String>,
     pub plugin_limits: crate::plugins::Limits,
+    /// Optional injected CPU acquisition. None keeps native default sampling;
+    /// planning validates settings but never invokes the source factory.
+    pub cpu_sampler: Option<ae_sync::tx_pool_feedback::CpuConfig>,
 }
 impl Options {
     pub fn new(cwd: PathBuf, database: PathBuf, dry_run: http::DryRunConfig) -> Self {
@@ -72,6 +75,7 @@ impl Options {
             http: Default::default(),
             plugin_environment: Default::default(),
             plugin_limits: Default::default(),
+            cpu_sampler: None,
         }
     }
 }

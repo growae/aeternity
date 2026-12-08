@@ -108,6 +108,13 @@ pub(super) fn resolve(resolved: &Resolved<'_>, prior: Option<&Config>) -> Result
     {
         return Err(Error::Limit);
     }
+    // Prior typed bootstrap CPU settings are independent of YAML policy.
+    // Validate borrowed limits before retaining any copied level vector.
+    if let Some(cpu) = prior.and_then(|prior| prior.cpu.as_ref()) {
+        cpu.validate(bounds, config.pending_samples)
+            .map_err(Error::Owner)?;
+        config.cpu = Some(cpu.clone());
+    }
     let modifier = |present: bool, name: &str| {
         if !present {
             return Ok(Vec::new());
@@ -365,6 +372,109 @@ mod tests {
             ]
         );
         Config::default().validate().unwrap();
+        assert!(tokio::runtime::Handle::try_current().is_err());
+    }
+
+    #[test]
+    fn explicit_cpu_option_preserves_prior_settings_and_overrides_without_acquisition() {
+        use crate::runtime::{Automatic, OnDemand, Settings};
+        use ae_sync::{jobs::sampler::cpu, tx_pool_feedback::CpuConfig};
+        use std::sync::{
+            Arc,
+            atomic::{AtomicUsize, Ordering},
+        };
+        let calls = Arc::new(AtomicUsize::new(0));
+        let first = CpuConfig::native_fallback({
+            let calls = calls.clone();
+            Arc::new(move || {
+                calls.fetch_add(1, Ordering::SeqCst);
+                Err(cpu::ReadError::Read)
+            })
+        });
+        let second = CpuConfig {
+            levels: vec![(cpu::Number::Integer(70.into()), 4.into())],
+            factory: {
+                let calls = calls.clone();
+                Arc::new(move || {
+                    calls.fetch_add(1, Ordering::SeqCst);
+                    Err(cpu::ReadError::Read)
+                })
+            },
+        };
+        let context = context();
+        let input = Configuration::from_value(
+            json!({"regulators":{"tx_pool_push":{"counter":2,"rate":0}}}),
+        )
+        .unwrap();
+        let resolved = input.resolve(&context).unwrap();
+        Settings::validate_cpu_sampler(&resolved, Some(&first)).unwrap();
+        let target = |settings: &Settings| match settings {
+            Settings::Cuckoo(s) | Settings::OnDemandAutomatic(s) => {
+                s.config.workers.tx_pool_push.as_ref().unwrap().clone()
+            }
+            Settings::OnDemand(s) => s.config.workers.tx_pool_push.as_ref().unwrap().clone(),
+            Settings::Hyperchain(s) => s.config.workers.tx_pool_push.as_ref().unwrap().clone(),
+        };
+        let automatic = || Automatic {
+            config: Default::default(),
+            clocks: Arc::new(ae_sync::chain::pow::group::SystemClocks::default()),
+        };
+        let settings = [
+            Settings::Cuckoo(Box::new(automatic())),
+            Settings::OnDemandAutomatic(Box::new(automatic())),
+            Settings::OnDemand(Box::new(OnDemand {
+                config: crate::pow::Config::with_production(crate::pow::Commands::new(None)),
+                clock: Arc::new(ae_sync::chain::pow::generator::SystemClock),
+            })),
+        ];
+        for mut settings in settings {
+            settings.configure_pool_push_regulator(&resolved).unwrap();
+            assert!(target(&settings).cpu.is_none());
+            settings.configure_cpu_sampler(Some(&first)).unwrap();
+            settings.configure_pool_push_regulator(&resolved).unwrap();
+            settings.configure_cpu_sampler(None).unwrap();
+            let retained = target(&settings);
+            assert_eq!(retained.policy.counter, Some(2.into()));
+            assert!(Arc::ptr_eq(
+                &retained.cpu.as_ref().unwrap().factory,
+                &first.factory
+            ));
+            assert_eq!(retained.cpu.as_ref().unwrap().levels, first.levels);
+            settings.configure_cpu_sampler(Some(&second)).unwrap();
+            let replaced = target(&settings);
+            assert!(Arc::ptr_eq(
+                &replaced.cpu.as_ref().unwrap().factory,
+                &second.factory
+            ));
+            assert_eq!(replaced.cpu.as_ref().unwrap().levels, second.levels);
+            assert_eq!(replaced.policy, retained.policy);
+            assert_eq!(
+                (replaced.limits.active, replaced.limits.waiting),
+                (retained.limits.active, retained.limits.waiting)
+            );
+            assert_eq!(replaced.pending_samples, retained.pending_samples);
+            let invalid = CpuConfig {
+                levels: vec![
+                    (cpu::Number::Integer(0.into()), 1.into());
+                    Bounds::default().entries + 1
+                ],
+                ..first.clone()
+            };
+            assert!(settings.configure_cpu_sampler(Some(&invalid)).is_err());
+            assert!(Arc::ptr_eq(
+                &target(&settings).cpu.unwrap().factory,
+                &second.factory
+            ));
+        }
+        let prior = Config {
+            cpu: Some(first.clone()),
+            pending_samples: 7,
+            ..Default::default()
+        };
+        let rebound = resolve(&resolved, Some(&prior)).unwrap();
+        assert_eq!(rebound.pending_samples, 7);
+        assert!(Arc::ptr_eq(&rebound.cpu.unwrap().factory, &first.factory));
+        assert_eq!(calls.load(Ordering::SeqCst), 0);
         assert!(tokio::runtime::Handle::try_current().is_err());
     }
 }

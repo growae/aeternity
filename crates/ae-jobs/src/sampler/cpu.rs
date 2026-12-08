@@ -146,7 +146,7 @@ fn check_bounds(bounds: Bounds) -> Result<(), SampleError> {
     }
     Ok(())
 }
-fn prepare(settings: Settings) -> Result<Settings, Error> {
+pub(super) fn prepare(settings: Settings) -> Result<Settings, Error> {
     settings
         .levels
         .check(settings.bounds)
@@ -295,7 +295,7 @@ fn reduce(reading: Reading, bounds: Bounds) -> Result<Value, SampleError> {
         FiniteF64::new(result).map_err(|_| SampleError::NumericDomain)?,
     )))
 }
-struct Cpu<S> {
+pub(super) struct Cpu<S> {
     source: S,
     levels: Levels,
     bounds: Bounds,
@@ -303,7 +303,11 @@ struct Cpu<S> {
     level: BigInt,
 }
 impl<S: Source> Cpu<S> {
-    fn initialize(mut source: S, settings: Settings) -> Result<Self, Error> {
+    fn level(&self) -> BigInt {
+        self.level.clone()
+    }
+
+    pub(super) fn initialize(mut source: S, settings: Settings) -> Result<Self, Error> {
         // Discard success without reduction, clone or retained history. The
         // source's allocations and synchronous latency are outside our cap.
         drop(source.read().map_err(Error::Initialization)?);
@@ -319,6 +323,7 @@ impl<S: Source> Cpu<S> {
 impl<S: Source> engine::Callback for Cpu<S> {
     type Value = Value;
     type SampleError = SampleError;
+    type Report = BigInt;
     fn sample(&mut self) -> Result<(), SampleError> {
         let reading = self.source.read().map_err(SampleError::Read)?;
         let value = reduce(reading, self.bounds)?;
@@ -337,8 +342,8 @@ impl<S: Source> engine::Callback for Cpu<S> {
     fn history_len(&self) -> usize {
         self.history.len()
     }
-    fn level(&self) -> BigInt {
-        self.level.clone()
+    fn report(&self) -> BigInt {
+        self.level()
     }
     fn publish(&self, feedback: &feedback::Handle, level: &BigInt) -> Result<(), feedback::Error> {
         feedback.set_indicator(&Indicator::Cpu, level)
@@ -374,7 +379,7 @@ impl Handle {
             redundant_reports: s.redundant_reports,
             history_len: s.history_len,
             latest: s.latest,
-            level: s.level,
+            level: s.report,
             modified: s.modified,
             last_sample_error: s.last_sample_error,
             failure: s.failure,

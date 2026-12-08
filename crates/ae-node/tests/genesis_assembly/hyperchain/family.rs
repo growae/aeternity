@@ -956,3 +956,61 @@ async fn application_metrics_outlive_hyperchain_connections_in_all_modes() {
 mod check_transaction;
 #[path = "family/network_status.rs"]
 mod network_status;
+
+#[tokio::test]
+async fn application_cpu_option_reaches_hyperchain_only_at_root_activation() {
+    use ae_node::application::Plan;
+    use ae_sync::{jobs::sampler::cpu, tx_pool_feedback::CpuConfig};
+    use std::sync::atomic::AtomicUsize;
+    let parent = Parent::start();
+    let lab = Hc::new(8, json!({"dev_mode":false,"offline_mode":true}), &parent);
+    let (config, mut options) = application_inputs(&lab, false);
+    let calls = Arc::new(AtomicUsize::new(0));
+    let reads = Arc::new(AtomicUsize::new(0));
+    options.cpu_sampler = Some(CpuConfig::native_fallback({
+        let calls = calls.clone();
+        let reads = reads.clone();
+        Arc::new(move || {
+            calls.fetch_add(1, Ordering::SeqCst);
+            let reads = reads.clone();
+            Ok(Box::new(move || {
+                reads.fetch_add(1, Ordering::SeqCst);
+                Ok(cpu::Reading::PerCpu(vec![cpu::Number::Integer(80.into())]))
+            }) as Box<dyn cpu::Source>)
+        })
+    }));
+    let plan = Plan::load(&config, Arc::new(lab.temp.context()), &lab.profile, options).unwrap();
+    assert_eq!(
+        (calls.load(Ordering::SeqCst), reads.load(Ordering::SeqCst)),
+        (0, 0)
+    );
+    let prepared = plan.open().unwrap();
+    assert_eq!(
+        (calls.load(Ordering::SeqCst), reads.load(Ordering::SeqCst)),
+        (0, 0)
+    );
+    let running = prepared.launch().unwrap();
+    let mut handle = running.handle();
+    ready(&mut handle).await;
+    assert_eq!(handle.status().family, node::Family::Hyperchain);
+    let workers = handle.hyperchain().unwrap().workers().unwrap();
+    let feedback = workers.status().tx_pool_push.unwrap();
+    assert!(feedback.sampler.is_none());
+    assert_eq!(feedback.group.unwrap().samples, 0);
+    assert_eq!(
+        (calls.load(Ordering::SeqCst), reads.load(Ordering::SeqCst)),
+        (1, 1)
+    );
+    let exit = tokio::time::timeout(Duration::from_secs(20), running.shutdown())
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(exit.status().joined && !exit.status().running);
+    let status = workers.status();
+    assert!(status.joined && !status.running);
+    assert!(status.tx_pool_push.unwrap().group.unwrap().joined);
+    assert_eq!(
+        (calls.load(Ordering::SeqCst), reads.load(Ordering::SeqCst)),
+        (1, 1)
+    );
+}
