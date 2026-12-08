@@ -77,7 +77,26 @@ impl Host {
         accepting: impl FnOnce() -> bool,
     ) -> Result<Value, Error> {
         match operation {
-            "check_config" => Ok(self.checked()?.os_checked),
+            "check_config" => match (args.get("schema_filename"), args.get("environment_prefix")) {
+                (None, None) => Ok(self.checked()?.os_checked),
+                (Some(Value::String(filename)), Some(Value::String(prefix))) => {
+                    let configuration = self.cache.snapshot().map_err(Error::Cache)?.configuration;
+                    let checked = configuration::check_file(
+                        &self.package,
+                        &configuration,
+                        &self.plan.context,
+                        &self.plan.environment,
+                        std::path::Path::new(filename),
+                        prefix,
+                        &self.plan.limits,
+                    )?;
+                    // Failed selection, file/schema or environment checks must
+                    // leave the last successfully checked schema available.
+                    self.schema = Some(checked.schema);
+                    Ok(checked.os_checked)
+                }
+                _ => Err(Error::Protocol),
+            },
             "validate_config" => {
                 let candidate = args.get("candidate").ok_or(Error::Protocol)?;
                 // Bound the borrowed request value before the owned API copy.
@@ -98,8 +117,8 @@ impl Host {
                 }
             }
             "find_config" => {
-                let path = path(args)?;
-                let refs = path.iter().map(String::as_str).collect::<Vec<_>>();
+                let keys = path(args, true)?;
+                let refs = keys.iter().map(String::as_str).collect::<Vec<_>>();
                 for step in args
                     .get("steps")
                     .and_then(Value::as_array)
@@ -114,16 +133,29 @@ impl Host {
                             .as_ref()
                             .and_then(|s| configuration::schema_default(s, &refs))
                             .cloned(),
-                        None if step.get("application").is_some() => self
-                            .plan
-                            .context
-                            .application_path(
-                                step.get("application")
-                                    .and_then(Value::as_str)
-                                    .ok_or(Error::Protocol)?,
-                                &refs,
-                            )
-                            .map_err(|_| Error::Resolution)?,
+                        None if step.get("application").is_some() => {
+                            // Native {env, App, EnvKey} is independent of the
+                            // requested config key. Omission retains the
+                            // existing host form derived from that key.
+                            let application_keys = if step.get("path").is_some() {
+                                path(step, true)?
+                            } else {
+                                keys.clone()
+                            };
+                            let application_refs = application_keys
+                                .iter()
+                                .map(String::as_str)
+                                .collect::<Vec<_>>();
+                            self.plan
+                                .context
+                                .application_path(
+                                    step.get("application")
+                                        .and_then(Value::as_str)
+                                        .ok_or(Error::Protocol)?,
+                                    &application_refs,
+                                )
+                                .map_err(|_| Error::Resolution)?
+                        }
                         None if step.get("value").is_some() => step.get("value").cloned(),
                         _ => return Err(Error::Protocol),
                     };
@@ -134,7 +166,7 @@ impl Host {
                 Ok(json!({"found":false}))
             }
             "suggest_config" => {
-                let path = path(args)?;
+                let path = path(args, false)?;
                 // Only settings with existing live optional-service consumers
                 // may be suggested after activation. Startup descriptor/chain
                 // changes are staged through a full application replacement.
@@ -222,18 +254,18 @@ impl Host {
         }
     }
 }
-fn path(value: &Value) -> Result<Vec<String>, Error> {
+fn path(value: &Value, lookup: bool) -> Result<Vec<String>, Error> {
     let path = value
         .get("path")
         .and_then(Value::as_array)
         .ok_or(Error::Protocol)?;
-    if path.is_empty() || path.len() > 64 {
+    if (!lookup && path.is_empty()) || path.len() > 64 {
         return Err(Error::Protocol);
     }
     path.iter()
         .map(|v| {
             v.as_str()
-                .filter(|s| !s.is_empty())
+                .filter(|s| lookup || !s.is_empty())
                 .map(str::to_owned)
                 .ok_or(Error::Protocol)
         })

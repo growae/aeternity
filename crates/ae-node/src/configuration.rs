@@ -259,10 +259,51 @@ pub(crate) fn plugin_checked(
     schema: &Value,
     prefix: &str,
     env: &BTreeMap<String, String>,
+    configuration_bytes: usize,
 ) -> Result<Value, Error> {
     custom::validate(raw.clone(), schema.clone())?;
     let mut names = BTreeMap::new();
-    schema::names(schema, prefix, &[], &mut names);
+    // Native schema_key_names requires both keys at the root only. Raw
+    // validation above still precedes this gate; nested properties need no tag.
+    if schema.get("$schema").is_some() && schema.get("properties").is_some() {
+        // Bound all generated text before names allocates, including repeated
+        // prefixes and ancestor paths. The schema already passed depth/node
+        // validation. This limits stored text, not allocator/RSS overhead.
+        fn names_budget(
+            node: &Value,
+            prefix_bytes: usize,
+            path_bytes: usize,
+            remaining: &mut usize,
+        ) -> Result<(), Error> {
+            let limit = || Error::Limit("plugin environment names bytes");
+            if let Some(properties) = node.get("properties").and_then(Value::as_object) {
+                for (key, value) in properties {
+                    let name_bytes = key
+                        .chars()
+                        .flat_map(char::to_uppercase)
+                        .try_fold(prefix_bytes.checked_add(2).ok_or_else(limit)?, |n, c| {
+                            n.checked_add(c.len_utf8()).ok_or_else(limit)
+                        })?;
+                    let path_bytes = path_bytes.checked_add(key.len()).ok_or_else(limit)?;
+                    let kind_bytes = value
+                        .get("type")
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .len();
+                    let bytes = name_bytes
+                        .checked_add(path_bytes)
+                        .and_then(|n| n.checked_add(kind_bytes))
+                        .ok_or_else(limit)?;
+                    *remaining = remaining.checked_sub(bytes).ok_or_else(limit)?;
+                    names_budget(value, name_bytes, path_bytes, remaining)?;
+                }
+            }
+            Ok(())
+        }
+        let mut remaining = configuration_bytes.min(MAX_BYTES);
+        names_budget(schema, prefix.len(), 0, &mut remaining)?;
+        schema::names(schema, prefix, &[], &mut names);
+    }
     let mut patch = Value::Object(Map::new());
     let mut bytes = 0usize;
     for (name, (path, kind)) in names {

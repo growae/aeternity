@@ -213,6 +213,35 @@ fn original_helper_rows_preserve_checked_maps_and_native_lookup_absence() {
                 let literal = configuration.user_map().clone();
                 let result =
                     configuration::check(&package, &configuration, &context, &environment, &limits);
+                // The same thirteen captured check operations now also cross
+                // the actual file-loading seam, without changing native inputs.
+                let filename = temp.0.join("checked-schema.json");
+                std::fs::write(
+                    &filename,
+                    serde_json::to_vec(package.schema.as_ref().unwrap()).unwrap(),
+                )
+                .unwrap();
+                let from_file = configuration::check_file(
+                    &package,
+                    &configuration,
+                    &context,
+                    &environment,
+                    &filename,
+                    "AEPLUGIN_CAPTURE",
+                    &limits,
+                );
+                match (&result, &from_file) {
+                    (Ok(left), Ok(right)) => {
+                        assert_eq!(left.raw_user, right.raw_user);
+                        assert_eq!(left.os_checked, right.os_checked);
+                        assert_eq!(left.schema, right.schema);
+                    }
+                    (Err(left), Err(right)) => assert_eq!(left, right),
+                    _ => panic!(
+                        "file/declared check disagreement at native row {}",
+                        row["id"]
+                    ),
+                }
                 assert_eq!(configuration.user_map(), &literal);
                 match row["id"].as_u64().unwrap() {
                     2 => assert!(matches!(result, Err(Error::NotConfigured))),
@@ -293,7 +322,7 @@ fn checked_environment_defaults_and_application_lookup_preserve_native_order() {
         "1",
         json!({"configuration":{"schema":"schema.json","environment_prefix":"MAIN"}}),
     );
-    let schema = json!({"type":"object","properties":{"number":{"type":"integer","default":7},"group":{"type":"object","properties":{"value":{"type":"integer"}}},"default_only":{"type":"string","default":"schema"}}});
+    let schema = json!({"$schema":"http://json-schema.org/draft-04/schema#","type":"object","properties":{"number":{"type":"integer","default":7},"group":{"type":"object","properties":{"value":{"type":"integer"}}},"default_only":{"type":"string","default":"schema"}}});
     std::fs::write(
         temp.0.join("plugins/main-1/schema.json"),
         serde_json::to_vec(&schema).unwrap(),
@@ -396,7 +425,8 @@ fn checked_environment_defaults_and_application_lookup_preserve_native_order() {
             &json!({"number":1}),
             &required,
             "MAIN",
-            &BTreeMap::from([("MAIN__OTHER".into(), "2".into())])
+            &BTreeMap::from([("MAIN__OTHER".into(), "2".into())]),
+            Limits::default().configuration_bytes
         )
         .is_err()
     );
@@ -405,7 +435,8 @@ fn checked_environment_defaults_and_application_lookup_preserve_native_order() {
             &json!({"number":1}),
             &required,
             "MAIN",
-            &BTreeMap::new()
+            &BTreeMap::new(),
+            Limits::default().configuration_bytes
         )
         .unwrap(),
         json!({"number":1})
@@ -843,4 +874,439 @@ fn standalone_candidate_filename_validation_reconsults_priv_and_absolute_schemas
         configuration::validate_file(package, json!({}), filename, &short),
         Err(Error::Limit("package file bytes"))
     ));
+}
+#[test]
+fn configured_file_checks_reconsult_schema_and_select_explicit_environment_prefix() {
+    let fixture: Value = serde_json::from_str(include_str!(
+        "../../tests/fixtures/native_plugin_helpers.json"
+    ))
+    .unwrap();
+    let temp = Temp::new();
+    temp.package(
+        "main",
+        "1",
+        json!({"configuration":{"schema":"schema.json","environment_prefix":"MANIFEST"}}),
+    );
+    let directory = temp.0.join("plugins/main-1");
+    let base = serde_json::to_vec(&fixture["schemas"]["base"]).unwrap();
+    let required = serde_json::to_vec(&fixture["schemas"]["required"]).unwrap();
+    std::fs::write(directory.join("schema.json"), &base).unwrap();
+    std::fs::create_dir(directory.join("priv")).unwrap();
+    let filename = directory.join("priv/check.json");
+    std::fs::write(&filename, &base).unwrap();
+    let config = Configuration::from_value(json!({"system":{"plugin_path":"plugins","plugins":[{"name":"main","config":{"number":1}}]}})).unwrap();
+    let environment = BTreeMap::from([
+        ("MANIFEST__NUMBER".into(), "11".into()),
+        ("SELECTED__NUMBER".into(), "-11".into()),
+    ]);
+    let limits = Limits::default();
+    let (_, plan) = Plan::prepare(
+        &config,
+        temp.context(),
+        temp.0.clone(),
+        environment.clone(),
+        limits.clone(),
+    )
+    .unwrap();
+    let package = plan.packages().next().unwrap();
+    let checked = configuration::check_file(
+        package,
+        &config,
+        &temp.context(),
+        &environment,
+        std::path::Path::new("check.json"),
+        "SELECTED",
+        &limits,
+    )
+    .unwrap();
+    assert_eq!(checked.raw_user, json!({"number":1}));
+    assert_eq!(checked.os_checked, json!({"number":-11}));
+    assert_eq!(checked.schema, fixture["schemas"]["base"]);
+    std::fs::write(&filename, &required).unwrap();
+    let changed = configuration::check_file(
+        package,
+        &config,
+        &temp.context(),
+        &environment,
+        std::path::Path::new("check.json"),
+        "UNSET",
+        &limits,
+    )
+    .unwrap();
+    assert_eq!(changed.os_checked, json!({"number":1}));
+    assert_eq!(changed.schema, fixture["schemas"]["required"]);
+    assert_eq!(checked.schema, fixture["schemas"]["base"]);
+    let absolute = temp.0.join("absolute.json");
+    std::fs::write(&absolute, &base).unwrap();
+    assert_eq!(
+        configuration::check_file(
+            package,
+            &config,
+            &temp.context(),
+            &environment,
+            &absolute,
+            "MANIFEST",
+            &limits
+        )
+        .unwrap()
+        .os_checked,
+        json!({"number":11})
+    );
+    // Reconsulting files does not replace the manifest snapshot or prefix.
+    assert_eq!(
+        configuration::check(package, &config, &temp.context(), &environment, &limits)
+            .unwrap()
+            .schema,
+        fixture["schemas"]["base"]
+    );
+    assert_eq!(
+        configuration::check(package, &config, &temp.context(), &environment, &limits)
+            .unwrap()
+            .os_checked,
+        json!({"number":11})
+    );
+    let literal = config.user_map().clone();
+    let missing = temp.0.join("missing.json");
+    assert!(matches!(
+        configuration::check_file(
+            package,
+            &Configuration::empty(),
+            &temp.context(),
+            &environment,
+            &missing,
+            "SELECTED",
+            &limits
+        ),
+        Err(Error::NotConfigured)
+    ));
+    let duplicate =
+        Configuration::from_value(json!({"system":{"plugins":[{"name":"main"},{"name":"main"}]}}))
+            .unwrap();
+    assert!(matches!(
+        configuration::check_file(
+            package,
+            &duplicate,
+            &temp.context(),
+            &environment,
+            &missing,
+            "SELECTED",
+            &limits
+        ),
+        Err(Error::Manifest("duplicate configured plugin"))
+    ));
+    assert!(matches!(
+        configuration::check_file(
+            package,
+            &config,
+            &temp.context(),
+            &environment,
+            &missing,
+            "SELECTED",
+            &limits
+        ),
+        Err(Error::Io(std::io::ErrorKind::NotFound))
+    ));
+    let invalid = Configuration::from_value(
+        json!({"system":{"plugins":[{"name":"main","config":{"number":"ordinary mismatch"}}]}}),
+    )
+    .unwrap();
+    assert!(matches!(
+        configuration::check_file(
+            package,
+            &invalid,
+            &temp.context(),
+            &environment,
+            &absolute,
+            "SELECTED",
+            &limits
+        ),
+        Err(Error::Configuration(_))
+    ));
+    let bad_environment = BTreeMap::from([("SELECTED__NUMBER".into(), "not-an-integer".into())]);
+    assert!(matches!(
+        configuration::check_file(
+            package,
+            &config,
+            &temp.context(),
+            &bad_environment,
+            &absolute,
+            "SELECTED",
+            &limits
+        ),
+        Err(Error::Configuration(_))
+    ));
+    let exact = Limits {
+        configuration_bytes: base.len(),
+        ..limits.clone()
+    };
+    assert!(
+        configuration::check_file(
+            package,
+            &config,
+            &temp.context(),
+            &environment,
+            &absolute,
+            "SELECTED",
+            &exact
+        )
+        .is_ok()
+    );
+    let smaller = Limits {
+        configuration_bytes: base.len() - 1,
+        ..limits.clone()
+    };
+    assert!(matches!(
+        configuration::check_file(
+            package,
+            &config,
+            &temp.context(),
+            &environment,
+            &absolute,
+            "SELECTED",
+            &smaller
+        ),
+        Err(Error::Limit("package file bytes"))
+    ));
+    // Explicit helper prefixes are not constrained by the manifest domain.
+    // Only property names are uppercased; hyphens throughout the name change.
+    for prefix in [String::new(), "mixed-prefix".into(), "P".repeat(129)] {
+        let name = format!("{prefix}__NUMBER").replace('-', "_");
+        let selected_environment = BTreeMap::from([(name, "23".into())]);
+        let result = configuration::check_file(
+            package,
+            &config,
+            &temp.context(),
+            &selected_environment,
+            &absolute,
+            &prefix,
+            &limits,
+        )
+        .unwrap();
+        assert_eq!(result.raw_user, json!({"number":1}));
+        assert_eq!(result.os_checked, json!({"number":23}));
+    }
+    // Bound total generated text across properties, not merely each prefix.
+    let compact = json!({"$schema":"http://json-schema.org/draft-04/schema#","type":"object",
+        "properties":{"a":{"type":"integer"},"b":{"type":"integer"},"c":{"type":"integer"},"d":{"type":"integer"}}});
+    let compact_bytes = serde_json::to_vec(&compact).unwrap();
+    // Each row stores a 67-byte name, a 1-byte path and a 7-byte type.
+    let names_bytes = 4 * (64 + 2 + 1 + 1 + 7);
+    assert!(compact_bytes.len() < names_bytes - 1);
+    std::fs::write(&absolute, &compact_bytes).unwrap();
+    let names_limit = Limits {
+        configuration_bytes: names_bytes,
+        ..limits.clone()
+    };
+    assert_eq!(
+        configuration::check_file(
+            package,
+            &config,
+            &temp.context(),
+            &BTreeMap::new(),
+            &absolute,
+            &"P".repeat(64),
+            &names_limit
+        )
+        .unwrap()
+        .os_checked,
+        json!({"number":1})
+    );
+    let fewer_names = Limits {
+        configuration_bytes: names_bytes - 1,
+        ..limits.clone()
+    };
+    assert!(matches!(
+        configuration::check_file(
+            package,
+            &config,
+            &temp.context(),
+            &BTreeMap::new(),
+            &absolute,
+            &"P".repeat(64),
+            &fewer_names
+        ),
+        Err(Error::Configuration(crate::configuration::Error::Limit(
+            "plugin environment names bytes"
+        )))
+    ));
+    // With no names generated, the explicit prefix itself uses the same limit.
+    std::fs::write(&absolute, br#"{"type":"object"}"#).unwrap();
+    assert!(
+        configuration::check_file(
+            package,
+            &config,
+            &temp.context(),
+            &BTreeMap::new(),
+            &absolute,
+            &"P".repeat(names_bytes),
+            &names_limit
+        )
+        .is_ok()
+    );
+    assert!(matches!(
+        configuration::check_file(
+            package,
+            &config,
+            &temp.context(),
+            &BTreeMap::new(),
+            &absolute,
+            &"P".repeat(names_bytes + 1),
+            &names_limit
+        ),
+        Err(Error::Limit("environment prefix bytes"))
+    ));
+    let mut untagged = fixture["schemas"]["base"].clone();
+    untagged.as_object_mut().unwrap().remove("$schema");
+    std::fs::write(&absolute, serde_json::to_vec(&untagged).unwrap()).unwrap();
+    // Invalid environment text is never coerced when the root has no $schema.
+    let untagged_checked = configuration::check_file(
+        package,
+        &config,
+        &temp.context(),
+        &bad_environment,
+        &absolute,
+        "SELECTED",
+        &limits,
+    )
+    .unwrap();
+    assert_eq!(untagged_checked.raw_user, json!({"number":1}));
+    assert_eq!(untagged_checked.os_checked, untagged_checked.raw_user);
+    assert_eq!(untagged_checked.schema, untagged);
+    assert_eq!(
+        configuration::schema_default(&untagged_checked.schema, &["number"]),
+        None
+    );
+    assert!(matches!(
+        configuration::check_file(
+            package,
+            &invalid,
+            &temp.context(),
+            &bad_environment,
+            &absolute,
+            "SELECTED",
+            &limits
+        ),
+        Err(Error::Configuration(_))
+    ));
+    let mut untagged_package = package.clone();
+    untagged_package.schema = Some(untagged);
+    let declared = configuration::check(
+        &untagged_package,
+        &config,
+        &temp.context(),
+        &environment,
+        &limits,
+    )
+    .unwrap();
+    assert_eq!(declared.os_checked, declared.raw_user);
+    // Presence of $schema without properties also yields native no-change.
+    std::fs::write(
+        &absolute,
+        br#"{"$schema":"http://json-schema.org/draft-04/schema#","type":"object"}"#,
+    )
+    .unwrap();
+    assert_eq!(
+        configuration::check_file(
+            package,
+            &config,
+            &temp.context(),
+            &bad_environment,
+            &absolute,
+            "SELECTED",
+            &limits
+        )
+        .unwrap()
+        .os_checked,
+        json!({"number":1})
+    );
+    std::fs::write(&absolute, b"{").unwrap();
+    assert!(matches!(
+        configuration::check_file(
+            package,
+            &config,
+            &temp.context(),
+            &environment,
+            &absolute,
+            "SELECTED",
+            &limits
+        ),
+        Err(Error::Manifest("schema JSON"))
+    ));
+    assert_eq!(config.user_map(), &literal);
+    assert_eq!(environment["MANIFEST__NUMBER"], "11");
+    assert_eq!(environment["SELECTED__NUMBER"], "-11");
+}
+
+#[test]
+fn plugin_schema_defaults_follow_root_and_nested_native_fallbacks() {
+    // Source-derived aeu_env:schema_default cases; these do not claim additional
+    // native captures beyond the separate retained native-helper fixture.
+    for (schema, path, expected) in [
+        (
+            json!({"$schema":null,"properties":{"value":{"default":7}},"value":{"default":8}}),
+            vec!["value"],
+            Some(json!(7)),
+        ),
+        (
+            json!({"properties":{"value":{"default":7}}}),
+            vec!["value"],
+            None,
+        ),
+        (
+            json!({"properties":{"value":{"default":7}},"value":{"default":8}}),
+            vec!["value"],
+            Some(json!(8)),
+        ),
+        (
+            json!({"$schema":null,"value":{"default":9}}),
+            vec!["value"],
+            Some(json!(9)),
+        ),
+        (
+            json!({"$schema":null,"properties":{"other":{}},"value":{"default":10}}),
+            vec!["value"],
+            Some(json!(10)),
+        ),
+        (
+            json!({"$schema":null,"properties":{"group":{"properties":{"value":{"default":11}},"value":{"default":12}}}}),
+            vec!["group", "value"],
+            Some(json!(11)),
+        ),
+        (
+            json!({"$schema":null,"properties":{"group":{"properties":{"other":{}},"value":{"default":12}}}}),
+            vec!["group", "value"],
+            Some(json!(12)),
+        ),
+        (
+            json!({"$schema":null,"properties":{"value":{"properties":{"default":13},"default":14}}}),
+            vec!["value"],
+            Some(json!(13)),
+        ),
+        (
+            json!({"$schema":null,"properties":{"value":{"properties":{"other":{}},"default":14}}}),
+            vec!["value"],
+            Some(json!(14)),
+        ),
+        (
+            json!({"$schema":null,"properties":{"default":15},"default":16}),
+            vec![],
+            Some(json!(15)),
+        ),
+        (
+            json!({"properties":{"default":15},"default":16}),
+            vec![],
+            Some(json!(16)),
+        ),
+        (
+            json!({"$schema":null,"properties":{"value":{}}}),
+            vec!["value"],
+            None,
+        ),
+    ] {
+        assert_eq!(
+            configuration::schema_default(&schema, &path).cloned(),
+            expected,
+            "schema={schema} path={path:?}"
+        );
+    }
 }

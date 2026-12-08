@@ -139,6 +139,41 @@ pub(crate) fn check(
         &schema,
         &package.environment_prefix,
         environment,
+        limits.configuration_bytes,
+    )?;
+    bounded(&os_checked, limits.configuration_bytes)?;
+    Ok(Checked {
+        raw_user,
+        os_checked,
+        schema,
+    })
+}
+/// Check the configured user map against a freshly read schema and an explicit
+/// environment prefix. Selection precedes file access; schema publication is
+/// left to the caller and must occur only after this complete check succeeds.
+/// Explicit prefixes retain native spelling, including empty and hyphenated
+/// names, within the existing configuration byte allowance.
+pub fn check_file(
+    package: &Package,
+    configuration: &Configuration,
+    context: &Context,
+    environment: &BTreeMap<String, String>,
+    schema_filename: &Path,
+    environment_prefix: &str,
+    limits: &Limits,
+) -> Result<Checked, Error> {
+    let raw_user = user(&package.name, configuration, context)?;
+    bounded(&raw_user, limits.configuration_bytes)?;
+    if environment_prefix.len() > limits.configuration_bytes {
+        return Err(Error::Limit("environment prefix bytes"));
+    }
+    let schema = file_schema(package, schema_filename, limits)?;
+    let os_checked = crate::configuration::plugin_checked(
+        &raw_user,
+        &schema,
+        environment_prefix,
+        environment,
+        limits.configuration_bytes,
     )?;
     bounded(&os_checked, limits.configuration_bytes)?;
     Ok(Checked {
@@ -175,21 +210,41 @@ pub fn validate_file(
     limits: &Limits,
 ) -> Result<Value, Error> {
     bounded(&candidate, limits.configuration_bytes)?;
+    let schema = file_schema(package, schema_filename, limits)?;
+    crate::configuration::custom::validate(candidate.clone(), schema)?;
+    Ok(candidate)
+}
+
+fn file_schema(package: &Package, schema_filename: &Path, limits: &Limits) -> Result<Value, Error> {
     let path = if schema_filename.is_absolute() {
         schema_filename.to_path_buf()
     } else {
         package.directory.join("priv").join(schema_filename)
     };
     let bytes = super::catalog::read(&path, limits.configuration_bytes)?;
-    let schema = serde_json::from_slice(&bytes).map_err(|_| Error::Manifest("schema JSON"))?;
-    crate::configuration::custom::validate(candidate.clone(), schema)?;
-    Ok(candidate)
+    serde_json::from_slice(&bytes).map_err(|_| Error::Manifest("schema JSON"))
 }
 
 pub(crate) fn schema_default<'a>(schema: &'a Value, path: &[&str]) -> Option<&'a Value> {
-    path.iter()
-        .try_fold(schema, |s, key| s.get("properties")?.get(*key))?
-        .get("default")
+    let mut current = schema;
+    // aeu_env:schema_default walks the appended default segment too. Only the
+    // root properties branch requires $schema; each step has direct fallback.
+    for (index, key) in path
+        .iter()
+        .copied()
+        .chain(std::iter::once("default"))
+        .enumerate()
+    {
+        let property = if index != 0 || current.get("$schema").is_some() {
+            current
+                .get("properties")
+                .and_then(|properties| properties.get(key))
+        } else {
+            None
+        };
+        current = property.or_else(|| current.get(key))?;
+    }
+    Some(current)
 }
 pub(crate) fn bounded(value: &Value, limit: usize) -> Result<(), Error> {
     crate::configuration::plugin_budget(value)?;

@@ -22,7 +22,7 @@ fn package(lab: &Lab, name: &str, version: &str, runnable: bool, dependencies: V
     let dir = lab.0.join("plugins").join(format!("{name}-{version}"));
     std::fs::create_dir_all(&dir).unwrap();
     let mut manifest = json!({"format":"aeternity-rust-plugin-v1","name":name,"version":version,"dependencies":dependencies,"configuration":{"schema":"schema.json","environment_prefix":name.to_uppercase()}});
-    std::fs::write(dir.join("schema.json"),serde_json::to_vec(&json!({"type":"object","properties":{"value":{"type":"integer","default":7},"journal":{"type":"string"},"mode":{"type":"string"}}})).unwrap()).unwrap();
+    std::fs::write(dir.join("schema.json"),serde_json::to_vec(&json!({"$schema":"http://json-schema.org/draft-04/schema#","type":"object","properties":{"value":{"type":"integer","default":7},"journal":{"type":"string"},"mode":{"type":"string"}}})).unwrap()).unwrap();
     if runnable {
         let executable = if cfg!(windows) {
             "worker.exe"
@@ -48,12 +48,29 @@ fn select(lab: &Lab, names: &[&str]) {
     lab.write("node.json", &config);
 }
 fn plan(lab: &Lab, limits: plugins::Limits) -> application::Plan {
-    let context = configuration::resolution::Context::new(configuration::resolution::Directories {
-        home: lab.0.to_str().unwrap().into(),
-        data: lab.0.join("plugin-data").to_str().unwrap().into(),
-        log: lab.0.join("logs").to_str().unwrap().into(),
-    })
-    .unwrap();
+    plan_with_environment(
+        lab,
+        limits,
+        BTreeMap::from([("MAIN__VALUE".into(), "11".into())]),
+        BTreeMap::new(),
+    )
+}
+fn plan_with_environment(
+    lab: &Lab,
+    limits: plugins::Limits,
+    environment: BTreeMap<String, String>,
+    application_values: BTreeMap<String, Value>,
+) -> application::Plan {
+    let mut context =
+        configuration::resolution::Context::new(configuration::resolution::Directories {
+            home: lab.0.to_str().unwrap().into(),
+            data: lab.0.join("plugin-data").to_str().unwrap().into(),
+            log: lab.0.join("logs").to_str().unwrap().into(),
+        })
+        .unwrap();
+    for (key, value) in application_values {
+        context.set("main".into(), key, value).unwrap();
+    }
     let mut options = application::Options::new(
         lab.0.clone(),
         lab.0.join("chain"),
@@ -63,7 +80,7 @@ fn plan(lab: &Lab, limits: plugins::Limits) -> application::Plan {
         ),
     );
     options.plugin_limits = limits;
-    options.plugin_environment = BTreeMap::from([("MAIN__VALUE".into(), "11".into())]);
+    options.plugin_environment = environment;
     application::Plan::load(
         &Configuration::from_value(lab.config()).unwrap(),
         Arc::new(context),
@@ -1095,6 +1112,332 @@ async fn standalone_candidate_file_host_reconsults_without_replacing_worker_or_c
     );
     assert_eq!(status.packages[0].accepted, 14);
     assert_eq!(status.packages[0].completed, 14);
+    assert!(within(running.shutdown()).await.unwrap().status().joined);
+    assert!(parent.status().joined);
+    assert!(handle.status().joined);
+    assert!(
+        handle
+            .status()
+            .packages
+            .iter()
+            .all(|package| package.joined)
+    );
+    let journal = events(&lab);
+    assert_eq!(journal.len(), 2);
+    assert!(journal[0].starts_with("start:main:"));
+    assert!(journal[1].starts_with("stop:main:"));
+}
+#[tokio::test]
+async fn configured_file_host_publishes_only_successful_checks_and_preserves_worker() {
+    async fn exchange(handle: &plugins::Handle, args: Value) -> Result<Value, plugins::Error> {
+        request(handle, "check_config", args).await
+    }
+    async fn request(
+        handle: &plugins::Handle,
+        operation: &str,
+        args: Value,
+    ) -> Result<Value, plugins::Error> {
+        let ticket = handle
+            .call(
+                "main",
+                "host",
+                json!({"operation":operation,"arguments":args}),
+            )
+            .unwrap();
+        let id = ticket.id();
+        let reply = within(ticket.wait()).await.unwrap();
+        assert_eq!(reply.id, id);
+        reply.result.clone()
+    }
+    async fn default(handle: &plugins::Handle, value: i64) {
+        assert_eq!(
+            host(
+                handle,
+                "find_config",
+                json!({"path":["value"],"steps":["schema_default"]})
+            )
+            .await,
+            json!({"found":true,"value":value})
+        );
+    }
+    let schema = |value| json!({"$schema":"http://json-schema.org/draft-04/schema#","type":"object","properties":{"value":{"type":"integer","default":value}}});
+    let lab = lab();
+    package(&lab, "main", "1", true, json!([]));
+    select(&lab, &["main"]);
+    let priv_dir = lab.0.join("plugins/main-1/priv");
+    std::fs::create_dir(&priv_dir).unwrap();
+    let selected = priv_dir.join("checked.json");
+    std::fs::write(&selected, serde_json::to_vec(&schema(99)).unwrap()).unwrap();
+    let absolute = lab.0.join("external-check.json");
+    std::fs::write(&absolute, serde_json::to_vec(&schema(222)).unwrap()).unwrap();
+    let long_prefix = "P".repeat(129);
+    let environment = BTreeMap::from([
+        ("MAIN__VALUE".into(), "11".into()),
+        ("__VALUE".into(), "21".into()),
+        ("mixed_prefix__VALUE".into(), "22".into()),
+        (format!("{long_prefix}__VALUE"), "23".into()),
+    ]);
+    let running = launch(
+        plan_with_environment(
+            &lab,
+            Default::default(),
+            environment,
+            BTreeMap::from([("selected".into(), json!([["child", 31], ["", 32]]))]),
+        )
+        .open()
+        .unwrap(),
+    )
+    .await;
+    let parent = running.handle();
+    let handle = running.plugins();
+    active(&handle, "main").await;
+    let initial = call(&handle, "main", "state", json!({})).await;
+    assert_eq!(initial["configuration"]["value"], 11);
+    let pid = initial["pid"].clone();
+    let cache = running.storage().configuration();
+    let original = cache.snapshot().unwrap();
+    assert_eq!(exchange(&handle, json!({})).await.unwrap()["value"], 11);
+    default(&handle, 7).await;
+    let relative = |prefix| json!({"schema_filename":"checked.json","environment_prefix":prefix});
+    // Caller prefix UNSET ignores the captured MAIN override; only a complete
+    // successful check replaces the schema used by subsequent find_config.
+    assert_eq!(
+        exchange(&handle, relative("UNSET")).await.unwrap()["value"],
+        1
+    );
+    default(&handle, 99).await;
+    let mut limited = schema(101);
+    limited["properties"]["value"]["maximum"] = json!(5);
+    std::fs::write(&selected, serde_json::to_vec(&limited).unwrap()).unwrap();
+    let environment_failure = exchange(&handle, relative("MAIN")).await;
+    assert!(
+        matches!(environment_failure, Err(plugins::Error::Rejected(ref s)) if s.contains("Configuration"))
+    );
+    default(&handle, 99).await;
+    let missing = json!({"schema_filename":"missing.json","environment_prefix":"MAIN"});
+    assert!(
+        matches!(exchange(&handle, missing.clone()).await, Err(plugins::Error::Rejected(ref s)) if s.contains("Io(NotFound)"))
+    );
+    default(&handle, 99).await;
+    std::fs::write(&selected, b"{").unwrap();
+    assert!(
+        matches!(exchange(&handle, relative("MAIN")).await, Err(plugins::Error::Rejected(ref s)) if s.contains("schema JSON"))
+    );
+    default(&handle, 99).await;
+    let unchanged = cache.snapshot().unwrap();
+    assert_eq!(unchanged.revision, original.revision);
+    assert_eq!(
+        unchanged.configuration.user_map(),
+        original.configuration.user_map()
+    );
+    // Selection still precedes the missing file, and failed checks preserve
+    // cache99. These are ordinary test-owned configuration updates.
+    cache
+        .update(
+            Configuration::from_value(json!({"system":{"plugins":[]}})).unwrap(),
+            false,
+            None,
+            || true,
+        )
+        .unwrap();
+    assert!(
+        matches!(exchange(&handle, missing).await, Err(plugins::Error::Rejected(ref s)) if s.contains("NotConfigured"))
+    );
+    default(&handle, 99).await;
+    cache.update(Configuration::from_value(json!({"system":{"plugins":[{"name":"main","config":{"value":"ordinary mismatch"}}]}})).unwrap(), false, None, || true).unwrap();
+    std::fs::write(&selected, serde_json::to_vec(&schema(101)).unwrap()).unwrap();
+    // MAIN's valid integer override must not repair an invalid raw user map.
+    assert!(
+        matches!(exchange(&handle, relative("MAIN")).await, Err(plugins::Error::Rejected(ref s)) if s.contains("Configuration"))
+    );
+    default(&handle, 99).await;
+    cache
+        .update(original.configuration.clone(), false, None, || true)
+        .unwrap();
+    let restored = cache.snapshot().unwrap();
+    assert_eq!(
+        exchange(&handle, relative("MAIN")).await.unwrap()["value"],
+        11
+    );
+    default(&handle, 101).await;
+    assert_eq!(
+        exchange(
+            &handle,
+            json!({"schema_filename":absolute.to_str().unwrap(),"environment_prefix":"UNSET"})
+        )
+        .await
+        .unwrap()["value"],
+        1
+    );
+    default(&handle, 222).await;
+    assert!(
+        matches!(exchange(&handle, json!({"schema_filename":"checked.json"})).await, Err(plugins::Error::Rejected(ref s)) if s.contains("Protocol"))
+    );
+    assert!(
+        matches!(exchange(&handle, json!({"schema_filename":"checked.json","environment_prefix":7})).await, Err(plugins::Error::Rejected(ref s)) if s.contains("Protocol"))
+    );
+    default(&handle, 222).await;
+    for (prefix, value) in [("", 21), ("mixed-prefix", 22), (long_prefix.as_str(), 23)] {
+        assert_eq!(
+            exchange(&handle, relative(prefix)).await.unwrap()["value"],
+            value
+        );
+        default(&handle, 101).await;
+    }
+    let mut untagged = schema(333);
+    untagged.as_object_mut().unwrap().remove("$schema");
+    untagged["properties"]["value"]["maximum"] = json!(5);
+    std::fs::write(&selected, serde_json::to_vec(&untagged).unwrap()).unwrap();
+    // The raw value passes, and MAIN=11 is ignored without root metadata.
+    assert_eq!(
+        exchange(&handle, relative("MAIN")).await.unwrap()["value"],
+        1
+    );
+    assert_eq!(
+        host(
+            &handle,
+            "find_config",
+            json!({"path":["value"],"steps":["schema_default"]})
+        )
+        .await,
+        json!({"found":false})
+    );
+    // Direct root fallback remains available, including its appended default.
+    untagged["value"] = json!({"properties":{"default":444},"default":555});
+    std::fs::write(&selected, serde_json::to_vec(&untagged).unwrap()).unwrap();
+    assert_eq!(
+        exchange(&handle, relative("MAIN")).await.unwrap()["value"],
+        1
+    );
+    default(&handle, 444).await;
+    std::fs::write(&selected, b"{").unwrap();
+    assert!(matches!(exchange(&handle, relative("MAIN")).await,
+        Err(plugins::Error::Rejected(ref s)) if s.contains("schema JSON")));
+    default(&handle, 444).await;
+    let mut lookup_schema = schema(666);
+    lookup_schema["default"] = json!(80);
+    lookup_schema["properties"][""] = json!({"type":"object","default":82,
+        "properties":{"leaf":{"type":"integer","default":81}}});
+    std::fs::write(&selected, serde_json::to_vec(&lookup_schema).unwrap()).unwrap();
+    assert_eq!(
+        exchange(&handle, relative("UNSET")).await.unwrap()["value"],
+        1
+    );
+    for (path, value) in [
+        (json!([]), json!(80)),
+        (json!([""]), json!(82)),
+        (json!(["", "leaf"]), json!(81)),
+    ] {
+        assert_eq!(
+            host(
+                &handle,
+                "find_config",
+                json!({"path":path,"steps":["schema_default"]})
+            )
+            .await,
+            json!({"found":true,"value":value})
+        );
+    }
+    assert_eq!(
+        host(
+            &handle,
+            "find_config",
+            json!({"path":[],"steps":["user",{"value":83}]})
+        )
+        .await,
+        json!({"found":true,"value":83})
+    );
+    assert_eq!(
+        host(&handle, "find_config", json!({"path":[],"steps":[]})).await,
+        json!({"found":false})
+    );
+    let application = json!({"application":"main","path":["selected","child"]});
+    for path in [json!([]), json!(["ignored"])] {
+        assert_eq!(
+            host(
+                &handle,
+                "find_config",
+                json!({"path":path,"steps":[application.clone()]})
+            )
+            .await,
+            json!({"found":true,"value":31})
+        );
+    }
+    assert_eq!(
+        host(
+            &handle,
+            "find_config",
+            json!({"path":[],"steps":[{"application":"main","path":["selected",""]}]})
+        )
+        .await,
+        json!({"found":true,"value":32})
+    );
+    assert_eq!(
+        host(
+            &handle,
+            "find_config",
+            json!({"path":["selected","child"],"steps":[{"application":"main"}]})
+        )
+        .await,
+        json!({"found":true,"value":31})
+    );
+    assert_eq!(
+        host(
+            &handle,
+            "find_config",
+            json!({"path":[],"steps":[{"value":84},application]})
+        )
+        .await,
+        json!({"found":true,"value":84})
+    );
+    assert_eq!(
+        host(
+            &handle,
+            "find_config",
+            json!({"path":[],"steps":[{"application":"main","path":["absent"]},{"value":85}]})
+        )
+        .await,
+        json!({"found":true,"value":85})
+    );
+    // Empty application keys remain a failed lookup, not whole-app access.
+    assert!(
+        matches!(request(&handle, "find_config", json!({"path":[],"steps":[{"application":"main","path":[]}]})).await,
+        Err(plugins::Error::Rejected(ref s)) if s.contains("Resolution"))
+    );
+    assert!(
+        matches!(request(&handle, "find_config", json!({"path":[],"steps":[{"application":"main","path":"selected"}]})).await,
+        Err(plugins::Error::Rejected(ref s)) if s.contains("Protocol"))
+    );
+    for path in [json!([]), json!([""])] {
+        assert!(
+            matches!(request(&handle, "suggest_config", json!({"path":path,"value":1})).await,
+            Err(plugins::Error::Rejected(ref s)) if s.contains("Protocol"))
+        );
+    }
+    default(&handle, 666).await;
+    // The old no-argument path still checks the declared snapshot and prefix.
+    assert_eq!(exchange(&handle, json!({})).await.unwrap()["value"], 11);
+    default(&handle, 7).await;
+    let final_cache = cache.snapshot().unwrap();
+    assert_eq!(final_cache.revision, restored.revision);
+    assert_eq!(
+        final_cache.configuration.user_map(),
+        original.configuration.user_map()
+    );
+    let last = call(&handle, "main", "state", json!({})).await;
+    assert_eq!(last["pid"], pid);
+    assert_eq!(last["configuration"], initial["configuration"]);
+    assert_eq!(last["counter"], 0);
+    // Two state calls, nineteen checks, thirty-one lookups and two rejected suggestions.
+    assert_eq!(last["calls"], 54);
+    let status = handle.status();
+    assert_eq!(status.packages[0].accepted, 54);
+    assert_eq!(status.packages[0].completed, 54);
+    assert_eq!(status.packages[0].phase, Phase::Active);
+    assert_eq!(
+        status.packages[0].process_id,
+        pid.as_u64().map(|id| id as u32)
+    );
     assert!(within(running.shutdown()).await.unwrap().status().joined);
     assert!(parent.status().joined);
     assert!(handle.status().joined);
