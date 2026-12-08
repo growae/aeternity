@@ -107,6 +107,27 @@ impl Record {
             effective,
         })
     }
+    fn updated_batch(
+        &self,
+        updates: &[(Indicator, BigInt)],
+        bounds: Bounds,
+    ) -> Result<Self, Error> {
+        let mut modifiers = IndicatorModifiers::new(
+            self.modifiers.preset().clone(),
+            self.modifiers.configured().to_vec(),
+            self.modifiers.active().to_vec(),
+            bounds,
+        )?;
+        for (key, level) in updates {
+            modifiers.apply_indicator(key, level)?;
+        }
+        // Native with_modifiers folds the whole list before calculating a limit.
+        let effective = modifiers.effective()?;
+        Ok(Self {
+            modifiers,
+            effective,
+        })
+    }
     fn cmp(&self, other: &Self) -> Comparison {
         // All other #rate fields are fixed for these local integer-weight records.
         // Equal limits can still increase the record's active-modifier list.
@@ -229,6 +250,38 @@ impl Mode {
             self.revisit = true;
         }
         // Neither startup check_interval nor an existing timer is recalculated.
+        Ok(())
+    }
+    fn update_indicators(&mut self, updates: &[(Indicator, BigInt)]) -> Result<(), Error> {
+        // Bound borrowed input before copying either existing record. Unlike
+        // the legacy single-key methods, this new API bounds the whole batch.
+        self.bounds.pairs(updates)?;
+        let counter = self
+            .counter
+            .as_ref()
+            .map(|record| record.updated_batch(updates, self.bounds))
+            .transpose()?;
+        let rate = self
+            .rate
+            .as_ref()
+            .map(|record| record.updated_batch(updates, self.bounds))
+            .transpose()?;
+        if rate
+            .as_ref()
+            .is_some_and(|record| record.effective.limit().sign() == Sign::Minus)
+        {
+            return Err(Error::UnsupportedRate);
+        }
+        let increases = self
+            .counter
+            .as_ref()
+            .zip(counter.as_ref())
+            .is_some_and(|(old, new)| old.cmp(new).is_lt());
+        self.counter = counter;
+        self.rate = rate;
+        if increases && self.timer.is_none() {
+            self.revisit = true;
+        }
         Ok(())
     }
     pub(super) fn released(&mut self) {
@@ -511,6 +564,13 @@ impl Handle {
     }
     pub fn set_indicator(&self, key: &Indicator, level: &BigInt) -> Result<(), Error> {
         self.set(|mode| mode.update_indicator(key, level))
+    }
+    /// Applies one ordered local indicator batch without publishing intermediate
+    /// limits. Omitted keys persist; zero removes a matching active modifier.
+    /// Existing bounds cover batch entries/text/bits and each staged record.
+    /// Remote/custom modifiers and negative live rates remain unsupported.
+    pub fn set_indicators(&self, updates: &[(Indicator, BigInt)]) -> Result<(), Error> {
+        self.set(|mode| mode.update_indicators(updates))
     }
     fn set(&self, update: impl FnOnce(&mut Mode) -> Result<(), Error>) -> Result<(), Error> {
         let state = self.0.state.lock().unwrap_or_else(|e| e.into_inner());
