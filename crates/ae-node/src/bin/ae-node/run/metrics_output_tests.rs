@@ -50,7 +50,7 @@ async fn sample(active: &Active, receiver: &tokio::net::UdpSocket, n: i64, accep
             registry::Value::Integer(before_read + 1)
         )])
     );
-    assert_eq!(metrics.store().unwrap().histogram_usage().workers, 12);
+    assert_eq!(metrics.store().unwrap().histogram_usage().workers, 24);
 
     let name = vec![Part::atom(format!("release_metric_{n}"))];
     registry

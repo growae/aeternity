@@ -9,6 +9,18 @@ use ae_node::{
 use ae_sync::observe::{registry, report, reporter};
 use ae_sync::routing::{Name, Part};
 
+// Preserve the existing 20-second guard while identifying the exact caller
+// when a staged asynchronous operation fails to settle.
+#[track_caller]
+fn within<F: std::future::Future>(future: F) -> impl std::future::Future<Output = F::Output> {
+    let location = std::panic::Location::caller();
+    async move {
+        tokio::time::timeout(Duration::from_secs(20), future)
+            .await
+            .unwrap_or_else(|_| panic!("queue metrics stage at {location}: timed out after 20s"))
+    }
+}
+
 fn metric(queue: &str, suffix: &str) -> Name {
     ["ae", "epoch", "aecore", "queues", queue]
         .into_iter()
@@ -133,9 +145,79 @@ async fn http_queue_outcomes_reach_real_registry_routing_reporter_and_joined_opt
     assert_eq!(monitor.status().metric_errors, 0);
     assert_eq!(
         store.histogram_usage().workers,
-        27,
-        "8 predefined +15 monitor +4 HTTP"
+        39,
+        "8 predefined +15 monitor +16 queue catalog"
     );
+    let catalog = registry::queues::entries();
+    let queue_prefix = ["ae", "epoch", "aecore", "queues"]
+        .into_iter()
+        .map(Part::atom)
+        .collect();
+    assert_eq!(client.find_entries(&queue_prefix).unwrap(), catalog);
+    let subscriptions = within(reporter.subscriptions("aec_metrics_main".into()).unwrap())
+        .await
+        .unwrap();
+    for entry in &catalog {
+        let rows: Vec<_> = subscriptions
+            .iter()
+            .filter(|s| s.key.metric == reporter::Selector::Metric(entry.name.clone()))
+            .collect();
+        assert_eq!(
+            rows.len(),
+            1,
+            "one application subscription per queue metric"
+        );
+        assert_eq!(
+            rows[0].key.points,
+            if entry.kind == "counter" {
+                reporter::Points::Many(vec![Part::atom("value")])
+            } else {
+                reporter::Points::default_points()
+            }
+        );
+        assert_eq!(
+            rows[0].interval,
+            reporter::Interval::Named("default".into())
+        );
+    }
+    registry::queues::install(&store);
+    assert_eq!(
+        store.histogram_usage().workers,
+        39,
+        "idempotent same-owner catalog"
+    );
+    // The application alone has five spare owners after all 39 built-ins. The
+    // standalone Store default 32 is checked separately without changing it.
+    let extra: Vec<Name> = (0..5)
+        .map(|i| vec![Part::atom("catalog-headroom"), Part::Integer(i.into())])
+        .collect();
+    for name in &extra {
+        within(
+            client
+                .create_histogram(name, &registry::HistogramOptions::default())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    }
+    assert_eq!(store.histogram_usage().workers, 44);
+    let refused = vec![Part::atom("catalog-over-limit")];
+    let bytes = store.retained_bytes();
+    assert_eq!(
+        within(
+            client
+                .create_histogram(&refused, &registry::HistogramOptions::default())
+                .unwrap()
+        )
+        .await,
+        Err(registry::Error::Limit)
+    );
+    assert_eq!(store.retained_bytes(), bytes);
+    assert_eq!(client.metric_info(&refused), Err(registry::Error::NotFound));
+    for name in &extra {
+        within(client.delete(name).unwrap()).await.unwrap();
+    }
+    assert_eq!(store.histogram_usage().workers, 39);
     let routing = handle
         .pow()
         .unwrap()
@@ -146,6 +228,23 @@ async fn http_queue_outcomes_reach_real_registry_routing_reporter_and_joined_opt
         .unwrap()
         .current()
         .unwrap();
+    for entry in &catalog {
+        let destinations = within(
+            routing
+                .destinations(ae_sync::routing::Key {
+                    name: entry.name.clone(),
+                    datapoint: Part::atom("default"),
+                })
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            destinations,
+            Some(vec![]),
+            "all 32 catalog routes honor the initial none rule"
+        );
+    }
     let live_rules = Configuration::from_value(json!({"metrics":{"rules":[
         {"name":"ae.**","actions":"none"},
         {"name":"ae.epoch.aecore.queues.http_read.accepted","datapoints":"value","actions":"send"},
@@ -332,6 +431,171 @@ async fn http_queue_outcomes_reach_real_registry_routing_reporter_and_joined_opt
         &store,
         &handle.metrics().unwrap().store().unwrap()
     ));
+    let idle_rules = Configuration::from_value(json!({"metrics":{"rules":[
+        {"name":"ae.**","actions":"none"},
+        {"name":"ae.epoch.aecore.queues.gc_scan.**","actions":"send"}
+    ]}}))
+    .unwrap();
+    let rules =
+        ae_node::configuration::metrics::Metrics::resolve(&idle_rules.resolve(&ctx).unwrap())
+            .unwrap()
+            .rules;
+    within(routing.check_config(rules).unwrap()).await.unwrap();
+    // Native check_config uses insert_new: the original default=none cells
+    // survive this attempted default=send update. Add exact typed points using
+    // the supported explicit route API; no cold-start rule-atom assumption.
+    let histogram_points: Vec<Part> = ["n", "mean", "min", "max", "median"]
+        .into_iter()
+        .map(Part::atom)
+        .chain([50, 75, 90, 95, 99, 999].map(|n| Part::Integer(n.into())))
+        .collect();
+    let mut explicit_points = 0;
+    for outcome in ["accepted", "rejected"] {
+        for (suffix, points) in [
+            (outcome.to_owned(), vec![Part::atom("value")]),
+            (format!("{outcome}.wait"), histogram_points.clone()),
+        ] {
+            let name = metric("gc_scan", &suffix);
+            let default = ae_sync::routing::Key {
+                name: name.clone(),
+                datapoint: Part::atom("default"),
+            };
+            assert_eq!(
+                within(routing.destinations(default.clone()).unwrap())
+                    .await
+                    .unwrap(),
+                Some(vec![]),
+                "check_config retains the existing default=none cell"
+            );
+            for datapoint in points {
+                let key = ae_sync::routing::Key {
+                    name: name.clone(),
+                    datapoint,
+                };
+                within(
+                    routing
+                        .add(key.clone(), ae_sync::routing::Destination::Send)
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+                assert_eq!(
+                    within(routing.destinations(key).unwrap()).await.unwrap(),
+                    Some(vec!["send".to_owned()]),
+                    "explicit typed datapoint overrides only its own fallback"
+                );
+                explicit_points += 1;
+            }
+            assert_eq!(
+                within(routing.destinations(default).unwrap())
+                    .await
+                    .unwrap(),
+                Some(vec![]),
+                "adding explicit datapoints preserves default=none"
+            );
+        }
+    }
+    assert_eq!(explicit_points, 24);
+    within(
+        reporter
+            .add(reporter::Config {
+                name: "queue-idle-defaults".into(),
+                intervals: vec![reporter::NamedInterval {
+                    name: "manual".into(),
+                    period: reporter::Period::Manual,
+                    delay_ms: 0,
+                }],
+                ..Default::default()
+            })
+            .unwrap(),
+    )
+    .await
+    .unwrap();
+    // Reuse the actual application selectors already checked above: counter
+    // value only, histogram defaults. Find+default would also include each
+    // counter's ms_since_reset, yielding 26 points instead of the intended 24.
+    let gc_prefix: Name = ["ae", "epoch", "aecore", "queues", "gc_scan"]
+        .into_iter()
+        .map(Part::atom)
+        .collect();
+    let idle_subscriptions: Vec<_> = subscriptions
+        .iter()
+        .filter(|row| {
+            matches!(&row.key.metric, reporter::Selector::Metric(name) if name.starts_with(&gc_prefix))
+        })
+        .collect();
+    assert_eq!(idle_subscriptions.len(), 4);
+    for row in idle_subscriptions {
+        let mut subscription = row.key.clone();
+        subscription.reporter = "queue-idle-defaults".into();
+        within(
+            reporter
+                .subscribe(subscription, reporter::Interval::Named("manual".into()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    }
+    let idle_before = input.info();
+    let mut received = std::collections::BTreeSet::new();
+    // Poll the receiver first, then drive it concurrently with the real
+    // callback. No detached task and no assumption that a full UDP burst fits
+    // in the socket buffer. The original shared 20-second bound is unchanged.
+    tokio::time::timeout(Duration::from_secs(20), async {
+        let receive = async {
+            for _ in 0..24 {
+                let mut packet = [0; 256];
+                let n = udp.recv(&mut packet).await.unwrap();
+                assert!(received.insert(String::from_utf8(packet[..n].to_vec()).unwrap()));
+            }
+        };
+        let trigger = async {
+            reporter
+                .trigger("queue-idle-defaults".into(), "manual".into())
+                .unwrap()
+                .await
+                .unwrap();
+        };
+        tokio::join!(biased; receive, trigger);
+    })
+    .await
+    .unwrap_or_else(|_| {
+        panic!(
+            "idle GC trigger/receive timed out after 20s: packets={}/24, sent_delta={}, pending={}, packets={received:?}",
+            received.len(),
+            input.info().sent - idle_before.sent,
+            input.info().pending,
+        )
+    });
+    let mut expected = std::collections::BTreeSet::new();
+    for outcome in ["accepted", "rejected"] {
+        expected.insert(format!(
+            "ae.epoch.aecore.queues.gc_scan.{outcome}.value:0|g"
+        ));
+        for point in [
+            "n", "mean", "min", "max", "median", "50", "75", "90", "95", "99", "999",
+        ] {
+            expected.insert(format!(
+                "ae.epoch.aecore.queues.gc_scan.{outcome}.wait.{point}:0|g"
+            ));
+        }
+    }
+    assert_eq!(
+        received, expected,
+        "registered idle defaults, without fabricating queue outcomes"
+    );
+    within(async {
+        while input.info().pending != 0 {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await;
+    assert_eq!(input.info().sent - idle_before.sent, 24);
+    assert_eq!(input.info().logged, idle_before.logged);
+    assert_eq!(input.info().dropped, idle_before.dropped);
+    within(reporter.remove("queue-idle-defaults".into()).unwrap())
+        .await
+        .unwrap();
     // A second real routing configuration must not reset registered values or
     // reinstall their probes. It changes output policy, not queue ownership.
     within(routing.check_config(vec![]).unwrap()).await.unwrap();
@@ -343,13 +607,16 @@ async fn http_queue_outcomes_reach_real_registry_routing_reporter_and_joined_opt
         integer(&client, "http_update", "accepted", "value"),
         registry::Value::Integer(3.into())
     );
-    assert_eq!(store.histogram_usage().workers, 27);
+    assert_eq!(store.histogram_usage().workers, 39);
     assert!(export.same_owner(&handle.metrics().unwrap()));
     let exit = within(running.shutdown()).await.unwrap();
     assert!(exit.status().joined && exit.status().failure.is_none());
     assert!(monitor.status().joined);
     assert!(client.info().joined && export.info().joined && input.info().joined);
-    assert_eq!(store.histogram_usage().workers, 0);
+    assert_eq!(
+        store.histogram_usage(),
+        registry::histogram::probe::Usage::default()
+    );
     assert!(
         servers
             .iter()

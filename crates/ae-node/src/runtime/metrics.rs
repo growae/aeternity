@@ -91,7 +91,14 @@ impl Owner {
         };
         let (registry, reporter, client, binding) = if pipeline.is_some() {
             let limits = reporter::Limits::default();
-            let store = Arc::new(reporter::Store::new(limits).map_err(observe::Error::Reporter)?);
+            // 8 predefined +16 queue +15 optional-monitor probes =39. Adding
+            // twelve queue probes preserves the previous five-owner headroom.
+            // Only this application constructor uses 44; shared byte/request
+            // limits and the standalone Store default 32 remain unchanged.
+            let store = Arc::new(
+                reporter::Store::with_histogram_owners(limits, 44)
+                    .map_err(observe::Error::Reporter)?,
+            );
             let registry = registry::Owner::spawn_with_parent(store.clone(), budget.clone())
                 .map_err(observe::Error::Registry)?;
             let feed = registry::predefined::Feed::install(store.clone())

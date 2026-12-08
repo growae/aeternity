@@ -11,6 +11,7 @@ mod cache;
 pub mod histogram;
 mod native_histogram;
 pub mod predefined;
+pub mod queues;
 mod scalar;
 mod service;
 use crate::routing::Entry;
@@ -68,10 +69,24 @@ impl Store {
         Self::with_clock(limits, Arc::new(SystemClock))
     }
     pub fn with_clock(limits: Limits, clock: Arc<dyn Clock>) -> Result<Self, StoreError> {
+        Self::configured(limits, clock, histogram::probe::Limits::default().workers)
+    }
+    // The application catalog may need more owners than a standalone Store.
+    // This changes only owner admission; shared request/byte/history limits stay
+    // unchanged. Generic new/with_clock retain the default 32-owner allowance.
+    pub fn with_histogram_owners(limits: Limits, owners: usize) -> Result<Self, StoreError> {
+        Self::configured(limits, Arc::new(SystemClock), owners)
+    }
+    fn configured(
+        limits: Limits,
+        clock: Arc<dyn Clock>,
+        owners: usize,
+    ) -> Result<Self, StoreError> {
         limits.validate()?;
         Ok(Self {
             control: Mutex::new(()),
             probe_budget: histogram::probe::Budget::new(histogram::probe::Limits {
+                workers: owners,
                 values: limits,
                 requests: limits.requests,
                 pending_bytes: limits.pending_bytes,

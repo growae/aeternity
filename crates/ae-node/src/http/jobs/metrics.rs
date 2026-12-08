@@ -2,9 +2,11 @@
 // boundaries: native WS and GC call jobs:ask directly and emit no outcomes.
 use crate::{channels::websocket::jobs, runtime};
 use ae_sync::{
-    observe::registry::{self, Kind, Value},
-    routing::{Entry, Name, Part},
+    observe::registry::{self, Value, queues},
+    routing::Name,
 };
+use queues::Outcome;
+pub(crate) use queues::{entries, install};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 #[derive(Clone, Copy)]
@@ -12,55 +14,12 @@ pub(crate) enum Queue {
     Read,
     Update,
 }
-#[derive(Clone, Copy)]
-enum Outcome {
-    Accepted,
-    Rejected,
-}
 fn name(queue: Queue, outcome: Outcome, wait: bool) -> Name {
     let queue = match queue {
-        Queue::Read => "http_read",
-        Queue::Update => "http_update",
+        Queue::Read => queues::Queue::HttpRead,
+        Queue::Update => queues::Queue::HttpUpdate,
     };
-    let outcome = match outcome {
-        Outcome::Accepted => "accepted",
-        Outcome::Rejected => "rejected",
-    };
-    ["ae", "epoch", "aecore", "queues", queue, outcome]
-        .into_iter()
-        .chain(wait.then_some("wait"))
-        .map(Part::atom)
-        .collect()
-}
-pub(crate) fn entries() -> Vec<Entry> {
-    [Queue::Read, Queue::Update]
-        .into_iter()
-        .flat_map(|queue| {
-            [Outcome::Accepted, Outcome::Rejected]
-                .into_iter()
-                .flat_map(move |outcome| {
-                    [false, true].map(|wait| Entry {
-                        name: name(queue, outcome, wait),
-                        kind: if wait { "histogram" } else { "counter" }.into(),
-                        enabled: true,
-                    })
-                })
-        })
-        .collect()
-}
-// Called once on the application-owned registry before serving HTTP. Returned
-// ensure errors do not disable requests; native create_metrics also ignores
-// returned errors. Four probes share the unchanged registry worker allowance.
-pub(crate) fn install(store: &registry::Store) {
-    for queue in [Queue::Read, Queue::Update] {
-        for outcome in [Outcome::Accepted, Outcome::Rejected] {
-            let _ = store.ensure(&name(queue, outcome, false), Kind::Counter, true);
-            let _ = store.ensure_histogram(
-                &name(queue, outcome, true),
-                &registry::HistogramOptions::default(),
-            );
-        }
-    }
+    queues::name(queue, outcome, wait)
 }
 #[derive(Clone)]
 pub(crate) struct Binding {

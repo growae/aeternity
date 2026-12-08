@@ -1,5 +1,5 @@
 use super::*;
-use ae_sync::observe::reporter::Points;
+use ae_sync::{observe::reporter::Points, routing::Part};
 use std::{cell::Cell, sync::Arc, task::Poll, time::Duration};
 
 macro_rules! poll {
@@ -49,7 +49,7 @@ async fn within<T>(future: impl std::future::Future<Output = T>) -> T {
 #[tokio::test]
 async fn actual_http_queue_outcomes_keep_signed_wait_order_and_cancellation_boundaries() {
     let (store, mut registry, client) = registry();
-    assert_eq!(store.histogram_usage().workers, 4);
+    assert_eq!(store.histogram_usage().workers, 16);
     let owner = jobs::Owner::new(policy(), Default::default()).unwrap();
     let handle = owner.handle();
     let binding = Binding {
@@ -206,7 +206,7 @@ async fn metric_refusals_and_local_limits_do_not_change_http_queue_results_or_le
     );
     assert_eq!(
         store.histogram_usage().workers,
-        4,
+        16,
         "ensure does not duplicate existing probes"
     );
     client.set_global_enabled(false).unwrap();
