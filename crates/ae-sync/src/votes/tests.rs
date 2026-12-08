@@ -593,3 +593,5 @@ async fn actual_native_process_lifecycle_matches_owned_worker_state() {
     }
     worker.shutdown().unwrap();
 }
+
+mod managed;

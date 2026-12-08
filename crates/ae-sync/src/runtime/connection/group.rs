@@ -11,6 +11,7 @@ pub(super) struct Group<O: MapOrder + Send + Sync + 'static> {
     ids: HashMap<Id, Child>,
     stop: Vec<Box<dyn Fn() + Send>>,
     network: Option<network::Handle>,
+    received_metrics: Option<crate::tx_pool_push::RegistryBinding>,
 }
 impl<O: MapOrder + Clone + Send + Sync + 'static> Group<O> {
     pub fn new() -> Self {
@@ -22,6 +23,7 @@ impl<O: MapOrder + Clone + Send + Sync + 'static> Group<O> {
             ids: HashMap::new(),
             stop: vec![],
             network: None,
+            received_metrics: None,
         }
     }
     fn add(
@@ -78,17 +80,15 @@ impl<O: MapOrder + Clone + Send + Sync + 'static> Group<O> {
                 config.analytics_limits.clone(),
             );
         }
-        let received = dependencies
-            .tx_pool_push
-            .clone()
-            .map(crate::tx_pool_push::Regulator::with_feedback);
-        let (network, scheduled, incoming, service) = network::create_bound_received(
+        let received = dependencies.received.clone();
+        let (network, scheduled, incoming, service) = network::create_bound_admissions(
             db.clone(),
             dependencies.admission.clone(),
             inputs.identity.clone(),
             network_profile.clone(),
             network_config,
             received.clone(),
+            dependencies.votes.clone(),
         )
         .await
         .map_err(|e| Failure::new(Child::Network, e))?;
@@ -178,22 +178,28 @@ impl<O: MapOrder + Clone + Send + Sync + 'static> Group<O> {
             None
         };
         let outputs = outputs().map_err(|e| Failure::new(Child::Observer, e))?;
-        if let Some(registry) = outputs
+        let registry = outputs
             .metrics
             .as_ref()
-            .and_then(observe::statsd::Client::registry)
-        {
+            .and_then(observe::statsd::Client::registry);
+        if let Some(current) = &registry {
             regulator
-                .bind_registry(registry.clone())
+                .bind_registry(current.clone())
                 .map_err(|e| Failure::new(Child::Gossip, e))?;
             tasks_regulator
-                .bind_registry(registry.clone())
+                .bind_registry(current.clone())
                 .map_err(|e| Failure::new(Child::Sync, e))?;
-            if let Some(received) = &received {
-                received
-                    .bind_registry(registry)
-                    .map_err(|e| Failure::new(Child::Network, e))?;
-            }
+        }
+        if let Some(received) = &received {
+            // Service joins the old Group before preparing another. The token
+            // additionally fences late old binds/teardown against replacement.
+            let binding = received
+                .registry_binding()
+                .map_err(|e| Failure::new(Child::Network, e))?;
+            binding
+                .bind(registry)
+                .map_err(|e| Failure::new(Child::Network, e))?;
+            self.received_metrics = Some(binding);
         }
         let (observer, service) = observe::create_bound(
             observe::Sources {
@@ -297,6 +303,7 @@ impl<O: MapOrder + Clone + Send + Sync + 'static> Group<O> {
             importer.join_owned().await;
         }
         self.cache.take();
+        self.received_metrics.take();
     }
 }
 impl<O: MapOrder + Send + Sync + 'static> Drop for Group<O> {

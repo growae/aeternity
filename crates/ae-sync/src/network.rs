@@ -545,6 +545,17 @@ pub(crate) async fn create_bound_received(
     config: Config,
     received: Option<crate::tx_pool_push::Regulator>,
 ) -> Result<(Handle, Events, pool::Events, Service), Error> {
+    create_bound_admissions(db, admission, identity, network, config, received, None).await
+}
+pub(crate) async fn create_bound_admissions(
+    db: Arc<Database>,
+    admission: crate::bindings::Admission,
+    identity: Arc<noise::Identity>,
+    network: NetworkProfile,
+    config: Config,
+    received: Option<crate::tx_pool_push::Regulator>,
+    votes: Option<crate::votes::Binding>,
+) -> Result<(Handle, Events, pool::Events, Service), Error> {
     config.validate()?;
     if !admission.uses_database(&db) {
         return Err(Error::Configuration);
@@ -588,6 +599,10 @@ pub(crate) async fn create_bound_received(
     let (peers, incoming, pool_service) = pool::create_bound(db, admission, config.pool)?;
     let pool_service = match received {
         Some(regulator) => pool_service.with_received(regulator)?,
+        None => pool_service,
+    };
+    let pool_service = match votes {
+        Some(binding) => pool_service.with_votes(binding)?,
         None => pool_service,
     };
     let (commands, receiver) = mpsc::channel(config.commands);

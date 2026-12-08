@@ -479,3 +479,78 @@ async fn ready_callback_reply_wins_expired_deadline_and_unread_reply_retains_cre
         queue.finish().await;
     }
 }
+
+#[tokio::test]
+async fn registry_generation_fences_stale_bind_and_clear_without_moving_prior_outcomes() {
+    fn metrics() -> (Arc<registry::Store>, registry::Owner) {
+        let store = Arc::new(registry::Store::new(Default::default()).unwrap());
+        let owner = registry::Owner::spawn(store.clone()).unwrap();
+        for outcome in [Outcome::Accepted, Outcome::Rejected] {
+            store
+                .ensure(
+                    &queues::name(Queue::TxPoolPush, outcome, false),
+                    registry::Kind::Counter,
+                    true,
+                )
+                .unwrap();
+            store
+                .ensure_histogram(
+                    &queues::name(Queue::TxPoolPush, outcome, true),
+                    &registry::HistogramOptions::default(),
+                )
+                .unwrap();
+        }
+        (store, owner)
+    }
+    let (old_store, mut old_metrics) = metrics();
+    let (new_store, mut new_metrics) = metrics();
+    let queue = queue();
+    let handle = queue.handle();
+    let regulator = Regulator::new(handle.clone());
+    let captured = regulator.clone();
+    let old_binding = regulator.registry_binding().unwrap();
+    old_binding.bind(Some(old_metrics.client())).unwrap();
+    // Native acceptance was logged before this callback began. Its still-held
+    // lease is neither replayed nor reassigned by an output-owner replacement.
+    let accepted = captured.ask().await.unwrap();
+    assert_eq!(counter(&old_store, Outcome::Accepted), 1.into());
+    assert_eq!(handle.status().active, 1);
+    let replacement = regulator.registry_binding().unwrap();
+    replacement.bind(Some(new_metrics.client())).unwrap();
+    assert!(matches!(old_binding.bind(None), Err(Error::Configuration)));
+    assert!(matches!(
+        old_binding.bind(Some(old_metrics.client())),
+        Err(Error::Configuration)
+    ));
+    drop(old_binding);
+    let mut next = std::pin::pin!(captured.ask());
+    assert!(
+        std::future::poll_fn(|cx| Poll::Ready(next.as_mut().poll(cx)))
+            .await
+            .is_pending()
+    );
+    assert_eq!(handle.status().waiting, 1);
+    assert_eq!(counter(&new_store, Outcome::Accepted), 0.into());
+    drop(accepted);
+    let next = within(next).await.unwrap();
+    assert_eq!(counter(&new_store, Outcome::Accepted), 1.into());
+    assert_eq!(counter(&old_store, Outcome::Accepted), 1.into());
+    assert_eq!(counter(&old_store, Outcome::Rejected), 0.into());
+    assert_eq!(counter(&new_store, Outcome::Rejected), 0.into());
+    drop(next);
+    // A new generation with no metrics explicitly clears the old binding.
+    let absent = regulator.registry_binding().unwrap();
+    absent.bind(None).unwrap();
+    drop(replacement);
+    drop(captured.ask().await.unwrap());
+    assert_eq!(counter(&new_store, Outcome::Accepted), 1.into());
+    assert_eq!(counter(&old_store, Outcome::Accepted), 1.into());
+    assert_eq!(handle.status().active, 0);
+    assert_eq!(handle.status().waiting, 0);
+    assert!(!handle.status().closed);
+    drop(absent);
+    queue.finish().await;
+    old_metrics.finish().await;
+    new_metrics.finish().await;
+    assert!(old_metrics.client().info().joined && new_metrics.client().info().joined);
+}

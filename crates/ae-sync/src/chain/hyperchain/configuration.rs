@@ -315,6 +315,20 @@ impl<O: MapOrder + Clone + Send + Sync + 'static> Prepared<O> {
             self.backend,
         )
     }
+    pub fn start_managed(
+        self,
+        database: Arc<Database>,
+        publication: Arc<ae_hyperchain::eoe::runtime::publication::DeferredPort>,
+    ) -> Result<conductor::Conductor<O>, conductor::Error> {
+        conductor::Conductor::start_managed(
+            database,
+            self.execution,
+            self.keys,
+            self.runtime,
+            self.backend,
+            publication,
+        )
+    }
     pub fn start_with_targets(
         self,
         database: Arc<Database>,

@@ -16,6 +16,46 @@ fn query() -> runtime::Command<live::StateReader, live::StateReader> {
 }
 #[test]
 fn factory_preserves_unread_call_and_vote_snapshot_credits_across_replacements() {
+    fn settled(client: &live::Client, phase: &str) {
+        // A consumed reply releases its caller credit, but the worker may
+        // still be retiring its copy after the send. Do not confuse that
+        // bounded handoff with the deliberately unread call below.
+        let end = Instant::now() + Duration::from_secs(5);
+        while client.outstanding() != 0 {
+            assert!(
+                Instant::now() < end,
+                "{phase}: consumed command credit did not retire: {:?}",
+                client.info()
+            );
+            std::thread::yield_now();
+        }
+    }
+    fn call_at(
+        client: &live::Client,
+        command: runtime::Command<live::StateReader, live::StateReader>,
+        phase: &str,
+    ) -> runtime::Call {
+        match client.call(command) {
+            Ok(call) => call,
+            Err(runtime::SubmitError::Full(_)) => panic!("{phase}: command slot full"),
+            Err(runtime::SubmitError::Disconnected(_)) => panic!("{phase}: command disconnected"),
+            Err(runtime::SubmitError::ResourceLimit(_)) => {
+                panic!("{phase}: command resource limit")
+            }
+        }
+    }
+    fn apply_at(
+        client: &live::Client,
+        command: runtime::Command<live::StateReader, live::StateReader>,
+        phase: &str,
+    ) -> runtime::Applied {
+        let applied = call_at(client, command, phase)
+            .wait(Duration::from_secs(5))
+            .unwrap()
+            .unwrap();
+        settled(client, phase);
+        applied
+    }
     let node = Node::new(0);
     let source = source(&node);
     let hub = pool::Hub::new(node.config.profile.network.clone(), Default::default()).unwrap();
@@ -34,11 +74,15 @@ fn factory_preserves_unread_call_and_vote_snapshot_credits_across_replacements()
         )
         .unwrap();
     let old = runtime.client();
-    let runtime::Applied::Votes(snapshot) = apply(&old, query()) else {
+    let runtime::Applied::Votes(snapshot) = apply_at(&old, query(), "initial snapshot") else {
         panic!()
     };
     let clone = snapshot.clone();
-    let held = call(&old, runtime::Command::NewEpoch(3.into()));
+    let held = call_at(
+        &old,
+        runtime::Command::NewEpoch(3.into()),
+        "held epoch call",
+    );
     let end = Instant::now() + Duration::from_secs(5);
     while pool.client().inspect(|p| p.epoch().clone()).unwrap() != 3.into() {
         assert!(Instant::now() < end);
@@ -58,29 +102,46 @@ fn factory_preserves_unread_call_and_vote_snapshot_credits_across_replacements()
         held.wait(Duration::from_secs(5)).unwrap().unwrap(),
         runtime::Applied::Unit
     );
+    settled(&client, "consumed old-generation epoch reply");
     assert!(matches!(
-        call(&client, query()).wait(Duration::from_secs(5)).unwrap(),
+        call_at(&client, query(), "replacement snapshot remains charged")
+            .wait(Duration::from_secs(5))
+            .unwrap(),
         Err(coordinator::Error::ResourceLimit)
     ));
+    settled(&client, "consumed replacement snapshot refusal");
     drop(snapshot);
     assert!(factory.capacity().retained_vote_bytes() > 0);
     drop(clone);
-    let runtime::Applied::Votes(snapshot) = apply(&client, query()) else {
+    let runtime::Applied::Votes(snapshot) = apply_at(&client, query(), "released snapshot credit")
+    else {
         panic!()
     };
     assert_eq!(snapshot.epoch(), &3.into());
     next.retire();
     let third = factory.spawn().unwrap();
     assert!(matches!(
-        call(&third.client(), query())
-            .wait(Duration::from_secs(5))
-            .unwrap(),
+        call_at(
+            &third.client(),
+            query(),
+            "third-generation snapshot remains charged"
+        )
+        .wait(Duration::from_secs(5))
+        .unwrap(),
         Err(coordinator::Error::ResourceLimit)
     ));
+    settled(
+        &third.client(),
+        "consumed third-generation snapshot refusal",
+    );
     drop(snapshot);
     assert_eq!(factory.capacity().retained_vote_bytes(), 0);
     assert!(matches!(
-        apply(&third.client(), query()),
+        apply_at(
+            &third.client(),
+            query(),
+            "released third-generation snapshot credit"
+        ),
         runtime::Applied::Votes(_)
     ));
     drop(epochs);

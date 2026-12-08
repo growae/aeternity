@@ -425,6 +425,24 @@ where
     if let Some(error) = validate(&config) {
         return Err(Box::new(ConfiguredStartError { error, inputs }));
     }
+    // The pure deferred port exists before startup creates its EOE runtime.
+    // Optional workers later bind the actual shared queue/executor exactly once.
+    let publication = if config.workers.tx_pool_push.is_some() {
+        match ae_hyperchain::eoe::runtime::publication::DeferredPort::new(
+            inputs.runtime.eoe.eoe.coordinator,
+            ae_sync::votes::publication::RESPONSE_BYTES,
+        ) {
+            Ok(port) => Some(port),
+            Err(_) => {
+                return Err(Box::new(ConfiguredStartError {
+                    error: Error::Configuration,
+                    inputs,
+                }));
+            }
+        }
+    } else {
+        None
+    };
     let network = inputs.prepared.configured().mode().application() == ApplicationMode::Normal;
     let ConfiguredInputs {
         prepared,
@@ -441,7 +459,7 @@ where
             }));
         }
         prepared
-            .activate(runtime, services)
+            .activate_with_publication(runtime, services, publication)
             .map(|active| Activated {
                 conductor: active.conductor,
                 configured: active.open,
@@ -909,7 +927,8 @@ impl<O: MapOrder + Clone + Send + Sync + 'static> Owner<O> {
             }
         }
         // Peers drain accepted shared writes while the producer/pool authority
-        // remains alive. Workers and producer then receive stop together.
+        // remains alive. The optional publication owner then drains exact
+        // accepted vote receipts before the conductor authority is stopped.
         if let Some(c) = &self.connection {
             c.shutdown();
         }
@@ -937,17 +956,6 @@ impl<O: MapOrder + Clone + Send + Sync + 'static> Owner<O> {
         if let Some(w) = &self.worker {
             w.shutdown();
         }
-        let runtime = self.producer.take();
-        let conductor = self.conductor.take();
-        let producer = (runtime.is_some() || conductor.is_some()).then(|| {
-            tokio::task::spawn_blocking(move || {
-                if let Some(p) = runtime {
-                    p.shutdown()
-                } else {
-                    (Ok(conductor.expect("unstarted conductor").shutdown()), None)
-                }
-            })
-        });
         if let Some(task) = self.worker_task.take() {
             match task.await {
                 Ok(status) => {
@@ -965,6 +973,17 @@ impl<O: MapOrder + Clone + Send + Sync + 'static> Owner<O> {
                 }
             }
         }
+        let runtime = self.producer.take();
+        let conductor = self.conductor.take();
+        let producer = (runtime.is_some() || conductor.is_some()).then(|| {
+            tokio::task::spawn_blocking(move || {
+                if let Some(p) = runtime {
+                    p.shutdown()
+                } else {
+                    (Ok(conductor.expect("unstarted conductor").shutdown()), None)
+                }
+            })
+        });
         let (report, production) = match producer {
             Some(producer) => {
                 let (result, group) = producer

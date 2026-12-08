@@ -9,6 +9,8 @@ use tokio::sync::{OwnedSemaphorePermit, Semaphore, mpsc};
 
 pub mod eoe;
 pub mod independent;
+pub mod managed;
+pub mod publication;
 mod publications;
 pub use publications::{Consumer, Publication, Publications};
 

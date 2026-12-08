@@ -12,7 +12,7 @@ use ae_storage::pool::{Submission, worker};
 use std::{
     future::Future,
     pin::Pin,
-    sync::{Arc, Mutex, OnceLock},
+    sync::{Arc, Mutex},
     task::{Context, Poll},
     time::{SystemTime, UNIX_EPOCH},
 };
@@ -32,19 +32,48 @@ enum QueueHandle {
 #[derive(Clone)]
 pub struct Regulator {
     queue: QueueHandle,
-    metrics: Arc<OnceLock<registry::Client>>,
+    metrics: Arc<Mutex<Metrics>>,
+}
+#[derive(Default)]
+struct Metrics {
+    generation: u64,
+    current: Option<registry::Client>,
+}
+// One connection generation owns this token. Late bind/drop from an old group
+// cannot overwrite or clear a replacement's registry; queue ownership is separate.
+pub(crate) struct RegistryBinding {
+    state: Arc<Mutex<Metrics>>,
+    generation: u64,
+}
+impl RegistryBinding {
+    pub(crate) fn bind(&self, metrics: Option<registry::Client>) -> Result<(), Error> {
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        if state.generation != self.generation {
+            return Err(Error::Configuration);
+        }
+        state.current = metrics;
+        Ok(())
+    }
+}
+impl Drop for RegistryBinding {
+    fn drop(&mut self) {
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        if state.generation == self.generation {
+            state.current = None;
+        }
+    }
 }
 impl Regulator {
     pub fn new(queue: jobs::Handle) -> Self {
         Self {
             queue: QueueHandle::Static(queue),
-            metrics: Arc::new(OnceLock::new()),
+            metrics: Arc::new(Mutex::new(Metrics::default())),
         }
     }
     pub fn with_feedback(queue: jobs::feedback::Handle) -> Self {
         Self {
             queue: QueueHandle::Feedback(queue),
-            metrics: Arc::new(OnceLock::new()),
+            metrics: Arc::new(Mutex::new(Metrics::default())),
         }
     }
     pub fn with_registry(self, metrics: registry::Client) -> Result<Self, Error> {
@@ -52,7 +81,23 @@ impl Regulator {
         Ok(self)
     }
     pub(crate) fn bind_registry(&self, metrics: registry::Client) -> Result<(), Error> {
-        self.metrics.set(metrics).map_err(|_| Error::Configuration)
+        let mut current = self.metrics.lock().unwrap_or_else(|e| e.into_inner());
+        if current.current.is_some() {
+            return Err(Error::Configuration);
+        }
+        current.current = Some(metrics);
+        Ok(())
+    }
+    pub(crate) fn registry_binding(&self) -> Result<RegistryBinding, Error> {
+        let mut state = self.metrics.lock().unwrap_or_else(|e| e.into_inner());
+        state.generation = state
+            .generation
+            .checked_add(1)
+            .ok_or(Error::Configuration)?;
+        Ok(RegistryBinding {
+            state: self.metrics.clone(),
+            generation: state.generation,
+        })
     }
     async fn ask(&self) -> Result<jobs::Lease, Error> {
         let start = microseconds();
@@ -70,7 +115,15 @@ impl Regulator {
             }
             Err(_) => None,
         };
-        if let (Some(metrics), Some(outcome)) = (self.metrics.get(), outcome) {
+        // Snapshot the current output owner after ask completes. No registry
+        // lock spans queue waiting or either best-effort metrics call.
+        let metrics = self
+            .metrics
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .current
+            .clone();
+        if let (Some(metrics), Some(outcome)) = (metrics, outcome) {
             // Native log_outcome updates wait before counter, before callback.
             let _ = metrics.update(
                 &queues::name(Queue::TxPoolPush, outcome, true),
@@ -294,3 +347,6 @@ impl Driver {
 }
 #[cfg(test)]
 mod tests;
+
+// The same queue owner also covers both native vote origins.
+pub(crate) mod votes;

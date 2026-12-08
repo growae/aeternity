@@ -114,12 +114,21 @@ impl Recipe {
             self.config.coordinator,
         );
         coordinator.set_live_gossip_cache(self.services.gossip.clone());
-        let runtime = Runtime::spawn_with_capacity(
-            coordinator,
-            order,
-            self.config.runtime,
-            self.capacity.clone(),
-        )
+        let runtime = match &self.services.publication {
+            Some(port) => Runtime::spawn_managed_with_capacity(
+                coordinator,
+                order,
+                self.config.runtime,
+                self.capacity.clone(),
+                port.clone(),
+            ),
+            None => Runtime::spawn_with_capacity(
+                coordinator,
+                order,
+                self.config.runtime,
+                self.capacity.clone(),
+            ),
+        }
         .map_err(|e| Error::Worker(e.to_string()))?;
         Ok((runtime, signing, cursor))
     }
@@ -186,5 +195,162 @@ impl Source {
             factory,
             signing,
         })
+    }
+}
+
+#[cfg(test)]
+mod managed_tests {
+    use super::*;
+    use crate::test_support::{hyperchain::Node, within};
+    use ae_hyperchain::eoe::{self, coordinator::managed, runtime::publication::DeferredPort};
+
+    async fn negotiate(runtime: &Runtime, epoch: u64) {
+        let key = |n: u8| Ed25519SecretKey::from_seed(&[n; 32]).public_key();
+        let mut call = runtime
+            .client()
+            .call(runtime::Command::Negotiate(eoe::Negotiation {
+                epoch: epoch.into(),
+                height: 50.into(),
+                hash: vec![9; 32],
+                leader: key(12),
+                validators: [
+                    (key(12), 4.into()),
+                    (key(13), 3.into()),
+                    (key(14), 3.into()),
+                ]
+                .into(),
+                seed: Some(vec![8; 32]),
+                current_length: 10.into(),
+            }))
+            .unwrap_or_else(|_| panic!("bounded negotiation"));
+        within(async {
+            loop {
+                if let Some(reply) = call.try_reply().unwrap() {
+                    assert_eq!(reply.unwrap(), runtime::Applied::Unit);
+                    break;
+                }
+                tokio::task::yield_now().await;
+            }
+        })
+        .await;
+        // The runtime executes its two-step callback turn after replying to
+        // Negotiate, before receiving this separate read-only command.
+        let mut barrier = runtime
+            .client()
+            .call(runtime::Command::Votes(runtime::VoteQuery {
+                epoch: epoch.into(),
+                kind: None,
+                maximum: 0,
+            }))
+            .unwrap_or_else(|_| panic!("bounded barrier"));
+        within(async {
+            loop {
+                if let Some(reply) = barrier.try_reply().unwrap() {
+                    assert!(matches!(reply.unwrap(), runtime::Applied::Votes(_)));
+                    break;
+                }
+                tokio::task::yield_now().await;
+            }
+        })
+        .await;
+    }
+
+    #[tokio::test]
+    async fn managed_factory_keeps_unbound_publications_and_retired_credits_across_restart() {
+        let node = Node::new(1);
+        let source = Source::new(
+            node.db.clone(),
+            node.config.identity.clone(),
+            node.config.profile.network.clone(),
+            Default::default(),
+        )
+        .unwrap();
+        let hub = pool::Hub::new(node.config.profile.network.clone(), Default::default()).unwrap();
+        let pool = hub.start_pool(Default::default()).unwrap();
+        let port = DeferredPort::new(
+            Default::default(),
+            crate::votes::publication::RESPONSE_BYTES,
+        )
+        .unwrap();
+        let capacity = port.capacity();
+        let leader = Ed25519SecretKey::from_seed(&[12; 32]);
+        let Recoverable {
+            runtime,
+            epochs,
+            mut factory,
+            ..
+        } = source
+            .connect_recoverable_with(
+                Config {
+                    host: local_host::Config {
+                        network: node.config.profile.network.clone(),
+                        election_contract: node.config.profile.contracts.election,
+                        parent_epoch_length: 5.into(),
+                        parent_start_height: 1.into(),
+                        limits: Default::default(),
+                    },
+                    block_time: 10000.into(),
+                    coordinator: Default::default(),
+                    runtime: runtime::Config {
+                        batch_steps: 2,
+                        ..Default::default()
+                    },
+                    epochs: Default::default(),
+                },
+                [(leader.public_key(), leader)].into(),
+                node.config.profile.order.clone(),
+                Services {
+                    pool: Some(hub.clone()),
+                    publication: Some(port.clone()),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        negotiate(&runtime, 7).await;
+        within(async {
+            while capacity.used() == 0 {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await;
+        // No concrete publisher is bound. Neither initial construction nor
+        // replacement may use the immediate LocalHost publication fallback.
+        assert_eq!(pool.client().inspect(|p| p.len()).unwrap(), 0);
+        let old = runtime.retire();
+        assert!(old.result.is_ok());
+        assert_eq!(old.callbacks.len(), 2);
+        for report in &old.callbacks {
+            assert_eq!(report.completed, 0);
+            assert!(report.waiting.is_none());
+            assert_eq!(report.disposition, managed::Disposition::Retired);
+        }
+        let reports = 2 * std::mem::size_of::<managed::Report>();
+        assert_eq!(capacity.used(), reports);
+        let replacement = factory.spawn().unwrap();
+        negotiate(&replacement, 8).await;
+        within(async {
+            while capacity.used() == reports {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await;
+        assert_eq!(pool.client().inspect(|p| p.len()).unwrap(), 0);
+        let next = replacement.retire();
+        assert!(next.result.is_ok());
+        assert_eq!(next.callbacks.len(), 2);
+        assert!(
+            next.callbacks
+                .iter()
+                .all(|r| r.completed == 0 && r.waiting.is_none())
+        );
+        assert_eq!(capacity.used(), 2 * reports);
+        drop(old);
+        drop(next);
+        assert_eq!(capacity.used(), 0);
+        port.close();
+        drop(epochs);
+        assert!(hub.is_closed());
+        assert!(matches!(factory.spawn(), Err(Error::Closed)));
+        assert_eq!(source.snapshots().live_snapshots(), 0);
     }
 }

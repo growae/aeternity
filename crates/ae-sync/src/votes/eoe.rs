@@ -61,6 +61,7 @@ pub struct Owner<A, C> {
 }
 #[derive(Debug)]
 pub struct Retirement {
+    pub callbacks: Vec<coordinator::managed::Report>,
     pub info: runtime::Info,
     pub state: Option<coordinator::Snapshot>,
     pub inputs: Option<ae_hyperchain::eoe::pool::RetiredInbox>,
@@ -149,6 +150,7 @@ impl<A, C> Owner<A, C> {
         };
         self.route.replace(None);
         let runtime::Retired {
+            callbacks,
             info,
             state,
             inputs,
@@ -159,6 +161,7 @@ impl<A, C> Owner<A, C> {
         } = runtime.retire();
         self.retained.extend(outputs);
         self.retired = Some(Retirement {
+            callbacks,
             info,
             state,
             inputs,
@@ -312,13 +315,53 @@ enum Request {
     Epoch(Unsigned),
     Query(runtime::VoteQuery),
 }
+pub(super) trait ManagedValidation: Send {
+    fn try_reply(&mut self) -> Result<Option<runtime::vote_admission::PreparedCall>, Error>;
+}
+impl<A: 'static, C: 'static> ManagedValidation for runtime::vote_admission::Validation<A, C>
+where
+    runtime::Client<A, C>: Send,
+{
+    fn try_reply(&mut self) -> Result<Option<runtime::vote_admission::PreparedCall>, Error> {
+        runtime::vote_admission::Validation::try_reply(self).map_err(managed_error)
+    }
+}
+pub(super) fn managed_error(error: runtime::vote_admission::Error) -> Error {
+    match error {
+        runtime::vote_admission::Error::Coordinator(coordinator::Error::Host(
+            local_host::Error::Pool(error),
+        )) => Error::Pool(error),
+        runtime::vote_admission::Error::Coordinator(error) => Error::Authority(error),
+        runtime::vote_admission::Error::Refused => Fault::Busy.into(),
+        runtime::vote_admission::Error::Call(_) => Error::UnknownReceipt(ReceiptError::Closed),
+        runtime::vote_admission::Error::Unexpected => {
+            Error::UnknownReceipt(ReceiptError::Unexpected)
+        }
+    }
+}
 trait Endpoint: Send + Sync {
+    fn prepare(
+        &self,
+        signed: Arc<Signed>,
+        event: policy::Event,
+    ) -> Result<runtime::vote_admission::Preparation, Error>;
+    fn validate(&self, miss: policy::admission::Miss) -> Result<Box<dyn ManagedValidation>, Error>;
     fn submit(&self, request: Request) -> Result<(runtime::Call, bool), Error>;
 }
-impl<A, C> Endpoint for runtime::Client<A, C>
+impl<A: 'static, C: 'static> Endpoint for runtime::Client<A, C>
 where
     Self: Send + Sync,
 {
+    fn prepare(
+        &self,
+        signed: Arc<Signed>,
+        event: policy::Event,
+    ) -> Result<runtime::vote_admission::Preparation, Error> {
+        self.prepare_vote(signed, event).map_err(managed_error)
+    }
+    fn validate(&self, miss: policy::admission::Miss) -> Result<Box<dyn ManagedValidation>, Error> {
+        Ok(Box::new(self.validate_vote(miss).map_err(managed_error)?))
+    }
     fn submit(&self, request: Request) -> Result<(runtime::Call, bool), Error> {
         let command = match request {
             Request::Admit(signed, event) => runtime::Command::Admit {
@@ -337,10 +380,22 @@ where
             })
     }
 }
-impl<A, C> Endpoint for runtime::Route<A, C>
+impl<A: 'static, C: 'static> Endpoint for runtime::Route<A, C>
 where
     runtime::Client<A, C>: Send + Sync,
 {
+    fn prepare(
+        &self,
+        signed: Arc<Signed>,
+        event: policy::Event,
+    ) -> Result<runtime::vote_admission::Preparation, Error> {
+        Endpoint::prepare(&self.current().ok_or(Fault::Busy)?, signed, event)
+    }
+    fn validate(&self, miss: policy::admission::Miss) -> Result<Box<dyn ManagedValidation>, Error> {
+        // Resolve the current incarnation after queue grant, once. Validation
+        // returns a private token tied to that same endpoint for submission.
+        Endpoint::validate(&self.current().ok_or(Fault::Busy)?, miss)
+    }
     fn submit(&self, request: Request) -> Result<(runtime::Call, bool), Error> {
         let client = self.current().ok_or(Fault::Busy)?;
         match Endpoint::submit(&client, request) {
@@ -356,6 +411,26 @@ pub(super) struct Authority {
     limits: Limits,
 }
 impl Authority {
+    pub(super) fn prepare_managed(
+        &self,
+        signed: Arc<Signed>,
+        event: policy::Event,
+    ) -> Result<runtime::vote_admission::Preparation, Error> {
+        if self.stop.load(Ordering::Acquire) {
+            return Err(Fault::Stopped.into());
+        }
+        self.endpoint.prepare(signed, event)
+    }
+    pub(super) fn validate_managed(
+        &self,
+        miss: policy::admission::Miss,
+    ) -> Result<Box<dyn ManagedValidation>, Error> {
+        if self.stop.load(Ordering::Acquire) {
+            return Err(Fault::Stopped.into());
+        }
+        self.endpoint.validate(miss)
+    }
+
     fn call(&self, request: Request) -> Result<runtime::Applied, Error> {
         if self.stop.load(Ordering::Acquire) {
             return Err(Fault::Stopped.into());

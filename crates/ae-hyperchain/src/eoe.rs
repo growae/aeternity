@@ -15,6 +15,7 @@ pub mod payload;
 pub mod pool;
 pub mod runtime;
 pub use callbacks::{ClientState, FinalizeInput, calculate_delta, finalize_calldata};
+pub use machine::publication;
 pub use machine::{
     Event, Host, Machine, Negotiation, Reply, ResultState, State, StepError, Timeout, Transition,
     TransitionKind, majority,

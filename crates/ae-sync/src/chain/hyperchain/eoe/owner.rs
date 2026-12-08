@@ -96,6 +96,7 @@ pub struct Owner {
     votes: vote_pool::Pool,
     epochs: Epochs,
     factory: Factory,
+    publication: Option<Arc<runtime::publication::DeferredPort>>,
     recovery: Option<recovery::Recovery>,
     requests: Requests,
     pending: Option<runtime::Output>,
@@ -113,7 +114,10 @@ impl Owner {
         keys: BTreeMap<AccountPublicKey, Ed25519SecretKey>,
         order: impl MapOrder + Clone + Send + 'static,
     ) -> Result<Self, Error> {
-        Self::start_inner(inputs, config, Arc::new(keys), order, None, None)
+        Self::start_inner(inputs, config, Arc::new(keys), order, None, None, None)
+    }
+    pub fn publication_gate(&self) -> Option<Arc<runtime::publication::DeferredPort>> {
+        self.publication.clone()
     }
     pub(crate) fn start_routed(
         inputs: Inputs,
@@ -122,8 +126,17 @@ impl Owner {
         order: impl MapOrder + Clone + Send + 'static,
         route: parent::Route,
         key_service: KeyService,
+        publication: Option<Arc<runtime::publication::DeferredPort>>,
     ) -> Result<Self, Error> {
-        Self::start_inner(inputs, config, keys, order, Some(route), Some(key_service))
+        Self::start_inner(
+            inputs,
+            config,
+            keys,
+            order,
+            Some(route),
+            Some(key_service),
+            publication,
+        )
     }
     fn start_inner(
         inputs: Inputs,
@@ -132,6 +145,7 @@ impl Owner {
         order: impl MapOrder + Clone + Send + 'static,
         route: Option<parent::Route>,
         key_service: Option<KeyService>,
+        publication: Option<Arc<runtime::publication::DeferredPort>>,
     ) -> Result<Self, Error> {
         if !inputs
             .source
@@ -174,6 +188,9 @@ impl Owner {
                     parent: inputs.parent.clone(),
                     route,
                     pool: Some(hub),
+                    publication: publication
+                        .clone()
+                        .map(|p| p as Arc<dyn runtime::publication::Port>),
                 },
             )
             .map_err(Error::Source)?;
@@ -200,6 +217,7 @@ impl Owner {
             votes,
             epochs,
             factory,
+            publication,
             recovery: None,
             requests,
             pending: None,

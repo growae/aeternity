@@ -49,6 +49,18 @@ fn vote_error(error: crate::votes::Error) -> Error {
         e => Error::VoteWorker(e),
     }
 }
+fn managed_vote_error(error: crate::tx_pool_push::votes::Error) -> Error {
+    use crate::tx_pool_push::{self, votes::Error as Managed};
+    match error {
+        Managed::Vote(error) => vote_error(error),
+        Managed::Blocking(error) => error.into(),
+        Managed::Cancelled => Error::Closed,
+        Managed::TimedOut => Error::Timeout,
+        Managed::Queue(tx_pool_push::Error::Regulator(error)) => Error::Regulator(error),
+        Managed::Queue(tx_pool_push::Error::Feedback(error)) => Error::Feedback(error),
+        Managed::Queue(_) => Error::Closed,
+    }
+}
 async fn vote(
     context: Context,
     jobs: blocking::Pool,
@@ -57,6 +69,19 @@ async fn vote(
     bytes: usize,
 ) -> Result<votes::PushOutcome, Error> {
     if let Some(binding) = context.managed_votes {
+        if let Some(driver) = &context.received {
+            return driver
+                .submit_vote(
+                    &tokio::runtime::Handle::current(),
+                    jobs.reserve_wait(bytes.saturating_add(128)).await?,
+                    binding,
+                    tx,
+                    event,
+                    None,
+                )?
+                .await
+                .map_err(managed_vote_error);
+        }
         let encoded = jobs
             .submit_wait(bytes.max(1), move |cancel| {
                 if cancel.cancelled() {

@@ -253,6 +253,7 @@ pub(super) struct Services {
     pub parent: Option<ae_hyperchain::parent_cache::runtime::Client>,
     pub route: Option<ae_hyperchain::parent_cache::runtime::Route>,
     pub pool: Option<pool::Hub>,
+    pub publication: Option<Arc<dyn runtime::publication::Port>>,
 }
 struct Live {
     source: Arc<Source>,

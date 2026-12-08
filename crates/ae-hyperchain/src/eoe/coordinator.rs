@@ -14,6 +14,8 @@ use std::{
     sync::{Arc, atomic::AtomicBool},
 };
 
+pub mod managed;
+
 pub const RESTART_PERIOD_SECONDS: u64 = 30;
 pub const MAXIMUM_RESTARTS: usize = 3;
 
@@ -55,6 +57,9 @@ impl Default for Config {
 }
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Error {
+    // A managed continuation owns the child state and retained input charge.
+    // Immediate driving must not advance or restart that same Coordinator.
+    ManagedDriverRequired,
     ResourceLimit,
     TimeWentBackwards,
     TimerRange,
@@ -127,6 +132,7 @@ pub struct Coordinator<A = MemoryStore, C = MemoryStore> {
     token: u64,
     queue: VecDeque<Queued<A, C>>,
     queued_bytes: usize,
+    continuation_budget: Option<managed::Capacity>,
     outputs: VecDeque<(ServiceOutput, usize)>,
     output_bytes: usize,
     restarts: VecDeque<u64>,
@@ -171,6 +177,7 @@ impl<A: NodeReader + Clone, C: NodeReader + Clone> Coordinator<A, C> {
             token: 0,
             queue: VecDeque::new(),
             queued_bytes: 0,
+            continuation_budget: None,
             outputs: VecDeque::new(),
             output_bytes: 0,
             restarts: VecDeque::new(),
@@ -387,6 +394,35 @@ impl<A: NodeReader + Clone, C: NodeReader + Clone> Coordinator<A, C> {
         Ok(committed.into_iter().next().unwrap_or(result))
     }
 
+    pub(super) fn prepare_managed_vote(
+        &self,
+        signed: Arc<SignedTransaction<Transaction>>,
+        event: hc_votes::Event,
+    ) -> Result<hc_votes::admission::Prepared, Error> {
+        self.host
+            .prepare_managed_vote(signed, event, self.gossip.as_deref())
+            .map_err(Error::Host)
+    }
+    pub(super) fn validate_managed_vote(
+        &self,
+        miss: hc_votes::admission::Miss,
+    ) -> Result<hc_votes::admission::Validated, Error> {
+        self.host.validate_managed_vote(miss).map_err(Error::Host)
+    }
+    pub(super) fn admit_managed_vote(
+        &mut self,
+        validated: hc_votes::admission::Validated,
+    ) -> Result<PushOutcome, Error> {
+        self.transact(|next| {
+            let result = next
+                .host
+                .admit_managed_vote(validated)
+                .map_err(Error::Host)?;
+            next.route_outputs()?;
+            Ok(result)
+        })
+    }
+
     // Fork is requested first. Its successful signed result reserves nonce 1;
     // only then is length called with offset 2 (otherwise offset 1). The view
     // passed to both public calls stays the original caller's selected view.
@@ -455,7 +491,20 @@ impl<A: NodeReader + Clone, C: NodeReader + Clone> Coordinator<A, C> {
             .checked_add(bytes)
             .ok_or(Error::ResourceLimit)?;
         if self.queue.len() >= self.config.maximum_queued_events
-            || total > self.config.maximum_queued_bytes
+            || total
+                .checked_add(
+                    self.continuation_budget
+                        .as_ref()
+                        .map_or(0, managed::Capacity::used),
+                )
+                .is_none_or(|n| {
+                    n > self
+                        .continuation_budget
+                        .as_ref()
+                        .map_or(self.config.maximum_queued_bytes, |capacity| {
+                            self.config.maximum_queued_bytes.min(capacity.maximum())
+                        })
+                })
         {
             return Err(Error::ResourceLimit);
         }
@@ -532,6 +581,12 @@ impl<A: NodeReader + Clone, C: NodeReader + Clone> Coordinator<A, C> {
         order: &impl MapOrder,
         action_time: impl FnOnce() -> u64,
     ) -> Result<bool, Error> {
+        // This also fences the public step path before reading/removing input
+        // or entering immediate callback/restart logic. Managed driving uses
+        // its Owner directly; the legacy path remains unchanged when None.
+        if self.continuation_budget.is_some() {
+            return Err(Error::ManagedDriverRequired);
+        }
         if self.queue.is_empty() {
             return Ok(false);
         }
@@ -558,34 +613,7 @@ impl<A: NodeReader + Clone, C: NodeReader + Clone> Coordinator<A, C> {
             next.clock(action_time())?;
             match result {
                 Ok(t) => {
-                    let mut zero_timeout = None;
-                    if next.children[i].state() != old_state {
-                        next.cancel_timer(i)?;
-                    }
-                    if let Some((duration, kind)) = t.timeout {
-                        next.cancel_timer(i)?;
-                        let duration = duration.to_u64().map_err(|_| Error::TimerRange)?;
-                        next.timers[i] = Some(Timer {
-                            due: next.now.checked_add(duration).ok_or(Error::TimerRange)?,
-                            kind,
-                        });
-                        if duration == 0 {
-                            zero_timeout = Some(kind);
-                        }
-                    }
-                    for (token, reply) in t.replies {
-                        next.reply(queued.mode, token, reply)?;
-                    }
-                    next.route_outputs()?;
-                    if let Some(kind) = zero_timeout {
-                        // OTP zero state timeouts run before the worker reads
-                        // its external mailbox, including its own vote events.
-                        next.enqueue(queued.mode, Event::Timeout(kind))?;
-                        let mut timer = next.queue.pop_back().unwrap();
-                        timer.timer = Some(next.timer_generations[i]);
-                        next.queue.push_front(timer);
-                        next.timers[i] = None;
-                    }
+                    next.complete_transition(queued.mode, old_state, t)?;
                 }
                 Err(error) => {
                     let native = match &error {
@@ -605,6 +633,43 @@ impl<A: NodeReader + Clone, C: NodeReader + Clone> Coordinator<A, C> {
             Ok(true)
         })
     }
+    fn complete_transition(
+        &mut self,
+        mode: Mode,
+        old_state: State,
+        t: Transition<Finalized>,
+    ) -> Result<(), Error> {
+        let i = index(mode);
+        let mut zero_timeout = None;
+        if self.children[i].state() != old_state {
+            self.cancel_timer(i)?;
+        }
+        if let Some((duration, kind)) = t.timeout {
+            self.cancel_timer(i)?;
+            let duration = duration.to_u64().map_err(|_| Error::TimerRange)?;
+            self.timers[i] = Some(Timer {
+                due: self.now.checked_add(duration).ok_or(Error::TimerRange)?,
+                kind,
+            });
+            if duration == 0 {
+                zero_timeout = Some(kind);
+            }
+        }
+        for (token, reply) in t.replies {
+            self.reply(mode, token, reply)?;
+        }
+        self.route_outputs()?;
+        if let Some(kind) = zero_timeout {
+            // OTP zero state timeouts run before the worker reads
+            // its external mailbox, including its own vote events.
+            self.enqueue(mode, Event::Timeout(kind))?;
+            let mut timer = self.queue.pop_back().unwrap();
+            timer.timer = Some(self.timer_generations[i]);
+            self.queue.push_front(timer);
+            self.timers[i] = None;
+        }
+        Ok(())
+    }
     fn cancel_timer(&mut self, i: usize) -> Result<(), Error> {
         self.timers[i] = None;
         self.timer_generations[i] = self.timer_generations[i]
@@ -613,6 +678,10 @@ impl<A: NodeReader + Clone, C: NodeReader + Clone> Coordinator<A, C> {
         Ok(())
     }
     pub fn run(&mut self, order: &impl MapOrder, maximum_steps: usize) -> Result<usize, Error> {
+        // Refuse the incompatible driver even for an idle/zero-step call.
+        if self.continuation_budget.is_some() {
+            return Err(Error::ManagedDriverRequired);
+        }
         let mut steps = 0;
         while steps < maximum_steps && !self.queue.is_empty() && !self.stopped {
             self.step(order)?;

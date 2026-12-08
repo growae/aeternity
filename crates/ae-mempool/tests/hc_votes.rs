@@ -446,3 +446,59 @@ fn hc_local_limits_are_atomic_and_retryable() {
     );
     assert!(HcVote::decode(&raw).is_ok());
 }
+
+#[test]
+fn managed_vote_preparation_commits_one_cache_check_for_both_origins() {
+    use ae_mempool::{
+        gossip,
+        hc_votes::admission::{self, Prepared},
+    };
+    use std::sync::{
+        Arc, Mutex,
+        atomic::{AtomicUsize, Ordering},
+    };
+    struct Cache(Mutex<gossip::Cache>, AtomicUsize);
+    impl gossip::Transactional for Cache {
+        fn transact(&self, operation: gossip::Transaction<'_>) {
+            self.1.fetch_add(1, Ordering::Relaxed);
+            let mut cache = self.0.lock().unwrap();
+            let mut staged = cache.clone();
+            if operation(&mut |hash| staged.check(hash)) {
+                *cache = staged;
+            }
+        }
+    }
+    let signed = Arc::new(
+        SignedTransaction::<Transaction>::decode(&bytes(&rows("signatures")[0]["signed"])).unwrap(),
+    );
+    for event in [Event::Created, Event::Received] {
+        let cache = Cache(Mutex::new(gossip::Cache::default()), AtomicUsize::new(0));
+        let prepared =
+            admission::prepare(signed.clone(), event, Limits::default(), &cache).unwrap();
+        let Prepared::Miss(miss) = prepared else {
+            panic!("first cache check")
+        };
+        assert_eq!(miss.hash(), signed.hash());
+        assert_eq!(miss.event(), event);
+        assert_eq!(miss.encoded_bytes(), signed.encode().len());
+        assert!(
+            cache.0.try_lock().is_ok(),
+            "no checker or cache guard retained by miss"
+        );
+        assert!(matches!(
+            admission::prepare(signed.clone(), event, Limits::default(), &cache).unwrap(),
+            Prepared::Cached
+        ));
+        assert_eq!(cache.1.load(Ordering::Relaxed), 2);
+        assert_eq!(cache.0.lock().unwrap().stats().miss, 1.into());
+        assert_eq!(cache.0.lock().unwrap().stats().hit, 1.into());
+        let (owned, origin) = miss.into_signed();
+        assert!(Arc::ptr_eq(&owned, &signed));
+        assert_eq!(origin, event);
+        assert_eq!(
+            cache.1.load(Ordering::Relaxed),
+            2,
+            "consumption never rechecks cache"
+        );
+    }
+}

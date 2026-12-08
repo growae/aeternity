@@ -20,6 +20,7 @@ pub struct Service {
     tasks: Tasks<Key, Done>,
     blocking: blocking::Pool,
     received_owner: Option<crate::tx_pool_push::Owner>,
+    votes: Option<crate::votes::Binding>,
 }
 impl Service {
     #[allow(clippy::too_many_arguments)]
@@ -52,6 +53,7 @@ impl Service {
             tasks: Tasks::new(),
             blocking,
             received_owner: None,
+            votes: None,
         }
     }
     pub fn with_received(
@@ -62,6 +64,13 @@ impl Service {
             return Err(Error::Configuration);
         }
         self.received_owner = Some(crate::tx_pool_push::Owner::new(regulator));
+        Ok(self)
+    }
+    pub(crate) fn with_votes(mut self, binding: crate::votes::Binding) -> Result<Self, Error> {
+        if self.votes.is_some() || !binding.uses_database(&self.db) {
+            return Err(Error::Configuration);
+        }
+        self.votes = Some(binding);
         Ok(self)
     }
     pub async fn run(mut self) -> Status {
@@ -312,7 +321,10 @@ impl Service {
             let admission = admission.client;
             let jobs = self.blocking.clone();
             let config = self.config;
-            let received = self.received_owner.as_ref().map(|owner| owner.driver());
+            let received = self
+                .received_owner
+                .as_ref()
+                .map(|owner| (owner.driver(), self.votes.clone()));
             self.insert_action(key, async move {
                 Done::Action(
                     operations::action(action, client, db, admission, jobs, config, received).await,

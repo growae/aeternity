@@ -28,6 +28,7 @@ impl ReplyTo {
 }
 #[derive(Debug)]
 pub struct Retired {
+    pub callbacks: Vec<coordinator::managed::Report>,
     pub info: Info,
     pub state: Option<coordinator::Snapshot>,
     pub inputs: Option<pool::RetiredInbox>,
@@ -39,6 +40,7 @@ pub struct Retired {
     pub interrupted: Option<Submission>,
 }
 pub(super) struct WorkerExit {
+    pub(super) callbacks: Vec<coordinator::managed::Report>,
     pub(super) state: coordinator::Snapshot,
     pub(super) inputs: Option<pool::RetiredInbox>,
     pub(super) outputs: Vec<Output>,
@@ -112,6 +114,7 @@ impl<A, C> Runtime<A, C> {
             Ok(exit) => {
                 outputs.extend(exit.outputs);
                 Retired {
+                    callbacks: exit.callbacks,
                     info: client.info(),
                     state: Some(exit.state),
                     inputs: exit.inputs,
@@ -126,6 +129,7 @@ impl<A, C> Runtime<A, C> {
                 }
             }
             Err(_) => Retired {
+                callbacks: vec![],
                 info: client.info(),
                 state: None,
                 inputs: None,

@@ -30,6 +30,17 @@ pub type Transaction<'a> = Box<dyn FnOnce(&mut dyn FnMut(Hash256) -> bool) -> bo
 // must exclude concurrent cache mutations while staging/committing a view.
 pub trait Transactional: Send + Sync {
     fn transact(&self, operation: Transaction<'_>);
+    // Managed vote admission commits exactly one native cache check before
+    // waiting for the shared queue. No checker/guard escapes this call.
+    // An unavailable cache still supplies its ordinary miss fallback.
+    fn check_once(&self, hash: Hash256) -> bool {
+        let mut hit = false;
+        self.transact(Box::new(|check| {
+            hit = check(hash);
+            true
+        }));
+        hit
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

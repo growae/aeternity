@@ -22,6 +22,8 @@ use std::{
 };
 
 mod capacity;
+pub mod publication;
+pub mod vote_admission;
 pub use capacity::Capacity;
 mod client;
 pub use client::{Call, CallError, Client};
@@ -54,6 +56,9 @@ impl Default for Config {
 }
 pub enum Command<A = MemoryStore, C = MemoryStore> {
     Negotiate(Negotiation),
+    PrepareVote(vote_admission::PrepareRequest),
+    ValidateVote(vote_admission::ValidateRequest),
+    AdmitVote(vote_admission::Admission),
     Admit {
         signed: Box<SignedTransaction<Transaction>>,
         event: hc_votes::Event,
@@ -134,10 +139,28 @@ impl<A: NodeReader + Clone + Send + Sync + 'static, C: NodeReader + Clone + Send
         Self::spawn_with_capacity(coordinator, order, config, capacity)
     }
     pub fn spawn_with_capacity(
+        coordinator: Coordinator<A, C>,
+        order: impl MapOrder + Send + 'static,
+        config: Config,
+        capacity: Capacity,
+    ) -> io::Result<Self> {
+        Self::spawn_inner(coordinator, order, config, capacity, None)
+    }
+    pub fn spawn_managed_with_capacity(
+        coordinator: Coordinator<A, C>,
+        order: impl MapOrder + Send + 'static,
+        config: Config,
+        capacity: Capacity,
+        publication: Arc<dyn publication::Port>,
+    ) -> io::Result<Self> {
+        Self::spawn_inner(coordinator, order, config, capacity, Some(publication))
+    }
+    fn spawn_inner(
         mut coordinator: Coordinator<A, C>,
         order: impl MapOrder + Send + 'static,
         config: Config,
         capacity: Capacity,
+        publication: Option<Arc<dyn publication::Port>>,
     ) -> io::Result<Self> {
         capacity::validate(config)?;
         if !capacity.matches(config) {
@@ -164,6 +187,10 @@ impl<A: NodeReader + Clone + Send + Sync + 'static, C: NodeReader + Clone + Send
         if let Some(inbox) = &inbox {
             inbox.shutdown_with(stop.clone());
         }
+        let mut managed = publication
+            .map(|port| publication::Driver::new(&mut coordinator, port, control.wake.clone()))
+            .transpose()
+            .map_err(|e| io::Error::other(format!("EOE continuation: {e:?}")))?;
         let worker_control = control.clone();
         let worker = thread::Builder::new()
             .name("ae-hc-eoe".into())
@@ -190,6 +217,7 @@ impl<A: NodeReader + Clone + Send + Sync + 'static, C: NodeReader + Clone + Send
                             control: &worker_control,
                             pending: &mut pending,
                             inbox: &mut inbox,
+                            managed: &mut managed,
                         },
                     )
                 }))
@@ -206,7 +234,11 @@ impl<A: NodeReader + Clone + Send + Sync + 'static, C: NodeReader + Clone + Send
                 if !matches!(*health, Health::WorkStopped(_)) {
                     *health = Health::Stopped;
                 }
+                let callbacks = managed
+                    .as_mut()
+                    .map_or_else(Vec::new, |driver| driver.retire(&mut coordinator));
                 WorkerExit {
+                    callbacks,
                     state: coordinator.snapshot(),
                     inputs: inbox.take().map(pool::Inbox::retire),
                     outputs: retained,
@@ -309,6 +341,9 @@ fn command_size<A, C>(command: &Command<A, C>, maximum: usize) -> Result<(), Fai
             }
         }
         Command::Admit { signed, .. } => budget.signed(signed)?,
+        Command::PrepareVote(request) => budget.signed(&request.signed)?,
+        Command::ValidateVote(request) => budget.add(request.miss.encoded_bytes())?,
+        Command::AdmitVote(admission) => budget.add(admission.validated.encoded_bytes())?,
         Command::NotifyParent { epoch, block } => {
             budget.add(epoch.as_bytes().len())?;
             budget.parent(block)?;
@@ -334,6 +369,7 @@ struct Driver<'a, A, C> {
     control: &'a client::Control,
     pending: &'a mut Pending,
     inbox: &'a mut Option<pool::Inbox>,
+    managed: &'a mut Option<publication::Driver<A, C>>,
 }
 fn run<A: NodeReader + Clone, C: NodeReader + Clone>(
     service: &mut Coordinator<A, C>,
@@ -349,6 +385,7 @@ fn run<A: NodeReader + Clone, C: NodeReader + Clone>(
         control,
         pending,
         inbox,
+        managed,
     } = driver;
     let started = Instant::now();
     let start_ms = service.now();
@@ -379,9 +416,26 @@ fn run<A: NodeReader + Clone, C: NodeReader + Clone>(
                 return;
             }
         }
+        if !blocked && let Some(managed) = managed.as_mut() {
+            let clock = || {
+                start_ms.saturating_add(
+                    u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
+                )
+            };
+            if let Err(error) = managed.poll(service, &order, clock) {
+                blocked = true;
+                *control.health.lock().expect("EOE health") = Health::WorkStopped(error.clone());
+                if !pending.send(Output::WorkStopped(error), &outputs, &stop) {
+                    return;
+                }
+            }
+        }
         let wait = if blocked {
             Duration::from_millis(1000)
-        } else if service.queued_events() > 0 {
+        } else if managed
+            .as_ref()
+            .map_or_else(|| service.queued_events() > 0, |m| m.runnable(service))
+        {
             Duration::ZERO
         } else {
             Duration::from_millis(
@@ -401,7 +455,7 @@ fn run<A: NodeReader + Clone, C: NodeReader + Clone>(
                 let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                     service
                         .advance(now)
-                        .and_then(|()| apply(service, command, now, &replies))
+                        .and_then(|()| apply(service, command, now, &replies, control))
                 }))
                 .unwrap_or_else(|panic| {
                     // Publish closure before unwinding drops the private
@@ -459,7 +513,9 @@ fn run<A: NodeReader + Clone, C: NodeReader + Clone>(
         }
         if !blocked {
             for _ in 0..config.batch_steps {
-                if service.queued_events() == 0
+                if managed
+                    .as_ref()
+                    .map_or_else(|| service.queued_events() == 0, |m| !m.runnable(service))
                     || service.is_stopped()
                     || stop.load(Ordering::Acquire)
                 {
@@ -472,7 +528,10 @@ fn run<A: NodeReader + Clone, C: NodeReader + Clone>(
                 };
                 let result = service
                     .advance(clock())
-                    .and_then(|()| service.timed_step(&order, clock));
+                    .and_then(|()| match managed.as_mut() {
+                        Some(managed) => managed.step(service, &order, clock),
+                        None => service.timed_step(&order, clock),
+                    });
                 if let Err(error) = result {
                     blocked = true;
                     *control.health.lock().expect("EOE health") =
@@ -491,9 +550,28 @@ fn apply<A: NodeReader + Clone, C: NodeReader + Clone>(
     command: Command<A, C>,
     now: u64,
     replies: &Arc<votes::Budget>,
+    control: &client::Control,
 ) -> Result<Applied, coordinator::Error> {
     match command {
         Command::Negotiate(n) => service.negotiate(n)?,
+        Command::PrepareVote(request) => {
+            let _ = request
+                .reply
+                .try_send(service.prepare_managed_vote(request.signed, request.event));
+        }
+        Command::ValidateVote(request) => {
+            let _ = request
+                .reply
+                .try_send(service.validate_managed_vote(request.miss));
+        }
+        Command::AdmitVote(admission) => {
+            if !std::ptr::eq(Arc::as_ptr(&admission.incarnation), control) {
+                return Err(coordinator::Error::Stopped);
+            }
+            return service
+                .admit_managed_vote(admission.validated)
+                .map(Applied::Admission);
+        }
         Command::Admit { signed, event } => {
             return service.admit(*signed, event).map(Applied::Admission);
         }

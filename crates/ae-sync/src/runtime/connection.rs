@@ -194,6 +194,7 @@ where
         capabilities: None,
         resilience: None,
         tx_pool_push: None,
+        received: None,
         admission: crate::bindings::Admission::fixed(&inputs.database, inputs.admission.clone()),
         gc: inputs.gc.as_ref().map(|client| {
             crate::bindings::GarbageCollection::fixed(&inputs.database, client.clone())
@@ -259,6 +260,7 @@ where
         capabilities: None,
         resilience: None,
         tx_pool_push: None,
+        received: None,
         admission: producer.pool_binding(),
         gc: None,
     };

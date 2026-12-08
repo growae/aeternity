@@ -25,6 +25,7 @@ pub use service::Service;
 pub enum Error {
     Configuration,
     Regulator(crate::jobs::Error),
+    Feedback(crate::jobs::feedback::Error),
     VoteWorker(crate::votes::Error),
     Busy,
     Closed,

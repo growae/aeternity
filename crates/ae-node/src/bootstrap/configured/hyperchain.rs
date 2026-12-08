@@ -209,6 +209,14 @@ impl Prepared {
         runtime: conductor::Config,
         services: configuration::Services,
     ) -> Result<Active, Box<Failure>> {
+        self.activate_with_publication(runtime, services, None)
+    }
+    pub(crate) fn activate_with_publication(
+        self,
+        runtime: conductor::Config,
+        services: configuration::Services,
+        publication: Option<Arc<ae_hyperchain::eoe::runtime::publication::DeferredPort>>,
+    ) -> Result<Active, Box<Failure>> {
         let Self {
             open,
             execution,
@@ -218,8 +226,11 @@ impl Prepared {
             .configure(execution, runtime, services)
             .map_err(Error::Configuration)
             .and_then(|p| {
-                p.start(open.chain().database().clone())
-                    .map_err(Error::Conductor)
+                match publication {
+                    Some(port) => p.start_managed(open.chain().database().clone(), port),
+                    None => p.start(open.chain().database().clone()),
+                }
+                .map_err(Error::Conductor)
             });
         match result {
             Ok(conductor) => Ok(Active { open, conductor }),

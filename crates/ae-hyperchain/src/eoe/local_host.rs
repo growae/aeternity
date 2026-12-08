@@ -373,6 +373,74 @@ impl<A: NodeReader + Clone, C: NodeReader + Clone> LocalHost<A, C> {
         self.pool = pool;
         Ok(outcome)
     }
+    pub(in crate::eoe) fn prepare_managed_vote(
+        &self,
+        signed: Arc<SignedTransaction<Transaction>>,
+        event: hc_votes::Event,
+        live: Option<&dyn ae_mempool::gossip::Transactional>,
+    ) -> Result<hc_votes::admission::Prepared, Error> {
+        struct Snapshot<'a>(&'a BTreeSet<Hash256>);
+        impl ae_mempool::gossip::Transactional for Snapshot<'_> {
+            fn transact(&self, operation: ae_mempool::gossip::Transaction<'_>) {
+                operation(&mut |hash| self.0.contains(&hash));
+            }
+        }
+        let snapshot = Snapshot(&self.gossip);
+        hc_votes::admission::prepare(
+            signed,
+            event,
+            self.config.limits.pool,
+            live.unwrap_or(&snapshot),
+        )
+        .map_err(Error::Pool)
+    }
+    pub(in crate::eoe) fn validate_managed_vote(
+        &self,
+        miss: hc_votes::admission::Miss,
+    ) -> Result<hc_votes::admission::Validated, Error> {
+        // This path is the legacy/local EOE owner. Normal independent Hub
+        // admission is bound to its own exact pool Client by the vote worker.
+        if self.independent.is_some() {
+            return Err(Error::IndependentPool(super::pool::Error::Configuration));
+        }
+        let selected = self
+            .selected_source
+            .as_ref()
+            .map(|s| s.capture().map_err(Error::SelectedState))
+            .transpose()?;
+        let tip = selected.as_ref().unwrap_or(&self.tip);
+        miss.validate(&Admission {
+            network: &self.config.network,
+            protocol: tip.protocol,
+            consensus: tip.consensus,
+            limits: self.config.limits.pool,
+        })
+        .map_err(Error::Pool)
+    }
+    pub(in crate::eoe) fn admit_managed_vote(
+        &mut self,
+        validated: hc_votes::admission::Validated,
+    ) -> Result<PushOutcome, Error> {
+        if self.independent.is_some() || validated.network() != &self.config.network {
+            return Err(Error::IndependentPool(super::pool::Error::Configuration));
+        }
+        let mut pool = self.pool.clone();
+        let (result, signed, event) = pool
+            .push_validated(validated, self.config.limits.pool)
+            .map_err(Error::Pool)?;
+        if matches!(result, PushOutcome::Accepted { .. }) {
+            let bytes = signed.encode().len();
+            self.enqueue(
+                Output::Vote {
+                    event,
+                    signed: Box::new(Arc::unwrap_or_clone(signed)),
+                },
+                bytes,
+            )?;
+        }
+        self.pool = pool;
+        Ok(result)
+    }
     pub fn entropy_height(&self, child_epoch: &Unsigned) -> Unsigned {
         let epoch = child_epoch.checked_sub(&3.into()).unwrap_or(0.into());
         let product = super::big(&epoch) * super::big(&self.config.parent_epoch_length);

@@ -137,6 +137,7 @@ pub struct Bindings {
     pub keys: Option<bindings::Binding<crate::keys::Client>>,
     pub admission: bindings::Admission,
     pub tx_pool_push: Option<crate::jobs::feedback::Handle>,
+    pub received: Option<crate::tx_pool_push::Regulator>,
     pub gc: Option<bindings::GarbageCollection>,
 }
 pub struct Ticket(oneshot::Receiver<Result<u64, Error>>);
@@ -207,6 +208,8 @@ pub struct Service {
     gc: Option<gc::worker::Worker>,
     gc_scan: Option<crate::jobs::Owner>,
     tx_pool_push: Option<crate::tx_pool_feedback::Owner>,
+    tx_pool_regulator: Option<crate::tx_pool_push::Regulator>,
+    vote_publisher: Option<votes::publication::Publisher>,
     keys: Option<crate::keys::Worker>,
     routing: Option<routing::Worker>,
     routing_owner: Option<routing::Owner>,
@@ -374,6 +377,9 @@ fn create_inner(
     let tx_pool_handle = tx_pool_push
         .as_ref()
         .map(crate::tx_pool_feedback::Owner::handle);
+    let tx_pool_regulator = tx_pool_handle
+        .clone()
+        .map(crate::tx_pool_push::Regulator::with_feedback);
     Ok((
         Handle {
             stopped: stop,
@@ -385,6 +391,7 @@ fn create_inner(
                 upnp_listener,
                 admission,
                 tx_pool_push: tx_pool_handle,
+                received: tx_pool_regulator.clone(),
                 gc,
                 keys,
                 routing,
@@ -408,6 +415,8 @@ fn create_inner(
             gc: None,
             gc_scan,
             tx_pool_push,
+            tx_pool_regulator,
+            vote_publisher: None,
             keys: None,
             upnp: None,
             routing: None,
@@ -1025,6 +1034,21 @@ impl Service {
         if self.stopping() {
             return Ok(());
         }
+        if let Some(external) = &self.external
+            && let Some(port) = &external.publication
+        {
+            let regulator = self.tx_pool_regulator.clone().ok_or(Error::Configuration)?;
+            let publisher = votes::publication::Publisher::new(
+                port.capacity(),
+                regulator,
+                external.votes.clone(),
+                tokio::runtime::Handle::current(),
+            );
+            // Keep its drain owner even if one-time binding is refused.
+            self.vote_publisher = Some(publisher);
+            port.bind(self.vote_publisher.as_ref().unwrap().port())
+                .map_err(|_| Error::Configuration)?;
+        }
         if let Some(owner) = &mut self.tx_pool_push {
             owner.start().map_err(Error::TxPoolPush)?;
         }
@@ -1150,12 +1174,22 @@ impl Service {
         if let Some(binding) = &self.upnp_binding {
             binding.withdraw();
         }
+        if let Some(external) = &self.external
+            && let Some(port) = &external.publication
+        {
+            port.close();
+        }
         // Stop sample/report tasks while their current source is still alive.
         if let Some(owner) = &self.tx_pool_push {
             if let Err(error) = owner.stop_sampling().await {
                 self.current.error.get_or_insert(Error::TxPoolPush(error));
             }
             owner.close_queue();
+        }
+        // The external vote authority remains alive until this completes.
+        // Queued asks cancel; accepted mutation receipts retain their credits.
+        if let Some(publisher) = &self.vote_publisher {
+            publisher.finish().await;
         }
         self.pool_binding.withdraw();
         if let Some(binding) = &self.votes_binding {
@@ -1252,6 +1286,11 @@ impl Service {
 mod tests;
 impl Drop for Service {
     fn drop(&mut self) {
+        if let Some(external) = &self.external
+            && let Some(port) = &external.publication
+        {
+            port.close();
+        }
         if let Some(binding) = &self.upnp_binding {
             binding.close();
         }

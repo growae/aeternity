@@ -624,3 +624,6 @@ fn original_payload_conversion_and_parent_network_encoding_match() {
         assert_eq!(result, row["result"]);
     }
 }
+
+#[path = "eoe/publication.rs"]
+mod publication_tests;

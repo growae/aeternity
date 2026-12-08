@@ -28,7 +28,7 @@ pub(super) async fn action(
     admission: worker::Client,
     jobs: blocking::Pool,
     config: Config,
-    received: Option<crate::tx_pool_push::Driver>,
+    received: Option<(crate::tx_pool_push::Driver, Option<crate::votes::Binding>)>,
 ) -> Outcome {
     let finish = matches!(*action.work, session::Work::Finish(_));
     let result = perform(action, client, db, admission, jobs, config, received).await;
@@ -47,7 +47,7 @@ async fn perform(
     admission: worker::Client,
     jobs: blocking::Pool,
     config: Config,
-    received: Option<crate::tx_pool_push::Driver>,
+    received: Option<(crate::tx_pool_push::Driver, Option<crate::votes::Binding>)>,
 ) -> Result<Outcome, session::Failure> {
     let work = action.work;
     let weight = match &*work {
@@ -163,8 +163,32 @@ async fn perform(
             // Every envelope was decoded before the first actual admission.
             // Each accepted durable ticket survives cancellation of this observer.
             for (transaction, bytes) in transactions {
+                if transaction.transaction().view().kind() == ae_tx::TransactionKind::HcVote
+                    && let Some((driver, Some(binding))) = &received
+                {
+                    let admitted = driver
+                        .submit_vote(
+                            &tokio::runtime::Handle::current(),
+                            jobs.reserve(bytes.saturating_add(128))
+                                .map_err(|_| session::Failure::ResourceLimit)?,
+                            binding.clone(),
+                            transaction,
+                            ae_mempool::hc_votes::Event::Received,
+                            None,
+                        )
+                        .map_err(|_| session::Failure::ResourceLimit)?
+                        .await;
+                    match admitted {
+                        Ok(ae_mempool::hc_votes::PushOutcome::Accepted {
+                            inserted: true, ..
+                        }) => result.admitted += 1,
+                        Ok(_) => (),
+                        Err(_) => result.rejected += 1,
+                    }
+                    continue;
+                }
                 let admission = admission.clone();
-                let admitted = if let Some(driver) = &received
+                let admitted = if let Some((driver, _)) = &received
                     && transaction.transaction().view().kind() != ae_tx::TransactionKind::HcVote
                 {
                     driver

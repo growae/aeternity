@@ -2,6 +2,9 @@ use super::*;
 use ae_vm_fate::maps::MapOrder;
 use payload::{ConversionError, Converted, EPOCH, LEADER};
 
+pub mod publication;
+use publication::{AfterVotes, Segment, Tail};
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum State {
     AwaitEpoch,
@@ -276,12 +279,16 @@ impl Machine {
         limits: Limits,
     ) -> Result<Transition<H::Finalized>, StepError<H::Error>> {
         let mut next = self.clone();
-        let transition = next.handle(event, host, order, limits)?;
+        let segment = next.handle(event, host, order, limits)?;
+        let transition = publication::drive_immediate(&mut next, segment, host, order, limits)?;
         next.check_limits(limits)?;
         *self = next;
         Ok(transition)
     }
     fn check_limits(&self, limits: Limits) -> Result<(), Failure> {
+        self.retained_bytes(limits).map(|_| ())
+    }
+    pub(in crate::eoe) fn retained_bytes(&self, limits: Limits) -> Result<usize, Failure> {
         if self.validators.len() > limits.maximum_validators
             || self.stakers.len() > limits.maximum_validators
             || self.parents.len() > limits.maximum_parent_blocks
@@ -337,7 +344,10 @@ impl Machine {
         if let Some(ResultState::Calldata(b)) = &self.result {
             budget.add(b.len())?;
         }
-        Ok(())
+        budget
+            .bytes
+            .checked_add(std::mem::size_of::<Self>())
+            .ok_or(Failure::ResourceLimit)
     }
     fn check_event<V>(event: &Event<V>, limits: Limits) -> Result<(), Failure> {
         let mut budget = Budget::new(limits);
@@ -372,7 +382,7 @@ impl Machine {
         host: &mut H,
         order: &impl MapOrder,
         limits: Limits,
-    ) -> Result<Transition<H::Finalized>, StepError<H::Error>> {
+    ) -> Result<Segment<H::Finalized>, StepError<H::Error>> {
         match event {
             Event::Negotiate(n) if self.state == State::AwaitEpoch => {
                 self.negotiate(n, host, limits)
@@ -382,19 +392,19 @@ impl Machine {
                 State::Proposal => self.handle_proposal(&signed, host, order, limits),
                 State::Vote => self.handle_vote(&signed, VoteType::Vote, host, order, limits),
                 State::Finalize => self.handle_vote(&signed, VoteType::Commit, host, order, limits),
-                _ => Ok(Transition::keep_data()),
+                _ => Ok(Segment::Complete(Transition::keep_data())),
             },
             Event::Timeout(Timeout::NoProposal) if self.state == State::Proposal => {
-                Ok(self.no_consensus())
+                Ok(Segment::Complete(self.no_consensus()))
             }
             Event::Timeout(Timeout::NoQuorum)
                 if matches!(self.state, State::Vote | State::Finalize) =>
             {
-                Ok(self.no_consensus())
+                Ok(Segment::Complete(self.no_consensus()))
             }
             Event::ParentBlock { epoch, block } => {
                 self.parents.insert(epoch, block);
-                Ok(Transition::keep())
+                Ok(Segment::Complete(Transition::keep()))
             }
             Event::NewEpoch => {
                 let mut parents = std::mem::take(&mut self.parents);
@@ -409,7 +419,7 @@ impl Machine {
                 );
                 reset.parents = parents;
                 *self = reset;
-                Ok(Transition::next())
+                Ok(Segment::Complete(Transition::next()))
             }
             Event::GetFinalize {
                 request,
@@ -419,19 +429,19 @@ impl Machine {
                 if self.leader.is_none() {
                     let mut t = Transition::keep_data();
                     t.replies.push((request, Reply::NotReady));
-                    return Ok(t);
+                    return Ok(Segment::Complete(t));
                 }
                 if self.result.is_none() {
                     self.pending_request = Some(request);
                     self.nonce_offset = nonce_offset;
-                    return Ok(Transition::keep());
+                    return Ok(Segment::Complete(Transition::keep()));
                 }
                 let reply = self.finalize_reply(host, &nonce_offset, Some(&view))?;
                 let mut t = Transition::keep();
                 t.replies.push((request, reply));
-                Ok(t)
+                Ok(Segment::Complete(t))
             }
-            _ => Ok(Transition::keep_data()),
+            _ => Ok(Segment::Complete(Transition::keep_data())),
         }
     }
     fn negotiate<H: Host>(
@@ -439,7 +449,7 @@ impl Machine {
         n: Negotiation,
         host: &mut H,
         limits: Limits,
-    ) -> Result<Transition<H::Finalized>, StepError<H::Error>> {
+    ) -> Result<Segment<H::Finalized>, StepError<H::Error>> {
         if n.validators.len() > limits.maximum_validators
             || n.hash.len() > limits.maximum_bytes
             || n.seed
@@ -468,13 +478,11 @@ impl Machine {
                     && p.get(EPOCH) == Some(&Field::Integer(big(self.epoch.as_ref().unwrap())))
             });
             if cached {
-                self.handle_voting(host, limits)?;
-                self.state = State::Vote;
-                return Ok(self.timer(Timeout::NoQuorum));
+                return self.voting(host, limits, AfterVotes::Negotiated);
             }
             self.proposal = None;
             self.state = State::Proposal;
-            return Ok(self.timer(Timeout::NoProposal));
+            return Ok(Segment::Complete(self.timer(Timeout::NoProposal)));
         }
         let fields = self.client.proposal(self.height.as_ref().unwrap())?;
         self.proposal = Some(fields.clone());
@@ -487,11 +495,10 @@ impl Machine {
                 limits,
             )
             .map_err(StepError::Host)?;
-        if !host.publish(tx).map_err(StepError::Host)? {
-            return Ok(self.no_consensus());
-        }
-        self.state = State::Proposal;
-        Ok(self.timer(Timeout::NoProposal))
+        Ok(Segment::Publish {
+            batch: vec![tx],
+            tail: Tail::Proposal,
+        })
     }
     fn conversion(
         &self,
@@ -510,12 +517,12 @@ impl Machine {
         host: &mut H,
         order: &impl MapOrder,
         limits: Limits,
-    ) -> Result<Transition<H::Finalized>, StepError<H::Error>> {
+    ) -> Result<Segment<H::Finalized>, StepError<H::Error>> {
         let Some(mut vote) = self.conversion(signed, limits)? else {
-            return Ok(Transition::keep_data());
+            return Ok(Segment::Complete(Transition::keep_data()));
         };
         if vote.kind != VoteType::Proposal {
-            return Ok(Transition::keep_data());
+            return Ok(Segment::Complete(Transition::keep_data()));
         }
         if self.leader.is_none() && self.epoch.is_none() {
             vote.fields
@@ -523,14 +530,14 @@ impl Machine {
             vote.fields
                 .insert(EPOCH.to_vec(), Field::Integer(big(&vote.epoch)));
             self.proposal = Some(vote.fields);
-            return Ok(Transition::keep());
+            return Ok(Segment::Complete(Transition::keep()));
         }
         if self.leader != Some(vote.voter) || self.epoch.as_ref() != Some(&vote.epoch) {
-            return Ok(Transition::keep_data());
+            return Ok(Segment::Complete(Transition::keep_data()));
         }
         self.proposal = Some(vote.fields);
-        self.handle_voting(host, limits)?;
-        self.check_majority(host, order, limits)
+        let _ = order;
+        self.voting(host, limits, AfterVotes::CheckMajority)
     }
     fn handle_vote<H: Host>(
         &mut self,
@@ -539,9 +546,9 @@ impl Machine {
         host: &mut H,
         order: &impl MapOrder,
         limits: Limits,
-    ) -> Result<Transition<H::Finalized>, StepError<H::Error>> {
+    ) -> Result<Segment<H::Finalized>, StepError<H::Error>> {
         let Some(vote) = self.conversion(signed, limits)? else {
-            return Ok(Transition::keep_data());
+            return Ok(Segment::Complete(Transition::keep_data()));
         };
         if vote.kind != expected {
             if expected == VoteType::Vote && vote.kind == VoteType::Commit {
@@ -549,20 +556,20 @@ impl Machine {
                     return Err(Failure::ResourceLimit.into());
                 }
                 self.buffered.push(signed.clone());
-                return Ok(Transition::keep());
+                return Ok(Segment::Complete(Transition::keep()));
             }
-            return Ok(Transition::keep_data());
+            return Ok(Segment::Complete(Transition::keep_data()));
         }
         // Original handle_vote deliberately ignores epoch and payload agreement.
         let Some(stake) = self.remaining.remove(&vote.voter) else {
-            return Ok(Transition::keep_data());
+            return Ok(Segment::Complete(Transition::keep_data()));
         };
         self.majority -= big(&stake);
         if expected == VoteType::Vote {
             self.votes.insert(vote.voter, vote.fields);
             self.check_majority(host, order, limits)
         } else {
-            self.commit(host)
+            self.commit(host).map(Segment::Complete)
         }
     }
     fn leader_stake(&self) -> BigInt {
@@ -571,21 +578,23 @@ impl Machine {
             .find(|(k, _)| Some(*k) == self.leader)
             .map_or(0.into(), |(_, n)| big(n))
     }
-    fn handle_voting<H: Host>(
+    fn voting<H: Host>(
         &mut self,
         host: &mut H,
         limits: Limits,
-    ) -> Result<(), StepError<H::Error>> {
-        self.send_votes(VoteType::Vote, host, limits)?;
-        self.majority -= self.leader_stake();
-        Ok(())
+        after: AfterVotes,
+    ) -> Result<Segment<H::Finalized>, StepError<H::Error>> {
+        Ok(Segment::Publish {
+            batch: self.signed_votes(VoteType::Vote, host, limits)?,
+            tail: Tail::Votes(after),
+        })
     }
-    fn send_votes<H: Host>(
+    fn signed_votes<H: Host>(
         &self,
         kind: VoteType,
         host: &mut H,
         limits: Limits,
-    ) -> Result<(), StepError<H::Error>> {
+    ) -> Result<Vec<SignedTransaction<Transaction>>, StepError<H::Error>> {
         let Some(fields) = self.client.vote(
             self.proposal
                 .as_ref()
@@ -595,7 +604,7 @@ impl Machine {
                 .ok_or(Failure::Native(Native::FunctionClause))?,
         )?
         else {
-            return Ok(());
+            return Ok(vec![]);
         };
         let epoch = self
             .epoch
@@ -618,20 +627,19 @@ impl Machine {
                 created.push(tx);
             }
         }
-        for tx in created.into_iter().rev() {
-            let _accepted = host.publish(tx).map_err(StepError::Host)?;
-        }
-        Ok(())
+        // One original Budget covers the whole signed batch before its first
+        // publication. Pop from the end to retain native prepend/foreach order.
+        Ok(created)
     }
     fn check_majority<H: Host>(
         &mut self,
         host: &mut H,
         order: &impl MapOrder,
         limits: Limits,
-    ) -> Result<Transition<H::Finalized>, StepError<H::Error>> {
+    ) -> Result<Segment<H::Finalized>, StepError<H::Error>> {
         if self.majority > 0.into() {
             self.state = State::Vote;
-            return Ok(self.timer(Timeout::NoQuorum));
+            return Ok(Segment::Complete(self.timer(Timeout::NoQuorum)));
         }
         let epoch = self
             .epoch
@@ -658,7 +666,16 @@ impl Machine {
             limits,
         )?;
         self.result = Some(ResultState::Calldata(calldata));
-        self.send_votes(VoteType::Commit, host, limits)?;
+        Ok(Segment::Publish {
+            batch: self.signed_votes(VoteType::Commit, host, limits)?,
+            tail: Tail::Commits,
+        })
+    }
+    fn finish_commits<H: Host>(
+        &mut self,
+        host: &mut H,
+        limits: Limits,
+    ) -> Result<Transition<H::Finalized>, StepError<H::Error>> {
         self.majority = majority(&self.validators) - self.leader_stake();
         self.remaining = self.validators.iter().cloned().collect();
         self.state = State::Finalize;
@@ -681,6 +698,35 @@ impl Machine {
             }
         }
         Ok(next)
+    }
+    fn publication_tail<H: Host>(
+        &mut self,
+        tail: Tail,
+        accepted: bool,
+        host: &mut H,
+        order: &impl MapOrder,
+        limits: Limits,
+    ) -> Result<Segment<H::Finalized>, StepError<H::Error>> {
+        match tail {
+            Tail::Proposal => {
+                if !accepted {
+                    return Ok(Segment::Complete(self.no_consensus()));
+                }
+                self.state = State::Proposal;
+                Ok(Segment::Complete(self.timer(Timeout::NoProposal)))
+            }
+            Tail::Votes(after) => {
+                self.majority -= self.leader_stake();
+                match after {
+                    AfterVotes::Negotiated => {
+                        self.state = State::Vote;
+                        Ok(Segment::Complete(self.timer(Timeout::NoQuorum)))
+                    }
+                    AfterVotes::CheckMajority => self.check_majority(host, order, limits),
+                }
+            }
+            Tail::Commits => self.finish_commits(host, limits).map(Segment::Complete),
+        }
     }
     fn commit<H: Host>(
         &mut self,

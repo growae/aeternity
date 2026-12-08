@@ -72,6 +72,7 @@ impl<O: MapOrder + Clone + Send + Sync + 'static> Handle<O> {
 pub(super) struct External {
     pub pool: bindings::Admission,
     pub votes: votes::Binding,
+    pub publication: Option<Arc<ae_hyperchain::eoe::runtime::publication::DeferredPort>>,
     pub group: super::super::restart::workers::Group,
     pub resilience: Option<resilience::Source>,
     pub resilience_worker: Option<resilience::Worker>,
@@ -113,6 +114,7 @@ pub fn create<O: MapOrder + Clone + Send + Sync + 'static>(
     let external = External {
         pool: producer.pool_binding(),
         votes: producer.vote_binding(),
+        publication: producer.publication_gate(),
         group: producer.worker_group(),
         resilience,
         resilience_worker,

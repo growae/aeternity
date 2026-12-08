@@ -397,6 +397,21 @@ impl Client {
     pub fn admit_batch(&self, admissions: Vec<Admission>) -> Result<Vec<PushOutcome>, Error> {
         self.hub.commit(Some(self), admissions, None)
     }
+    // Managed caller validation completed after queue admission. Commit this
+    // exact token once against this captured pool generation; never redirect.
+    pub fn admit_prepared(
+        &self,
+        admission: hc_votes::admission::Validated,
+    ) -> Result<PushOutcome, Error> {
+        if admission.network() != self.hub.network() {
+            return Err(Error::Configuration);
+        }
+        Ok(self
+            .hub
+            .commit_inputs(Some(self), vec![AdmissionInput::Prepared(admission)], None)?
+            .pop()
+            .expect("one admission"))
+    }
     pub(super) fn snapshot(&self) -> Result<(VotePool, hc_votes::Limits), Error> {
         let state = self.hub.state();
         if state.closed {
@@ -421,6 +436,13 @@ impl Delivery {
         Arc::ptr_eq(&self.identity, &input.0.recipient)
     }
 }
+// Transient input to one synchronous commit. Keep the owned values inline;
+// boxing would add a per-admission allocation to the reviewed transaction path.
+#[allow(clippy::large_enum_variant)]
+enum AdmissionInput {
+    Immediate(Admission),
+    Prepared(hc_votes::admission::Validated),
+}
 impl Hub {
     // Publication and the inner-worker generation change share one boundary.
     // Pre-exception votes target the old children; later input targets the new
@@ -429,6 +451,21 @@ impl Hub {
         &self,
         client: Option<&Client>,
         admissions: Vec<Admission>,
+        delivery: Option<(&Delivery, [u64; 2])>,
+    ) -> Result<Vec<PushOutcome>, Error> {
+        self.commit_inputs(
+            client,
+            admissions
+                .into_iter()
+                .map(AdmissionInput::Immediate)
+                .collect(),
+            delivery,
+        )
+    }
+    fn commit_inputs(
+        &self,
+        client: Option<&Client>,
+        admissions: Vec<AdmissionInput>,
         delivery: Option<(&Delivery, [u64; 2])>,
     ) -> Result<Vec<PushOutcome>, Error> {
         let mut state = self.state();
@@ -476,28 +513,38 @@ impl Hub {
         let mut inputs = Vec::with_capacity(count);
         for admission in admissions {
             let (votes, limits) = staged.as_mut().expect("staged pool");
-            let result = votes
-                .push(
-                    &admission.signed,
-                    admission.event,
-                    &hc_votes::Admission {
-                        network: &self.0.network,
-                        protocol: admission.protocol,
-                        consensus: admission.consensus,
-                        limits: *limits,
-                    },
-                    |_| false,
-                )
-                .map_err(Error::Admission)?;
-            let bytes = admission
-                .signed
+            let (result, signed, event) = match admission {
+                AdmissionInput::Immediate(admission) => {
+                    let result = votes
+                        .push(
+                            &admission.signed,
+                            admission.event,
+                            &hc_votes::Admission {
+                                network: &self.0.network,
+                                protocol: admission.protocol,
+                                consensus: admission.consensus,
+                                limits: *limits,
+                            },
+                            |_| false,
+                        )
+                        .map_err(Error::Admission)?;
+                    (result, admission.signed, admission.event)
+                }
+                AdmissionInput::Prepared(admission) => {
+                    let (result, signed, event) = votes
+                        .push_validated(admission, *limits)
+                        .map_err(Error::Admission)?;
+                    (result, Arc::unwrap_or_clone(signed), event)
+                }
+            };
+            let bytes = signed
                 .encode()
                 .len()
                 .checked_add(128)
                 .ok_or(Error::ResourceLimit)?;
             let publication = Publication(Arc::new(Published {
-                signed: admission.signed,
-                event: admission.event,
+                signed,
+                event,
                 _charge: self.0.publications.reserve(bytes)?,
             }));
             if let Some(subscriber) = &state.subscriber {

@@ -6,6 +6,8 @@ use ae_tx::{HcVote, SignedTransaction, Transaction, TransactionKind, Transaction
 use ae_types::{Hash256, Unsigned};
 use std::collections::BTreeMap;
 
+pub mod admission;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Event {
     Created,
@@ -127,30 +129,43 @@ impl VotePool {
         admission: &Admission<'_>,
         gossip_contains: impl FnOnce(Hash256) -> bool,
     ) -> Result<PushOutcome, Error> {
-        let tx = signed.transaction().view();
         let limits = admission.limits;
         let (hash, encoded_bytes) = encoded(signed, limits)?;
         if gossip_contains(hash) {
             return Ok(PushOutcome::Cached);
         }
-        if tx.kind() != TransactionKind::HcVote {
-            return Err(Error::OnlyHcVoteAllowed);
-        }
-        let TransactionLeaf::HcVote(vote) = tx.leaf() else {
-            unreachable!("plain vote kind")
+        let vote = validate_vote(signed, admission)?;
+        self.insert_vote(vote, hash, encoded_bytes, event, limits)
+    }
+    // This token proves the post-grant validation already completed. Consume
+    // it once; current pool bookkeeping remains serialized by its owner.
+    pub fn push_validated(
+        &mut self,
+        validated: admission::Validated,
+        limits: Limits,
+    ) -> Result<
+        (
+            PushOutcome,
+            std::sync::Arc<SignedTransaction<Transaction>>,
+            Event,
+        ),
+        Error,
+    > {
+        let (signed, hash, encoded_bytes, event) = validated.into_parts();
+        let TransactionLeaf::HcVote(vote) = signed.transaction().view().leaf() else {
+            unreachable!("opaque validated plain vote")
         };
-        if !vote.valid_at_consensus(admission.consensus) {
-            return Err(Error::InvalidAtProtocol);
-        }
-        transactions::verify(
-            tx,
-            signed.signatures(),
-            admission.network,
-            admission.protocol,
-            false,
-            limits.signatures,
-        )
-        .map_err(Error::Signature)?;
+        let result = self.insert_vote(vote, hash, encoded_bytes, event, limits)?;
+        Ok((result, signed, event))
+    }
+    fn insert_vote(
+        &mut self,
+        vote: &HcVote,
+        hash: Hash256,
+        encoded_bytes: usize,
+        event: Event,
+        limits: Limits,
+    ) -> Result<PushOutcome, Error> {
         let inserted = !self.votes.contains_key(&hash);
         if inserted {
             let bytes = self
@@ -179,6 +194,34 @@ impl VotePool {
             event,
         })
     }
+}
+
+// Shared by the immediate API and managed post-grant preflight. A validated
+// token captures this decision; mutation/rebase never reruns these checks.
+fn validate_vote<'a>(
+    signed: &'a SignedTransaction<Transaction>,
+    admission: &Admission<'_>,
+) -> Result<&'a HcVote, Error> {
+    let tx = signed.transaction().view();
+    if tx.kind() != TransactionKind::HcVote {
+        return Err(Error::OnlyHcVoteAllowed);
+    }
+    let TransactionLeaf::HcVote(vote) = tx.leaf() else {
+        unreachable!("plain vote kind")
+    };
+    if !vote.valid_at_consensus(admission.consensus) {
+        return Err(Error::InvalidAtProtocol);
+    }
+    transactions::verify(
+        tx,
+        signed.signatures(),
+        admission.network,
+        admission.protocol,
+        false,
+        admission.limits.signatures,
+    )
+    .map_err(Error::Signature)?;
+    Ok(vote)
 }
 
 // Performs the same bounded hashing used by push, without reading selected

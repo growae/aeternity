@@ -274,6 +274,7 @@ impl<O: MapOrder + Clone + Send + Sync + 'static> Conductor<O> {
             |source, execution| {
                 super::targets::Live::new(&source, execution).map_err(Error::Source)
             },
+            None,
         )
     }
     // Explicit alternate provider for controlled networks and reference tests.
@@ -287,9 +288,43 @@ impl<O: MapOrder + Clone + Send + Sync + 'static> Conductor<O> {
         backend: Arc<impl Backend>,
         targets: impl cache::Targets,
     ) -> Result<Self, Error> {
-        Self::start_inner(database, execution, keys, config, backend, |_, _| {
-            Ok(targets)
-        })
+        Self::start_inner(
+            database,
+            execution,
+            keys,
+            config,
+            backend,
+            |_, _| Ok(targets),
+            None,
+        )
+    }
+    // Configured managed roots choose this before any EOE actor exists. The
+    // deferred port may await its queue owner, but never uses immediate publish.
+    pub fn start_managed(
+        database: Arc<Database>,
+        execution: repo::HyperchainConfig<O>,
+        keys: BTreeMap<AccountPublicKey, Ed25519SecretKey>,
+        config: Config,
+        backend: Arc<impl Backend>,
+        publication: Arc<eoe_runtime::publication::DeferredPort>,
+    ) -> Result<Self, Error> {
+        Self::start_inner(
+            database,
+            execution,
+            keys,
+            config,
+            backend,
+            |source, execution| {
+                super::targets::Live::new(&source, execution).map_err(Error::Source)
+            },
+            Some(publication),
+        )
+    }
+    pub fn publication_gate(&self) -> Option<Arc<eoe_runtime::publication::DeferredPort>> {
+        self.services
+            .owner
+            .as_ref()
+            .and_then(owner::Owner::publication_gate)
     }
     fn start_inner<T: cache::Targets>(
         database: Arc<Database>,
@@ -298,6 +333,7 @@ impl<O: MapOrder + Clone + Send + Sync + 'static> Conductor<O> {
         mut config: Config,
         backend: Arc<impl Backend>,
         targets: impl FnOnce(Arc<eoe::Source>, &repo::HyperchainConfig<O>) -> Result<T, Error>,
+        publication: Option<Arc<eoe_runtime::publication::DeferredPort>>,
     ) -> Result<Self, Error> {
         execution
             .validate_execution()
@@ -534,6 +570,7 @@ impl<O: MapOrder + Clone + Send + Sync + 'static> Conductor<O> {
             order,
             route.clone(),
             key_service,
+            publication,
         )
         .map_err(Error::Owner)?;
         pool.set_group(owner.worker_group());
