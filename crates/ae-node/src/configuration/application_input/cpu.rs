@@ -81,8 +81,8 @@ pub(super) fn selection(term: Option<&Term>) -> Result<(Sampling, Option<Levels>
         [only] if mempool(only) => Ok((Sampling::Mempool, None)),
         [only] => Ok((Sampling::Cpu, Some(cpu(only)?))),
         [first, second] if mempool(first) => Ok((Sampling::MempoolCpu, Some(cpu(second)?))),
-        // Native list order is observable. Do not reorder CPU-first declarations
-        // into the fixed mempool-first grouped owner or drop duplicate callbacks.
+        [first, second] if mempool(second) => Ok((Sampling::CpuMempool, Some(cpu(first)?))),
+        // Preserve declaration order without dropping or merging repeated callbacks.
         _ => Err(Error::Unsupported("jobs sampler order or callback profile")),
     }
 }

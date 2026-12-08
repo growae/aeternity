@@ -1,4 +1,4 @@
-//! Fixed local mempool + optional injected CPU collection, sharing one sampler
+//! Ordered local mempool + optional injected CPU collection, sharing one sampler
 //! worker, ticker and event queue. No host probe or application owner is created.
 use super::{Mempool, cpu, engine, engine::Callback};
 use crate::{
@@ -6,6 +6,14 @@ use crate::{
     scalar::{self, Bounds, History, Indicator, Thresholds},
 };
 use num_bigint::BigInt;
+
+/// Read order for the fixed built-in pair; report keys retain native term order.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Order {
+    #[default]
+    MempoolCpu,
+    CpuMempool,
+}
 
 pub struct Settings {
     pub mempool_thresholds: Thresholds,
@@ -165,32 +173,49 @@ impl cpu::Source for BoxedCpu {
     }
 }
 struct Group<S> {
+    order: Order,
     mempool: Mempool<S>,
     cpu: Option<cpu::Cpu<BoxedCpu>>,
     components: Components,
 }
-impl<S: super::Source> Callback for Group<S> {
-    type Value = Components;
-    type SampleError = SampleErrors;
-    type Report = Vec<(Indicator, BigInt)>;
-    fn sample(&mut self) -> Result<(), SampleErrors> {
-        // Preserve native callback order. A failed read/reduction must not skip
-        // its sibling; each reducer independently retains its successful history.
-        let mempool = self.mempool.sample();
-        self.components.mempool.sampled(&self.mempool, mempool);
-        let cpu = self.cpu.as_mut().map(|callback| {
+impl<S: super::Source> Group<S> {
+    fn sample_mempool(&mut self) -> Option<super::SampleError> {
+        let result = self.mempool.sample();
+        self.components.mempool.sampled(&self.mempool, result);
+        result.err()
+    }
+    fn sample_cpu(&mut self) -> Option<cpu::SampleError> {
+        self.cpu.as_mut().and_then(|callback| {
             let result = callback.sample();
             self.components
                 .cpu
                 .as_mut()
                 .unwrap()
                 .sampled(callback, result);
-            result
-        });
-        let errors = SampleErrors {
-            mempool: mempool.err(),
-            cpu: cpu.and_then(Result::err),
+            result.err()
+        })
+    }
+}
+impl<S: super::Source> Callback for Group<S> {
+    type Value = Components;
+    type SampleError = SampleErrors;
+    type Report = Vec<(Indicator, BigInt)>;
+    fn sample(&mut self) -> Result<(), SampleErrors> {
+        // A failed read/reduction must not skip its sibling; each reducer
+        // independently retains its successful history in declaration order.
+        let (mempool, cpu) = match self.order {
+            Order::MempoolCpu => {
+                let mempool = self.sample_mempool();
+                let cpu = self.sample_cpu();
+                (mempool, cpu)
+            }
+            Order::CpuMempool => {
+                let cpu = self.sample_cpu();
+                let mempool = self.sample_mempool();
+                (mempool, cpu)
+            }
         };
+        let errors = SampleErrors { mempool, cpu };
         if errors == SampleErrors::default() {
             Ok(())
         } else {
@@ -290,6 +315,26 @@ impl Owner {
         cpu_factory: Option<CpuFactory>,
         timing: super::Timing,
     ) -> Result<Self, Error> {
+        Self::with_timing_and_order(
+            mempool,
+            feedback,
+            settings,
+            cpu_factory,
+            timing,
+            Order::default(),
+        )
+    }
+    /// Select collection order without changing report ordering or task budgets.
+    /// Mempool initialization is pure; CPU still acquires/discards exactly once
+    /// before the shared worker starts. A missing CPU leaves mempool-only work.
+    pub fn with_timing_and_order(
+        mempool: impl super::Source,
+        feedback: feedback::Handle,
+        settings: Settings,
+        cpu_factory: Option<CpuFactory>,
+        timing: super::Timing,
+        order: Order,
+    ) -> Result<Self, Error> {
         if settings.cpu_levels.is_some() != cpu_factory.is_some() {
             return Err(Error::Configuration);
         }
@@ -306,6 +351,7 @@ impl Owner {
         };
         let cpu_enabled = cpu.is_some();
         let callback = Group {
+            order,
             mempool: Mempool {
                 source: mempool,
                 thresholds: prepared.thresholds,

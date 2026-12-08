@@ -54,6 +54,7 @@ impl Settings {
             Some(
                 ae_sync::tx_pool_feedback::Sampling::Cpu
                     | ae_sync::tx_pool_feedback::Sampling::MempoolCpu
+                    | ae_sync::tx_pool_feedback::Sampling::CpuMempool
             )
         ) {
             let cpu = cpu.ok_or(tx_pool_push::Error::Owner(
@@ -106,6 +107,7 @@ impl Settings {
             Some(
                 ae_sync::tx_pool_feedback::Sampling::Cpu
                     | ae_sync::tx_pool_feedback::Sampling::MempoolCpu
+                    | ae_sync::tx_pool_feedback::Sampling::CpuMempool
             )
         ) {
             self.configure_pool_push_regulator(resolved)?;

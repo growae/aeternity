@@ -49,10 +49,25 @@ fn operator_cpu_profiles_preserve_level_order_and_leave_acquisition_environment_
             (cpu::Number::Integer(100.into()), 3.into()),
         ]
     );
+    lab.write("sys.config", b"[{jobs,[{samplers,[{cpu,jobs_sampler_cpu,[{levels,[{80,1},{60,7}]}]},{<<\"mempool.size\">>,aec_sampler_tx_pool,[]}]}]}].");
+    let reversed = Snapshot::capture(
+        &[lab.0.join("sys.config")],
+        &lab.0,
+        &lab.0,
+        &BTreeMap::new(),
+    )
+    .unwrap();
+    assert_eq!(reversed.projection.sampling, Some(Sampling::CpuMempool));
+    assert_eq!(
+        reversed.projection.cpu_levels.unwrap(),
+        vec![
+            (cpu::Number::Integer(80.into()), 1.into()),
+            (cpu::Number::Integer(60.into()), 7.into()),
+        ]
+    );
     // Replacing a file does not mutate the captured raw declaration.
     assert_eq!(captured.projection.sampling, Some(Sampling::Cpu));
     for declaration in [
-        "[{cpu,jobs_sampler_cpu,[]},{<<\"mempool.size\">>,aec_sampler_tx_pool,[]}]",
         "[{cpu,jobs_sampler_cpu,[]},{cpu,jobs_sampler_cpu,[]}]",
         "[{alias,jobs_sampler_cpu,[]}]",
         "[{cpu,custom_cpu,[]}]",

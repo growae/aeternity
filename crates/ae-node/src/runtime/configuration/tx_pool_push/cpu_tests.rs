@@ -59,7 +59,7 @@ fn raw_cpu_levels_override_provider_levels_identically_in_preflight_and_all_pow_
         Settings::OnDemand(s) => s.config.workers.tx_pool_push.as_ref().unwrap().clone(),
         Settings::Hyperchain(s) => s.config.workers.tx_pool_push.as_ref().unwrap().clone(),
     };
-    for sampling in [Sampling::Cpu, Sampling::MempoolCpu] {
+    for sampling in [Sampling::Cpu, Sampling::MempoolCpu, Sampling::CpuMempool] {
         context.set_jobs_sampler_selection(sampling);
         let resolved = input.resolve(&context).unwrap();
         Settings::validate_cpu_sampler(&resolved, Some(&provider)).unwrap();

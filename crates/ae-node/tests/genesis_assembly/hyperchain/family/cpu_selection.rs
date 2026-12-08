@@ -5,7 +5,7 @@ use std::{collections::BTreeMap, sync::atomic::AtomicUsize};
 
 #[tokio::test]
 async fn operator_cpu_profiles_reach_hyperchain_with_one_provider_and_one_sampler_owner() {
-    for mixed in [false, true] {
+    for (mixed, cpu_first) in [(false, false), (true, false), (true, true)] {
         let parent = Parent::start();
         let lab = Hc::new(8, json!({"dev_mode":false,"offline_mode":true}), &parent);
         let (config, mut options) = application_inputs(&lab, false);
@@ -23,12 +23,17 @@ async fn operator_cpu_profiles_reach_hyperchain_with_one_provider_and_one_sample
                 }) as Box<dyn cpu::Source>)
             })
         }));
-        let prefix = if mixed {
+        let prefix = if mixed && !cpu_first {
             "{<<\"mempool.size\">>,aec_sampler_tx_pool,[]},"
         } else {
             ""
         };
-        let path = lab.temp.write("cpu.config", format!("[{{jobs,[{{samplers,[{prefix}{{cpu,jobs_sampler_cpu,[{{levels,[{{80,1}},{{60,7}}]}}]}}]}},{{sample_interval,30000}},{{sample_update_delay,0}}]}}]."));
+        let suffix = if cpu_first {
+            ",{<<\"mempool.size\">>,aec_sampler_tx_pool,[]}"
+        } else {
+            ""
+        };
+        let path = lab.temp.write("cpu.config", format!("[{{jobs,[{{samplers,[{prefix}{{cpu,jobs_sampler_cpu,[{{levels,[{{80,1}},{{60,7}}]}}]}}{suffix}]}},{{sample_interval,30000}},{{sample_update_delay,0}}]}}]."));
         let snapshot =
             Snapshot::capture(&[path], &lab.temp.0, &lab.temp.0, &BTreeMap::new()).unwrap();
         let mut context = lab.temp.context();

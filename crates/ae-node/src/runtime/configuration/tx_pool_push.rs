@@ -152,6 +152,7 @@ fn resolve_inner(
             config.sampling,
             ae_sync::tx_pool_feedback::Sampling::Cpu
                 | ae_sync::tx_pool_feedback::Sampling::MempoolCpu
+                | ae_sync::tx_pool_feedback::Sampling::CpuMempool
         ) && let Some(levels) = resolved.jobs_cpu_levels()
         {
             if levels.len() > bounds.entries

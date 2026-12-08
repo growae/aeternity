@@ -88,6 +88,8 @@ pub enum Sampling {
     Cpu,
     /// Ordered mempool then CPU collection in one shared sampler owner.
     MempoolCpu,
+    /// Ordered CPU then mempool collection in the same shared sampler owner.
+    CpuMempool,
     Disabled,
 }
 
@@ -231,7 +233,9 @@ impl Config {
         if self.sampling == Sampling::Cpu {
             return cpu::validate(self.cpu_settings()?).map_err(Error::Cpu);
         }
-        if self.sampling == Sampling::MempoolCpu && self.cpu.is_none() {
+        if matches!(self.sampling, Sampling::MempoolCpu | Sampling::CpuMempool)
+            && self.cpu.is_none()
+        {
             return Err(Error::CpuSourceUnavailable);
         }
         if self.cpu.is_some() {
@@ -336,18 +340,23 @@ impl Owner {
         }
         if matches!(
             self.config.sampling,
-            Sampling::Configured | Sampling::MempoolCpu
+            Sampling::Configured | Sampling::MempoolCpu | Sampling::CpuMempool
         ) && let Some(cpu) = &self.config.cpu
         {
             let settings = self.config.group_settings()?;
             let factory = cpu.factory.clone();
             self.group = Some(
-                group::Owner::with_timing(
+                group::Owner::with_timing_and_order(
                     CurrentPool(self.source.clone()),
                     self.queue.handle(),
                     settings,
                     Some(Box::new(move || factory())),
                     self.config.timing,
+                    if self.config.sampling == Sampling::CpuMempool {
+                        group::Order::CpuMempool
+                    } else {
+                        group::Order::MempoolCpu
+                    },
                 )
                 .map_err(Error::Group)?,
             );

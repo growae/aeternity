@@ -546,6 +546,7 @@ fn grouped_fixed_callbacks_match_accepted_native_report_projection() {
         cpus.push_front(0); // explicit initialization read is discarded
         let cpu_source = BoxedCpu(Box::new(move || reading(cpus.pop_front().unwrap())));
         let mut callback = Group {
+            order: Order::MempoolCpu,
             mempool: Mempool {
                 source: move || pool_size(pools.pop_front().unwrap()),
                 thresholds: prepared.thresholds,
@@ -617,4 +618,97 @@ fn grouped_fixed_callbacks_match_accepted_native_report_projection() {
         owner.finish().await.unwrap();
         gate.finish().await.unwrap();
     });
+}
+
+#[test]
+fn grouped_explicit_orders_preserve_sibling_failures_and_atomic_notifications() {
+    for (order, pass_order) in [
+        (Order::MempoolCpu, ["mempool", "cpu"]),
+        (Order::CpuMempool, ["cpu", "mempool"]),
+    ] {
+        runtime().block_on(async {
+            let gate = feedback::Owner::with_indicators(
+                Policy {
+                    counter: Some(5.into()),
+                    rate: None,
+                    max_size: Some(8.into()),
+                    max_time_ms: None,
+                },
+                Limits {
+                    active: 8,
+                    waiting: 8,
+                },
+                feedback::IndicatorSettings {
+                    counter_modifiers: vec![
+                        (Indicator::Cpu, 20.into()),
+                        (Indicator::Binary(sampler::KEY.to_vec()), 20.into()),
+                    ],
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+            let queue = gate.handle();
+            let (pool, factory, calls) = scripts(
+                vec![Err(sampler::SampleError::Read), pool_size(1)],
+                vec![reading(0), reading(90), Err(cpu::ReadError::Read)],
+            );
+            let owner = Owner::with_timing_and_order(
+                pool,
+                queue.clone(),
+                settings(true),
+                Some(factory),
+                sampler::Timing::new(10_000, 40).unwrap(),
+                order,
+            )
+            .unwrap();
+            let handle = owner.handle();
+            let mut reports = handle.subscribe().unwrap();
+            assert_eq!(*calls.lock().unwrap(), ["factory", "cpu"]);
+            for (pass, pool_level, capacity) in [(1, 0, 4), (2, 1, 3)] {
+                handle.trigger().unwrap();
+                until(&handle, |status| status.samples == pass).await;
+                assert_eq!(handle.status().reports, pass - 1);
+                assert_eq!(reports.try_recv().unwrap(), None);
+                tokio::time::advance(Duration::from_millis(41)).await;
+                until(&handle, |status| status.reports == pass).await;
+                assert_eq!(
+                    *reports.try_recv().unwrap().unwrap(),
+                    expected(1, pool_level)
+                );
+                assert_eq!(reports.try_recv().unwrap(), None);
+                let mut held = Vec::new();
+                for _ in 0..capacity {
+                    let mut ask = Box::pin(queue.ask());
+                    let Poll::Ready(Ok(lease)) = once(ask.as_mut()).await else {
+                        panic!("committed report must set the complete counter")
+                    };
+                    held.push(lease);
+                }
+                let mut next = Box::pin(queue.ask());
+                assert!(once(next.as_mut()).await.is_pending());
+                drop(next);
+                drop(held);
+            }
+            let mut expected_calls = vec!["factory", "cpu"];
+            expected_calls.extend(pass_order);
+            expected_calls.extend(pass_order);
+            assert_eq!(*calls.lock().unwrap(), expected_calls);
+            let status = handle.status();
+            assert_eq!(
+                (status.samples, status.successful, status.sample_errors),
+                (2, 0, 2)
+            );
+            assert_eq!(status.mempool.history_len, 1);
+            assert_eq!(status.cpu.as_ref().unwrap().history_len, 1);
+            assert_eq!(status.mempool.last_sample_error, None);
+            assert_eq!(
+                status.cpu.unwrap().last_sample_error,
+                Some(cpu::SampleError::Read(cpu::ReadError::Read))
+            );
+            owner.finish().await.unwrap();
+            assert!(handle.status().joined && !queue.status().closed);
+            assert_eq!(reports.recv().await, Err(sampler::Error::Closed));
+            gate.finish().await.unwrap();
+        });
+    }
 }
