@@ -1,5 +1,8 @@
-//! Explicit injected CPU reading types. No host acquisition or default owner.
+//! Explicit CPU reading types. Host acquisition is opt-in; no default owner.
 //! Bounded callback/history with a caller-owned feedback gate.
+pub mod counters;
+pub mod host;
+
 use super::engine;
 use crate::{
     feedback,

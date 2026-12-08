@@ -79,6 +79,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "ae-cpu-host"
+version = "0.1.0"
+dependencies = [
+ "libc",
+]
+
+[[package]]
 name = "ae-crypto"
 version = "0.1.0"
 dependencies = [
@@ -138,6 +145,7 @@ dependencies = [
 name = "ae-jobs"
 version = "0.1.0"
 dependencies = [
+ "ae-cpu-host",
  "num-bigint",
  "num-traits",
  "serde_json",
