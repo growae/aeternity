@@ -501,3 +501,239 @@ fn local_feedback_timeout_is_strict_and_queued_cancellation_returns_capacity() {
         owner.finish().await.unwrap();
     });
 }
+
+fn legacy_record_error_order_is_preserved() {
+    let bounded = Bounds {
+        entries: 1,
+        ..Bounds::default()
+    };
+    let rows = || vec![(b"cpu".to_vec(), 1.into()), (b"other".to_vec(), 2.into())];
+    let absent = Policy {
+        counter: None,
+        ..policy(1, Some(1))
+    };
+    let mut huge = policy(1, Some(1));
+    huge.counter = Some(BigInt::from(1) << 2048);
+    let mut oversized_preset = policy(1, Some(1));
+    oversized_preset.counter = Some(BigInt::from(1) << 4096);
+    let limit = Error::Scalar(scalar::Error::Limit);
+    let configuration = Error::Queue(crate::Error::Configuration);
+    let cases = [
+        (
+            absent.clone(),
+            Settings {
+                counter_modifiers: rows(),
+                bounds: bounded,
+                ..Default::default()
+            },
+            Some(configuration),
+        ),
+        (
+            policy(1, Some(1)),
+            Settings {
+                counter_modifiers: rows(),
+                bounds: bounded,
+                ..Default::default()
+            },
+            Some(limit),
+        ),
+        (
+            huge,
+            Settings {
+                rate_modifiers: rows(),
+                bounds: bounded,
+                ..Default::default()
+            },
+            Some(Error::Scalar(scalar::Error::Native(
+                scalar::NativeFault::Badarith,
+            ))),
+        ),
+        (
+            oversized_preset,
+            Settings {
+                rate_modifiers: rows(),
+                bounds: bounded,
+                ..Default::default()
+            },
+            Some(limit),
+        ),
+        (
+            absent.clone(),
+            Settings {
+                counter_modifiers: rows(),
+                rate_modifiers: rows(),
+                bounds: bounded,
+            },
+            Some(configuration),
+        ),
+        (
+            absent.clone(),
+            Settings {
+                counter_modifiers: rows(),
+                bounds: Bounds {
+                    entries: 0,
+                    ..bounded
+                },
+                ..Default::default()
+            },
+            Some(limit),
+        ),
+        (absent, Settings::default(), None),
+        (
+            policy(1, None),
+            Settings {
+                rate_modifiers: rows(),
+                bounds: bounded,
+                ..Default::default()
+            },
+            Some(configuration),
+        ),
+        (
+            policy(-1, Some(1)),
+            Settings {
+                rate_modifiers: rows(),
+                bounds: bounded,
+                ..Default::default()
+            },
+            Some(limit),
+        ),
+        (
+            policy(-1, Some(1)),
+            Settings::default(),
+            Some(Error::UnsupportedRate),
+        ),
+    ];
+    let typed = |settings: Settings| IndicatorSettings {
+        counter_modifiers: settings
+            .counter_modifiers
+            .into_iter()
+            .map(|(k, v)| (Indicator::Binary(k), v))
+            .collect(),
+        rate_modifiers: settings
+            .rate_modifiers
+            .into_iter()
+            .map(|(k, v)| (Indicator::Binary(k), v))
+            .collect(),
+        bounds: settings.bounds,
+    };
+    for (policy, settings, expected) in cases {
+        assert_eq!(Mode::new(&policy, settings.clone(), 1).err(), expected);
+        assert_eq!(
+            validate(policy.clone(), Limits::default(), settings.clone()).err(),
+            expected
+        );
+        assert_eq!(
+            validate_indicators(policy.clone(), Limits::default(), typed(settings.clone())).err(),
+            expected
+        );
+        // Constructor clock/runtime refusal still precedes policy preflight.
+        assert_eq!(
+            Owner::with_clock(
+                policy.clone(),
+                Limits::default(),
+                settings.clone(),
+                Instant::now(),
+                0
+            )
+            .err(),
+            Some(Error::Clock)
+        );
+        assert_eq!(
+            Owner::with_clock(
+                policy.clone(),
+                Limits::default(),
+                settings.clone(),
+                Instant::now(),
+                1
+            )
+            .err(),
+            Some(Error::Driver)
+        );
+        runtime().block_on(async {
+            let legacy = Owner::with_clock(
+                policy.clone(),
+                Limits::default(),
+                settings.clone(),
+                Instant::now(),
+                1,
+            );
+            assert_eq!(legacy.as_ref().err().copied(), expected);
+            if let Ok(owner) = legacy {
+                owner.finish().await.unwrap();
+            }
+            let typed_owner = Owner::with_indicator_clock(
+                policy,
+                Limits::default(),
+                typed(settings),
+                Instant::now(),
+                1,
+            );
+            assert_eq!(typed_owner.as_ref().err().copied(), expected);
+            if let Ok(owner) = typed_owner {
+                owner.finish().await.unwrap();
+            }
+        });
+    }
+}
+
+#[test]
+fn cpu_indicator_updates_are_explicit_and_legacy_binary_updates_stay_binary() {
+    legacy_record_error_order_is_preserved();
+    runtime().block_on(async {
+        let typed_owner = Owner::with_indicator_clock(
+            policy(2, None),
+            Limits {
+                active: 4,
+                waiting: 4,
+            },
+            IndicatorSettings {
+                counter_modifiers: vec![(Indicator::Cpu, 50.into())],
+                ..Default::default()
+            },
+            Instant::now(),
+            1_000_000_000,
+        )
+        .unwrap();
+        let handle = typed_owner.handle();
+        handle.set_local(b"cpu", &1.into()).unwrap();
+        handle.set_local(b"cpu.level", &1.into()).unwrap();
+        let a = handle.ask().await.unwrap();
+        let b = handle.ask().await.unwrap();
+        assert_eq!(handle.status().active, 2);
+        handle.set_indicator(&Indicator::Cpu, &1.into()).unwrap();
+        assert_eq!(
+            handle.status().active,
+            2,
+            "lowering the counter never revokes accepted leases"
+        );
+        let mut next = Box::pin(handle.ask());
+        assert!(once(next.as_mut()).await.is_pending());
+        drop(a);
+        assert!(once(next.as_mut()).await.is_pending());
+        drop(b);
+        let c = next.await.unwrap();
+        drop(c);
+        typed_owner.finish().await.unwrap();
+        let legacy = owner(
+            policy(2, None),
+            Settings {
+                counter_modifiers: vec![(b"cpu".to_vec(), 50.into())],
+                ..Default::default()
+            },
+        );
+        let handle = legacy.handle();
+        handle.set_indicator(&Indicator::Cpu, &1.into()).unwrap();
+        let a = handle.ask().await.unwrap();
+        let b = handle.ask().await.unwrap();
+        assert_eq!(handle.status().active, 2);
+        handle.set_local(b"cpu", &1.into()).unwrap();
+        let mut next = Box::pin(handle.ask());
+        assert!(once(next.as_mut()).await.is_pending());
+        drop(a);
+        assert!(once(next.as_mut()).await.is_pending());
+        drop(b);
+        let c = next.await.unwrap();
+        drop(c);
+        legacy.finish().await.unwrap();
+    });
+}

@@ -343,3 +343,80 @@ fn absent_zero_and_guard_faults_stay_distinct_without_queue_mutation() {
         Ok(Dispatch::Count(2.into()))
     );
 }
+
+#[test]
+fn cpu_atom_and_binary_indicators_keep_identity_order_and_bounds() {
+    let cpu = Indicator::Cpu;
+    let binary_cpu = Indicator::Binary(b"cpu".to_vec());
+    let binary_alias = Indicator::Binary(b"cpu.level".to_vec());
+    let mut modifiers = IndicatorModifiers::new(
+        100.into(),
+        vec![
+            (cpu.clone(), 10.into()),
+            (binary_cpu.clone(), 20.into()),
+            (binary_alias.clone(), 30.into()),
+            (cpu.clone(), 99.into()),
+        ],
+        Vec::new(),
+        Bounds::default(),
+    )
+    .unwrap();
+    for (key, expected) in [(&cpu, 90), (&binary_cpu, 70), (&binary_alias, 40)] {
+        modifiers.apply_indicator(key, &1.into()).unwrap();
+        assert_eq!(
+            modifiers.effective().unwrap().limit(),
+            &BigInt::from(expected)
+        );
+    }
+    assert_eq!(
+        modifiers.active(),
+        &[
+            (cpu.clone(), 10.into()),
+            (binary_cpu.clone(), 20.into()),
+            (binary_alias.clone(), 30.into())
+        ]
+    );
+    modifiers.apply_indicator(&cpu, &0.into()).unwrap();
+    assert_eq!(modifiers.effective().unwrap().limit(), &BigInt::from(50));
+    assert_eq!(
+        modifiers.active(),
+        &[(binary_cpu.clone(), 20.into()), (binary_alias, 30.into())]
+    );
+    assert!(
+        cpu < binary_cpu,
+        "native atoms precede binaries in record comparison"
+    );
+    let exact = Bounds {
+        entries: 1,
+        text_bytes: 3,
+        integer_bits: 8,
+    };
+    let mut tight =
+        IndicatorModifiers::new(5.into(), vec![(cpu.clone(), 15.into())], vec![], exact).unwrap();
+    tight.apply_indicator(&cpu, &2.into()).unwrap();
+    assert_eq!(tight.effective().unwrap().limit(), &BigInt::from(3));
+    let before = tight.active().to_vec();
+    assert_eq!(
+        tight.apply_indicator_correction(&Indicator::Binary(b"four".to_vec()), &1.into()),
+        Err(Error::Limit)
+    );
+    assert_eq!(tight.active(), before);
+    assert!(matches!(
+        IndicatorModifiers::new(
+            5.into(),
+            vec![(cpu, 15.into())],
+            vec![],
+            Bounds {
+                text_bytes: 2,
+                ..exact
+            }
+        ),
+        Err(Error::Limit)
+    ));
+    let mut binary: Modifiers = Modifiers::new(5.into(), vec![], vec![], exact).unwrap();
+    binary.apply_local(b"unknown-long-key", &1.into()).unwrap();
+    assert!(
+        binary.active().is_empty(),
+        "old unknown binary update remains a no-op"
+    );
+}

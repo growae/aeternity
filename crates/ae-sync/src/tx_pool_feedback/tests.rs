@@ -30,7 +30,7 @@ fn pure_owner_validation_requires_no_runtime_and_rejects_before_start() {
     config
         .feedback
         .rate_modifiers
-        .push((b"mempool.size".to_vec(), 1.into()));
+        .push((b"mempool.size".to_vec().into(), 1.into()));
     assert_eq!(
         config.validate(),
         Err(Error::Feedback(feedback::Error::Queue(
@@ -150,7 +150,7 @@ async fn fixed_sampler_changes_shared_gate_and_cancelled_finish_retains_all_join
     let binding = bindings::Admission::fixed(&node.db, node.client());
     let mut config = Config::default();
     config.policy.counter = Some(2.into());
-    config.feedback.counter_modifiers = vec![(b"mempool.size".to_vec(), 50.into())];
+    config.feedback.counter_modifiers = vec![(b"mempool.size".to_vec().into(), 50.into())];
     config.thresholds = vec![(0.into(), 1.into())];
     tokio::time::pause();
     let mut owner = Owner::new(binding, config).unwrap();
@@ -202,4 +202,49 @@ async fn fixed_sampler_changes_shared_gate_and_cancelled_finish_retains_all_join
     );
     assert!(owner.status().sampler.unwrap().joined);
     tokio::time::resume();
+}
+
+#[tokio::test]
+async fn cpu_only_configuration_stays_inert_under_the_default_mempool_sampler() {
+    let node = Node::new();
+    let binding = bindings::Admission::fixed(&node.db, node.client());
+    let config = Config {
+        policy: jobs::Policy {
+            counter: Some(2.into()),
+            ..Config::default().policy
+        },
+        feedback: feedback::IndicatorSettings {
+            counter_modifiers: vec![(jobs::scalar::Indicator::Cpu, 50.into())],
+            ..Default::default()
+        },
+        thresholds: vec![(0.into(), 1.into())],
+        ..Config::default()
+    };
+    let mut owner = Owner::new(binding, config).unwrap();
+    owner.start().unwrap();
+    owner.sampler.as_ref().unwrap().handle().trigger().unwrap();
+    spin(|| owner.status().sampler.as_ref().unwrap().reports == 1).await;
+    let status = owner.status().sampler.unwrap();
+    assert_eq!(
+        (status.samples, status.successful, status.history_len),
+        (1, 1, 1)
+    );
+    assert_eq!(status.latest, Some(0.into()));
+    assert_eq!(status.level, 1.into());
+    let queue = owner.handle();
+    let a = queue.ask().await.unwrap();
+    let b = queue.ask().await.unwrap();
+    assert_eq!(
+        queue.status().active,
+        2,
+        "mempool report never becomes an atom cpu update"
+    );
+    owner.stop_sampling().await.unwrap();
+    let mut finish = Box::pin(owner.finish());
+    assert!(once(finish.as_mut()).await.is_pending());
+    drop(a);
+    drop(b);
+    finish.await.unwrap();
+    assert!(owner.status().sampler.unwrap().joined);
+    assert!(queue.status().closed);
 }

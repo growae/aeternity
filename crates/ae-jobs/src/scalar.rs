@@ -18,6 +18,46 @@ pub enum Error {
     Native(NativeFault),
 }
 
+/// Native atom `cpu` is distinct from every binary indicator, including `cpu`.
+/// Variant order preserves Erlang atom-before-binary ordering in active records.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Indicator {
+    Cpu,
+    Binary(Vec<u8>),
+}
+impl From<Vec<u8>> for Indicator {
+    fn from(value: Vec<u8>) -> Self {
+        Self::Binary(value)
+    }
+}
+impl Indicator {
+    pub fn text_len(&self) -> usize {
+        match self {
+            Self::Cpu => 3,
+            Self::Binary(value) => value.len(),
+        }
+    }
+}
+mod sealed {
+    pub trait Key {}
+    impl Key for Vec<u8> {}
+    impl Key for super::Indicator {}
+}
+/// The two supported owned key domains. External implementations are sealed.
+pub trait ModifierKey: sealed::Key + Clone + Eq {
+    fn text_len(&self) -> usize;
+}
+impl ModifierKey for Vec<u8> {
+    fn text_len(&self) -> usize {
+        self.len()
+    }
+}
+impl ModifierKey for Indicator {
+    fn text_len(&self) -> usize {
+        Indicator::text_len(self)
+    }
+}
+
 /// Local scalar-input allowances, independent of operational queue limits.
 /// These bound retained input and arithmetic work, not physical heap usage.
 #[derive(Clone, Copy, Debug)]
@@ -43,13 +83,13 @@ impl Bounds {
             Ok(())
         }
     }
-    fn pairs(self, pairs: &[(Vec<u8>, BigInt)]) -> Result<(), Error> {
+    pub(crate) fn pairs<K: ModifierKey>(self, pairs: &[(K, BigInt)]) -> Result<(), Error> {
         if pairs.len() > self.entries {
             return Err(Error::Limit);
         }
         let mut bytes = 0usize;
         for (key, value) in pairs {
-            bytes = bytes.checked_add(key.len()).ok_or(Error::Limit)?;
+            bytes = bytes.checked_add(key.text_len()).ok_or(Error::Limit)?;
             if bytes > self.text_bytes {
                 return Err(Error::Limit);
             }
@@ -189,17 +229,19 @@ impl History {
 /// Only the integer local weight form is represented. Remote averages/maxima
 /// and arbitrary modifier callbacks require separate integration and evidence.
 #[derive(Debug)]
-pub struct Modifiers {
+pub struct KeyedModifiers<K> {
     preset: BigInt,
-    configured: Vec<(Vec<u8>, BigInt)>,
-    active: Vec<(Vec<u8>, BigInt)>,
+    configured: Vec<(K, BigInt)>,
+    active: Vec<(K, BigInt)>,
     bounds: Bounds,
 }
-impl Modifiers {
+pub type Modifiers = KeyedModifiers<Vec<u8>>;
+pub type IndicatorModifiers = KeyedModifiers<Indicator>;
+impl<K: ModifierKey> KeyedModifiers<K> {
     pub fn new(
         preset: BigInt,
-        configured: Vec<(Vec<u8>, BigInt)>,
-        active: Vec<(Vec<u8>, BigInt)>,
+        configured: Vec<(K, BigInt)>,
+        active: Vec<(K, BigInt)>,
         bounds: Bounds,
     ) -> Result<Self, Error> {
         bounds.number(&preset)?;
@@ -212,40 +254,73 @@ impl Modifiers {
             bounds,
         })
     }
+    // Consuming, internal conversion after the caller has validated this record
+    // and evaluated its arithmetic in its original key domain. No key is coerced.
+    pub(crate) fn into_indicators(self) -> IndicatorModifiers
+    where
+        K: Into<Indicator>,
+    {
+        IndicatorModifiers {
+            preset: self.preset,
+            configured: self
+                .configured
+                .into_iter()
+                .map(|(k, v)| (k.into(), v))
+                .collect(),
+            active: self
+                .active
+                .into_iter()
+                .map(|(k, v)| (k.into(), v))
+                .collect(),
+            bounds: self.bounds,
+        }
+    }
     pub fn preset(&self) -> &BigInt {
         &self.preset
     }
-    pub fn configured(&self) -> &[(Vec<u8>, BigInt)] {
+    pub fn configured(&self) -> &[(K, BigInt)] {
         &self.configured
     }
-    pub fn active(&self) -> &[(Vec<u8>, BigInt)] {
+    pub fn active(&self) -> &[(K, BigInt)] {
         &self.active
     }
-    pub fn apply_local(&mut self, key: &[u8], level: &BigInt) -> Result<(), Error> {
+    fn apply_local_by(
+        &mut self,
+        text_len: usize,
+        matches: impl Fn(&K) -> bool,
+        owned: impl FnOnce() -> K,
+        level: &BigInt,
+    ) -> Result<(), Error> {
         self.bounds.number(level)?;
-        let Some((_, weight)) = self.configured.iter().find(|(k, _)| k == key) else {
+        let Some((_, weight)) = self.configured.iter().find(|(key, _)| matches(key)) else {
             return Ok(());
         };
         let correction = level * weight;
-        self.apply_correction(key, &correction)
+        self.apply_correction_by(text_len, matches, owned, &correction)
     }
-    /// Native keydelete/keystore affect the first match and retain list order.
-    /// All local admission checks precede mutation.
-    pub fn apply_correction(&mut self, key: &[u8], correction: &BigInt) -> Result<(), Error> {
+    // Native keydelete/keystore affect the first match and retain list order.
+    // Check all allowances before cloning a new key or mutating the active list.
+    fn apply_correction_by(
+        &mut self,
+        text_len: usize,
+        matches: impl Fn(&K) -> bool,
+        owned: impl FnOnce() -> K,
+        correction: &BigInt,
+    ) -> Result<(), Error> {
         self.bounds.number(correction)?;
-        if key.len() > self.bounds.text_bytes {
+        if text_len > self.bounds.text_bytes {
             return Err(Error::Limit);
         }
-        let index = self.active.iter().position(|(k, _)| k == key);
+        let index = self.active.iter().position(|(key, _)| matches(key));
         if correction.is_zero() {
             if let Some(i) = index {
                 self.active.remove(i);
             }
             return Ok(());
         }
-        let old_bytes: usize = self.active.iter().map(|(k, _)| k.len()).sum();
+        let old_bytes: usize = self.active.iter().map(|(key, _)| key.text_len()).sum();
         let bytes = old_bytes
-            .checked_add(if index.is_none() { key.len() } else { 0 })
+            .checked_add(if index.is_none() { text_len } else { 0 })
             .ok_or(Error::Limit)?;
         if bytes > self.bounds.text_bytes
             || (index.is_none() && self.active.len() == self.bounds.entries)
@@ -255,7 +330,7 @@ impl Modifiers {
         if let Some(i) = index {
             self.active[i].1 = correction.clone();
         } else {
-            self.active.push((key.to_vec(), correction.clone()));
+            self.active.push((owned(), correction.clone()));
         }
         Ok(())
     }
@@ -328,6 +403,40 @@ pub fn dispatch(
     let count = BigInt::from_f64(n).ok_or(Error::Native(NativeFault::Badarith))?;
     bounds.number(&count)?;
     Ok(Dispatch::Count(count))
+}
+
+impl Modifiers {
+    pub fn apply_local(&mut self, key: &[u8], level: &BigInt) -> Result<(), Error> {
+        self.apply_local_by(key.len(), |k| k.as_slice() == key, || key.to_vec(), level)
+    }
+    pub fn apply_correction(&mut self, key: &[u8], correction: &BigInt) -> Result<(), Error> {
+        self.apply_correction_by(
+            key.len(),
+            |k| k.as_slice() == key,
+            || key.to_vec(),
+            correction,
+        )
+    }
+}
+impl IndicatorModifiers {
+    pub fn apply_binary(&mut self, key: &[u8], level: &BigInt) -> Result<(), Error> {
+        self.apply_local_by(
+            key.len(),
+            |k| matches!(k, Indicator::Binary(value) if value.as_slice() == key),
+            || Indicator::Binary(key.to_vec()),
+            level,
+        )
+    }
+    pub fn apply_indicator(&mut self, key: &Indicator, level: &BigInt) -> Result<(), Error> {
+        self.apply_local_by(key.text_len(), |k| k == key, || key.clone(), level)
+    }
+    pub fn apply_indicator_correction(
+        &mut self,
+        key: &Indicator,
+        correction: &BigInt,
+    ) -> Result<(), Error> {
+        self.apply_correction_by(key.text_len(), |k| k == key, || key.clone(), correction)
+    }
 }
 
 #[cfg(test)]

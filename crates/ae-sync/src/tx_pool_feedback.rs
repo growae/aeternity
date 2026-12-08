@@ -12,7 +12,7 @@ use num_bigint::BigInt;
 pub struct Config {
     pub policy: jobs::Policy,
     pub limits: jobs::Limits,
-    pub feedback: feedback::Settings,
+    pub feedback: feedback::IndicatorSettings,
     pub thresholds: Vec<(BigInt, BigInt)>,
     pub pending_samples: usize,
 }
@@ -26,8 +26,8 @@ impl Default for Config {
                 max_time_ms: None,
             },
             limits: Default::default(),
-            feedback: feedback::Settings {
-                counter_modifiers: vec![(b"mempool.size".to_vec(), 15.into())],
+            feedback: feedback::IndicatorSettings {
+                counter_modifiers: vec![(b"mempool.size".to_vec().into(), 15.into())],
                 ..Default::default()
             },
             thresholds: (1..=4).map(|n| ((n * 1000).into(), n.into())).collect(),
@@ -73,7 +73,7 @@ impl Config {
             }
             let mut bytes = 0usize;
             for (key, value) in list {
-                bytes = bytes.checked_add(key.len()).ok_or_else(limit)?;
+                bytes = bytes.checked_add(key.text_len()).ok_or_else(limit)?;
                 if bytes > bounds.text_bytes || value.bits() > bounds.integer_bits {
                     return Err(limit());
                 }
@@ -109,7 +109,7 @@ impl Config {
     }
     pub fn validate(&self) -> Result<(), Error> {
         self.bounded()?;
-        feedback::validate(self.policy.clone(), self.limits, self.feedback.clone())
+        feedback::validate_indicators(self.policy.clone(), self.limits, self.feedback.clone())
             .map_err(Error::Feedback)?;
         sampler::validate(self.sampler()?).map_err(Error::Sampler)
     }
@@ -147,7 +147,7 @@ pub(crate) struct Owner {
 impl Owner {
     pub(crate) fn new(source: bindings::Admission, config: Config) -> Result<Self, Error> {
         config.validate()?;
-        let queue = feedback::Owner::new(
+        let queue = feedback::Owner::with_indicators(
             config.policy.clone(),
             config.limits,
             config.feedback.clone(),

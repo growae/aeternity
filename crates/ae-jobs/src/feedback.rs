@@ -3,7 +3,9 @@
 use super::{
     ACTIVE, CLOSED, EXPIRED, Entry, Lease, Limits, Policy, Shared, State, Status, WAITING,
 };
-use crate::scalar::{self, Bounds, Dispatch, EffectiveRate, Modifiers};
+use crate::scalar::{
+    self, Bounds, Dispatch, EffectiveRate, Indicator, IndicatorModifiers, ModifierKey,
+};
 use num_bigint::{BigInt, Sign};
 use num_traits::ToPrimitive;
 use std::{
@@ -35,37 +37,70 @@ impl From<scalar::Error> for Error {
     }
 }
 
-#[derive(Clone, Debug, Default)]
-pub struct Settings {
-    pub counter_modifiers: Vec<(Vec<u8>, BigInt)>,
-    pub rate_modifiers: Vec<(Vec<u8>, BigInt)>,
+#[derive(Clone, Debug)]
+pub struct KeyedSettings<K> {
+    pub counter_modifiers: Vec<(K, BigInt)>,
+    pub rate_modifiers: Vec<(K, BigInt)>,
     pub bounds: Bounds,
 }
+impl<K> Default for KeyedSettings<K> {
+    fn default() -> Self {
+        Self {
+            counter_modifiers: Vec::new(),
+            rate_modifiers: Vec::new(),
+            bounds: Bounds::default(),
+        }
+    }
+}
+pub type Settings = KeyedSettings<Vec<u8>>;
+pub type IndicatorSettings = KeyedSettings<Indicator>;
+fn validate_bounds(bounds: Bounds) -> Result<(), Error> {
+    let maximum = Bounds::default();
+    if bounds.entries == 0
+        || bounds.entries > maximum.entries
+        || bounds.text_bytes == 0
+        || bounds.text_bytes > maximum.text_bytes
+        || bounds.integer_bits == 0
+        || bounds.integer_bits > maximum.integer_bits
+    {
+        return Err(scalar::Error::Limit.into());
+    }
+    Ok(())
+}
+#[derive(Clone, Copy)]
+enum Input<'a> {
+    Binary(&'a [u8]),
+    Indicator(&'a Indicator),
+}
 struct Record {
-    modifiers: Modifiers,
+    modifiers: IndicatorModifiers,
     effective: EffectiveRate,
 }
 impl Record {
-    fn new(
+    fn new<K: ModifierKey + Into<Indicator>>(
         preset: BigInt,
-        configured: Vec<(Vec<u8>, BigInt)>,
+        configured: Vec<(K, BigInt)>,
         bounds: Bounds,
     ) -> Result<Self, Error> {
-        let modifiers = Modifiers::new(preset, configured, Vec::new(), bounds)?;
+        let modifiers = scalar::KeyedModifiers::new(preset, configured, Vec::new(), bounds)?;
         let effective = modifiers.effective()?;
+        let modifiers = modifiers.into_indicators();
         Ok(Self {
             modifiers,
             effective,
         })
     }
-    fn updated(&self, key: &[u8], level: &BigInt, bounds: Bounds) -> Result<Self, Error> {
-        let mut modifiers = Modifiers::new(
+    fn updated(&self, key: Input<'_>, level: &BigInt, bounds: Bounds) -> Result<Self, Error> {
+        let mut modifiers = IndicatorModifiers::new(
             self.modifiers.preset().clone(),
             self.modifiers.configured().to_vec(),
             self.modifiers.active().to_vec(),
             bounds,
         )?;
-        modifiers.apply_local(key, level)?;
+        match key {
+            Input::Binary(key) => modifiers.apply_binary(key, level)?,
+            Input::Indicator(key) => modifiers.apply_indicator(key, level)?,
+        }
         let effective = modifiers.effective()?;
         Ok(Self {
             modifiers,
@@ -73,7 +108,7 @@ impl Record {
         })
     }
     fn cmp(&self, other: &Self) -> Comparison {
-        // All other #rate fields are fixed for this local integer-key mode.
+        // All other #rate fields are fixed for these local integer-weight records.
         // Equal limits can still increase the record's active-modifier list.
         self.effective
             .limit()
@@ -100,9 +135,9 @@ pub(super) struct Mode {
     arrivals: usize,
     failure: Option<Error>,
 }
-fn record(
+fn record<K: ModifierKey + Into<Indicator>>(
     preset: Option<BigInt>,
-    configured: Vec<(Vec<u8>, BigInt)>,
+    configured: Vec<(K, BigInt)>,
     bounds: Bounds,
 ) -> Result<Option<Record>, Error> {
     match preset {
@@ -112,18 +147,17 @@ fn record(
     }
 }
 impl Mode {
+    #[cfg(test)]
     fn new(policy: &Policy, settings: Settings, origin: u64) -> Result<Self, Error> {
-        let maximum = Bounds::default();
+        Self::new_keyed(policy, settings, origin)
+    }
+    fn new_keyed<K: ModifierKey + Into<Indicator>>(
+        policy: &Policy,
+        settings: KeyedSettings<K>,
+        origin: u64,
+    ) -> Result<Self, Error> {
         let bounds = settings.bounds;
-        if bounds.entries == 0
-            || bounds.entries > maximum.entries
-            || bounds.text_bytes == 0
-            || bounds.text_bytes > maximum.text_bytes
-            || bounds.integer_bits == 0
-            || bounds.integer_bits > maximum.integer_bits
-        {
-            return Err(scalar::Error::Limit.into());
-        }
+        validate_bounds(bounds)?;
         let counter = record(policy.counter.clone(), settings.counter_modifiers, bounds)?;
         let rate = record(policy.rate.clone(), settings.rate_modifiers, bounds)?;
         // Negative live rates need the native process-fault contract. The pure
@@ -162,6 +196,12 @@ impl Mode {
         self.origin.checked_add(elapsed).ok_or(Error::Clock)
     }
     fn update(&mut self, key: &[u8], level: &BigInt) -> Result<(), Error> {
+        self.update_input(Input::Binary(key), level)
+    }
+    fn update_indicator(&mut self, key: &Indicator, level: &BigInt) -> Result<(), Error> {
+        self.update_input(Input::Indicator(key), level)
+    }
+    fn update_input(&mut self, key: Input<'_>, level: &BigInt) -> Result<(), Error> {
         let counter = self
             .counter
             .as_ref()
@@ -357,7 +397,15 @@ fn prepare(
     settings: Settings,
     origin: u64,
 ) -> Result<(super::Owner, Mode), Error> {
-    let mode = Mode::new(&policy, settings, origin)?;
+    prepare_keyed(policy, limits, settings, origin)
+}
+fn prepare_keyed<K: ModifierKey + Into<Indicator>>(
+    policy: Policy,
+    limits: Limits,
+    settings: KeyedSettings<K>,
+    origin: u64,
+) -> Result<(super::Owner, Mode), Error> {
+    let mode = Mode::new_keyed(&policy, settings, origin)?;
     let mut storage = policy;
     storage.rate = None;
     Ok((super::Owner::new(storage, limits)?, mode))
@@ -366,10 +414,25 @@ pub fn validate(policy: Policy, limits: Limits, settings: Settings) -> Result<()
     // Nonzero sentinel skips the native wall-clock origin and spawning.
     prepare(policy, limits, settings, 1).map(|_| ())
 }
+pub fn validate_indicators(
+    policy: Policy,
+    limits: Limits,
+    settings: IndicatorSettings,
+) -> Result<(), Error> {
+    prepare_keyed(policy, limits, settings, 1).map(|_| ())
+}
 impl Owner {
     pub fn new(policy: Policy, limits: Limits, settings: Settings) -> Result<Self, Error> {
         let (epoch, origin) = clock_sample()?;
         Self::with_clock(policy, limits, settings, epoch, origin)
+    }
+    pub fn with_indicators(
+        policy: Policy,
+        limits: Limits,
+        settings: IndicatorSettings,
+    ) -> Result<Self, Error> {
+        let (epoch, origin) = clock_sample()?;
+        Self::with_indicator_clock(policy, limits, settings, epoch, origin)
     }
     fn with_clock(
         policy: Policy,
@@ -378,11 +441,29 @@ impl Owner {
         epoch: Instant,
         origin: u64,
     ) -> Result<Self, Error> {
+        Self::start(policy, limits, epoch, origin, settings)
+    }
+    fn with_indicator_clock(
+        policy: Policy,
+        limits: Limits,
+        settings: IndicatorSettings,
+        epoch: Instant,
+        origin: u64,
+    ) -> Result<Self, Error> {
+        Self::start(policy, limits, epoch, origin, settings)
+    }
+    fn start<K: ModifierKey + Into<Indicator>>(
+        policy: Policy,
+        limits: Limits,
+        epoch: Instant,
+        origin: u64,
+        settings: KeyedSettings<K>,
+    ) -> Result<Self, Error> {
         if origin == 0 {
             return Err(Error::Clock);
         }
         let runtime = tokio::runtime::Handle::try_current().map_err(|_| Error::Driver)?;
-        let (mut owner, mode) = prepare(policy, limits, settings, origin)?;
+        let (mut owner, mode) = prepare_keyed(policy, limits, settings, origin)?;
         let shared = Arc::get_mut(&mut owner.0).ok_or(Error::Driver)?;
         shared.epoch = epoch;
         shared.feedback = Some(Mutex::new(mode));
@@ -426,6 +507,12 @@ impl Handle {
         super::Handle(self.0.clone()).status()
     }
     pub fn set_local(&self, key: &[u8], level: &BigInt) -> Result<(), Error> {
+        self.set(|mode| mode.update(key, level))
+    }
+    pub fn set_indicator(&self, key: &Indicator, level: &BigInt) -> Result<(), Error> {
+        self.set(|mode| mode.update_indicator(key, level))
+    }
+    fn set(&self, update: impl FnOnce(&mut Mode) -> Result<(), Error>) -> Result<(), Error> {
         let state = self.0.state.lock().unwrap_or_else(|e| e.into_inner());
         let mut mode = self
             .0
@@ -440,7 +527,7 @@ impl Handle {
         if state.closed {
             return Err(crate::Error::Closed.into());
         }
-        mode.update(key, level)?;
+        update(&mut mode)?;
         self.0.changed();
         Ok(())
     }

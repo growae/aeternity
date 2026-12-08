@@ -5,7 +5,7 @@ use crate::{
 use ae_sync::{
     jobs::{
         self,
-        scalar::{Bounds, Thresholds},
+        scalar::{Bounds, Indicator, Thresholds},
     },
     tx_pool_feedback::Config,
 };
@@ -52,7 +52,7 @@ fn integer(input: &[u8]) -> Option<BigInt> {
         .then(|| BigInt::parse_bytes(input, 10))
         .flatten()
 }
-fn modifiers(input: &str, bounds: Bounds) -> Result<Vec<(Vec<u8>, BigInt)>, Error> {
+fn modifiers(input: &str, bounds: Bounds) -> Result<Vec<(Indicator, BigInt)>, Error> {
     if input.len() > bounds.text_bytes {
         return Err(Error::Limit);
     }
@@ -70,15 +70,20 @@ fn modifiers(input: &str, bounds: Bounds) -> Result<Vec<(Vec<u8>, BigInt)>, Erro
         if value.sign() == Sign::Minus {
             return Err(Error::Configuration);
         }
-        // Native modifier_name has no integer clause. Its cpu alias needs the
-        // separate CPU sampler/atom-key domain; this owner publishes mempool only.
-        if integer(key).is_some() || *key == b"cpu.level" {
+        // Native modifier_name has no integer clause. Only this exact alias
+        // names the cpu atom; other names retain their binary identity.
+        if integer(key).is_some() {
             return Err(Error::UnsupportedModifier);
         }
         if out.len() == bounds.entries || value.bits() > bounds.integer_bits {
             return Err(Error::Limit);
         }
-        out.push((key.to_vec(), value));
+        let key = if *key == b"cpu.level" {
+            Indicator::Cpu
+        } else {
+            Indicator::Binary(key.to_vec())
+        };
+        out.push((key, value));
     }
     Ok(out)
 }
@@ -178,7 +183,7 @@ mod tests {
         );
         assert_eq!(
             default.feedback.counter_modifiers,
-            vec![(b"mempool.size".to_vec(), 15.into())]
+            vec![(b"mempool.size".to_vec().into(), 15.into())]
         );
         assert!(default.feedback.rate_modifiers.is_empty());
         let env = BTreeMap::from([
@@ -200,11 +205,11 @@ mod tests {
         assert_eq!(resolved.policy.rate, Some(10.into()));
         assert!(
             resolved.feedback.counter_modifiers.is_empty(),
-            "omitted regulator never parses its unsupported modifier"
+            "omitted regulator never parses its modifier"
         );
         assert_eq!(
             resolved.feedback.rate_modifiers,
-            vec![(b"mempool.size".to_vec(), 7.into())]
+            vec![(b"mempool.size".to_vec().into(), 7.into())]
         );
         assert_eq!(
             resolved.thresholds,
@@ -225,15 +230,15 @@ mod tests {
         assert_eq!(
             modifiers("mempool.size:15, other:2, mempool.size:9", bounds).unwrap(),
             vec![
-                (b"mempool.size".to_vec(), 15.into()),
-                (b"other".to_vec(), 2.into()),
-                (b"mempool.size".to_vec(), 9.into())
+                (b"mempool.size".to_vec().into(), 15.into()),
+                (b"other".to_vec().into(), 2.into()),
+                (b"mempool.size".to_vec().into(), 9.into())
             ]
         );
         assert_eq!(modifiers("1:2", bounds), Err(Error::UnsupportedModifier));
         assert_eq!(
             modifiers("cpu.level:2", bounds),
-            Err(Error::UnsupportedModifier)
+            Ok(vec![(Indicator::Cpu, 2.into())])
         );
         assert_eq!(
             modifiers(
@@ -306,5 +311,60 @@ mod tests {
                 .tx_pool_push
                 .is_none()
         );
+    }
+    #[test]
+    fn cpu_modifier_alias_is_accepted_without_enabling_a_sampler() {
+        let context = context();
+        let raw = Configuration::from_value(
+            json!({"regulators":{"tx_pool_push":{"counter_modifiers":"cpu.level:15, cpu:20"}}}),
+        )
+        .unwrap();
+        let resolved = resolve(&raw.resolve(&context).unwrap(), None).unwrap();
+        assert_eq!(
+            resolved.feedback.counter_modifiers,
+            vec![
+                (Indicator::Cpu, 15.into()),
+                (Indicator::Binary(b"cpu".to_vec()), 20.into())
+            ]
+        );
+        assert_eq!(resolved.policy.counter, Some(5.into()));
+        assert_eq!(resolved.policy.rate, None);
+        assert_eq!(resolved.pending_samples, Config::default().pending_samples);
+        assert_eq!(
+            resolved.thresholds,
+            Config::default().thresholds,
+            "only mempool thresholds exist in this config"
+        );
+        let env = BTreeMap::from([
+            ("AE__REGULATORS__TX_POOL_PUSH__COUNTER".into(), "0".into()),
+            ("AE__REGULATORS__TX_POOL_PUSH__RATE".into(), "0".into()),
+            (
+                "AE__REGULATORS__TX_POOL_PUSH__RATE_MODIFIERS".into(),
+                "cpu.level:7".into(),
+            ),
+            (
+                "AE__REGULATORS__TX_POOL_PUSH__COUNTER_MODIFIERS".into(),
+                "1:2".into(),
+            ),
+        ]);
+        let overridden = raw.with_environment(&env).unwrap();
+        let resolved = resolve(&overridden.resolve(&context).unwrap(), None).unwrap();
+        assert_eq!(resolved.policy.counter, None);
+        assert_eq!(resolved.policy.rate, Some(10.into()));
+        assert!(resolved.feedback.counter_modifiers.is_empty());
+        assert_eq!(
+            resolved.feedback.rate_modifiers,
+            vec![(Indicator::Cpu, 7.into())]
+        );
+        assert_eq!(
+            modifiers("cpu.level:2, cpu.level:9, Cpu.level:3", Bounds::default()).unwrap(),
+            vec![
+                (Indicator::Cpu, 2.into()),
+                (Indicator::Cpu, 9.into()),
+                (Indicator::Binary(b"Cpu.level".to_vec()), 3.into())
+            ]
+        );
+        Config::default().validate().unwrap();
+        assert!(tokio::runtime::Handle::try_current().is_err());
     }
 }
