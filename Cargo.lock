@@ -185,6 +185,7 @@ dependencies = [
  "ae-vm-aevm",
  "ae-vm-fate",
  "ae-worker-heap",
+ "aes",
  "base64 0.22.1",
  "fancy-regex",
  "futures-util",

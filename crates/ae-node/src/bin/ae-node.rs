@@ -35,6 +35,7 @@ fn main() -> ExitCode {
             };
         }
         Ok(Command::MessagesHash) => return ae_node::release::messages_hash::run(),
+        Ok(Command::KeysGen(arguments)) => return ae_node::release::keys_gen::run(arguments),
         Ok(Command::CheckConfig(arguments)) => {
             return ae_node::configuration::checker::run(
                 arguments,
@@ -135,7 +136,11 @@ fn main() -> ExitCode {
             .block_on(ae_node::cli::session::run(args))
             .map(ExitCode::from)
             .map_err(Into::into),
-        Command::Help | Command::Version | Command::MessagesHash | Command::CheckConfig(_) => {
+        Command::Help
+        | Command::Version
+        | Command::MessagesHash
+        | Command::KeysGen(_)
+        | Command::CheckConfig(_) => {
             unreachable!("handled before runtime startup")
         }
     };
