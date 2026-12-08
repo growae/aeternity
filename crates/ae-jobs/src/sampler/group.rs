@@ -255,6 +255,10 @@ impl Handle {
     pub fn trigger(&self) -> Result<(), super::Error> {
         self.inner.trigger()
     }
+    /// Subscribe to committed typed local reports; remote aggregation is absent.
+    pub fn subscribe(&self) -> Result<super::Subscription<Vec<(Indicator, BigInt)>>, super::Error> {
+        self.inner.subscribe()
+    }
     pub fn close(&self) {
         self.inner.close();
     }

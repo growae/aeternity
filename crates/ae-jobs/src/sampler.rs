@@ -13,7 +13,9 @@ use std::{
 pub mod cpu;
 mod engine;
 pub mod group;
+mod subscription;
 mod timing;
+pub use subscription::Subscription;
 pub use timing::Timing;
 const HISTORY: usize = 10;
 const KEY: &[u8] = b"mempool.size";
@@ -186,6 +188,10 @@ impl Handle {
     /// Admission means queued, not sampled. Close may discard queued events.
     pub fn trigger(&self) -> Result<(), Error> {
         self.0.trigger()
+    }
+    /// Subscribe to committed local mempool levels; no initial replay.
+    pub fn subscribe(&self) -> Result<Subscription<BigInt>, Error> {
+        self.0.subscribe()
     }
     pub fn close(&self) {
         self.0.close();

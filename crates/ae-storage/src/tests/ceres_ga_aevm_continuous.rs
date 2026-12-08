@@ -892,3 +892,5 @@ fn aevm6_ga_auth_store_continues_across_ceres_and_owner_reopens() {
     drop(db);
     assert!(weak.upgrade().is_none());
 }
+
+mod attach;

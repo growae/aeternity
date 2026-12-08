@@ -390,6 +390,10 @@ impl Handle {
     pub fn trigger(&self) -> Result<(), super::Error> {
         self.0.trigger()
     }
+    /// Subscribe to committed local CPU levels; no initial replay.
+    pub fn subscribe(&self) -> Result<super::Subscription<BigInt>, super::Error> {
+        self.0.subscribe()
+    }
     pub fn close(&self) {
         self.0.close();
     }

@@ -1,5 +1,5 @@
 //! Private common scheduling and retained join custody; callers select callbacks.
-use super::{Error, Timing};
+use super::{Error, Subscription, Timing, subscription};
 use crate::feedback;
 use num_bigint::BigInt;
 use std::{
@@ -19,7 +19,7 @@ mod delayed;
 pub(super) trait Callback: Send + 'static {
     type Value: Clone + Send + 'static;
     type SampleError: Copy + Send + 'static;
-    type Report: Clone + Default + Send + 'static;
+    type Report: Clone + Default + Send + Sync + 'static;
     fn sample(&mut self) -> Result<(), Self::SampleError>;
     fn latest(&self) -> Option<&Self::Value>;
     fn history_len(&self) -> usize;
@@ -75,11 +75,13 @@ struct Shared<V, E, R> {
     closed: AtomicBool,
     stop: watch::Sender<bool>,
     status: Mutex<Status<V, E, R>>,
+    subscriptions: Arc<subscription::Registry<R>>,
 }
 impl<V, E, R> Shared<V, E, R> {
     fn close(&self) {
         self.closed.store(true, Ordering::Release);
         self.status.lock().unwrap_or_else(|e| e.into_inner()).closed = true;
+        self.subscriptions.close();
         self.stop.send_replace(true);
     }
     fn failed(&self, error: Error) {
@@ -126,6 +128,9 @@ impl<V: Clone, E: Copy, R: Clone> Handle<V, E, R> {
             mpsc::error::TrySendError::Closed(_) => Error::Closed,
         })
     }
+    pub fn subscribe(&self) -> Result<Subscription<R>, Error> {
+        self.shared.subscriptions.subscribe()
+    }
     pub fn close(&self) {
         self.shared.close();
     }
@@ -139,13 +144,16 @@ struct Tasks {
 pub(super) struct Owner<
     V: Clone + Send + 'static,
     E: Copy + Send + 'static,
-    R: Clone + Default + Send + 'static = BigInt,
+    R: Clone + Default + Send + Sync + 'static = BigInt,
 > {
     handle: Handle<V, E, R>,
     tasks: AsyncMutex<Tasks>,
 }
-impl<V: Clone + Send + 'static, E: Copy + Send + 'static, R: Clone + Default + Send + 'static>
-    Owner<V, E, R>
+impl<
+    V: Clone + Send + 'static,
+    E: Copy + Send + 'static,
+    R: Clone + Default + Send + Sync + 'static,
+> Owner<V, E, R>
 {
     pub(super) fn start<C: Callback<Value = V, SampleError = E, Report = R>>(
         runtime: tokio::runtime::Handle,
@@ -165,6 +173,7 @@ impl<V: Clone + Send + 'static, E: Copy + Send + 'static, R: Clone + Default + S
             closed: AtomicBool::new(false),
             stop,
             status: Mutex::new(Status::default()),
+            subscriptions: Arc::new(subscription::Registry::new(pending_events)),
         });
         let (ticker, reports) = if delay.is_zero() {
             (
@@ -246,8 +255,11 @@ impl<V: Clone + Send + 'static, E: Copy + Send + 'static, R: Clone + Default + S
         result
     }
 }
-impl<V: Clone + Send + 'static, E: Copy + Send + 'static, R: Clone + Default + Send + 'static> Drop
-    for Owner<V, E, R>
+impl<
+    V: Clone + Send + 'static,
+    E: Copy + Send + 'static,
+    R: Clone + Default + Send + Sync + 'static,
+> Drop for Owner<V, E, R>
 {
     fn drop(&mut self) {
         self.close();
@@ -381,13 +393,21 @@ async fn work<C: Callback>(
                     .lock()
                     .unwrap_or_else(|e| e.into_inner())
                     .modified = false;
-                if let Err(error) = callback.publish(&feedback, &report) {
-                    let error = Error::Feedback(error);
+                // Serialize membership/closure with this synchronous commit.
+                // Notifications become visible only after feedback and status;
+                // no subscription lock spans an await or source callback.
+                let result = shared.subscriptions.publish(&report, || {
+                    callback
+                        .publish(&feedback, &report)
+                        .map_err(Error::Feedback)?;
+                    let mut status = shared.status.lock().unwrap_or_else(|e| e.into_inner());
+                    status.reports = status.reports.saturating_add(1);
+                    Ok(())
+                });
+                if let Err(error) = result {
                     shared.failed(error);
                     return Err(error);
                 }
-                let mut status = shared.status.lock().unwrap_or_else(|e| e.into_inner());
-                status.reports = status.reports.saturating_add(1);
             }
         }
     }

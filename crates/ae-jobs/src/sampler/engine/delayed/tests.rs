@@ -20,6 +20,7 @@ fn earlier_report_precedes_later_tick_after_control_and_timer_both_become_ready(
                 closed: AtomicBool::new(false),
                 stop,
                 status: Mutex::new(Status::<u64, (), u64>::default()),
+                subscriptions: Arc::new(crate::sampler::subscription::Registry::new(2)),
             });
             let (events, mut receiver) = mpsc::channel(2);
             let (reports, requests) = mpsc::channel(2);
@@ -69,6 +70,7 @@ fn disappearing_report_owner_closes_admission_and_drops_delayed_permits() {
                 closed: AtomicBool::new(false),
                 stop,
                 status: Mutex::new(Status::<u64, (), u64>::default()),
+                subscriptions: Arc::new(crate::sampler::subscription::Registry::new(2)),
             });
             let (events, _receiver) = mpsc::channel(2);
             let (reports, requests) = mpsc::channel(2);
