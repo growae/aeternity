@@ -27,6 +27,7 @@ impl Directory {
             root: self.0.clone(),
             level,
             hwm: None,
+            history_layout: None,
         }
     }
     fn messages(&self) -> Vec<String> {

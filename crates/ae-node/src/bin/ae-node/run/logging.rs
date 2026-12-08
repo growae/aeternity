@@ -28,6 +28,13 @@ pub(super) fn check(launch: &Launch, settings: &Settings) -> std::result::Result
     {
         return Err(Error::RootChanged);
     }
+    if launch
+        .logging
+        .get()
+        .is_some_and(|log| log.settings().history_layout != settings.history_layout)
+    {
+        return Err(Error::HistoryLayoutChanged);
+    }
     Ok(())
 }
 pub(super) fn bind(launch: &Launch, prepared: &mut application::Prepared) -> Result<()> {

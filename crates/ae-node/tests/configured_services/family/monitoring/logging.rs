@@ -45,6 +45,7 @@ async fn configured_monitor_logs_observer_and_publisher_errors_without_stopping_
                 root: lab.0.join("monitor-log"),
                 level: None,
                 hwm: None,
+                history_layout: None,
             },
             Limits {
                 console: false,

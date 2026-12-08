@@ -9,6 +9,7 @@ fn logger(lab: &Lab) -> Logger {
             root: lab.0.join("progress-log"),
             level: None,
             hwm: None,
+            history_layout: None,
         },
         Limits {
             console: false,

@@ -1,6 +1,6 @@
 // aeu_logging_env.erl: explicit user fields and setup's fixed absolute log root.
 use super::resolution::{self, Resolved};
-use crate::operational_log::{Level, Settings};
+use crate::operational_log::{HistoryLayout, Level, Settings};
 use std::{
     fmt,
     path::{Path, PathBuf},
@@ -44,7 +44,20 @@ pub fn resolve(resolved: &Resolved<'_>, cwd: &Path) -> Result<Settings, Error> {
         .get(&["logging", "hwm"])?
         .map(|v| v.as_u64().filter(|v| *v >= 50).ok_or(Error::Field("hwm")))
         .transpose()?;
-    Ok(Settings { root, level, hwm })
+    let history_layout = resolved
+        .get(&["logging", "history_layout"])?
+        .map(|value| match value.as_str() {
+            Some("native") => Ok(HistoryLayout::Native),
+            Some("legacy") => Ok(HistoryLayout::Legacy),
+            _ => Err(Error::Field("history_layout")),
+        })
+        .transpose()?;
+    Ok(Settings {
+        root,
+        level,
+        hwm,
+        history_layout,
+    })
 }
 #[cfg(test)]
 mod tests {
@@ -96,6 +109,48 @@ mod tests {
                     .unwrap()
                     .level,
                 Level::parse(level)
+            );
+        }
+    }
+    #[test]
+    fn history_layout_is_explicit_optional_and_schema_validated() {
+        let context = Context::new(Directories {
+            home: "/release".into(),
+            data: "/data".into(),
+            log: "/logs".into(),
+        })
+        .unwrap();
+        for (value, expected) in [
+            (serde_json::json!({}), None),
+            (
+                serde_json::json!({"history_layout":"native"}),
+                Some(HistoryLayout::Native),
+            ),
+            (
+                serde_json::json!({"history_layout":"legacy"}),
+                Some(HistoryLayout::Legacy),
+            ),
+        ] {
+            let configuration =
+                Configuration::from_value(serde_json::json!({"logging":value})).unwrap();
+            assert_eq!(
+                resolve(
+                    &configuration.resolve(&context).unwrap(),
+                    Path::new("/initial")
+                )
+                .unwrap()
+                .history_layout,
+                expected
+            );
+        }
+        for value in [
+            serde_json::json!("guess"),
+            serde_json::json!(1),
+            serde_json::json!(null),
+        ] {
+            assert!(
+                Configuration::from_value(serde_json::json!({"logging":{"history_layout":value}}))
+                    .is_err()
             );
         }
     }

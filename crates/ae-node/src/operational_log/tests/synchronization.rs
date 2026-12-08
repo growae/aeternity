@@ -8,7 +8,7 @@ fn observed_outputs(
     limits: Limits,
     console: Box<dyn Write + Send>,
 ) -> (worker::Outputs, Events) {
-    let mut outputs = worker::Outputs::open(&dir.0, limits, console).unwrap();
+    let mut outputs = worker::Outputs::open(&dir.0, limits, console, None).unwrap();
     let events: Events = Default::default();
     let recorded = events.clone();
     let root = dir.0.clone();
@@ -277,6 +277,7 @@ async fn sync_failure_reports_partial_record_once_and_settles_queued_flushes() {
             release: receiver,
             capture: Capture::default(),
         }),
+        None,
     )
     .unwrap();
     let attempts: Events = Default::default();

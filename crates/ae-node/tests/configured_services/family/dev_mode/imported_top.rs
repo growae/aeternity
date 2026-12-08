@@ -129,6 +129,7 @@ fn logger(lab: &Lab) -> Logger {
             root: lab.0.join("imported-top-log"),
             level: None,
             hwm: None,
+            history_layout: None,
         },
         Limits {
             console: false,

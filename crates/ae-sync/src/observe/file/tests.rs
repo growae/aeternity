@@ -130,3 +130,50 @@ fn explicit_rotation_preserves_empty_history_sync_and_external_replacement() {
     assert!(!dir.0.join("daily.log.3").exists());
     assert_eq!(*synced.lock().unwrap(), [0, 3, 8, 3]);
 }
+
+#[test]
+fn native_numbering_preserves_order_counts_reopen_and_excess_archives() {
+    for count in [3, 10] {
+        let dir = Directory::new();
+        let path = dir.0.join("native.log");
+        let excess = dir.0.join(format!("native.log.{}", count + 2));
+        fs::write(&excess, b"older configured count").unwrap();
+        let mut file = RotatingFile::open_native(&path, 4, count)
+            .unwrap()
+            .with_sync_on_rotation();
+        for generation in 0..=(count * 2) {
+            file.write_all(&(generation as u32).to_be_bytes()).unwrap();
+            file.flush().unwrap();
+            assert_eq!(fs::read(&path).unwrap(), (generation as u32).to_be_bytes());
+            for index in 0..generation.min(count) {
+                assert_eq!(
+                    fs::read(dir.0.join(format!("native.log.{index}"))).unwrap(),
+                    ((generation - index - 1) as u32).to_be_bytes()
+                );
+            }
+            assert!(!dir.0.join(format!("native.log.{count}")).exists());
+        }
+        drop(file);
+        let mut reopened = RotatingFile::open_native(&path, 4, count)
+            .unwrap()
+            .with_sync_on_rotation();
+        reopened.rotate_now().unwrap();
+        assert!(fs::read(&path).unwrap().is_empty());
+        for index in 0..count {
+            assert_eq!(
+                fs::read(dir.0.join(format!("native.log.{index}"))).unwrap(),
+                ((count * 2 - index) as u32).to_be_bytes()
+            );
+        }
+        let oldest = dir.0.join(format!("native.log.{}", count - 1));
+        let retained = fs::read(&oldest).unwrap();
+        fs::remove_file(dir.0.join(format!("native.log.{}", count - 2))).unwrap();
+        reopened.rotate_now().unwrap();
+        assert_eq!(
+            fs::read(oldest).unwrap(),
+            retained,
+            "native missing-source rename keeps destination"
+        );
+        assert_eq!(fs::read(excess).unwrap(), b"older configured count");
+    }
+}

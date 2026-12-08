@@ -12,16 +12,30 @@ pub struct RotatingFile {
     bytes: u64,
     maximum: u64,
     backups: usize,
+    first_backup: usize,
     sync_on_rotation: bool,
     #[cfg(test)]
     synchronizer: Option<Synchronizer>,
 }
 impl RotatingFile {
     pub fn open(path: impl AsRef<Path>, maximum: u64, backups: usize) -> io::Result<Self> {
+        Self::open_history(path.as_ref(), maximum, backups, 1)
+    }
+    // The operational logger selects this only after resolving its archive
+    // layout. Generic observation writers keep their one-based open API.
+    pub fn open_native(path: impl AsRef<Path>, maximum: u64, backups: usize) -> io::Result<Self> {
+        Self::open_history(path.as_ref(), maximum, backups, 0)
+    }
+    fn open_history(
+        path: &Path,
+        maximum: u64,
+        backups: usize,
+        first_backup: usize,
+    ) -> io::Result<Self> {
         if maximum == 0 || maximum > 1 << 40 || backups == 0 || backups > 32 {
             return Err(io::ErrorKind::InvalidInput.into());
         }
-        let path = path.as_ref().to_owned();
+        let path = path.to_owned();
         let file = OpenOptions::new().create(true).append(true).open(&path)?;
         let bytes = file.metadata()?.len();
         Ok(Self {
@@ -30,6 +44,7 @@ impl RotatingFile {
             bytes,
             maximum,
             backups,
+            first_backup,
             sync_on_rotation: false,
             #[cfg(test)]
             synchronizer: None,
@@ -87,7 +102,7 @@ impl RotatingFile {
     }
     // Explicit caller-owned rotation, including empty files. Reconcile an
     // ordinary external replacement first, then use the same synchronization,
-    // strict size-history policy and one-based backup names as size rotation.
+    // strict size-history policy and selected backup names as size rotation.
     pub fn rotate_now(&mut self) -> io::Result<()> {
         self.refresh()?;
         self.rotate()
@@ -103,19 +118,24 @@ impl RotatingFile {
             self.sync_data()?;
         }
         self.file.take();
-        match fs::remove_file(self.backup(self.backups)) {
-            Ok(()) => (),
-            Err(e) if e.kind() == io::ErrorKind::NotFound => (),
-            Err(e) => return Err(e),
+        let oldest = self.first_backup + self.backups - 1;
+        if self.first_backup == 1 {
+            match fs::remove_file(self.backup(oldest)) {
+                Ok(()) => (),
+                Err(e) if e.kind() == io::ErrorKind::NotFound => (),
+                Err(e) => return Err(e),
+            }
         }
-        for n in (1..self.backups).rev() {
+        // Native rotation overwrites destinations only when their preceding
+        // source exists. A missing predecessor leaves an old destination as-is.
+        for n in (self.first_backup..oldest).rev() {
             match fs::rename(self.backup(n), self.backup(n + 1)) {
                 Ok(()) => (),
                 Err(e) if e.kind() == io::ErrorKind::NotFound => (),
                 Err(e) => return Err(e),
             }
         }
-        fs::rename(&self.path, self.backup(1))?;
+        fs::rename(&self.path, self.backup(self.first_backup))?;
         self.bytes = 0;
         self.file = Some(
             OpenOptions::new()

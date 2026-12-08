@@ -21,6 +21,7 @@ impl Directory {
             root: self.0.clone(),
             level: None,
             hwm: None,
+            history_layout: None,
         }
     }
     fn records(&self, sink: Sink) -> Vec<serde_json::Value> {
@@ -235,7 +236,7 @@ async fn append_and_size_rotation_keep_owned_files_bounded_and_flush_on_close() 
             .unwrap()
             .starts_with("1:14:")
     );
-    for suffix in ["", ".1", ".2", ".3"] {
+    for suffix in ["", ".0", ".1", ".2"] {
         let path = dir.0.join(format!("{}{suffix}", Sink::Mining.filename()));
         assert!(std::fs::metadata(&path).unwrap().len() <= 1024);
         assert!(
@@ -294,7 +295,7 @@ fn general_file_rate_uses_actual_write_path_and_console_and_named_sinks_are_inde
     let dir = Directory::new();
     let capture = Capture::default();
     let mut outputs =
-        worker::Outputs::open(&dir.0, Limits::default(), Box::new(capture.clone())).unwrap();
+        worker::Outputs::open(&dir.0, Limits::default(), Box::new(capture.clone()), None).unwrap();
     let mut record = Record {
         sink: Sink::General,
         level: Level::Info,
@@ -596,7 +597,7 @@ async fn external_file_replacement_preserves_accepted_bytes_through_policy_chang
         std::fs::read(&path).unwrap(),
         [b"operator prefix\n".as_slice(), suffix].concat()
     );
-    assert!(!dir.0.join("aeternity.log.1").exists());
+    assert!(!dir.0.join("aeternity.log.0").exists());
 }
 
 #[cfg(unix)]
@@ -798,3 +799,5 @@ mod sync_events;
 
 #[path = "tests/peer_counts.rs"]
 mod peer_counts;
+
+mod history_layout;

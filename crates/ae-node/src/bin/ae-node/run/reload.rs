@@ -259,7 +259,7 @@ impl<F: Future<Output = ()>> Transition<'_, F> {
             logging::event(
                 self.launch,
                 ae_node::operational_log::Level::Warning,
-                "reload rejected: log root requires process restart",
+                "reload rejected: log settings require process restart",
             );
             configuration.commit()?;
             self.owner.finish_reload(control::ReloadResult::Rejected);

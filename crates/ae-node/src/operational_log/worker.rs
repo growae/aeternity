@@ -17,29 +17,38 @@ impl Outputs {
         root: &Path,
         limits: Limits,
         console: Box<dyn Write + Send>,
+        history_layout: Option<HistoryLayout>,
     ) -> Result<Self, Error> {
-        Self::open_with_clock(root, limits, console, Box::new(calendar::SystemClock))
+        Self::open_with_clock(
+            root,
+            limits,
+            console,
+            Box::new(calendar::SystemClock),
+            history_layout,
+        )
     }
     pub(super) fn open_with_clock(
         root: &Path,
         limits: Limits,
         console: Box<dyn Write + Send>,
         clock: Box<dyn calendar::Clock>,
+        history_layout: Option<HistoryLayout>,
     ) -> Result<Self, Error> {
         // Fail visibly before opening output files if local time is unavailable.
         let calendar = calendar::Daily::new(clock)?;
         std::fs::create_dir_all(root)?;
+        let layouts = history::select(root, history_layout)?;
         let mut files = BTreeMap::new();
         for sink in Sink::ALL {
-            files.insert(
-                sink,
-                RotatingFile::open(
-                    root.join(sink.filename()),
-                    limits.file_bytes,
-                    if sink == Sink::General { 10 } else { 3 },
-                )?
-                .with_sync_on_rotation(),
-            );
+            let path = root.join(sink.filename());
+            let backups = if sink == Sink::General { 10 } else { 3 };
+            let file = match layouts[&sink] {
+                HistoryLayout::Native => {
+                    RotatingFile::open_native(&path, limits.file_bytes, backups)
+                }
+                HistoryLayout::Legacy => RotatingFile::open(&path, limits.file_bytes, backups),
+            }?;
+            files.insert(sink, file.with_sync_on_rotation());
         }
         Ok(Self {
             files,

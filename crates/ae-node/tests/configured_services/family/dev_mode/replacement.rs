@@ -177,6 +177,7 @@ async fn retired_and_replacement_unread_events_keep_hash_order_and_actual_inclus
                 root: lab.0.join("replacement-log"),
                 level: None,
                 hwm: None,
+                history_layout: None,
             },
             Limits {
                 console: false,

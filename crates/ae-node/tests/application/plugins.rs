@@ -158,6 +158,7 @@ async fn installed_plugins_use_real_config_helpers_dependency_order_admin_and_ow
             root: lab.0.join("output"),
             level: Some(ae_node::operational_log::Level::Info),
             hwm: None,
+            history_layout: None,
         },
         ae_node::operational_log::Limits {
             console: false,

@@ -2293,6 +2293,11 @@
             "type"    : "object",
             "additionalProperties" : false,
             "properties" : {
+                "history_layout" : {
+                    "description" : "Rust operational archive layout for unmarked existing histories: native uses .0 first; legacy uses .1 first. Selection is fixed for a logger lifetime and recorded per basename. This selects the existing layout; it does not migrate archives.",
+                    "type" : "string",
+                    "enum" : [ "native", "legacy" ]
+                },
                 "hwm"     : {
                     "description" :
                     "Controls the overload protection in the logs. Default=50.",

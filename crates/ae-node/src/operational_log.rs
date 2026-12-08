@@ -11,6 +11,8 @@ use tokio::sync::oneshot;
 
 mod calendar;
 mod gc;
+mod history;
+pub use history::HistoryLayout;
 mod metrics;
 mod peers;
 mod rate;
@@ -113,6 +115,9 @@ pub struct Settings {
     // Messages per wall-clock second, independent of queue capacity. This
     // bounds the Rust general file stream, not its console or an OTP bridge.
     pub hwm: Option<u64>,
+    // Rust archive-compatibility policy. Absence discovers fresh/native
+    // histories or requires an explicit choice for ambiguous legacy files.
+    pub history_layout: Option<HistoryLayout>,
 }
 #[derive(Debug, Clone, Copy)]
 pub struct Limits {
@@ -163,6 +168,9 @@ pub enum Error {
     Limits,
     Root,
     RootChanged,
+    HistoryAmbiguous(Sink),
+    HistoryLayoutChanged,
+    HistoryRecord(Sink),
     Closed,
     Full,
     RecordTooLarge,
@@ -173,7 +181,23 @@ pub enum Error {
 }
 impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "operational logging: {self:?}")
+        match self {
+            Self::HistoryAmbiguous(sink) => write!(
+                f,
+                "operational logging: {} has unmarked archives; select logging.history_layout as native or legacy before opening",
+                sink.filename()
+            ),
+            Self::HistoryLayoutChanged => write!(
+                f,
+                "operational logging: archive layout conflicts with existing history or the active logger; no layout migration was performed"
+            ),
+            Self::HistoryRecord(sink) => write!(
+                f,
+                "operational logging: {}.history-layout is incomplete or unsupported; preserve the archives and resolve the record before opening",
+                sink.filename()
+            ),
+            _ => write!(f, "operational logging: {self:?}"),
+        }
     }
 }
 impl std::error::Error for Error {}
@@ -273,7 +297,8 @@ impl Owner {
         if settings.hwm.is_some_and(|v| v < 50) {
             return Err(Error::Limits);
         }
-        let outputs = worker::Outputs::open(&settings.root, limits, console)?;
+        let outputs =
+            worker::Outputs::open(&settings.root, limits, console, settings.history_layout)?;
         Self::start(settings, limits, outputs)
     }
     // Production callers validate policy and open all outputs before spawning.
@@ -354,6 +379,9 @@ impl Handle {
         }
         if state.settings.root != settings.root {
             return Err(Error::RootChanged);
+        }
+        if state.settings.history_layout != settings.history_layout {
+            return Err(Error::HistoryLayoutChanged);
         }
         if settings.hwm.is_some_and(|v| v < 50) {
             return Err(Error::Limits);

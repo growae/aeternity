@@ -320,6 +320,22 @@ async fn operational_logging_policy_is_published_after_real_reload_and_preserved
         Ok(Admission::Accepted)
     );
     let applied = log.settings();
+    // History layout is selected once per owned logger; even an otherwise
+    // valid request cannot publish a different selection during reload.
+    config["logging"]["history_layout"] = json!("native");
+    fixture.write("node.json", &config);
+    assert!(
+        within(transition.reload(&mut active, &mut plan))
+            .await
+            .unwrap()
+    );
+    assert_eq!(log.settings(), applied);
+    assert_eq!(plan.logging().unwrap(), applied);
+    assert!(active.running.as_ref().unwrap().handle().status().ready);
+    config["logging"]
+        .as_object_mut()
+        .unwrap()
+        .remove("history_layout");
     // Invalid user configuration is rejected before old runtime ownership moves.
     config["logging"]["level"] = json!("unsupported");
     fixture.write("node.json", &config);

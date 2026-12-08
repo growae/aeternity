@@ -63,7 +63,8 @@ fn outputs(
     clock: &Manual,
     console: Box<dyn Write + Send>,
 ) -> worker::Outputs {
-    worker::Outputs::open_with_clock(&dir.0, limits, console, Box::new(clock.clone())).unwrap()
+    worker::Outputs::open_with_clock(&dir.0, limits, console, Box::new(clock.clone()), None)
+        .unwrap()
 }
 fn read(dir: &Directory, sink: Sink, suffix: &str) -> Vec<u8> {
     std::fs::read(dir.0.join(format!("{}{suffix}", sink.filename()))).unwrap()
@@ -96,20 +97,20 @@ async fn quiet_daily_timer_rotates_empty_disabled_files_with_bounded_history_and
         within(h.flush()).await.unwrap();
         for sink in Sink::ALL {
             assert!(read(&dir, sink, "").is_empty());
-            assert!(read(&dir, sink, ".1").is_empty());
+            assert!(read(&dir, sink, ".0").is_empty());
         }
     }
     for sink in Sink::ALL {
         let backups = if sink == Sink::General { 10 } else { 3 };
-        for n in 1..=backups {
+        for n in 0..backups {
             assert!(read(&dir, sink, &format!(".{n}")).is_empty());
         }
         assert!(
             !dir.0
-                .join(format!("{}.{}", sink.filename(), backups + 1))
+                .join(format!("{}.{}", sink.filename(), backups))
                 .exists()
         );
-        assert!(!dir.0.join(format!("{}.0", sink.filename())).exists());
+        assert!(dir.0.join(format!("{}.0", sink.filename())).exists());
     }
     let done = within(owner.shutdown()).await.unwrap();
     assert!(done.joined && !done.running && !done.accepting);
@@ -153,7 +154,7 @@ async fn daily_deadline_survives_size_rotation_reload_and_external_file_refresh(
     let mut metrics = h.metrics_output();
     metrics.line(b"raw:1|g").unwrap();
     within(h.flush()).await.unwrap();
-    let size_history = read(&dir, Sink::Mining, ".1");
+    let size_history = read(&dir, Sink::Mining, ".0");
     assert!(!size_history.is_empty());
     assert_eq!(
         clock.samples(),
@@ -187,10 +188,10 @@ async fn daily_deadline_survives_size_rotation_reload_and_external_file_refresh(
     clock.advance(&h, 1, Ok((12, 0, 0)));
     clock.observed(2).await;
     for (sink, bytes) in before {
-        assert_eq!(read(&dir, sink, ".1"), bytes);
+        assert_eq!(read(&dir, sink, ".0"), bytes);
         assert!(read(&dir, sink, "").is_empty());
     }
-    assert_eq!(read(&dir, Sink::Mining, ".2"), size_history);
+    assert_eq!(read(&dir, Sink::Mining, ".1"), size_history);
     h.record(Sink::Mining, Level::Info, "after daily rotation")
         .unwrap();
     metrics.line(b"raw:2|g").unwrap();
@@ -215,6 +216,7 @@ async fn unavailable_initial_and_rearm_clock_are_visible_without_utc_or_prefix_r
         limits,
         Box::new(Capture::default()),
         Box::new(missing.clone()),
+        None,
     );
     assert!(matches!(failed, Err(Error::Clock(ClockError::LocalOffset))));
     assert_eq!(missing.samples(), 1);
@@ -263,11 +265,11 @@ async fn unavailable_initial_and_rearm_clock_are_visible_without_utc_or_prefix_r
     assert_eq!((status.queued, status.queued_bytes), (0, 0));
     assert_eq!(clock.samples(), 2);
     let first: serde_json::Value =
-        serde_json::from_slice(&read(&dir, Sink::General, ".1")).unwrap();
+        serde_json::from_slice(&read(&dir, Sink::General, ".0")).unwrap();
     assert_eq!(first["message"], "completed before clock refusal");
     assert!(read(&dir, Sink::General, "").is_empty());
     assert!(read(&dir, Sink::Mining, "").is_empty());
-    assert!(read(&dir, Sink::Mining, ".1").is_empty());
+    assert!(read(&dir, Sink::Mining, ".0").is_empty());
 }
 
 #[tokio::test]
@@ -322,7 +324,7 @@ async fn cancelled_shutdown_keeps_in_progress_daily_rotation_and_accepted_suffix
     .await;
     assert!(h.status().failure.is_none());
     assert_eq!((h.status().accepted, h.status().written), (2, 2));
-    let old: serde_json::Value = serde_json::from_slice(&read(&dir, Sink::General, ".1")).unwrap();
+    let old: serde_json::Value = serde_json::from_slice(&read(&dir, Sink::General, ".0")).unwrap();
     assert_eq!(old["message"], "before owned rotation");
     assert_eq!(
         dir.records(Sink::General)[0]["message"],
@@ -393,8 +395,8 @@ async fn daily_rotation_error_attempts_other_files_and_preserves_first_error_and
         (2, 1, 1)
     );
     assert_eq!(dir.records(Sink::General)[0]["message"], "completed prefix");
-    assert!(!dir.0.join("aeternity.log.1").exists());
+    assert!(!dir.0.join("aeternity.log.0").exists());
     assert!(read(&dir, Sink::Mining, "").is_empty());
-    assert!(read(&dir, Sink::Mining, ".1").is_empty());
-    assert!(read(&dir, Sink::Metrics, ".1").is_empty());
+    assert!(read(&dir, Sink::Mining, ".0").is_empty());
+    assert!(read(&dir, Sink::Metrics, ".0").is_empty());
 }
