@@ -1,0 +1,338 @@
+//! Private common scheduling and retained join custody; callers select callbacks.
+use super::Error;
+use crate::feedback;
+use num_bigint::BigInt;
+use std::{
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+    },
+    time::Duration,
+};
+use tokio::{
+    sync::{Mutex as AsyncMutex, mpsc, watch},
+    task::JoinHandle,
+    time::Instant,
+};
+const PERIOD: Duration = Duration::from_secs(10);
+
+pub(super) trait Callback: Send + 'static {
+    type Value: Clone + Send + 'static;
+    type SampleError: Copy + Send + 'static;
+    fn sample(&mut self) -> Result<(), Self::SampleError>;
+    fn latest(&self) -> Option<&Self::Value>;
+    fn history_len(&self) -> usize;
+    fn level(&self) -> BigInt;
+    fn publish(&self, feedback: &feedback::Handle, level: &BigInt) -> Result<(), feedback::Error>;
+}
+#[derive(Clone, Debug)]
+pub(super) struct Status<V, E> {
+    pub samples: u64,
+    pub successful: u64,
+    pub sample_errors: u64,
+    pub reports: u64,
+    pub redundant_reports: u64,
+    pub history_len: usize,
+    pub latest: Option<V>,
+    pub level: BigInt,
+    pub modified: bool,
+    pub last_sample_error: Option<E>,
+    pub failure: Option<Error>,
+    pub closed: bool,
+    pub joined: bool,
+}
+impl<V, E> Default for Status<V, E> {
+    fn default() -> Self {
+        Self {
+            samples: 0,
+            successful: 0,
+            sample_errors: 0,
+            reports: 0,
+            redundant_reports: 0,
+            history_len: 0,
+            latest: None,
+            level: BigInt::from(0),
+            modified: false,
+            last_sample_error: None,
+            failure: None,
+            closed: false,
+            joined: false,
+        }
+    }
+}
+struct Shared<V, E> {
+    closed: AtomicBool,
+    stop: watch::Sender<bool>,
+    status: Mutex<Status<V, E>>,
+}
+impl<V, E> Shared<V, E> {
+    fn close(&self) {
+        self.closed.store(true, Ordering::Release);
+        self.status.lock().unwrap_or_else(|e| e.into_inner()).closed = true;
+        self.stop.send_replace(true);
+    }
+    fn failed(&self, error: Error) {
+        self.status
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .failure = Some(error);
+        self.close();
+    }
+}
+#[derive(Clone, Copy)]
+enum Event {
+    Sample,
+    Report,
+}
+pub(super) struct Handle<V, E> {
+    sender: mpsc::Sender<Event>,
+    shared: Arc<Shared<V, E>>,
+}
+impl<V: Clone, E: Copy> Clone for Handle<V, E> {
+    fn clone(&self) -> Self {
+        Self {
+            sender: self.sender.clone(),
+            shared: self.shared.clone(),
+        }
+    }
+}
+impl<V: Clone, E: Copy> Handle<V, E> {
+    pub fn status(&self) -> Status<V, E> {
+        self.shared
+            .status
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+    }
+    /// Like an ordinary trigger_sample cast: admission means queued, not sampled.
+    /// Close may discard queued events; finish joins all in-progress callbacks.
+    pub fn trigger(&self) -> Result<(), Error> {
+        if self.shared.closed.load(Ordering::Acquire) {
+            return Err(Error::Closed);
+        }
+        self.sender.try_send(Event::Sample).map_err(|e| match e {
+            mpsc::error::TrySendError::Full(_) => Error::Capacity,
+            mpsc::error::TrySendError::Closed(_) => Error::Closed,
+        })
+    }
+    pub fn close(&self) {
+        self.shared.close();
+    }
+}
+struct Tasks {
+    ticker: JoinHandle<Result<(), Error>>,
+    worker: JoinHandle<Result<(), Error>>,
+    ticker_result: Option<Result<(), Error>>,
+    worker_result: Option<Result<(), Error>>,
+}
+pub(super) struct Owner<V: Clone + Send + 'static, E: Copy + Send + 'static> {
+    handle: Handle<V, E>,
+    tasks: AsyncMutex<Tasks>,
+}
+impl<V: Clone + Send + 'static, E: Copy + Send + 'static> Owner<V, E> {
+    pub(super) fn start<C: Callback<Value = V, SampleError = E>>(
+        runtime: tokio::runtime::Handle,
+        callback: C,
+        feedback: feedback::Handle,
+        pending_events: usize,
+    ) -> Result<Self, Error> {
+        let first = Instant::now().checked_add(PERIOD).ok_or(Error::Clock)?;
+        let (sender, receiver) = mpsc::channel(pending_events);
+        let (stop, _) = watch::channel(false);
+        let shared = Arc::new(Shared {
+            closed: AtomicBool::new(false),
+            stop,
+            status: Mutex::new(Status::default()),
+        });
+        let ticker = runtime.spawn(tick(shared.clone(), sender.clone(), first));
+        let worker = runtime.spawn(work(
+            shared.clone(),
+            sender.clone(),
+            receiver,
+            callback,
+            feedback,
+        ));
+        Ok(Self {
+            handle: Handle { sender, shared },
+            tasks: AsyncMutex::new(Tasks {
+                ticker,
+                worker,
+                ticker_result: None,
+                worker_result: None,
+            }),
+        })
+    }
+    pub fn handle(&self) -> Handle<V, E> {
+        self.handle.clone()
+    }
+    pub fn close(&self) {
+        self.handle.close();
+    }
+    pub async fn finish(&self) -> Result<(), Error> {
+        self.close();
+        let mut tasks = self.tasks.lock().await;
+        // Retain both JoinHandles across cancellation; attempt both joins even
+        // if one task returned an error. The feedback gate remains caller-owned.
+        if tasks.ticker_result.is_none() {
+            tasks.ticker_result = Some(
+                (&mut tasks.ticker)
+                    .await
+                    .map_err(|_| Error::Driver)
+                    .and_then(|r| r),
+            );
+        }
+        if tasks.worker_result.is_none() {
+            tasks.worker_result = Some(
+                (&mut tasks.worker)
+                    .await
+                    .map_err(|_| Error::Driver)
+                    .and_then(|r| r),
+            );
+        }
+        let result = tasks
+            .worker_result
+            .unwrap()
+            .and(tasks.ticker_result.unwrap());
+        let mut status = self
+            .handle
+            .shared
+            .status
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        status.joined = true;
+        if let Err(error) = result {
+            status.failure = Some(error);
+        }
+        result
+    }
+}
+impl<V: Clone + Send + 'static, E: Copy + Send + 'static> Drop for Owner<V, E> {
+    fn drop(&mut self) {
+        self.close();
+        let tasks = self.tasks.get_mut();
+        tasks.ticker.abort();
+        tasks.worker.abort();
+    }
+}
+
+async fn tick<V: Clone + Send + 'static, E: Copy + Send + 'static>(
+    shared: Arc<Shared<V, E>>,
+    sender: mpsc::Sender<Event>,
+    mut next: Instant,
+) -> Result<(), Error> {
+    let mut stop = shared.stop.subscribe();
+    loop {
+        if shared.closed.load(Ordering::Acquire) {
+            return Ok(());
+        }
+        tokio::select! {
+            biased;
+            _ = stop.changed() => return Ok(()),
+            _ = tokio::time::sleep_until(next) => {},
+        }
+        if shared.closed.load(Ordering::Acquire) {
+            return Ok(());
+        }
+        if let Err(error) = sender.try_send(Event::Sample) {
+            let error = match error {
+                mpsc::error::TrySendError::Full(_) => Error::Capacity,
+                mpsc::error::TrySendError::Closed(_) => Error::Closed,
+            };
+            shared.failed(error);
+            return Err(error);
+        }
+        next = match next.checked_add(PERIOD) {
+            Some(next) => next,
+            None => {
+                shared.failed(Error::Clock);
+                return Err(Error::Clock);
+            }
+        };
+        // Absolute cadence: an overdue next deadline remains due. No skipped
+        // samples or completion-relative rearming; exact native interleaving of
+        // independently spawned trigger casts still requires runtime evidence.
+        tokio::task::yield_now().await;
+    }
+}
+
+async fn work<C: Callback>(
+    shared: Arc<Shared<C::Value, C::SampleError>>,
+    sender: mpsc::Sender<Event>,
+    mut receiver: mpsc::Receiver<Event>,
+    mut callback: C,
+    feedback: feedback::Handle,
+) -> Result<(), Error> {
+    let mut stop = shared.stop.subscribe();
+    let mut modified = false;
+    let mut level = BigInt::from(0);
+    loop {
+        if shared.closed.load(Ordering::Acquire) {
+            return Ok(());
+        }
+        let event = tokio::select! {
+            biased;
+            _ = stop.changed() => return Ok(()),
+            event = receiver.recv() => match event { Some(e) => e, None => return Ok(()) },
+        };
+        match event {
+            Event::Sample => {
+                // No sampler mutex is held while the supplied sampler callback runs.
+                // A synchronous adapter must return for orderly shutdown to join.
+                let result = callback.sample();
+                level = callback.level();
+                modified = true;
+                {
+                    let mut status = shared.status.lock().unwrap_or_else(|e| e.into_inner());
+                    status.samples = status.samples.saturating_add(1);
+                    match result {
+                        Ok(()) => {
+                            status.successful = status.successful.saturating_add(1);
+                            status.last_sample_error = None;
+                        }
+                        Err(e) => {
+                            status.sample_errors = status.sample_errors.saturating_add(1);
+                            status.last_sample_error = Some(e);
+                        }
+                    }
+                    status.history_len = callback.history_len();
+                    status.latest = callback.latest().cloned();
+                    status.level = level.clone();
+                    status.modified = true;
+                }
+                if shared.closed.load(Ordering::Acquire) {
+                    return Ok(());
+                }
+                // Default send_after(0) is a separate later update message. Every
+                // calc queues one; do not collapse Sample messages into latest.
+                if let Err(error) = sender.try_send(Event::Report) {
+                    let error = match error {
+                        mpsc::error::TrySendError::Full(_) => Error::Capacity,
+                        mpsc::error::TrySendError::Closed(_) => Error::Closed,
+                    };
+                    shared.failed(error);
+                    return Err(error);
+                }
+            }
+            Event::Report => {
+                if !modified {
+                    let mut status = shared.status.lock().unwrap_or_else(|e| e.into_inner());
+                    status.redundant_reports = status.redundant_reports.saturating_add(1);
+                    continue;
+                }
+                modified = false;
+                shared
+                    .status
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .modified = false;
+                if let Err(error) = callback.publish(&feedback, &level) {
+                    let error = Error::Feedback(error);
+                    shared.failed(error);
+                    return Err(error);
+                }
+                let mut status = shared.status.lock().unwrap_or_else(|e| e.into_inner());
+                status.reports = status.reports.saturating_add(1);
+            }
+        }
+    }
+}

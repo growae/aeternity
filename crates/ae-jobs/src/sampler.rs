@@ -5,20 +5,13 @@ use crate::{
     scalar::{self, Bounds, History, Thresholds},
 };
 use num_bigint::BigInt;
+#[cfg(test)]
 use std::{
-    sync::{
-        Arc, Mutex,
-        atomic::{AtomicBool, Ordering},
-    },
+    sync::{Arc, Mutex},
     time::Duration,
 };
-use tokio::{
-    sync::{Mutex as AsyncMutex, mpsc, watch},
-    task::JoinHandle,
-    time::Instant,
-};
-
-const PERIOD: Duration = Duration::from_secs(10);
+pub mod cpu;
+mod engine;
 const HISTORY: usize = 10;
 const KEY: &[u8] = b"mempool.size";
 
@@ -108,68 +101,6 @@ pub struct Status {
     pub closed: bool,
     pub joined: bool,
 }
-struct Shared {
-    closed: AtomicBool,
-    stop: watch::Sender<bool>,
-    status: Mutex<Status>,
-}
-impl Shared {
-    fn close(&self) {
-        self.closed.store(true, Ordering::Release);
-        self.status.lock().unwrap_or_else(|e| e.into_inner()).closed = true;
-        self.stop.send_replace(true);
-    }
-    fn failed(&self, error: Error) {
-        self.status
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .failure = Some(error);
-        self.close();
-    }
-}
-#[derive(Clone, Copy)]
-enum Event {
-    Sample,
-    Report,
-}
-#[derive(Clone)]
-pub struct Handle {
-    sender: mpsc::Sender<Event>,
-    shared: Arc<Shared>,
-}
-impl Handle {
-    pub fn status(&self) -> Status {
-        self.shared
-            .status
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .clone()
-    }
-    /// Like an ordinary trigger_sample cast: admission means queued, not sampled.
-    /// Close may discard queued events; finish joins all in-progress callbacks.
-    pub fn trigger(&self) -> Result<(), Error> {
-        if self.shared.closed.load(Ordering::Acquire) {
-            return Err(Error::Closed);
-        }
-        self.sender.try_send(Event::Sample).map_err(|e| match e {
-            mpsc::error::TrySendError::Full(_) => Error::Capacity,
-            mpsc::error::TrySendError::Closed(_) => Error::Closed,
-        })
-    }
-    pub fn close(&self) {
-        self.shared.close();
-    }
-}
-struct Tasks {
-    ticker: JoinHandle<Result<(), Error>>,
-    worker: JoinHandle<Result<(), Error>>,
-    ticker_result: Option<Result<(), Error>>,
-    worker_result: Option<Result<(), Error>>,
-}
-pub struct Owner {
-    handle: Handle,
-    tasks: AsyncMutex<Tasks>,
-}
 fn prepare(settings: Settings) -> Result<(Thresholds, History, usize), Error> {
     if settings.pending_events == 0
         || settings.pending_events > settings.bounds.entries
@@ -193,6 +124,65 @@ fn prepare(settings: Settings) -> Result<(Thresholds, History, usize), Error> {
 pub fn validate(settings: Settings) -> Result<(), Error> {
     prepare(settings).map(|_| ())
 }
+
+struct Mempool<S> {
+    source: S,
+    thresholds: Thresholds,
+    history: History,
+}
+impl<S: Source> engine::Callback for Mempool<S> {
+    type Value = BigInt;
+    type SampleError = SampleError;
+    fn sample(&mut self) -> Result<(), SampleError> {
+        self.source.sample().and_then(|size| {
+            self.history
+                .record(Some(&size.total()))
+                .map_err(|_| SampleError::Limit)
+        })
+    }
+    fn latest(&self) -> Option<&BigInt> {
+        self.history.latest()
+    }
+    fn history_len(&self) -> usize {
+        self.history.len()
+    }
+    fn level(&self) -> BigInt {
+        self.thresholds.level(self.history.latest())
+    }
+    fn publish(&self, feedback: &feedback::Handle, level: &BigInt) -> Result<(), feedback::Error> {
+        feedback.set_local(KEY, level)
+    }
+}
+#[derive(Clone)]
+pub struct Handle(engine::Handle<BigInt, SampleError>);
+impl Handle {
+    pub fn status(&self) -> Status {
+        let s = self.0.status();
+        Status {
+            samples: s.samples,
+            successful: s.successful,
+            sample_errors: s.sample_errors,
+            reports: s.reports,
+            redundant_reports: s.redundant_reports,
+            history_len: s.history_len,
+            latest: s.latest,
+            level: s.level,
+            modified: s.modified,
+            last_sample_error: s.last_sample_error,
+            failure: s.failure,
+            closed: s.closed,
+            joined: s.joined,
+        }
+    }
+    /// Admission means queued, not sampled. Close may discard queued events.
+    pub fn trigger(&self) -> Result<(), Error> {
+        self.0.trigger()
+    }
+    pub fn close(&self) {
+        self.0.close();
+    }
+}
+pub struct Owner(engine::Owner<BigInt, SampleError>);
 impl Owner {
     pub fn new(
         source: impl Source,
@@ -201,217 +191,29 @@ impl Owner {
     ) -> Result<Self, Error> {
         let runtime = tokio::runtime::Handle::try_current().map_err(|_| Error::Driver)?;
         let (thresholds, history, pending_events) = prepare(settings)?;
-        let first = Instant::now().checked_add(PERIOD).ok_or(Error::Clock)?;
-        let (sender, receiver) = mpsc::channel(pending_events);
-        let (stop, _) = watch::channel(false);
-        let shared = Arc::new(Shared {
-            closed: AtomicBool::new(false),
-            stop,
-            status: Mutex::new(Status::default()),
-        });
-        let ticker = runtime.spawn(tick(shared.clone(), sender.clone(), first));
-        let worker = runtime.spawn(work(
-            shared.clone(),
-            sender.clone(),
-            receiver,
-            source,
+        Ok(Self(engine::Owner::start(
+            runtime,
+            Mempool {
+                source,
+                thresholds,
+                history,
+            },
             feedback,
-            thresholds,
-            history,
-        ));
-        Ok(Self {
-            handle: Handle { sender, shared },
-            tasks: AsyncMutex::new(Tasks {
-                ticker,
-                worker,
-                ticker_result: None,
-                worker_result: None,
-            }),
-        })
+            pending_events,
+        )?))
     }
     pub fn handle(&self) -> Handle {
-        self.handle.clone()
+        Handle(self.0.handle())
     }
     pub fn close(&self) {
-        self.handle.close();
+        self.0.close();
     }
     pub async fn finish(&self) -> Result<(), Error> {
-        self.close();
-        let mut tasks = self.tasks.lock().await;
-        // Retain both JoinHandles across cancellation; attempt both joins even
-        // if one task returned an error. The feedback gate remains caller-owned.
-        if tasks.ticker_result.is_none() {
-            tasks.ticker_result = Some(
-                (&mut tasks.ticker)
-                    .await
-                    .map_err(|_| Error::Driver)
-                    .and_then(|r| r),
-            );
-        }
-        if tasks.worker_result.is_none() {
-            tasks.worker_result = Some(
-                (&mut tasks.worker)
-                    .await
-                    .map_err(|_| Error::Driver)
-                    .and_then(|r| r),
-            );
-        }
-        let result = tasks
-            .worker_result
-            .unwrap()
-            .and(tasks.ticker_result.unwrap());
-        let mut status = self
-            .handle
-            .shared
-            .status
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
-        status.joined = true;
-        if let Err(error) = result {
-            status.failure = Some(error);
-        }
-        result
+        self.0.finish().await
     }
     pub async fn shutdown(self) -> Result<(), Error> {
         self.finish().await
     }
 }
-impl Drop for Owner {
-    fn drop(&mut self) {
-        self.close();
-        let tasks = self.tasks.get_mut();
-        tasks.ticker.abort();
-        tasks.worker.abort();
-    }
-}
-
-async fn tick(
-    shared: Arc<Shared>,
-    sender: mpsc::Sender<Event>,
-    mut next: Instant,
-) -> Result<(), Error> {
-    let mut stop = shared.stop.subscribe();
-    loop {
-        if shared.closed.load(Ordering::Acquire) {
-            return Ok(());
-        }
-        tokio::select! {
-            biased;
-            _ = stop.changed() => return Ok(()),
-            _ = tokio::time::sleep_until(next) => {},
-        }
-        if shared.closed.load(Ordering::Acquire) {
-            return Ok(());
-        }
-        if let Err(error) = sender.try_send(Event::Sample) {
-            let error = match error {
-                mpsc::error::TrySendError::Full(_) => Error::Capacity,
-                mpsc::error::TrySendError::Closed(_) => Error::Closed,
-            };
-            shared.failed(error);
-            return Err(error);
-        }
-        next = match next.checked_add(PERIOD) {
-            Some(next) => next,
-            None => {
-                shared.failed(Error::Clock);
-                return Err(Error::Clock);
-            }
-        };
-        // Absolute cadence: an overdue next deadline remains due. No skipped
-        // samples or completion-relative rearming; exact native interleaving of
-        // independently spawned trigger casts still requires runtime evidence.
-        tokio::task::yield_now().await;
-    }
-}
-
-async fn work(
-    shared: Arc<Shared>,
-    sender: mpsc::Sender<Event>,
-    mut receiver: mpsc::Receiver<Event>,
-    mut source: impl Source,
-    feedback: feedback::Handle,
-    thresholds: Thresholds,
-    mut history: History,
-) -> Result<(), Error> {
-    let mut stop = shared.stop.subscribe();
-    let mut modified = false;
-    let mut level = BigInt::from(0);
-    loop {
-        if shared.closed.load(Ordering::Acquire) {
-            return Ok(());
-        }
-        let event = tokio::select! {
-            biased;
-            _ = stop.changed() => return Ok(()),
-            event = receiver.recv() => match event { Some(e) => e, None => return Ok(()) },
-        };
-        match event {
-            Event::Sample => {
-                // No sampler mutex is held while the supplied pool adapter runs.
-                // A synchronous adapter must return for orderly shutdown to join.
-                let result = source.sample().and_then(|size| {
-                    history
-                        .record(Some(&size.total()))
-                        .map_err(|_| SampleError::Limit)
-                });
-                level = thresholds.level(history.latest());
-                modified = true;
-                {
-                    let mut status = shared.status.lock().unwrap_or_else(|e| e.into_inner());
-                    status.samples = status.samples.saturating_add(1);
-                    match result {
-                        Ok(()) => {
-                            status.successful = status.successful.saturating_add(1);
-                            status.last_sample_error = None;
-                        }
-                        Err(e) => {
-                            status.sample_errors = status.sample_errors.saturating_add(1);
-                            status.last_sample_error = Some(e);
-                        }
-                    }
-                    status.history_len = history.len();
-                    status.latest = history.latest().cloned();
-                    status.level = level.clone();
-                    status.modified = true;
-                }
-                if shared.closed.load(Ordering::Acquire) {
-                    return Ok(());
-                }
-                // Default send_after(0) is a separate later update message. Every
-                // calc queues one; do not collapse Sample messages into latest.
-                if let Err(error) = sender.try_send(Event::Report) {
-                    let error = match error {
-                        mpsc::error::TrySendError::Full(_) => Error::Capacity,
-                        mpsc::error::TrySendError::Closed(_) => Error::Closed,
-                    };
-                    shared.failed(error);
-                    return Err(error);
-                }
-            }
-            Event::Report => {
-                if !modified {
-                    let mut status = shared.status.lock().unwrap_or_else(|e| e.into_inner());
-                    status.redundant_reports = status.redundant_reports.saturating_add(1);
-                    continue;
-                }
-                modified = false;
-                shared
-                    .status
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .modified = false;
-                if let Err(error) = feedback.set_local(KEY, &level) {
-                    let error = Error::Feedback(error);
-                    shared.failed(error);
-                    return Err(error);
-                }
-                let mut status = shared.status.lock().unwrap_or_else(|e| e.into_inner());
-                status.reports = status.reports.saturating_add(1);
-            }
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests;
