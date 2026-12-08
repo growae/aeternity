@@ -15,9 +15,9 @@ use std::{collections::BTreeSet, path::PathBuf};
 mod events;
 pub(crate) mod service;
 
-struct Temp(PathBuf);
+pub(super) struct Temp(pub(super) PathBuf);
 impl Temp {
-    fn new() -> Self {
+    pub(super) fn new() -> Self {
         Self(std::env::temp_dir().join(format!(
             "ae-gc-{}-{}",
             std::process::id(),
@@ -30,14 +30,14 @@ impl Drop for Temp {
         let _ = std::fs::remove_dir_all(&self.0);
     }
 }
-fn identity() -> Identity {
+pub(super) fn identity() -> Identity {
     Identity::new(
         &NetworkProfile::uat(),
         genesis::header(Network::Uat).unwrap().hash().unwrap(),
         Hash256::ZERO,
     )
 }
-fn setup(path: &Path) -> (Database, Vec<(Hash256, Roots)>) {
+pub(super) fn setup(path: &Path) -> (Database, Vec<(Hash256, Roots)>) {
     let db = Database::open(path, identity()).unwrap();
     let Header::Key(mut header) = genesis::header(Network::Uat).unwrap() else {
         panic!()
@@ -172,10 +172,10 @@ fn setup(path: &Path) -> (Database, Vec<(Hash256, Roots)>) {
     db.view().unwrap().verify_tip().unwrap();
     (db, roots)
 }
-fn all(db: &Database) -> repo::Entries {
+pub(super) fn all(db: &Database) -> repo::Entries {
     db.view().unwrap().source().prefix(&[], 10000).unwrap()
 }
-fn node_set(db: &Database) -> BTreeSet<Hash256> {
+pub(super) fn node_set(db: &Database) -> BTreeSet<Hash256> {
     db.view()
         .unwrap()
         .source()
@@ -185,7 +185,11 @@ fn node_set(db: &Database) -> BTreeSet<Hash256> {
         .map(|(k, _)| Hash256::try_from(&k[1..]).unwrap())
         .collect()
 }
-fn expected(db: &Database, roots: &[(Hash256, Roots)], state: &State) -> BTreeSet<Hash256> {
+pub(super) fn expected(
+    db: &Database,
+    roots: &[(Hash256, Roots)],
+    state: &State,
+) -> BTreeSet<Hash256> {
     let view = db.view().unwrap();
     let mut hashes = BTreeSet::new();
     for (hash, root) in roots {
@@ -208,7 +212,7 @@ fn expected(db: &Database, roots: &[(Hash256, Roots)], state: &State) -> BTreeSe
     }
     hashes
 }
-fn finish(db: &Database, rows: usize) -> State {
+pub(super) fn finish(db: &Database, rows: usize) -> State {
     for _ in 0..1000 {
         let state = db
             .gc_step(Limits {

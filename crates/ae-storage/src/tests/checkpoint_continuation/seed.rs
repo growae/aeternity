@@ -348,6 +348,7 @@ impl Checked {
             removed: 0,
             bytes: 0,
             pending: 0,
+            scans: None,
         };
         assert_eq!(
             repo::retention::State::decode(&retention.encode()).unwrap(),

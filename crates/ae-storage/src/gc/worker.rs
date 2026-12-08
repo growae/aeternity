@@ -57,12 +57,16 @@ struct Scan {
     admission: Arc<dyn ScanAdmission>,
     permit: Option<Box<dyn ScanPermit>>,
     epoch: Option<u64>,
+    scope: Option<Vec<u8>>,
+    expected: Option<logical::Work>,
     visited: usize,
 }
 impl Scan {
     fn clear(&mut self) {
         self.permit = None;
         self.epoch = None;
+        self.scope = None;
+        self.expected = None;
         self.visited = 0;
     }
     fn acquire(&mut self) -> Result<bool, Error> {
@@ -71,8 +75,47 @@ impl Scan {
         }
         Ok(self.permit.is_some())
     }
+    fn logical_page(
+        &mut self,
+        db: &Database,
+        work: &logical::Work,
+        limits: Limits,
+    ) -> Result<bool, Error> {
+        if self.epoch != Some(work.epoch)
+            || self.scope.as_ref() != Some(&work.key)
+            || self.expected.as_ref() != Some(work)
+        {
+            self.clear();
+            self.epoch = Some(work.epoch);
+            self.scope = Some(work.key.clone());
+        }
+        if work.needs_permit() && !self.acquire()? {
+            return Ok(false);
+        }
+        // Snapshot, writer, registration and owner control are all absent while
+        // asking. The accepted page rechecks the exact durable cursor afterward.
+        let page =
+            db.gc_logical_page(work, limits, 100 - self.visited, work.renewal(), || Ok(()))?;
+        self.visited = self
+            .visited
+            .checked_add(page.visited)
+            .filter(|n| *n <= 100)
+            .ok_or(Error::ResourceLimit)?;
+        if page.finished {
+            self.clear();
+        } else {
+            self.expected = page.next;
+            if self.visited == 100 {
+                // Write acknowledgement owns the old permit. The next pass must
+                // acquire a new one, including a zero-visit terminal renewal page.
+                self.permit = None;
+                self.visited = 0;
+            }
+        }
+        Ok(true)
+    }
     fn page(&mut self, db: &Database, observed: &State, limits: Limits) -> Result<bool, Error> {
-        if self.epoch != Some(observed.epoch) {
+        if self.epoch != Some(observed.epoch) || self.scope.is_some() {
             self.clear();
         }
         if observed.pending == 0 {
@@ -125,10 +168,12 @@ struct Control {
 pub(crate) struct Shared {
     admission: Option<Arc<dyn ScanAdmission>>,
     control: Mutex<Control>,
-    scheduling: Mutex<()>,
     changed: Condvar,
 }
 impl Shared {
+    pub(super) fn regulated(&self) -> bool {
+        self.admission.is_some()
+    }
     fn lock(&self) -> std::sync::MutexGuard<'_, Control> {
         self.control.lock().unwrap_or_else(|e| e.into_inner())
     }
@@ -209,7 +254,9 @@ impl Worker {
         if limits.rows == 0 || limits.bytes == 0 {
             return Err(Error::ResourceLimit);
         }
-        let view = db.view()?;
+        let policy = db.writer.lock().map_err(|_| backend_lock())?;
+        db.ensure_policy_recovered()?;
+        let view = db.view_locked(&policy)?;
         let state = view.retention()?;
         // The native first startup starts its history interval at the current
         // height when no collection has ever been recorded. This is scheduling
@@ -240,7 +287,6 @@ impl Worker {
                 pending: true,
                 stop: false,
             }),
-            scheduling: Mutex::new(()),
             changed: Condvar::new(),
         });
         drop(view);
@@ -252,12 +298,15 @@ impl Worker {
             return Err(Error::GcActive);
         }
         *registration = Arc::downgrade(&shared);
+        drop(registration);
+        drop(policy);
         let thread_shared = shared.clone();
         let thread_db = db.clone();
         let join = thread::Builder::new()
             .name("ae-state-gc".into())
             .spawn(move || run(thread_db, thread_shared, config, limits, baseline))
             .map_err(|e| {
+                let _policy = db.writer.lock().unwrap_or_else(|e| e.into_inner());
                 shared.lock().info.running = false;
                 Error::Backend(e.to_string())
             })?;
@@ -273,11 +322,13 @@ impl Worker {
     // Serialize with cycle starts: after disabling returns, later commits cannot
     // start collection using an earlier enabled snapshot. Active work drains.
     pub fn set_enabled(&self, enabled: bool) -> bool {
-        let _scheduling = self
-            .shared
-            .scheduling
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
+        let Some(db) = self.database.upgrade() else {
+            return self.info().enabled;
+        };
+        let _policy = db.writer.lock().unwrap_or_else(|e| e.into_inner());
+        if db.gc_owner_policy(&self.shared).is_none() {
+            return self.info().enabled;
+        }
         let mut control = self.shared.lock();
         let prior = control.info.set_enabled(enabled);
         control.pending = true;
@@ -309,10 +360,15 @@ impl Worker {
         Ok(self.info())
     }
     pub fn request_shutdown(&self) {
+        let db = self.database.upgrade();
+        let policy = db
+            .as_ref()
+            .map(|db| db.writer.lock().unwrap_or_else(|e| e.into_inner()));
         let mut control = self.shared.lock();
         control.stop = true;
         self.shared.changed.notify_all();
         drop(control);
+        drop(policy);
         if let Some(admission) = &self.shared.admission {
             admission.cancel();
         }
@@ -332,6 +388,38 @@ impl Drop for Worker {
     }
 }
 impl Database {
+    // Call only while the chain writer is held. All policy writers use the
+    // same writer -> registration -> control ordering; no await occurs here.
+    pub(super) fn gc_owner_policy(&self, owner: &Arc<Shared>) -> Option<(bool, bool)> {
+        let registered = self
+            .gc_worker
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .upgrade()?;
+        if !Arc::ptr_eq(&registered, owner) {
+            return None;
+        }
+        let control = registered.lock();
+        (!control.stop && control.info.running).then_some((
+            control.info.enabled && !control.info.faulted,
+            control.info.synced,
+        ))
+    }
+    pub(super) fn gc_admission_enabled(&self, owner: Option<&Arc<Shared>>) -> bool {
+        let registered = self
+            .gc_worker
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .upgrade();
+        let Some(registered) = registered else {
+            return false;
+        };
+        if owner.is_some_and(|owner| !Arc::ptr_eq(owner, &registered)) {
+            return false;
+        }
+        let control = registered.lock();
+        !control.stop && control.info.running && control.info.enabled && !control.info.faulted
+    }
     pub(crate) fn wake_gc(&self) {
         // A notification cannot turn an acknowledged durable commit into an
         // error. Poison recovery is safe here: only an optional weak handle is
@@ -346,9 +434,10 @@ impl Database {
         }
     }
 }
-struct Running(Arc<Shared>);
+struct Running(Arc<Shared>, Arc<Database>);
 impl Drop for Running {
     fn drop(&mut self) {
+        let _policy = self.1.writer.lock().unwrap_or_else(|e| e.into_inner());
         let mut control = self.0.lock();
         control.info.running = false;
         if thread::panicking() {
@@ -363,13 +452,18 @@ fn observe(db: &Database) -> Result<(Status, State), Error> {
     Ok((view.status(), view.retention()?))
 }
 fn run(db: Arc<Database>, shared: Arc<Shared>, config: Config, limits: Limits, baseline: u64) {
-    let _running = Running(shared.clone());
+    let _running = Running(shared.clone(), db.clone());
     let mut scan = shared.admission.as_ref().map(|admission| Scan {
         admission: admission.clone(),
         permit: None,
         epoch: None,
+        scope: None,
+        expected: None,
         visited: 0,
     });
+    let mut cleanup_turn = true;
+    let mut discovery = None;
+    let mut start_discovery = true;
     loop {
         let (enabled, faulted) = {
             let mut control = shared
@@ -391,49 +485,99 @@ fn run(db: Arc<Database>, shared: Arc<Shared>, config: Config, limits: Limits, b
                 control.info.observed_revision = status.revision;
                 control.info.state = state.clone();
             }
-            if (!state.active() || faulted)
+            if (!state.has_work() || state.phase == Phase::Cancelled || faulted)
                 && let Some(scan) = &mut scan
             {
                 scan.clear();
             }
             if faulted {
-                Ok(false)
-            } else if state.active() {
-                if let Some(scan) = &mut scan {
-                    scan.page(&db, &state, limits)
-                } else {
-                    db.gc_step(limits)?;
-                    Ok(true)
-                }
-            } else if enabled {
-                let _scheduling = shared.scheduling.lock().unwrap_or_else(|e| e.into_inner());
-                let (enabled, synced, allowed) = {
-                    let control = shared.lock();
-                    (
-                        control.info.enabled,
-                        control.info.synced,
-                        !control.stop && !control.info.faulted,
-                    )
-                };
-                if enabled && allowed {
-                    db.begin_gc_at(
-                        config.trees,
-                        Some((Config { enabled, ..config }, synced)),
-                        Some(baseline),
-                        || Ok(()),
-                    )?;
-                }
-                Ok(false)
-            } else {
-                Ok(false)
+                discovery = None;
+                return Ok(false);
             }
+            if start_discovery {
+                start_discovery = false;
+                if let Some(scan) = &mut scan {
+                    scan.clear();
+                }
+                discovery = db.gc_start_discovery(&shared)?;
+                shared.wake();
+                // Reload after the acknowledged startup disposition; do not
+                // use the preceding state to skip its metadata work.
+                return Ok(false);
+            }
+            if state.phase == Phase::Cancelled
+                || discovery
+                    .as_ref()
+                    .is_some_and(|d: &logical::Discovery<'_>| d.epoch != state.epoch)
+            {
+                discovery = None;
+            }
+            if state.has_work() {
+                let cleanup = state.scans.as_ref().is_some_and(|s| {
+                    s.retiring.is_some() || (state.phase == Phase::Cancelled && s.rows != 0)
+                });
+                // Metadata retirement never borrows an unfinished scan lease.
+                // Offer it at a permit boundary (at most 100 progressing visits)
+                // and before the next ask, preserving native renewal counts.
+                if cleanup && cleanup_turn && scan.as_ref().is_none_or(|s| s.permit.is_none()) {
+                    cleanup_turn = false;
+                    return db.gc_cleanup_page(limits, || Ok(())).map(|s| s.is_some());
+                }
+                cleanup_turn = true;
+                if state.scans.as_ref().is_some_and(|s| s.discovery.is_some()) {
+                    let Some(snapshot) = &discovery else {
+                        start_discovery = true;
+                        return Ok(false);
+                    };
+                    let page = db.gc_discovery_page(snapshot, limits, || Ok(()))?;
+                    if page
+                        .as_ref()
+                        .is_none_or(|s| s.scans.as_ref().is_none_or(|s| s.discovery.is_none()))
+                    {
+                        discovery = None;
+                    }
+                    return Ok(page.is_some());
+                }
+                discovery = None;
+                if let Some(work) = db.gc_scan_work()? {
+                    if let Some(scan) = &mut scan {
+                        return scan.logical_page(&db, &work, limits);
+                    }
+                    return db
+                        .gc_logical_page(&work, limits, 100, work.renewal(), || Ok(()))
+                        .map(|_| true);
+                }
+                if state.active() {
+                    if let Some(scan) = &mut scan {
+                        return scan.page(&db, &state, limits);
+                    }
+                    db.gc_step(limits)?;
+                    return Ok(true);
+                }
+                return db.gc_cleanup_page(limits, || Ok(())).map(|s| s.is_some());
+            }
+            if enabled {
+                db.begin_gc_at(
+                    config.trees,
+                    Some((config, false)),
+                    Some(baseline),
+                    Some(&shared),
+                    limits,
+                    || Ok(()),
+                )?;
+            }
+            Ok(false)
         });
-        if result.is_err()
-            && let Some(scan) = &mut scan
-        {
-            scan.clear();
+        if result.is_err() {
+            discovery = None;
+            start_discovery = true;
+            if let Some(scan) = &mut scan {
+                scan.clear();
+            }
         }
         let observed = observe(&db);
+        // Failure-disable is an admission-policy transition too.
+        let policy = db.writer.lock().unwrap_or_else(|e| e.into_inner());
         let mut control = shared.lock();
         if let Ok((status, state)) = &observed {
             control.info.observed_revision = status.revision;
@@ -442,11 +586,11 @@ fn run(db: Arc<Database>, shared: Arc<Shared>, config: Config, limits: Limits, b
         match result.and_then(|page| observed.map(|_| page)) {
             Ok(page) => {
                 control.info.pages = control.info.pages.saturating_add(u64::from(page));
-                if !control.info.state.active() && !control.info.faulted {
+                if !control.info.state.has_work() && !control.info.faulted {
                     control.info.failures = 0;
                     control.info.last_error = None;
                 }
-                control.pending |= control.info.state.active() && !control.info.faulted;
+                control.pending |= control.info.state.has_work() && !control.info.faulted;
             }
             Err(error) => {
                 control.info.failed(format!("{error:?}"));
@@ -457,6 +601,7 @@ fn run(db: Arc<Database>, shared: Arc<Shared>, config: Config, limits: Limits, b
         }
         shared.signal(&mut control);
         drop(control);
+        drop(policy);
         thread::yield_now();
     }
 }

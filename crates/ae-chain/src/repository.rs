@@ -54,6 +54,10 @@ pub const PROOFS: u8 = 12;
 pub const SIGNALS: u8 = 13;
 pub const GC_MARKS: u8 = 14;
 pub const GC_PENDING: u8 = 15;
+// Local v2 GC scope records and their bounded pending-work index.
+pub const GC_SCOPES: u8 = 27;
+pub const GC_SCOPES_PENDING: u8 = 28;
+pub const GC_SCAN_CURSOR: &[u8] = b"\0gc-scan-cursor";
 // 16..=18 belong to the storage pool and peer repositories; 20 to parent posts; 21 to child pins.
 pub const HC_EVENTS: u8 = 19;
 pub const HC_STATE: &[u8] = b"\0hc-state";
@@ -677,19 +681,25 @@ impl<S: Read> View<S> {
     pub fn header_record(&self, h: Hash256) -> Result<Option<HeaderRecord>, Error> {
         self.source
             .get_bounded(&key(BLOCKS, h.0), self.config.max_block_bytes)?
-            .map(|bytes| {
-                let record = blocks::header(&bytes, &self.config)?;
-                if record
-                    .header
-                    .hash()
-                    .map_err(|_| Error::Corrupt("header hash"))?
-                    != h
-                {
-                    return Err(Error::Corrupt("block identity"));
-                }
-                Ok(record)
-            })
+            .map(|bytes| self.header_from_record(h, &bytes))
             .transpose()
+    }
+    // Authenticate an already bounded record from this view without reading it
+    // again. Like transaction_from_record, this does not validate a full block.
+    pub fn header_from_record(&self, h: Hash256, bytes: &[u8]) -> Result<HeaderRecord, Error> {
+        if bytes.len() > self.config.max_block_bytes {
+            return Err(Error::ResourceLimit);
+        }
+        let record = blocks::header(bytes, &self.config)?;
+        if record
+            .header
+            .hash()
+            .map_err(|_| Error::Corrupt("header hash"))?
+            != h
+        {
+            return Err(Error::Corrupt("block identity"));
+        }
+        Ok(record)
     }
     pub fn require_header(&self, h: Hash256) -> Result<ae_codec::headers::Header, Error> {
         self.header(h)?.ok_or(Error::Missing(h))

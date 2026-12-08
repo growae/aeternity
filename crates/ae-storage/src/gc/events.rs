@@ -48,7 +48,15 @@ pub struct Record {
 }
 impl Record {
     pub fn retained_bytes(&self) -> usize {
-        size_of::<Self>() + 64 + self.state.cursor.len()
+        size_of::<Self>()
+            + 64
+            + self.state.cursor.len()
+            + self
+                .state
+                .scans
+                .as_ref()
+                .and_then(|s| s.discovery.as_ref())
+                .map_or(0, Vec::len)
     }
 }
 #[derive(Debug, Clone)]
@@ -277,10 +285,14 @@ impl Drop for Source {
 fn effect(prior: &State, next: &State) -> Option<Kind> {
     if next.epoch != prior.epoch && next.phase == Phase::Roots {
         Some(Kind::Switch)
-    } else if prior.active() && next.phase == Phase::Cancelled {
+    } else if (prior.active() || (prior.scans.is_some() && prior.phase != Phase::Cancelled))
+        && next.phase == Phase::Cancelled
+    {
         Some(Kind::Cancelled)
     } else if prior.active() && next.phase == Phase::Complete {
         Some(Kind::CollectionComplete)
+    } else if let (Some(old), Some(new)) = (&prior.scans, &next.scans) {
+        (new.completed_wave > old.completed_wave).then_some(Kind::ScansComplete)
     } else if next.phase == Phase::Sweep
         && next.pending == 0
         && (prior.phase == Phase::Roots || prior.pending != 0)

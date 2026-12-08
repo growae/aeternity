@@ -1,4 +1,6 @@
 use super::*;
+mod scans;
+pub use scans::{Retiring, Scans};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Tree {
@@ -75,7 +77,7 @@ impl Config {
         Ok(self.enabled
             && key
             && (synced || self.during_sync)
-            && !state.active()
+            && !state.has_work()
             && height >= self.minimum_height
             && height
                 .checked_sub(state.height)
@@ -104,10 +106,23 @@ pub struct State {
     pub removed: u64,
     pub bytes: u64,
     pub pending: u64,
+    // None keeps the original canonical v1 record and maintenance behavior.
+    pub scans: Option<Scans>,
 }
 impl State {
     pub fn active(&self) -> bool {
         matches!(self.phase, Phase::Roots | Phase::Sweep)
+    }
+    pub fn has_work(&self) -> bool {
+        self.active()
+            || self.scans.as_ref().is_some_and(|s| {
+                s.retiring.is_some()
+                    || if self.phase == Phase::Cancelled {
+                        s.rows != 0
+                    } else {
+                        s.pending != 0 || s.discovery.is_some()
+                    }
+            })
     }
     pub fn retains(&self, index: usize, height: u64) -> bool {
         self.floors
@@ -115,7 +130,7 @@ impl State {
             .is_some_and(|floor| height >= floor.saturating_sub(1))
     }
     pub fn start(&self, height: u64, trees: Selection) -> Result<Self, Error> {
-        if self.active() {
+        if self.has_work() {
             return Err(Error::GcActive);
         }
         if height < self.height {
@@ -139,8 +154,8 @@ impl State {
         })
     }
     pub fn encode(&self) -> Vec<u8> {
-        list(vec![
-            number(1),
+        let mut fields = vec![
+            number(if self.scans.is_some() { 2 } else { 1 }),
             number(self.epoch),
             number(self.height),
             list(self.floors.iter().map(|n| number(*n)).collect()),
@@ -157,16 +172,24 @@ impl State {
             number(self.removed),
             number(self.bytes),
             number(self.pending),
-        ])
-        .encode()
+        ];
+        if let Some(scans) = &self.scans {
+            fields.push(scans.value());
+        }
+        list(fields).encode()
     }
     pub fn decode(bytes: &[u8]) -> Result<Self, Error> {
         if bytes.len() > 512 {
             return Err(Error::Corrupt("GC record size"));
         }
         let v = decode(bytes)?;
-        let f = fields(&v, 11)?;
-        if integer(&f[0])? != 1 {
+        let f = items(&v)?;
+        let version = f
+            .first()
+            .map(integer)
+            .transpose()?
+            .ok_or(Error::Corrupt("GC version"))?;
+        if !matches!((version, f.len()), (1, 11) | (2, 12)) {
             return Err(Error::Corrupt("GC version"));
         }
         let floors = fields(&f[3], 8)?
@@ -193,6 +216,11 @@ impl State {
             removed: integer(&f[8])?,
             bytes: integer(&f[9])?,
             pending: integer(&f[10])?,
+            scans: if version == 2 {
+                Some(Scans::from_value(&f[11])?)
+            } else {
+                None
+            },
         };
         let valid_cursor = state.cursor.is_empty()
             || match state.phase {
@@ -207,6 +235,7 @@ impl State {
             || state.floors[5] != state.floors[7]
             || (state.epoch == 0) != (state.phase == Phase::Idle)
             || (state.epoch == 0 && state != Self::default())
+            || state.scans.as_ref().is_some_and(|s| !s.valid(&state))
             || state.encode() != bytes
         {
             return Err(Error::Corrupt("GC state"));

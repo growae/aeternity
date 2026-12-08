@@ -2,6 +2,7 @@ use super::*;
 use repo::retention::{Config, Phase, Selection, State};
 use std::collections::BTreeMap;
 pub mod events;
+mod logical;
 pub mod worker;
 
 #[derive(Debug, Clone, Copy)]
@@ -94,6 +95,7 @@ impl Database {
     }
     pub(super) fn validate_gc(&self) -> Result<(), Error> {
         let state = self.gc_state()?;
+        self.validate_logical_gc(&state)?;
         let pending = self
             .db
             .iterator(IteratorMode::From(&[repo::GC_PENDING], Direction::Forward))
@@ -132,19 +134,34 @@ impl Database {
         configured: Option<(Config, bool)>,
         check: impl FnOnce() -> Result<(), Error>,
     ) -> Result<bool, Error> {
-        self.begin_gc_at(trees, configured, None, check)
+        self.begin_gc_at(trees, configured, None, None, Limits::default(), check)
     }
     fn begin_gc_at(
         &self,
         trees: Selection,
         configured: Option<(Config, bool)>,
         generation_baseline: Option<u64>,
+        owner: Option<&Arc<worker::Shared>>,
+        limits: Limits,
         check: impl FnOnce() -> Result<(), Error>,
     ) -> Result<bool, Error> {
         let mut policy = self.writer.lock().map_err(|_| backend_lock())?;
         self.ensure_policy_recovered()?;
         let view = self.view_locked(&policy)?;
         let prior = view.retention()?;
+        // The writer serializes the exact current owner latch with insertion,
+        // epoch publication, disable and retirement. No control lock waits for it.
+        let configured = if let Some(owner) = owner {
+            let Some((enabled, synced)) = self.gc_owner_policy(owner) else {
+                return Ok(false);
+            };
+            if !enabled {
+                return Ok(false);
+            }
+            configured.map(|(config, _)| (Config { enabled, ..config }, synced))
+        } else {
+            configured
+        };
         if let Some((config, _)) = configured {
             config.validate()?;
         }
@@ -187,19 +204,31 @@ impl Database {
         stratum::payouts::retention::before_gc(self, &view, height, &mut batch)?;
         batch.delete_range([repo::GC_MARKS], [repo::GC_MARKS + 1]);
         batch.delete_range([repo::GC_PENDING], [repo::GC_PENDING + 1]);
-        let roots: std::collections::BTreeSet<_> = view
-            .require_record(top)?
-            .roots
-            .array()
-            .into_iter()
-            .flatten()
-            .collect();
+        let record = view.require_record(top)?;
+        if header.common().state_hash != record.roots.state.hash().0 {
+            return Err(Error::Corrupt("GC switch state binding"));
+        }
+        if prior.scans.is_some() || owner.is_some_and(|o| o.regulated()) {
+            logical::fresh(&prior, &mut state, trees)?;
+            let mut writes = BTreeMap::new();
+            logical::seed(&self.db, &mut state, &mut writes, top, &record.roots)?;
+            for (key, value) in writes {
+                batch.put(key, value.expect("scope seed inserts"));
+            }
+        }
+        let roots: std::collections::BTreeSet<_> =
+            record.roots.array().into_iter().flatten().collect();
         for hash in roots {
             batch.put(repo::key(repo::GC_MARKS, hash.0), [0]);
             batch.put(repo::key(repo::GC_PENDING, hash.0), []);
             add(&mut state.pending, 1)?;
         }
-        batch.put(repo::GC_STATE, state.encode());
+        let encoded = state.encode();
+        State::decode(&encoded)?;
+        batch.put(repo::GC_STATE, encoded);
+        if limits.rows == 0 || batch.size_in_bytes() > limits.bytes {
+            return Err(Error::ResourceLimit);
+        }
         check()?;
         // A failed engine write can have an uncertain durable outcome. Invalidate
         // old insertion/rollback plans even if the engine returns an error.
@@ -214,13 +243,19 @@ impl Database {
         let view = self.view_locked(&guard)?;
         let prior = view.retention()?;
         let mut state = prior.clone();
-        if state.active() {
+        if state.active() || (state.scans.is_some() && state.phase != Phase::Cancelled) {
             state.phase = Phase::Cancelled;
             state.pending = 0;
             state.cursor.clear();
             let mut batch = WriteBatch::default();
             batch.delete_range([repo::GC_MARKS], [repo::GC_MARKS + 1]);
             batch.delete_range([repo::GC_PENDING], [repo::GC_PENDING + 1]);
+            if let Some(scans) = &mut state.scans {
+                // Descriptor removal is paged; cancellation is one bounded record
+                // plus the one known cursor, never an O(scope-count) transaction.
+                scans.discovery = None;
+                batch.delete(repo::GC_SCAN_CURSOR);
+            }
             batch.put(repo::GC_STATE, state.encode());
             self.write_gc(batch)?;
             self.gc_events.advance(&prior, &state, view.status());
@@ -236,6 +271,28 @@ impl Database {
         limits: Limits,
         check: impl FnOnce() -> Result<(), Error>,
     ) -> Result<State, Error> {
+        // Manual maintenance keeps its public unregulated API. An existing v2
+        // epoch still honors durable completion/retirement ordering.
+        let state = self.gc_state()?;
+        if state.scans.as_ref().is_some_and(|s| {
+            s.retiring.is_some() || (state.phase == Phase::Cancelled && s.rows != 0)
+        }) {
+            return self
+                .gc_cleanup_page(limits, check)?
+                .map_or_else(|| self.gc_state(), Ok);
+        }
+        if state.scans.as_ref().is_some_and(|s| s.discovery.is_some()) {
+            // Only the owning startup snapshot may consume this disposition.
+            // A fresh manual view could admit later disabled-period siblings.
+            // Stop/restart uses the explicit enabled discovery or disabled
+            // abandonment transition; no manual backfill is inferred here.
+            return Err(Error::GcActive);
+        }
+        if let Some(work) = self.gc_scan_work()? {
+            return self
+                .gc_logical_page(&work, limits, 100, work.renewal(), check)
+                .map(|p| p.state);
+        }
         self.gc_page(limits, PageKind::Any, check)
             .map(|page| page.state)
     }
@@ -258,7 +315,16 @@ impl Database {
             PageKind::Scan(epoch) => state.epoch == epoch && state.pending != 0,
             PageKind::Other(epoch) => state.epoch == epoch && state.pending == 0,
         };
-        if !state.active() || !eligible {
+        if !state.active()
+            || !eligible
+            || (state.pending == 0
+                && state
+                    .scans
+                    .as_ref()
+                    .is_some_and(|s| s.pending != 0 || s.discovery.is_some()))
+        {
+            // Sweeping must never pass an unfinished logical scan or a terminal
+            // hundredth-visit renewal. Protective marking may still proceed.
             return Ok(Page { state, visited: 0 });
         }
         let mut writes = BTreeMap::new();
@@ -463,12 +529,15 @@ impl Database {
             .map(|b| State::decode(&b))
             .transpose()?
             .unwrap_or_default();
-        if !state.active() {
+        if !state.active() && state.scans.is_none() {
             return Ok(None);
         }
         let prior = state.clone();
         let mut writes = BTreeMap::new();
         for (key, value) in update.writes() {
+            if !state.active() {
+                break;
+            }
             let Some(value) = value else {
                 continue;
             };
@@ -487,8 +556,14 @@ impl Database {
                 }
             }
         }
+        logical::insertion(self, update, &mut state, &mut writes)?;
+        if state == prior && writes.is_empty() {
+            return Ok(None);
+        }
         let mut total = reserved_bytes;
-        writes.insert(repo::GC_STATE.to_vec(), Some(state.encode()));
+        let encoded = state.encode();
+        State::decode(&encoded)?;
+        writes.insert(repo::GC_STATE.to_vec(), Some(encoded));
         for (key, value) in update.writes().iter().chain(writes.iter()) {
             total = total
                 .checked_add(key.len())
