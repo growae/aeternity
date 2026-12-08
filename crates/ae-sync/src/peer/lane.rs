@@ -13,13 +13,19 @@ async fn bounded<T>(
         .await
         .map_err(|_| Error::Timeout)?
 }
-type Response = (Option<Box<network::Ping>>, Result<net::Reply, net::Error>);
+struct Scheduled {
+    ping: Box<network::Ping>,
+    lease: Option<crate::jobs::Lease>,
+}
+type Response = (Option<Scheduled>, Result<net::Reply, net::Error>);
+type Admission = Result<Option<Scheduled>, Error>;
 struct Session {
     ctx: Context,
     jobs: blocking::Pool,
     client: net::Client,
     token: capability_worker::Token,
     requests: Tasks<u16, Response>,
+    admission: Tasks<(), Admission>,
 }
 pub(super) async fn run(
     ctx: Context,
@@ -35,6 +41,7 @@ pub(super) async fn run(
         client,
         token,
         requests: Tasks::new(),
+        admission: Tasks::new(),
     };
     tokio::select! {
         _ = monitor.wait() => Ok(()),
@@ -44,6 +51,19 @@ pub(super) async fn run(
                     input = input.recv() => match input {
                         Some(input) => bounded(session.ctx.config.operation_timeout, session.input(input)).await?,
                         None => return Ok(()),
+                    },
+                    (_, admitted) = session.admission.next() => {
+                        if let Some(scheduled) = admitted? {
+                            let deadline = scheduled.ping.deadline;
+                            // Grant origin was captured inside the ask future,
+                            // before this awaited generation lookup/preparation.
+                            tokio::time::timeout_at(deadline, bounded(
+                                session.ctx.config.operation_timeout,
+                                session.admitted(scheduled),
+                            )).await.map_err(|_| Error::Timeout)??;
+                        } else {
+                            session.ctx.progress.send_modify(|s| s.ping_admission_refusals = s.ping_admission_refusals.saturating_add(1));
+                        }
                     },
                     (version, (scheduled, result)) = session.requests.next() => {
                         bounded(session.ctx.config.operation_timeout, session.response(version, scheduled, result)).await?;
@@ -339,6 +359,45 @@ impl Session {
     }
     async fn input(&mut self, input: Input) -> Result<(), Error> {
         match input {
+            Input::QueuedPing(ping) => {
+                if self.current().await?.token != ping.token {
+                    return Err(Error::Stale);
+                }
+                if self
+                    .ctx
+                    .sync
+                    .get()
+                    .is_some_and(|peers| peers.contains(self.client.peer()))
+                {
+                    if !ping.suppressed().await && !self.client.is_disconnecting() {
+                        return Err(Error::Stale);
+                    }
+                    return Ok(());
+                }
+                if self.admission.len() != 0 {
+                    return Err(Error::Busy);
+                }
+                let queue = self.ctx.ping_queue.clone().ok_or(Error::Configuration)?;
+                self.admission.insert((), async move {
+                    match queue.ask().await {
+                        Ok(lease) => {
+                            // No await may move this origin after raw admission.
+                            let ping = ping.start()?;
+                            Ok(Some(Scheduled {
+                                ping,
+                                lease: Some(lease),
+                            }))
+                        }
+                        Err(crate::jobs::Error::Rejected | crate::jobs::Error::Timeout) => {
+                            if !ping.refuse() {
+                                return Err(Error::Stale);
+                            }
+                            Ok(None)
+                        }
+                        Err(error) => Err(Error::Regulator(error)),
+                    }
+                });
+            }
             Input::Ping(ping) => {
                 if self.current().await?.token != ping.token {
                     return Err(Error::Stale);
@@ -364,8 +423,9 @@ impl Session {
                 self.ctx
                     .progress
                     .send_modify(|s| s.outgoing_pings = s.outgoing_pings.saturating_add(1));
-                self.requests
-                    .insert(version, async move { (Some(ping), ticket.await) });
+                self.requests.insert(version, async move {
+                    (Some(Scheduled { ping, lease: None }), ticket.await)
+                });
             }
             Input::Message(received) => {
                 let mut connection = self.current().await?;
@@ -452,18 +512,38 @@ impl Session {
         }
         Ok(())
     }
+    async fn admitted(&mut self, scheduled: Scheduled) -> Result<(), Error> {
+        if self.current().await?.token != scheduled.ping.token {
+            return Err(Error::Stale);
+        }
+        // Membership was sampled once before asking, as native schedule_ping.
+        let version = self.client.ping_version();
+        let message = self.ping(version, None).await?;
+        let ticket = self.client.request(&message, None)?;
+        self.ctx
+            .progress
+            .send_modify(|s| s.outgoing_pings = s.outgoing_pings.saturating_add(1));
+        self.requests
+            .insert(version, async move { (Some(scheduled), ticket.await) });
+        Ok(())
+    }
     async fn response(
         &mut self,
         _version: u16,
-        scheduled: Option<Box<network::Ping>>,
+        scheduled: Option<Scheduled>,
         result: Result<net::Reply, net::Error>,
     ) -> Result<(), Error> {
         let received = match result {
             Ok(net::Reply::Response(received)) => received,
             Ok(net::Reply::Sent) => return Err(Error::Stale),
             Err(error) => {
-                if let Some(ping) = scheduled {
-                    ping.complete(false);
+                if let Some(Scheduled { ping, lease }) = scheduled {
+                    if lease.is_some() {
+                        let _ = ping.complete_and_wait(false).await;
+                    } else {
+                        ping.complete(false);
+                    }
+                    drop(lease);
                 }
                 // A v2 timeout can fall back to v1 without closing the driver.
                 if self.client.is_closed() {
@@ -481,11 +561,13 @@ impl Session {
             Details::Response { message: None, .. } => false,
             _ => return Err(Error::Stale),
         };
-        if let Some(ping) = scheduled
-            && !ping.complete_and_wait(result).await
-            && !self.client.is_disconnecting()
-        {
-            return Err(Error::Stale);
+        if let Some(Scheduled { ping, lease }) = scheduled {
+            let completed = ping.complete_and_wait(result).await;
+            // The raw callback ended. Automatic version probing is separate.
+            drop(lease);
+            if !completed && !self.client.is_disconnecting() {
+                return Err(Error::Stale);
+            }
         }
         if observation.action == PingAction::ProbeV2 {
             let message = self.ping(2, None).await?;

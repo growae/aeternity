@@ -116,6 +116,8 @@ impl Plan {
             Default::default(),
         )
         .map_err(|e| Error::at("channel jobs limits", format!("{e:?}")))?;
+        runtime::Settings::validate_ping_regulator(&resolved)
+            .map_err(|e| Error::at("sync ping regulator", e))?;
         runtime::Settings::validate_cpu_sampler(&resolved, options.cpu_sampler.as_ref())
             .map_err(|e| Error::at("CPU sampler configuration", format!("{e:?}")))?;
         let initial = ae_state::Trees {
@@ -365,6 +367,9 @@ impl Assembly {
         settings
             .configure_gossip_regulator(&resolved)
             .map_err(|e| Error::at("gossip regulator", e))?;
+        settings
+            .configure_ping_regulator(&resolved)
+            .map_err(|e| Error::at("sync ping regulator", e))?;
         settings
             .configure_tasks_regulator(&resolved)
             .map_err(|e| Error::at("sync tasks regulator", e))?;

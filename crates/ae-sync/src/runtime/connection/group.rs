@@ -44,6 +44,7 @@ impl<O: MapOrder + Clone + Send + Sync + 'static> Group<O> {
         outputs: &mut F,
         gossip_queue: crate::jobs::Handle,
         tasks_queue: crate::jobs::Handle,
+        ping_queue: crate::jobs::Handle,
         cache: Option<&mut admission::CacheController>,
         number: u64,
     ) -> Result<Generation, Failure>
@@ -74,6 +75,7 @@ impl<O: MapOrder + Clone + Send + Sync + 'static> Group<O> {
                 .map_err(|e| Failure::new(Child::Importer, e))?,
         );
         let mut network_config = config.network.clone();
+        network_config.scheduled_ping_admission = true;
         if let Some(analytics) = dependencies.analytics.as_ref().and_then(|a| a.current()) {
             network_config.registry.analytics_defaults = analytics.configure_network(
                 &mut network_config.registry.policy,
@@ -122,7 +124,7 @@ impl<O: MapOrder + Clone + Send + Sync + 'static> Group<O> {
         });
         let mut peer_config = config.peer.clone();
         peer_config.port_mapping = dependencies.upnp_listener.clone();
-        let (peer, incoming, service) = peer::create_bound(
+        let (peer, incoming, service) = peer::create_regulated_bound(
             db.clone(),
             network.clone(),
             scheduled,
@@ -130,6 +132,7 @@ impl<O: MapOrder + Clone + Send + Sync + 'static> Group<O> {
             peer_config,
             dependencies.analytics.clone(),
             dependencies.capabilities.clone(),
+            ping_queue,
         )
         .map_err(|e| Failure::new(Child::Peer, e))?;
         let handle = peer.clone();

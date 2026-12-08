@@ -406,3 +406,34 @@ async fn aborting_the_owner_retires_old_handles_but_never_claims_joined_shutdown
     next.shutdown();
     assert!(within(task).await.unwrap().joined);
 }
+
+#[tokio::test]
+async fn scheduled_ping_queue_survives_connection_replacement_and_joins_at_root_stop() {
+    let node = Node::new();
+    let (mut handle, service) =
+        owner::create(inputs(&node, None), settings(), || Ok(Default::default())).unwrap();
+    let task = tokio::spawn(service.run());
+    let first = ready(&mut handle, 1).await;
+    let queue = first.peer.ping_regulator().unwrap();
+    let lease = queue.ask().await.unwrap();
+    assert_eq!(queue.status().active, 1);
+    assert!(first.network.requires_ping_admission());
+    first.peer.shutdown();
+    let second = ready(&mut handle, 2).await;
+    let current = second.peer.ping_regulator().unwrap();
+    closed(&first);
+    assert!(!queue.status().closed);
+    assert_eq!(current.status().active, 1);
+    drop(lease);
+    assert_eq!(queue.status().active, 0);
+    assert_eq!(current.status().active, 0);
+    handle.shutdown();
+    let status = within(task).await.unwrap();
+    assert!(status.joined && !status.running);
+    assert_eq!(status.error, None);
+    assert_eq!(status.starts, 2);
+    assert_eq!(status.restart_attempts, 1);
+    closed(&second);
+    assert!(queue.status().closed && current.status().closed);
+    assert_eq!(current.status().waiting, 0);
+}

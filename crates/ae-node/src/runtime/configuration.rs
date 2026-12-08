@@ -1,3 +1,4 @@
+mod sync_ping;
 mod tx_pool_push;
 
 use super::{Prepared, Settings};
@@ -102,6 +103,29 @@ impl Settings {
             Self::Hyperchain(s) => &mut s.config.connections,
         };
         connections.gossip_regulator = policy.parameters();
+        Ok(())
+    }
+
+    /// Resolve and validate local queue representation without starting a task,
+    /// opening storage, acquiring a CPU source, or requiring a runtime.
+    pub(crate) fn validate_ping_regulator(
+        resolved: &Resolved<'_>,
+    ) -> Result<(), ae_sync::jobs::Error> {
+        sync_ping::resolve(resolved).map(|_| ())
+    }
+
+    pub(crate) fn configure_ping_regulator(
+        &mut self,
+        resolved: &Resolved<'_>,
+    ) -> Result<(), ae_sync::jobs::Error> {
+        // Resolve completely before changing any caller-owned settings.
+        let policy = sync_ping::resolve(resolved)?;
+        let connections = match self {
+            Self::Cuckoo(s) | Self::OnDemandAutomatic(s) => &mut s.config.connections,
+            Self::OnDemand(s) => &mut s.config.connections,
+            Self::Hyperchain(s) => &mut s.config.connections,
+        };
+        connections.ping_regulator = policy;
         Ok(())
     }
 

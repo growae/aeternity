@@ -93,6 +93,7 @@ impl Config {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Error {
     Configuration,
+    Regulator(crate::jobs::Error),
     Policy(ae_p2p::connection_policy::Error),
     Busy,
     Closed,
@@ -231,6 +232,8 @@ impl Publisher {
 pub struct Counts {
     pub incoming_pings: u64,
     pub outgoing_pings: u64,
+    // Local callback-free admission disposition; not native wrapper metrics.
+    pub ping_admission_refusals: u64,
     pub probes: u64,
     pub rejected: u64,
     pub served: u64,
@@ -248,6 +251,7 @@ pub struct Status {
 }
 #[derive(Clone)]
 pub struct Handle {
+    ping_queue: Option<crate::jobs::Handle>,
     db: Arc<Database>,
     stop: watch::Sender<bool>,
     target: watch::Sender<u64>,
@@ -262,6 +266,9 @@ impl Handle {
             return Err(Error::Closed);
         }
         self.sync.set(peers).map_err(|_| Error::Configuration)
+    }
+    pub fn ping_regulator(&self) -> Option<crate::jobs::Handle> {
+        self.ping_queue.clone()
     }
     pub fn shutdown(&self) {
         self.stop.send_replace(true);
@@ -323,9 +330,11 @@ impl Handle {
 enum Input {
     Message(net::Received),
     Ping(Box<network::Ping>),
+    QueuedPing(Box<network::QueuedPing>),
 }
 #[derive(Clone)]
 struct Context {
+    ping_queue: Option<crate::jobs::Handle>,
     analytics: Option<crate::bindings::PeerAnalytics>,
     db: Arc<Database>,
     network: network::Handle,
@@ -388,7 +397,75 @@ pub(crate) fn create_bound(
     analytics: Option<crate::bindings::PeerAnalytics>,
     capabilities: Option<CapabilityStore>,
 ) -> Result<(Handle, Events, Service), Error> {
-    if analytics.as_ref().is_some_and(|a| !a.uses_database(&db)) {
+    create_with_ping_queue(
+        db,
+        network,
+        scheduled,
+        incoming,
+        config,
+        analytics,
+        capabilities,
+        None,
+    )
+}
+
+pub fn default_ping_regulator_policy() -> crate::jobs::Policy {
+    crate::jobs::Policy {
+        counter: Some(3.into()),
+        rate: None,
+        max_size: None,
+        max_time_ms: None,
+    }
+}
+
+pub fn create_regulated(
+    db: Arc<Database>,
+    network: network::Handle,
+    scheduled: network::Events,
+    incoming: gossip::Events,
+    config: Config,
+    queue: crate::jobs::Handle,
+) -> Result<(Handle, Events, Service), Error> {
+    create_regulated_bound(db, network, scheduled, incoming, config, None, None, queue)
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn create_regulated_bound(
+    db: Arc<Database>,
+    network: network::Handle,
+    scheduled: network::Events,
+    incoming: gossip::Events,
+    config: Config,
+    analytics: Option<crate::bindings::PeerAnalytics>,
+    capabilities: Option<CapabilityStore>,
+    queue: crate::jobs::Handle,
+) -> Result<(Handle, Events, Service), Error> {
+    create_with_ping_queue(
+        db,
+        network,
+        scheduled,
+        incoming,
+        config,
+        analytics,
+        capabilities,
+        Some(queue),
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn create_with_ping_queue(
+    db: Arc<Database>,
+    network: network::Handle,
+    scheduled: network::Events,
+    incoming: gossip::Events,
+    config: Config,
+    analytics: Option<crate::bindings::PeerAnalytics>,
+    capabilities: Option<CapabilityStore>,
+    ping_queue: Option<crate::jobs::Handle>,
+) -> Result<(Handle, Events, Service), Error> {
+    if network.requires_ping_admission() != ping_queue.is_some()
+        || analytics.as_ref().is_some_and(|a| !a.uses_database(&db))
+    {
         return Err(Error::Configuration);
     }
     config.validate()?;
@@ -443,6 +520,7 @@ pub(crate) fn create_bound(
     let (progress, _) = watch::channel(Counts::default());
     let sync = Arc::new(OnceLock::new());
     let context = Context {
+        ping_queue: ping_queue.clone(),
         analytics,
         db: db.clone(),
         network,
@@ -456,6 +534,7 @@ pub(crate) fn create_bound(
     };
     Ok((
         Handle {
+            ping_queue,
             db,
             stop,
             target,

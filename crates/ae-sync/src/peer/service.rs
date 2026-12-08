@@ -111,6 +111,7 @@ impl Service {
                 _ = self.progress.changed() => (),
                 event = self.scheduled.recv() => match event {
                     Some(network::Event::Ping(ping)) => self.route(ping.client.clone(), Input::Ping(ping)),
+                    Some(network::Event::QueuedPing(ping)) => self.route(ping.client.clone(), Input::QueuedPing(ping)),
                     Some(network::Event::Notice(effect)) => {
                         let weight = effect.retained_bytes().unwrap_or(usize::MAX);
                         if let Err(error) = self.context.published.send(EventKind::Network(effect), weight) { self.error(error); break; }

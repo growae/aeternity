@@ -7,7 +7,9 @@ use tokio::sync::{OwnedSemaphorePermit, Semaphore, mpsc, oneshot, watch};
 
 pub mod admin;
 pub mod listener;
+mod ping;
 mod service;
+pub use ping::QueuedPing;
 pub use service::{Exit, Service};
 
 #[derive(Debug, Clone)]
@@ -20,6 +22,9 @@ pub struct Config {
     pub completions: usize,
     pub retry_interval: Duration,
     pub ping_timeout: Duration,
+    // Only a matching regulated peer owner may consume queued scheduled pings.
+    // Existing standalone event consumers retain immediate callback deadlines.
+    pub scheduled_ping_admission: bool,
     pub registry: registry::Config,
     pub worker: registry::worker::Settings,
     pub startup: registry::startup::Configuration,
@@ -40,6 +45,7 @@ impl Default for Config {
             completions: 512,
             retry_interval: Duration::from_millis(10),
             ping_timeout: Duration::from_secs(60),
+            scheduled_ping_admission: false,
             registry: Default::default(),
             worker: Default::default(),
             startup: Default::default(),
@@ -77,6 +83,7 @@ impl Config {
             || self.command_bytes > 1 << 30
             || self.retry_interval.is_zero()
             || self.retry_interval > Duration::from_secs(1)
+            || (self.scheduled_ping_admission && !self.transport.runtime.defer_pings)
             || self.ping_timeout.is_zero()
             || tokio::time::Instant::now()
                 .checked_add(self.ping_timeout)
@@ -167,7 +174,8 @@ pub struct Ping {
     reply: oneshot::Sender<PingResult>,
 }
 struct PingResult {
-    success: bool,
+    // None is raw admission refusal: no callback, ping outcome or next timer.
+    success: Option<bool>,
     processed: Option<oneshot::Sender<()>>,
 }
 impl Ping {
@@ -176,7 +184,7 @@ impl Ping {
     pub fn complete(self, success: bool) -> bool {
         self.reply
             .send(PingResult {
-                success,
+                success: Some(success),
                 processed: None,
             })
             .is_ok()
@@ -189,7 +197,7 @@ impl Ping {
         if self
             .reply
             .send(PingResult {
-                success,
+                success: Some(success),
                 processed: Some(processed),
             })
             .is_err()
@@ -204,6 +212,7 @@ impl Ping {
 }
 pub enum Event {
     Ping(Box<Ping>),
+    QueuedPing(Box<QueuedPing>),
     Notice(policy::Effect),
 }
 pub struct Events(mpsc::Receiver<Event>);
@@ -324,6 +333,7 @@ pub struct Handle {
     status: watch::Receiver<Status>,
     maximum_host_bytes: usize,
     deferred_pings: bool,
+    scheduled_ping_admission: bool,
 }
 impl Handle {
     pub fn metrics(&self) -> Result<MetricsTicket, Error> {
@@ -359,6 +369,9 @@ impl Handle {
     }
     pub fn defers_pings(&self) -> bool {
         self.deferred_pings
+    }
+    pub fn requires_ping_admission(&self) -> bool {
+        self.scheduled_ping_admission
     }
     pub(crate) fn uses_database(&self, database: &Arc<Database>) -> bool {
         self.database.ptr_eq(&Arc::downgrade(database))
@@ -634,6 +647,7 @@ pub(crate) async fn create_bound_admissions(
         status: observed,
         maximum_host_bytes: config.registry.policy.pool.maximum_host_bytes,
         deferred_pings: config.transport.runtime.defer_pings,
+        scheduled_ping_admission: config.scheduled_ping_admission,
     };
     let service = Service::new(
         config,

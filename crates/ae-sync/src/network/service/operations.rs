@@ -138,21 +138,28 @@ impl Service {
                     if self.ping_tokens.contains_key(&token) {
                         true
                     } else if let Ok(permit) = self.events.clone().try_reserve_owned() {
-                        let deadline = Instant::now() + self.config.ping_timeout;
-                        let (reply, response) = oneshot::channel();
                         self.ping_tokens.insert(token, client.clone());
-                        self.ping_jobs.insert(token, async move {
-                            tokio::time::timeout_at(deadline, response)
-                                .await
-                                .ok()
-                                .and_then(Result::ok)
-                        });
-                        permit.send(Event::Ping(Box::new(Ping {
-                            token,
-                            client,
-                            deadline,
-                            reply,
-                        })));
+                        if self.config.scheduled_ping_admission {
+                            let (ping, completion) =
+                                super::super::ping::queued(token, client, self.config.ping_timeout);
+                            self.ping_jobs.insert(token, completion);
+                            permit.send(Event::QueuedPing(Box::new(ping)));
+                        } else {
+                            let deadline = Instant::now() + self.config.ping_timeout;
+                            let (reply, response) = oneshot::channel();
+                            self.ping_jobs.insert(token, async move {
+                                tokio::time::timeout_at(deadline, response)
+                                    .await
+                                    .ok()
+                                    .and_then(Result::ok)
+                            });
+                            permit.send(Event::Ping(Box::new(Ping {
+                                token,
+                                client,
+                                deadline,
+                                reply,
+                            })));
+                        }
                         true
                     } else {
                         false
@@ -262,8 +269,20 @@ impl Service {
                     return Ok(());
                 };
                 let processed = outcome.as_mut().and_then(|result| result.processed.take());
+                if outcome
+                    .as_ref()
+                    .is_some_and(|result| result.success.is_none())
+                {
+                    // Native jobs:run refusal ends only its unlinked worker.
+                    // The policy timer was already consumed before this attempt.
+                    // No PingDone, wire outcome, next timer or socket retirement.
+                    if let Some(processed) = processed {
+                        let _ = processed.send(());
+                    }
+                    return Ok(());
+                }
                 self.instrumentation.counter(
-                    if outcome.as_ref().is_some_and(|r| r.success) {
+                    if outcome.as_ref().is_some_and(|r| r.success == Some(true)) {
                         ae_chain::instrumentation::Counter::PingSuccess
                     } else {
                         ae_chain::instrumentation::Counter::PingFailure
@@ -271,7 +290,7 @@ impl Service {
                     1,
                 );
                 let command = if let Some(result) = outcome {
-                    let count = if result.success {
+                    let count = if result.success == Some(true) {
                         &mut self.current.counts.pings_completed
                     } else {
                         &mut self.current.counts.pings_failed
