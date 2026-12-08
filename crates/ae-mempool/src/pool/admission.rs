@@ -1,6 +1,24 @@
 use super::*;
 use ae_state::names::NamePointerResolver;
 use ae_types::IdTag;
+// Caller-side checks produce an immutable admission value. Only bounded server
+// bookkeeping/capacity and the current GC height remain to settle at insertion.
+// It is not Clone: the storage continuation owns one enqueue; its definite
+// pre-commit retries borrow this same value without rerunning admission.
+pub struct PreparedPush {
+    tx: Arc<Signed>,
+    bytes: usize,
+    residency: BigInt,
+    event: Event,
+}
+impl PreparedPush {
+    pub fn transaction(&self) -> &Arc<Signed> {
+        &self.tx
+    }
+    pub fn retained_bytes(&self) -> Option<usize> {
+        self.bytes.checked_add(integer_bytes(&self.residency))
+    }
+}
 impl Pool {
     pub fn push<A: NodeReader, C: NodeReader>(
         &mut self,
@@ -19,11 +37,28 @@ impl Pool {
         env: &Admission<'_, A, C>,
         observe: impl FnOnce(AdmissionEvent),
     ) -> Result<PushOutcome, Error> {
+        match self.prepare_push_observed(tx, options, env, observe)? {
+            None => Ok(PushOutcome::Cached),
+            Some(prepared) => self.accept_prepared(&prepared),
+        }
+    }
+    pub fn prepare_push_observed<A: NodeReader, C: NodeReader>(
+        &self,
+        tx: Arc<Signed>,
+        options: PushOptions,
+        env: &Admission<'_, A, C>,
+        observe: impl FnOnce(AdmissionEvent),
+    ) -> Result<Option<PreparedPush>, Error> {
         match self.check_push(&tx, options, env) {
-            Ok(None) => Ok(PushOutcome::Cached),
+            Ok(None) => Ok(None),
             Ok(Some((bytes, residency))) => {
                 observe(AdmissionEvent::Submit);
-                self.accept(tx, bytes, residency, options.event)
+                Ok(Some(PreparedPush {
+                    tx,
+                    bytes,
+                    residency,
+                    event: options.event,
+                }))
             }
             Err(error) => {
                 if error == Error::AlreadyKnown {
@@ -34,6 +69,14 @@ impl Pool {
                 Err(error)
             }
         }
+    }
+    pub fn accept_prepared(&mut self, prepared: &PreparedPush) -> Result<PushOutcome, Error> {
+        self.accept(
+            prepared.tx.clone(),
+            prepared.bytes,
+            prepared.residency.clone(),
+            prepared.event,
+        )
     }
     fn check_push<A: NodeReader, C: NodeReader>(
         &self,

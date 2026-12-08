@@ -28,9 +28,10 @@ pub(super) async fn action(
     admission: worker::Client,
     jobs: blocking::Pool,
     config: Config,
+    received: Option<crate::tx_pool_push::Driver>,
 ) -> Outcome {
     let finish = matches!(*action.work, session::Work::Finish(_));
-    let result = perform(action, client, db, admission, jobs, config).await;
+    let result = perform(action, client, db, admission, jobs, config, received).await;
     // The native finish worker ignores the connection result and returns the
     // originally requested flag through Manager's pending Work::Finish.
     if finish {
@@ -46,6 +47,7 @@ async fn perform(
     admission: worker::Client,
     jobs: blocking::Pool,
     config: Config,
+    received: Option<crate::tx_pool_push::Driver>,
 ) -> Result<Outcome, session::Failure> {
     let work = action.work;
     let weight = match &*work {
@@ -87,7 +89,7 @@ async fn perform(
     if matches!(request, wire::Request::Finish(_)) {
         return Ok(Outcome::reply(Ok(session::Reply::Finished)));
     }
-    let net::Reply::Response(received) = reply else {
+    let net::Reply::Response(response_packet) = reply else {
         return Err(session::Failure::InvalidReply);
     };
     let connection = client.clone();
@@ -96,7 +98,7 @@ async fn perform(
             if cancel.cancelled() {
                 return Err(session::Failure::Action);
             }
-            let response = request.response(received.message());
+            let response = request.response(response_packet.message());
             let response = match response {
                 Err(wire::ResponseError::Peer(reason))
                     if matches!(request, wire::Request::Unfold(_))
@@ -162,19 +164,35 @@ async fn perform(
             // Each accepted durable ticket survives cancellation of this observer.
             for (transaction, bytes) in transactions {
                 let admission = admission.clone();
-                let submitted = jobs
-                    .submit(bytes.saturating_add(128), move |cancel| {
-                        if cancel.cancelled() {
-                            return Err(worker::Error::Disconnected);
-                        }
-                        admission.receive(transaction)
-                    })
-                    .map_err(|_| session::Failure::ResourceLimit)?
-                    .await
-                    .map_err(failure)?;
-                let admitted = match submitted {
-                    Ok(ticket) => ticket.await,
-                    Err(error) => Err(error),
+                let admitted = if let Some(driver) = &received
+                    && transaction.transaction().view().kind() != ae_tx::TransactionKind::HcVote
+                {
+                    driver
+                        .submit(
+                            jobs.reserve(bytes.saturating_add(128))
+                                .map_err(|_| session::Failure::ResourceLimit)?,
+                            jobs.executor(),
+                            admission,
+                            transaction,
+                        )
+                        .map_err(|_| session::Failure::ResourceLimit)?
+                        .await
+                } else {
+                    let submitted = jobs
+                        .submit(bytes.saturating_add(128), move |cancel| {
+                            if cancel.cancelled() {
+                                return Err(worker::Error::Disconnected);
+                            }
+                            admission.receive(transaction)
+                        })
+                        .map_err(|_| session::Failure::ResourceLimit)?
+                        .await
+                        .map_err(failure)?;
+                    match submitted {
+                        Ok(ticket) => ticket.await,
+                        Err(error) => Err(error),
+                    }
+                    .map_err(crate::tx_pool_push::Error::Worker)
                 };
                 match admitted {
                     Ok(submission)

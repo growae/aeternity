@@ -170,6 +170,29 @@ pub struct Owner {
     handle: Handle,
     tasks: AsyncMutex<Tasks>,
 }
+fn prepare(settings: Settings) -> Result<(Thresholds, History, usize), Error> {
+    if settings.pending_events == 0
+        || settings.pending_events > settings.bounds.entries
+        || settings.thresholds.pairs().len() > settings.bounds.entries
+    {
+        return Err(Error::Configuration);
+    }
+    // Revalidate already-owned threshold values before copying them under
+    // this sampler's allowance, independently of the creator's allowance.
+    for (threshold, level) in settings.thresholds.pairs() {
+        if threshold.bits() > settings.bounds.integer_bits
+            || level.bits() > settings.bounds.integer_bits
+        {
+            return Err(scalar::Error::Limit.into());
+        }
+    }
+    let thresholds = Thresholds::new(settings.thresholds.pairs().to_vec(), settings.bounds)?;
+    let history = History::new(HISTORY, settings.bounds)?;
+    Ok((thresholds, history, settings.pending_events))
+}
+pub fn validate(settings: Settings) -> Result<(), Error> {
+    prepare(settings).map(|_| ())
+}
 impl Owner {
     pub fn new(
         source: impl Source,
@@ -177,25 +200,9 @@ impl Owner {
         settings: Settings,
     ) -> Result<Self, Error> {
         let runtime = tokio::runtime::Handle::try_current().map_err(|_| Error::Driver)?;
-        if settings.pending_events == 0
-            || settings.pending_events > settings.bounds.entries
-            || settings.thresholds.pairs().len() > settings.bounds.entries
-        {
-            return Err(Error::Configuration);
-        }
-        // Revalidate already-owned threshold values before copying them under
-        // this sampler's allowance, independently of the creator's allowance.
-        for (threshold, level) in settings.thresholds.pairs() {
-            if threshold.bits() > settings.bounds.integer_bits
-                || level.bits() > settings.bounds.integer_bits
-            {
-                return Err(scalar::Error::Limit.into());
-            }
-        }
-        let thresholds = Thresholds::new(settings.thresholds.pairs().to_vec(), settings.bounds)?;
-        let history = History::new(HISTORY, settings.bounds)?;
+        let (thresholds, history, pending_events) = prepare(settings)?;
         let first = Instant::now().checked_add(PERIOD).ok_or(Error::Clock)?;
-        let (sender, receiver) = mpsc::channel(settings.pending_events);
+        let (sender, receiver) = mpsc::channel(pending_events);
         let (stop, _) = watch::channel(false);
         let shared = Arc::new(Shared {
             closed: AtomicBool::new(false),

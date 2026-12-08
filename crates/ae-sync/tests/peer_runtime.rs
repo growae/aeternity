@@ -1605,3 +1605,6 @@ mod resilience;
 
 #[path = "peer_runtime/vote_owner.rs"]
 mod vote_owner;
+
+#[path = "peer_runtime/tx_pool_feedback.rs"]
+mod tx_pool_feedback;

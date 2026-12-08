@@ -186,14 +186,106 @@ impl Client {
     pub fn gossip_cache(&self) -> GossipCache {
         self.shared.gossip.clone()
     }
-    pub fn receive(&self, transaction: Arc<Signed>) -> Result<Ticket<Submission>, Error> {
+    pub fn prepare_received(&self, transaction: Arc<Signed>) -> Result<Received, Error> {
         if !self.shared.lock().info.accepting {
             return Err(Error::Stopped);
         }
-        let cached = self.shared.gossip.check(transaction.hash());
-        // A miss is retained even if validation, queueing or later storage
-        // fails. This is the original first-level duplicate filter behavior.
-        self.push(transaction, Event::Received, cached)
+        // One actual check records the miss before admission. No database,
+        // validation or cache guard is retained by the continuation.
+        if self.shared.gossip.check(transaction.hash()) {
+            self.push(transaction, Event::Received, true)
+                .map(Received::Cached)
+        } else {
+            Ok(Received::Miss(ReceivedMiss {
+                client: self.clone(),
+                transaction,
+            }))
+        }
+    }
+    pub fn receive(&self, transaction: Arc<Signed>) -> Result<Ticket<Submission>, Error> {
+        match self.prepare_received(transaction)? {
+            Received::Cached(ticket) => Ok(ticket),
+            Received::Miss(pending) => pending.submit(),
+        }
+    }
+}
+
+// Neither decision nor token is Clone. A miss can only resume on its captured
+// worker and transaction; it cannot perform another cache lookup or rebind.
+pub enum Received {
+    Cached(Ticket<Submission>),
+    Miss(ReceivedMiss),
+}
+pub struct ReceivedMiss {
+    client: Client,
+    transaction: Arc<Signed>,
+}
+// This token retains no view, writer, cache lock or configuration lock. It is
+// permanently tied to the exact client and captured admission; consuming it
+// cannot consult the cache or bind a replacement worker.
+pub struct PreparedReceived {
+    client: Client,
+    admission: ae_mempool::pool::PreparedPush,
+    bytes: usize,
+    event_bytes: usize,
+}
+impl PreparedReceived {
+    pub fn submit(self) -> Result<Ticket<Submission>, Error> {
+        let Self {
+            client,
+            admission,
+            bytes,
+            event_bytes,
+        } = self;
+        let shared = Arc::downgrade(&client.shared);
+        client.submit(bytes, move |service| {
+            let transaction = admission.transaction().clone();
+            let submission = service.submit_prepared(admission)?;
+            let shared = shared
+                .upgrade()
+                .expect("executing worker owns shared state");
+            let mut control = shared.lock();
+            control.info.pool = service.inspection();
+            control.feed.publish(transaction, &submission, event_bytes);
+            shared.signal(&mut control);
+            Ok(submission)
+        })
+    }
+}
+impl ReceivedMiss {
+    pub fn prepare_call(self) -> Result<PreparedReceived, Error> {
+        let client = self.client;
+        // Encoding and admission are inside the jobs callback, but outside the
+        // mutation mailbox and its five-second call timeout.
+        let encoded = client.tx_bytes(&self.transaction)?;
+        let config = client
+            .shared
+            .caller_config
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        let db = client.shared.database.upgrade().ok_or(Error::Stopped)?;
+        let admission =
+            Service::prepare_received(&db, &client.shared.network, &config, self.transaction)?;
+        // The captured arbitrary-precision TTL is bounded by policy limits and
+        // charged to the existing storage mailbox budget, not an extra inbox.
+        let bytes = admission
+            .retained_bytes()
+            .and_then(|n| n.checked_add(BASE_WEIGHT))
+            .ok_or(Error::RequestTooLarge)?
+            .max(encoded);
+        if bytes > client.shared.settings.single_request_bytes {
+            return Err(Error::RequestTooLarge);
+        }
+        Ok(PreparedReceived {
+            client,
+            admission,
+            bytes,
+            event_bytes: encoded,
+        })
+    }
+    pub fn submit(self) -> Result<Ticket<Submission>, Error> {
+        self.client.push(self.transaction, Event::Received, false)
     }
 }
 #[cfg(test)]

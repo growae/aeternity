@@ -1,0 +1,217 @@
+//! Managed ordinary mempool feedback. The parent owns this across child restarts.
+use crate::{
+    bindings,
+    jobs::{
+        self, feedback, sampler,
+        scalar::{Bounds, Thresholds},
+    },
+};
+use num_bigint::BigInt;
+
+#[derive(Clone, Debug)]
+pub struct Config {
+    pub policy: jobs::Policy,
+    pub limits: jobs::Limits,
+    pub feedback: feedback::Settings,
+    pub thresholds: Vec<(BigInt, BigInt)>,
+    pub pending_samples: usize,
+}
+impl Default for Config {
+    fn default() -> Self {
+        Self {
+            policy: jobs::Policy {
+                counter: Some(5.into()),
+                rate: None,
+                max_size: Some(5000.into()),
+                max_time_ms: None,
+            },
+            limits: Default::default(),
+            feedback: feedback::Settings {
+                counter_modifiers: vec![(b"mempool.size".to_vec(), 15.into())],
+                ..Default::default()
+            },
+            thresholds: (1..=4).map(|n| ((n * 1000).into(), n.into())).collect(),
+            pending_samples: 16,
+        }
+    }
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Error {
+    Feedback(feedback::Error),
+    Sampler(sampler::Error),
+    Closed,
+    Started,
+}
+impl std::fmt::Display for Error {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{self:?}")
+    }
+}
+impl std::error::Error for Error {}
+impl Config {
+    // Check retained inputs before copying them into the shared validators.
+    fn bounded(&self) -> Result<(), Error> {
+        let bounds = self.feedback.bounds;
+        let maximum = Bounds::default();
+        let limit = || Error::Feedback(feedback::Error::Scalar(jobs::scalar::Error::Limit));
+        if bounds.entries == 0
+            || bounds.entries > maximum.entries
+            || bounds.text_bytes == 0
+            || bounds.text_bytes > maximum.text_bytes
+            || bounds.integer_bits == 0
+            || bounds.integer_bits > maximum.integer_bits
+            || self.thresholds.len() > bounds.entries
+        {
+            return Err(limit());
+        }
+        for list in [
+            &self.feedback.counter_modifiers,
+            &self.feedback.rate_modifiers,
+        ] {
+            if list.len() > bounds.entries {
+                return Err(limit());
+            }
+            let mut bytes = 0usize;
+            for (key, value) in list {
+                bytes = bytes.checked_add(key.len()).ok_or_else(limit)?;
+                if bytes > bounds.text_bytes || value.bits() > bounds.integer_bits {
+                    return Err(limit());
+                }
+            }
+        }
+        for (threshold, level) in &self.thresholds {
+            if threshold.bits() > bounds.integer_bits || level.bits() > bounds.integer_bits {
+                return Err(limit());
+            }
+        }
+        for value in [
+            &self.policy.counter,
+            &self.policy.rate,
+            &self.policy.max_size,
+            &self.policy.max_time_ms,
+        ]
+        .into_iter()
+        .flatten()
+        {
+            if value.bits() > bounds.integer_bits {
+                return Err(limit());
+            }
+        }
+        Ok(())
+    }
+    fn sampler(&self) -> Result<sampler::Settings, Error> {
+        Ok(sampler::Settings {
+            thresholds: Thresholds::new(self.thresholds.clone(), self.feedback.bounds)
+                .map_err(|e| Error::Sampler(sampler::Error::Scalar(e)))?,
+            bounds: self.feedback.bounds,
+            pending_events: self.pending_samples,
+        })
+    }
+    pub fn validate(&self) -> Result<(), Error> {
+        self.bounded()?;
+        feedback::validate(self.policy.clone(), self.limits, self.feedback.clone())
+            .map_err(Error::Feedback)?;
+        sampler::validate(self.sampler()?).map_err(Error::Sampler)
+    }
+}
+
+struct CurrentPool(bindings::Admission);
+impl sampler::Source for CurrentPool {
+    fn sample(&mut self) -> Result<sampler::Size, sampler::SampleError> {
+        // Visibility gates intake, not the existence of the selected pool.
+        // Withdraw/close retain the client; no watch borrow survives snapshot().
+        let Some(pool) = self.0.snapshot().value else {
+            return Ok(Default::default());
+        };
+        let info = pool.client.info();
+        if !info.running {
+            return Ok(Default::default());
+        }
+        Ok(sampler::Size {
+            not_visited: Some(info.pool.active),
+            visited: Some(info.pool.visited),
+        })
+    }
+}
+#[derive(Clone, Debug)]
+pub struct Status {
+    pub queue: jobs::Status,
+    pub sampler: Option<sampler::Status>,
+}
+pub(crate) struct Owner {
+    queue: feedback::Owner,
+    sampler: Option<sampler::Owner>,
+    source: bindings::Admission,
+    config: Config,
+}
+impl Owner {
+    pub(crate) fn new(source: bindings::Admission, config: Config) -> Result<Self, Error> {
+        config.validate()?;
+        let queue = feedback::Owner::new(
+            config.policy.clone(),
+            config.limits,
+            config.feedback.clone(),
+        )
+        .map_err(Error::Feedback)?;
+        Ok(Self {
+            queue,
+            sampler: None,
+            source,
+            config,
+        })
+    }
+    pub(crate) fn handle(&self) -> feedback::Handle {
+        self.queue.handle()
+    }
+    pub(crate) fn start(&mut self) -> Result<(), Error> {
+        if self.sampler.is_some() {
+            return Err(Error::Started);
+        }
+        self.sampler = Some(
+            sampler::Owner::new(
+                CurrentPool(self.source.clone()),
+                self.queue.handle(),
+                self.config.sampler()?,
+            )
+            .map_err(Error::Sampler)?,
+        );
+        Ok(())
+    }
+    pub(crate) fn status(&self) -> Status {
+        Status {
+            queue: self.queue.handle().status(),
+            sampler: self.sampler.as_ref().map(|s| s.handle().status()),
+        }
+    }
+    pub(crate) fn healthy(&self) -> Result<(), Error> {
+        if let Some(s) = &self.sampler {
+            let status = s.handle().status();
+            if let Some(error) = status.failure {
+                return Err(Error::Sampler(error));
+            }
+            if status.closed {
+                return Err(Error::Closed);
+            }
+        }
+        if self.queue.handle().status().closed {
+            return Err(Error::Closed);
+        }
+        Ok(())
+    }
+    pub(crate) async fn stop_sampling(&self) -> Result<(), Error> {
+        if let Some(sampler) = &self.sampler {
+            sampler.finish().await.map_err(Error::Sampler)?;
+        }
+        Ok(())
+    }
+    pub(crate) fn close_queue(&self) {
+        self.queue.close();
+    }
+    pub(crate) async fn finish(&self) -> Result<(), Error> {
+        let sampled = self.stop_sampling().await;
+        let queued = self.queue.finish().await.map_err(Error::Feedback);
+        sampled.and(queued)
+    }
+}
+#[cfg(test)]
+mod tests;

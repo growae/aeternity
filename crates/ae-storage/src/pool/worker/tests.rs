@@ -8,6 +8,7 @@ mod accounts;
 mod gas_price;
 mod gossip;
 mod policy_settings;
+mod prepared;
 mod retirement;
 
 fn settings() -> Settings {

@@ -35,7 +35,7 @@ impl From<scalar::Error> for Error {
     }
 }
 
-#[derive(Default)]
+#[derive(Clone, Debug, Default)]
 pub struct Settings {
     pub counter_modifiers: Vec<(Vec<u8>, BigInt)>,
     pub rate_modifiers: Vec<(Vec<u8>, BigInt)>,
@@ -350,6 +350,22 @@ fn clock_sample() -> Result<(Instant, u64), Error> {
     let epoch = Instant::now();
     Ok((epoch, clock_origin(SystemTime::now())?))
 }
+// Shared task-free policy validation; runtime/clock acquisition belongs to start.
+fn prepare(
+    policy: Policy,
+    limits: Limits,
+    settings: Settings,
+    origin: u64,
+) -> Result<(super::Owner, Mode), Error> {
+    let mode = Mode::new(&policy, settings, origin)?;
+    let mut storage = policy;
+    storage.rate = None;
+    Ok((super::Owner::new(storage, limits)?, mode))
+}
+pub fn validate(policy: Policy, limits: Limits, settings: Settings) -> Result<(), Error> {
+    // Nonzero sentinel skips the native wall-clock origin and spawning.
+    prepare(policy, limits, settings, 1).map(|_| ())
+}
 impl Owner {
     pub fn new(policy: Policy, limits: Limits, settings: Settings) -> Result<Self, Error> {
         let (epoch, origin) = clock_sample()?;
@@ -366,10 +382,7 @@ impl Owner {
             return Err(Error::Clock);
         }
         let runtime = tokio::runtime::Handle::try_current().map_err(|_| Error::Driver)?;
-        let mode = Mode::new(&policy, settings, origin)?;
-        let mut storage = policy;
-        storage.rate = None;
-        let mut owner = super::Owner::new(storage, limits)?;
+        let (mut owner, mode) = prepare(policy, limits, settings, origin)?;
         let shared = Arc::get_mut(&mut owner.0).ok_or(Error::Driver)?;
         shared.epoch = epoch;
         shared.feedback = Some(Mutex::new(mode));

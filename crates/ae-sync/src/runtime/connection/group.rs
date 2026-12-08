@@ -78,12 +78,17 @@ impl<O: MapOrder + Clone + Send + Sync + 'static> Group<O> {
                 config.analytics_limits.clone(),
             );
         }
-        let (network, scheduled, incoming, service) = network::create_bound(
+        let received = dependencies
+            .tx_pool_push
+            .clone()
+            .map(crate::tx_pool_push::Regulator::with_feedback);
+        let (network, scheduled, incoming, service) = network::create_bound_received(
             db.clone(),
             dependencies.admission.clone(),
             inputs.identity.clone(),
             network_profile.clone(),
             network_config,
+            received.clone(),
         )
         .await
         .map_err(|e| Failure::new(Child::Network, e))?;
@@ -105,6 +110,12 @@ impl<O: MapOrder + Clone + Send + Sync + 'static> Group<O> {
             regulator.clone(),
         )
         .map_err(|e| Failure::new(Child::Gossip, e))?;
+        let service = match received.as_ref() {
+            Some(regulator) => service
+                .with_received(regulator.clone())
+                .map_err(|e| Failure::new(Child::Gossip, e))?,
+            None => service,
+        };
         let handle = gossip.clone();
         self.add(Child::Gossip, move || handle.shutdown(), async move {
             Failure::new(Child::Gossip, service.run().await.last_error)
@@ -176,8 +187,13 @@ impl<O: MapOrder + Clone + Send + Sync + 'static> Group<O> {
                 .bind_registry(registry.clone())
                 .map_err(|e| Failure::new(Child::Gossip, e))?;
             tasks_regulator
-                .bind_registry(registry)
+                .bind_registry(registry.clone())
                 .map_err(|e| Failure::new(Child::Sync, e))?;
+            if let Some(received) = &received {
+                received
+                    .bind_registry(registry)
+                    .map_err(|e| Failure::new(Child::Network, e))?;
+            }
         }
         let (observer, service) = observe::create_bound(
             observe::Sources {

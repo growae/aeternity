@@ -17,6 +17,7 @@ mod settings;
 pub use client::{Client, Clock, SelectOptions};
 pub use gossip::{
     CacheConfigurationError, CacheController, CacheHandle, CacheOwner, GossipCache, LifecycleError,
+    PreparedReceived, Received, ReceivedMiss,
 };
 pub use reply::Ticket;
 
@@ -141,6 +142,8 @@ pub(crate) struct Shared {
     changed: Condvar,
     settings: Settings,
     record: ReadConfig,
+    network: NetworkProfile,
+    caller_config: Mutex<Arc<ServiceConfig>>,
     origin: Instant,
     gossip: GossipCache,
 }
@@ -196,7 +199,7 @@ impl Worker {
         {
             return Err(Error::InvalidSettings);
         }
-        let service = Service::start(db.clone(), network, config)?;
+        let service = Service::start(db.clone(), network.clone(), config)?;
         let shared = Arc::new(Shared {
             accounts: accounts::Budget::new(settings),
             database: Arc::downgrade(&db),
@@ -225,6 +228,8 @@ impl Worker {
             changed: Condvar::new(),
             settings,
             record: db.config.clone(),
+            network,
+            caller_config: Mutex::new(Arc::new(service.caller_config())),
             origin: Instant::now(),
             gossip,
         });

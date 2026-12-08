@@ -160,18 +160,30 @@ pub(super) async fn incoming(
             }
         } else {
             let admission = available_admission(binding.clone()).await?;
-            let submitted = jobs
-                .submit_wait(bytes.max(1), move |cancel| {
-                    if cancel.cancelled() {
-                        return Err(worker::Error::Disconnected);
-                    }
-                    admission.receive(tx)
-                })
-                .await?
-                .await?;
-            let outcome = match submitted {
-                Ok(ticket) => ticket.await,
-                Err(error) => Err(error),
+            let outcome = if let Some(driver) = &context.received {
+                driver
+                    .submit(
+                        jobs.reserve_wait(bytes.max(1)).await?,
+                        jobs.executor(),
+                        admission,
+                        tx,
+                    )?
+                    .await
+            } else {
+                let submitted = jobs
+                    .submit_wait(bytes.max(1), move |cancel| {
+                        if cancel.cancelled() {
+                            return Err(worker::Error::Disconnected);
+                        }
+                        admission.receive(tx)
+                    })
+                    .await?
+                    .await?;
+                match submitted {
+                    Ok(ticket) => ticket.await,
+                    Err(error) => Err(error),
+                }
+                .map_err(crate::tx_pool_push::Error::Worker)
             };
             match outcome {
                 Ok(s)

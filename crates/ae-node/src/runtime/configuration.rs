@@ -1,3 +1,5 @@
+mod tx_pool_push;
+
 use super::{Prepared, Settings};
 use crate::configuration::{
     resolution::Resolved,
@@ -35,6 +37,19 @@ fn pow<P>(core: &Core, target: &mut crate::pow::Config<P>) -> Result<(), Error> 
     Ok(())
 }
 impl Settings {
+    pub(crate) fn configure_pool_push_regulator(
+        &mut self,
+        resolved: &Resolved<'_>,
+    ) -> Result<(), tx_pool_push::Error> {
+        let target = match self {
+            Self::Cuckoo(s) | Self::OnDemandAutomatic(s) => &mut s.config.workers.tx_pool_push,
+            Self::OnDemand(s) => &mut s.config.workers.tx_pool_push,
+            Self::Hyperchain(s) => &mut s.config.workers.tx_pool_push,
+        };
+        *target = Some(tx_pool_push::resolve(resolved, target.as_ref())?);
+        Ok(())
+    }
+
     pub(crate) fn configure_gossip_regulator(
         &mut self,
         resolved: &Resolved<'_>,

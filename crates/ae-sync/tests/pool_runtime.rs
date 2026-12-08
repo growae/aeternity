@@ -601,3 +601,87 @@ async fn non_pool_forwarding_retains_identity_and_overflow_closes_only_that_peer
     stop(handle, task).await;
     within(driver).await.unwrap();
 }
+
+#[tokio::test]
+async fn fetched_received_transaction_waits_on_injected_queue_and_reopens_durable_membership() {
+    let source = Node::new();
+    let destination = Node::new();
+    let good = transaction();
+    within(
+        source
+            .client()
+            .push(good.clone(), Event::Created, false)
+            .unwrap(),
+    )
+    .await
+    .unwrap();
+    let queue = ae_sync::jobs::Owner::new(
+        ae_sync::jobs::Policy {
+            counter: Some(1.into()),
+            rate: None,
+            max_size: Some(1.into()),
+            max_time_ms: None,
+        },
+        Default::default(),
+    )
+    .unwrap();
+    let queue_handle = queue.handle();
+    let held = queue_handle.ask().await.unwrap();
+    let (a, _ae, at) = source.service(Config::default());
+    let (mut b, _be, service) = pool::create(
+        destination.db.clone(),
+        destination.client(),
+        Config::default(),
+    )
+    .unwrap();
+    let service = service
+        .with_received(ae_sync::tx_pool_push::Regulator::new(queue_handle.clone()))
+        .unwrap();
+    let bt = tokio::spawn(service.run());
+    let (ac, bc) = pair(74, 75).await;
+    within(a.attach(connection(ac), false).unwrap().wait())
+        .await
+        .unwrap();
+    within(b.attach(connection(bc), true).unwrap().wait())
+        .await
+        .unwrap();
+    within(async {
+        while queue_handle.status().waiting != 1 {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await;
+    assert_eq!(
+        destination
+            .db
+            .pool_view()
+            .unwrap()
+            .location(good.hash())
+            .unwrap(),
+        Location::Unknown
+    );
+    assert_eq!(
+        destination.client().gossip_cache().stats().unwrap().miss,
+        1.into()
+    );
+    drop(held);
+    let status = until(&mut b, |s| s.counts.completed == 1).await;
+    assert_eq!(
+        (
+            status.counts.fetched,
+            status.counts.admitted,
+            status.counts.rejected
+        ),
+        (1, 1, 0)
+    );
+    assert_eq!(queue_handle.status().active, 0);
+    stop(b, bt).await;
+    stop(a, at).await;
+    assert!(!queue_handle.status().closed);
+    within(queue.finish()).await;
+    let reopened = destination.reopen();
+    assert_eq!(
+        reopened.db.pool_view().unwrap().members(10).unwrap(),
+        vec![good.hash()]
+    );
+}

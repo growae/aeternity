@@ -30,6 +30,7 @@ pub struct Config {
     pub admission: pool::worker::Settings,
     pub gc: Option<GarbageCollection>,
     pub gc_scan: crate::gc_scan::Config,
+    pub tx_pool_push: Option<crate::tx_pool_feedback::Config>,
     pub poll: Duration,
 }
 impl Default for Config {
@@ -49,6 +50,7 @@ impl Default for Config {
             admission: Default::default(),
             gc: Some(Default::default()),
             gc_scan: Default::default(),
+            tx_pool_push: None,
             poll: Duration::from_millis(100),
         }
     }
@@ -81,6 +83,7 @@ pub enum Error {
     RestartLimit,
     Producer(crate::chain::Error),
     Dependency(Child),
+    TxPoolPush(crate::tx_pool_feedback::Error),
 }
 impl std::fmt::Display for Error {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -109,6 +112,7 @@ pub struct Status {
     pub resilience_generation: u64,
     pub capabilities_generation: u64,
     pub admission: Option<pool::worker::Info>,
+    pub tx_pool_push: Option<crate::tx_pool_feedback::Status>,
     pub gc: Option<gc::worker::Info>,
     pub keys: Option<crate::keys::Info>,
     pub routing: Option<routing::Info>,
@@ -132,6 +136,7 @@ pub struct Bindings {
     pub capabilities: Option<bindings::Binding<capabilities::Client>>,
     pub keys: Option<bindings::Binding<crate::keys::Client>>,
     pub admission: bindings::Admission,
+    pub tx_pool_push: Option<crate::jobs::feedback::Handle>,
     pub gc: Option<bindings::GarbageCollection>,
 }
 pub struct Ticket(oneshot::Receiver<Result<u64, Error>>);
@@ -201,6 +206,7 @@ pub struct Service {
     admission: Option<pool::worker::Worker>,
     gc: Option<gc::worker::Worker>,
     gc_scan: Option<crate::jobs::Owner>,
+    tx_pool_push: Option<crate::tx_pool_feedback::Owner>,
     keys: Option<crate::keys::Worker>,
     routing: Option<routing::Worker>,
     routing_owner: Option<routing::Owner>,
@@ -354,6 +360,20 @@ fn create_inner(
         .map(|e| e.group.clone())
         .unwrap_or_default();
     let analytics_owner = config.analytics_owner.clone().unwrap_or_default();
+    // Last fallible construction: a started driver always has its returned owner.
+    // The original conductor binding avoids the local mirror's poll delay.
+    let sample_source = external
+        .as_ref()
+        .map_or_else(|| admission.clone(), |e| e.pool.clone());
+    let tx_pool_push = config
+        .tx_pool_push
+        .clone()
+        .map(|config| crate::tx_pool_feedback::Owner::new(sample_source, config))
+        .transpose()
+        .map_err(Error::TxPoolPush)?;
+    let tx_pool_handle = tx_pool_push
+        .as_ref()
+        .map(crate::tx_pool_feedback::Owner::handle);
     Ok((
         Handle {
             stopped: stop,
@@ -364,6 +384,7 @@ fn create_inner(
                 votes,
                 upnp_listener,
                 admission,
+                tx_pool_push: tx_pool_handle,
                 gc,
                 keys,
                 routing,
@@ -386,6 +407,7 @@ fn create_inner(
             vote_publications: None,
             gc: None,
             gc_scan,
+            tx_pool_push,
             keys: None,
             upnp: None,
             routing: None,
@@ -434,6 +456,9 @@ impl Service {
         *self.stopped.borrow() || self.stopped.has_changed().is_err()
     }
     fn healthy(&self) -> Result<(), Error> {
+        if let Some(owner) = &self.tx_pool_push {
+            owner.healthy().map_err(Error::TxPoolPush)?;
+        }
         if self.group.exhausted() {
             return Err(Error::RestartLimit);
         }
@@ -461,6 +486,10 @@ impl Service {
         }
     }
     fn publish(&mut self) {
+        self.current.tx_pool_push = self
+            .tx_pool_push
+            .as_ref()
+            .map(crate::tx_pool_feedback::Owner::status);
         self.current.upnp = self.upnp.as_ref().map(|w| w.info());
         self.current.votes = self.votes.as_ref().map(|w| w.info());
         self.current.resilience = self.resilience.as_ref().map(|w| w.info());
@@ -996,6 +1025,9 @@ impl Service {
         if self.stopping() {
             return Ok(());
         }
+        if let Some(owner) = &mut self.tx_pool_push {
+            owner.start().map_err(Error::TxPoolPush)?;
+        }
         self.healthy()?;
         self.children_ready = true;
         self.publish();
@@ -1118,6 +1150,13 @@ impl Service {
         if let Some(binding) = &self.upnp_binding {
             binding.withdraw();
         }
+        // Stop sample/report tasks while their current source is still alive.
+        if let Some(owner) = &self.tx_pool_push {
+            if let Err(error) = owner.stop_sampling().await {
+                self.current.error.get_or_insert(Error::TxPoolPush(error));
+            }
+            owner.close_queue();
+        }
         self.pool_binding.withdraw();
         if let Some(binding) = &self.votes_binding {
             binding.withdraw();
@@ -1194,6 +1233,11 @@ impl Service {
         self.routing_owner.take();
         if let Some(owner) = &self.gc_scan {
             owner.finish().await;
+        }
+        if let Some(owner) = &self.tx_pool_push
+            && let Err(error) = owner.finish().await
+        {
+            self.current.error.get_or_insert(Error::TxPoolPush(error));
         }
         self.jobs.stop();
         self.jobs.join().await;

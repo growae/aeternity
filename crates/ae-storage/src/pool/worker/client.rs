@@ -154,7 +154,7 @@ impl Client {
         self.shared.signal(&mut c);
         Ok(ticket)
     }
-    fn tx_bytes(&self, tx: &Signed) -> Result<usize, Error> {
+    pub(super) fn tx_bytes(&self, tx: &Signed) -> Result<usize, Error> {
         let mut config = self.shared.record.transaction_record();
         config.max_record_bytes = config
             .max_record_bytes
@@ -459,23 +459,45 @@ impl Client {
         policy: policy::Config,
         failures: policy::FailureSettings,
     ) -> Result<Ticket<()>, Error> {
+        let shared = Arc::downgrade(&self.shared);
         self.submit(
             policy_bytes(
                 &policy,
                 &failures,
                 self.shared.settings.single_request_bytes,
             )?,
-            move |s| s.reconfigure(policy, failures),
+            move |s| {
+                s.reconfigure(policy, failures)?;
+                let shared = shared
+                    .upgrade()
+                    .expect("executing worker owns shared state");
+                *shared
+                    .caller_config
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner()) = Arc::new(s.caller_config());
+                Ok(())
+            },
         )
     }
     pub fn recover(&self, config: ServiceConfig) -> Result<Ticket<()>, Error> {
+        let shared = Arc::downgrade(&self.shared);
         self.submit(
             policy_bytes(
                 &config.policy,
                 &config.failures,
                 self.shared.settings.single_request_bytes,
             )?,
-            move |s| s.recover(config),
+            move |s| {
+                s.recover(config)?;
+                let shared = shared
+                    .upgrade()
+                    .expect("executing worker owns shared state");
+                *shared
+                    .caller_config
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner()) = Arc::new(s.caller_config());
+                Ok(())
+            },
         )
     }
 }

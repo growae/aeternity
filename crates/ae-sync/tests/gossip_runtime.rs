@@ -650,3 +650,71 @@ async fn regulated_real_fanout_counts_one_outcome_per_event_and_preserves_delive
     })
     .await;
 }
+
+#[tokio::test]
+async fn received_gossip_uses_injected_queue_cache_bypass_and_joined_waiter_shutdown() {
+    let node = Node::new();
+    let queue = ae_sync::jobs::Owner::new(
+        ae_sync::jobs::Policy {
+            counter: Some(1.into()),
+            rate: None,
+            max_size: Some(1.into()),
+            max_time_ms: None,
+        },
+        Default::default(),
+    )
+    .unwrap();
+    let queue_handle = queue.handle();
+    let held = queue_handle.ask().await.unwrap();
+    let (handle, events, service, peers, pool_task) =
+        prepare(&node, Default::default(), ConsensusType::Pow);
+    let service = service
+        .with_received(ae_sync::tx_pool_push::Regulator::new(queue_handle.clone()))
+        .unwrap();
+    let mut running = Running {
+        handle,
+        _events: events,
+        peers,
+        task: tokio::spawn(service.run()),
+        pool_task,
+    };
+    let (local, (remote, _events, driver)) = pair(72, 73).await;
+    let driver = tokio::spawn(driver.run());
+    within(
+        running
+            .peers
+            .attach(connection(local), false)
+            .unwrap()
+            .wait(),
+    )
+    .await
+    .unwrap();
+    send(&remote, vec![transaction().encode()]).await;
+    within(async {
+        while queue_handle.status().waiting != 1 {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await;
+    assert!(node.db.pool_view().unwrap().members(10).unwrap().is_empty());
+    // The remembered duplicate completes even though the original miss waits.
+    send(&remote, vec![transaction().encode()]).await;
+    let current = status(&mut running.handle, |s| s.counts.decoded == 1).await;
+    assert_eq!(current.counts.ordinary_admitted, 0);
+    assert_eq!(current.counts.rejected, 0);
+    assert_eq!(
+        (
+            node.client().gossip_cache().stats().unwrap().miss,
+            node.client().gossip_cache().stats().unwrap().hit
+        ),
+        (1.into(), 1.into())
+    );
+    stop(running).await;
+    within(driver).await.unwrap();
+    assert_eq!(queue_handle.status().waiting, 0);
+    assert_eq!(queue_handle.status().active, 1);
+    assert!(!queue_handle.status().closed);
+    assert!(node.db.pool_view().unwrap().members(10).unwrap().is_empty());
+    drop(held);
+    within(queue.finish()).await;
+}

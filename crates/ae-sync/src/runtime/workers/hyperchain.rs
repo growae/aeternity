@@ -17,6 +17,7 @@ pub struct Config {
     pub keys: Option<crate::keys::Config>,
     pub gc: Option<GarbageCollection>,
     pub gc_scan: crate::gc_scan::Config,
+    pub tx_pool_push: Option<crate::tx_pool_feedback::Config>,
     pub poll: Duration,
 }
 impl Default for Config {
@@ -32,6 +33,7 @@ impl Default for Config {
             keys: config.keys,
             gc: config.gc,
             gc_scan: config.gc_scan,
+            tx_pool_push: config.tx_pool_push,
             poll: config.poll,
         }
     }
@@ -133,6 +135,7 @@ pub fn create<O: MapOrder + Clone + Send + Sync + 'static>(
         keys: config.keys,
         gc: config.gc,
         gc_scan: config.gc_scan,
+        tx_pool_push: config.tx_pool_push,
         poll: config.poll,
         pool: pool::Config {
             consensus: ConsensusType::Pos,

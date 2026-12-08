@@ -19,6 +19,7 @@ pub struct Service {
     cooldown: Option<(session::Token, Instant)>,
     tasks: Tasks<Key, Done>,
     blocking: blocking::Pool,
+    received_owner: Option<crate::tx_pool_push::Owner>,
 }
 impl Service {
     #[allow(clippy::too_many_arguments)]
@@ -50,7 +51,18 @@ impl Service {
             cooldown: None,
             tasks: Tasks::new(),
             blocking,
+            received_owner: None,
         }
+    }
+    pub fn with_received(
+        mut self,
+        regulator: crate::tx_pool_push::Regulator,
+    ) -> Result<Self, Error> {
+        if self.received_owner.is_some() {
+            return Err(Error::Configuration);
+        }
+        self.received_owner = Some(crate::tx_pool_push::Owner::new(regulator));
+        Ok(self)
     }
     pub async fn run(mut self) -> Status {
         self.run_inner().await;
@@ -67,6 +79,9 @@ impl Service {
         self.peers.close_all();
         while self.peers.len() != 0 {
             let _ = self.peers.next().await;
+        }
+        if let Some(owner) = &self.received_owner {
+            owner.finish(&self.blocking).await;
         }
         self.blocking.stop();
         self.blocking.join().await;
@@ -297,8 +312,11 @@ impl Service {
             let admission = admission.client;
             let jobs = self.blocking.clone();
             let config = self.config;
+            let received = self.received_owner.as_ref().map(|owner| owner.driver());
             self.insert_action(key, async move {
-                Done::Action(operations::action(action, client, db, admission, jobs, config).await)
+                Done::Action(
+                    operations::action(action, client, db, admission, jobs, config, received).await,
+                )
             });
         } else {
             let result = if matches!(*action.work, session::Work::Finish(_)) {

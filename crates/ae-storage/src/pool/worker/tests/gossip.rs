@@ -404,3 +404,74 @@ fn snapshot_and_cursor_are_atomic_with_queued_submissions() {
     let last = waiting.join().unwrap();
     assert!(last.closed && last.events.is_empty());
 }
+
+#[test]
+fn received_continuation_checks_cache_once_and_never_rebinds_the_worker() {
+    let temp = Temp::new();
+    let db = database(&temp);
+    let cache = GossipCache::new(2, 10).unwrap();
+    let worker = Worker::spawn_with_cache(
+        db.clone(),
+        NetworkProfile::mainnet(),
+        config(),
+        settings(),
+        cache.clone(),
+    )
+    .unwrap();
+    let client = worker.client();
+    let (release, busy) = gate(&client);
+    let submitted = client.info().submitted;
+    let Received::Miss(pending) = client.prepare_received(tx()).unwrap() else {
+        panic!("first miss")
+    };
+    assert_eq!(client.info().submitted, submitted);
+    assert_eq!(cache.stats().unwrap().miss, 1.into());
+    let Received::Cached(cached) = client.prepare_received(tx()).unwrap() else {
+        panic!("remembered before resume")
+    };
+    assert_eq!(cached.wait().unwrap().outcome, PushOutcome::Cached);
+    assert_eq!(
+        db.pool_view().unwrap().location(tx().hash()).unwrap(),
+        Location::Unknown
+    );
+    // The first continuation must still submit Received/cache_miss once, even
+    // after the second call has observed the remembered hash.
+    let accepted = pending.submit().unwrap();
+    drop(accepted); // worker mutation is independent of its observer.
+    release.send(()).unwrap();
+    busy.wait().unwrap();
+    until(&client, |info| info.completed > submitted);
+    assert_eq!(
+        db.pool_view().unwrap().location(tx().hash()).unwrap(),
+        Location::Pool
+    );
+    let bad = unsigned();
+    let Received::Miss(old) = client.prepare_received(bad.clone()).unwrap() else {
+        panic!("new miss")
+    };
+    worker.shutdown().unwrap();
+    let replacement = Worker::spawn_with_cache(
+        db,
+        NetworkProfile::mainnet(),
+        config(),
+        settings(),
+        cache.clone(),
+    )
+    .unwrap();
+    assert_eq!(old.submit().err(), Some(Error::Stopped));
+    assert_eq!(
+        replacement
+            .client()
+            .receive(bad)
+            .unwrap()
+            .wait()
+            .unwrap()
+            .outcome,
+        PushOutcome::Cached
+    );
+    assert_eq!(
+        (cache.stats().unwrap().miss, cache.stats().unwrap().hit),
+        (2.into(), 2.into())
+    );
+    replacement.shutdown().unwrap();
+}

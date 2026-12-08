@@ -29,6 +29,7 @@ pub struct Service {
     round: u64,
     jobs: blocking::Pool,
     feed_jobs: blocking::Pool,
+    received_owner: Option<crate::tx_pool_push::Owner>,
 }
 impl Service {
     #[allow(clippy::too_many_arguments)]
@@ -83,7 +84,22 @@ impl Service {
             round: 0,
             jobs,
             feed_jobs,
+            received_owner: None,
         }
+    }
+    // Application/root wiring supplies the shared push queue; this child owns
+    // only its callbacks and never closes the caller's queue.
+    pub fn with_received(
+        mut self,
+        regulator: crate::tx_pool_push::Regulator,
+    ) -> Result<Self, Error> {
+        if self.received_owner.is_some() {
+            return Err(Error::Configuration);
+        }
+        let owner = crate::tx_pool_push::Owner::new(regulator);
+        self.context.received = Some(owner.driver());
+        self.received_owner = Some(owner);
+        Ok(self)
     }
     pub async fn run(mut self) -> Status {
         self.run_inner().await;
@@ -95,6 +111,9 @@ impl Service {
         self.pending.clear();
         self.pending_vote.take();
         self.vote_events.close();
+        if let Some(owner) = &self.received_owner {
+            owner.finish(&self.jobs).await;
+        }
         self.jobs.stop();
         self.feed_jobs.stop();
         self.jobs.join().await;

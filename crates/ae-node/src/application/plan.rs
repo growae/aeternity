@@ -370,6 +370,9 @@ impl Assembly {
             .configure_gc_regulator(&resolved)
             .map_err(|e| Error::at("GC scan regulator", e))?;
         settings
+            .configure_pool_push_regulator(&resolved)
+            .map_err(|e| Error::at("transaction pool push regulator", e))?;
+        settings
             .retain_gossip_configuration(Arc::new(storage.configuration()))
             .map_err(|e| Error::at("gossip configuration", e))?;
         node.configure_live_network(

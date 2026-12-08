@@ -355,3 +355,149 @@ fn forced_admission_is_counted_before_storage_reads_and_normal_admission_is_not(
     assert_eq!(service.force_push(tx()), Err(Failure::RestartRequired));
     assert_eq!(events.take(), vec![(Counter::PoolPush, 1)]);
 }
+
+#[test]
+fn prepared_received_keeps_caller_ttl_and_reentry_across_bounded_commit_rebases() {
+    use ae_chain::instrumentation::Counter;
+    for memory in [false, true] {
+        let temp = Temp::new();
+        let db = database_mode(&temp, memory);
+        let events = crate::pool::tests::metrics::Events::default();
+        let _binding = events.bind(&db);
+        let network = NetworkProfile::mainnet();
+        let mut service = Service::start(db.clone(), network.clone(), config()).unwrap();
+        let transaction = tx();
+        let first =
+            Service::prepare_received(&db, &network, &config(), transaction.clone()).unwrap();
+        let duplicate =
+            Service::prepare_received(&db, &network, &config(), transaction.clone()).unwrap();
+        assert_eq!(
+            events.take(),
+            vec![(Counter::PoolPush, 1), (Counter::PoolPush, 1)]
+        );
+        let mut changed = config();
+        changed.policy.tx_ttl = 1.into();
+        changed.policy.minimum_miner_gas_price = u64::MAX.into();
+        service
+            .reconfigure(changed.policy.clone(), changed.failures.clone())
+            .unwrap();
+        service.sync_target(100).unwrap();
+        let first = service.submit_prepared(first).unwrap();
+        assert!(matches!(
+            first.outcome,
+            policy::PushOutcome::Accepted {
+                inserted: true,
+                event: policy::Event::Received,
+                ..
+            }
+        ));
+        assert_eq!(
+            service.inspect(transaction.hash()).unwrap().expires,
+            120.into()
+        );
+        assert!(matches!(
+            service.submit_prepared(duplicate).unwrap().outcome,
+            policy::PushOutcome::Accepted {
+                inserted: false,
+                ..
+            }
+        ));
+        assert_eq!(
+            service.inspect(transaction.hash()).unwrap().expires,
+            120.into()
+        );
+        assert!(
+            events.take().is_empty(),
+            "commit retries do not repeat caller observations"
+        );
+        service.delete(transaction.hash()).unwrap();
+        let mut reentry = config();
+        reentry.policy.allow_reentry = true;
+        reentry.policy.tx_ttl = 7.into();
+        let captured =
+            Service::prepare_received(&db, &network, &reentry, transaction.clone()).unwrap();
+        assert_eq!(events.take(), vec![(Counter::PoolPush, 1)]);
+        // Current policy forbids reentry and the changed miner price. Neither
+        // is another caller check once the original admission has succeeded.
+        let (attempts, serialized) = churn_chain_before_admission_commit(&mut service, &db);
+        service.submit_prepared(captured).unwrap();
+        assert_eq!(attempts.load(Ordering::SeqCst), 5);
+        assert_eq!(serialized.load(Ordering::SeqCst), 1);
+        service.before_submit_commit = None;
+        // The existing rollback reconciliation restores the server at height0;
+        // residency is still the caller's7, not its current configured1.
+        assert_eq!(service.inspection().gc_height, 0);
+        assert_eq!(
+            service.inspect(transaction.hash()).unwrap().expires,
+            7.into()
+        );
+        assert!(events.take().is_empty());
+        assert_eq!(
+            db.pool_view().unwrap().members(2).unwrap(),
+            vec![transaction.hash()]
+        );
+        drop(service);
+        let mut reopened = Service::start(db.clone(), network, config()).unwrap();
+        assert_eq!(reopened.peek(2, None, None).unwrap(), vec![transaction]);
+        db.view().unwrap().verify_tip().unwrap();
+    }
+}
+
+#[test]
+fn prepared_received_keeps_canonical_records_and_rechecks_only_server_capacity() {
+    let temp = Temp::new();
+    let db = database(&temp);
+    let network = NetworkProfile::mainnet();
+    let mut service = Service::start(db.clone(), network.clone(), config()).unwrap();
+    let transaction = tx();
+    let captured =
+        Service::prepare_received(&db, &network, &config(), transaction.clone()).unwrap();
+    for block in crate::pool::tests::blocks().iter().take(2) {
+        db.commit(crate::pool::tests::prepare(&db, block)).unwrap();
+    }
+    let before = db
+        .pool_view()
+        .unwrap()
+        .transaction(transaction.hash())
+        .unwrap();
+    assert!(matches!(
+        service.submit_prepared(captured).unwrap().outcome,
+        policy::PushOutcome::Accepted { inserted: true, .. }
+    ));
+    assert!(matches!(
+        db.pool_view()
+            .unwrap()
+            .location(transaction.hash())
+            .unwrap(),
+        Location::Block(_)
+    ));
+    assert_eq!(
+        db.pool_view()
+            .unwrap()
+            .transaction(transaction.hash())
+            .unwrap(),
+        before
+    );
+    assert!(db.pool_view().unwrap().members(2).unwrap().is_empty());
+    db.view().unwrap().verify_tip().unwrap();
+    drop(service);
+    let temp = Temp::new();
+    let db = database(&temp);
+    let mut service = Service::start(db.clone(), network.clone(), config()).unwrap();
+    let captured =
+        Service::prepare_received(&db, &network, &config(), transaction.clone()).unwrap();
+    let mut bounded = config();
+    bounded.limits.entries = 0;
+    service.recover(bounded).unwrap();
+    assert_eq!(
+        service.submit_prepared(captured),
+        Err(Failure::Policy(policy::Error::ResourceLimit))
+    );
+    assert_eq!(
+        db.pool_view()
+            .unwrap()
+            .location(transaction.hash())
+            .unwrap(),
+        Location::Unknown
+    );
+}

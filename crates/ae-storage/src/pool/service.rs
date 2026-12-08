@@ -5,6 +5,7 @@ use ae_protocol::{ConsensusType, NetworkProfile, Protocol};
 use ae_types::AccountPublicKey;
 use std::collections::BTreeMap;
 mod gas_price;
+mod prepared;
 pub use gas_price::MAX_MINER_GAS_PRICE_BYTES;
 pub(crate) use gas_price::Operational;
 #[derive(Debug, Clone)]
@@ -272,6 +273,9 @@ impl Service {
         // Capture before reconciliation too: requeued transactions settle TTL
         // from the current policy, while existing entries retain their expiry.
         self.plan_inner(stored, &self.planning_config()?)
+    }
+    pub(super) fn caller_config(&self) -> Config {
+        self.config.clone()
     }
     fn planning_config(&self) -> Result<Config, Failure> {
         let mut config = self.config.clone();

@@ -34,6 +34,8 @@ pub mod routing;
 pub mod runtime;
 mod tasks;
 pub mod transport;
+pub mod tx_pool_feedback;
+pub mod tx_pool_push;
 pub mod upnp;
 
 pub mod resilience;

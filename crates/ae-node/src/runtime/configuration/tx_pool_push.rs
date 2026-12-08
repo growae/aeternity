@@ -1,0 +1,310 @@
+use crate::{
+    channels::websocket::jobs::Policy,
+    configuration::{resolution::Resolved, schema_default},
+};
+use ae_sync::{
+    jobs::{
+        self,
+        scalar::{Bounds, Thresholds},
+    },
+    tx_pool_feedback::Config,
+};
+use num_bigint::{BigInt, Sign};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Error {
+    Configuration,
+    UnsupportedModifier,
+    Limit,
+    Policy(jobs::Error),
+    Scalar(jobs::scalar::Error),
+    Owner(ae_sync::tx_pool_feedback::Error),
+}
+impl std::fmt::Display for Error {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{self:?}")
+    }
+}
+impl std::error::Error for Error {}
+fn split(mut input: &[u8], delimiter: u8) -> Vec<&[u8]> {
+    let mut out = Vec::new();
+    while let Some(at) = input.iter().position(|b| *b == delimiter) {
+        let mut left = &input[..at];
+        while left.last().is_some_and(|b| matches!(b, b' ' | b'\t')) {
+            left = &left[..left.len() - 1];
+        }
+        out.push(left);
+        input = &input[at + 1..];
+        while input.first().is_some_and(|b| matches!(b, b' ' | b'\t')) {
+            input = &input[1..];
+        }
+    }
+    out.push(input);
+    out
+}
+fn integer(input: &[u8]) -> Option<BigInt> {
+    let digits = if input.first().is_some_and(|b| matches!(b, b'+' | b'-')) {
+        &input[1..]
+    } else {
+        input
+    };
+    (!digits.is_empty() && digits.iter().all(u8::is_ascii_digit))
+        .then(|| BigInt::parse_bytes(input, 10))
+        .flatten()
+}
+fn modifiers(input: &str, bounds: Bounds) -> Result<Vec<(Vec<u8>, BigInt)>, Error> {
+    if input.len() > bounds.text_bytes {
+        return Err(Error::Limit);
+    }
+    if !input.is_ascii() {
+        return Err(Error::UnsupportedModifier);
+    }
+    let mut out = Vec::new();
+    for segment in split(input.as_bytes(), b',') {
+        let fields = split(segment, b':');
+        // The original comprehension skips segments without exactly two fields.
+        let [key, value] = fields.as_slice() else {
+            continue;
+        };
+        let value = integer(value).ok_or(Error::Configuration)?;
+        if value.sign() == Sign::Minus {
+            return Err(Error::Configuration);
+        }
+        // Native modifier_name has no integer clause. Its cpu alias needs the
+        // separate CPU sampler/atom-key domain; this owner publishes mempool only.
+        if integer(key).is_some() || *key == b"cpu.level" {
+            return Err(Error::UnsupportedModifier);
+        }
+        if out.len() == bounds.entries || value.bits() > bounds.integer_bits {
+            return Err(Error::Limit);
+        }
+        out.push((key.to_vec(), value));
+    }
+    Ok(out)
+}
+pub(super) fn resolve(resolved: &Resolved<'_>, prior: Option<&Config>) -> Result<Config, Error> {
+    let mut config = Config::default();
+    if let Some(prior) = prior {
+        config.limits = prior.limits;
+        config.feedback.bounds = prior.feedback.bounds;
+        config.pending_samples = prior.pending_samples;
+    }
+    config.policy = Policy::resolve_named(resolved, "tx_pool_push")
+        .map_err(Error::Policy)?
+        .parameters();
+    let bounds = config.feedback.bounds;
+    let maximum = Bounds::default();
+    if bounds.entries == 0
+        || bounds.entries > maximum.entries
+        || bounds.text_bytes == 0
+        || bounds.text_bytes > maximum.text_bytes
+        || bounds.integer_bits == 0
+        || bounds.integer_bits > maximum.integer_bits
+    {
+        return Err(Error::Limit);
+    }
+    let modifier = |present: bool, name: &str| {
+        if !present {
+            return Ok(Vec::new());
+        }
+        let path = ["regulators", "tx_pool_push", name];
+        let Some(default) = schema_default(&path) else {
+            return Ok(Vec::new());
+        };
+        let value = resolved
+            .get(&path)
+            .map_err(|_| Error::Configuration)?
+            .unwrap_or(default);
+        modifiers(value.as_str().ok_or(Error::Configuration)?, bounds)
+    };
+    // Native add_mods is called only for the final present regulators, including
+    // fallback rate10 when both configured numeric regulators were omitted.
+    config.feedback.counter_modifiers =
+        modifier(config.policy.counter.is_some(), "counter_modifiers")?;
+    config.feedback.rate_modifiers = modifier(config.policy.rate.is_some(), "rate_modifiers")?;
+    let path = ["load_levels", "mempool", "size"];
+    config.thresholds = match resolved
+        .get(&path)
+        .map_err(|_| Error::Configuration)?
+        .or_else(|| schema_default(&path))
+    {
+        Some(value) => Thresholds::parse_ascii(
+            value.as_str().ok_or(Error::Configuration)?.as_bytes(),
+            bounds,
+        )
+        .map_err(Error::Scalar)?
+        .pairs()
+        .to_vec(),
+        None => (1..=10).map(|n| ((n * 1000).into(), n.into())).collect(),
+    };
+    config.validate().map_err(Error::Owner)?;
+    Ok(config)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::configuration::{
+        Configuration,
+        resolution::{Context, Directories},
+    };
+    use serde_json::json;
+    use std::collections::BTreeMap;
+    fn context() -> Context {
+        Context::new(Directories {
+            home: "/release".into(),
+            data: "data".into(),
+            log: "log".into(),
+        })
+        .unwrap()
+    }
+    #[test]
+    fn application_snapshot_resolves_native_defaults_omission_fallback_and_environment() {
+        let context = context();
+        let raw = Configuration::from_value(json!({})).unwrap();
+        let default = resolve(&raw.resolve(&context).unwrap(), None).unwrap();
+        assert_eq!(default.policy.counter, Some(5.into()));
+        assert_eq!(default.policy.rate, None);
+        assert_eq!(default.policy.max_size, Some(5000.into()));
+        assert_eq!(default.policy.max_time_ms, None);
+        assert_eq!(
+            default.thresholds,
+            vec![
+                (1000.into(), 1.into()),
+                (2000.into(), 2.into()),
+                (3000.into(), 3.into()),
+                (4000.into(), 4.into())
+            ]
+        );
+        assert_eq!(
+            default.feedback.counter_modifiers,
+            vec![(b"mempool.size".to_vec(), 15.into())]
+        );
+        assert!(default.feedback.rate_modifiers.is_empty());
+        let env = BTreeMap::from([
+            ("AE__REGULATORS__TX_POOL_PUSH__COUNTER".into(), "0".into()),
+            ("AE__REGULATORS__TX_POOL_PUSH__RATE".into(), "0".into()),
+            (
+                "AE__REGULATORS__TX_POOL_PUSH__COUNTER_MODIFIERS".into(),
+                "cpu.level: 1".into(),
+            ),
+            (
+                "AE__REGULATORS__TX_POOL_PUSH__RATE_MODIFIERS".into(),
+                "mempool.size: 7".into(),
+            ),
+            ("AE__LOAD_LEVELS__MEMPOOL__SIZE".into(), "2:9,1:3".into()),
+        ]);
+        let configured = raw.with_environment(&env).unwrap();
+        let resolved = resolve(&configured.resolve(&context).unwrap(), None).unwrap();
+        assert_eq!(resolved.policy.counter, None);
+        assert_eq!(resolved.policy.rate, Some(10.into()));
+        assert!(
+            resolved.feedback.counter_modifiers.is_empty(),
+            "omitted regulator never parses its unsupported modifier"
+        );
+        assert_eq!(
+            resolved.feedback.rate_modifiers,
+            vec![(b"mempool.size".to_vec(), 7.into())]
+        );
+        assert_eq!(
+            resolved.thresholds,
+            vec![(2.into(), 9.into()), (1.into(), 3.into())]
+        );
+        assert_eq!(
+            resolve(&raw.resolve(&context).unwrap(), None)
+                .unwrap()
+                .policy
+                .counter,
+            Some(5.into()),
+            "snapshot isolated"
+        );
+    }
+    #[test]
+    fn task_free_preflight_preserves_modifier_order_and_rejects_local_limits() {
+        let bounds = Bounds::default();
+        assert_eq!(
+            modifiers("mempool.size:15, other:2, mempool.size:9", bounds).unwrap(),
+            vec![
+                (b"mempool.size".to_vec(), 15.into()),
+                (b"other".to_vec(), 2.into()),
+                (b"mempool.size".to_vec(), 9.into())
+            ]
+        );
+        assert_eq!(modifiers("1:2", bounds), Err(Error::UnsupportedModifier));
+        assert_eq!(
+            modifiers("cpu.level:2", bounds),
+            Err(Error::UnsupportedModifier)
+        );
+        assert_eq!(
+            modifiers(
+                "mempool.size:2",
+                Bounds {
+                    text_bytes: 3,
+                    ..bounds
+                }
+            ),
+            Err(Error::Limit)
+        );
+        let context = context();
+        let raw = Configuration::from_value(json!({})).unwrap();
+        let prior = Config {
+            pending_samples: 0,
+            ..Default::default()
+        };
+        assert!(matches!(
+            resolve(&raw.resolve(&context).unwrap(), Some(&prior)),
+            Err(Error::Owner(_))
+        ));
+        assert!(
+            tokio::runtime::Handle::try_current().is_err(),
+            "this preflight has no runtime"
+        );
+        Config::default().validate().unwrap();
+        assert!(tokio::runtime::Handle::try_current().is_err());
+    }
+    #[test]
+    fn resolved_policy_reaches_managed_settings_and_preserves_local_allowances() {
+        use crate::runtime::{Automatic, Settings};
+        use std::sync::Arc;
+        let context = context();
+        let input=Configuration::from_value(json!({"regulators":{"tx_pool_push":{"counter":2,"rate":0}},"load_levels":{"mempool":{"size":"1:1"}}})).unwrap();
+        for automatic in [false, true] {
+            let mut configured = Automatic {
+                config: Default::default(),
+                clocks: Arc::new(ae_sync::chain::pow::group::SystemClocks::default()),
+            };
+            let mut prior = Config::default();
+            prior.limits.active = 3;
+            prior.limits.waiting = 7;
+            configured.config.workers.tx_pool_push = Some(prior);
+            let mut settings = if automatic {
+                Settings::OnDemandAutomatic(Box::new(configured))
+            } else {
+                Settings::Cuckoo(Box::new(configured))
+            };
+            settings
+                .configure_pool_push_regulator(&input.resolve(&context).unwrap())
+                .unwrap();
+            let actual = match settings {
+                Settings::Cuckoo(s) | Settings::OnDemandAutomatic(s) => {
+                    s.config.workers.tx_pool_push.unwrap()
+                }
+                _ => unreachable!(),
+            };
+            assert_eq!(actual.policy.counter, Some(2.into()));
+            assert_eq!(actual.policy.rate, None);
+            assert_eq!((actual.limits.active, actual.limits.waiting), (3, 7));
+            assert_eq!(actual.thresholds, vec![(1.into(), 1.into())]);
+        }
+        assert!(
+            ae_sync::runtime::workers::Config::default()
+                .tx_pool_push
+                .is_none()
+        );
+        assert!(
+            ae_sync::runtime::workers::hyperchain::Config::default()
+                .tx_pool_push
+                .is_none()
+        );
+    }
+}

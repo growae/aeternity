@@ -153,3 +153,125 @@ async fn ordinary_votes_and_optional_replacements_share_one_terminal_worker_grou
         drop(shutdown(c));
     }
 }
+
+#[tokio::test]
+async fn optional_feedback_samples_live_conductor_pool_across_replacement_and_joins_independently()
+{
+    let node = Node::new(1);
+    let mut c = policy_producer(&node);
+    let producer = c.pool_binding();
+    let txs = transactions(1);
+    c.pool()
+        .push(txs[0].clone(), ae_mempool::pool::Event::Created, false)
+        .unwrap()
+        .wait()
+        .unwrap();
+    let feedback = ae_sync::tx_pool_feedback::Config {
+        thresholds: vec![(1.into(), 1.into()), (2.into(), 2.into())],
+        ..Default::default()
+    };
+    let config = optional::Config {
+        tx_pool_push: Some(feedback),
+        gc: None,
+        pool_gc: None,
+        capabilities: None,
+        poll: Duration::from_millis(1),
+        ..Default::default()
+    };
+    let (mut h, service) = optional::create(&mut c, config).unwrap();
+    let task = tokio::spawn(service.run());
+    // Startup awaits the owned blocking threads. Pause only after readiness
+    // so Tokio cannot auto-advance its deadline while they are running.
+    worker_ready(&mut h).await;
+    tokio::time::pause();
+    let queue = h.bindings().tx_pool_push.unwrap();
+    let held = queue.ask().await.unwrap();
+    assert_eq!(
+        h.status()
+            .tx_pool_push
+            .as_ref()
+            .unwrap()
+            .sampler
+            .as_ref()
+            .unwrap()
+            .samples,
+        0
+    );
+    tokio::time::advance(Duration::from_millis(10_002)).await;
+    for _ in 0..256 {
+        if h.status()
+            .tx_pool_push
+            .as_ref()
+            .unwrap()
+            .sampler
+            .as_ref()
+            .unwrap()
+            .reports
+            == 1
+        {
+            break;
+        }
+        tokio::time::advance(Duration::from_millis(2)).await;
+        tokio::task::yield_now().await;
+    }
+    let first = h.status().tx_pool_push.unwrap().sampler.unwrap();
+    assert_eq!(
+        (
+            first.samples,
+            first.reports,
+            first.latest,
+            first.level,
+            first.history_len
+        ),
+        (1, 1, Some(1.into()), 1.into(), 1)
+    );
+    c.request_pool_restart(1).unwrap();
+    replaced(&mut c, 2);
+    c.pool()
+        .push(txs[1].clone(), ae_mempool::pool::Event::Created, false)
+        .unwrap()
+        .wait()
+        .unwrap();
+    assert_eq!(
+        queue.status().active,
+        1,
+        "replacement retains the queue lease"
+    );
+    tokio::time::advance(Duration::from_millis(10_002)).await;
+    for _ in 0..256 {
+        if h.status()
+            .tx_pool_push
+            .as_ref()
+            .unwrap()
+            .sampler
+            .as_ref()
+            .unwrap()
+            .reports
+            == 2
+        {
+            break;
+        }
+        tokio::time::advance(Duration::from_millis(2)).await;
+        tokio::task::yield_now().await;
+    }
+    let second = h.status().tx_pool_push.unwrap().sampler.unwrap();
+    assert_eq!(
+        (
+            second.samples,
+            second.reports,
+            second.latest,
+            second.level,
+            second.history_len
+        ),
+        (2, 2, Some(2.into()), 2.into(), 2)
+    );
+    tokio::time::resume();
+    drop(held);
+    h.shutdown();
+    let status = within(task).await.unwrap();
+    assert!(status.joined && status.error.is_none());
+    assert!(status.tx_pool_push.unwrap().sampler.unwrap().joined);
+    assert!(queue.status().closed && !producer.is_closed());
+    assert!(producer.current().unwrap().client.info().running);
+    assert!(shutdown(c).pool.unwrap().joined);
+}

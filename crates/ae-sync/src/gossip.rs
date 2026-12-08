@@ -328,6 +328,7 @@ struct Context {
     vote_replies: Arc<Semaphore>,
     published: mpsc::Sender<Arc<Signed>>,
     config: Config,
+    received: Option<crate::tx_pool_push::Driver>,
 }
 #[allow(clippy::too_many_arguments)]
 pub fn create(
@@ -546,6 +547,7 @@ fn create_regulated(
         vote_replies: Arc::new(Semaphore::new(config.command_bytes)),
         published,
         config,
+        received: None,
     };
     let service = Service::new(
         context,
