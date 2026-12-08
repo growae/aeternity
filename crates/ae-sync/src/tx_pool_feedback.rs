@@ -83,6 +83,8 @@ pub struct Config {
     pub feedback: feedback::IndicatorSettings,
     pub thresholds: Vec<(BigInt, BigInt)>,
     pub pending_samples: usize,
+    /// Retained by this root owner across child replacements.
+    pub timing: sampler::Timing,
     pub cpu: Option<CpuConfig>,
 }
 impl Default for Config {
@@ -101,6 +103,7 @@ impl Default for Config {
             },
             thresholds: (1..=4).map(|n| ((n * 1000).into(), n.into())).collect(),
             pending_samples: 16,
+            timing: sampler::Timing::default(),
             cpu: None,
         }
     }
@@ -269,21 +272,23 @@ impl Owner {
             let settings = self.config.group_settings()?;
             let factory = cpu.factory.clone();
             self.group = Some(
-                group::Owner::new(
+                group::Owner::with_timing(
                     CurrentPool(self.source.clone()),
                     self.queue.handle(),
                     settings,
                     Some(Box::new(move || factory())),
+                    self.config.timing,
                 )
                 .map_err(Error::Group)?,
             );
             return Ok(());
         }
         self.sampler = Some(
-            sampler::Owner::new(
+            sampler::Owner::with_timing(
                 CurrentPool(self.source.clone()),
                 self.queue.handle(),
                 self.config.sampler()?,
+                self.config.timing,
             )
             .map_err(Error::Sampler)?,
         );

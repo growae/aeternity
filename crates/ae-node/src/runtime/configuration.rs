@@ -38,6 +38,11 @@ fn pow<P>(core: &Core, target: &mut crate::pow::Config<P>) -> Result<(), Error> 
     Ok(())
 }
 impl Settings {
+    pub(crate) fn validate_sampler_timing(
+        resolved: &Resolved<'_>,
+    ) -> Result<(), tx_pool_push::Error> {
+        tx_pool_push::timing(resolved, None).map(|_| ())
+    }
     /// CPU is an explicit embedding option, not a YAML/environment setting.
     /// None preserves existing behavior and performs no extra preflight.
     pub(crate) fn validate_cpu_sampler(

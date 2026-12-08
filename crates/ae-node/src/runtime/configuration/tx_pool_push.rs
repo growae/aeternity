@@ -87,6 +87,25 @@ fn modifiers(input: &str, bounds: Bounds) -> Result<Vec<(Indicator, BigInt)>, Er
     }
     Ok(out)
 }
+// Native jobs_sampler reads raw application environment once at startup.
+// Each present raw component overrides the typed bootstrap/default component;
+// no setup expansion, YAML alias or process-environment read occurs here.
+pub(super) fn timing(
+    resolved: &Resolved<'_>,
+    prior: Option<jobs::sampler::Timing>,
+) -> Result<jobs::sampler::Timing, Error> {
+    let prior = prior.unwrap_or_default();
+    let value = |key, fallback: std::time::Duration| match resolved.raw_application("jobs", key) {
+        Some(value) => value.as_u64().ok_or(Error::Configuration),
+        None => u64::try_from(fallback.as_millis()).map_err(|_| Error::Limit),
+    };
+    let interval = value("sample_interval", prior.sample_interval())?;
+    let delay = value("sample_update_delay", prior.update_delay())?;
+    // Zero interval is native-valid, but outside this positive bridge domain.
+    jobs::sampler::Timing::new(interval, delay)
+        .map_err(|error| Error::Owner(ae_sync::tx_pool_feedback::Error::Sampler(error)))
+}
+
 pub(super) fn resolve(resolved: &Resolved<'_>, prior: Option<&Config>) -> Result<Config, Error> {
     let mut config = Config::default();
     if let Some(prior) = prior {
@@ -149,6 +168,7 @@ pub(super) fn resolve(resolved: &Resolved<'_>, prior: Option<&Config>) -> Result
         .to_vec(),
         None => (1..=10).map(|n| ((n * 1000).into(), n.into())).collect(),
     };
+    config.timing = timing(resolved, prior.map(|prior| prior.timing))?;
     config.validate().map_err(Error::Owner)?;
     Ok(config)
 }
@@ -475,6 +495,126 @@ mod tests {
         assert_eq!(rebound.pending_samples, 7);
         assert!(Arc::ptr_eq(&rebound.cpu.unwrap().factory, &first.factory));
         assert_eq!(calls.load(Ordering::SeqCst), 0);
+        assert!(tokio::runtime::Handle::try_current().is_err());
+    }
+
+    #[test]
+    fn raw_timing_overrides_components_without_expansion_and_snapshot_is_immutable() {
+        use ae_sync::jobs::sampler::Timing;
+        use std::{sync::Arc, time::Duration};
+        assert!(tokio::runtime::Handle::try_current().is_err());
+        let input = Configuration::from_value(json!({})).unwrap();
+        let mut context = context();
+        let prior = Config {
+            timing: Timing::new(700, 33).unwrap(),
+            ..Default::default()
+        };
+        assert_eq!(
+            resolve(&input.resolve(&context).unwrap(), None)
+                .unwrap()
+                .timing,
+            Timing::default()
+        );
+        assert_eq!(
+            resolve(&input.resolve(&context).unwrap(), Some(&prior))
+                .unwrap()
+                .timing,
+            prior.timing
+        );
+        context
+            .set("jobs".into(), "sample_interval".into(), json!(900))
+            .unwrap();
+        let first = input.capture(Arc::new(context.clone())).unwrap();
+        assert_eq!(
+            resolve(&first.resolved(), Some(&prior)).unwrap().timing,
+            Timing::new(900, 33).unwrap()
+        );
+        context
+            .set("jobs".into(), "sample_update_delay".into(), json!(0))
+            .unwrap();
+        assert_eq!(
+            resolve(&input.resolve(&context).unwrap(), Some(&prior))
+                .unwrap()
+                .timing,
+            Timing::new(900, 0).unwrap()
+        );
+        context.remove("jobs", "sample_interval");
+        assert_eq!(
+            resolve(&input.resolve(&context).unwrap(), Some(&prior))
+                .unwrap()
+                .timing,
+            Timing::new(700, 0).unwrap()
+        );
+        assert_eq!(
+            resolve(&first.resolved(), Some(&prior)).unwrap().timing,
+            Timing::new(900, 33).unwrap()
+        );
+        for (key, value) in [
+            ("sample_interval", json!(0)), // native-valid, unsupported positive bridge
+            ("sample_interval", json!(-1)),
+            ("sample_interval", json!(1.5)),
+            ("sample_interval", json!("$env(INTERVAL)")),
+            ("sample_interval", json!(null)),
+            ("sample_update_delay", json!(-1)),
+            ("sample_update_delay", json!("40")),
+        ] {
+            let mut invalid = context.clone();
+            invalid.set("jobs".into(), key.into(), value).unwrap();
+            assert!(resolve(&input.resolve(&invalid).unwrap(), Some(&prior)).is_err());
+        }
+        assert_eq!(prior.timing.sample_interval(), Duration::from_millis(700));
+        assert_eq!(prior.timing.update_delay(), Duration::from_millis(33));
+        assert!(tokio::runtime::Handle::try_current().is_err());
+    }
+
+    #[test]
+    fn timing_reaches_each_pow_family_and_partial_raw_override_retains_typed_delay() {
+        use crate::runtime::{Automatic, OnDemand, Settings};
+        use ae_sync::jobs::sampler::Timing;
+        use std::sync::Arc;
+        let input = Configuration::from_value(json!({})).unwrap();
+        let mut context = context();
+        context
+            .set("jobs".into(), "sample_interval".into(), json!(800))
+            .unwrap();
+        let resolved = input.resolve(&context).unwrap();
+        let automatic = || Automatic {
+            config: Default::default(),
+            clocks: Arc::new(ae_sync::chain::pow::group::SystemClocks::default()),
+        };
+        let cases = [
+            Settings::Cuckoo(Box::new(automatic())),
+            Settings::OnDemandAutomatic(Box::new(automatic())),
+            Settings::OnDemand(Box::new(OnDemand {
+                config: crate::pow::Config::with_production(crate::pow::Commands::new(None)),
+                clock: Arc::new(ae_sync::chain::pow::generator::SystemClock),
+            })),
+        ];
+        for mut settings in cases {
+            let target = match &mut settings {
+                Settings::Cuckoo(s) | Settings::OnDemandAutomatic(s) => {
+                    &mut s.config.workers.tx_pool_push
+                }
+                Settings::OnDemand(s) => &mut s.config.workers.tx_pool_push,
+                Settings::Hyperchain(_) => unreachable!(),
+            };
+            *target = Some(Config {
+                timing: Timing::new(700, 33).unwrap(),
+                pending_samples: 7,
+                ..Default::default()
+            });
+            settings.configure_pool_push_regulator(&resolved).unwrap();
+            let actual = match settings {
+                Settings::Cuckoo(s) | Settings::OnDemandAutomatic(s) => {
+                    s.config.workers.tx_pool_push.unwrap()
+                }
+                Settings::OnDemand(s) => s.config.workers.tx_pool_push.unwrap(),
+                Settings::Hyperchain(_) => unreachable!(),
+            };
+            assert_eq!(actual.timing, Timing::new(800, 33).unwrap());
+            assert_eq!(actual.pending_samples, 7);
+            assert!(actual.cpu.is_none());
+        }
         assert!(tokio::runtime::Handle::try_current().is_err());
     }
 }

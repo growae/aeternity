@@ -979,7 +979,14 @@ async fn application_cpu_option_reaches_hyperchain_only_at_root_activation() {
             }) as Box<dyn cpu::Source>)
         })
     }));
-    let plan = Plan::load(&config, Arc::new(lab.temp.context()), &lab.profile, options).unwrap();
+    let mut context = lab.temp.context();
+    context
+        .set("jobs".into(), "sample_interval".into(), json!(30_000))
+        .unwrap();
+    context
+        .set("jobs".into(), "sample_update_delay".into(), json!(1_000))
+        .unwrap();
+    let plan = Plan::load(&config, Arc::new(context), &lab.profile, options).unwrap();
     assert_eq!(
         (calls.load(Ordering::SeqCst), reads.load(Ordering::SeqCst)),
         (0, 0)
@@ -1001,6 +1008,53 @@ async fn application_cpu_option_reaches_hyperchain_only_at_root_activation() {
         (calls.load(Ordering::SeqCst), reads.load(Ordering::SeqCst)),
         (1, 1)
     );
+    // These raw application values must reach the Hyperchain root, not only
+    // the pure resolver. Defaults would have collected three samples here.
+    tokio::time::pause();
+    tokio::time::advance(Duration::from_millis(30_002)).await;
+    for _ in 0..256 {
+        if workers
+            .status()
+            .tx_pool_push
+            .unwrap()
+            .group
+            .unwrap()
+            .samples
+            == 1
+        {
+            break;
+        }
+        tokio::time::advance(Duration::from_millis(2)).await;
+        tokio::task::yield_now().await;
+    }
+    let delayed = workers.status().tx_pool_push.unwrap().group.unwrap();
+    assert_eq!((delayed.samples, delayed.reports), (1, 0));
+    tokio::time::advance(Duration::from_millis(1_002)).await;
+    for _ in 0..256 {
+        if workers
+            .status()
+            .tx_pool_push
+            .unwrap()
+            .group
+            .unwrap()
+            .reports
+            == 1
+        {
+            break;
+        }
+        tokio::time::advance(Duration::from_millis(2)).await;
+        tokio::task::yield_now().await;
+    }
+    let sampled = workers.status().tx_pool_push.unwrap().group.unwrap();
+    assert_eq!(
+        (
+            sampled.samples,
+            sampled.reports,
+            sampled.cpu.unwrap().history_len
+        ),
+        (1, 1, 1)
+    );
+    tokio::time::resume();
     let exit = tokio::time::timeout(Duration::from_secs(20), running.shutdown())
         .await
         .unwrap()
@@ -1011,6 +1065,6 @@ async fn application_cpu_option_reaches_hyperchain_only_at_root_activation() {
     assert!(status.tx_pool_push.unwrap().group.unwrap().joined);
     assert_eq!(
         (calls.load(Ordering::SeqCst), reads.load(Ordering::SeqCst)),
-        (1, 1)
+        (1, 2)
     );
 }

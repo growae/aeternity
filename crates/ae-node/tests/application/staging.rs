@@ -495,3 +495,77 @@ fn sync_ping_plan_preflight_rejects_local_range_before_storage_or_cpu_acquisitio
     assert!(!lab.0.join("dry-run").exists());
     assert!(tokio::runtime::Handle::try_current().is_err());
 }
+
+#[test]
+fn raw_sampler_timing_preflight_is_pure_and_rejects_before_storage_or_cpu_acquisition() {
+    use ae_node::configuration::{
+        Configuration,
+        execution::Specification,
+        resolution::{Context, Directories},
+    };
+    use ae_sync::{jobs::sampler::cpu, tx_pool_feedback::CpuConfig};
+    use std::sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    };
+    assert!(tokio::runtime::Handle::try_current().is_err());
+    let lab = Lab::new("on_demand", false);
+    let mut value = lab.config();
+    value["system"]["dev_mode"] = json!(false);
+    value["system"]["offline_mode"] = json!(true);
+    value["mining"]["strictly_follow_top"] = json!(true);
+    let configuration = Configuration::from_value(value).unwrap();
+    let mut context = Context::new(Directories {
+        home: lab.0.to_str().unwrap().into(),
+        data: lab.0.join("data").to_str().unwrap().into(),
+        log: lab.0.join("logs").to_str().unwrap().into(),
+    })
+    .unwrap();
+    let profile = Specification::from_value(&profile::default_value()).unwrap();
+    let calls = Arc::new(AtomicUsize::new(0));
+    let mut options = application::Options::new(
+        lab.0.clone(),
+        lab.0.join("chain"),
+        ae_node::http::DryRunConfig::new(
+            PathBuf::from(env!("CARGO_BIN_EXE_ae-dry-run-worker")),
+            lab.0.join("dry-run"),
+        ),
+    );
+    options.cpu_sampler = Some(CpuConfig::native_fallback({
+        let calls = calls.clone();
+        Arc::new(move || {
+            calls.fetch_add(1, Ordering::SeqCst);
+            Err(cpu::ReadError::Read)
+        })
+    }));
+    context
+        .set("jobs".into(), "sample_interval".into(), json!(0))
+        .unwrap();
+    assert_eq!(
+        Plan::load(
+            &configuration,
+            Arc::new(context.clone()),
+            &profile,
+            options.clone()
+        )
+        .err()
+        .unwrap()
+        .phase,
+        "sampler timing configuration"
+    );
+    assert_eq!(calls.load(Ordering::SeqCst), 0);
+    assert!(!lab.0.join("chain").exists());
+    assert!(!lab.0.join("keys").exists());
+    context
+        .set("jobs".into(), "sample_interval".into(), json!(80))
+        .unwrap();
+    context
+        .set("jobs".into(), "sample_update_delay".into(), json!(20))
+        .unwrap();
+    let plan = Plan::load(&configuration, Arc::new(context), &profile, options).unwrap();
+    assert_eq!(calls.load(Ordering::SeqCst), 0);
+    assert!(!plan.database().exists());
+    assert!(!lab.0.join("keys").exists());
+    assert!(!lab.0.join("dry-run").exists());
+    assert!(tokio::runtime::Handle::try_current().is_err());
+}

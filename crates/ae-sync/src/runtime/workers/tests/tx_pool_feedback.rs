@@ -149,7 +149,10 @@ async fn grouped_sampling_survives_admission_replacement_and_joins_once() {
     config.pool_gc = None;
     config.resilience = None;
     config.capabilities = None;
-    let mut feedback = crate::tx_pool_feedback::Config::default();
+    let mut feedback = crate::tx_pool_feedback::Config {
+        timing: crate::jobs::sampler::Timing::new(10_000, 1_000).unwrap(),
+        ..Default::default()
+    };
     feedback.policy.counter = Some(1.into());
     feedback.cpu = Some(crate::tx_pool_feedback::CpuConfig::native_fallback({
         let calls = calls.clone();
@@ -195,6 +198,16 @@ async fn grouped_sampling_survives_admission_replacement_and_joins_once() {
     );
     tokio::time::pause();
     tokio::time::advance(Duration::from_millis(10_002)).await;
+    for _ in 0..256 {
+        if handle.status().tx_pool_push.unwrap().group.unwrap().samples == 1 {
+            break;
+        }
+        tokio::time::advance(Duration::from_millis(2)).await;
+        tokio::task::yield_now().await;
+    }
+    let pending = handle.status().tx_pool_push.unwrap().group.unwrap();
+    assert_eq!((pending.samples, pending.reports), (1, 0));
+    tokio::time::advance(Duration::from_millis(1_002)).await;
     tokio::time::resume();
     within(async {
         while handle
@@ -260,7 +273,27 @@ async fn grouped_sampling_survives_admission_replacement_and_joins_once() {
         1,
         "both handles share the original root"
     );
+    // The retained root still uses the delayed timing after child replacement.
+    tokio::time::pause();
+    tokio::time::advance(Duration::from_millis(10_002)).await;
+    for _ in 0..256 {
+        if handle.status().tx_pool_push.unwrap().group.unwrap().samples == 2 {
+            break;
+        }
+        tokio::time::advance(Duration::from_millis(2)).await;
+        tokio::task::yield_now().await;
+    }
+    let pending = handle.status().tx_pool_push.unwrap().group.unwrap();
+    assert_eq!(
+        (
+            pending.samples,
+            pending.reports,
+            pending.cpu.unwrap().history_len
+        ),
+        (2, 1, 2)
+    );
     handle.shutdown();
+    tokio::time::resume();
     within(async {
         while !queue.status().closed {
             tokio::task::yield_now().await;

@@ -295,6 +295,7 @@ async fn grouped_feedback_uses_direct_conductor_binding_and_retains_cpu_history(
         .wait()
         .unwrap();
     let feedback = ae_sync::tx_pool_feedback::Config {
+        timing: ae_sync::jobs::sampler::Timing::new(10_000, 1_000).unwrap(),
         thresholds: vec![(1.into(), 1.into()), (2.into(), 2.into())],
         cpu: Some(ae_sync::tx_pool_feedback::CpuConfig::native_fallback({
             let calls = calls.clone();
@@ -344,6 +345,16 @@ async fn grouped_feedback_uses_direct_conductor_binding_and_retains_cpu_history(
     );
     tokio::time::advance(Duration::from_millis(10_002)).await;
     for _ in 0..256 {
+        if h.status().tx_pool_push.unwrap().group.unwrap().samples == 1 {
+            break;
+        }
+        tokio::time::advance(Duration::from_millis(2)).await;
+        tokio::task::yield_now().await;
+    }
+    let delayed = h.status().tx_pool_push.unwrap().group.unwrap();
+    assert_eq!((delayed.samples, delayed.reports), (1, 0));
+    tokio::time::advance(Duration::from_millis(1_002)).await;
+    for _ in 0..256 {
         if h.status()
             .tx_pool_push
             .as_ref()
@@ -389,6 +400,16 @@ async fn grouped_feedback_uses_direct_conductor_binding_and_retains_cpu_history(
         "replacement retains the queue lease"
     );
     tokio::time::advance(Duration::from_millis(10_002)).await;
+    for _ in 0..256 {
+        if h.status().tx_pool_push.unwrap().group.unwrap().samples == 2 {
+            break;
+        }
+        tokio::time::advance(Duration::from_millis(2)).await;
+        tokio::task::yield_now().await;
+    }
+    let delayed = h.status().tx_pool_push.unwrap().group.unwrap();
+    assert_eq!((delayed.samples, delayed.reports), (2, 1));
+    tokio::time::advance(Duration::from_millis(1_002)).await;
     for _ in 0..256 {
         if h.status()
             .tx_pool_push
