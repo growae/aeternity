@@ -13,6 +13,7 @@ pub mod chain;
 pub mod conductor;
 pub mod dry_run;
 pub mod events;
+pub mod gc_scan;
 pub mod gossip;
 pub mod http;
 pub mod keys;

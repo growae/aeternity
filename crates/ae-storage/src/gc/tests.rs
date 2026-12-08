@@ -591,3 +591,5 @@ fn killed_gc_processes_recover_exactly_one_complete_maintenance_batch() {
         }
     }
 }
+
+mod regulator;

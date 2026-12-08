@@ -367,6 +367,9 @@ impl Assembly {
             .configure_tasks_regulator(&resolved)
             .map_err(|e| Error::at("sync tasks regulator", e))?;
         settings
+            .configure_gc_regulator(&resolved)
+            .map_err(|e| Error::at("GC scan regulator", e))?;
+        settings
             .retain_gossip_configuration(Arc::new(storage.configuration()))
             .map_err(|e| Error::at("gossip configuration", e))?;
         node.configure_live_network(

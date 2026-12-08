@@ -43,12 +43,87 @@ impl Info {
 fn schedule_baseline(state: &State, height: u64) -> u64 {
     if state.epoch == 0 { height } else { 0 }
 }
+/// A raw scan permit is retained through the acknowledged storage-page write.
+/// This interface carries no aec_jobs_queues outcome instrumentation.
+pub trait ScanPermit: Send {}
+impl<T: Send> ScanPermit for T {}
+pub trait ScanAdmission: std::fmt::Debug + Send + Sync {
+    /// None means this worker's queued admission was ordinarily cancelled.
+    fn acquire(&self) -> Result<Option<Box<dyn ScanPermit>>, Error>;
+    /// Cancels this worker's wait; it must not close the shared root queue.
+    fn cancel(&self);
+}
+struct Scan {
+    admission: Arc<dyn ScanAdmission>,
+    permit: Option<Box<dyn ScanPermit>>,
+    epoch: Option<u64>,
+    visited: usize,
+}
+impl Scan {
+    fn clear(&mut self) {
+        self.permit = None;
+        self.epoch = None;
+        self.visited = 0;
+    }
+    fn acquire(&mut self) -> Result<bool, Error> {
+        if self.permit.is_none() {
+            self.permit = self.admission.acquire()?;
+        }
+        Ok(self.permit.is_some())
+    }
+    fn page(&mut self, db: &Database, observed: &State, limits: Limits) -> Result<bool, Error> {
+        if self.epoch != Some(observed.epoch) {
+            self.clear();
+        }
+        if observed.pending == 0 {
+            self.clear();
+            db.gc_page(limits, PageKind::Other(observed.epoch), || Ok(()))?;
+            return Ok(true);
+        }
+        self.epoch = Some(observed.epoch);
+        // No database view, writer mutex or transaction is retained here.
+        if !self.acquire()? {
+            return Ok(false);
+        }
+        let page = db.gc_page(
+            Limits {
+                rows: limits.rows.min(100 - self.visited),
+                ..limits
+            },
+            PageKind::Scan(observed.epoch),
+            || Ok(()),
+        )?;
+        self.visited = self
+            .visited
+            .checked_add(page.visited)
+            .filter(|n| *n <= 100)
+            .ok_or(Error::ResourceLimit)?;
+        if page.state.epoch != observed.epoch || !page.state.active() {
+            self.clear();
+        } else {
+            if self.visited == 100 {
+                // Native visit_count renews even when the hundredth visit is
+                // terminal. Release only after this page's write returned.
+                self.permit = None;
+                self.visited = 0;
+                if !self.acquire()? {
+                    return Ok(true);
+                }
+            }
+            if page.state.pending == 0 {
+                self.clear();
+            }
+        }
+        Ok(true)
+    }
+}
 struct Control {
     info: Info,
     pending: bool,
     stop: bool,
 }
 pub(crate) struct Shared {
+    admission: Option<Arc<dyn ScanAdmission>>,
     control: Mutex<Control>,
     scheduling: Mutex<()>,
     changed: Condvar,
@@ -114,6 +189,22 @@ impl Worker {
         }
     }
     pub fn spawn(db: Arc<Database>, config: Config, limits: Limits) -> Result<Self, Error> {
+        Self::spawn_inner(db, config, limits, None)
+    }
+    pub fn spawn_with_scan_admission(
+        db: Arc<Database>,
+        config: Config,
+        limits: Limits,
+        admission: Arc<dyn ScanAdmission>,
+    ) -> Result<Self, Error> {
+        Self::spawn_inner(db, config, limits, Some(admission))
+    }
+    fn spawn_inner(
+        db: Arc<Database>,
+        config: Config,
+        limits: Limits,
+        admission: Option<Arc<dyn ScanAdmission>>,
+    ) -> Result<Self, Error> {
         config.validate()?;
         if limits.rows == 0 || limits.bytes == 0 {
             return Err(Error::ResourceLimit);
@@ -132,6 +223,7 @@ impl Worker {
                 .unwrap_or(0),
         );
         let shared = Arc::new(Shared {
+            admission,
             control: Mutex::new(Control {
                 info: Info {
                     version: 0,
@@ -220,6 +312,10 @@ impl Worker {
         let mut control = self.shared.lock();
         control.stop = true;
         self.shared.changed.notify_all();
+        drop(control);
+        if let Some(admission) = &self.shared.admission {
+            admission.cancel();
+        }
     }
     fn stop(&mut self) -> Result<(), Error> {
         self.request_shutdown();
@@ -268,6 +364,12 @@ fn observe(db: &Database) -> Result<(Status, State), Error> {
 }
 fn run(db: Arc<Database>, shared: Arc<Shared>, config: Config, limits: Limits, baseline: u64) {
     let _running = Running(shared.clone());
+    let mut scan = shared.admission.as_ref().map(|admission| Scan {
+        admission: admission.clone(),
+        permit: None,
+        epoch: None,
+        visited: 0,
+    });
     loop {
         let (enabled, faulted) = {
             let mut control = shared
@@ -289,11 +391,20 @@ fn run(db: Arc<Database>, shared: Arc<Shared>, config: Config, limits: Limits, b
                 control.info.observed_revision = status.revision;
                 control.info.state = state.clone();
             }
+            if (!state.active() || faulted)
+                && let Some(scan) = &mut scan
+            {
+                scan.clear();
+            }
             if faulted {
                 Ok(false)
             } else if state.active() {
-                db.gc_step(limits)?;
-                Ok(true)
+                if let Some(scan) = &mut scan {
+                    scan.page(&db, &state, limits)
+                } else {
+                    db.gc_step(limits)?;
+                    Ok(true)
+                }
             } else if enabled {
                 let _scheduling = shared.scheduling.lock().unwrap_or_else(|e| e.into_inner());
                 let (enabled, synced, allowed) = {
@@ -317,6 +428,11 @@ fn run(db: Arc<Database>, shared: Arc<Shared>, config: Config, limits: Limits, b
                 Ok(false)
             }
         });
+        if result.is_err()
+            && let Some(scan) = &mut scan
+        {
+            scan.clear();
+        }
         let observed = observe(&db);
         let mut control = shared.lock();
         if let Ok((status, state)) = &observed {

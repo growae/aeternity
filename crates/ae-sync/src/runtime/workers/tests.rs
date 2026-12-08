@@ -1282,3 +1282,5 @@ async fn vote_panics_share_the_worker_budget_without_restarting_healthy_siblings
     assert!(status.joined && binding.is_closed());
     assert!(!admission.info().running);
 }
+
+mod gc_scan;

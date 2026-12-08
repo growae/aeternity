@@ -29,6 +29,7 @@ pub struct Config {
     pub pool: pool::Config,
     pub admission: pool::worker::Settings,
     pub gc: Option<GarbageCollection>,
+    pub gc_scan: crate::gc_scan::Config,
     pub poll: Duration,
 }
 impl Default for Config {
@@ -47,6 +48,7 @@ impl Default for Config {
             pool: Default::default(),
             admission: Default::default(),
             gc: Some(Default::default()),
+            gc_scan: Default::default(),
             poll: Duration::from_millis(100),
         }
     }
@@ -198,6 +200,7 @@ pub struct Service {
     vote_publications: Option<votes::Publications>,
     admission: Option<pool::worker::Worker>,
     gc: Option<gc::worker::Worker>,
+    gc_scan: Option<crate::jobs::Owner>,
     keys: Option<crate::keys::Worker>,
     routing: Option<routing::Worker>,
     routing_owner: Option<routing::Owner>,
@@ -255,6 +258,11 @@ fn create_inner(
             )
             .map_err(|_| Error::Configuration)?;
     }
+    let gc_scan = config
+        .gc
+        .map(|_| crate::jobs::Owner::new(config.gc_scan.policy.clone(), config.gc_scan.limits))
+        .transpose()
+        .map_err(|_| Error::Configuration)?;
     let upnp_listener = config.upnp.as_mut().map(|config| {
         let listener = upnp::ListenerSource::default();
         config.listener = Some(listener.clone());
@@ -377,6 +385,7 @@ fn create_inner(
             votes_binding,
             vote_publications: None,
             gc: None,
+            gc_scan,
             keys: None,
             upnp: None,
             routing: None,
@@ -516,6 +525,13 @@ impl Service {
         } else {
             None
         };
+        let gc_admission = if child == Child::GarbageCollection {
+            Some(crate::gc_scan::admission(
+                self.gc_scan.as_ref().ok_or(Error::Missing)?.handle(),
+            ))
+        } else {
+            None
+        };
         let created = self
             .jobs
             .submit(128, move |_| match child {
@@ -640,12 +656,17 @@ impl Service {
                 }),
                 Child::GarbageCollection => {
                     let config = config.gc.ok_or(Error::Missing)?;
-                    gc::worker::Worker::spawn(db, config.policy, config.limits)
-                        .map(Started::Gc)
-                        .map_err(|e| Error::Start {
-                            child,
-                            reason: format!("{e:?}"),
-                        })
+                    gc::worker::Worker::spawn_with_scan_admission(
+                        db,
+                        config.policy,
+                        config.limits,
+                        gc_admission.ok_or(Error::Missing)?,
+                    )
+                    .map(Started::Gc)
+                    .map_err(|e| Error::Start {
+                        child,
+                        reason: format!("{e:?}"),
+                    })
                 }
             })
             .map_err(|_| Error::Worker)?
@@ -1171,6 +1192,9 @@ impl Service {
         }
         self.resilience_owner.take();
         self.routing_owner.take();
+        if let Some(owner) = &self.gc_scan {
+            owner.finish().await;
+        }
         self.jobs.stop();
         self.jobs.join().await;
         self.current.running = false;

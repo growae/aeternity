@@ -76,6 +76,18 @@ fn batch(writes: repo::Writes) -> WriteBatch {
     }
     batch
 }
+// A regulated worker chooses a marking page only after raw admission. The
+// fresh writer-held state is checked again; no view or lock crosses admission.
+#[derive(Clone, Copy)]
+enum PageKind {
+    Any,
+    Scan(u64),
+    Other(u64),
+}
+struct Page {
+    state: State,
+    visited: usize,
+}
 impl Database {
     pub fn gc_state(&self) -> Result<State, Error> {
         self.view()?.retention()
@@ -224,6 +236,15 @@ impl Database {
         limits: Limits,
         check: impl FnOnce() -> Result<(), Error>,
     ) -> Result<State, Error> {
+        self.gc_page(limits, PageKind::Any, check)
+            .map(|page| page.state)
+    }
+    fn gc_page(
+        &self,
+        limits: Limits,
+        kind: PageKind,
+        check: impl FnOnce() -> Result<(), Error>,
+    ) -> Result<Page, Error> {
         if limits.rows == 0 || limits.bytes == 0 {
             return Err(Error::ResourceLimit);
         }
@@ -232,8 +253,13 @@ impl Database {
         let view = self.view_locked(&guard)?;
         let prior = view.retention()?;
         let mut state = prior.clone();
-        if !state.active() {
-            return Ok(state);
+        let eligible = match kind {
+            PageKind::Any => true,
+            PageKind::Scan(epoch) => state.epoch == epoch && state.pending != 0,
+            PageKind::Other(epoch) => state.epoch == epoch && state.pending == 0,
+        };
+        if !state.active() || !eligible {
+            return Ok(Page { state, visited: 0 });
         }
         let mut writes = BTreeMap::new();
         let mut used = 0usize;
@@ -397,7 +423,8 @@ impl Database {
         check()?;
         self.write_gc(batch)?;
         self.gc_events.advance(&prior, &state, view.status());
-        Ok(state)
+        let visited = if initial_pending == 0 { 0 } else { rows };
+        Ok(Page { state, visited })
     }
     fn write_gc(&self, batch: WriteBatch) -> Result<(), Error> {
         let result = self.write_gc_engine(batch);

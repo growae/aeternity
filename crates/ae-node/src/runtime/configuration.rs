@@ -67,6 +67,21 @@ impl Settings {
         Ok(())
     }
 
+    pub(crate) fn configure_gc_regulator(
+        &mut self,
+        resolved: &Resolved<'_>,
+    ) -> Result<(), crate::channels::websocket::jobs::Error> {
+        let policy = crate::channels::websocket::jobs::Policy::resolve_named(resolved, "gc_scan")?;
+        crate::channels::websocket::jobs::Owner::new(policy.clone(), Default::default())?;
+        let gc_scan = match self {
+            Self::Cuckoo(s) | Self::OnDemandAutomatic(s) => &mut s.config.workers.gc_scan,
+            Self::OnDemand(s) => &mut s.config.workers.gc_scan,
+            Self::Hyperchain(s) => &mut s.config.workers.gc_scan,
+        };
+        gc_scan.policy = policy.parameters();
+        Ok(())
+    }
+
     pub(crate) fn retain_analytics_owner(&mut self, owner: ae_sync::analytics::Owner) {
         let target = match self {
             Self::Cuckoo(s) | Self::OnDemandAutomatic(s) => &mut s.config.workers.analytics_owner,
@@ -311,3 +326,6 @@ impl Prepared {
         settings.apply_core(&core)
     }
 }
+
+#[cfg(test)]
+mod gc_scan_tests;

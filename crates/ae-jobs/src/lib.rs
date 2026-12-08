@@ -1,3 +1,5 @@
+pub mod feedback;
+pub mod sampler;
 pub mod scalar;
 
 // FIFO/rate/counter/expiry/lease engine from jobs 0.9.0 semantics.
@@ -155,6 +157,7 @@ impl State {
     }
 }
 struct Shared {
+    feedback: Option<Mutex<feedback::Mode>>,
     state: Mutex<State>,
     changes: watch::Sender<()>,
     epoch: Instant,
@@ -188,12 +191,19 @@ pub struct Lease {
 impl Drop for Lease {
     fn drop(&mut self) {
         let mut state = self.shared.state.lock().unwrap_or_else(|e| e.into_inner());
+        let was_active = self.entry.state.load(Ordering::Relaxed) == ACTIVE;
         match self.entry.state.load(Ordering::Relaxed) {
             WAITING => state.queue.retain(|e| !Arc::ptr_eq(e, &self.entry)),
             ACTIVE => state.active -= 1,
             _ => (),
         }
-        state.pump(self.shared.now(), self.shared.limits);
+        if let Some(mode) = &self.shared.feedback {
+            if was_active && !state.closed {
+                mode.lock().unwrap_or_else(|e| e.into_inner()).released();
+            }
+        } else {
+            state.pump(self.shared.now(), self.shared.limits);
+        }
         self.shared.changed();
     }
 }
@@ -233,6 +243,7 @@ impl Owner {
             return Err(Error::Configuration);
         }
         Ok(Self(Arc::new(Shared {
+            feedback: None,
             state: Mutex::new(State {
                 queue: VecDeque::new(),
                 active: 0,
