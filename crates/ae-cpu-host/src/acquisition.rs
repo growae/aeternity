@@ -83,6 +83,7 @@ pub(super) fn copy_words(words: &[i32], cpus: u32, limit: Limit) -> Result<Vec<T
             system: row[1] as u32,
             idle: row[2] as u32,
             nice: row[3] as u32,
+            ..Ticks::default()
         });
     }
     Ok(result)

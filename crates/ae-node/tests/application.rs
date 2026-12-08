@@ -620,3 +620,6 @@ mod plugins;
 
 #[path = "application/operator_config.rs"]
 mod operator_config;
+
+#[path = "application/cpu_selection.rs"]
+mod cpu_selection;

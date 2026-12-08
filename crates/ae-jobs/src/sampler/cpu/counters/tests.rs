@@ -177,3 +177,30 @@ fn local_counter_limits_order_and_owned_baseline_are_transactional() {
     assert!(empty.is_empty());
     assert!(reducer.baseline().is_empty());
 }
+
+#[test]
+fn linux_one_step_back_suppression_is_source_derived_and_state_local() {
+    // cpu_sup.erl Linux branch, not a Linux-executed native oracle. Darwin
+    // capture separately proves its different wrapping branch.
+    assert_eq!(difference(Platform::Linux, 99, 100), 0);
+    assert_eq!(difference(Platform::Linux, u32::MAX, 0), 0);
+    assert_eq!(difference(Platform::Linux, 2, u32::MAX - 2), 5);
+    let mut reducer = Reducer::new(Platform::Linux, 1).unwrap();
+    reducer
+        .update(&[Counters {
+            user: 100,
+            idle: 100,
+            ..Counters::default()
+        }])
+        .unwrap();
+    let got = reducer
+        .update(&[Counters {
+            user: 99,
+            idle: 110,
+            ..Counters::default()
+        }])
+        .unwrap();
+    assert_eq!(got[0].busy.to_bits(), 0.0_f64.to_bits());
+    assert_eq!(got[0].non_busy.to_bits(), 100.0_f64.to_bits());
+    assert_eq!(reducer.baseline()[0].user, 99);
+}

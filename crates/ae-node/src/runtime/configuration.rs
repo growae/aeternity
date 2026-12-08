@@ -43,12 +43,24 @@ impl Settings {
     ) -> Result<(), tx_pool_push::Error> {
         tx_pool_push::timing(resolved, None).map(|_| ())
     }
-    /// CPU is an explicit embedding option, not a YAML/environment setting.
-    /// None preserves existing behavior and performs no extra preflight.
+    /// CPU acquisition is an explicit embedding option. A raw declaration may
+    /// select callbacks/levels, but never creates an implicit host provider.
     pub(crate) fn validate_cpu_sampler(
         resolved: &Resolved<'_>,
         cpu: Option<&ae_sync::tx_pool_feedback::CpuConfig>,
     ) -> Result<(), tx_pool_push::Error> {
+        if matches!(
+            resolved.jobs_sampler_selection(),
+            Some(
+                ae_sync::tx_pool_feedback::Sampling::Cpu
+                    | ae_sync::tx_pool_feedback::Sampling::MempoolCpu
+            )
+        ) {
+            let cpu = cpu.ok_or(tx_pool_push::Error::Owner(
+                ae_sync::tx_pool_feedback::Error::CpuSourceUnavailable,
+            ))?;
+            return tx_pool_push::resolve_with_cpu(resolved, None, cpu).map(|_| ());
+        }
         if let Some(cpu) = cpu {
             let mut config = tx_pool_push::resolve(resolved, None)?;
             cpu.validate(config.feedback.bounds, config.pending_samples)
@@ -80,6 +92,41 @@ impl Settings {
         candidate.cpu = Some(cpu.clone());
         candidate.validate().map_err(tx_pool_push::Error::Owner)?;
         *target = Some(candidate);
+        Ok(())
+    }
+    /// Preserve the existing default path; explicit CPU declarations require a
+    /// provider before final validation and take their levels from the snapshot.
+    pub(crate) fn configure_pool_sampler(
+        &mut self,
+        resolved: &Resolved<'_>,
+        cpu: Option<&ae_sync::tx_pool_feedback::CpuConfig>,
+    ) -> Result<(), tx_pool_push::Error> {
+        if !matches!(
+            resolved.jobs_sampler_selection(),
+            Some(
+                ae_sync::tx_pool_feedback::Sampling::Cpu
+                    | ae_sync::tx_pool_feedback::Sampling::MempoolCpu
+            )
+        ) {
+            self.configure_pool_push_regulator(resolved)?;
+            return self.configure_cpu_sampler(cpu);
+        }
+        let target = match self {
+            Self::Cuckoo(s) | Self::OnDemandAutomatic(s) => &mut s.config.workers.tx_pool_push,
+            Self::OnDemand(s) => &mut s.config.workers.tx_pool_push,
+            Self::Hyperchain(s) => &mut s.config.workers.tx_pool_push,
+        };
+        // Explicit operator CPU selection requires the same Options provider as
+        // Plan preflight. A hidden prior provider cannot make None succeed here.
+        let cpu = cpu.ok_or(tx_pool_push::Error::Owner(
+            ae_sync::tx_pool_feedback::Error::CpuSourceUnavailable,
+        ))?;
+        // Publish only the completely resolved candidate; refusal retains prior.
+        *target = Some(tx_pool_push::resolve_with_cpu(
+            resolved,
+            target.as_ref(),
+            cpu,
+        )?);
         Ok(())
     }
     pub(crate) fn configure_pool_push_regulator(

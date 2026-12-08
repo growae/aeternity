@@ -84,6 +84,10 @@ pub enum Sampling {
     #[default]
     Configured,
     Mempool,
+    /// CPU callback only, with an explicitly supplied acquisition provider.
+    Cpu,
+    /// Ordered mempool then CPU collection in one shared sampler owner.
+    MempoolCpu,
     Disabled,
 }
 
@@ -127,6 +131,8 @@ pub enum Error {
     Sampler(sampler::Error),
     Cpu(cpu::Error),
     Group(group::Error),
+    CpuSourceUnavailable,
+    CpuFactory(cpu::ReadError),
     Closed,
     Started,
 }
@@ -198,6 +204,14 @@ impl Config {
             pending_events: self.pending_samples,
         })
     }
+    fn cpu_settings(&self) -> Result<cpu::Settings, Error> {
+        let cpu = self.cpu.as_ref().ok_or(Error::CpuSourceUnavailable)?;
+        Ok(cpu::Settings {
+            levels: cpu.levels(self.feedback.bounds)?,
+            bounds: self.feedback.bounds,
+            pending_events: self.pending_samples,
+        })
+    }
     fn group_settings(&self) -> Result<group::Settings, Error> {
         Ok(group::Settings {
             mempool_thresholds: self.sampler()?.thresholds,
@@ -214,6 +228,12 @@ impl Config {
         self.bounded()?;
         feedback::validate_indicators(self.policy.clone(), self.limits, self.feedback.clone())
             .map_err(Error::Feedback)?;
+        if self.sampling == Sampling::Cpu {
+            return cpu::validate(self.cpu_settings()?).map_err(Error::Cpu);
+        }
+        if self.sampling == Sampling::MempoolCpu && self.cpu.is_none() {
+            return Err(Error::CpuSourceUnavailable);
+        }
         if self.cpu.is_some() {
             group::validate(self.group_settings()?).map_err(Error::Group)
         } else {
@@ -244,6 +264,8 @@ impl sampler::Source for CurrentPool {
 pub struct Status {
     pub queue: jobs::Status,
     pub sampler: Option<sampler::Status>,
+    /// Present only for explicit CPU-only sampling; never a mempool placeholder.
+    pub cpu: Option<cpu::Status>,
     /// Present only for explicitly configured CPU grouping. There is no invented
     /// combined scalar level; component histories/errors retain their own types.
     pub group: Option<group::Status>,
@@ -251,6 +273,7 @@ pub struct Status {
 pub(crate) struct Owner {
     queue: feedback::Owner,
     sampler: Option<sampler::Owner>,
+    cpu: Option<cpu::Owner>,
     // These are mutually exclusive: start rejects a repeated start and
     // chooses exactly one branch. Only this implementation writes the slots.
     group: Option<group::Owner>,
@@ -271,6 +294,7 @@ impl Owner {
         Ok(Self {
             queue,
             sampler: None,
+            cpu: None,
             group: None,
             source,
             config,
@@ -291,8 +315,29 @@ impl Owner {
             self.started = true;
             return Ok(());
         }
-        if self.config.sampling == Sampling::Configured
-            && let Some(cpu) = &self.config.cpu
+        if self.config.sampling == Sampling::Cpu {
+            let settings = self.config.cpu_settings()?;
+            // As in the grouped path, no factory runs without an active driver.
+            tokio::runtime::Handle::try_current()
+                .map_err(|_| Error::Sampler(sampler::Error::Driver))?;
+            let mut source =
+                (self.config.cpu.as_ref().unwrap().factory)().map_err(Error::CpuFactory)?;
+            self.cpu = Some(
+                cpu::Owner::with_timing(
+                    move || source.read(),
+                    self.queue.handle(),
+                    settings,
+                    self.config.timing,
+                )
+                .map_err(Error::Cpu)?,
+            );
+            self.started = true;
+            return Ok(());
+        }
+        if matches!(
+            self.config.sampling,
+            Sampling::Configured | Sampling::MempoolCpu
+        ) && let Some(cpu) = &self.config.cpu
         {
             let settings = self.config.group_settings()?;
             let factory = cpu.factory.clone();
@@ -325,12 +370,22 @@ impl Owner {
         Status {
             queue: self.queue.handle().status(),
             sampler: self.sampler.as_ref().map(|s| s.handle().status()),
+            cpu: self.cpu.as_ref().map(|s| s.handle().status()),
             group: self.group.as_ref().map(|s| s.handle().status()),
         }
     }
     pub(crate) fn healthy(&self) -> Result<(), Error> {
         if let Some(s) = &self.sampler {
             let status = s.handle().status();
+            if let Some(error) = status.failure {
+                return Err(Error::Sampler(error));
+            }
+            if status.closed {
+                return Err(Error::Closed);
+            }
+        }
+        if let Some(cpu) = &self.cpu {
+            let status = cpu.handle().status();
             if let Some(error) = status.failure {
                 return Err(Error::Sampler(error));
             }
@@ -355,6 +410,9 @@ impl Owner {
     pub(crate) async fn stop_sampling(&self) -> Result<(), Error> {
         if let Some(sampler) = &self.sampler {
             sampler.finish().await.map_err(Error::Sampler)?;
+        }
+        if let Some(cpu) = &self.cpu {
+            cpu.finish().await.map_err(Error::Sampler)?;
         }
         if let Some(group) = &self.group {
             group.finish().await.map_err(Error::Sampler)?;

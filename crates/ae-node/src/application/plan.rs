@@ -379,11 +379,8 @@ impl Assembly {
             .configure_gc_regulator(&resolved)
             .map_err(|e| Error::at("GC scan regulator", e))?;
         settings
-            .configure_pool_push_regulator(&resolved)
-            .map_err(|e| Error::at("transaction pool push regulator", e))?;
-        settings
-            .configure_cpu_sampler(options.cpu_sampler.as_ref())
-            .map_err(|e| Error::at("CPU sampler configuration", format!("{e:?}")))?;
+            .configure_pool_sampler(&resolved, options.cpu_sampler.as_ref())
+            .map_err(|e| Error::at("transaction pool sampler", e))?;
         settings
             .retain_gossip_configuration(Arc::new(storage.configuration()))
             .map_err(|e| Error::at("gossip configuration", e))?;

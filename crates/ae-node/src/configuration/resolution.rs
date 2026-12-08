@@ -83,6 +83,7 @@ pub struct Context {
     directories: Directories,
     applications: BTreeMap<String, BTreeMap<String, Value>>,
     jobs_sampler_selection: Option<ae_sync::tx_pool_feedback::Sampling>,
+    jobs_cpu_levels: Option<Vec<(ae_sync::jobs::sampler::cpu::Number, num_bigint::BigInt)>>,
     known_names: BTreeSet<String>,
     global: Vec<Definition>,
     private: BTreeMap<String, Vec<Definition>>,
@@ -110,6 +111,7 @@ impl Context {
             directories,
             applications: BTreeMap::new(),
             jobs_sampler_selection: None,
+            jobs_cpu_levels: None,
             known_names: [
                 "home",
                 "data_dir",
@@ -177,6 +179,12 @@ impl Context {
     // None (no operator input) is distinct from an absent/empty native list.
     pub fn set_jobs_sampler_selection(&mut self, selection: ae_sync::tx_pool_feedback::Sampling) {
         self.jobs_sampler_selection = Some(selection);
+    }
+    pub(crate) fn set_jobs_cpu_levels(
+        &mut self,
+        levels: Vec<(ae_sync::jobs::sampler::cpu::Number, num_bigint::BigInt)>,
+    ) {
+        self.jobs_cpu_levels = Some(levels);
     }
     pub fn remove(&mut self, app: &str, key: &str) {
         if let Some(map) = self.applications.get_mut(app) {
@@ -394,6 +402,11 @@ impl Resolved<'_> {
     }
     pub(crate) fn jobs_sampler_selection(&self) -> Option<ae_sync::tx_pool_feedback::Sampling> {
         self.context.jobs_sampler_selection
+    }
+    pub(crate) fn jobs_cpu_levels(
+        &self,
+    ) -> Option<&[(ae_sync::jobs::sampler::cpu::Number, num_bigint::BigInt)]> {
+        self.context.jobs_cpu_levels.as_deref()
     }
     // application:get_env/2 does not apply setup's variable expansion.
     pub(crate) fn raw_application(&self, app: &str, key: &str) -> Option<&Value> {

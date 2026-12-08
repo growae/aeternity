@@ -15,8 +15,15 @@ impl HostSource {
     pub fn new(max_cpus: usize) -> Result<Self, ae_cpu_host::Error> {
         Ok(Self {
             limit: ae_cpu_host::Limit::new(max_cpus)?,
-            reducer: counters::Reducer::new(counters::Platform::Darwin, max_cpus)
-                .map_err(|_| ae_cpu_host::Error::Limit)?,
+            reducer: counters::Reducer::new(
+                if cfg!(target_os = "linux") {
+                    counters::Platform::Linux
+                } else {
+                    counters::Platform::Darwin
+                },
+                max_cpus,
+            )
+            .map_err(|_| ae_cpu_host::Error::Limit)?,
             last_error: None,
         })
     }
@@ -55,7 +62,10 @@ impl HostSource {
                 nice_user: row.nice,
                 kernel: row.system,
                 idle: row.idle,
-                ..counters::Counters::default()
+                wait: row.wait,
+                hard_irq: row.hard_irq,
+                soft_irq: row.soft_irq,
+                steal: row.steal,
             })
             .collect();
         let utilization = self.reducer.update(&rows).map_err(|_| ReadError::Read)?;

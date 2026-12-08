@@ -82,14 +82,16 @@ fn mach_layout_is_bounded_ordered_and_unsigned() {
                 user: u32::MAX,
                 system: 0x80000000,
                 idle: 0,
-                nice: 1
+                nice: 1,
+                ..Ticks::default()
             },
             Ticks {
                 cpu: 1,
                 user: 2,
                 system: 3,
                 idle: 4,
-                nice: 5
+                nice: 5,
+                ..Ticks::default()
             },
         ]
     );

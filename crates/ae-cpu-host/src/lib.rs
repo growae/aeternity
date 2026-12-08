@@ -1,4 +1,4 @@
-//! Owned Darwin CPU tick snapshots. Construction performs no OS acquisition.
+//! Owned host CPU tick snapshots. Construction performs no OS acquisition.
 //! This caps copied rows, not the kernel allocation or synchronous syscall time.
 
 #[cfg(any(target_os = "macos", test))]
@@ -6,6 +6,11 @@ mod acquisition;
 #[cfg(target_os = "macos")]
 #[allow(unsafe_code)]
 mod darwin;
+#[cfg(any(target_os = "linux", test))]
+mod linux;
+#[cfg(target_os = "linux")]
+#[allow(unsafe_code)]
+mod linux_os;
 
 pub const MAX_CPUS: usize = 256;
 
@@ -24,13 +29,17 @@ impl Limit {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Ticks {
     pub cpu: u32,
     pub user: u32,
     pub nice: u32,
     pub system: u32,
     pub idle: u32,
+    pub wait: u32,
+    pub hard_irq: u32,
+    pub soft_irq: u32,
+    pub steal: u32,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -50,7 +59,11 @@ pub fn read(limit: Limit) -> Result<Vec<Ticks>, Error> {
     {
         darwin::read(limit)
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(target_os = "linux")]
+    {
+        linux::read(limit)
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
     {
         let _ = limit;
         Err(Error::Unsupported)

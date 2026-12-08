@@ -1068,3 +1068,6 @@ async fn application_cpu_option_reaches_hyperchain_only_at_root_activation() {
         (1, 2)
     );
 }
+
+#[path = "family/cpu_selection.rs"]
+mod cpu_selection;

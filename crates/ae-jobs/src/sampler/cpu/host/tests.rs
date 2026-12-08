@@ -8,6 +8,7 @@ fn ticks(user: u32, idle: u32) -> Vec<ae_cpu_host::Ticks> {
         nice: 0,
         system: 0,
         idle,
+        ..ae_cpu_host::Ticks::default()
     }]
 }
 
@@ -89,6 +90,53 @@ fn host_local_failures_preserve_baseline_and_construction_is_pure() {
     source.apply_result(Ok(ticks(20, 180))).unwrap();
     assert_eq!(source.last_error(), None);
     assert_eq!(source.reducer.baseline()[0].user, 20);
+}
+
+#[test]
+fn host_linux_state_projection_preserves_busy_and_nonbusy_partition() {
+    let mut source = HostSource::new(1).unwrap();
+    // Exercise the Linux profile without choosing a host OS or reading one.
+    source.reducer = counters::Reducer::new(counters::Platform::Linux, 1).unwrap();
+    source
+        .apply_result(Ok(vec![ae_cpu_host::Ticks {
+            cpu: 0,
+            user: 10,
+            nice: 4,
+            system: 3,
+            idle: 60,
+            wait: 15,
+            hard_irq: 2,
+            soft_irq: 1,
+            steal: 5,
+        }]))
+        .unwrap();
+    let result = source
+        .apply_result(Ok(vec![ae_cpu_host::Ticks {
+            cpu: 0,
+            user: 30,
+            nice: 4,
+            system: 8,
+            idle: 100,
+            wait: 35,
+            hard_irq: 5,
+            soft_irq: 3,
+            steal: 15,
+        }]))
+        .unwrap();
+    let Reading::PerCpu(values) = result else {
+        panic!("expected per-CPU list");
+    };
+    let Number::Float(busy) = &values[0] else {
+        panic!("expected relative float");
+    };
+    // Same positive-delta Linux-shaped row as the accepted Darwin helper
+    // capture, not an observation of actual Linux acquisition.
+    assert_eq!(busy.get().to_bits(), 30.0_f64.to_bits());
+    let row = &source.reducer.baseline()[0];
+    assert_eq!(
+        (row.wait, row.hard_irq, row.soft_irq, row.steal),
+        (35, 5, 3, 15)
+    );
 }
 
 #[cfg(target_os = "macos")]

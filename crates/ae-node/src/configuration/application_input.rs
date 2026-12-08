@@ -10,6 +10,7 @@ use std::{
     sync::Arc,
 };
 
+mod cpu;
 mod files;
 mod parse;
 mod term;
@@ -75,6 +76,7 @@ pub struct Snapshot {
 struct Projection {
     timing: Vec<(&'static str, u64)>,
     sampling: Option<ae_sync::tx_pool_feedback::Sampling>,
+    cpu_levels: Option<Vec<(ae_sync::jobs::sampler::cpu::Number, num_bigint::BigInt)>>,
     user_file: Option<PathBuf>,
 }
 impl fmt::Debug for Snapshot {
@@ -109,12 +111,18 @@ impl Snapshot {
     pub fn application_config(&self) -> Option<&Path> {
         self.projection.user_file.as_deref()
     }
-    pub(crate) fn apply(&self, context: &mut Context) -> Result<(), Error> {
+    /// Apply the captured, bounded projection to an embedding context without
+    /// rereading files, expanding values, or acquiring a CPU provider. The
+    /// provider remains an explicit application::Options choice.
+    pub fn apply(&self, context: &mut Context) -> Result<(), Error> {
         if let Some(environment) = &self.environment {
             context.set_operator_environment(environment.clone());
         }
         if let Some(sampling) = self.projection.sampling {
             context.set_jobs_sampler_selection(sampling);
+        }
+        if let Some(levels) = &self.projection.cpu_levels {
+            context.set_jobs_cpu_levels(levels.clone());
         }
         for (key, value) in &self.projection.timing {
             context
@@ -144,27 +152,10 @@ impl Snapshot {
 }
 impl Projection {
     fn from_environment(env: &Environment) -> Result<Self, Error> {
-        use ae_sync::tx_pool_feedback::Sampling;
-        let sampling = Some(match env.get("jobs", "samplers") {
-            None => Sampling::Disabled,
-            Some(Term::List(entries)) if entries.is_empty() => Sampling::Disabled,
-            Some(Term::List(entries)) if entries.len() == 1 => {
-                let fields = entries[0]
-                    .tuple()
-                    .filter(|v| v.len() == 3)
-                    .ok_or(Error::Unsupported("jobs.samplers"))?;
-                if fields[0].binary() != Some(b"mempool.size")
-                    || fields[1].atom() != Some("aec_sampler_tx_pool")
-                    || fields[2].list().is_none_or(|values| !values.is_empty())
-                {
-                    return Err(Error::Unsupported("jobs.samplers"));
-                }
-                Sampling::Mempool
-            }
-            _ => return Err(Error::Unsupported("jobs.samplers")),
-        });
+        let (sampling, cpu_levels) = cpu::selection(env.get("jobs", "samplers"))?;
         let mut result = Self {
-            sampling,
+            sampling: Some(sampling),
+            cpu_levels,
             ..Self::default()
         };
         for key in ["sample_interval", "sample_update_delay"] {

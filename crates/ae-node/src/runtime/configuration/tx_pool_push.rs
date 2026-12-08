@@ -107,6 +107,20 @@ pub(super) fn timing(
 }
 
 pub(super) fn resolve(resolved: &Resolved<'_>, prior: Option<&Config>) -> Result<Config, Error> {
+    resolve_inner(resolved, prior, None)
+}
+pub(super) fn resolve_with_cpu(
+    resolved: &Resolved<'_>,
+    prior: Option<&Config>,
+    cpu: &ae_sync::tx_pool_feedback::CpuConfig,
+) -> Result<Config, Error> {
+    resolve_inner(resolved, prior, Some(cpu))
+}
+fn resolve_inner(
+    resolved: &Resolved<'_>,
+    prior: Option<&Config>,
+    provider: Option<&ae_sync::tx_pool_feedback::CpuConfig>,
+) -> Result<Config, Error> {
     let mut config = Config::default();
     if let Some(prior) = prior {
         config.limits = prior.limits;
@@ -127,12 +141,37 @@ pub(super) fn resolve(resolved: &Resolved<'_>, prior: Option<&Config>) -> Result
     {
         return Err(Error::Limit);
     }
-    // Prior typed bootstrap CPU settings are independent of YAML policy.
-    // Validate borrowed limits before retaining any copied level vector.
-    if let Some(cpu) = prior.and_then(|prior| prior.cpu.as_ref()) {
-        cpu.validate(bounds, config.pending_samples)
-            .map_err(Error::Owner)?;
-        config.cpu = Some(cpu.clone());
+    config.sampling = resolved
+        .jobs_sampler_selection()
+        .or_else(|| prior.map(|prior| prior.sampling))
+        .unwrap_or_default();
+    // A captured CPU declaration owns levels; a provider contributes acquisition.
+    // Validate the selected data before copying any unused provider level list.
+    if let Some(cpu) = provider.or_else(|| prior.and_then(|prior| prior.cpu.as_ref())) {
+        if matches!(
+            config.sampling,
+            ae_sync::tx_pool_feedback::Sampling::Cpu
+                | ae_sync::tx_pool_feedback::Sampling::MempoolCpu
+        ) && let Some(levels) = resolved.jobs_cpu_levels()
+        {
+            if levels.len() > bounds.entries
+                || levels.iter().any(|(threshold, level)| {
+                    level.bits() > bounds.integer_bits
+                        || matches!(threshold, ae_sync::jobs::sampler::cpu::Number::Integer(value)
+                            if value.bits() > bounds.integer_bits)
+                })
+            {
+                return Err(Error::Limit);
+            }
+            config.cpu = Some(ae_sync::tx_pool_feedback::CpuConfig {
+                levels: levels.to_vec(),
+                factory: cpu.factory.clone(),
+            });
+        } else {
+            cpu.validate(bounds, config.pending_samples)
+                .map_err(Error::Owner)?;
+            config.cpu = Some(cpu.clone());
+        }
     }
     let modifier = |present: bool, name: &str| {
         if !present {
@@ -168,10 +207,6 @@ pub(super) fn resolve(resolved: &Resolved<'_>, prior: Option<&Config>) -> Result
         .to_vec(),
         None => (1..=10).map(|n| ((n * 1000).into(), n.into())).collect(),
     };
-    config.sampling = resolved
-        .jobs_sampler_selection()
-        .or_else(|| prior.map(|prior| prior.sampling))
-        .unwrap_or_default();
     config.timing = timing(resolved, prior.map(|prior| prior.timing))?;
     config.validate().map_err(Error::Owner)?;
     Ok(config)
@@ -738,3 +773,6 @@ mod tests {
         assert!(tokio::runtime::Handle::try_current().is_err());
     }
 }
+
+#[cfg(test)]
+mod cpu_tests;

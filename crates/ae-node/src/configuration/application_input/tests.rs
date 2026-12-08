@@ -408,10 +408,12 @@ fn operator_snapshot_retains_arbitrary_terms_and_raw_startup_projection() {
     ));
     lab.write(
         "settings.config",
-        b"[{jobs,[{samplers,[{cpu,jobs_sampler_cpu,[]}]}]}].",
+        b"[{jobs,[{samplers,[{cpu,custom_cpu,[]}]}]}].",
     );
     assert!(matches!(
         Snapshot::capture(&explicit, &lab.0, &lab.0, &BTreeMap::new()),
-        Err(Error::Unsupported("jobs.samplers"))
+        Err(Error::Unsupported("jobs CPU sampler declaration"))
     ));
 }
+
+mod cpu;

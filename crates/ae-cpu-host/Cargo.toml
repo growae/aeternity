@@ -5,11 +5,11 @@ edition.workspace = true
 rust-version.workspace = true
 publish.workspace = true
 
-[target.'cfg(target_os = "macos")'.dependencies]
+[target.'cfg(any(target_os = "macos", target_os = "linux"))'.dependencies]
 libc = "=0.2.191"
 
-# Only the documented Mach boundary permits unsafe. ae-jobs and every existing
-# workspace crate retain their current lint policy.
+# Only documented Mach/sysconf boundaries permit unsafe. ae-jobs and every
+# existing workspace crate retain their current lint policy.
 [lints.rust]
 unsafe_code = "deny"
 unsafe_op_in_unsafe_fn = "deny"
