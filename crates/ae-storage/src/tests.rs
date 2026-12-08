@@ -8,6 +8,7 @@ use ae_state::{
 };
 use ae_trie::{NodeWriter, Overlay, OverlayLimits};
 use std::path::PathBuf;
+mod ceres_ga_aevm_continuous;
 mod ceres_name_transition;
 mod checkpoint_continuation;
 mod fate3_balances_return;
