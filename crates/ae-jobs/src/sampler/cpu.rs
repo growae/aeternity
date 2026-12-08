@@ -2,6 +2,7 @@
 //! Bounded callback/history with a caller-owned feedback gate.
 pub mod counters;
 pub mod host;
+pub mod unavailable;
 
 use super::engine;
 use crate::{

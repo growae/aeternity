@@ -277,3 +277,107 @@ async fn cpu_first_order_survives_pool_replacement_and_cancelled_finish() {
     within(owner.finish()).await.unwrap();
     replacement.shutdown().unwrap();
 }
+
+#[tokio::test]
+async fn unavailable_cpu_profiles_commit_feedback_and_retain_accepted_lease_custody() {
+    let node = Node::new();
+    within(node.client().force_push(transaction()).unwrap())
+        .await
+        .unwrap();
+    for reason in [
+        cpu::unavailable::Reason::NotStarted,
+        cpu::unavailable::Reason::Disabled,
+    ] {
+        for sampling in [Sampling::Cpu, Sampling::MempoolCpu, Sampling::CpuMempool] {
+            let binding = if sampling == Sampling::Cpu {
+                // No mempool source exists in this CPU-only branch.
+                bindings::Owner::new(&node.db).1
+            } else {
+                bindings::Admission::fixed(&node.db, node.client())
+            };
+            let config = Config {
+                sampling,
+                cpu: Some(CpuConfig::unavailable(reason)),
+                thresholds: vec![(1.into(), 7.into())],
+                feedback: feedback::IndicatorSettings {
+                    counter_modifiers: vec![(Indicator::Cpu, 20.into())],
+                    ..Default::default()
+                },
+                ..Default::default()
+            };
+            let mut owner = Owner::new(binding, config).unwrap();
+            owner.start().unwrap();
+            assert_eq!(owner.start(), Err(Error::Started));
+            let queue = owner.handle();
+            if sampling == Sampling::Cpu {
+                let cpu = owner.cpu.as_ref().unwrap().handle();
+                assert_eq!(cpu.status().history_len, 0);
+                assert_eq!(cpu.status().level, 0.into());
+                let mut reports = cpu.subscribe().unwrap();
+                cpu.trigger().unwrap();
+                assert_eq!(*within(reports.recv()).await.unwrap(), 3.into());
+                let status = cpu.status();
+                assert_eq!(
+                    (
+                        status.samples,
+                        status.successful,
+                        status.sample_errors,
+                        status.reports
+                    ),
+                    (1, 1, 0, 1)
+                );
+                assert_eq!(status.latest, Some(cpu::Value::Undefined));
+                assert!(owner.sampler.is_none() && owner.group.is_none());
+            } else {
+                let group = owner.group.as_ref().unwrap().handle();
+                assert_eq!(group.status().cpu.unwrap().history_len, 0);
+                let mut reports = group.subscribe().unwrap();
+                group.trigger().unwrap();
+                assert_eq!(
+                    *within(reports.recv()).await.unwrap(),
+                    vec![
+                        (Indicator::Cpu, 3.into()),
+                        (b"mempool.size".to_vec().into(), 7.into())
+                    ]
+                );
+                let status = group.status();
+                assert_eq!(
+                    (
+                        status.samples,
+                        status.successful,
+                        status.sample_errors,
+                        status.reports
+                    ),
+                    (1, 1, 0, 1)
+                );
+                assert_eq!(status.mempool.history_len, 1);
+                let cpu = status.cpu.unwrap();
+                assert_eq!(cpu.latest, Some(cpu::Value::Undefined));
+                assert_eq!(cpu.history_len, 1);
+                assert!(owner.sampler.is_none() && owner.cpu.is_none());
+            }
+            // The notification follows the real modifier commit: 5 - 60% = 2.
+            let first = within(queue.ask()).await.unwrap();
+            let second = within(queue.ask()).await.unwrap();
+            let mut waiting = Box::pin(queue.ask());
+            assert!(once(waiting.as_mut()).await.is_pending());
+            assert_eq!((queue.status().active, queue.status().waiting), (2, 1));
+            drop(waiting);
+            spin(|| queue.status().waiting == 0).await;
+            owner.stop_sampling().await.unwrap();
+            assert!(!queue.status().closed);
+            let status = owner.status();
+            assert!(
+                status.cpu.is_some_and(|cpu| cpu.joined)
+                    || status.group.is_some_and(|group| group.joined)
+            );
+            let mut finish = Box::pin(owner.finish());
+            assert!(once(finish.as_mut()).await.is_pending());
+            drop(finish);
+            assert!(queue.status().closed && queue.status().active == 2);
+            drop((first, second));
+            within(owner.finish()).await.unwrap();
+            assert_eq!((queue.status().active, queue.status().waiting), (0, 0));
+        }
+    }
+}

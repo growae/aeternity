@@ -131,8 +131,9 @@ impl Snapshot {
         }
         Ok(())
     }
-    /// Retained-only keys are explicit. This loader does not claim to apply
-    /// every OTP application's environment to a Rust service.
+    /// Retained-only top-level keys exclude settings with a consumed projection.
+    /// Listener property trees may also contain unconsumed sibling properties;
+    /// the complete typed snapshot remains available for inspection.
     pub fn retained_only(&self) -> Vec<(&str, &str)> {
         self.environment()
             .into_iter()
@@ -145,6 +146,18 @@ impl Snapshot {
                         "jobs",
                         "samplers" | "sample_interval" | "sample_update_delay"
                     ) | ("aecore", "config")
+                        | (
+                            "aehttp",
+                            "external"
+                                | "internal"
+                                | "rosetta"
+                                | "rosetta_offline"
+                                | "http"
+                                | "channel"
+                                | "protocol_options"
+                                | "$setup_vars"
+                        )
+                        | ("setup", "vars" | "home" | "data_dir" | "log_dir")
                 )
             })
             .collect()

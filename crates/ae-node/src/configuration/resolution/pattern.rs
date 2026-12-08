@@ -2,8 +2,11 @@
 // scanner maps those bytes to Latin-1 scalars; preserve native character
 // classes and the non-consuming final-newline dollar assertion here.
 pub(super) fn adapt(name: &str) -> String {
+    adapt_bytes(name.as_bytes())
+}
+pub(super) fn adapt_bytes(name: &[u8]) -> String {
     let mut out = String::new();
-    let mut input = name.bytes().peekable();
+    let mut input = name.iter().copied().peekable();
     let mut class = false;
     while let Some(b) = input.next() {
         match b {

@@ -355,7 +355,7 @@ fn operator_snapshot_retains_arbitrary_terms_and_raw_startup_projection() {
             .get("aehttp", "external")
             .is_some()
     );
-    assert!(packaged.retained_only().contains(&("aehttp", "external")));
+    assert!(!packaged.retained_only().contains(&("aehttp", "external")));
     assert_eq!(
         packaged
             .environment()

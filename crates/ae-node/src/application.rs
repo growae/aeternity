@@ -56,8 +56,9 @@ pub struct Options {
     pub dry_run: http::DryRunConfig,
     pub plugin_environment: std::collections::BTreeMap<String, String>,
     pub plugin_limits: crate::plugins::Limits,
-    /// Optional injected CPU acquisition. None keeps native default sampling;
-    /// planning validates settings but never invokes the source factory.
+    /// Optional explicit CPU acquisition. Without a provider, an operator CPU
+    /// declaration samples local unavailability; packaged mempool defaults stay
+    /// unchanged. Planning never invokes a factory or acquires host CPU state.
     pub cpu_sampler: Option<ae_sync::tx_pool_feedback::CpuConfig>,
 }
 impl Options {

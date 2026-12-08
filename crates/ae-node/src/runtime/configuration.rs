@@ -37,14 +37,45 @@ fn pow<P>(core: &Core, target: &mut crate::pow::Config<P>) -> Result<(), Error> 
     target.connections.sync.resilience = core.resilience;
     Ok(())
 }
+// This is the Rust root's acquisition choice, not an inference about an
+// Erlang release boot graph. Raw os_mon flags do not construct a service.
+enum CpuAcquisition<'a> {
+    Provided(&'a ae_sync::tx_pool_feedback::CpuConfig),
+    Unavailable(ae_sync::jobs::sampler::cpu::unavailable::Reason),
+}
+impl<'a> From<Option<&'a ae_sync::tx_pool_feedback::CpuConfig>> for CpuAcquisition<'a> {
+    fn from(provider: Option<&'a ae_sync::tx_pool_feedback::CpuConfig>) -> Self {
+        match provider {
+            Some(provider) => Self::Provided(provider),
+            None => Self::Unavailable(ae_sync::jobs::sampler::cpu::unavailable::Reason::NotStarted),
+        }
+    }
+}
+impl CpuAcquisition<'_> {
+    fn resolve(
+        self,
+        resolved: &Resolved<'_>,
+        prior: Option<&ae_sync::tx_pool_feedback::Config>,
+    ) -> Result<ae_sync::tx_pool_feedback::Config, tx_pool_push::Error> {
+        match self {
+            Self::Provided(provider) => tx_pool_push::resolve_with_cpu(resolved, prior, provider),
+            Self::Unavailable(reason) => tx_pool_push::resolve_with_cpu(
+                resolved,
+                prior,
+                &ae_sync::tx_pool_feedback::CpuConfig::unavailable(reason),
+            ),
+        }
+    }
+}
+
 impl Settings {
     pub(crate) fn validate_sampler_timing(
         resolved: &Resolved<'_>,
     ) -> Result<(), tx_pool_push::Error> {
         tx_pool_push::timing(resolved, None).map(|_| ())
     }
-    /// CPU acquisition is an explicit embedding option. A raw declaration may
-    /// select callbacks/levels, but never creates an implicit host provider.
+    /// A CPU declaration without a constructed provider samples unavailability.
+    /// Explicit providers take precedence; validation never calls either source.
     pub(crate) fn validate_cpu_sampler(
         resolved: &Resolved<'_>,
         cpu: Option<&ae_sync::tx_pool_feedback::CpuConfig>,
@@ -57,10 +88,9 @@ impl Settings {
                     | ae_sync::tx_pool_feedback::Sampling::CpuMempool
             )
         ) {
-            let cpu = cpu.ok_or(tx_pool_push::Error::Owner(
-                ae_sync::tx_pool_feedback::Error::CpuSourceUnavailable,
-            ))?;
-            return tx_pool_push::resolve_with_cpu(resolved, None, cpu).map(|_| ());
+            return CpuAcquisition::from(cpu)
+                .resolve(resolved, None)
+                .map(|_| ());
         }
         if let Some(cpu) = cpu {
             let mut config = tx_pool_push::resolve(resolved, None)?;
@@ -95,8 +125,8 @@ impl Settings {
         *target = Some(candidate);
         Ok(())
     }
-    /// Preserve the existing default path; explicit CPU declarations require a
-    /// provider before final validation and take their levels from the snapshot.
+    /// Preserve the default path; explicit CPU declarations use the same local
+    /// availability choice as preflight and take levels from the snapshot.
     pub(crate) fn configure_pool_sampler(
         &mut self,
         resolved: &Resolved<'_>,
@@ -118,17 +148,10 @@ impl Settings {
             Self::OnDemand(s) => &mut s.config.workers.tx_pool_push,
             Self::Hyperchain(s) => &mut s.config.workers.tx_pool_push,
         };
-        // Explicit operator CPU selection requires the same Options provider as
-        // Plan preflight. A hidden prior provider cannot make None succeed here.
-        let cpu = cpu.ok_or(tx_pool_push::Error::Owner(
-            ae_sync::tx_pool_feedback::Error::CpuSourceUnavailable,
-        ))?;
+        // Use only this generation's explicit provider choice, as preflight
+        // does. Neither a hidden prior provider nor raw os_mon flags activates it.
         // Publish only the completely resolved candidate; refusal retains prior.
-        *target = Some(tx_pool_push::resolve_with_cpu(
-            resolved,
-            target.as_ref(),
-            cpu,
-        )?);
+        *target = Some(CpuAcquisition::from(cpu).resolve(resolved, target.as_ref())?);
         Ok(())
     }
     pub(crate) fn configure_pool_push_regulator(

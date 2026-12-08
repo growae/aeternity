@@ -14,6 +14,7 @@ mod expand;
 mod pattern;
 mod services;
 mod text;
+mod typed;
 pub use services::{ApplicationMode, Mode};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -24,6 +25,9 @@ pub enum Error {
     VariablePattern,
     Directory,
     Lookup,
+    Setup(&'static str),
+    SetupCycle(String),
+    UnsupportedExpansion(&'static str),
     Field(&'static str),
     Mining(ae_sync::chain::pow::configuration::Error),
     Hyperchain(ae_sync::chain::hyperchain::configuration::Error),
@@ -86,6 +90,7 @@ pub struct Context {
     jobs_cpu_levels: Option<Vec<(ae_sync::jobs::sampler::cpu::Number, num_bigint::BigInt)>>,
     known_names: BTreeSet<String>,
     global: Vec<Definition>,
+    global_explicit: bool,
     private: BTreeMap<String, Vec<Definition>>,
     libraries: BTreeMap<String, (String, String)>,
 }
@@ -124,6 +129,7 @@ impl Context {
             .map(String::from)
             .into(),
             global: Vec::new(),
+            global_explicit: false,
             private: BTreeMap::new(),
             libraries: BTreeMap::new(),
         };
@@ -196,8 +202,10 @@ impl Context {
     }
     pub fn set_global_variables(&mut self, definitions: Vec<Definition>) -> Result<(), Error> {
         let old = std::mem::replace(&mut self.global, definitions);
+        let was_explicit = std::mem::replace(&mut self.global_explicit, true);
         if let Err(e) = self.validate() {
             self.global = old;
+            self.global_explicit = was_explicit;
             return Err(e);
         }
         Ok(())
@@ -262,6 +270,16 @@ impl Context {
         let (key, rest) = path.split_first().ok_or(Error::Lookup)?;
         if path.len() > MAX_DEPTH {
             return Err(Error::Limit);
+        }
+        // Explicit embedding settings preserve their existing JSON-domain
+        // behavior and take precedence over the captured operator snapshot.
+        if !self
+            .applications
+            .get(app)
+            .is_some_and(|values| values.contains_key(*key))
+            && typed::http_path(app, path)
+        {
+            return typed::application_path(self, app, path);
         }
         let Some(mut value) = self.application(app, key)? else {
             return Ok(None);

@@ -45,9 +45,6 @@ fn raw_cpu_levels_override_provider_levels_identically_in_preflight_and_all_pow_
         (cpu::Number::Integer(60.into()), 7.into()),
     ];
     context.set_jobs_cpu_levels(raw.clone());
-    let missing = Err(Error::Owner(
-        ae_sync::tx_pool_feedback::Error::CpuSourceUnavailable,
-    ));
     let automatic = || Automatic {
         config: Default::default(),
         clocks: Arc::new(ae_sync::chain::pow::group::SystemClocks::default()),
@@ -63,7 +60,7 @@ fn raw_cpu_levels_override_provider_levels_identically_in_preflight_and_all_pow_
         context.set_jobs_sampler_selection(sampling);
         let resolved = input.resolve(&context).unwrap();
         Settings::validate_cpu_sampler(&resolved, Some(&provider)).unwrap();
-        assert_eq!(Settings::validate_cpu_sampler(&resolved, None), missing);
+        Settings::validate_cpu_sampler(&resolved, None).unwrap();
         for mut settings in [
             Settings::Cuckoo(Box::new(automatic())),
             Settings::OnDemandAutomatic(Box::new(automatic())),
@@ -72,7 +69,14 @@ fn raw_cpu_levels_override_provider_levels_identically_in_preflight_and_all_pow_
                 clock: Arc::new(ae_sync::chain::pow::generator::SystemClock),
             })),
         ] {
-            assert_eq!(settings.configure_pool_sampler(&resolved, None), missing);
+            settings.configure_pool_sampler(&resolved, None).unwrap();
+            let unavailable = target(&settings);
+            assert_eq!(unavailable.sampling, sampling);
+            assert_eq!(unavailable.cpu.as_ref().unwrap().levels, raw);
+            assert!(matches!(
+                (unavailable.cpu.unwrap().factory)().unwrap().read(),
+                Ok(cpu::Reading::NonList)
+            ));
             settings
                 .configure_pool_sampler(&resolved, Some(&provider))
                 .unwrap();
@@ -83,14 +87,15 @@ fn raw_cpu_levels_override_provider_levels_identically_in_preflight_and_all_pow_
                 &first.cpu.as_ref().unwrap().factory,
                 &provider.factory
             ));
-            assert_eq!(
-                settings.configure_pool_sampler(&resolved, None),
-                missing,
-                "explicit declarations never borrow a hidden prior provider"
+            settings.configure_pool_sampler(&resolved, None).unwrap();
+            let unavailable = target(&settings).cpu.unwrap();
+            assert!(
+                !Arc::ptr_eq(&unavailable.factory, &provider.factory),
+                "explicit choices never borrow a hidden prior provider"
             );
-            assert!(Arc::ptr_eq(
-                &target(&settings).cpu.unwrap().factory,
-                &provider.factory
+            assert!(matches!(
+                (unavailable.factory)().unwrap().read(),
+                Ok(cpu::Reading::NonList)
             ));
             let replacement = CpuConfig::native_fallback(Arc::new(|| Err(cpu::ReadError::Read)));
             settings

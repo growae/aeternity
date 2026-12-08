@@ -28,6 +28,13 @@ impl std::fmt::Debug for CpuConfig {
     }
 }
 impl CpuConfig {
+    /// Keep an explicitly unavailable local service as a successful non-list
+    /// reading. This does not create a host provider or replace a failed one.
+    pub fn unavailable(reason: cpu::unavailable::Reason) -> Self {
+        Self::native_fallback(Arc::new(move || {
+            Ok(Box::new(cpu::unavailable::Unavailable::new(reason)) as Box<dyn cpu::Source>)
+        }))
+    }
     pub fn native_fallback(factory: CpuSourceFactory) -> Self {
         Self {
             levels: vec![

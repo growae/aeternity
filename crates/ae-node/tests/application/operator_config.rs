@@ -297,3 +297,6 @@ fn foreground_reload_retains_operator_file_selection_and_restart_recaptures_it()
     process.wait(true);
     assert!(!control.exists());
 }
+
+#[path = "operator_config/http.rs"]
+mod http;

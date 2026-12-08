@@ -72,13 +72,13 @@ fn provider(calls: &Arc<AtomicUsize>, reads: &Arc<AtomicUsize>) -> CpuConfig {
 }
 
 #[test]
-fn operator_cpu_plan_requires_explicit_provider_and_never_acquires_during_preflight() {
+fn operator_cpu_plan_accepts_unavailable_service_and_never_acquires_during_preflight() {
     assert!(tokio::runtime::Handle::try_current().is_err());
     let lab = Lab::new("on_demand", false);
     write(&lab, 7);
     let snapshot = capture(&lab);
-    let error = plan(&lab, &snapshot, None).err().unwrap();
-    assert_eq!(error.phase, "CPU sampler configuration");
+    let unavailable = plan(&lab, &snapshot, None).unwrap();
+    assert!(!unavailable.database().exists());
     let calls = Arc::new(AtomicUsize::new(0));
     let reads = Arc::new(AtomicUsize::new(0));
     let mut source = provider(&calls, &reads);
@@ -87,6 +87,19 @@ fn operator_cpu_plan_requires_explicit_provider_and_never_acquires_during_prefli
         ae_sync::jobs::scalar::Bounds::default().entries + 1
     ];
     let staged = plan(&lab, &snapshot, Some(source)).unwrap();
+    assert_eq!(
+        (calls.load(Ordering::SeqCst), reads.load(Ordering::SeqCst)),
+        (0, 0)
+    );
+    for enabled in [false, true] {
+        // Retaining an os_mon flag does not create a local provider or suppress
+        // an explicitly supplied one. Both decisions remain acquisition-free.
+        std::fs::write(lab.0.join("cpu.config"), format!("[{{jobs,[{{samplers,[{{cpu,jobs_sampler_cpu,[]}}]}}]}},{{os_mon,[{{start_cpu_sup,{enabled}}}]}}].")).unwrap();
+        let snapshot = capture(&lab);
+        assert_eq!(snapshot.retained_only(), vec![("os_mon", "start_cpu_sup")]);
+        plan(&lab, &snapshot, None).unwrap();
+        plan(&lab, &snapshot, Some(provider(&calls, &reads))).unwrap();
+    }
     assert_eq!(
         (calls.load(Ordering::SeqCst), reads.load(Ordering::SeqCst)),
         (0, 0)
@@ -229,4 +242,83 @@ async fn operator_cpu_owner_survives_admission_replacement_and_new_root_uses_new
         ),
         (1, 2)
     );
+}
+
+#[tokio::test]
+async fn operator_unavailable_cpu_root_retains_history_across_admission_replacement() {
+    let lab = Lab::new("on_demand", false);
+    write(&lab, 7);
+    let snapshot = capture(&lab);
+    let staged = plan(&lab, &snapshot, None).unwrap();
+    let mut running = staged.open().unwrap().launch().unwrap();
+    tokio::time::timeout(Duration::from_secs(10), running.start_http())
+        .await
+        .unwrap()
+        .unwrap();
+    let mut handle = running.handle();
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while !handle.status().ready {
+            assert!(handle.status().running && handle.status().failure.is_none());
+            handle.changed().await.unwrap();
+        }
+    })
+    .await
+    .unwrap();
+    let workers = handle.pow().unwrap().workers().unwrap().clone();
+    let initial = workers.status().tx_pool_push.unwrap();
+    assert!(initial.sampler.is_none() && initial.group.is_none());
+    let cpu = initial.cpu.unwrap();
+    assert_eq!((cpu.samples, cpu.history_len, cpu.level), (0, 0, 0.into()));
+    tokio::time::pause();
+    tokio::time::advance(Duration::from_millis(60_002)).await;
+    for _ in 0..256 {
+        if workers.status().tx_pool_push.unwrap().cpu.unwrap().reports == 1 {
+            break;
+        }
+        tokio::time::advance(Duration::from_millis(2)).await;
+        tokio::task::yield_now().await;
+    }
+    tokio::time::resume();
+    let sampled = workers.status().tx_pool_push.unwrap().cpu.unwrap();
+    assert_eq!(
+        (
+            sampled.samples,
+            sampled.successful,
+            sampled.sample_errors,
+            sampled.reports,
+            sampled.history_len,
+            sampled.level
+        ),
+        (1, 1, 0, 1, 1, 7.into())
+    );
+    assert_eq!(sampled.latest, Some(cpu::Value::Undefined));
+    let queue = workers.bindings().tx_pool_push.unwrap();
+    let held = queue.ask().await.unwrap();
+    let binding = workers.bindings().admission;
+    let old = binding.current().unwrap().client;
+    tokio::time::timeout(
+        Duration::from_secs(5),
+        workers
+            .restart(
+                ae_sync::runtime::workers::Child::Admission,
+                workers.status().admission_generation,
+            )
+            .unwrap()
+            .wait(),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    assert!(!old.same_worker(&binding.current().unwrap().client));
+    let retained = workers.status().tx_pool_push.unwrap().cpu.unwrap();
+    assert_eq!(
+        (retained.samples, retained.history_len, retained.latest),
+        (1, 1, Some(cpu::Value::Undefined))
+    );
+    assert_eq!(queue.status().active, 1);
+    drop(held);
+    super::staging::stop(running).await;
+    let status = workers.status();
+    assert!(status.joined && status.tx_pool_push.unwrap().cpu.unwrap().joined);
+    assert!(queue.status().closed && queue.status().active == 0 && queue.status().waiting == 0);
 }
