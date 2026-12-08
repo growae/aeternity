@@ -420,7 +420,7 @@ async fn release_sync_logs_follow_real_tasks_reload_recovery_and_closed_output()
         "chain":{"persist":false,"hard_forks":{"1":0,"6":1},"consensus":{"0":{"type":"on_demand"}}},
         "mining":{"strictly_follow_top":true,"autostart":false,"beneficiary":account,"cuckoo":{"miners":[]}},
         "keys":{"dir":"keys","peer_password":"local-test"},"include_default_peers":false,
-        "sync":{"listen_address":"127.0.0.1","port":0,"max_outbound":0,"upnp_enabled":false,"peer_analytics":false,"log_peer_connection_count_interval":20},
+        "sync":{"listen_address":"127.0.0.1","port":0,"max_outbound":0,"upnp_enabled":false,"peer_analytics":false,"log_peer_connection_count_interval":3_600_000},
         "metrics":{"host":"127.0.0.1","port":receiver.local_addr().unwrap().port(),"rules":[{"name":"ae.**","actions":"none"}]},
         "websocket":{"channel":{"port":0}},
         "http":{"external":{"listen_address":"127.0.0.1","port":0},"internal":{"port":0},"rosetta":{"port":0},"rosetta_offline":{"port":0}},

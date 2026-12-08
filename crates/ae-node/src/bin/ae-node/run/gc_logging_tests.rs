@@ -181,9 +181,19 @@ async fn release_gc_logs_follow_acknowledged_events_through_reload_recovery_and_
         &database,
         active.running.as_ref().unwrap().storage().database()
     ));
+    // This current-thread fixture observes a coherent published owner state:
+    // peer callback/feed and GC callbacks run without an await before publish.
+    // General peer samples share the filtered counter, not Database's hwm.
+    let peer_before = observer(&active).status();
+    assert_eq!(peer_before.peer_count_errors, 0);
     let filtered = log.status().filtered;
     cycle(&active).await;
-    assert_eq!(log.status().filtered, filtered + 3);
+    let peer_after = observer(&active).status();
+    assert_eq!(peer_after.peer_count_errors, 0);
+    assert_eq!(
+        log.status().filtered,
+        filtered + 3 + peer_after.peer_count_samples - peer_before.peer_count_samples
+    );
     let applied = log.settings();
 
     config["logging"]["level"] = json!("unsupported");

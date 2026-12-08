@@ -12,6 +12,7 @@ use tokio::sync::oneshot;
 mod calendar;
 mod gc;
 mod metrics;
+mod peers;
 mod rate;
 mod sync;
 #[cfg(test)]

@@ -411,3 +411,6 @@ mod gc_logging;
 
 #[path = "sync_logging_tests.rs"]
 mod sync_logging_tests;
+
+#[path = "peer_logging_tests.rs"]
+mod peer_logging;

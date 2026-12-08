@@ -815,3 +815,62 @@ async fn metrics_routing_filters_real_outputs_and_preserves_snapshots_when_owner
         assert!(values.contains_key("ae.epoch.aecore.chain.height.value"));
     }
 }
+
+#[derive(Debug, Default)]
+struct PeerMessages(Mutex<Vec<String>>);
+impl observe::PeerLog for PeerMessages {
+    fn record(&self, message: &str) {
+        self.0.lock().unwrap().push(message.to_owned());
+    }
+}
+
+#[tokio::test]
+async fn peer_count_callback_matches_actual_registry_samples_feed_and_join() {
+    let node = Node::new();
+    let callback = Arc::new(PeerMessages::default());
+    let output = Log::default();
+    let mut run = start_monitor(
+        &node,
+        observe::Outputs {
+            log: Some(Box::new(output.clone())),
+            ..Default::default()
+        },
+        observe::Config {
+            interval: Duration::from_secs(30),
+            peer_count_interval: Some(Duration::from_millis(50)),
+            peer_log: Some(callback.clone()),
+            ..Default::default()
+        },
+    )
+    .await;
+    run.ping(&node).await;
+    await_status(&mut run.observer, |status| status.peer_count_samples >= 3).await;
+    let done = run.stop().await;
+    assert_eq!(done.peer_count_errors, 0);
+    assert_eq!(done.rejected_records, 0);
+    let rows: Vec<serde_json::Value> = std::str::from_utf8(&output.0.lock().unwrap())
+        .unwrap()
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    let samples: Vec<_> = rows
+        .iter()
+        .filter(|row| row["category"] == "peers")
+        .collect();
+    let texts = callback.0.lock().unwrap();
+    assert_eq!(texts.len() as u64, done.peer_count_samples);
+    assert_eq!(samples.len(), texts.len());
+    assert!(samples.iter().any(|row| row["data"]["inbound"] == 1));
+    for (sample, text) in samples.iter().zip(texts.iter()) {
+        assert_eq!(sample["data"]["message"], *text);
+        assert_eq!(sample["data"]["outbound"], 0);
+        assert_eq!(sample["data"]["maximum_inbound"], 100);
+        assert_eq!(sample["data"]["maximum_outbound"], 0);
+    }
+    assert!(
+        samples
+            .windows(2)
+            .all(|rows| rows[0]["sequence"].as_u64() < rows[1]["sequence"].as_u64())
+    );
+    assert!(done.joined && !done.running);
+}

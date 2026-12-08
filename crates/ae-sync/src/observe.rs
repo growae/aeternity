@@ -26,6 +26,12 @@ pub use file::RotatingFile;
 pub use gc::Log as GcLog;
 pub use sink::{Info as SinkInfo, Outputs};
 
+// Receives only the already constructed message from a successful peer sample.
+// Implementations perform bounded nonblocking admission, independent of sampling.
+pub trait PeerLog: std::fmt::Debug + Send + Sync {
+    fn record(&self, message: &str);
+}
+
 // Bounded nonblocking admission only. Output ownership/failure is independent
 // of the actual sync status feed and its already consumed cursor.
 pub trait SyncLog: std::fmt::Debug + Send + Sync {
@@ -42,6 +48,7 @@ pub struct Config {
     pub peer_count_policy: Option<ae_p2p::connection_policy::Reader>,
     pub gc_log: Option<Arc<dyn GcLog>>,
     pub sync_log: Option<Arc<dyn SyncLog>>,
+    pub peer_log: Option<Arc<dyn PeerLog>>,
     pub records: usize,
     pub history_bytes: usize,
     pub record_bytes: usize,
@@ -59,6 +66,7 @@ impl Default for Config {
             peer_count_policy: None,
             gc_log: None,
             sync_log: None,
+            peer_log: None,
             records: 1024,
             history_bytes: 1 << 20,
             record_bytes: 64 << 10,

@@ -795,3 +795,6 @@ mod gc_events;
 
 #[path = "tests/sync_events.rs"]
 mod sync_events;
+
+#[path = "tests/peer_counts.rs"]
+mod peer_counts;

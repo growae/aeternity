@@ -65,6 +65,9 @@ impl Service {
                         return;
                     }
                 };
+                if let Some(log) = &self.config.peer_log {
+                    log.record(&message);
+                }
                 self.record("peers", json!({
                     "outbound": counts.outbound, "maximum_outbound": crate::registry::limit::json(&metrics.maximum_outbound),
                     "inbound": counts.inbound, "maximum_inbound": crate::registry::limit::json(&metrics.maximum_inbound),

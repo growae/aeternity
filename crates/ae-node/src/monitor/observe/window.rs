@@ -441,31 +441,6 @@ impl Window {
         }
         Ok(())
     }
-    #[cfg(test)]
-    #[allow(clippy::too_many_arguments)]
-    pub(super) fn poll<S: repo::Read>(
-        &mut self,
-        view: &repo::View<S>,
-        revision: &mut Option<u64>,
-        height: &mut Option<u64>,
-        seen: &mut Vec<Hash256>,
-        public_key: AccountPublicKey,
-        mut clock: impl FnMut() -> Result<u128, Error>,
-        mut before_query: impl FnMut(Query) -> Result<(), Error>,
-        effects: &mut impl Effects,
-    ) -> Outcome {
-        self.poll_with_budget(
-            view,
-            revision,
-            height,
-            seen,
-            public_key,
-            &mut clock,
-            &mut before_query,
-            effects,
-            WORK_QUANTUM,
-        )
-    }
     #[allow(clippy::too_many_arguments)]
     pub(super) fn poll_with_statistics<S: repo::Read>(
         &mut self,
