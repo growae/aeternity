@@ -15,6 +15,43 @@ async fn sample(active: &Active, receiver: &tokio::net::UdpSocket, n: i64, accep
     })
     .await;
     let registry = metrics.registry().unwrap();
+    // Each full release activation has its own registry. A rejected reload
+    // retains it; ordinary HTTP callbacks must bind the current one.
+    let name_read: Vec<_> = ["ae", "epoch", "aecore", "queues", "http_read", "accepted"]
+        .into_iter()
+        .map(Part::atom)
+        .collect();
+    let points_read = reporter::Points::One(Part::atom("value"));
+    let registry::Reading::Values(before_read) =
+        registry.get_value(&name_read, &points_read).unwrap()
+    else {
+        panic!("queue counter")
+    };
+    let registry::Value::Integer(before_read) = &before_read[0].1 else {
+        panic!("integer counter")
+    };
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let address = handle.http().unwrap().listeners()[0].address;
+    let mut socket = within(tokio::net::TcpStream::connect(address))
+        .await
+        .unwrap();
+    within(socket.write_all(b"GET /v3/key-blocks/current/height HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")).await.unwrap();
+    let mut response = vec![];
+    within(socket.read_to_end(&mut response)).await.unwrap();
+    assert!(
+        response.starts_with(b"HTTP/1.1 200"),
+        "{}",
+        String::from_utf8_lossy(&response)
+    );
+    assert_eq!(
+        registry.get_value(&name_read, &points_read).unwrap(),
+        registry::Reading::Values(vec![(
+            Part::atom("value"),
+            registry::Value::Integer(before_read + 1)
+        )])
+    );
+    assert_eq!(metrics.store().unwrap().histogram_usage().workers, 12);
+
     let name = vec![Part::atom(format!("release_metric_{n}"))];
     registry
         .create(&name, registry::Kind::Counter, true)
@@ -190,6 +227,7 @@ async fn release_metrics_binding_keeps_registry_and_statsd_through_committed_rej
     };
 
     sample(&active, &receiver, 1, true).await;
+    let first_metrics = active.running.as_ref().unwrap().handle().metrics().unwrap();
     config["logging"] = json!({"level":"error","hwm":70});
     fixture.write("node.json", &config);
     assert!(
@@ -199,6 +237,9 @@ async fn release_metrics_binding_keeps_registry_and_statsd_through_committed_rej
     );
     assert_eq!(log.settings().level, Some(Level::Error));
     assert_eq!(log.settings().root, root);
+    let applied_metrics = active.running.as_ref().unwrap().handle().metrics().unwrap();
+    assert!(first_metrics.registry().unwrap().info().joined);
+    assert!(!first_metrics.same_owner(&applied_metrics));
     sample(&active, &receiver, 2, false).await;
     let applied = log.settings();
     config["logging"]["level"] = json!("unsupported");
@@ -209,6 +250,12 @@ async fn release_metrics_binding_keeps_registry_and_statsd_through_committed_rej
             .unwrap()
     );
     assert_eq!(log.settings(), applied);
+    let retained_metrics = active.running.as_ref().unwrap().handle().metrics().unwrap();
+    assert!(applied_metrics.same_owner(&retained_metrics));
+    assert!(std::sync::Arc::ptr_eq(
+        &applied_metrics.store().unwrap(),
+        &retained_metrics.store().unwrap()
+    ));
     sample(&active, &receiver, 3, false).await;
     let occupied = std::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).unwrap();
     config["logging"] = json!({"level":"debug"});
@@ -221,6 +268,9 @@ async fn release_metrics_binding_keeps_registry_and_statsd_through_committed_rej
     );
     assert_eq!(log.settings(), applied);
     assert_eq!(plan.logging().unwrap(), applied);
+    let recovered_metrics = active.running.as_ref().unwrap().handle().metrics().unwrap();
+    assert!(retained_metrics.registry().unwrap().info().joined);
+    assert!(!retained_metrics.same_owner(&recovered_metrics));
     sample(&active, &receiver, 4, false).await;
     drop(occupied);
     config["http"]["external"]["port"] = json!(0);

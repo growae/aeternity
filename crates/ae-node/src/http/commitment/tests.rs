@@ -181,7 +181,10 @@ async fn commitment_work_credit_is_retained_until_response_release() {
         ..Default::default()
     };
     config.submissions.work_bytes = (128 << 20) + 1024 * 24;
-    let service = post::Service::new(&config).unwrap();
+    let jobs =
+        crate::http::jobs::Owner::new(crate::http::jobs::Policy::default(), Default::default())
+            .unwrap();
+    let service = post::Service::new(&config, jobs.handle()).unwrap();
     let weight = WORK_BYTES + 4096 * 32;
     let reservation = service.reserve_query(weight).unwrap();
     assert_eq!(service.reserve_query(weight).err().unwrap().status, 503);

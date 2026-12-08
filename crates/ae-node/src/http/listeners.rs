@@ -34,17 +34,18 @@ impl Running {
         }
         // One captured application policy and one owner for every HTTP target.
         // This is separate from importer credits and channel startup jobs.
-        let policy = parent
+        let startup = parent
             .information
             .dry_run
             .http_startup()
-            .map_err(|_| Error::Configuration)?
-            .read_policy;
-        let read_jobs =
-            jobs::Owner::new(policy, Default::default()).map_err(|_| Error::Configuration)?;
+            .map_err(|_| Error::Configuration)?;
+        let read_jobs = jobs::Owner::new(startup.read_policy, Default::default())
+            .map_err(|_| Error::Configuration)?;
+        let update_jobs = jobs::Owner::new(startup.update_policy, Default::default())
+            .map_err(|_| Error::Configuration)?;
         let mut bound = Vec::with_capacity(configs.len());
         for config in configs {
-            bound.push(BoundListener::bind(config).await?);
+            bound.push(BoundListener::bind(config, update_jobs.handle()).await?);
         }
         let dry_run = dry_run
             .map(|config| {
@@ -69,7 +70,7 @@ impl Running {
             move || parent.request_shutdown(),
             listeners,
             dry_run,
-            read_jobs,
+            (read_jobs, update_jobs),
             stopping,
             publish,
         ));
@@ -127,10 +128,11 @@ async fn run_group(
     stop_parent: impl FnOnce(),
     listeners: Vec<Listener>,
     dry_run: Option<ae_sync::dry_run::Worker>,
-    read_jobs: jobs::Owner,
+    jobs: (jobs::Owner, jobs::Owner),
     mut stopping: watch::Receiver<bool>,
     publish: watch::Sender<Status>,
 ) -> Status {
+    let (read_jobs, update_jobs) = jobs;
     loop {
         let mut state = aggregate_states(listeners.iter().map(|l| l.handle.status()));
         // Listener completion is only one part of group retirement. In-flight
@@ -152,6 +154,7 @@ async fn run_group(
     // Close queued admission before cancelling/joining requests. Actual leases
     // finish with their callbacks, including the owned Rosetta worker.
     read_jobs.close();
+    update_jobs.close();
     for listener in &listeners {
         listener.handle.request_shutdown();
     }
@@ -166,6 +169,7 @@ async fn run_group(
         owner.shutdown().await;
     }
     read_jobs.shutdown().await;
+    update_jobs.shutdown().await;
     let state = aggregate_states(states.into_iter());
     if state.failure.is_some() {
         stop_parent();
@@ -235,7 +239,10 @@ mod tests {
             || (),
             vec![listener],
             Some(worker),
-            jobs::Owner::new(jobs::Policy::default(), Default::default()).unwrap(),
+            (
+                jobs::Owner::new(jobs::Policy::default(), Default::default()).unwrap(),
+                jobs::Owner::new(jobs::Policy::default(), Default::default()).unwrap(),
+            ),
             stopping,
             publish,
         ));

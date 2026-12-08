@@ -67,15 +67,22 @@ pub(super) async fn query(
     let reservation = posts.reserve_query(64 << 10)?;
     let deadline = tokio::time::Instant::now() + config.timeout;
     let owner = parent.clone();
+    let dispatch = posts.dispatch();
+    let executor = tokio::runtime::Handle::current();
     let pending = reservation
         .submit(move |cancel| {
             let submit = || {
-                if cancel.cancelled()
-                    || tokio::time::Instant::now() >= deadline
-                    || !owner.status().ready
-                {
-                    return Err(Response::unavailable(false));
-                }
+                let check = || {
+                    if cancel.cancelled()
+                        || tokio::time::Instant::now() >= deadline
+                        || !owner.status().ready
+                    {
+                        Err(Response::unavailable(false))
+                    } else {
+                        Ok(())
+                    }
+                };
+                let _lease = executor.block_on(dispatch.acquire(check))?;
                 let hash = decode(&raw)?;
                 let pool = owner
                     .worker_bindings()
@@ -87,7 +94,15 @@ pub(super) async fn query(
                 }
                 // Exactly one submission to the captured owner. Accepted mutations
                 // drain on retirement; never retry them against a replacement.
-                pool.delete(hash).map_err(|e| result(Err(e)))
+                let ticket = pool.delete(hash).map_err(|e| result(Err(e)))?;
+                Ok(executor.block_on(async {
+                    #[cfg(feature = "test-support")]
+                    dispatch.submitted(deadline).await;
+                    match tokio::time::timeout_at(deadline, ticket).await {
+                        Ok(value) => result(value),
+                        Err(_) => Response::internal(),
+                    }
+                }))
             };
             (submit(), update)
         })
@@ -97,13 +112,7 @@ pub(super) async fn query(
         .map_err(|_| Response::internal())?
         .map_err(post::cpu_error)?;
     let (submitted, update) = reply.value;
-    let response = match submitted {
-        Err(r) => r,
-        Ok(ticket) => match tokio::time::timeout_at(deadline, ticket).await {
-            Ok(value) => result(value),
-            Err(_) => Response::internal(),
-        },
-    };
+    let response = submitted.unwrap_or_else(|response| response);
     Ok(internal::Completed {
         response: finish(response),
         update: Some(update),

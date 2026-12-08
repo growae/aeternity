@@ -74,6 +74,8 @@ pub(in crate::http) async fn submit(
     request: Request,
 ) -> Result<blocking::Retained<Completed>, Response> {
     let updates = service.updates();
+    let dispatch = service.dispatch();
+    let executor = tokio::runtime::Handle::current();
     let timeout = config.timeout;
     let schema_limits = schema::Limits {
         body_bytes: config.body_bytes,
@@ -102,6 +104,7 @@ pub(in crate::http) async fn submit(
             drop(body);
             let mut source = source::Live::new(parent, importer, cancel, deadline)?;
             source.check()?;
+            let _lease = executor.block_on(dispatch.acquire(|| source.check()))?;
             let update = updates
                 .clone()
                 .try_acquire_owned()

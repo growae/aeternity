@@ -9,7 +9,7 @@ use ae_sync::blocking;
 use ae_tx::{SignedTransaction, Transaction};
 use serde_json::{Value, json};
 use std::sync::Arc;
-use tokio::sync::{OwnedSemaphorePermit, Semaphore};
+use tokio::sync::Semaphore;
 
 #[derive(Debug, Clone)]
 pub struct Limits {
@@ -47,9 +47,10 @@ fn weight(body: usize) -> usize {
 pub(super) struct Service {
     cpu: blocking::Pool,
     updates: Arc<Semaphore>,
+    dispatch: super::jobs::update::Admission,
 }
 impl Service {
-    pub fn new(config: &Config) -> Result<Self, super::Error> {
+    pub fn new(config: &Config, update_jobs: super::jobs::Handle) -> Result<Self, super::Error> {
         let limits = &config.submissions;
         Ok(Self {
             cpu: blocking::Pool::named(
@@ -60,6 +61,7 @@ impl Service {
             )
             .map_err(|_| super::Error::Task)?,
             updates: Arc::new(Semaphore::new(limits.updates)),
+            dispatch: super::jobs::update::Admission::new(update_jobs, config),
         })
     }
     pub fn reserve(&self, config: &Config) -> Result<blocking::Reservation, Response> {
@@ -73,6 +75,12 @@ impl Service {
         self.cpu
             .reserve(weight(config.body_bytes) + (96 << 20))
             .map_err(cpu_error)
+    }
+    pub fn bind_metrics(&mut self, parent: &runtime::Handle) {
+        self.dispatch.bind_metrics(parent);
+    }
+    pub fn dispatch(&self) -> super::jobs::update::Admission {
+        self.dispatch.clone()
     }
     pub fn updates(&self) -> Arc<Semaphore> {
         self.updates.clone()
@@ -233,11 +241,6 @@ pub(super) fn cpu_error(error: blocking::Error) -> Response {
         _ => Response::internal(),
     }
 }
-struct Submitted {
-    hash: ae_types::Hash256,
-    ticket: worker::Ticket<pool::Submission>,
-    _update: OwnedSemaphorePermit,
-}
 pub(super) async fn submit(
     service: &Service,
     reservation: blocking::Reservation,
@@ -248,6 +251,11 @@ pub(super) async fn submit(
 ) -> Result<blocking::Retained<Response>, Response> {
     let (v3, query) = options;
     let updates = service.updates.clone();
+    let dispatch = service.dispatch();
+    let executor = tokio::runtime::Handle::current();
+    let timeout = config.timeout;
+    let deadline = tokio::time::Instant::now() + timeout;
+    let (submitted, accepted) = tokio::sync::oneshot::channel();
     let maximum = config.body_bytes;
     let pending = reservation
         .submit(move |cancel| {
@@ -255,65 +263,82 @@ pub(super) async fn submit(
             if v3 {
                 super::transport::strings(&query)?;
             }
-            if cancel.cancelled() || !parent.status().ready {
-                return Err(Response::unavailable(false));
-            }
+            let check = || {
+                if cancel.cancelled()
+                    || !parent.status().ready
+                    || tokio::time::Instant::now() >= deadline
+                {
+                    Err(Response::unavailable(false))
+                } else {
+                    Ok(())
+                }
+            };
+            let _lease = executor.block_on(dispatch.acquire(check))?;
             let binding = parent
                 .worker_bindings()
                 .and_then(|w| w.admission.current())
                 .ok_or_else(|| Response::unavailable(false))?;
-            let update = updates
+            let _update = updates
                 .try_acquire_owned()
                 .map_err(|_| Response::unavailable(true))?;
             let tx = decode(value["tx"].as_str().expect("validated tx string"), maximum)?;
             let hash = tx.hash();
-            if cancel.cancelled() {
-                return Err(Response::unavailable(false));
-            }
-            // Exactly one push against this captured owner. No retry or generation
-            // rebind is safe once the worker has accepted this mutation.
+            check()?;
+            // Exactly one push. Caller cancellation does not detach this
+            // callback/lease. Its separate acknowledgement deadline can still
+            // end with an unknown underlying outcome; never retry that mutation.
             let ticket = binding
                 .client
                 .push(tx, policy::Event::Created, false)
                 .map_err(pool_error)?;
-            Ok(Submitted {
-                hash,
-                ticket,
-                _update: update,
-            })
+            // Preserve the pre-existing two-stage timing contract: preparation
+            // has one timeout and the accepted ticket receives a fresh timeout.
+            let response = executor.block_on(async {
+                // The CPU callback is a plain thread. Enter the owning runtime
+                // before reading its clock, including controlled test time.
+                let acknowledgement_deadline = tokio::time::Instant::now() + timeout;
+                let _ = submitted.send(acknowledgement_deadline);
+                #[cfg(feature = "test-support")]
+                dispatch.submitted(acknowledgement_deadline).await;
+                match tokio::time::timeout_at(acknowledgement_deadline, ticket).await {
+                    Ok(Ok(result)) => match result.outcome {
+                        policy::PushOutcome::Accepted { hash: actual, .. } if actual == hash => {
+                            Response::json(
+                                200,
+                                json!({"tx_hash":api::encode(ApiType::TxHash, hash.as_ref())}),
+                            )
+                        }
+                        _ => Response::internal(),
+                    },
+                    Ok(Err(error)) => pool_error(error),
+                    Err(_) => Response::internal(),
+                }
+            });
+            Ok(response)
         })
         .map_err(cpu_error)?;
-    let reply = tokio::time::timeout(config.timeout, pending.retained())
-        .await
-        .map_err(|_| Response::internal())?
-        .map_err(cpu_error)?;
-    let response = match reply.value {
-        Err(response) => response,
-        Ok(submitted) => {
-            let Submitted {
-                hash,
-                ticket,
-                _update,
-            } = submitted;
-            let response = match tokio::time::timeout(config.timeout, ticket).await {
-                Ok(Ok(result)) => match result.outcome {
-                    policy::PushOutcome::Accepted { hash: actual, .. } if actual == hash => {
-                        Response::json(
-                            200,
-                            json!({"tx_hash":api::encode(ApiType::TxHash, hash.as_ref())}),
-                        )
-                    }
-                    _ => Response::internal(),
-                },
-                Ok(Err(error)) => pool_error(error),
-                Err(_) => Response::internal(),
-            };
-            drop(_update);
-            response
+    let reply = pending.retained();
+    tokio::pin!(reply);
+    let stage = tokio::time::timeout(timeout, async {
+        tokio::select! {
+            result = &mut reply => Ok(result),
+            notice = accepted => match notice {
+                Ok(deadline) => Err(deadline),
+                Err(_) => Ok((&mut reply).await),
+            }
         }
-    };
+    })
+    .await
+    .map_err(|_| Response::internal())?;
+    let reply = match stage {
+        Ok(result) => result,
+        Err(deadline) => tokio::time::timeout_at(deadline, &mut reply)
+            .await
+            .map_err(|_| Response::internal())?,
+    }
+    .map_err(cpu_error)?;
     Ok(blocking::Retained {
-        value: response,
+        value: reply.value.unwrap_or_else(|response| response),
         credits: reply.credits,
     })
 }

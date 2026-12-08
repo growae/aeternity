@@ -78,6 +78,8 @@ pub(in crate::http) async fn submit(
         ..Default::default()
     };
     let updates = service.updates();
+    let dispatch = service.dispatch();
+    let executor = tokio::runtime::Handle::current();
     let selected = request.importer.clone();
     let checked_parent = parent.clone();
     let v3 = request.v3;
@@ -101,7 +103,8 @@ pub(in crate::http) async fn submit(
                 check(&parent, &importer, deadline)
             };
             active()?;
-            let update = updates
+            let _lease = executor.block_on(dispatch.acquire(active))?;
+            let _update = updates
                 .clone()
                 .try_acquire_owned()
                 .map_err(|_| Response::unavailable(!updates.is_closed()))?;
@@ -145,9 +148,13 @@ pub(in crate::http) async fn submit(
                 .map_err(|_| Response::internal())?;
             active()?;
             let ticket = importer.import_block(bytes, now_ms).map_err(import_error)?;
+            let result = executor.block_on(async {
+                #[cfg(feature = "test-support")]
+                dispatch.submitted(deadline.into()).await;
+                tokio::time::timeout_at(deadline.into(), ticket.wait()).await
+            });
             Ok((
-                ticket,
-                update,
+                result,
                 [
                     ae_types::Hash256(decoded.previous_hash),
                     ae_types::Hash256(decoded.previous_key_hash),
@@ -163,11 +170,9 @@ pub(in crate::http) async fn submit(
         // Schema failures may echo large input. They are already rendered by
         // the bounded CPU worker, before native dispatcher response validation.
         Err(response) => (response, false),
-        Ok((ticket, update, parents)) => {
-            // One accepted receipt: cancellation/timeout drops that receipt and
-            // the importer retains ownership of any work already in progress.
-            let result = tokio::time::timeout_at(deadline.into(), ticket.wait()).await;
-            drop(update);
+        Ok((result, parents)) => {
+            // The owned callback settled the accepted ticket under its original
+            // deadline before releasing the named dispatcher lease.
             let response = match result {
                 Ok(Ok(_)) => Response::json(200, json!({})),
                 Ok(Err(failure)) => match failure.error {

@@ -91,7 +91,7 @@ impl Metrics {
         let histogram = vec![ae_sync::routing::Part::atom("application-histogram")];
         assert!(client.predefined().is_some());
         assert_eq!(client.predefined().unwrap().info().rejected, 0);
-        assert_eq!(client.store().unwrap().histogram_usage().workers, 8);
+        assert_eq!(client.store().unwrap().histogram_usage().workers, 12);
         registry
             .create_histogram(
                 &histogram,
@@ -164,7 +164,7 @@ impl Metrics {
                 Value::Integer(17.into())
             )])
         );
-        assert_eq!(client.store().unwrap().histogram_usage().workers, 9);
+        assert_eq!(client.store().unwrap().histogram_usage().workers, 13);
         assert_eq!(unchanged.generation, first.generation);
         assert_eq!(
             client.supervisor().unwrap().status().supervisor_generation,

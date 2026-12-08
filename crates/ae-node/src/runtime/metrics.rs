@@ -96,6 +96,7 @@ impl Owner {
                 .map_err(observe::Error::Registry)?;
             let feed = registry::predefined::Feed::install(store.clone())
                 .map_err(observe::Error::Registry)?;
+            crate::http::jobs::metrics::install(&store);
             let binding = instrumentation
                 .bind(feed.clone())
                 .map_err(|_| observe::Error::Configuration)?;

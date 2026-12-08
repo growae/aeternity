@@ -79,12 +79,17 @@ impl Config {
         Ok(Reservation {
             reservation,
             config: self.clone(),
+            dispatch: None,
         })
     }
 }
+// An optional frontend callback guard. Nested check/replay helpers do not set it.
+pub(crate) type Dispatch =
+    Box<dyn FnOnce(&Control) -> Result<Box<dyn Send>, admission::Error> + Send>;
 pub struct Reservation {
     reservation: admission::Reservation,
     config: Config,
+    dispatch: Option<Dispatch>,
 }
 
 struct Owned {
@@ -264,6 +269,10 @@ pub struct Completed<S: Source> {
 }
 
 impl Reservation {
+    pub(crate) fn with_dispatch(mut self, dispatch: Dispatch) -> Self {
+        self.dispatch = Some(dispatch);
+        self
+    }
     pub fn submit<S: Source>(
         self,
         request: Request,
@@ -284,7 +293,7 @@ impl Reservation {
             let response = run(
                 &self.config,
                 request,
-                capture,
+                (self.dispatch, capture),
                 &control,
                 &mut captured,
                 &mut selected,
@@ -409,7 +418,10 @@ fn finish<E, S>(
 fn run<S: Source>(
     config: &Config,
     request: Request,
-    capture: impl FnOnce(&Control) -> Result<Captured<S>, S::Error>,
+    callbacks: (
+        Option<Dispatch>,
+        impl FnOnce(&Control) -> Result<Captured<S>, S::Error>,
+    ),
     control: &Control,
     retained: &mut Option<Captured<S>>,
     selected: &mut Option<Selected<S>>,
@@ -426,6 +438,14 @@ fn run<S: Source>(
         Ok(v) => v,
         Err(e) => return schema_error(e, maximum),
     };
+    control.check().map_err(Error::Control)?;
+    let (dispatch, capture) = callbacks;
+    // Schema precedes admission and capture. This guard ends with this callback,
+    // before Completed retains its source/response for delivery.
+    let _dispatch = dispatch
+        .map(|admit| admit(control))
+        .transpose()
+        .map_err(Error::Control)?;
     control.check().map_err(Error::Control)?;
     *retained = Some(capture(control).map_err(Error::Capture)?);
     control.check().map_err(Error::Control)?;

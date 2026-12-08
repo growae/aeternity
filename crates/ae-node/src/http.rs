@@ -100,6 +100,8 @@ pub struct Config {
     pub output_probe: test_support::OutputProbe,
     #[cfg(feature = "test-support")]
     pub read_probe: test_support::ReadProbe,
+    #[cfg(feature = "test-support")]
+    pub update_probe: test_support::UpdateProbe,
 }
 impl Default for Config {
     fn default() -> Self {
@@ -119,6 +121,8 @@ impl Default for Config {
             output_probe: Default::default(),
             #[cfg(feature = "test-support")]
             read_probe: Default::default(),
+            #[cfg(feature = "test-support")]
+            update_probe: Default::default(),
         }
     }
 }
@@ -227,7 +231,7 @@ struct BoundListener {
     address: SocketAddr,
 }
 impl BoundListener {
-    async fn bind(config: Config) -> Result<Self, Error> {
+    async fn bind(config: Config, update_jobs: jobs::Handle) -> Result<Self, Error> {
         config.validate()?;
         let listener = TcpListener::bind(config.listen)
             .await
@@ -235,7 +239,7 @@ impl BoundListener {
         let address = listener
             .local_addr()
             .map_err(|e| Error::Io(e.to_string()))?;
-        let posts = post::Service::new(&config)?;
+        let posts = post::Service::new(&config, update_jobs)?;
         Ok(Self {
             listener,
             config: Arc::new(config),
@@ -252,9 +256,10 @@ impl BoundListener {
         let Self {
             listener,
             config,
-            posts,
+            mut posts,
             address,
         } = self;
+        posts.bind_metrics(&parent);
         #[cfg(feature = "test-support")]
         config.read_probe.bind(read_jobs.clone());
         let state = Status {

@@ -49,6 +49,7 @@ pub(in crate::http) async fn submit(
     request: Request,
 ) -> Result<blocking::Retained<Completed>, Response> {
     let updates = posts.updates();
+    let update_dispatch = posts.dispatch();
     let limits = schema::Limits {
         body_bytes: config.body_bytes,
         ..Default::default()
@@ -91,7 +92,10 @@ pub(in crate::http) async fn submit(
             // owned worker. Keep its failures before read-queue admission.
             let _read_lease = if !operation.update() {
                 Some(executor.block_on(async {
-                    let waiting = read_jobs.ask();
+                    let metrics = crate::http::jobs::metrics::Binding::for_parent(
+                        &owner, crate::http::jobs::metrics::Queue::Read,
+                    );
+                    let waiting = crate::http::jobs::metrics::ask(&read_jobs, metrics.as_ref());
                     tokio::pin!(waiting);
                     let lease = loop {
                         tokio::select! {
@@ -180,6 +184,9 @@ pub(in crate::http) async fn submit(
                 source.check().map_err(transactions::Error::response)?;
                 return Ok(Completed { response,pool_credits:source.credits,pool:source.pool,importer,state_used:source.state_used,chain:None,mutation:false,replay:held,block:None });
             }
+            let _update_lease = if operation.update() {
+                Some(executor.block_on(update_dispatch.acquire(check))?)
+            } else { None };
             let update = if operation.update() {
                 Some(
                     updates

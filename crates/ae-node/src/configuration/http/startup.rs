@@ -29,6 +29,7 @@ pub struct Startup {
     pub idle_timeout_ms: u64,
     pub max_skip_body_length: Value,
     pub read_policy: crate::channels::websocket::jobs::Policy,
+    pub update_policy: crate::channels::websocket::jobs::Policy,
 }
 impl Startup {
     pub fn resolve(resolved: &Resolved<'_>) -> Result<Self, Error> {
@@ -74,6 +75,8 @@ impl Startup {
             idle_timeout_ms: 480_000,
             read_policy: crate::http::jobs::resolve(resolved)
                 .map_err(|_| Error::Field("http_read"))?,
+            update_policy: crate::http::jobs::update::resolve(resolved)
+                .map_err(|_| Error::Field("http_update"))?,
             max_skip_body_length: property(
                 resolved,
                 &["protocol_options", "max_skip_body_length"],

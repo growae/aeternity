@@ -64,6 +64,8 @@ impl Startup {
                     output_probe: Default::default(),
                     #[cfg(feature = "test-support")]
                     read_probe: Default::default(),
+                    #[cfg(feature = "test-support")]
+                    update_probe: Default::default(),
                 };
                 config.validate()?;
                 Ok(config)
@@ -108,6 +110,8 @@ impl crate::configuration::http::startup::channel::Startup {
             output_probe: Default::default(),
             #[cfg(feature = "test-support")]
             read_probe: Default::default(),
+            #[cfg(feature = "test-support")]
+            update_probe: Default::default(),
         };
         config.validate()?;
         Ok(config)

@@ -197,10 +197,37 @@ impl Service {
         &self,
         reservation: pipeline::Reservation,
         request: pipeline::Request,
+        dispatch: (crate::http::jobs::update::Admission, runtime::Handle),
     ) -> Result<admission::Ticket<pipeline::Completed<Source>>, Response> {
         let service = self.clone();
         let profile = request.profile;
+        let executor = tokio::runtime::Handle::current();
+        let (admission, parent) = dispatch;
         reservation
+            .with_dispatch(Box::new(move |control| {
+                control.check()?;
+                let lease = executor
+                    .block_on(admission.acquire(|| {
+                        control.check().map_err(admission_error)?;
+                        if parent.status().ready {
+                            Ok(())
+                        } else {
+                            Err(Response::unavailable(false))
+                        }
+                    }))
+                    .map_err(|response| {
+                        match (
+                            response.status,
+                            response.headers.get("retry-after").map(String::as_str),
+                        ) {
+                            (503, Some("3")) => admission::Error::Busy,
+                            (503, Some("30")) => admission::Error::Stopped,
+                            _ => admission::Error::Configuration,
+                        }
+                    })?;
+                control.check()?;
+                Ok(Box::new(lease))
+            }))
             .submit(request, move |_| service.capture(profile))
             .map_err(admission_error)
     }

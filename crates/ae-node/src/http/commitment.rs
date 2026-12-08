@@ -145,6 +145,8 @@ pub(super) async fn query(
     }
     let reservation = posts.reserve_query(WORK_BYTES + query.len() * 32)?;
     let updates = posts.updates();
+    let admission = posts.dispatch();
+    let executor = tokio::runtime::Handle::current();
     let owner = parent.clone();
     let deadline = Instant::now() + config.timeout;
     let pending = reservation
@@ -155,6 +157,13 @@ pub(super) async fn query(
                 if cancel.cancelled() || Instant::now() >= deadline {
                     return Err(Response::unavailable(false));
                 }
+                let _lease = executor.block_on(admission.acquire(|| {
+                    if cancel.cancelled() || Instant::now() >= deadline || !owner.status().ready {
+                        Err(Response::unavailable(false))
+                    } else {
+                        Ok(())
+                    }
+                }))?;
                 update = Some(internal::admit(owner.status().ready, updates)?);
                 let response = dispatch(&parsed);
                 if cancel.cancelled() || Instant::now() >= deadline || !owner.status().ready {

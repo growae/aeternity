@@ -78,7 +78,10 @@ fn original_post_api_canonical_decoding_and_rejections_match() {
 #[test]
 fn post_service_limits_do_not_turn_resource_failures_into_invalid_transactions() {
     let config = Config::default();
-    let service = Service::new(&config).unwrap();
+    let jobs =
+        crate::http::jobs::Owner::new(crate::http::jobs::Policy::default(), Default::default())
+            .unwrap();
+    let service = Service::new(&config, jobs.handle()).unwrap();
     let mut held = vec![];
     while let Ok(permit) = service.reserve(&config) {
         held.push(permit);

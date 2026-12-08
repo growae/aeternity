@@ -123,3 +123,31 @@ impl ReadHold {
         self.release.closed().await;
     }
 }
+
+// Independent observations of actual update admission and a real submitted
+// mutation ticket. Neither gate supplies a result or grants queue capacity.
+#[derive(Clone, Debug, Default)]
+pub struct UpdateProbe {
+    admission: ReadProbe,
+    submitted: ReadProbe,
+}
+impl UpdateProbe {
+    pub(super) fn bind(&self, queue: crate::channels::websocket::jobs::Handle) {
+        self.admission.bind(queue);
+    }
+    pub fn status(&self) -> Option<crate::channels::websocket::jobs::Status> {
+        self.admission.status()
+    }
+    pub fn hold_next(&self) -> ReadHold {
+        self.admission.hold_next()
+    }
+    pub fn hold_submitted(&self) -> ReadHold {
+        self.submitted.hold_next()
+    }
+    pub(super) async fn after_admit(&self) {
+        self.admission.after_admit().await;
+    }
+    pub(super) async fn after_submit(&self) {
+        self.submitted.after_admit().await;
+    }
+}

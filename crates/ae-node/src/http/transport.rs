@@ -743,6 +743,26 @@ async fn respond(
     } else {
         Err(Response::unavailable(false))
     };
+    let mut update_lease = None;
+    if plan
+        .as_ref()
+        .is_ok_and(|(operation, _)| super::jobs::update::in_transport(operation))
+    {
+        let deadline = tokio::time::Instant::now() + config.timeout;
+        let admission = posts.dispatch();
+        let admitted = tokio::select! {
+            result = admission.acquire(|| {
+                if parent.status().ready && tokio::time::Instant::now() < deadline {
+                    Ok(())
+                } else { Err(Response::unavailable(false)) }
+            }) => result,
+            _ = input.monitor(stream, config.header_bytes) => Err(Response::empty(400)),
+        };
+        match admitted {
+            Ok(lease) => update_lease = Some(lease),
+            Err(response) => plan = Err(response),
+        }
+    }
     let headers = request.headers;
     let query = request.query;
     let mut retained = None;
@@ -889,6 +909,7 @@ async fn respond(
                     service,
                     config,
                     (*v3, *profile, query, http11),
+                    (posts.dispatch(), parent.clone()),
                 )
                 .await
                 {
@@ -1121,6 +1142,7 @@ async fn respond(
     // The native job ends with the dispatcher callback, not the HTTP writer.
     // Query/render credits below retain their independent existing lifetime.
     drop(read_lease);
+    drop(update_lease);
     let mut response = rendered.unwrap_or_else(|| dispatch(plan, result));
     response.cache_headers(cache_headers);
     response.stamp(config, &headers, height);
@@ -1283,6 +1305,7 @@ async fn dry_run(
     service: &super::dry_run::service::Service,
     config: &Config,
     options: (bool, super::dry_run::Profile, String, bool),
+    dispatch: (super::jobs::update::Admission, runtime::Handle),
 ) -> Result<super::dry_run::service::Receipt, Response> {
     let (v3, profile, query, http11) = options;
     let reservation = service.reserve(config.timeout)?;
@@ -1313,6 +1336,7 @@ async fn dry_run(
             v3,
             profile,
         },
+        dispatch,
     )?;
     tokio::select! {
         result = ticket.wait_retained() => result.map_err(super::dry_run::service::admission_error),

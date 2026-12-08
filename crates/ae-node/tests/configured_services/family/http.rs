@@ -42,6 +42,9 @@ mod pending_transactions;
 #[path = "http/post.rs"]
 mod post;
 #[cfg(feature = "test-support")]
+#[path = "http/queue_metrics.rs"]
+mod queue_metrics;
+#[cfg(feature = "test-support")]
 #[path = "http/read_jobs.rs"]
 mod read_jobs;
 #[path = "http/rosetta.rs"]
@@ -1146,3 +1149,7 @@ async fn http_owner_drop_closes_listener_and_parent_without_claiming_a_root_rece
 
 #[path = "http/check_transaction.rs"]
 mod check_transaction;
+
+#[cfg(feature = "test-support")]
+#[path = "http/update_jobs.rs"]
+mod update_jobs;

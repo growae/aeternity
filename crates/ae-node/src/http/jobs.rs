@@ -70,7 +70,8 @@ pub(super) async fn admit(
     if !parent.status().ready {
         return Err(Response::unavailable(false));
     }
-    let lease = tokio::time::timeout(config.timeout, handle.ask())
+    let metrics = metrics::Binding::for_parent(parent, metrics::Queue::Read);
+    let lease = tokio::time::timeout(config.timeout, metrics::ask(handle, metrics.as_ref()))
         .await
         .map_err(|_| Response::unavailable(false))?
         .map_err(failure)?;
@@ -81,6 +82,9 @@ pub(super) async fn admit(
     config.read_probe.after_admit().await;
     Ok(lease)
 }
+
+pub(crate) mod metrics;
+pub(crate) mod update;
 
 #[cfg(test)]
 mod tests;
