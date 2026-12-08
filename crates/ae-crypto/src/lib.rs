@@ -9,6 +9,7 @@ mod bls_field;
 mod poseidon;
 mod secp;
 mod signature;
+pub mod streaming;
 pub use bls_field::BlsField;
 pub use poseidon::poseidon_bls12_381;
 pub use secp::{InvalidSecp256k1PublicKey, recover_secp256k1_address, verify_secp256k1};

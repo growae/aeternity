@@ -9,6 +9,7 @@ pub const SOURCE: &str = env!("AE_RUNTIME_SOURCE");
 pub const TARGET: &str = env!("AE_RUNTIME_TARGET");
 pub mod control;
 pub mod daemon;
+pub mod messages_hash;
 #[cfg(unix)]
 pub mod supervision;
 
