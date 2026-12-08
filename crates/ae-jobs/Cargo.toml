@@ -11,7 +11,7 @@ num-traits.workspace = true
 tokio.workspace = true
 
 [dev-dependencies]
-tokio = { workspace = true, features = ["test-util"] }
+tokio = { workspace = true, features = ["test-util", "rt-multi-thread"] }
 serde_json.workspace = true
 
 [lints]

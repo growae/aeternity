@@ -270,6 +270,22 @@ impl Owner {
         settings: Settings,
         cpu_factory: Option<CpuFactory>,
     ) -> Result<Self, Error> {
+        Self::with_timing(
+            mempool,
+            feedback,
+            settings,
+            cpu_factory,
+            super::Timing::default(),
+        )
+    }
+    /// One shared startup timing applies to all enabled components and reports.
+    pub fn with_timing(
+        mempool: impl super::Source,
+        feedback: feedback::Handle,
+        settings: Settings,
+        cpu_factory: Option<CpuFactory>,
+        timing: super::Timing,
+    ) -> Result<Self, Error> {
         if settings.cpu_levels.is_some() != cpu_factory.is_some() {
             return Err(Error::Configuration);
         }
@@ -298,8 +314,14 @@ impl Owner {
             },
         };
         Ok(Self {
-            inner: engine::Owner::start(runtime, callback, feedback, prepared.pending_events)
-                .map_err(Error::Runtime)?,
+            inner: engine::Owner::start(
+                runtime,
+                callback,
+                feedback,
+                prepared.pending_events,
+                timing,
+            )
+            .map_err(Error::Runtime)?,
             cpu_enabled,
         })
     }

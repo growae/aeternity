@@ -1,5 +1,5 @@
 //! Private common scheduling and retained join custody; callers select callbacks.
-use super::Error;
+use super::{Error, Timing};
 use crate::feedback;
 use num_bigint::BigInt;
 use std::{
@@ -14,7 +14,7 @@ use tokio::{
     task::JoinHandle,
     time::Instant,
 };
-const PERIOD: Duration = Duration::from_secs(10);
+mod delayed;
 
 pub(super) trait Callback: Send + 'static {
     type Value: Clone + Send + 'static;
@@ -24,6 +24,12 @@ pub(super) trait Callback: Send + 'static {
     fn latest(&self) -> Option<&Self::Value>;
     fn history_len(&self) -> usize;
     fn report(&self) -> Self::Report;
+    /// Native false/error calculation folds clear modified while retaining the
+    /// prior report. Fixed public calculators always return Some, including
+    /// after a failed sample; None is an internal control, not a plugin API.
+    fn calculate(&self) -> Option<Self::Report> {
+        Some(self.report())
+    }
     fn publish(
         &self,
         feedback: &feedback::Handle,
@@ -146,8 +152,13 @@ impl<V: Clone + Send + 'static, E: Copy + Send + 'static, R: Clone + Default + S
         callback: C,
         feedback: feedback::Handle,
         pending_events: usize,
+        timing: Timing,
     ) -> Result<Self, Error> {
-        let first = Instant::now().checked_add(PERIOD).ok_or(Error::Clock)?;
+        let now = Instant::now();
+        let period = timing.sample_interval();
+        let delay = timing.update_delay();
+        let first = now.checked_add(period).ok_or(Error::Clock)?;
+        now.checked_add(delay).ok_or(Error::Clock)?;
         let (sender, receiver) = mpsc::channel(pending_events);
         let (stop, _) = watch::channel(false);
         let shared = Arc::new(Shared {
@@ -155,13 +166,31 @@ impl<V: Clone + Send + 'static, E: Copy + Send + 'static, R: Clone + Default + S
             stop,
             status: Mutex::new(Status::default()),
         });
-        let ticker = runtime.spawn(tick(shared.clone(), sender.clone(), first));
+        let (ticker, reports) = if delay.is_zero() {
+            (
+                runtime.spawn(tick(shared.clone(), sender.clone(), first, period)),
+                None,
+            )
+        } else {
+            let (reports, requests) = mpsc::channel(pending_events);
+            (
+                runtime.spawn(delayed::tick(
+                    shared.clone(),
+                    sender.clone(),
+                    first,
+                    period,
+                    requests,
+                )),
+                Some((reports, delay)),
+            )
+        };
         let worker = runtime.spawn(work(
             shared.clone(),
             sender.clone(),
             receiver,
             callback,
             feedback,
+            reports,
         ));
         Ok(Self {
             handle: Handle { sender, shared },
@@ -232,6 +261,7 @@ async fn tick<V: Clone + Send + 'static, E: Copy + Send + 'static, R: Clone + Se
     shared: Arc<Shared<V, E, R>>,
     sender: mpsc::Sender<Event>,
     mut next: Instant,
+    period: Duration,
 ) -> Result<(), Error> {
     let mut stop = shared.stop.subscribe();
     loop {
@@ -254,7 +284,7 @@ async fn tick<V: Clone + Send + 'static, E: Copy + Send + 'static, R: Clone + Se
             shared.failed(error);
             return Err(error);
         }
-        next = match next.checked_add(PERIOD) {
+        next = match next.checked_add(period) {
             Some(next) => next,
             None => {
                 shared.failed(Error::Clock);
@@ -274,6 +304,7 @@ async fn work<C: Callback>(
     mut receiver: mpsc::Receiver<Event>,
     mut callback: C,
     feedback: feedback::Handle,
+    reports: Option<(mpsc::Sender<delayed::Report>, Duration)>,
 ) -> Result<(), Error> {
     let mut stop = shared.stop.subscribe();
     let mut modified = false;
@@ -292,8 +323,13 @@ async fn work<C: Callback>(
                 // No sampler mutex is held while the supplied sampler callback runs.
                 // A synchronous adapter must return for orderly shutdown to join.
                 let result = callback.sample();
-                report = callback.report();
-                modified = true;
+                modified = match callback.calculate() {
+                    Some(next) => {
+                        report = next;
+                        true
+                    }
+                    None => false,
+                };
                 {
                     let mut status = shared.status.lock().unwrap_or_else(|e| e.into_inner());
                     status.samples = status.samples.saturating_add(1);
@@ -310,18 +346,25 @@ async fn work<C: Callback>(
                     status.history_len = callback.history_len();
                     status.latest = callback.latest().cloned();
                     status.report = report.clone();
-                    status.modified = true;
+                    status.modified = modified;
                 }
                 if shared.closed.load(Ordering::Acquire) {
                     return Ok(());
                 }
-                // Default send_after(0) is a separate later update message. Every
-                // calc queues one; do not collapse Sample messages into latest.
-                if let Err(error) = sender.try_send(Event::Report) {
-                    let error = match error {
+                if !modified {
+                    continue;
+                }
+                // Each successful calculation creates its own later update. The
+                // default path is unchanged; delayed updates reserve a slot in
+                // this same event allowance without awaiting our own mailbox.
+                let queued = match &reports {
+                    Some((reports, delay)) => delayed::schedule(&sender, reports, *delay),
+                    None => sender.try_send(Event::Report).map_err(|error| match error {
                         mpsc::error::TrySendError::Full(_) => Error::Capacity,
                         mpsc::error::TrySendError::Closed(_) => Error::Closed,
-                    };
+                    }),
+                };
+                if let Err(error) = queued {
                     shared.failed(error);
                     return Err(error);
                 }

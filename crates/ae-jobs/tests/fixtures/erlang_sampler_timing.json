@@ -1,0 +1,1302 @@
+[
+  {
+    "id": "default_start",
+    "semantic": {
+      "initial": {
+        "modified": false,
+        "modifiers": {
+          "list": []
+        },
+        "sample_interval": 10000,
+        "histories": [
+          {
+            "name": {
+              "atom": "probe"
+            },
+            "length": 0,
+            "values": []
+          }
+        ],
+        "update_delay": 0
+      },
+      "final": {
+        "modified": false,
+        "modifiers": {
+          "list": [
+            {
+              "tuple": [
+                {
+                  "atom": "probe"
+                },
+                {
+                  "integer": "1"
+                }
+              ]
+            }
+          ]
+        },
+        "sample_interval": 10000,
+        "histories": [
+          {
+            "name": {
+              "atom": "probe"
+            },
+            "length": 1,
+            "values": [
+              {
+                "integer": "1"
+              }
+            ]
+          }
+        ],
+        "update_delay": 0
+      },
+      "observed": {
+        "reports": [
+          {
+            "list": [
+              {
+                "tuple": [
+                  {
+                    "atom": "probe"
+                  },
+                  {
+                    "integer": "1"
+                  },
+                  {
+                    "list": []
+                  }
+                ]
+              }
+            ]
+          }
+        ],
+        "report_replies": [
+          {
+            "atom": "ok"
+          }
+        ],
+        "calculations": [
+          {
+            "modified": true,
+            "modifiers": {
+              "list": [
+                {
+                  "tuple": [
+                    {
+                      "atom": "probe"
+                    },
+                    {
+                      "integer": "1"
+                    }
+                  ]
+                }
+              ]
+            },
+            "sample_interval": 10000,
+            "histories": [
+              {
+                "name": {
+                  "atom": "probe"
+                },
+                "length": 1,
+                "values": [
+                  {
+                    "integer": "1"
+                  }
+                ]
+              }
+            ],
+            "update_delay": 0
+          }
+        ],
+        "updates": [
+          {
+            "modified": true,
+            "modifiers": {
+              "list": [
+                {
+                  "tuple": [
+                    {
+                      "atom": "probe"
+                    },
+                    {
+                      "integer": "1"
+                    }
+                  ]
+                }
+              ]
+            },
+            "sample_interval": 10000,
+            "histories": [
+              {
+                "name": {
+                  "atom": "probe"
+                },
+                "length": 1,
+                "values": [
+                  {
+                    "integer": "1"
+                  }
+                ]
+              }
+            ],
+            "update_delay": 0
+          }
+        ]
+      },
+      "joined": {
+        "interval_loop_joined": true,
+        "interval_table_empty": true,
+        "sampler_absent": true
+      }
+    }
+  },
+  {
+    "id": "custom_interval_catchup",
+    "semantic": {
+      "initial": {
+        "modified": false,
+        "modifiers": {
+          "list": []
+        },
+        "sample_interval": 80,
+        "histories": [
+          {
+            "name": {
+              "atom": "probe"
+            },
+            "length": 0,
+            "values": []
+          }
+        ],
+        "update_delay": 0
+      },
+      "joined": {
+        "interval_loop_joined": true,
+        "interval_table_empty": true,
+        "sampler_absent": true
+      },
+      "at_least_two_due_while_callback_held": true,
+      "first_after_interval": true
+    }
+  },
+  {
+    "id": "single_delayed_report",
+    "semantic": {
+      "initial": {
+        "modified": false,
+        "modifiers": {
+          "list": []
+        },
+        "sample_interval": 30000,
+        "histories": [
+          {
+            "name": {
+              "atom": "probe"
+            },
+            "length": 0,
+            "values": []
+          }
+        ],
+        "update_delay": 80
+      },
+      "final": {
+        "modified": false,
+        "modifiers": {
+          "list": [
+            {
+              "tuple": [
+                {
+                  "atom": "probe"
+                },
+                {
+                  "integer": "1"
+                }
+              ]
+            }
+          ]
+        },
+        "sample_interval": 30000,
+        "histories": [
+          {
+            "name": {
+              "atom": "probe"
+            },
+            "length": 1,
+            "values": [
+              {
+                "integer": "1"
+              }
+            ]
+          }
+        ],
+        "update_delay": 80
+      },
+      "observed": {
+        "reports": [
+          {
+            "list": [
+              {
+                "tuple": [
+                  {
+                    "atom": "probe"
+                  },
+                  {
+                    "integer": "1"
+                  },
+                  {
+                    "list": []
+                  }
+                ]
+              }
+            ]
+          }
+        ],
+        "report_replies": [
+          {
+            "atom": "ok"
+          }
+        ],
+        "calculations": [
+          {
+            "modified": true,
+            "modifiers": {
+              "list": [
+                {
+                  "tuple": [
+                    {
+                      "atom": "probe"
+                    },
+                    {
+                      "integer": "1"
+                    }
+                  ]
+                }
+              ]
+            },
+            "sample_interval": 30000,
+            "histories": [
+              {
+                "name": {
+                  "atom": "probe"
+                },
+                "length": 1,
+                "values": [
+                  {
+                    "integer": "1"
+                  }
+                ]
+              }
+            ],
+            "update_delay": 80
+          }
+        ],
+        "updates": [
+          {
+            "modified": true,
+            "modifiers": {
+              "list": [
+                {
+                  "tuple": [
+                    {
+                      "atom": "probe"
+                    },
+                    {
+                      "integer": "1"
+                    }
+                  ]
+                }
+              ]
+            },
+            "sample_interval": 30000,
+            "histories": [
+              {
+                "name": {
+                  "atom": "probe"
+                },
+                "length": 1,
+                "values": [
+                  {
+                    "integer": "1"
+                  }
+                ]
+              }
+            ],
+            "update_delay": 80
+          }
+        ]
+      },
+      "joined": {
+        "interval_loop_joined": true,
+        "interval_table_empty": true,
+        "sampler_absent": true
+      }
+    }
+  },
+  {
+    "id": "two_success_latest",
+    "semantic": {
+      "initial": {
+        "modified": false,
+        "modifiers": {
+          "list": []
+        },
+        "sample_interval": 30000,
+        "histories": [
+          {
+            "name": {
+              "atom": "probe"
+            },
+            "length": 0,
+            "values": []
+          }
+        ],
+        "update_delay": 80
+      },
+      "final": {
+        "modified": false,
+        "modifiers": {
+          "list": [
+            {
+              "tuple": [
+                {
+                  "atom": "probe"
+                },
+                {
+                  "integer": "2"
+                }
+              ]
+            }
+          ]
+        },
+        "sample_interval": 30000,
+        "histories": [
+          {
+            "name": {
+              "atom": "probe"
+            },
+            "length": 2,
+            "values": [
+              {
+                "integer": "1"
+              },
+              {
+                "integer": "2"
+              }
+            ]
+          }
+        ],
+        "update_delay": 80
+      },
+      "observed": {
+        "reports": [
+          {
+            "list": [
+              {
+                "tuple": [
+                  {
+                    "atom": "probe"
+                  },
+                  {
+                    "integer": "2"
+                  },
+                  {
+                    "list": []
+                  }
+                ]
+              }
+            ]
+          }
+        ],
+        "report_replies": [
+          {
+            "atom": "ok"
+          }
+        ],
+        "calculations": [
+          {
+            "modified": true,
+            "modifiers": {
+              "list": [
+                {
+                  "tuple": [
+                    {
+                      "atom": "probe"
+                    },
+                    {
+                      "integer": "1"
+                    }
+                  ]
+                }
+              ]
+            },
+            "sample_interval": 30000,
+            "histories": [
+              {
+                "name": {
+                  "atom": "probe"
+                },
+                "length": 1,
+                "values": [
+                  {
+                    "integer": "1"
+                  }
+                ]
+              }
+            ],
+            "update_delay": 80
+          },
+          {
+            "modified": true,
+            "modifiers": {
+              "list": [
+                {
+                  "tuple": [
+                    {
+                      "atom": "probe"
+                    },
+                    {
+                      "integer": "2"
+                    }
+                  ]
+                }
+              ]
+            },
+            "sample_interval": 30000,
+            "histories": [
+              {
+                "name": {
+                  "atom": "probe"
+                },
+                "length": 2,
+                "values": [
+                  {
+                    "integer": "1"
+                  },
+                  {
+                    "integer": "2"
+                  }
+                ]
+              }
+            ],
+            "update_delay": 80
+          }
+        ],
+        "updates": [
+          {
+            "modified": true,
+            "modifiers": {
+              "list": [
+                {
+                  "tuple": [
+                    {
+                      "atom": "probe"
+                    },
+                    {
+                      "integer": "2"
+                    }
+                  ]
+                }
+              ]
+            },
+            "sample_interval": 30000,
+            "histories": [
+              {
+                "name": {
+                  "atom": "probe"
+                },
+                "length": 2,
+                "values": [
+                  {
+                    "integer": "1"
+                  },
+                  {
+                    "integer": "2"
+                  }
+                ]
+              }
+            ],
+            "update_delay": 80
+          },
+          {
+            "modified": false,
+            "modifiers": {
+              "list": [
+                {
+                  "tuple": [
+                    {
+                      "atom": "probe"
+                    },
+                    {
+                      "integer": "2"
+                    }
+                  ]
+                }
+              ]
+            },
+            "sample_interval": 30000,
+            "histories": [
+              {
+                "name": {
+                  "atom": "probe"
+                },
+                "length": 2,
+                "values": [
+                  {
+                    "integer": "1"
+                  },
+                  {
+                    "integer": "2"
+                  }
+                ]
+              }
+            ],
+            "update_delay": 80
+          }
+        ]
+      },
+      "joined": {
+        "interval_loop_joined": true,
+        "interval_table_empty": true,
+        "sampler_absent": true
+      },
+      "earlier_update_already_queued": true
+    }
+  },
+  {
+    "id": "success_then_false",
+    "semantic": {
+      "initial": {
+        "modified": false,
+        "modifiers": {
+          "list": []
+        },
+        "sample_interval": 30000,
+        "histories": [
+          {
+            "name": {
+              "atom": "probe"
+            },
+            "length": 0,
+            "values": []
+          }
+        ],
+        "update_delay": 80
+      },
+      "final": {
+        "modified": false,
+        "modifiers": {
+          "list": [
+            {
+              "tuple": [
+                {
+                  "atom": "probe"
+                },
+                {
+                  "integer": "1"
+                }
+              ]
+            }
+          ]
+        },
+        "sample_interval": 30000,
+        "histories": [
+          {
+            "name": {
+              "atom": "probe"
+            },
+            "length": 2,
+            "values": [
+              {
+                "integer": "1"
+              },
+              {
+                "integer": "2"
+              }
+            ]
+          }
+        ],
+        "update_delay": 80
+      },
+      "observed": {
+        "reports": [],
+        "report_replies": [],
+        "calculations": [
+          {
+            "modified": true,
+            "modifiers": {
+              "list": [
+                {
+                  "tuple": [
+                    {
+                      "atom": "probe"
+                    },
+                    {
+                      "integer": "1"
+                    }
+                  ]
+                }
+              ]
+            },
+            "sample_interval": 30000,
+            "histories": [
+              {
+                "name": {
+                  "atom": "probe"
+                },
+                "length": 1,
+                "values": [
+                  {
+                    "integer": "1"
+                  }
+                ]
+              }
+            ],
+            "update_delay": 80
+          },
+          {
+            "modified": false,
+            "modifiers": {
+              "list": [
+                {
+                  "tuple": [
+                    {
+                      "atom": "probe"
+                    },
+                    {
+                      "integer": "1"
+                    }
+                  ]
+                }
+              ]
+            },
+            "sample_interval": 30000,
+            "histories": [
+              {
+                "name": {
+                  "atom": "probe"
+                },
+                "length": 2,
+                "values": [
+                  {
+                    "integer": "1"
+                  },
+                  {
+                    "integer": "2"
+                  }
+                ]
+              }
+            ],
+            "update_delay": 80
+          }
+        ],
+        "updates": [
+          {
+            "modified": false,
+            "modifiers": {
+              "list": [
+                {
+                  "tuple": [
+                    {
+                      "atom": "probe"
+                    },
+                    {
+                      "integer": "1"
+                    }
+                  ]
+                }
+              ]
+            },
+            "sample_interval": 30000,
+            "histories": [
+              {
+                "name": {
+                  "atom": "probe"
+                },
+                "length": 2,
+                "values": [
+                  {
+                    "integer": "1"
+                  },
+                  {
+                    "integer": "2"
+                  }
+                ]
+              }
+            ],
+            "update_delay": 80
+          }
+        ]
+      },
+      "joined": {
+        "interval_loop_joined": true,
+        "interval_table_empty": true,
+        "sampler_absent": true
+      },
+      "earlier_update_already_queued": true
+    }
+  },
+  {
+    "id": "success_then_error",
+    "semantic": {
+      "initial": {
+        "modified": false,
+        "modifiers": {
+          "list": []
+        },
+        "sample_interval": 30000,
+        "histories": [
+          {
+            "name": {
+              "atom": "probe"
+            },
+            "length": 0,
+            "values": []
+          }
+        ],
+        "update_delay": 80
+      },
+      "final": {
+        "modified": false,
+        "modifiers": {
+          "list": [
+            {
+              "tuple": [
+                {
+                  "atom": "probe"
+                },
+                {
+                  "integer": "1"
+                }
+              ]
+            }
+          ]
+        },
+        "sample_interval": 30000,
+        "histories": [
+          {
+            "name": {
+              "atom": "probe"
+            },
+            "length": 2,
+            "values": [
+              {
+                "integer": "1"
+              },
+              {
+                "integer": "2"
+              }
+            ]
+          }
+        ],
+        "update_delay": 80
+      },
+      "observed": {
+        "reports": [],
+        "report_replies": [],
+        "calculations": [
+          {
+            "modified": true,
+            "modifiers": {
+              "list": [
+                {
+                  "tuple": [
+                    {
+                      "atom": "probe"
+                    },
+                    {
+                      "integer": "1"
+                    }
+                  ]
+                }
+              ]
+            },
+            "sample_interval": 30000,
+            "histories": [
+              {
+                "name": {
+                  "atom": "probe"
+                },
+                "length": 1,
+                "values": [
+                  {
+                    "integer": "1"
+                  }
+                ]
+              }
+            ],
+            "update_delay": 80
+          },
+          {
+            "modified": false,
+            "modifiers": {
+              "list": [
+                {
+                  "tuple": [
+                    {
+                      "atom": "probe"
+                    },
+                    {
+                      "integer": "1"
+                    }
+                  ]
+                }
+              ]
+            },
+            "sample_interval": 30000,
+            "histories": [
+              {
+                "name": {
+                  "atom": "probe"
+                },
+                "length": 2,
+                "values": [
+                  {
+                    "integer": "1"
+                  },
+                  {
+                    "integer": "2"
+                  }
+                ]
+              }
+            ],
+            "update_delay": 80
+          }
+        ],
+        "updates": [
+          {
+            "modified": false,
+            "modifiers": {
+              "list": [
+                {
+                  "tuple": [
+                    {
+                      "atom": "probe"
+                    },
+                    {
+                      "integer": "1"
+                    }
+                  ]
+                }
+              ]
+            },
+            "sample_interval": 30000,
+            "histories": [
+              {
+                "name": {
+                  "atom": "probe"
+                },
+                "length": 2,
+                "values": [
+                  {
+                    "integer": "1"
+                  },
+                  {
+                    "integer": "2"
+                  }
+                ]
+              }
+            ],
+            "update_delay": 80
+          }
+        ]
+      },
+      "joined": {
+        "interval_loop_joined": true,
+        "interval_table_empty": true,
+        "sampler_absent": true
+      },
+      "earlier_update_already_queued": true
+    }
+  },
+  {
+    "id": "stop_pending_delay",
+    "semantic": {
+      "initial": {
+        "modified": false,
+        "modifiers": {
+          "list": []
+        },
+        "sample_interval": 30000,
+        "histories": [
+          {
+            "name": {
+              "atom": "probe"
+            },
+            "length": 0,
+            "values": []
+          }
+        ],
+        "update_delay": 1000
+      },
+      "observed": {
+        "reports": [],
+        "report_replies": [],
+        "calculations": [
+          {
+            "modified": true,
+            "modifiers": {
+              "list": [
+                {
+                  "tuple": [
+                    {
+                      "atom": "probe"
+                    },
+                    {
+                      "integer": "1"
+                    }
+                  ]
+                }
+              ]
+            },
+            "sample_interval": 30000,
+            "histories": [
+              {
+                "name": {
+                  "atom": "probe"
+                },
+                "length": 1,
+                "values": [
+                  {
+                    "integer": "1"
+                  }
+                ]
+              }
+            ],
+            "update_delay": 1000
+          }
+        ],
+        "updates": []
+      },
+      "before_stop": {
+        "modified": true,
+        "modifiers": {
+          "list": [
+            {
+              "tuple": [
+                {
+                  "atom": "probe"
+                },
+                {
+                  "integer": "1"
+                }
+              ]
+            }
+          ]
+        },
+        "sample_interval": 30000,
+        "histories": [
+          {
+            "name": {
+              "atom": "probe"
+            },
+            "length": 1,
+            "values": [
+              {
+                "integer": "1"
+              }
+            ]
+          }
+        ],
+        "update_delay": 1000
+      },
+      "joined": {
+        "interval_loop_joined": true,
+        "interval_table_empty": true,
+        "sampler_absent": true
+      }
+    }
+  },
+  {
+    "id": "restart_timing_and_history",
+    "semantic": {
+      "observed": {
+        "reports": [
+          {
+            "list": [
+              {
+                "tuple": [
+                  {
+                    "atom": "probe"
+                  },
+                  {
+                    "integer": "7"
+                  },
+                  {
+                    "list": []
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "list": [
+              {
+                "tuple": [
+                  {
+                    "atom": "probe"
+                  },
+                  {
+                    "integer": "9"
+                  },
+                  {
+                    "list": []
+                  }
+                ]
+              }
+            ]
+          }
+        ],
+        "report_replies": [
+          {
+            "atom": "ok"
+          },
+          {
+            "atom": "ok"
+          }
+        ],
+        "calculations": [
+          {
+            "modified": true,
+            "modifiers": {
+              "list": [
+                {
+                  "tuple": [
+                    {
+                      "atom": "probe"
+                    },
+                    {
+                      "integer": "7"
+                    }
+                  ]
+                }
+              ]
+            },
+            "sample_interval": 30000,
+            "histories": [
+              {
+                "name": {
+                  "atom": "probe"
+                },
+                "length": 1,
+                "values": [
+                  {
+                    "integer": "1"
+                  }
+                ]
+              }
+            ],
+            "update_delay": 80
+          },
+          {
+            "modified": true,
+            "modifiers": {
+              "list": [
+                {
+                  "tuple": [
+                    {
+                      "atom": "probe"
+                    },
+                    {
+                      "integer": "9"
+                    }
+                  ]
+                }
+              ]
+            },
+            "sample_interval": 30000,
+            "histories": [
+              {
+                "name": {
+                  "atom": "probe"
+                },
+                "length": 1,
+                "values": [
+                  {
+                    "integer": "1"
+                  }
+                ]
+              }
+            ],
+            "update_delay": 0
+          }
+        ],
+        "updates": [
+          {
+            "modified": true,
+            "modifiers": {
+              "list": [
+                {
+                  "tuple": [
+                    {
+                      "atom": "probe"
+                    },
+                    {
+                      "integer": "7"
+                    }
+                  ]
+                }
+              ]
+            },
+            "sample_interval": 30000,
+            "histories": [
+              {
+                "name": {
+                  "atom": "probe"
+                },
+                "length": 1,
+                "values": [
+                  {
+                    "integer": "1"
+                  }
+                ]
+              }
+            ],
+            "update_delay": 80
+          },
+          {
+            "modified": true,
+            "modifiers": {
+              "list": [
+                {
+                  "tuple": [
+                    {
+                      "atom": "probe"
+                    },
+                    {
+                      "integer": "9"
+                    }
+                  ]
+                }
+              ]
+            },
+            "sample_interval": 30000,
+            "histories": [
+              {
+                "name": {
+                  "atom": "probe"
+                },
+                "length": 1,
+                "values": [
+                  {
+                    "integer": "1"
+                  }
+                ]
+              }
+            ],
+            "update_delay": 0
+          }
+        ]
+      },
+      "first_final": {
+        "modified": false,
+        "modifiers": {
+          "list": [
+            {
+              "tuple": [
+                {
+                  "atom": "probe"
+                },
+                {
+                  "integer": "7"
+                }
+              ]
+            }
+          ]
+        },
+        "sample_interval": 30000,
+        "histories": [
+          {
+            "name": {
+              "atom": "probe"
+            },
+            "length": 1,
+            "values": [
+              {
+                "integer": "1"
+              }
+            ]
+          }
+        ],
+        "update_delay": 80
+      },
+      "first_initial": {
+        "modified": false,
+        "modifiers": {
+          "list": []
+        },
+        "sample_interval": 30000,
+        "histories": [
+          {
+            "name": {
+              "atom": "probe"
+            },
+            "length": 0,
+            "values": []
+          }
+        ],
+        "update_delay": 80
+      },
+      "first_joined": {
+        "interval_loop_joined": true,
+        "interval_table_empty": true,
+        "sampler_absent": true
+      },
+      "second_final": {
+        "modified": false,
+        "modifiers": {
+          "list": [
+            {
+              "tuple": [
+                {
+                  "atom": "probe"
+                },
+                {
+                  "integer": "9"
+                }
+              ]
+            }
+          ]
+        },
+        "sample_interval": 30000,
+        "histories": [
+          {
+            "name": {
+              "atom": "probe"
+            },
+            "length": 1,
+            "values": [
+              {
+                "integer": "1"
+              }
+            ]
+          }
+        ],
+        "update_delay": 0
+      },
+      "second_initial": {
+        "modified": false,
+        "modifiers": {
+          "list": []
+        },
+        "sample_interval": 30000,
+        "histories": [
+          {
+            "name": {
+              "atom": "probe"
+            },
+            "length": 0,
+            "values": []
+          }
+        ],
+        "update_delay": 0
+      },
+      "second_joined": {
+        "interval_loop_joined": true,
+        "interval_table_empty": true,
+        "sampler_absent": true
+      }
+    }
+  }
+]

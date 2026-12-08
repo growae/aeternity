@@ -1,5 +1,5 @@
 //! Isolated ordinary mempool sampling; application/current-pool selection is supplied.
-//! The fixed sample timer and the default zero-delay report are separate messages.
+//! Sample timers and delayed reports are separate bounded messages.
 use crate::{
     feedback,
     scalar::{self, Bounds, History, Thresholds},
@@ -13,6 +13,8 @@ use std::{
 pub mod cpu;
 mod engine;
 pub mod group;
+mod timing;
+pub use timing::Timing;
 const HISTORY: usize = 10;
 const KEY: &[u8] = b"mempool.size";
 
@@ -196,6 +198,15 @@ impl Owner {
         feedback: feedback::Handle,
         settings: Settings,
     ) -> Result<Self, Error> {
+        Self::with_timing(source, feedback, settings, Timing::default())
+    }
+    /// Select startup timing while retaining the caller-owned feedback gate.
+    pub fn with_timing(
+        source: impl Source,
+        feedback: feedback::Handle,
+        settings: Settings,
+        timing: Timing,
+    ) -> Result<Self, Error> {
         let runtime = tokio::runtime::Handle::try_current().map_err(|_| Error::Driver)?;
         let (thresholds, history, pending_events) = prepare(settings)?;
         Ok(Self(engine::Owner::start(
@@ -207,6 +218,7 @@ impl Owner {
             },
             feedback,
             pending_events,
+            timing,
         )?))
     }
     pub fn handle(&self) -> Handle {

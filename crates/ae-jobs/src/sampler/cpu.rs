@@ -401,13 +401,22 @@ impl Owner {
         feedback: feedback::Handle,
         settings: Settings,
     ) -> Result<Self, Error> {
+        Self::with_timing(source, feedback, settings, super::Timing::default())
+    }
+    /// Select startup timing; initialization still performs the original first read.
+    pub fn with_timing(
+        source: impl Source,
+        feedback: feedback::Handle,
+        settings: Settings,
+        timing: super::Timing,
+    ) -> Result<Self, Error> {
         let runtime = tokio::runtime::Handle::try_current()
             .map_err(|_| Error::Runtime(super::Error::Driver))?;
         let settings = prepare(settings)?;
         let pending_events = settings.pending_events;
         let callback = Cpu::initialize(source, settings)?;
         Ok(Self(
-            engine::Owner::start(runtime, callback, feedback, pending_events)
+            engine::Owner::start(runtime, callback, feedback, pending_events, timing)
                 .map_err(Error::Runtime)?,
         ))
     }
