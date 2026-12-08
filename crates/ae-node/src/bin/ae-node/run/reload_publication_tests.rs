@@ -304,7 +304,7 @@ async fn operational_logging_policy_is_published_after_real_reload_and_preserved
     config["logging"] = json!({"level":"error","hwm":70});
     fixture.write("node.json", &config);
     assert!(
-        within(transition.reload(&mut active, &mut plan))
+        within(transition.reload(&mut active, &mut plan, &Default::default()))
             .await
             .unwrap()
     );
@@ -325,7 +325,7 @@ async fn operational_logging_policy_is_published_after_real_reload_and_preserved
     config["logging"]["history_layout"] = json!("native");
     fixture.write("node.json", &config);
     assert!(
-        within(transition.reload(&mut active, &mut plan))
+        within(transition.reload(&mut active, &mut plan, &Default::default()))
             .await
             .unwrap()
     );
@@ -340,7 +340,7 @@ async fn operational_logging_policy_is_published_after_real_reload_and_preserved
     config["logging"]["level"] = json!("unsupported");
     fixture.write("node.json", &config);
     assert!(
-        within(transition.reload(&mut active, &mut plan))
+        within(transition.reload(&mut active, &mut plan, &Default::default()))
             .await
             .unwrap()
     );
@@ -353,7 +353,7 @@ async fn operational_logging_policy_is_published_after_real_reload_and_preserved
     config["http"]["external"]["port"] = json!(occupied.local_addr().unwrap().port());
     fixture.write("node.json", &config);
     assert!(
-        within(transition.reload(&mut active, &mut plan))
+        within(transition.reload(&mut active, &mut plan, &Default::default()))
             .await
             .unwrap()
     );
@@ -371,7 +371,7 @@ async fn operational_logging_policy_is_published_after_real_reload_and_preserved
     config["logging"] = json!({});
     fixture.write("node.json", &config);
     assert!(
-        within(transition.reload(&mut active, &mut plan))
+        within(transition.reload(&mut active, &mut plan, &Default::default()))
             .await
             .unwrap()
     );

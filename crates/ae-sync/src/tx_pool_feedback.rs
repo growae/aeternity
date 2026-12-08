@@ -76,6 +76,17 @@ impl CpuConfig {
     }
 }
 
+/// Selection of the implemented sampling callbacks. The admission queue remains
+/// present when sampling is disabled. Configured retains the embedding default;
+/// an explicit Mempool selection excludes an optional CPU callback.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Sampling {
+    #[default]
+    Configured,
+    Mempool,
+    Disabled,
+}
+
 #[derive(Clone, Debug)]
 pub struct Config {
     pub policy: jobs::Policy,
@@ -83,6 +94,7 @@ pub struct Config {
     pub feedback: feedback::IndicatorSettings,
     pub thresholds: Vec<(BigInt, BigInt)>,
     pub pending_samples: usize,
+    pub sampling: Sampling,
     /// Retained by this root owner across child replacements.
     pub timing: sampler::Timing,
     pub cpu: Option<CpuConfig>,
@@ -103,6 +115,7 @@ impl Default for Config {
             },
             thresholds: (1..=4).map(|n| ((n * 1000).into(), n.into())).collect(),
             pending_samples: 16,
+            sampling: Sampling::default(),
             timing: sampler::Timing::default(),
             cpu: None,
         }
@@ -238,11 +251,13 @@ pub struct Status {
 pub(crate) struct Owner {
     queue: feedback::Owner,
     sampler: Option<sampler::Owner>,
-    // These are mutually exclusive: start rejects either occupied slot and
+    // These are mutually exclusive: start rejects a repeated start and
     // chooses exactly one branch. Only this implementation writes the slots.
     group: Option<group::Owner>,
     source: bindings::Admission,
     config: Config,
+    // Disabled has no sampler slot, but it is still an initialized owner.
+    started: bool,
 }
 impl Owner {
     pub(crate) fn new(source: bindings::Admission, config: Config) -> Result<Self, Error> {
@@ -259,16 +274,26 @@ impl Owner {
             group: None,
             source,
             config,
+            started: false,
         })
     }
     pub(crate) fn handle(&self) -> feedback::Handle {
         self.queue.handle()
     }
     pub(crate) fn start(&mut self) -> Result<(), Error> {
-        if self.sampler.is_some() || self.group.is_some() {
+        if self.started {
             return Err(Error::Started);
         }
-        if let Some(cpu) = &self.config.cpu {
+        if self.queue.handle().status().closed {
+            return Err(Error::Closed);
+        }
+        if self.config.sampling == Sampling::Disabled {
+            self.started = true;
+            return Ok(());
+        }
+        if self.config.sampling == Sampling::Configured
+            && let Some(cpu) = &self.config.cpu
+        {
             let settings = self.config.group_settings()?;
             let factory = cpu.factory.clone();
             self.group = Some(
@@ -281,6 +306,7 @@ impl Owner {
                 )
                 .map_err(Error::Group)?,
             );
+            self.started = true;
             return Ok(());
         }
         self.sampler = Some(
@@ -292,6 +318,7 @@ impl Owner {
             )
             .map_err(Error::Sampler)?,
         );
+        self.started = true;
         Ok(())
     }
     pub(crate) fn status(&self) -> Status {

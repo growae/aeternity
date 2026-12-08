@@ -168,6 +168,10 @@ pub(super) fn resolve(resolved: &Resolved<'_>, prior: Option<&Config>) -> Result
         .to_vec(),
         None => (1..=10).map(|n| ((n * 1000).into(), n.into())).collect(),
     };
+    config.sampling = resolved
+        .jobs_sampler_selection()
+        .or_else(|| prior.map(|prior| prior.sampling))
+        .unwrap_or_default();
     config.timing = timing(resolved, prior.map(|prior| prior.timing))?;
     config.validate().map_err(Error::Owner)?;
     Ok(config)
@@ -615,6 +619,122 @@ mod tests {
             assert_eq!(actual.pending_samples, 7);
             assert!(actual.cpu.is_none());
         }
+        assert!(tokio::runtime::Handle::try_current().is_err());
+    }
+
+    #[test]
+    fn typed_sampler_selection_retains_snapshot_and_reaches_pow_settings_without_queue_loss() {
+        use crate::runtime::{Automatic, OnDemand, Settings};
+        use ae_sync::tx_pool_feedback::{CpuConfig, Sampling};
+        use std::sync::{
+            Arc,
+            atomic::{AtomicUsize, Ordering},
+        };
+        assert!(tokio::runtime::Handle::try_current().is_err());
+        let input = Configuration::from_value(json!({})).unwrap();
+        let mut context = context();
+        let implicit = input.capture(Arc::new(context.clone())).unwrap();
+        assert_eq!(
+            resolve(&implicit.resolved(), None).unwrap().sampling,
+            Sampling::Configured
+        );
+        let prior = Config {
+            sampling: Sampling::Disabled,
+            pending_samples: 7,
+            ..Default::default()
+        };
+        assert_eq!(
+            resolve(&implicit.resolved(), Some(&prior))
+                .unwrap()
+                .sampling,
+            Sampling::Disabled
+        );
+        context.set_jobs_sampler_selection(Sampling::Disabled);
+        let captured = input.capture(Arc::new(context.clone())).unwrap();
+        context.set_jobs_sampler_selection(Sampling::Mempool);
+        let disabled = resolve(&captured.resolved(), None).unwrap();
+        let enabled = resolve(&input.resolve(&context).unwrap(), Some(&disabled)).unwrap();
+        assert_eq!(disabled.sampling, Sampling::Disabled);
+        assert_eq!(enabled.sampling, Sampling::Mempool);
+        assert_eq!(disabled.policy, enabled.policy);
+        assert_eq!(
+            disabled.feedback.counter_modifiers,
+            enabled.feedback.counter_modifiers
+        );
+        assert_eq!(
+            disabled.feedback.rate_modifiers,
+            enabled.feedback.rate_modifiers
+        );
+        let bounds = |value: &Config| {
+            (
+                value.feedback.bounds.entries,
+                value.feedback.bounds.text_bytes,
+                value.feedback.bounds.integer_bits,
+            )
+        };
+        assert_eq!(bounds(&disabled), bounds(&enabled));
+        assert_eq!(disabled.thresholds, enabled.thresholds);
+        let calls = Arc::new(AtomicUsize::new(0));
+        let cpu = CpuConfig::native_fallback({
+            let calls = calls.clone();
+            Arc::new(move || {
+                calls.fetch_add(1, Ordering::SeqCst);
+                Err(ae_sync::jobs::sampler::cpu::ReadError::Read)
+            })
+        });
+        let prior_cpu = Config {
+            cpu: Some(cpu.clone()),
+            ..Default::default()
+        };
+        let implicit_cpu = resolve(&implicit.resolved(), Some(&prior_cpu)).unwrap();
+        assert_eq!(implicit_cpu.sampling, Sampling::Configured);
+        assert!(implicit_cpu.cpu.is_some());
+        let automatic = || Automatic {
+            config: Default::default(),
+            clocks: Arc::new(ae_sync::chain::pow::group::SystemClocks::default()),
+        };
+        for sampling in [Sampling::Disabled, Sampling::Mempool] {
+            context.set_jobs_sampler_selection(sampling);
+            let selected = input.resolve(&context).unwrap();
+            let retained_cpu = resolve(&selected, Some(&prior_cpu)).unwrap();
+            assert_eq!(retained_cpu.sampling, sampling);
+            assert!(retained_cpu.cpu.is_some());
+            for mut settings in [
+                Settings::Cuckoo(Box::new(automatic())),
+                Settings::OnDemandAutomatic(Box::new(automatic())),
+                Settings::OnDemand(Box::new(OnDemand {
+                    config: crate::pow::Config::with_production(crate::pow::Commands::new(None)),
+                    clock: Arc::new(ae_sync::chain::pow::generator::SystemClock),
+                })),
+            ] {
+                settings.configure_pool_push_regulator(&selected).unwrap();
+                // Plan applies this option after pool settings. It may retain the
+                // source configuration, but cannot override an explicit list.
+                settings.configure_cpu_sampler(Some(&cpu)).unwrap();
+                let actual = match settings {
+                    Settings::Cuckoo(s) | Settings::OnDemandAutomatic(s) => {
+                        s.config.workers.tx_pool_push.unwrap()
+                    }
+                    Settings::OnDemand(s) => s.config.workers.tx_pool_push.unwrap(),
+                    Settings::Hyperchain(_) => unreachable!(),
+                };
+                assert_eq!(actual.sampling, sampling);
+                assert!(actual.cpu.is_some());
+                assert_eq!(actual.policy, disabled.policy);
+                assert_eq!(
+                    (actual.limits.active, actual.limits.waiting),
+                    (disabled.limits.active, disabled.limits.waiting)
+                );
+                actual.validate().unwrap();
+            }
+        }
+        assert_eq!(
+            resolve(&captured.resolved(), Some(&prior))
+                .unwrap()
+                .pending_samples,
+            7
+        );
+        assert_eq!(calls.load(Ordering::SeqCst), 0);
         assert!(tokio::runtime::Handle::try_current().is_err());
     }
 }

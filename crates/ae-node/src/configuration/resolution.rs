@@ -79,8 +79,10 @@ pub struct Directories {
 }
 #[derive(Clone)]
 pub struct Context {
+    operator_environment: Option<Arc<super::application_input::Environment>>,
     directories: Directories,
     applications: BTreeMap<String, BTreeMap<String, Value>>,
+    jobs_sampler_selection: Option<ae_sync::tx_pool_feedback::Sampling>,
     known_names: BTreeSet<String>,
     global: Vec<Definition>,
     private: BTreeMap<String, Vec<Definition>>,
@@ -92,10 +94,22 @@ impl fmt::Debug for Context {
     }
 }
 impl Context {
+    pub(crate) fn set_operator_environment(
+        &mut self,
+        environment: Arc<super::application_input::Environment>,
+    ) {
+        self.operator_environment = Some(environment);
+    }
+    pub fn operator_environment(&self) -> Option<&super::application_input::Environment> {
+        self.operator_environment.as_deref()
+    }
+
     pub fn new(directories: Directories) -> Result<Self, Error> {
         let result = Self {
+            operator_environment: None,
             directories,
             applications: BTreeMap::new(),
+            jobs_sampler_selection: None,
             known_names: [
                 "home",
                 "data_dir",
@@ -158,6 +172,11 @@ impl Context {
             return Err(error);
         }
         Ok(())
+    }
+    // Set only after a typed operator sampler declaration has been checked.
+    // None (no operator input) is distinct from an absent/empty native list.
+    pub fn set_jobs_sampler_selection(&mut self, selection: ae_sync::tx_pool_feedback::Sampling) {
+        self.jobs_sampler_selection = Some(selection);
     }
     pub fn remove(&mut self, app: &str, key: &str) {
         if let Some(map) = self.applications.get_mut(app) {
@@ -363,11 +382,18 @@ impl Configuration {
     }
 }
 impl Resolved<'_> {
+    pub fn operator_environment(&self) -> Option<&super::application_input::Environment> {
+        self.context.operator_environment()
+    }
+
     pub fn snapshot(&self) -> Snapshot {
         Snapshot {
             user: self.user.clone(),
             context: Arc::new(self.context.clone()),
         }
+    }
+    pub(crate) fn jobs_sampler_selection(&self) -> Option<ae_sync::tx_pool_feedback::Sampling> {
+        self.context.jobs_sampler_selection
     }
     // application:get_env/2 does not apply setup's variable expansion.
     pub(crate) fn raw_application(&self, app: &str, key: &str) -> Option<&Value> {

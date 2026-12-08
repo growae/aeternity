@@ -231,7 +231,7 @@ async fn release_metrics_binding_keeps_registry_and_statsd_through_committed_rej
     config["logging"] = json!({"level":"error","hwm":70});
     fixture.write("node.json", &config);
     assert!(
-        within(transition.reload(&mut active, &mut plan))
+        within(transition.reload(&mut active, &mut plan, &Default::default()))
             .await
             .unwrap()
     );
@@ -245,7 +245,7 @@ async fn release_metrics_binding_keeps_registry_and_statsd_through_committed_rej
     config["logging"]["level"] = json!("unsupported");
     fixture.write("node.json", &config);
     assert!(
-        within(transition.reload(&mut active, &mut plan))
+        within(transition.reload(&mut active, &mut plan, &Default::default()))
             .await
             .unwrap()
     );
@@ -262,7 +262,7 @@ async fn release_metrics_binding_keeps_registry_and_statsd_through_committed_rej
     config["http"]["external"]["port"] = json!(occupied.local_addr().unwrap().port());
     fixture.write("node.json", &config);
     assert!(
-        within(transition.reload(&mut active, &mut plan))
+        within(transition.reload(&mut active, &mut plan, &Default::default()))
             .await
             .unwrap()
     );
@@ -277,7 +277,7 @@ async fn release_metrics_binding_keeps_registry_and_statsd_through_committed_rej
     config["logging"] = json!({});
     fixture.write("node.json", &config);
     assert!(
-        within(transition.reload(&mut active, &mut plan))
+        within(transition.reload(&mut active, &mut plan, &Default::default()))
             .await
             .unwrap()
     );

@@ -550,7 +550,7 @@ async fn release_sync_logs_follow_real_tasks_reload_recovery_and_closed_output()
     config["logging"] = json!({"level":"error","hwm":70});
     fixture.write("node.json", &config);
     assert!(
-        within(transition.reload(&mut active, &mut plan))
+        within(transition.reload(&mut active, &mut plan, &Default::default()))
             .await
             .unwrap()
     );
@@ -571,7 +571,7 @@ async fn release_sync_logs_follow_real_tasks_reload_recovery_and_closed_output()
     config["http"]["external"]["port"] = json!(occupied.local_addr().unwrap().port());
     fixture.write("node.json", &config);
     assert!(
-        within(transition.reload(&mut active, &mut plan))
+        within(transition.reload(&mut active, &mut plan, &Default::default()))
             .await
             .unwrap()
     );
@@ -591,7 +591,7 @@ async fn release_sync_logs_follow_real_tasks_reload_recovery_and_closed_output()
     config["logging"] = json!({});
     fixture.write("node.json", &config);
     assert!(
-        within(transition.reload(&mut active, &mut plan))
+        within(transition.reload(&mut active, &mut plan, &Default::default()))
             .await
             .unwrap()
     );

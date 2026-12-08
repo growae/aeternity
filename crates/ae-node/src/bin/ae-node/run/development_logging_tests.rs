@@ -224,7 +224,7 @@ async fn release_development_pool_logs_follow_initial_committed_rejected_and_rec
     config["logging"] = json!({"level":"warning","hwm":70});
     fixture.write("node.json", &config);
     assert!(
-        within(transition.reload(&mut active, &mut plan))
+        within(transition.reload(&mut active, &mut plan, &Default::default()))
             .await
             .unwrap()
     );
@@ -243,7 +243,7 @@ async fn release_development_pool_logs_follow_initial_committed_rejected_and_rec
         .development_emitter()
         .unwrap();
     assert!(
-        within(transition.reload(&mut active, &mut plan))
+        within(transition.reload(&mut active, &mut plan, &Default::default()))
             .await
             .unwrap()
     );
@@ -256,7 +256,7 @@ async fn release_development_pool_logs_follow_initial_committed_rejected_and_rec
     config["http"]["external"]["port"] = json!(occupied.local_addr().unwrap().port());
     fixture.write("node.json", &config);
     assert!(
-        within(transition.reload(&mut active, &mut plan))
+        within(transition.reload(&mut active, &mut plan, &Default::default()))
             .await
             .unwrap()
     );
@@ -277,7 +277,7 @@ async fn release_development_pool_logs_follow_initial_committed_rejected_and_rec
         .development_emitter()
         .unwrap();
     assert!(
-        within(transition.reload(&mut active, &mut plan))
+        within(transition.reload(&mut active, &mut plan, &Default::default()))
             .await
             .unwrap()
     );

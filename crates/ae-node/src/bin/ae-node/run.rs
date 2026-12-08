@@ -163,6 +163,18 @@ async fn generation<F: Future<Output = ()>>(
     progress: &Progress,
     mut shutdown: Pin<&mut F>,
 ) -> Result<bool> {
+    // Capture before binding the generation's admin listener. Ordinary JSON
+    // reloads reuse this snapshot; the next full generation reads fresh files.
+    let operator =
+        launch
+            .arguments
+            .capture_operator(&launch.cwd, &launch.environment, &launch.executable)?;
+    let retained = operator.retained_only().len();
+    if retained != 0 {
+        eprintln!(
+            "operator configuration: {retained} application settings retained without runtime application"
+        );
+    }
     let mut listener = launch
         .arguments
         .admin_socket
@@ -172,11 +184,12 @@ async fn generation<F: Future<Output = ()>>(
     let admin_path = listener
         .as_ref()
         .map(|l| l.path().to_string_lossy().into_owned());
-    let mut plan =
-        launch
-            .arguments
-            .clone()
-            .stage(&launch.cwd, &launch.environment, &launch.executable)?;
+    let mut plan = launch.arguments.clone().stage_with_operator(
+        &launch.cwd,
+        &launch.environment,
+        &launch.executable,
+        &operator,
+    )?;
     logging::prepare(launch, log_owner, &plan)?;
     logging::event(
         launch,
@@ -269,7 +282,7 @@ async fn generation<F: Future<Output = ()>>(
                         action = owner.next() => {
                             if action == Some(control::Action::Reload) {
                                 let mut transition = Transition { launch, owner, control, progress, shutdown: shutdown.as_mut() };
-                                match transition.reload(&mut active, &mut plan).await {
+                                match transition.reload(&mut active, &mut plan, &operator).await {
                                     Ok(true)=>handle=active.running.as_ref().unwrap().handle(),
                                     Ok(false)=>{requested=Some(control::Action::Stop);break;},
                                     Err(error)=>{failure=Some(error);break;},

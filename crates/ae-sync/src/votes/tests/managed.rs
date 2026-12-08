@@ -681,3 +681,199 @@ async fn managed_legacy_eoe_processes_vote_commands_while_its_children_wait_for_
     outputs.shutdown().unwrap();
     queue.finish().await;
 }
+
+#[tokio::test]
+async fn disabled_sampling_preserves_managed_eoe_and_received_vote_publication_receipts() {
+    use ae_hyperchain::eoe::{self, coordinator, local_host, pool, runtime};
+    use ae_trie::MemoryStore;
+    let node = crate::test_support::hyperchain::Node::new(1);
+    let cache = GossipCache::default();
+    let publications = Publications::new(&node.db, Default::default()).unwrap();
+    let mut events = publications.listen().unwrap();
+    let hub = pool::Hub::new(node.config.profile.network.clone(), Default::default()).unwrap();
+    let mut relay = independent::Relay::new(hub.clone(), publications.clone()).unwrap();
+    let worker = Worker::spawn_independent(
+        node.db.clone(),
+        cache.clone(),
+        Default::default(),
+        &relay,
+        Default::default(),
+    )
+    .unwrap();
+    let client = worker.client();
+    let binding = Binding::fixed(&node.db, client.clone());
+    let jobs = blocking::Pool::new(1, 3, 64 * 1024).unwrap();
+    let (_binding_owner, source) = crate::bindings::Owner::<crate::bindings::Pool>::new(&node.db);
+    let mut queue = crate::tx_pool_feedback::Owner::new(
+        source,
+        crate::tx_pool_feedback::Config {
+            sampling: crate::tx_pool_feedback::Sampling::Disabled,
+            policy: jobs::Policy {
+                counter: Some(1.into()),
+                rate: None,
+                max_size: Some(3.into()),
+                max_time_ms: None,
+            },
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    queue.start().unwrap();
+    assert!(queue.status().sampler.is_none() && queue.status().group.is_none());
+    let handle = queue.handle();
+    let held = handle.ask().await.unwrap();
+    let regulator = tx_pool_push::Regulator::with_feedback(handle.clone());
+    let incoming = tx_pool_push::Owner::new(regulator.clone());
+    let config = coordinator::Config::default();
+    let deferred =
+        runtime::publication::DeferredPort::new(config, super::super::publication::RESPONSE_BYTES)
+            .unwrap();
+    let capacity = deferred.capacity();
+    let publisher = super::super::publication::Publisher::new(
+        capacity.clone(),
+        regulator,
+        binding.clone(),
+        tokio::runtime::Handle::current(),
+    );
+    let key = |n: u8| ae_crypto::Ed25519SecretKey::from_seed(&[n; 32]);
+    let leader = key(12);
+    let host = local_host::LocalHost::<MemoryStore, MemoryStore>::new(
+        local_host::Config {
+            network: node.config.profile.network.clone(),
+            election_contract: node.config.profile.contracts.election,
+            parent_epoch_length: 5.into(),
+            parent_start_height: 1.into(),
+            limits: Default::default(),
+        },
+        local_host::SelectedTip {
+            trees: None,
+            protocol: node.config.profile.network.protocol_at(0).unwrap(),
+            consensus: ae_protocol::ConsensusType::Pos,
+        },
+        [(leader.public_key(), key(12))].into(),
+    )
+    .with_independent_pool(hub.clone())
+    .unwrap();
+    let mut coordinator = coordinator::Coordinator::new(host, 10000.into(), config);
+    coordinator.set_live_gossip_cache(Some(Arc::new(cache)));
+    let runtime_config = runtime::Config::default();
+    let runtime = runtime::Runtime::spawn_managed_with_capacity(
+        coordinator,
+        node.config.profile.order.clone(),
+        runtime_config,
+        runtime::Capacity::new(runtime_config).unwrap(),
+        deferred.clone(),
+    )
+    .unwrap();
+    let live = runtime.client();
+    let negotiation = eoe::Negotiation {
+        epoch: 7.into(),
+        height: 50.into(),
+        hash: vec![9; 32],
+        leader: leader.public_key(),
+        validators: [
+            (leader.public_key(), 4.into()),
+            (key(13).public_key(), 3.into()),
+            (key(14).public_key(), 3.into()),
+        ]
+        .into(),
+        seed: Some(vec![8; 32]),
+        current_length: 10.into(),
+    };
+    let mut call = live
+        .call(runtime::Command::Negotiate(negotiation))
+        .unwrap_or_else(|_| panic!("bounded negotiation"));
+    within(async {
+        loop {
+            if let Some(result) = call.try_reply().unwrap() {
+                assert_eq!(result.unwrap(), runtime::Applied::Unit);
+                break;
+            }
+            tokio::task::yield_now().await;
+        }
+    })
+    .await;
+    // Managed mode was selected before the actor started. A prepared frame
+    // may wait for root binding, but cannot fall back to immediate publication.
+    until(|| capacity.used() > 0).await;
+    assert_eq!(handle.status().waiting, 0);
+    assert_eq!(within(client.stats().unwrap()).await.unwrap().entries, 0);
+    deferred.bind(publisher.port()).unwrap();
+    // Each real EOE child has suspended on its own generated proposal. The
+    // queue is shared and the independent mutation owner remains responsive.
+    until(|| handle.status().waiting == 2).await;
+    assert_eq!(handle.status().active, 1);
+    assert!(capacity.used() > 0);
+    assert_eq!(within(client.stats().unwrap()).await.unwrap().entries, 0);
+    let tx = Transaction::new(TransactionLeaf::HcVote(HcVote::new(
+        key(91).public_key(),
+        9.into(),
+        1.into(),
+        Default::default(),
+    )));
+    let mut bytes = node.config.profile.network.network_id().to_vec();
+    bytes.extend(tx.encode());
+    let transaction = Arc::new(Signed::new(tx, vec![key(91).sign(&bytes)]));
+    let received = incoming
+        .driver()
+        .submit_vote(
+            &tokio::runtime::Handle::current(),
+            jobs.reserve(transaction.encode().len() + 128).unwrap(),
+            binding,
+            transaction,
+            policy::Event::Received,
+            None,
+        )
+        .unwrap();
+    until(|| handle.status().waiting == 3).await;
+    assert!(matches!(live.info().health, runtime::Health::Running));
+    drop(held);
+    accepted(
+        within(received).await.unwrap(),
+        true,
+        policy::Event::Received,
+    );
+    until(|| handle.status().waiting == 0 && handle.status().active == 0 && capacity.used() == 0)
+        .await;
+    assert_eq!(within(client.stats().unwrap()).await.unwrap().entries, 3);
+    let mut origins = Vec::new();
+    for _ in 0..3 {
+        assert_eq!(relay.step().unwrap(), independent::Progress::Published);
+        origins.push(within(events.recv()).await.unwrap().event);
+    }
+    assert_eq!(
+        origins
+            .iter()
+            .filter(|&&e| e == policy::Event::Created)
+            .count(),
+        2
+    );
+    assert_eq!(
+        origins
+            .iter()
+            .filter(|&&e| e == policy::Event::Received)
+            .count(),
+        1
+    );
+    assert_eq!(relay.step().unwrap(), independent::Progress::Idle);
+    assert!(matches!(live.info().health, runtime::Health::Running));
+    deferred.close();
+    let retired = runtime.retire();
+    assert!(retired.result.is_ok() && retired.callbacks.is_empty());
+    publisher.finish().await;
+    incoming.finish(&jobs).await;
+    assert_eq!(capacity.used(), 0);
+    jobs.stop();
+    jobs.join().await;
+    assert!(queue.status().sampler.is_none() && queue.status().group.is_none());
+    within(queue.finish()).await.unwrap();
+    assert_eq!(
+        handle.status(),
+        jobs::Status {
+            active: 0,
+            waiting: 0,
+            closed: true
+        }
+    );
+    worker.shutdown().unwrap();
+}

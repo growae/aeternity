@@ -213,7 +213,9 @@ impl<F: Future<Output = ()>> Transition<'_, F> {
         &mut self,
         active: &mut Active,
         previous: &mut application::Plan,
+        operator: &ae_node::configuration::application_input::Snapshot,
     ) -> Result<bool> {
+        let operator = operator.clone();
         let arguments = self.launch.arguments.clone();
         let cwd = self.launch.cwd.clone();
         let environment = self.launch.environment.clone();
@@ -231,7 +233,7 @@ impl<F: Future<Output = ()>> Transition<'_, F> {
         let staged = self
             .work(
                 tokio::task::spawn_blocking(move || {
-                    arguments.stage(&cwd, &environment, &executable)
+                    arguments.stage_with_operator(&cwd, &environment, &executable, &operator)
                 }),
                 Some(running.handle()),
             )

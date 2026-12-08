@@ -1,0 +1,381 @@
+{
+  "schema": 1,
+  "literal_controls": [
+    {
+      "id": "caret_question",
+      "text": "$\\^?.",
+      "parse": {
+        "status": "ok",
+        "value": {
+          "integer": "127"
+        }
+      },
+      "consult": {
+        "status": "ok",
+        "terms": [
+          {
+            "integer": "127"
+          }
+        ]
+      }
+    },
+    {
+      "id": "caret_lowercase",
+      "text": "$\\^a.",
+      "parse": {
+        "status": "ok",
+        "value": {
+          "integer": "1"
+        }
+      },
+      "consult": {
+        "status": "ok",
+        "terms": [
+          {
+            "integer": "1"
+          }
+        ]
+      }
+    },
+    {
+      "id": "caret_digit",
+      "text": "$\\^1.",
+      "parse": {
+        "status": "not_parsed",
+        "kind": "scanner_error"
+      },
+      "consult": {
+        "status": "error",
+        "kind": "illegal_character"
+      }
+    },
+    {
+      "id": "positive_character",
+      "text": "+$A.",
+      "parse": {
+        "status": "ok",
+        "value": {
+          "integer": "65"
+        }
+      },
+      "consult": {
+        "status": "ok",
+        "terms": [
+          {
+            "integer": "65"
+          }
+        ]
+      }
+    },
+    {
+      "id": "negative_character",
+      "text": "-$A.",
+      "parse": {
+        "status": "ok",
+        "value": {
+          "integer": "-65"
+        }
+      },
+      "consult": {
+        "status": "ok",
+        "terms": [
+          {
+            "integer": "-65"
+          }
+        ]
+      }
+    },
+    {
+      "id": "external_fun_unsigned_arity",
+      "text": "fun erlang:length/1.",
+      "parse": {
+        "status": "ok",
+        "value": {
+          "external_fun": [
+            "erlang",
+            "length",
+            1
+          ]
+        }
+      },
+      "consult": {
+        "status": "ok",
+        "terms": [
+          {
+            "external_fun": [
+              "erlang",
+              "length",
+              1
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "external_fun_positive_arity",
+      "text": "fun erlang:length/+1.",
+      "parse": {
+        "status": "error",
+        "kind": "syntax_error"
+      },
+      "consult": {
+        "status": "error",
+        "kind": "syntax_error"
+      }
+    },
+    {
+      "id": "external_fun_negative_zero_arity",
+      "text": "fun erlang:length/-0.",
+      "parse": {
+        "status": "error",
+        "kind": "syntax_error"
+      },
+      "consult": {
+        "status": "error",
+        "kind": "syntax_error"
+      }
+    },
+    {
+      "id": "parenthesized_integer",
+      "text": "(1).",
+      "parse": {
+        "status": "ok",
+        "value": {
+          "integer": "1"
+        }
+      },
+      "consult": {
+        "status": "ok",
+        "terms": [
+          {
+            "integer": "1"
+          }
+        ]
+      }
+    },
+    {
+      "id": "parenthesized_signed_bit_size",
+      "text": "<<1:(+1)>>.",
+      "parse": {
+        "status": "ok",
+        "value": {
+          "bit_length": 1,
+          "bitstring_hex": "80"
+        }
+      },
+      "consult": {
+        "status": "ok",
+        "terms": [
+          {
+            "bit_length": 1,
+            "bitstring_hex": "80"
+          }
+        ]
+      }
+    },
+    {
+      "id": "direct_signed_bit_size",
+      "text": "<<1:+1>>.",
+      "parse": {
+        "status": "error",
+        "kind": "syntax_error"
+      },
+      "consult": {
+        "status": "error",
+        "kind": "syntax_error"
+      }
+    },
+    {
+      "id": "empty_string_unknown_type",
+      "text": "<<\"\"/bogus>>.",
+      "parse": {
+        "status": "error",
+        "kind": "bad_term"
+      },
+      "consult": {
+        "status": "error",
+        "kind": "bad_term"
+      }
+    },
+    {
+      "id": "empty_string_binary_type",
+      "text": "<<\"\"/binary>>.",
+      "parse": {
+        "status": "error",
+        "kind": "bad_term"
+      },
+      "consult": {
+        "status": "error",
+        "kind": "bad_term"
+      }
+    },
+    {
+      "id": "empty_string_integer_type",
+      "text": "<<\"\"/integer>>.",
+      "parse": {
+        "status": "ok",
+        "value": {
+          "binary_hex": ""
+        }
+      },
+      "consult": {
+        "status": "ok",
+        "terms": [
+          {
+            "binary_hex": ""
+          }
+        ]
+      }
+    },
+    {
+      "id": "empty_string_utf8_type",
+      "text": "<<\"\"/utf8>>.",
+      "parse": {
+        "status": "ok",
+        "value": {
+          "binary_hex": ""
+        }
+      },
+      "consult": {
+        "status": "ok",
+        "terms": [
+          {
+            "binary_hex": ""
+          }
+        ]
+      }
+    },
+    {
+      "id": "parenthesized_string_segment",
+      "text": "<<(\"a\")>>.",
+      "parse": {
+        "status": "ok",
+        "value": {
+          "binary_hex": "61"
+        }
+      },
+      "consult": {
+        "status": "ok",
+        "terms": [
+          {
+            "binary_hex": "61"
+          }
+        ]
+      }
+    },
+    {
+      "id": "integer_list_segment",
+      "text": "<<[97]>>.",
+      "parse": {
+        "status": "error",
+        "kind": "bad_term"
+      },
+      "consult": {
+        "status": "error",
+        "kind": "bad_term"
+      }
+    },
+    {
+      "id": "reserved_unquoted",
+      "text": "case.",
+      "parse": {
+        "status": "error",
+        "kind": "syntax_error"
+      },
+      "consult": {
+        "status": "error",
+        "kind": "syntax_error"
+      }
+    },
+    {
+      "id": "reserved_quoted",
+      "text": "'case'.",
+      "parse": {
+        "status": "ok",
+        "value": {
+          "atom": "case"
+        }
+      },
+      "consult": {
+        "status": "ok",
+        "terms": [
+          {
+            "atom": "case"
+          }
+        ]
+      }
+    },
+    {
+      "id": "latin1_atom_and_continuation",
+      "text": "ßÀ_9@.",
+      "parse": {
+        "status": "ok",
+        "value": {
+          "atom": "ßÀ_9@"
+        }
+      },
+      "consult": {
+        "status": "ok",
+        "terms": [
+          {
+            "atom": "ßÀ_9@"
+          }
+        ]
+      }
+    },
+    {
+      "id": "latin1_uppercase_variable",
+      "text": "Àname.",
+      "parse": {
+        "status": "error",
+        "kind": "bad_term"
+      },
+      "consult": {
+        "status": "error",
+        "kind": "bad_term"
+      }
+    },
+    {
+      "id": "latin1_ordinal_not_atom_start",
+      "text": "ªname.",
+      "parse": {
+        "status": "error",
+        "kind": "syntax_error"
+      },
+      "consult": {
+        "status": "error",
+        "kind": "syntax_error"
+      }
+    },
+    {
+      "id": "latin1_micro_not_atom_start",
+      "text": "µname.",
+      "parse": {
+        "status": "error",
+        "kind": "syntax_error"
+      },
+      "consult": {
+        "status": "error",
+        "kind": "syntax_error"
+      }
+    },
+    {
+      "id": "latin1_token_whitespace",
+      "text": " alpha.",
+      "parse": {
+        "status": "ok",
+        "value": {
+          "atom": "alpha"
+        }
+      },
+      "consult": {
+        "status": "ok",
+        "terms": [
+          {
+            "atom": "alpha"
+          }
+        ]
+      }
+    }
+  ]
+}

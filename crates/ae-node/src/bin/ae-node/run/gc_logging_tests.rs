@@ -171,7 +171,7 @@ async fn release_gc_logs_follow_acknowledged_events_through_reload_recovery_and_
     config["logging"] = json!({"level":"error","hwm":70});
     fixture.write("node.json", &config);
     assert!(
-        within(transition.reload(&mut active, &mut plan))
+        within(transition.reload(&mut active, &mut plan, &Default::default()))
             .await
             .unwrap()
     );
@@ -199,7 +199,7 @@ async fn release_gc_logs_follow_acknowledged_events_through_reload_recovery_and_
     config["logging"]["level"] = json!("unsupported");
     fixture.write("node.json", &config);
     assert!(
-        within(transition.reload(&mut active, &mut plan))
+        within(transition.reload(&mut active, &mut plan, &Default::default()))
             .await
             .unwrap()
     );
@@ -212,7 +212,7 @@ async fn release_gc_logs_follow_acknowledged_events_through_reload_recovery_and_
     config["http"]["external"]["port"] = json!(occupied.local_addr().unwrap().port());
     fixture.write("node.json", &config);
     assert!(
-        within(transition.reload(&mut active, &mut plan))
+        within(transition.reload(&mut active, &mut plan, &Default::default()))
             .await
             .unwrap()
     );
@@ -231,7 +231,7 @@ async fn release_gc_logs_follow_acknowledged_events_through_reload_recovery_and_
     config["logging"] = json!({});
     fixture.write("node.json", &config);
     assert!(
-        within(transition.reload(&mut active, &mut plan))
+        within(transition.reload(&mut active, &mut plan, &Default::default()))
             .await
             .unwrap()
     );

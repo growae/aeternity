@@ -1,0 +1,888 @@
+{
+  "schema": 1,
+  "literal_controls": [
+    {
+      "id": "literal_scalars_containers",
+      "text": "[{a,alpha},{q,'quoted key'},{i,9_007_199_254_740_993},{base,16#ff},{f,-1.25e2},{c,$A},{s,\"ab\" \"cd\"},{t,{true,undefined}},{l,[1,2|tail]}].",
+      "parse": {
+        "status": "ok",
+        "value": {
+          "list": [
+            {
+              "tuple": [
+                {
+                  "atom": "a"
+                },
+                {
+                  "atom": "alpha"
+                }
+              ]
+            },
+            {
+              "tuple": [
+                {
+                  "atom": "q"
+                },
+                {
+                  "atom": "quoted key"
+                }
+              ]
+            },
+            {
+              "tuple": [
+                {
+                  "atom": "i"
+                },
+                {
+                  "integer": "9007199254740993"
+                }
+              ]
+            },
+            {
+              "tuple": [
+                {
+                  "atom": "base"
+                },
+                {
+                  "integer": "255"
+                }
+              ]
+            },
+            {
+              "tuple": [
+                {
+                  "atom": "f"
+                },
+                {
+                  "float": "-125.0",
+                  "float_bits_hex": "c05f400000000000"
+                }
+              ]
+            },
+            {
+              "tuple": [
+                {
+                  "atom": "c"
+                },
+                {
+                  "integer": "65"
+                }
+              ]
+            },
+            {
+              "tuple": [
+                {
+                  "atom": "s"
+                },
+                {
+                  "list": [
+                    {
+                      "integer": "97"
+                    },
+                    {
+                      "integer": "98"
+                    },
+                    {
+                      "integer": "99"
+                    },
+                    {
+                      "integer": "100"
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "tuple": [
+                {
+                  "atom": "t"
+                },
+                {
+                  "tuple": [
+                    {
+                      "atom": "true"
+                    },
+                    {
+                      "atom": "undefined"
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "tuple": [
+                {
+                  "atom": "l"
+                },
+                {
+                  "improper_list": [
+                    {
+                      "integer": "1"
+                    },
+                    {
+                      "integer": "2"
+                    }
+                  ],
+                  "tail": {
+                    "atom": "tail"
+                  }
+                }
+              ]
+            }
+          ]
+        }
+      },
+      "consult": {
+        "status": "ok",
+        "terms": [
+          {
+            "list": [
+              {
+                "tuple": [
+                  {
+                    "atom": "a"
+                  },
+                  {
+                    "atom": "alpha"
+                  }
+                ]
+              },
+              {
+                "tuple": [
+                  {
+                    "atom": "q"
+                  },
+                  {
+                    "atom": "quoted key"
+                  }
+                ]
+              },
+              {
+                "tuple": [
+                  {
+                    "atom": "i"
+                  },
+                  {
+                    "integer": "9007199254740993"
+                  }
+                ]
+              },
+              {
+                "tuple": [
+                  {
+                    "atom": "base"
+                  },
+                  {
+                    "integer": "255"
+                  }
+                ]
+              },
+              {
+                "tuple": [
+                  {
+                    "atom": "f"
+                  },
+                  {
+                    "float": "-125.0",
+                    "float_bits_hex": "c05f400000000000"
+                  }
+                ]
+              },
+              {
+                "tuple": [
+                  {
+                    "atom": "c"
+                  },
+                  {
+                    "integer": "65"
+                  }
+                ]
+              },
+              {
+                "tuple": [
+                  {
+                    "atom": "s"
+                  },
+                  {
+                    "list": [
+                      {
+                        "integer": "97"
+                      },
+                      {
+                        "integer": "98"
+                      },
+                      {
+                        "integer": "99"
+                      },
+                      {
+                        "integer": "100"
+                      }
+                    ]
+                  }
+                ]
+              },
+              {
+                "tuple": [
+                  {
+                    "atom": "t"
+                  },
+                  {
+                    "tuple": [
+                      {
+                        "atom": "true"
+                      },
+                      {
+                        "atom": "undefined"
+                      }
+                    ]
+                  }
+                ]
+              },
+              {
+                "tuple": [
+                  {
+                    "atom": "l"
+                  },
+                  {
+                    "improper_list": [
+                      {
+                        "integer": "1"
+                      },
+                      {
+                        "integer": "2"
+                      }
+                    ],
+                    "tail": {
+                      "atom": "tail"
+                    }
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "map_key_and_duplicate",
+      "text": "#{k => 1, k => 2, 1 => integer_key, 1.0 => float_key}.",
+      "parse": {
+        "status": "ok",
+        "value": {
+          "map": [
+            [
+              {
+                "atom": "k"
+              },
+              {
+                "integer": "2"
+              }
+            ],
+            [
+              {
+                "float": "1.0",
+                "float_bits_hex": "3ff0000000000000"
+              },
+              {
+                "atom": "float_key"
+              }
+            ],
+            [
+              {
+                "integer": "1"
+              },
+              {
+                "atom": "integer_key"
+              }
+            ]
+          ]
+        }
+      },
+      "consult": {
+        "status": "ok",
+        "terms": [
+          {
+            "map": [
+              [
+                {
+                  "atom": "k"
+                },
+                {
+                  "integer": "2"
+                }
+              ],
+              [
+                {
+                  "float": "1.0",
+                  "float_bits_hex": "3ff0000000000000"
+                },
+                {
+                  "atom": "float_key"
+                }
+              ],
+              [
+                {
+                  "integer": "1"
+                },
+                {
+                  "atom": "integer_key"
+                }
+              ]
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "bitstrings",
+      "text": "{<<1:3,2:5,255>>,<<1:3>>,<<\"λ\"/utf8>>}.",
+      "parse": {
+        "status": "ok",
+        "value": {
+          "tuple": [
+            {
+              "binary_hex": "22ff"
+            },
+            {
+              "bit_length": 3,
+              "bitstring_hex": "20"
+            },
+            {
+              "binary_hex": "cebb"
+            }
+          ]
+        }
+      },
+      "consult": {
+        "status": "ok",
+        "terms": [
+          {
+            "tuple": [
+              {
+                "binary_hex": "22ff"
+              },
+              {
+                "bit_length": 3,
+                "bitstring_hex": "20"
+              },
+              {
+                "binary_hex": "cebb"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "external_fun",
+      "text": "fun erlang:length/1.",
+      "parse": {
+        "status": "ok",
+        "value": {
+          "external_fun": [
+            "erlang",
+            "length",
+            1
+          ]
+        }
+      },
+      "consult": {
+        "status": "ok",
+        "terms": [
+          {
+            "external_fun": [
+              "erlang",
+              "length",
+              1
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "arithmetic_not_literal",
+      "text": "1+2.",
+      "parse": {
+        "status": "error",
+        "kind": "bad_term"
+      },
+      "consult": {
+        "status": "error",
+        "kind": "bad_term"
+      }
+    },
+    {
+      "id": "call_not_literal",
+      "text": "erlang:length([]).",
+      "parse": {
+        "status": "error",
+        "kind": "bad_term"
+      },
+      "consult": {
+        "status": "error",
+        "kind": "bad_term"
+      }
+    },
+    {
+      "id": "variable_not_literal",
+      "text": "Value.",
+      "parse": {
+        "status": "error",
+        "kind": "bad_term"
+      },
+      "consult": {
+        "status": "error",
+        "kind": "bad_term"
+      }
+    },
+    {
+      "id": "map_exact_field",
+      "text": "#{k := 1}.",
+      "parse": {
+        "status": "error",
+        "kind": "bad_term"
+      },
+      "consult": {
+        "status": "error",
+        "kind": "bad_term"
+      }
+    },
+    {
+      "id": "multiple_consult_terms",
+      "text": "[]. [].",
+      "parse": {
+        "status": "ok",
+        "value": {
+          "list": []
+        }
+      },
+      "consult": {
+        "status": "ok",
+        "terms": [
+          {
+            "list": []
+          },
+          {
+            "list": []
+          }
+        ]
+      }
+    },
+    {
+      "id": "include_directive",
+      "text": "-include(\"unused.hrl\").",
+      "parse": {
+        "status": "error",
+        "kind": "bad_term"
+      },
+      "consult": {
+        "status": "error",
+        "kind": "bad_term"
+      }
+    }
+  ],
+  "boot_cases": [
+    {
+      "id": "sys_literals",
+      "files": [
+        {
+          "path": "sys.config",
+          "bytes_hex": "5b7b6a6f62732c5b7b73616d706c6572732c5b7b3c3c226d656d706f6f6c2e73697a65223e3e2c6165635f73616d706c65725f74785f706f6f6c2c5b5d7d5d7d2c7b73616d706c655f696e74657276616c2c377d2c7b73616d706c655f7570646174655f64656c61792c337d2c7b7061796c6f61642c7b2771756f746564206b6579272c22cebb222c31362366662c2d312e32352c5b617c7461696c5d2c237b6b3d3e327d2c3c3c313a333e3e7d7d5d7d5d2e2520747261696c696e6720636f6d6d656e74"
+        }
+      ],
+      "config": [
+        "sys"
+      ],
+      "application_argv": [],
+      "outcome": {
+        "status": "accepted",
+        "environment": {
+          "jobs": {
+            "sample_interval": {
+              "integer": "7"
+            },
+            "sample_update_delay": {
+              "integer": "3"
+            },
+            "samplers": {
+              "list": [
+                {
+                  "tuple": [
+                    {
+                      "binary_hex": "6d656d706f6f6c2e73697a65"
+                    },
+                    {
+                      "atom": "aec_sampler_tx_pool"
+                    },
+                    {
+                      "list": []
+                    }
+                  ]
+                }
+              ]
+            },
+            "payload": {
+              "tuple": [
+                {
+                  "atom": "quoted key"
+                },
+                {
+                  "list": [
+                    {
+                      "integer": "955"
+                    }
+                  ]
+                },
+                {
+                  "integer": "255"
+                },
+                {
+                  "float": "-1.25",
+                  "float_bits_hex": "bff4000000000000"
+                },
+                {
+                  "improper_list": [
+                    {
+                      "atom": "a"
+                    }
+                  ],
+                  "tail": {
+                    "atom": "tail"
+                  }
+                },
+                {
+                  "map": [
+                    [
+                      {
+                        "atom": "k"
+                      },
+                      {
+                        "integer": "2"
+                      }
+                    ]
+                  ]
+                },
+                {
+                  "bit_length": 3,
+                  "bitstring_hex": "20"
+                }
+              ]
+            }
+          }
+        }
+      }
+    },
+    {
+      "id": "sys_split_blocks",
+      "files": [
+        {
+          "path": "sys.config",
+          "bytes_hex": "5b7b6a6f62732c5b7b612c317d2c7b622c327d5d7d2c7b6a6f62732c5b7b612c337d2c7b632c347d5d7d5d2e"
+        }
+      ],
+      "config": [
+        "sys"
+      ],
+      "application_argv": [],
+      "outcome": {
+        "status": "accepted",
+        "environment": {
+          "jobs": {
+            "c": {
+              "integer": "4"
+            },
+            "b": {
+              "integer": "2"
+            },
+            "a": {
+              "integer": "3"
+            }
+          }
+        }
+      }
+    },
+    {
+      "id": "other_split_blocks",
+      "files": [
+        {
+          "path": "other.config",
+          "bytes_hex": "5b7b6a6f62732c5b7b612c317d5d7d2c7b6a6f62732c5b7b612c337d5d7d5d2e"
+        }
+      ],
+      "config": [
+        "other"
+      ],
+      "application_argv": [],
+      "outcome": {
+        "status": "rejected",
+        "kind": "duplicate_application"
+      }
+    },
+    {
+      "id": "duplicate_parameter",
+      "files": [
+        {
+          "path": "sys.config",
+          "bytes_hex": "5b7b6a6f62732c5b7b612c317d2c7b612c327d5d7d5d2e"
+        }
+      ],
+      "config": [
+        "sys"
+      ],
+      "application_argv": [],
+      "outcome": {
+        "status": "rejected",
+        "kind": "duplicate_parameter"
+      }
+    },
+    {
+      "id": "include_relative_priority",
+      "files": [
+        {
+          "path": "sub/sys.config",
+          "bytes_hex": "5b226368696c64222c7b6a6f62732c5b7b612c337d5d7d5d2e"
+        },
+        {
+          "path": "sub/child.config",
+          "bytes_hex": "5b7b6a6f62732c5b7b612c317d2c7b77686963682c72656c61746976657d5d7d5d2e"
+        },
+        {
+          "path": "child.config",
+          "bytes_hex": "5b7b6a6f62732c5b7b612c39397d2c7b77686963682c6377647d5d7d5d2e"
+        }
+      ],
+      "config": [
+        "sub/sys"
+      ],
+      "application_argv": [],
+      "outcome": {
+        "status": "accepted",
+        "environment": {
+          "jobs": {
+            "which": {
+              "atom": "relative"
+            },
+            "a": {
+              "integer": "3"
+            }
+          }
+        }
+      }
+    },
+    {
+      "id": "include_cwd_fallback",
+      "files": [
+        {
+          "path": "sub/sys.config",
+          "bytes_hex": "5b226368696c64225d2e"
+        },
+        {
+          "path": "child.config",
+          "bytes_hex": "5b7b6a6f62732c5b7b77686963682c6377647d5d7d5d2e"
+        }
+      ],
+      "config": [
+        "sub/sys"
+      ],
+      "application_argv": [],
+      "outcome": {
+        "status": "accepted",
+        "environment": {
+          "jobs": {
+            "which": {
+              "atom": "cwd"
+            }
+          }
+        }
+      }
+    },
+    {
+      "id": "include_not_recursive",
+      "files": [
+        {
+          "path": "sys.config",
+          "bytes_hex": "5b226368696c64225d2e"
+        },
+        {
+          "path": "child.config",
+          "bytes_hex": "5b226772616e646368696c64225d2e"
+        },
+        {
+          "path": "grandchild.config",
+          "bytes_hex": "5b7b6a6f62732c5b7b612c317d5d7d5d2e"
+        }
+      ],
+      "config": [
+        "sys"
+      ],
+      "application_argv": [],
+      "outcome": {
+        "status": "rejected",
+        "kind": "invalid_application"
+      }
+    },
+    {
+      "id": "other_does_not_include",
+      "files": [
+        {
+          "path": "other.config",
+          "bytes_hex": "5b226368696c64225d2e"
+        },
+        {
+          "path": "child.config",
+          "bytes_hex": "5b7b6a6f62732c5b7b612c317d5d7d5d2e"
+        }
+      ],
+      "config": [
+        "other"
+      ],
+      "application_argv": [],
+      "outcome": {
+        "status": "rejected",
+        "kind": "invalid_application"
+      }
+    },
+    {
+      "id": "ordered_configs_and_cli",
+      "files": [
+        {
+          "path": "one.config",
+          "bytes_hex": "5b7b6a6f62732c5b7b612c317d2c7b622c327d5d7d5d2e"
+        },
+        {
+          "path": "two.config",
+          "bytes_hex": "5b7b6a6f62732c5b7b612c337d2c7b632c347d5d7d5d2e"
+        }
+      ],
+      "config": [
+        "one",
+        "two"
+      ],
+      "application_argv": [
+        "-jobs",
+        "a",
+        "5"
+      ],
+      "outcome": {
+        "status": "accepted",
+        "environment": {
+          "jobs": {
+            "b": {
+              "integer": "2"
+            },
+            "c": {
+              "integer": "4"
+            },
+            "a": {
+              "integer": "5"
+            }
+          }
+        }
+      }
+    },
+    {
+      "id": "second_top_term",
+      "files": [
+        {
+          "path": "sys.config",
+          "bytes_hex": "5b5d2e205b5d2e"
+        }
+      ],
+      "config": [
+        "sys"
+      ],
+      "application_argv": [],
+      "outcome": {
+        "status": "rejected",
+        "kind": "multiple_terms"
+      }
+    },
+    {
+      "id": "missing_dot",
+      "files": [
+        {
+          "path": "sys.config",
+          "bytes_hex": "5b7b6a6f62732c5b5d7d5d"
+        }
+      ],
+      "config": [
+        "sys"
+      ],
+      "application_argv": [],
+      "outcome": {
+        "status": "rejected",
+        "kind": "missing_dot"
+      }
+    },
+    {
+      "id": "latin1_declaration",
+      "files": [
+        {
+          "path": "sys.config",
+          "bytes_hex": "252520636f64696e673a206c6174696e2d310a5b7b6a6f62732c5b7b6c6162656c2c22636166e9227d5d7d5d2e"
+        }
+      ],
+      "config": [
+        "sys"
+      ],
+      "application_argv": [],
+      "outcome": {
+        "status": "accepted",
+        "environment": {
+          "jobs": {
+            "label": {
+              "list": [
+                {
+                  "integer": "99"
+                },
+                {
+                  "integer": "97"
+                },
+                {
+                  "integer": "102"
+                },
+                {
+                  "integer": "233"
+                }
+              ]
+            }
+          }
+        }
+      }
+    },
+    {
+      "id": "invalid_utf8",
+      "files": [
+        {
+          "path": "sys.config",
+          "bytes_hex": "5b7b6a6f62732c5b7b6c6162656c2c22ff227d5d7d5d2e"
+        }
+      ],
+      "config": [
+        "sys"
+      ],
+      "application_argv": [],
+      "outcome": {
+        "status": "rejected",
+        "kind": "invalid_encoding"
+      }
+    },
+    {
+      "id": "nonatom_env_key",
+      "files": [
+        {
+          "path": "sys.config",
+          "bytes_hex": "5b7b6a6f62732c5b7b3c3c2273616d706c655f696e74657276616c223e3e2c377d5d7d5d2e"
+        }
+      ],
+      "config": [
+        "sys"
+      ],
+      "application_argv": [],
+      "outcome": {
+        "status": "rejected",
+        "kind": "invalid_parameter_name"
+      }
+    }
+  ]
+}

@@ -2,7 +2,7 @@ use super::*;
 use configuration::{Discovery, resolution::Directories};
 use std::{collections::BTreeMap, ffi::OsString, path::Path};
 
-pub const USAGE: &str = "Usage: ae-node --execution-profile PROFILE.json [--config FILE] [--database DIR] [--resource-dir DIR] [--release-home DIR] [--network-id ID] [--dry-run-worker FILE] [--stratum-contract ADDRESS] [--admin-socket PATH] [--control-socket PATH]\n       ae-node import --archive DIR --execution-profile PROFILE.json [--config FILE] [--database DIR] [--resource-dir DIR] [--release-home DIR] [--network-id ID]\n       ae-node foreground <runtime options above>\n       ae-node check_config FILE.json|FILE.yaml [SCHEMA.json]\n       ae-node version\n       ae-node messages_hash [ignored arguments]\n       ae-node keys_gen PASSWORD\nRun the Rust node in the foreground, or replay a verified archive into a separate persistent database without starting network services. Repeating import resumes durable progress. SIGINT or SIGTERM requests joined shutdown or interrupts import between committed blocks.\n--stratum-contract selects an already-deployed ABI-1 payout contract when Stratum is enabled; reward and confirmation delays remain 180 key blocks. Otherwise the network's default payout contract is used.\nThe execution profile and release resources are explicit inputs; mainnet compatibility validation remains incomplete.";
+pub const USAGE: &str = "Usage: ae-node --execution-profile PROFILE.json [--config FILE] [-config APPLICATION.config ...] [--database DIR] [--resource-dir DIR] [--release-home DIR] [--network-id ID] [--dry-run-worker FILE] [--stratum-contract ADDRESS] [--admin-socket PATH] [--control-socket PATH]\n       ae-node import --archive DIR --execution-profile PROFILE.json [--config FILE] [-config APPLICATION.config ...] [--database DIR] [--resource-dir DIR] [--release-home DIR] [--network-id ID]\n       ae-node foreground <runtime options above>\n       ae-node check_config FILE.json|FILE.yaml [SCHEMA.json]\n       ae-node version\n       ae-node messages_hash [ignored arguments]\n       ae-node keys_gen PASSWORD\nRun the Rust node in the foreground, or replay a verified archive into a separate persistent database without starting network services. Repeating import resumes durable progress. SIGINT or SIGTERM requests joined shutdown or interrupts import between committed blocks.\n--stratum-contract selects an already-deployed ABI-1 payout contract when Stratum is enabled; reward and confirmation delays remain 180 key blocks. Otherwise the network's default payout contract is used.\nOrdered -config files supply static Erlang application settings; --config remains JSON/YAML. Without -config, RELX_CONFIG_PATH or an existing release-home/sys.config supplies the raw file. Release preprocessing and per-application VM flags are not supported. Only jobs sampler selection/timing and aecore.config are applied; other application settings remain available in the typed startup snapshot.\nThe execution profile and release resources are explicit inputs; mainnet compatibility validation remains incomplete.";
 
 // Parsing is pure; --help and invalid arguments cannot open a database.
 #[derive(Debug)]
@@ -30,6 +30,7 @@ pub enum Command {
 pub struct Arguments {
     pub profile: PathBuf,
     pub config: Option<PathBuf>,
+    pub application_configs: Vec<PathBuf>,
     pub database: Option<PathBuf>,
     pub resources: Option<PathBuf>,
     pub release_home: Option<PathBuf>,
@@ -156,6 +157,7 @@ impl Command {
             return Ok(Self::Help);
         }
         let mut values = BTreeMap::new();
+        let mut application_configs = Vec::new();
         let mut args = args.into_iter();
         while let Some(key) = args.next() {
             let key = key
@@ -170,6 +172,7 @@ impl Command {
                         || matches!(
                             *k,
                             "--execution-profile"
+                                | "-config"
                                 | "--config"
                                 | "--database"
                                 | "--resource-dir"
@@ -184,6 +187,16 @@ impl Command {
                 .next()
                 .filter(|s| !s.is_empty())
                 .ok_or_else(|| Error::at("arguments", "missing option value"))?;
+            if key == "-config" {
+                if application_configs.len() == 64 {
+                    return Err(Error::at(
+                        "arguments",
+                        "too many application configuration files",
+                    ));
+                }
+                application_configs.push(PathBuf::from(value));
+                continue;
+            }
             if values.insert(key, value).is_some() {
                 return Err(Error::at("arguments", "duplicate option"));
             }
@@ -202,6 +215,7 @@ impl Command {
             .transpose()?;
         let arguments = Arguments {
             profile,
+            application_configs,
             network,
             config: values.remove("--config").map(Into::into),
             database: values.remove("--database").map(Into::into),
@@ -240,13 +254,42 @@ impl Command {
     }
 }
 impl Arguments {
+    pub fn capture_operator(
+        &self,
+        cwd: &Path,
+        environment: &BTreeMap<OsString, OsString>,
+        executable: &Path,
+    ) -> Result<configuration::application_input::Snapshot, Error> {
+        let release = self.release_home.as_ref().map_or_else(
+            || executable.parent().unwrap_or(cwd).to_path_buf(),
+            |p| cwd.join(p),
+        );
+        configuration::application_input::Snapshot::capture(
+            &self.application_configs,
+            cwd,
+            &release,
+            environment,
+        )
+        .map_err(|e| Error::at("operator application input", e))
+    }
     pub fn stage(
         self,
         cwd: &Path,
         environment: &BTreeMap<OsString, OsString>,
         executable: &Path,
     ) -> Result<super::Plan, Error> {
-        let loaded = self.load(cwd, environment, executable)?;
+        let operator = self.capture_operator(cwd, environment, executable)?;
+        self.stage_with_operator(cwd, environment, executable, &operator)
+    }
+    /// Reuse the generation's immutable application environment on JSON reload.
+    pub fn stage_with_operator(
+        self,
+        cwd: &Path,
+        environment: &BTreeMap<OsString, OsString>,
+        executable: &Path,
+        operator: &configuration::application_input::Snapshot,
+    ) -> Result<super::Plan, Error> {
+        let loaded = self.load_with_operator(cwd, environment, executable, operator)?;
         super::Plan::load(
             &loaded.configuration,
             loaded.context,
@@ -268,6 +311,16 @@ impl Arguments {
         environment: &BTreeMap<OsString, OsString>,
         executable: &Path,
     ) -> Result<Loaded, Error> {
+        let operator = self.capture_operator(cwd, environment, executable)?;
+        self.load_with_operator(cwd, environment, executable, &operator)
+    }
+    fn load_with_operator(
+        self,
+        cwd: &Path,
+        environment: &BTreeMap<OsString, OsString>,
+        executable: &Path,
+        operator: &configuration::application_input::Snapshot,
+    ) -> Result<Loaded, Error> {
         let home = environment
             .get(&OsString::from("HOME"))
             .map(PathBuf::from)
@@ -281,7 +334,7 @@ impl Arguments {
             .map_or_else(|| release.join("data"), |p| cwd.join(p));
         let discovery = Discovery {
             command_line: self.config.map(|p| cwd.join(p)),
-            application_config: None,
+            application_config: operator.application_config().map(|p| cwd.join(p)),
             home,
             release_home: release.clone(),
         };
@@ -303,14 +356,16 @@ impl Arguments {
                 .map(str::to_owned)
                 .ok_or_else(|| Error::at("resource directories", "UTF-8 required"))
         };
-        let context = Arc::new(
-            Context::new(Directories {
-                home: directory(&release)?,
-                data: directory(&resources)?,
-                log: directory(&release.join("log"))?,
-            })
-            .map_err(|e| Error::at("release directories", e))?,
-        );
+        let mut context = Context::new(Directories {
+            home: directory(&release)?,
+            data: directory(&resources)?,
+            log: directory(&release.join("log"))?,
+        })
+        .map_err(|e| Error::at("release directories", e))?;
+        operator
+            .apply(&mut context)
+            .map_err(|e| Error::at("operator application input", e))?;
+        let context = Arc::new(context);
         let database = self.database.unwrap_or_else(|| {
             configuration
                 .get(&["chain", "db_path"])

@@ -1,0 +1,209 @@
+//! Bounded static Erlang application input. Reading a term does not apply an
+//! arbitrary application's settings; only the explicit projection below does.
+use super::resolution::Context;
+use num_traits::ToPrimitive;
+use std::{
+    collections::BTreeMap,
+    ffi::OsString,
+    fmt,
+    path::{Path, PathBuf},
+    sync::Arc,
+};
+
+mod files;
+mod parse;
+mod term;
+pub use term::Term;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Error {
+    Io(std::io::ErrorKind),
+    Encoding,
+    Syntax { offset: usize },
+    Shape,
+    DuplicateApplication,
+    DuplicateParameter,
+    Limit,
+    Unsupported(&'static str),
+}
+impl fmt::Display for Error {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "operator application input: {self:?}")
+    }
+}
+impl std::error::Error for Error {}
+impl From<std::io::Error> for Error {
+    fn from(e: std::io::Error) -> Self {
+        Self::Io(e.kind())
+    }
+}
+
+/// An immutable typed store, including settings not consumed by this release.
+/// Callers can inspect retained values without atom/binary or integer coercion.
+#[derive(Clone, Default)]
+pub struct Environment {
+    applications: BTreeMap<String, BTreeMap<String, Term>>,
+    ordered: BTreeMap<String, Vec<(String, Term)>>,
+    source_bytes: usize,
+    budget: parse::Budget,
+}
+impl fmt::Debug for Environment {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("ApplicationEnvironment { .. }")
+    }
+}
+impl Environment {
+    pub fn applications(&self) -> &BTreeMap<String, BTreeMap<String, Term>> {
+        &self.applications
+    }
+    pub fn get(&self, app: &str, key: &str) -> Option<&Term> {
+        self.applications.get(app)?.get(key)
+    }
+    /// The native per-application argument fold, exposed separately from file
+    /// discovery. This API does not imply that the node CLI accepts -APP flags.
+    pub fn with_arguments(&self, application: &str, groups: &[Vec<String>]) -> Result<Self, Error> {
+        files::overlay(self, application, groups)
+    }
+}
+
+#[derive(Clone, Default)]
+pub struct Snapshot {
+    environment: Option<Arc<Environment>>,
+    projection: Projection,
+}
+#[derive(Clone, Default)]
+struct Projection {
+    timing: Vec<(&'static str, u64)>,
+    sampling: Option<ae_sync::tx_pool_feedback::Sampling>,
+    user_file: Option<PathBuf>,
+}
+impl fmt::Debug for Snapshot {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("OperatorSnapshot { .. }")
+    }
+}
+impl Snapshot {
+    /// Capture once per root generation. Explicit ordered `-config` inputs
+    /// take precedence over RELX_CONFIG_PATH and a supplied release sys.config.
+    /// Release .src/.orig preprocessing is deliberately a separate interface.
+    pub fn capture(
+        explicit: &[PathBuf],
+        cwd: &Path,
+        release: &Path,
+        env: &BTreeMap<OsString, OsString>,
+    ) -> Result<Self, Error> {
+        let paths = files::select(explicit, cwd, release, env)?;
+        if paths.is_empty() {
+            return Ok(Self::default());
+        }
+        let environment = Arc::new(files::load(&paths, cwd)?);
+        let projection = Projection::from_environment(&environment)?;
+        Ok(Self {
+            environment: Some(environment),
+            projection,
+        })
+    }
+    pub fn environment(&self) -> Option<&Environment> {
+        self.environment.as_deref()
+    }
+    pub fn application_config(&self) -> Option<&Path> {
+        self.projection.user_file.as_deref()
+    }
+    pub(crate) fn apply(&self, context: &mut Context) -> Result<(), Error> {
+        if let Some(environment) = &self.environment {
+            context.set_operator_environment(environment.clone());
+        }
+        if let Some(sampling) = self.projection.sampling {
+            context.set_jobs_sampler_selection(sampling);
+        }
+        for (key, value) in &self.projection.timing {
+            context
+                .set("jobs".into(), (*key).into(), (*value).into())
+                .map_err(|_| Error::Limit)?;
+        }
+        Ok(())
+    }
+    /// Retained-only keys are explicit. This loader does not claim to apply
+    /// every OTP application's environment to a Rust service.
+    pub fn retained_only(&self) -> Vec<(&str, &str)> {
+        self.environment()
+            .into_iter()
+            .flat_map(|e| e.applications.iter())
+            .flat_map(|(app, values)| values.keys().map(move |key| (app.as_str(), key.as_str())))
+            .filter(|(app, key)| {
+                !matches!(
+                    (*app, *key),
+                    (
+                        "jobs",
+                        "samplers" | "sample_interval" | "sample_update_delay"
+                    ) | ("aecore", "config")
+                )
+            })
+            .collect()
+    }
+}
+impl Projection {
+    fn from_environment(env: &Environment) -> Result<Self, Error> {
+        use ae_sync::tx_pool_feedback::Sampling;
+        let sampling = Some(match env.get("jobs", "samplers") {
+            None => Sampling::Disabled,
+            Some(Term::List(entries)) if entries.is_empty() => Sampling::Disabled,
+            Some(Term::List(entries)) if entries.len() == 1 => {
+                let fields = entries[0]
+                    .tuple()
+                    .filter(|v| v.len() == 3)
+                    .ok_or(Error::Unsupported("jobs.samplers"))?;
+                if fields[0].binary() != Some(b"mempool.size")
+                    || fields[1].atom() != Some("aec_sampler_tx_pool")
+                    || fields[2].list().is_none_or(|values| !values.is_empty())
+                {
+                    return Err(Error::Unsupported("jobs.samplers"));
+                }
+                Sampling::Mempool
+            }
+            _ => return Err(Error::Unsupported("jobs.samplers")),
+        });
+        let mut result = Self {
+            sampling,
+            ..Self::default()
+        };
+        for key in ["sample_interval", "sample_update_delay"] {
+            if let Some(term) = env.get("jobs", key) {
+                let value = term
+                    .integer()
+                    .and_then(ToPrimitive::to_u64)
+                    .ok_or(Error::Unsupported("jobs timing value"))?;
+                if key == "sample_interval" && value == 0 {
+                    return Err(Error::Unsupported("zero sample interval"));
+                }
+                result.timing.push((key, value));
+            }
+        }
+        if let Some(term) = env.get("aecore", "config") {
+            let value = term
+                .text()
+                .or_else(|| {
+                    term.binary()
+                        .and_then(|b| std::str::from_utf8(b).ok())
+                        .map(str::to_owned)
+                })
+                .ok_or(Error::Unsupported("aecore.config filename"))?;
+            if value.contains('\0') {
+                return Err(Error::Shape);
+            }
+            result.user_file = Some(value.into());
+        }
+        Ok(result)
+    }
+}
+
+/// One dotted static term, with no expression evaluation and no trailing term.
+pub fn parse_term(text: &str) -> Result<Term, Error> {
+    if text.len() > super::MAX_BYTES {
+        return Err(Error::Limit);
+    }
+    parse::parse(text, &mut parse::Budget::default())
+}
+
+#[cfg(test)]
+mod tests;

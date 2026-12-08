@@ -617,3 +617,6 @@ mod dev_mode;
 #[cfg(feature = "test-support")]
 #[path = "application/plugins.rs"]
 mod plugins;
+
+#[path = "application/operator_config.rs"]
+mod operator_config;

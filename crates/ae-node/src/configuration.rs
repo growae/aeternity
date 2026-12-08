@@ -3,6 +3,7 @@
 use serde_json::{Map, Value};
 use std::{collections::BTreeMap, fmt};
 
+pub mod application_input;
 pub mod auxiliary;
 pub mod chain;
 pub mod channels;

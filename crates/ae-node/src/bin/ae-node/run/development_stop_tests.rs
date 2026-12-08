@@ -227,7 +227,7 @@ async fn committed_mode_changes_own_stop_logs_while_replacement_and_recovery_sta
     config["logging"]["hwm"] = json!(120);
     fixture.write("node.json", &config);
     assert!(
-        within(transition.reload(&mut active, &mut plan))
+        within(transition.reload(&mut active, &mut plan, &Default::default()))
             .await
             .unwrap()
     );
@@ -245,7 +245,7 @@ async fn committed_mode_changes_own_stop_logs_while_replacement_and_recovery_sta
     config["logging"]["level"] = json!("unsupported");
     fixture.write("node.json", &config);
     assert!(
-        within(transition.reload(&mut active, &mut plan))
+        within(transition.reload(&mut active, &mut plan, &Default::default()))
             .await
             .unwrap()
     );
@@ -261,7 +261,7 @@ async fn committed_mode_changes_own_stop_logs_while_replacement_and_recovery_sta
     config["http"]["external"]["port"] = json!(occupied.local_addr().unwrap().port());
     fixture.write("node.json", &config);
     assert!(
-        within(transition.reload(&mut active, &mut plan))
+        within(transition.reload(&mut active, &mut plan, &Default::default()))
             .await
             .unwrap()
     );
@@ -285,7 +285,7 @@ async fn committed_mode_changes_own_stop_logs_while_replacement_and_recovery_sta
     config["http"]["external"]["port"] = json!(0);
     fixture.write("node.json", &config);
     assert!(
-        within(transition.reload(&mut active, &mut plan))
+        within(transition.reload(&mut active, &mut plan, &Default::default()))
             .await
             .unwrap()
     );
@@ -299,7 +299,7 @@ async fn committed_mode_changes_own_stop_logs_while_replacement_and_recovery_sta
     config["system"]["offline_mode"] = json!(false);
     fixture.write("node.json", &config);
     assert!(
-        within(transition.reload(&mut active, &mut plan))
+        within(transition.reload(&mut active, &mut plan, &Default::default()))
             .await
             .unwrap()
     );

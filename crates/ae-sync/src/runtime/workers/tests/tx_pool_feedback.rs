@@ -400,3 +400,92 @@ async fn grouped_source_initialization_failure_rolls_back_started_children() {
         );
     }
 }
+
+#[tokio::test]
+async fn disabled_sampling_retains_real_admission_replacement_and_parent_join() {
+    use crate::tx_pool_feedback::{Config as Feedback, Sampling};
+    let mut node = Node::new();
+    node.stop_worker();
+    let config = Config {
+        gc: None,
+        pool_gc: None,
+        resilience: None,
+        capabilities: None,
+        tx_pool_push: Some(Feedback {
+            sampling: Sampling::Disabled,
+            policy: crate::jobs::Policy {
+                counter: Some(1.into()),
+                ..Feedback::default().policy
+            },
+            ..Default::default()
+        }),
+        ..settings()
+    };
+    let (mut handle, service) = create(
+        node.db.clone(),
+        NetworkProfile::mainnet(),
+        config,
+        Default::default(),
+    )
+    .unwrap();
+    let queue = handle.bindings().tx_pool_push.unwrap();
+    let held = queue.ask().await.unwrap();
+    let task = tokio::spawn(service.run());
+    ready(&mut handle).await;
+    let status = handle.status().tx_pool_push.unwrap();
+    assert!(status.sampler.is_none() && status.group.is_none());
+    let binding = handle.bindings().admission;
+    let old = binding.current().unwrap().client;
+    let generation = handle.status().admission_generation;
+    let next = within(handle.restart(Child::Admission, generation).unwrap().wait())
+        .await
+        .unwrap();
+    assert_eq!(next, generation + 1);
+    assert!(!old.info().running);
+    assert!(!old.same_worker(&binding.current().unwrap().client));
+    let next_queue = handle.bindings().tx_pool_push.unwrap();
+    assert_eq!(next_queue.status().active, 1);
+    let mut waiting = Box::pin(next_queue.ask());
+    assert!(
+        std::future::poll_fn(|cx| std::task::Poll::Ready(std::future::Future::poll(
+            waiting.as_mut(),
+            cx
+        )))
+        .await
+        .is_pending()
+    );
+    assert_eq!(
+        queue.status().waiting,
+        1,
+        "replacement retained the original admission queue"
+    );
+    let status = handle.status().tx_pool_push.unwrap();
+    assert!(status.sampler.is_none() && status.group.is_none());
+    handle.shutdown();
+    within(async {
+        while !queue.status().closed {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await;
+    assert!(matches!(
+        within(waiting).await,
+        Err(crate::jobs::feedback::Error::Queue(
+            crate::jobs::Error::Closed
+        ))
+    ));
+    assert!(!task.is_finished(), "accepted lease delays the parent join");
+    drop(held);
+    let status = within(task).await.unwrap();
+    assert!(status.joined && status.error.is_none());
+    let feedback = status.tx_pool_push.unwrap();
+    assert!(feedback.sampler.is_none() && feedback.group.is_none());
+    assert_eq!(
+        queue.status(),
+        crate::jobs::Status {
+            active: 0,
+            waiting: 0,
+            closed: true
+        }
+    );
+}
