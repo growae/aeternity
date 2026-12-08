@@ -7,12 +7,71 @@ use ae_vm_fate::machine::program::{
 use remote_tests::small;
 
 type DebugState = remote::State<RemoteStore, Chain>;
+// Keep the shared pool packed. Expanding the whole root duplicates every
+// expected snapshot before either corpus filters its cases.
 static DEBUG: LazyLock<J> = LazyLock::new(|| {
     let packed: J =
         serde_json::from_str(include_str!("../fixtures/erlang_fate_debug.json")).unwrap();
     let pool = rows(&packed["values"]);
-    name_tests::expand(&packed["root"], pool, pool.len())
+    let mut checked = vec![false; pool.len()];
+    validate_refs(&packed["root"], pool, pool.len(), &mut checked);
+    packed
 });
+fn validate_refs(value: &J, pool: &[J], ceiling: usize, checked: &mut [bool]) {
+    match value {
+        J::Object(fields) => {
+            if let Some(index) = fields.get("$ref") {
+                assert_eq!(fields.len(), 1);
+                let index = index.as_u64().unwrap() as usize;
+                assert!(index < ceiling, "fixture references must be acyclic");
+                if !checked[index] {
+                    validate_refs(&pool[index], pool, index, checked);
+                    checked[index] = true;
+                }
+            } else {
+                for value in fields.values() {
+                    validate_refs(value, pool, ceiling, checked);
+                }
+            }
+        }
+        J::Array(values) => {
+            for value in values {
+                validate_refs(value, pool, ceiling, checked);
+            }
+        }
+        _ => {}
+    }
+}
+fn packed(mut value: &J) -> &J {
+    let pool = rows(&DEBUG["values"]);
+    let mut ceiling = pool.len();
+    while let Some(index) = value.get("$ref") {
+        assert_eq!(value.as_object().unwrap().len(), 1);
+        let index = index.as_u64().unwrap() as usize;
+        assert!(index < ceiling, "fixture references must be acyclic");
+        value = &pool[index];
+        ceiling = index;
+    }
+    value
+}
+fn expanded(value: &J) -> J {
+    let pool = rows(&DEBUG["values"]);
+    name_tests::expand(value, pool, pool.len())
+}
+fn builds() -> &'static [J] {
+    rows(packed(&packed(&DEBUG["root"])["builds"]))
+}
+fn debug_build(value: &J) -> J {
+    let mut build = packed(value).clone();
+    for field in ["base", "mode", "profile"] {
+        build[field] = expanded(&build[field]);
+    }
+    build
+}
+fn debug_result(build: &J, index: &J) -> J {
+    let results = rows(packed(&build["results"]));
+    expanded(&results[index.as_u64().unwrap() as usize])
+}
 fn status(j: &J) -> Status {
     match j.as_str() {
         Some("continue") => Status::Continue,
@@ -84,7 +143,8 @@ fn segment<O: ae_vm_fate::maps::MapOrder>(
     segment: &J,
     local: bool,
 ) -> Option<(DebugState, Limits)> {
-    let entry = &build["results"][segment["entry"].as_u64().unwrap() as usize];
+    let entry = debug_result(build, &segment["entry"]);
+    let entry = &entry;
     if state.program.cursor.debug.is_some() {
         let code = &state.session.code_cache[&state.session.current_contract].code;
         let before = format!("{state:?}");
@@ -99,7 +159,8 @@ fn segment<O: ae_vm_fate::maps::MapOrder>(
     assert_eq!(entry["kind"], "next");
     remote_tests::assert_remote(&state, &entry["state"], true);
     for (index, step) in rows(&segment["steps"]).iter().enumerate() {
-        let expected = &build["results"][step.as_u64().unwrap() as usize];
+        let expected = debug_result(build, step);
+        let expected = &expected;
         let out = loop {
             let ex = Executor {
                 context,
@@ -198,10 +259,14 @@ fn local_debug_calls_returns_fallthrough_and_resumes_match_original_engine() {
 }
 fn corpus(local: bool) {
     let overrides = Overrides::default();
-    for build in rows(&DEBUG["builds"]) {
+    for build in builds() {
+        let build = debug_build(build);
+        let build = &build;
         assert_eq!(build["base"], FIXTURE["base"]);
         let order = otp_order::profile(&build["profile"]);
-        for row in rows(&build["cases"]) {
+        for row in rows(packed(&build["cases"])) {
+            let row = expanded(row);
+            let row = &row;
             if local
                 && !matches!(
                     string(&row["name"]),
@@ -290,13 +355,15 @@ fn corpus(local: bool) {
     }
 }
 
-fn selected(name: &str, stepping: bool) -> (&'static J, &'static J) {
-    let build = rows(&DEBUG["builds"])
+fn selected(name: &str, stepping: bool) -> (J, J) {
+    let build = builds()
         .iter()
+        .map(debug_build)
         .find(|b| b["mode"] == "enabled")
         .unwrap();
-    let row = rows(&build["cases"])
+    let row = rows(packed(&build["cases"]))
         .iter()
+        .map(expanded)
         .find(|r| {
             r["name"] == name
                 && r["protocol"] == 6
@@ -315,6 +382,7 @@ fn high(row: &J) -> &J {
 #[test]
 fn debugger_pause_resume_and_work_limits_preserve_retryable_states() {
     let (build, row) = selected("simple", true);
+    let (build, row) = (&build, &row);
     let run = high(row);
     let order = otp_order::profile(&build["profile"]);
     let overrides = Overrides::default();
@@ -358,7 +426,8 @@ fn debugger_pause_resume_and_work_limits_preserve_retryable_states() {
         Err(Error::Data(ae_vm_fate::Error::ResourceLimit))
     ));
     assert_eq!(format!("{state:?}"), before);
-    let terminal = &build["results"][run["terminal"].as_u64().unwrap() as usize];
+    let terminal = debug_result(build, &run["terminal"]);
+    let terminal = &terminal;
     let (mut paused, rest) = remote_tests::check(
         ex.run_remote_program(&state, limits, 100).unwrap(),
         terminal,
@@ -383,7 +452,8 @@ fn debugger_pause_resume_and_work_limits_preserve_retryable_states() {
         .iter()
         .find(|r| r["status"] == "continue")
         .unwrap();
-    let expected = &build["results"][resumed["segment"]["terminal"].as_u64().unwrap() as usize];
+    let expected = debug_result(build, &resumed["segment"]["terminal"]);
+    let expected = &expected;
     assert!(
         remote_tests::check(ex.run_remote_program(&paused, rest, 100).unwrap(), expected).is_none()
     );
@@ -391,6 +461,7 @@ fn debugger_pause_resume_and_work_limits_preserve_retryable_states() {
 #[test]
 fn debugger_call_frames_are_not_published_when_remote_code_reads_fail() {
     let (build, row) = selected("remote", false);
+    let (build, row) = (&build, &row);
     let run = high(row);
     let order = otp_order::profile(&build["profile"]);
     let overrides = Overrides::default();
@@ -419,7 +490,7 @@ fn debugger_call_frames_are_not_published_when_remote_code_reads_fail() {
     for step in 0..3 {
         (state, limits) = remote_tests::check(
             ex.advance_remote_program(&state, limits).unwrap(),
-            &build["results"][run["steps"][step].as_u64().unwrap() as usize],
+            &debug_result(build, &run["steps"][step]),
         )
         .unwrap();
     }
@@ -434,7 +505,7 @@ fn debugger_call_frames_are_not_published_when_remote_code_reads_fail() {
     faults.fail_reads.set(false);
     remote_tests::check(
         ex.advance_remote_program(&state, limits).unwrap(),
-        &build["results"][run["steps"][3].as_u64().unwrap() as usize],
+        &debug_result(build, &run["steps"][3]),
     )
     .unwrap();
 }

@@ -189,6 +189,135 @@ pub struct State<S, H> {
     pub program: ProgramState<S>,
     pub session: Session<S, H>,
 }
+
+// Opaque continuation used by the signed runner. The complete instruction-entry
+// state remains available across a missing-store request; only local frames share.
+#[derive(Debug)]
+pub struct OwnedState<S, H> {
+    state: State<S, H>,
+    frames: frames::SharedFrames,
+}
+impl<S, H> OwnedState<S, H> {
+    pub fn from_state(
+        mut state: State<S, H>,
+        mut limits: Limits,
+    ) -> Result<(Self, Limits), DataError> {
+        let frames = frames::SharedFrames::from_frames(
+            std::mem::take(&mut state.program.cursor.frames),
+            &mut limits,
+        )?;
+        Ok((Self { state, frames }, limits))
+    }
+    // Consuming conversion preserves public state layouts. A uniquely owned local
+    // frame is moved; any retained immutable owner requires a checked deep copy.
+    pub fn into_state(mut self, mut limits: Limits) -> Result<(State<S, H>, Limits), DataError> {
+        self.state.program.cursor.frames = self.frames.into_frames(&mut limits)?;
+        Ok((self.state, limits))
+    }
+    pub fn host(&self) -> &H {
+        &self.state.session.host
+    }
+    pub fn checkpoint(&self, limits: Limits) -> resources::Checkpoint {
+        resources::Checkpoint::at_cursor(
+            self.state.session.current_contract,
+            &self.state.program.cursor,
+            limits,
+        )
+    }
+}
+#[derive(Debug)]
+pub enum OwnedOutcome<S, H> {
+    Continue {
+        state: OwnedState<S, H>,
+        remaining_limits: Limits,
+    },
+    Terminal(Outcome<S, H>),
+}
+struct FramedOutcome<S, H, F> {
+    outcome: Outcome<S, H>,
+    frames: F,
+}
+fn framed_outcome<S, H, F: FrameStorage>(
+    result: InstructionOutcome<S, ()>,
+    cursor: WorkingCursor<F>,
+    session: Session<S, H>,
+) -> FramedOutcome<S, H, F> {
+    let (cursor, frames) = cursor.into_parts();
+    FramedOutcome {
+        outcome: outcome(super::outcome(result, cursor), session),
+        frames,
+    }
+}
+fn install_frames<S, H>(outcome: &mut Outcome<S, H>, frames: Vec<Frame>) {
+    match outcome {
+        Outcome::Continue { state, .. }
+        | Outcome::Returned { state, .. }
+        | Outcome::Break { state, .. }
+        | Outcome::Abort { state, .. }
+        | Outcome::Revert { state, .. } => state.program.cursor.frames = frames,
+        Outcome::Exception(_) => {}
+    }
+}
+impl<S, H> FramedOutcome<S, H, Vec<Frame>> {
+    fn into_public(mut self) -> Outcome<S, H> {
+        install_frames(&mut self.outcome, self.frames);
+        self.outcome
+    }
+}
+impl<S, H> FramedOutcome<S, H, frames::SharedFrames> {
+    fn into_owned(
+        self,
+        checkpoint: &mut resources::Checkpoint,
+    ) -> Result<OwnedOutcome<S, H>, DataError> {
+        let Self {
+            mut outcome,
+            frames,
+        } = self;
+        if let Outcome::Continue {
+            state,
+            remaining_limits,
+        } = outcome
+        {
+            return Ok(OwnedOutcome::Continue {
+                state: OwnedState { state, frames },
+                remaining_limits,
+            });
+        }
+        let reified = match &mut outcome {
+            Outcome::Returned {
+                state,
+                remaining_limits,
+            }
+            | Outcome::Break {
+                state,
+                remaining_limits,
+            }
+            | Outcome::Abort {
+                state,
+                remaining_limits,
+                ..
+            }
+            | Outcome::Revert {
+                state,
+                remaining_limits,
+                ..
+            } => {
+                *checkpoint = resources::Checkpoint::at_cursor(
+                    state.session.current_contract,
+                    &state.program.cursor,
+                    *remaining_limits,
+                );
+                checkpoint.phase(resources::Phase::Cursor, *remaining_limits);
+                frames.into_frames(remaining_limits)?
+            }
+            Outcome::Exception(_) => Vec::new(),
+            Outcome::Continue { .. } => unreachable!(),
+        };
+        install_frames(&mut outcome, reified);
+        Ok(OwnedOutcome::Terminal(outcome))
+    }
+}
+
 #[derive(Debug, Clone)]
 pub enum Outcome<S, H> {
     Break {
@@ -370,6 +499,31 @@ impl<S: CachedSubtreeBackend, O: MapOrder> Executor<'_, S, O> {
         limits: Limits,
         checkpoint: &mut resources::Checkpoint,
     ) -> Result<Outcome<S, H>, Error<S::Error>> {
+        self.advance_remote_program_with_frames(
+            input,
+            &input.program.cursor.frames,
+            limits,
+            checkpoint,
+        )
+        .map(FramedOutcome::into_public)
+    }
+    pub fn advance_owned_remote_program<H: Host<S::Error>>(
+        &self,
+        input: &OwnedState<S, H>,
+        limits: Limits,
+        checkpoint: &mut resources::Checkpoint,
+    ) -> Result<OwnedOutcome<S, H>, Error<S::Error>> {
+        self.advance_remote_program_with_frames(&input.state, &input.frames, limits, checkpoint)?
+            .into_owned(checkpoint)
+            .map_err(Error::Data)
+    }
+    fn advance_remote_program_with_frames<H: Host<S::Error>, F: FrameStorage>(
+        &self,
+        input: &State<S, H>,
+        input_frames: &F,
+        limits: Limits,
+        checkpoint: &mut resources::Checkpoint,
+    ) -> Result<FramedOutcome<S, H, F>, Error<S::Error>> {
         use resources::{Phase, Site};
         *checkpoint = resources::Checkpoint::at_cursor(
             input.session.current_contract,
@@ -386,8 +540,16 @@ impl<S: CachedSubtreeBackend, O: MapOrder> Executor<'_, S, O> {
         checkpoint.phase(Phase::Session, limits);
         let limits = input.session.budget(limits).map_err(Error::Data)?;
         checkpoint.phase(Phase::Cursor, limits);
-        let limits = input.program.cursor.budget(limits).map_err(Error::Data)?;
-        let mut cursor = input.program.cursor.clone();
+        let limits = input_frames
+            .budget(
+                input
+                    .program
+                    .cursor
+                    .header_budget(input_frames.len(), limits)
+                    .map_err(Error::Data)?,
+            )
+            .map_err(Error::Data)?;
+        let mut cursor = WorkingCursor::copy_fields(&input.program.cursor, input_frames.clone());
         let mut session = input.session.clone();
         let code = session.code()?;
         let context = Context {
@@ -478,8 +640,8 @@ impl<S: CachedSubtreeBackend, O: MapOrder> Executor<'_, S, O> {
             )?
         };
         session.host = host;
-        let result = outcome(super::outcome(result, cursor), session);
-        let failed_limits = match &result {
+        let result = framed_outcome(result, cursor, session);
+        let failed_limits = match &result.outcome {
             Outcome::Abort {
                 remaining_limits, ..
             }
@@ -490,11 +652,12 @@ impl<S: CachedSubtreeBackend, O: MapOrder> Executor<'_, S, O> {
         };
         let result = if dispatched
             && let Some(failed_limits) = failed_limits
-            && !input.program.cursor.frames.is_empty()
+            && !input_frames.is_empty()
         {
             // aefa_fate:step unwinds from the instruction-entry engine state,
             // not the state (or consumed gas) carried by the thrown error.
-            let mut cursor = input.program.cursor.clone();
+            let mut cursor =
+                WorkingCursor::copy_fields(&input.program.cursor, input_frames.clone());
             let mut session = input.session.clone();
             let mut caught = false;
             checkpoint.site = Site::ProtectedUnwind;
@@ -522,26 +685,30 @@ impl<S: CachedSubtreeBackend, O: MapOrder> Executor<'_, S, O> {
                 // state. An init continuation may instead throw a replacement.
                 result
             } else {
-                outcome(super::outcome(unwound, cursor), session)
+                framed_outcome(unwound, cursor, session)
             }
         } else {
             result
         };
-        // Actual basic-block lookup happens in aefa_fate:jump, outside the
-        // protected dispatch catch. A nonexistent jump target is not caught.
+        // Actual basic-block lookup remains outside the protected dispatch catch.
+        let FramedOutcome {
+            outcome: result,
+            frames,
+        } = result;
         if let Outcome::Continue {
             mut state,
             remaining_limits,
         } = result
         {
-            if state.program.cursor.instruction == 0 {
+            let mut cursor = WorkingCursor::new(state.program.cursor, frames);
+            if cursor.instruction == 0 {
                 let code = state.session.code()?;
                 let context = Context {
                     current_contract: state.session.current_contract,
                     vm_version: state.session.vm_version,
                     in_auth: state.session.in_auth,
                     on_chain: state.session.on_chain,
-                    reserved_gas: state.program.cursor.reserved(),
+                    reserved_gas: cursor.reserved(),
                     ..self.context.clone()
                 };
                 let ex = Executor {
@@ -550,10 +717,10 @@ impl<S: CachedSubtreeBackend, O: MapOrder> Executor<'_, S, O> {
                     overrides: self.overrides,
                     contracts: self.contracts,
                 };
-                let target = state.program.cursor.block.clone();
+                let target = cursor.block.clone();
                 *checkpoint = resources::Checkpoint::at_cursor(
                     state.session.current_contract,
-                    &state.program.cursor,
+                    &cursor,
                     remaining_limits,
                 );
                 checkpoint.site = Site::BlockJump;
@@ -565,20 +732,25 @@ impl<S: CachedSubtreeBackend, O: MapOrder> Executor<'_, S, O> {
                     checkpoint,
                     |step| {
                         step.reset_debug_on_jump = false;
-                        step.jump_program(&code, &mut state.program.cursor, target)
+                        step.jump_program(&code, &mut cursor, target)
                     },
                 )?;
-                return Ok(outcome(
-                    super::outcome(out, state.program.cursor),
-                    state.session,
-                ));
+                return Ok(framed_outcome(out, cursor, state.session));
             }
-            Ok(Outcome::Continue {
-                state,
-                remaining_limits,
+            let (cursor, frames) = cursor.into_parts();
+            state.program.cursor = cursor;
+            Ok(FramedOutcome {
+                outcome: Outcome::Continue {
+                    state,
+                    remaining_limits,
+                },
+                frames,
             })
         } else {
-            Ok(result)
+            Ok(FramedOutcome {
+                outcome: result,
+                frames,
+            })
         }
     }
 
@@ -605,17 +777,20 @@ impl<S: CachedSubtreeBackend, O: MapOrder> Executor<'_, S, O> {
     }
 }
 impl<S: CachedSubtreeBackend, O: MapOrder, H: Host<S::Error>> Step<'_, '_, S, O, H> {
-    fn frame_room(&self, cursor: &Cursor) -> Result<(), Fault<S::Error>> {
+    fn frame_room<F: FrameStorage>(
+        &self,
+        cursor: &WorkingCursor<F>,
+    ) -> Result<(), Fault<S::Error>> {
         if cursor.frames.len() >= self.remaining.max_depth {
             Err(DataError::ResourceLimit.into())
         } else {
             Ok(())
         }
     }
-    fn remote_instruction(
+    fn remote_instruction<F: FrameStorage>(
         &mut self,
         code: &Code,
-        cursor: &mut Cursor,
+        cursor: &mut WorkingCursor<F>,
         session: &mut Session<S, H>,
         ins: &Instruction,
     ) -> Result<(), Fault<S::Error>> {
@@ -666,9 +841,9 @@ impl<S: CachedSubtreeBackend, O: MapOrder, H: Host<S::Error>> Step<'_, '_, S, O,
             _ => self.program_instruction(code, cursor, ins),
         }
     }
-    fn remote_call(
+    fn remote_call<F: FrameStorage>(
         &mut self,
-        cursor: &mut Cursor,
+        cursor: &mut WorkingCursor<F>,
         session: &mut Session<S, H>,
         ins: &Instruction,
     ) -> Result<(), Fault<S::Error>> {
@@ -720,9 +895,9 @@ impl<S: CachedSubtreeBackend, O: MapOrder, H: Host<S::Error>> Step<'_, '_, S, O,
         Ok(())
     }
     #[allow(clippy::too_many_arguments)]
-    fn remote_call_common(
+    fn remote_call_common<F: FrameStorage>(
         &mut self,
-        cursor: &mut Cursor,
+        cursor: &mut WorkingCursor<F>,
         session: &mut Session<S, H>,
         contract: Value,
         function: Value,
@@ -779,19 +954,22 @@ impl<S: CachedSubtreeBackend, O: MapOrder, H: Host<S::Error>> Step<'_, '_, S, O,
                 stack.push_front(acc);
             }
             cursor.debug_push();
-            cursor.frames.push(Frame::Remote(Box::new(RemoteFrame {
-                local: LocalFrame {
-                    function: cursor.function.clone(),
-                    bindings: cursor.bindings.clone(),
-                    return_block,
-                    stack,
-                    memory: std::mem::take(&mut self.state.memory),
-                    call_value: cursor.call_value.clone(),
-                },
-                caller: session.caller.clone(),
-                contract: self.context.current_contract,
-                vm_version: self.context.vm_version,
-            })));
+            cursor.frames.push_frame(
+                Frame::Remote(Box::new(RemoteFrame {
+                    local: LocalFrame {
+                        function: cursor.function.clone(),
+                        bindings: cursor.bindings.clone(),
+                        return_block,
+                        stack,
+                        memory: std::mem::take(&mut self.state.memory),
+                        call_value: cursor.call_value.clone(),
+                    },
+                    caller: session.caller.clone(),
+                    contract: self.context.current_contract,
+                    vm_version: self.context.vm_version,
+                })),
+                &mut self.remaining,
+            )?;
             if let Some(cap) = cap {
                 let Value::Integer(cap) = cap else {
                     return Err(Fault::Abort(Reason::ValueType {
@@ -805,7 +983,9 @@ impl<S: CachedSubtreeBackend, O: MapOrder, H: Host<S::Error>> Step<'_, '_, S, O,
                 if cap < self.state.meter.gas {
                     self.frame_room(cursor)?;
                     let stored = self.native_integer(&self.state.meter.gas - &cap)?;
-                    cursor.frames.push(Frame::Gas(stored));
+                    cursor
+                        .frames
+                        .push_frame(Frame::Gas(stored), &mut self.remaining)?;
                     self.state.meter.gas = cap;
                 }
             }
@@ -861,7 +1041,9 @@ impl<S: CachedSubtreeBackend, O: MapOrder, H: Host<S::Error>> Step<'_, '_, S, O,
             })?;
             if let Some(continuation) = continuation {
                 self.frame_room(cursor)?;
-                cursor.frames.push(Frame::Init(Box::new(continuation)));
+                cursor
+                    .frames
+                    .push_frame(Frame::Init(Box::new(continuation)), &mut self.remaining)?;
             }
             let callee = Type::Tuple(
                 std::iter::once(f.returns.clone())
@@ -882,12 +1064,15 @@ impl<S: CachedSubtreeBackend, O: MapOrder, H: Host<S::Error>> Step<'_, '_, S, O,
                     host: self.host.clone(),
                 },
             );
-            cursor.frames.push(Frame::ReturnCheck(Box::new(ReturnCheck {
-                returns: ret_type,
-                bindings,
-                protected,
-                checkpoint,
-            })));
+            cursor.frames.push_frame(
+                Frame::ReturnCheck(Box::new(ReturnCheck {
+                    returns: ret_type,
+                    bindings,
+                    protected,
+                    checkpoint,
+                })),
+                &mut self.remaining,
+            )?;
             self.bind_arguments(args);
             let Value::Integer(amount) = value else {
                 return Err(Fault::Abort(Reason::ValueType {
@@ -957,10 +1142,10 @@ impl<S: CachedSubtreeBackend, O: MapOrder, H: Host<S::Error>> Step<'_, '_, S, O,
         Ok(Some(loaded))
     }
     #[allow(clippy::too_many_arguments)]
-    fn load_remote(
+    fn load_remote<F: FrameStorage>(
         &mut self,
         session: &mut Session<S, H>,
-        cursor: &mut Cursor,
+        cursor: &mut WorkingCursor<F>,
         key: &[u8],
         function: Value,
         caller: Value,
@@ -1010,12 +1195,12 @@ impl<S: CachedSubtreeBackend, O: MapOrder, H: Host<S::Error>> Step<'_, '_, S, O,
         }
         Ok(())
     }
-    fn remote_return(
+    fn remote_return<F: FrameStorage>(
         &mut self,
-        cursor: &mut Cursor,
+        cursor: &mut WorkingCursor<F>,
         session: &mut Session<S, H>,
     ) -> Result<(), Fault<S::Error>> {
-        while let Some(frame) = cursor.frames.pop() {
+        while let Some(frame) = cursor.frames.pop_frame(&mut self.remaining)? {
             match frame {
                 Frame::Init(frame) => self.finish_init(session, &frame)?,
                 Frame::Gas(n) => {
@@ -1054,9 +1239,9 @@ impl<S: CachedSubtreeBackend, O: MapOrder, H: Host<S::Error>> Step<'_, '_, S, O,
         cursor.returned = true;
         Ok(())
     }
-    fn restore_local(
+    fn restore_local<F: FrameStorage>(
         &mut self,
-        cursor: &mut Cursor,
+        cursor: &mut WorkingCursor<F>,
         session: &Session<S, H>,
         frame: LocalFrame,
     ) -> Result<(), Fault<S::Error>> {
@@ -1091,9 +1276,9 @@ impl<S: CachedSubtreeBackend, O: MapOrder, H: Host<S::Error>> Step<'_, '_, S, O,
         session.vm_version = self.context.vm_version;
         Ok(true)
     }
-    fn restore_remote(
+    fn restore_remote<F: FrameStorage>(
         &mut self,
-        cursor: &mut Cursor,
+        cursor: &mut WorkingCursor<F>,
         session: &mut Session<S, H>,
         frame: RemoteFrame,
         returning: bool,
@@ -1131,12 +1316,12 @@ impl<S: CachedSubtreeBackend, O: MapOrder, H: Host<S::Error>> Step<'_, '_, S, O,
         let code = session.code().map_err(Fault::Operational)?;
         self.jump_program(&code, cursor, frame.local.return_block)
     }
-    fn unwind_protected(
+    fn unwind_protected<F: FrameStorage>(
         &mut self,
-        cursor: &mut Cursor,
+        cursor: &mut WorkingCursor<F>,
         session: &mut Session<S, H>,
     ) -> Result<bool, Fault<S::Error>> {
-        while let Some(frame) = cursor.frames.pop() {
+        while let Some(frame) = cursor.frames.pop_frame(&mut self.remaining)? {
             match frame {
                 Frame::Init(frame) => {
                     if self.context.vm_version < VmVersion::Three {

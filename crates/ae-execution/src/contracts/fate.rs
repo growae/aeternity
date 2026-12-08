@@ -549,12 +549,23 @@ fn run<A: NodeWriter + Clone, C: NodeWriter + Clone, O: MapOrder>(
     }
     config.check()?;
     let remote::Outcome::Continue {
-        mut state,
-        remaining_limits: mut limits,
+        state,
+        remaining_limits: limits,
     } = out
     else {
         return Ok(out);
     };
+    checkpoint.phase(machine::resources::Phase::Cursor, limits);
+    let (mut state, mut limits) =
+        remote::OwnedState::from_state(state, limits).map_err(|error| {
+            resource_error(
+                Error::Vm(machine::Error::Data(error)),
+                initial_limits,
+                maximum_steps,
+                0,
+                checkpoint,
+            )
+        })?;
     for attempt in 0..maximum_steps {
         config.check()?;
         if let Some(usage) = observation.as_deref_mut() {
@@ -566,26 +577,26 @@ fn run<A: NodeWriter + Clone, C: NodeWriter + Clone, O: MapOrder>(
             overrides: config.overrides,
             contracts: &sources,
         })
-        .advance_remote_program_with_checkpoint(&state, limits, &mut checkpoint)
+        .advance_owned_remote_program(&state, limits, &mut checkpoint)
         {
             Err(machine::Error::NeedContract(key)) => {
                 if sources.contains_key(&key) {
                     return Err(Error::Vm(machine::Error::NeedContract(key)));
                 }
                 checkpoint.phase(machine::resources::Phase::HostStore, limits);
-                let (store, remaining) = state
-                    .session
-                    .host
-                    .contract_store_source(key, limits)
-                    .map_err(|error| {
-                        resource_error(
-                            error.into(),
-                            initial_limits,
-                            maximum_steps,
-                            attempt + 1,
-                            checkpoint,
-                        )
-                    })?;
+                let (store, remaining) =
+                    state
+                        .host()
+                        .contract_store_source(key, limits)
+                        .map_err(|error| {
+                            resource_error(
+                                error.into(),
+                                initial_limits,
+                                maximum_steps,
+                                attempt + 1,
+                                checkpoint,
+                            )
+                        })?;
                 config.check()?;
                 sources.insert(key, store);
                 limits = remaining;
@@ -599,7 +610,7 @@ fn run<A: NodeWriter + Clone, C: NodeWriter + Clone, O: MapOrder>(
                     checkpoint,
                 ));
             }
-            Ok(remote::Outcome::Continue {
+            Ok(remote::OwnedOutcome::Continue {
                 state: next,
                 remaining_limits,
             }) => {
@@ -609,10 +620,10 @@ fn run<A: NodeWriter + Clone, C: NodeWriter + Clone, O: MapOrder>(
                 // The next instruction must load from its current host state.
                 sources.clear();
             }
-            Ok(remote::Outcome::Returned {
+            Ok(remote::OwnedOutcome::Terminal(remote::Outcome::Returned {
                 state,
                 remaining_limits,
-            }) => {
+            })) => {
                 config.check()?;
                 checkpoint = machine::resources::Checkpoint::at_cursor(
                     state.session.current_contract,
@@ -642,17 +653,13 @@ fn run<A: NodeWriter + Clone, C: NodeWriter + Clone, O: MapOrder>(
                 config.check()?;
                 return Ok(result);
             }
-            Ok(other) => {
+            Ok(remote::OwnedOutcome::Terminal(other)) => {
                 config.check()?;
                 return Ok(other);
             }
         }
     }
-    checkpoint = machine::resources::Checkpoint::at_cursor(
-        state.session.current_contract,
-        &state.program.cursor,
-        limits,
-    );
+    checkpoint = state.checkpoint(limits);
     checkpoint.phase(machine::resources::Phase::AdvanceLimit, limits);
     Err(resource_error(
         Error::ResourceLimit,

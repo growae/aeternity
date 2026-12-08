@@ -1069,3 +1069,140 @@ fn reported_remote_exhaustion_keeps_exact_pc_and_retryable_input() {
     assert_eq!(format!("{observed:?}"), format!("{ordinary:?}"));
     assert_eq!(format!("{state:?}"), before);
 }
+
+#[test]
+fn owned_prefixes_preserve_borrowed_and_native_recovery_states() {
+    use ae_vm_fate::machine::resources::Checkpoint;
+    let order = otp_order::profile(&REMOTE["profile"]);
+    let overrides = Overrides::default();
+    let sources = sources();
+    let mut checked = 0;
+    let mut advanced = 0;
+    let mut missing_retries = 0;
+    let mut missing = sources.clone();
+    missing.remove(&small(2));
+    for name in [
+        "cells_setup_failure",
+        "revert_body",
+        "nested_protected",
+        "local_around_remote",
+        "store_body",
+    ] {
+        let row = selected(name);
+        let run = rows(&row["runs"]).last().unwrap();
+        let steps = rows(&run["steps"]);
+        assert!(steps.len() <= 9);
+        let mut context = context(row);
+        context.current_contract = small(1);
+        context.reserved_gas = number(&row["reserved"]);
+        let executor = Executor {
+            context: &context,
+            order: &order,
+            overrides: &overrides,
+            contracts: &sources,
+        };
+        // Each prefix is carried without reifying/refreezing between advances.
+        // Consuming only at its end also checks the complete intermediate native
+        // setup/body recovery state, not just the final return value.
+        for prefix in 1..=steps.len() {
+            let (initial, limits) = start(&executor, row, &run["gas"], chain(row));
+            let mut borrowed = initial.clone();
+            let mut borrowed_limits = limits;
+            let (mut owned, mut owned_limits) =
+                remote::OwnedState::from_state(initial, limits).unwrap();
+            let mut checkpoint = Checkpoint::new(small(1), owned_limits);
+            for (index, id) in steps.iter().take(prefix).enumerate() {
+                let expected = &REMOTE["results"][id.as_u64().unwrap() as usize];
+                let before = format!("{owned:?}");
+                if name == "store_body" && prefix == steps.len() {
+                    let without_store = Executor {
+                        contracts: &missing,
+                        ..executor
+                    };
+                    match without_store.advance_owned_remote_program(
+                        &owned,
+                        owned_limits,
+                        &mut checkpoint,
+                    ) {
+                        Err(Error::NeedContract(key)) => {
+                            assert_eq!(key, small(2));
+                            assert_eq!(format!("{owned:?}"), before);
+                            missing_retries += 1;
+                        }
+                        Ok(_) => {}
+                        other => panic!("unexpected missing-store attempt: {other:?}"),
+                    }
+                }
+                let old = executor
+                    .advance_remote_program(&borrowed, borrowed_limits)
+                    .unwrap();
+                let out = executor
+                    .advance_owned_remote_program(&owned, owned_limits, &mut checkpoint)
+                    .unwrap();
+                assert_eq!(format!("{owned:?}"), before, "{name} step {index}");
+                advanced += 1;
+                match (old, out) {
+                    (
+                        remote::Outcome::Continue {
+                            state: next_old,
+                            remaining_limits: old_limits,
+                        },
+                        remote::OwnedOutcome::Continue {
+                            state: next,
+                            remaining_limits,
+                        },
+                    ) => {
+                        assert!(remaining_limits.max_nodes <= owned_limits.max_nodes);
+                        assert!(remaining_limits.max_bytes <= owned_limits.max_bytes);
+                        if name != "local_around_remote" {
+                            // These four native programs have no Local frames: the
+                            // owning seam must preserve the exact old allowance,
+                            // including work spent during failed protected setup.
+                            assert_eq!(remaining_limits.max_nodes, old_limits.max_nodes);
+                            assert_eq!(remaining_limits.max_bytes, old_limits.max_bytes);
+                            assert_eq!(remaining_limits.max_depth, old_limits.max_depth);
+                        }
+                        borrowed = next_old;
+                        borrowed_limits = old_limits;
+                        owned = next;
+                        owned_limits = remaining_limits;
+                        if index + 1 == prefix {
+                            let (actual, after_move) = owned.into_state(owned_limits).unwrap();
+                            assert_eq!(after_move.max_nodes, owned_limits.max_nodes);
+                            assert_eq!(after_move.max_bytes, owned_limits.max_bytes);
+                            assert_eq!(
+                                format!("{actual:?}"),
+                                format!("{borrowed:?}"),
+                                "{name} prefix {prefix}"
+                            );
+                            assert!(
+                                check(
+                                    remote::Outcome::Continue {
+                                        state: actual,
+                                        remaining_limits: after_move
+                                    },
+                                    expected
+                                )
+                                .is_some()
+                            );
+                            checked += 1;
+                            break;
+                        }
+                    }
+                    (old, remote::OwnedOutcome::Terminal(out)) => {
+                        assert_eq!(index + 1, steps.len());
+                        assert_eq!(index + 1, prefix);
+                        assert!(check(old, expected).is_none());
+                        assert!(check(out, expected).is_none());
+                        checked += 1;
+                        break;
+                    }
+                    other => panic!("{name} prefix {prefix} step {index}: {other:?}"),
+                }
+            }
+        }
+    }
+    assert_eq!(checked, 29);
+    assert_eq!(advanced, 106);
+    assert_eq!(missing_retries, 1);
+}

@@ -9,6 +9,8 @@ use crate::{
 use num_traits::ToPrimitive;
 use std::collections::VecDeque;
 pub mod debug;
+mod frames;
+use frames::{FrameStorage, WorkingCursor};
 pub mod remote;
 
 #[derive(Debug, Clone)]
@@ -123,45 +125,52 @@ fn integer_budget(n: &BigInt, mut limits: Limits) -> Result<Limits, DataError> {
         .ok_or(DataError::ResourceLimit)?;
     Ok(limits)
 }
-impl Cursor {
+impl Frame {
     fn budget(&self, mut limits: Limits) -> Result<Limits, DataError> {
+        match self {
+            Frame::Init(f) => {
+                limits = value::check_limits(&f.source, limits)?;
+                limits = value::check_limits(&f.amount, limits)?;
+            }
+            Frame::Gas(n) => limits = integer_budget(n, limits)?,
+            Frame::Local(f) => {
+                limits = value::check_limits(&f.function, limits)?;
+                limits = value::check_limits(&f.return_block, limits)?;
+                limits = bindings_budget(&f.bindings, limits)?;
+                limits = integer_budget(&f.call_value, limits)?;
+                for v in &f.stack {
+                    limits = value::check_limits(v, limits)?;
+                }
+                limits = memory_budget(&f.memory, limits)?;
+            }
+            Frame::Remote(f) => {
+                limits = f.budget(limits)?;
+            }
+            Frame::ReturnCheck(f) => {
+                limits = bindings_budget(&f.bindings, limits)?;
+                limits = value::check_type_limits(&f.returns, limits)?;
+            }
+        }
+        Ok(limits)
+    }
+}
+impl Cursor {
+    fn header_budget(&self, frame_count: usize, mut limits: Limits) -> Result<Limits, DataError> {
         if let Some(info) = &self.debug {
             limits = info.budget(limits)?;
         }
-        if self.frames.len() > limits.max_depth {
+        if frame_count > limits.max_depth {
             return Err(DataError::ResourceLimit);
         }
         limits = value::check_limits(&self.function, limits)?;
         limits = value::check_limits(&self.block, limits)?;
         limits = bindings_budget(&self.bindings, limits)?;
         limits = integer_budget(&self.call_value, limits)?;
-        for frame in &self.frames {
-            match frame {
-                Frame::Init(f) => {
-                    limits = value::check_limits(&f.source, limits)?;
-                    limits = value::check_limits(&f.amount, limits)?;
-                }
-                Frame::Gas(n) => limits = integer_budget(n, limits)?,
-                Frame::Local(f) => {
-                    limits = value::check_limits(&f.function, limits)?;
-                    limits = value::check_limits(&f.return_block, limits)?;
-                    limits = bindings_budget(&f.bindings, limits)?;
-                    limits = integer_budget(&f.call_value, limits)?;
-                    for v in &f.stack {
-                        limits = value::check_limits(v, limits)?;
-                    }
-                    limits = memory_budget(&f.memory, limits)?;
-                }
-                Frame::Remote(f) => {
-                    limits = f.budget(limits)?;
-                }
-                Frame::ReturnCheck(f) => {
-                    limits = bindings_budget(&f.bindings, limits)?;
-                    limits = value::check_type_limits(&f.returns, limits)?;
-                }
-            }
-        }
         Ok(limits)
+    }
+    fn budget(&self, limits: Limits) -> Result<Limits, DataError> {
+        self.frames
+            .budget(self.header_budget(self.frames.len(), limits)?)
     }
     fn reserved(&self) -> BigInt {
         self.frames
@@ -260,6 +269,7 @@ impl<S: CachedSubtreeBackend, O: MapOrder> Executor<'_, S, O> {
                 .frames
                 .push(Frame::Gas(self.context.reserved_gas.clone()));
         }
+        let mut cursor = WorkingCursor::from_public(cursor);
         let result = self.action(machine, &[], limits, |step| {
             let f = step.program_function(code, &entry.function)?;
             if entry.call_value > BigInt::from(0) && !f.attributes.contains(&Attribute::Payable) {
@@ -295,7 +305,7 @@ impl<S: CachedSubtreeBackend, O: MapOrder> Executor<'_, S, O> {
             step.bind_arguments(entry.arguments.clone());
             Ok(())
         })?;
-        Ok(outcome(result, cursor))
+        Ok(outcome(result, cursor.into_public()))
     }
 
     // One instruction, or a zero-cost fallthrough from an exhausted block.
@@ -307,7 +317,7 @@ impl<S: CachedSubtreeBackend, O: MapOrder> Executor<'_, S, O> {
         limits: Limits,
     ) -> Result<Outcome<S>, Error<S::Error>> {
         let limits = input.cursor.budget(limits).map_err(Error::Data)?;
-        let mut cursor = input.cursor.clone();
+        let mut cursor = WorkingCursor::from_public(input.cursor.clone());
         let context = Context {
             reserved_gas: cursor.reserved(),
             ..self.context.clone()
@@ -358,7 +368,7 @@ impl<S: CachedSubtreeBackend, O: MapOrder> Executor<'_, S, O> {
                 step.jump_program(code, &mut cursor, next)
             })?
         };
-        Ok(outcome(result, cursor))
+        Ok(outcome(result, cursor.into_public()))
     }
 
     // A bounded execution attempt. Exhaustion is operational, not out-of-gas;
@@ -397,10 +407,10 @@ impl<S: CachedSubtreeBackend, O: MapOrder, H: StoreAccess<S::Error>> Step<'_, '_
     ) -> Result<&'c Function, Fault<S::Error>> {
         function(code, name).ok_or_else(|| Fault::Abort(Reason::MissingFunction(name.clone())))
     }
-    fn set_function(
+    fn set_function<F: FrameStorage>(
         &mut self,
         code: &Code,
-        cursor: &mut Cursor,
+        cursor: &mut WorkingCursor<F>,
         name: Value,
         allow_init: bool,
     ) -> Result<(), Fault<S::Error>> {
@@ -413,10 +423,10 @@ impl<S: CachedSubtreeBackend, O: MapOrder, H: StoreAccess<S::Error>> Step<'_, '_
         cursor.instruction = 0;
         Ok(())
     }
-    fn jump_program(
+    fn jump_program<F: FrameStorage>(
         &mut self,
         code: &Code,
-        cursor: &mut Cursor,
+        cursor: &mut WorkingCursor<F>,
         target: Value,
     ) -> Result<(), Fault<S::Error>> {
         cursor.block = target;
@@ -436,10 +446,10 @@ impl<S: CachedSubtreeBackend, O: MapOrder, H: StoreAccess<S::Error>> Step<'_, '_
             .map(|(i, v)| (Register::Argument(Value::Integer(i.into())), v))
             .collect();
     }
-    fn program_instruction(
+    fn program_instruction<F: FrameStorage>(
         &mut self,
         code: &Code,
-        cursor: &mut Cursor,
+        cursor: &mut WorkingCursor<F>,
         ins: &Instruction,
     ) -> Result<(), Fault<S::Error>> {
         match ins.opcode {
@@ -475,14 +485,17 @@ impl<S: CachedSubtreeBackend, O: MapOrder, H: StoreAccess<S::Error>> Step<'_, '_
                         stack.push_front(acc);
                     }
                     cursor.debug_push();
-                    cursor.frames.push(Frame::Local(Box::new(LocalFrame {
-                        function: cursor.function.clone(),
-                        bindings: cursor.bindings.clone(),
-                        return_block,
-                        stack,
-                        memory: std::mem::take(&mut self.state.memory),
-                        call_value: cursor.call_value.clone(),
-                    })));
+                    cursor.frames.push_frame(
+                        Frame::Local(Box::new(LocalFrame {
+                            function: cursor.function.clone(),
+                            bindings: cursor.bindings.clone(),
+                            return_block,
+                            stack,
+                            memory: std::mem::take(&mut self.state.memory),
+                            call_value: cursor.call_value.clone(),
+                        })),
+                        &mut self.remaining,
+                    )?;
                 }
                 self.bind_arguments(args);
                 self.set_function(
@@ -498,7 +511,7 @@ impl<S: CachedSubtreeBackend, O: MapOrder, H: StoreAccess<S::Error>> Step<'_, '_
                     let value = self.read(&ins.operands[0])?;
                     self.write(&Operand::Stack, value)?;
                 }
-                while let Some(frame) = cursor.frames.pop() {
+                while let Some(frame) = cursor.frames.pop_frame(&mut self.remaining)? {
                     match frame {
                         Frame::Gas(n) => {
                             self.state.meter.gas =

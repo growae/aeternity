@@ -12,9 +12,9 @@ fn contract(key: [u8; 32]) -> Value {
     Value::Object(ObjectKind::Contract, ObjectPayload::Bytes(key.to_vec()))
 }
 impl<S: CachedSubtreeBackend, O: MapOrder, H: Host<S::Error>> Step<'_, '_, S, O, H> {
-    pub(super) fn deploy_contract(
+    pub(super) fn deploy_contract<F: FrameStorage>(
         &mut self,
-        cursor: &mut Cursor,
+        cursor: &mut WorkingCursor<F>,
         session: &mut Session<S, H>,
         ins: &Instruction,
     ) -> Result<(), Fault<S::Error>> {

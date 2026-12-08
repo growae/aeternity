@@ -156,10 +156,10 @@ impl Cursor {
     }
 }
 impl<S: CachedSubtreeBackend, O: MapOrder, H: StoreAccess<S::Error>> Step<'_, '_, S, O, H> {
-    pub(super) fn debug_instruction(
+    pub(super) fn debug_instruction<F: FrameStorage>(
         &mut self,
         code: &Code,
-        cursor: &mut Cursor,
+        cursor: &mut WorkingCursor<F>,
         ins: &Instruction,
     ) -> Result<(), Fault<S::Error>> {
         let preserve = if ins.opcode == Opcode::DbgUndef {
@@ -213,9 +213,9 @@ impl<S: CachedSubtreeBackend, O: MapOrder, H: StoreAccess<S::Error>> Step<'_, '_
         cursor.instruction += 1;
         Ok(())
     }
-    pub(super) fn debug_after_instruction(
+    pub(super) fn debug_after_instruction<F: FrameStorage>(
         &mut self,
-        cursor: &mut Cursor,
+        cursor: &mut WorkingCursor<F>,
     ) -> Result<(), Fault<S::Error>> {
         if cursor.returned || cursor.instruction == 0 {
             cursor.debug_reset();

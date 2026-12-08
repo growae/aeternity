@@ -523,3 +523,159 @@ fn loaded_store_sources_execute_and_publish_original_remote_and_creation_results
     assert_eq!(compared, 33);
     assert_eq!(fetched, 25);
 }
+
+#[test]
+fn owned_store_retry_keeps_entry_allowance_and_clears_loaded_sources() {
+    use ae_vm_fate::machine::program::{Entry, remote};
+    use ae_vm_fate::value::{ObjectKind, ObjectPayload};
+    let fixture = &completion_tests::COMPLETION;
+    let order = otp_order::profile(&fixture["profile"]);
+    let overrides = Overrides::default();
+    let mut compared = 0;
+    let mut fetched = 0;
+    for row in rows(&fixture["cases"]).iter().filter(|r| {
+        ["remote_store", "remote_revert"].contains(&string(&r["name"]))
+            && r["protocol"] == 6
+            && r["vm"] == 8
+    }) {
+        let sample = rows(&row["runs"])
+            .iter()
+            .find(|r| r["gas"] == "1000000000")
+            .unwrap();
+        if sample["result"]["kind"] != "returned" {
+            continue;
+        }
+        let mut context = context(row);
+        context.current_contract = small(1);
+        context.reserved_gas = 18.into();
+        let host = remote_tests::chain(row);
+        let (root, _) = host
+            .contract_store_source(small(1), Limits::default())
+            .unwrap();
+        let mut stores = Stores::new(Version::for_protocol(
+            row["protocol"].as_u64().unwrap() as u32
+        ));
+        stores.put_contract(small(1), root);
+        let machine = State {
+            accumulator: Accumulator {
+                top: Value::Void,
+                rest: Default::default(),
+            },
+            memory: Default::default(),
+            stores,
+            meter: Meter {
+                protocol: row["protocol"].as_u64().unwrap() as u32,
+                gas: number(&sample["gas"]),
+                created_cells: number(&row["initial"]["cells"]),
+                metering_floor: None,
+            },
+        };
+        let mut sources = BTreeMap::new();
+        let initial = (Executor {
+            context: &context,
+            order: &order,
+            overrides: &overrides,
+            contracts: &sources,
+        })
+        .start_remote_program(
+            remote::LoadedCode {
+                code: std::sync::Arc::new(program_tests::code(&row["codes"][0])),
+                vm_version: context.vm_version,
+            },
+            Value::Object(ObjectKind::Address, ObjectPayload::Bytes(small(9).to_vec())),
+            host,
+            &machine,
+            &Entry {
+                function: Value::String(vec![0, 0, 0, 1]),
+                arguments: vec![],
+                call_value: 0.into(),
+                allow_init: false,
+            },
+            Limits::default(),
+        )
+        .unwrap();
+        let remote::Outcome::Continue {
+            state,
+            remaining_limits: limits,
+        } = initial
+        else {
+            panic!("failed entry")
+        };
+        let (mut state, mut limits) = remote::OwnedState::from_state(state, limits).unwrap();
+        let mut checkpoint = ae_vm_fate::machine::resources::Checkpoint::new(small(1), limits);
+        let mut cleared = 0;
+        let mut case_fetches = 0;
+        let mut finished = false;
+        for _ in 0..300 {
+            let entry = format!("{state:?}");
+            let entry_limits = limits;
+            let result = (Executor {
+                context: &context,
+                order: &order,
+                overrides: &overrides,
+                contracts: &sources,
+            })
+            .advance_owned_remote_program(&state, limits, &mut checkpoint);
+            assert_eq!(format!("{state:?}"), entry);
+            match result {
+                Err(Error::NeedContract(key)) => {
+                    assert!(!sources.contains_key(&key));
+                    assert_eq!(limits.max_nodes, entry_limits.max_nodes);
+                    assert_eq!(limits.max_bytes, entry_limits.max_bytes);
+                    // The failed speculative advance cannot replace entry allowance.
+                    // Only the actual host source read supplies the retry allowance.
+                    let (store, remaining) = state
+                        .host()
+                        .contract_store_source(key, entry_limits)
+                        .unwrap();
+                    assert_eq!(format!("{state:?}"), entry);
+                    assert!(remaining.max_nodes <= entry_limits.max_nodes);
+                    assert!(remaining.max_bytes <= entry_limits.max_bytes);
+                    sources.insert(key, store);
+                    limits = remaining;
+                    fetched += 1;
+                    case_fetches += 1;
+                }
+                Ok(remote::OwnedOutcome::Continue {
+                    state: next,
+                    remaining_limits,
+                }) => {
+                    state = next;
+                    limits = remaining_limits;
+                    cleared += usize::from(!sources.is_empty());
+                    sources.clear();
+                    assert!(sources.is_empty());
+                }
+                Ok(remote::OwnedOutcome::Terminal(remote::Outcome::Returned {
+                    state,
+                    remaining_limits,
+                })) => {
+                    let completed = (Executor {
+                        context: &context,
+                        order: &order,
+                        overrides: &overrides,
+                        contracts: &sources,
+                    })
+                    .finalize_remote_program(&state, remaining_limits)
+                    .unwrap();
+                    let remote::Outcome::Returned { state, .. } = completed else {
+                        panic!("failed completion")
+                    };
+                    remote_tests::assert_remote(&state, &sample["result"]["state"], false);
+                    finished = true;
+                    compared += 1;
+                    break;
+                }
+                other => panic!(
+                    "{} protocol {} VM {}: {other:?}",
+                    row["name"], row["protocol"], row["vm"]
+                ),
+            }
+        }
+        assert!(finished, "did not finish the program");
+        assert_eq!(case_fetches, 1);
+        assert_eq!(cleared, case_fetches);
+    }
+    assert_eq!(compared, 2);
+    assert_eq!(fetched, 2);
+}

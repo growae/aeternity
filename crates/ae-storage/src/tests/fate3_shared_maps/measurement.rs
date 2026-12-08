@@ -822,12 +822,22 @@ fn signed_shared_map_resource_measurements_preserve_carried_ledger_at_1m_and_8m(
             let weak = Arc::downgrade(&db);
             drop(db);
             assert!(weak.upgrade().is_none());
+            // This proposal must close the observed default-budget refusal, not
+            // merely report it. Existing refusal/root/reopen checks run first.
+            assert!(
+                !stopped,
+                "owned local frames did not complete profile {ordinal} with {nodes} nodes; stopped after {committed} successors"
+            );
             histories += 1;
         }
     }
     assert_eq!(histories, 4);
     assert_eq!(directories.len(), 4);
     assert_eq!(output.executions, 3 * output.rows);
+    assert_eq!(
+        (output.rows, output.executions, output.successors),
+        (20, 60, 24)
+    );
     assert!(
         output.rows <= 20
             && output.executions <= 60
