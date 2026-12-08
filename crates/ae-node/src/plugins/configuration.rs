@@ -3,7 +3,7 @@ use crate::configuration::{Configuration, resolution::Context};
 use serde_json::{Map, Value};
 use std::{
     collections::{BTreeMap, BTreeSet},
-    path::PathBuf,
+    path::{Path, PathBuf},
 };
 
 /// Successful check results are distinct from the accepted raw user map.
@@ -147,6 +147,45 @@ pub(crate) fn check(
         schema,
     })
 }
+/// Validate a supplied JSON object using the package's declared schema snapshot.
+/// This does not consult configured values, environment overrides or checked
+/// schema caches, and does not insert schema defaults into the returned value.
+pub fn validate_declared(
+    package: &Package,
+    candidate: Value,
+    limits: &Limits,
+) -> Result<Value, Error> {
+    bounded(&candidate, limits.configuration_bytes)?;
+    let schema = package
+        .schema
+        .as_ref()
+        .ok_or(Error::Unsupported("declared plugin schema"))?;
+    crate::configuration::custom::validate(candidate.clone(), schema.clone())?;
+    Ok(candidate)
+}
+
+/// Validate a supplied candidate against a freshly read JSON schema file.
+/// Relative filenames are resolved in this package's `priv` directory;
+/// absolute filenames are used unchanged. The declared schema snapshot and
+/// checked configuration are not changed by this operation.
+pub fn validate_file(
+    package: &Package,
+    candidate: Value,
+    schema_filename: &Path,
+    limits: &Limits,
+) -> Result<Value, Error> {
+    bounded(&candidate, limits.configuration_bytes)?;
+    let path = if schema_filename.is_absolute() {
+        schema_filename.to_path_buf()
+    } else {
+        package.directory.join("priv").join(schema_filename)
+    };
+    let bytes = super::catalog::read(&path, limits.configuration_bytes)?;
+    let schema = serde_json::from_slice(&bytes).map_err(|_| Error::Manifest("schema JSON"))?;
+    crate::configuration::custom::validate(candidate.clone(), schema)?;
+    Ok(candidate)
+}
+
 pub(crate) fn schema_default<'a>(schema: &'a Value, path: &[&str]) -> Option<&'a Value> {
     path.iter()
         .try_fold(schema, |s, key| s.get("properties")?.get(*key))?

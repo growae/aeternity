@@ -78,6 +78,25 @@ impl Host {
     ) -> Result<Value, Error> {
         match operation {
             "check_config" => Ok(self.checked()?.os_checked),
+            "validate_config" => {
+                let candidate = args.get("candidate").ok_or(Error::Protocol)?;
+                // Bound the borrowed request value before the owned API copy.
+                configuration::bounded(candidate, self.plan.limits.configuration_bytes)?;
+                match args.get("schema_filename") {
+                    None => configuration::validate_declared(
+                        &self.package,
+                        candidate.clone(),
+                        &self.plan.limits,
+                    ),
+                    Some(Value::String(filename)) => configuration::validate_file(
+                        &self.package,
+                        candidate.clone(),
+                        std::path::Path::new(filename),
+                        &self.plan.limits,
+                    ),
+                    Some(_) => Err(Error::Protocol),
+                }
+            }
             "find_config" => {
                 let path = path(args)?;
                 let refs = path.iter().map(String::as_str).collect::<Vec<_>>();

@@ -529,3 +529,318 @@ fn plugin_queue_limits_reject_counts_before_semaphore_construction() {
     limits.queued_calls = 8;
     limits.validate().unwrap();
 }
+
+#[test]
+fn standalone_candidate_validation_preserves_native_declared_schema_results() {
+    let fixture: Value = serde_json::from_str(include_str!(
+        "../../tests/fixtures/erlang_plugin_candidate_validation.json"
+    ))
+    .unwrap();
+    fn value(term: &Value) -> Value {
+        if let Some(number) = term.get("integer") {
+            return json!(number.as_str().unwrap().parse::<i64>().unwrap());
+        }
+        if let Some(bytes) = term.get("binary_hex") {
+            let text = bytes.as_str().unwrap();
+            assert_eq!(text.len() % 2, 0);
+            let bytes: Vec<_> = text
+                .as_bytes()
+                .chunks_exact(2)
+                .map(|pair| u8::from_str_radix(std::str::from_utf8(pair).unwrap(), 16).unwrap())
+                .collect();
+            return json!(String::from_utf8(bytes).unwrap());
+        }
+        if let Some(atom) = term.get("atom").and_then(Value::as_str) {
+            return match atom {
+                "true" => json!(true),
+                "false" => json!(false),
+                other => panic!("not a JSON value: {other}"),
+            };
+        }
+        if let Some(items) = term.get("list").and_then(Value::as_array) {
+            return Value::Array(items.iter().map(value).collect());
+        }
+        Value::Object(
+            term["map"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|entry| {
+                    (
+                        value(&entry[0]).as_str().unwrap().to_owned(),
+                        value(&entry[1]),
+                    )
+                })
+                .collect(),
+        )
+    }
+    let temp = Temp::new();
+    temp.package("aeplugin_fixture", "1", json!({}));
+    let limits = Limits::default();
+    let packages = Catalog::discover(&temp.0.join("plugins"), &limits)
+        .unwrap()
+        .resolve(&["aeplugin_fixture".into()], &limits)
+        .unwrap();
+    let mut package = packages[0].as_ref().clone();
+    let rows = fixture["rows"].as_array().unwrap();
+    assert_eq!(rows.len(), 14);
+    let mut compared = (0, 0);
+    for (id, row) in rows.iter().enumerate() {
+        assert_eq!(row["id"], id);
+        assert_eq!(row["before"], row["after"]);
+        let outcome = &row["outcome"];
+        if matches!(id, 0 | 12 | 13) {
+            // Native application identity/filename controls are retained, but
+            // do not belong to the declared-schema Rust API's domain.
+            assert_eq!(outcome["kind"], "exception");
+            assert_eq!(outcome["class"], "error");
+            if id == 0 {
+                assert_eq!(
+                    outcome["reason"],
+                    json!({"tuple":[{"atom":"badmatch"},{"atom":"undefined"}]})
+                );
+            } else {
+                assert_eq!(outcome["reason"]["atom"], "cannot_locate_schema");
+                assert_eq!(
+                    row["logging_sink_observations"]["list"]
+                        .as_array()
+                        .unwrap()
+                        .len(),
+                    1
+                );
+            }
+            continue;
+        }
+        let input = &row["input"];
+        package.schema = Some(fixture["schemas"][input["schema"].as_str().unwrap()].clone());
+        let schema = package.schema.clone();
+        let candidate = input["candidate"].clone();
+        let result = configuration::validate_declared(&package, candidate.clone(), &limits);
+        assert_eq!(package.schema, schema);
+        assert_eq!(outcome["kind"], "return");
+        let returned = outcome["value"]["tuple"].as_array().unwrap();
+        match returned[0]["atom"].as_str().unwrap() {
+            "ok" => {
+                compared.0 += 1;
+                assert_eq!(result.unwrap(), value(&returned[1]), "native row {id}");
+                assert_eq!(value(&returned[1]), candidate);
+            }
+            "error" => {
+                compared.1 += 1;
+                assert!(
+                    matches!(result, Err(Error::Configuration(_))),
+                    "native row {id}: {result:?}"
+                );
+                let error = &returned[1]["list"][0]["tuple"];
+                assert_eq!(error[0]["atom"], "data_invalid");
+                assert_eq!(
+                    error[2]["atom"],
+                    if matches!(id, 4 | 9) {
+                        "wrong_type"
+                    } else {
+                        "missing_required_property"
+                    }
+                );
+            }
+            other => panic!("unexpected native result: {other}"),
+        }
+    }
+    assert_eq!(compared, (7, 4));
+    // Native successful absence remains absence; neither99 nor configured or
+    // environment values are injected. Literal variable text stays literal.
+    package.schema = Some(fixture["schemas"]["optional"].clone());
+    assert_eq!(
+        configuration::validate_declared(&package, json!({}), &limits).unwrap(),
+        json!({})
+    );
+    let literal = json!({"number":10,"label":"$HOME/candidate"});
+    assert_eq!(
+        configuration::validate_declared(&package, literal.clone(), &limits).unwrap(),
+        literal
+    );
+
+    // Source-derived API limits and missing-declaration behavior are separate
+    // from native filename and application-context observations.
+    let candidate = json!({"number":5});
+    let exact = Limits {
+        configuration_bytes: serde_json::to_vec(&candidate).unwrap().len(),
+        ..Limits::default()
+    };
+    assert_eq!(
+        configuration::validate_declared(&package, candidate.clone(), &exact).unwrap(),
+        candidate
+    );
+    let short = Limits {
+        configuration_bytes: exact.configuration_bytes - 1,
+        ..exact
+    };
+    assert_eq!(
+        configuration::validate_declared(&package, candidate, &short),
+        Err(Error::Limit("plugin JSON bytes"))
+    );
+    assert!(matches!(
+        configuration::validate_declared(&package, json!([]), &limits),
+        Err(Error::Configuration(_))
+    ));
+    package.schema = None;
+    assert_eq!(
+        configuration::validate_declared(&package, json!({}), &limits),
+        Err(Error::Unsupported("declared plugin schema"))
+    );
+}
+
+#[test]
+fn standalone_candidate_filename_validation_reconsults_priv_and_absolute_schemas() {
+    use std::path::Path;
+
+    let fixture: Value = serde_json::from_str(include_str!(
+        "../../tests/fixtures/erlang_plugin_candidate_validation.json"
+    ))
+    .unwrap();
+    let temp = Temp::new();
+    temp.package(
+        "main",
+        "1",
+        json!({"configuration":{"schema":"declared.json"}}),
+    );
+    temp.package("other", "1", json!({}));
+    let main = temp.0.join("plugins/main-1");
+    let other = temp.0.join("plugins/other-1");
+    for dir in [&main, &other] {
+        std::fs::create_dir(dir.join("priv")).unwrap();
+    }
+    std::fs::write(
+        main.join("declared.json"),
+        serde_json::to_vec(&fixture["schemas"]["optional"]).unwrap(),
+    )
+    .unwrap();
+    let limits = Limits::default();
+    let packages = Catalog::discover(&temp.0.join("plugins"), &limits)
+        .unwrap()
+        .resolve(&["main".into(), "other".into()], &limits)
+        .unwrap();
+    let package = packages.iter().find(|p| p.name == "main").unwrap();
+    let other_package = packages.iter().find(|p| p.name == "other").unwrap();
+    let declared = package.schema.clone();
+    let mut compared = (0, 0, 0);
+    // Use the actual accepted native candidates and selected schema. The
+    // ambient-OTP caller exception is outside this explicit-Package API.
+    for row in fixture["rows"].as_array().unwrap().iter().skip(1) {
+        assert_eq!(row["before"], row["after"]);
+        let input = &row["input"];
+        let name = format!("{}.json", input["schema"].as_str().unwrap());
+        let filename = if input["relative"].as_bool().unwrap() {
+            PathBuf::from(&name)
+        } else {
+            temp.0.join(&name)
+        };
+        let actual = if filename.is_absolute() {
+            filename.clone()
+        } else {
+            main.join("priv").join(&filename)
+        };
+        let schema = &fixture["schemas"][input["schema"].as_str().unwrap()];
+        if !schema.is_null() {
+            std::fs::write(&actual, serde_json::to_vec(schema).unwrap()).unwrap();
+        }
+        let candidate = input["candidate"].clone();
+        let result = configuration::validate_file(package, candidate.clone(), &filename, &limits);
+        if row["outcome"]["kind"] == "exception" {
+            compared.2 += 1;
+            assert_eq!(row["outcome"]["reason"]["atom"], "cannot_locate_schema");
+            assert!(matches!(
+                result,
+                Err(Error::Io(std::io::ErrorKind::NotFound))
+            ));
+        } else {
+            match row["outcome"]["value"]["tuple"][0]["atom"]
+                .as_str()
+                .unwrap()
+            {
+                "ok" => {
+                    compared.0 += 1;
+                    assert_eq!(result.unwrap(), candidate);
+                }
+                "error" => {
+                    compared.1 += 1;
+                    assert!(matches!(result, Err(Error::Configuration(_))));
+                }
+                other => panic!("unexpected native result: {other}"),
+            }
+        }
+        assert_eq!(package.schema, declared);
+    }
+    assert_eq!(compared, (7, 4, 2));
+
+    let filename = Path::new("candidate.json");
+    let selected = main.join("priv").join(filename);
+    let optional = serde_json::to_vec(&fixture["schemas"]["optional"]).unwrap();
+    let required = serde_json::to_vec(&fixture["schemas"]["required"]).unwrap();
+    std::fs::write(&selected, &optional).unwrap();
+    std::fs::write(other.join("priv").join(filename), &required).unwrap();
+    // Relative lookup uses the caller's package, not a global schema cache.
+    assert_eq!(
+        configuration::validate_file(package, json!({}), filename, &limits).unwrap(),
+        json!({})
+    );
+    assert!(matches!(
+        configuration::validate_file(other_package, json!({}), filename, &limits),
+        Err(Error::Configuration(_))
+    ));
+    std::fs::write(&selected, &required).unwrap();
+    assert!(matches!(
+        configuration::validate_file(package, json!({}), filename, &limits),
+        Err(Error::Configuration(_))
+    ));
+    assert_eq!(
+        configuration::validate_file(package, json!({"number":5}), filename, &limits).unwrap(),
+        json!({"number":5})
+    );
+    // The original declared snapshot remains usable after a file reconsult.
+    assert_eq!(
+        configuration::validate_declared(package, json!({}), &limits).unwrap(),
+        json!({})
+    );
+    assert_eq!(package.schema, declared);
+
+    let absolute = temp.0.join("external.json");
+    std::fs::write(&absolute, &optional).unwrap();
+    assert_eq!(
+        configuration::validate_file(package, json!({}), &absolute, &limits).unwrap(),
+        json!({})
+    );
+    std::fs::write(&absolute, &required).unwrap();
+    assert!(matches!(
+        configuration::validate_file(package, json!({}), &absolute, &limits),
+        Err(Error::Configuration(_))
+    ));
+    // Ordinary file/JSON errors are typed Rust refusals, not exact native
+    // exception or warning representations.
+    std::fs::write(&selected, b"{").unwrap();
+    assert!(matches!(
+        configuration::validate_file(package, json!({}), filename, &limits),
+        Err(Error::Manifest("schema JSON"))
+    ));
+    std::fs::write(&selected, b"{} {}").unwrap();
+    assert!(matches!(
+        configuration::validate_file(package, json!({}), filename, &limits),
+        Err(Error::Manifest("schema JSON"))
+    ));
+    std::fs::write(&selected, &optional).unwrap();
+    let exact = Limits {
+        configuration_bytes: optional.len(),
+        ..Limits::default()
+    };
+    assert_eq!(
+        configuration::validate_file(package, json!({}), filename, &exact).unwrap(),
+        json!({})
+    );
+    let short = Limits {
+        configuration_bytes: optional.len() - 1,
+        ..Limits::default()
+    };
+    assert!(matches!(
+        configuration::validate_file(package, json!({}), filename, &short),
+        Err(Error::Limit("package file bytes"))
+    ));
+}

@@ -783,3 +783,330 @@ async fn disconnected_admin_call_keeps_its_effect_and_releases_reply_credit_afte
     within(running.shutdown()).await.unwrap();
     assert!(handle.status().joined);
 }
+
+#[tokio::test]
+async fn standalone_candidate_host_validation_keeps_checked_config_and_owner_lifetime() {
+    async fn exchange(
+        handle: &plugins::Handle,
+        operation: &str,
+        args: Value,
+    ) -> Result<Value, plugins::Error> {
+        let ticket = handle
+            .call(
+                "main",
+                "host",
+                json!({"operation":operation,"arguments":args}),
+            )
+            .unwrap();
+        let id = ticket.id();
+        let reply = within(ticket.wait()).await.unwrap();
+        assert_eq!(reply.id, id);
+        reply.result.clone()
+    }
+    let lab = lab();
+    package(&lab, "main", "1", true, json!([]));
+    select(&lab, &["main"]);
+    let running = launch(plan(&lab, Default::default()).open().unwrap()).await;
+    let parent = running.handle();
+    let handle = running.plugins();
+    active(&handle, "main").await;
+    let initial = call(&handle, "main", "state", json!({})).await;
+    assert_eq!(initial["configuration"]["value"], 11);
+    let pid = initial["pid"].clone();
+    let cache = running.storage().configuration();
+    // Ordinary accepted cache updates do not replace this worker. Candidate
+    // validity must stay independent of a bad or absent configured raw map.
+    for (round, configured) in [
+        None,
+        Some(json!([{"name":"main","config":{"value":"ordinary mismatch"}}])),
+        Some(json!([])),
+        Some(json!([{"name":"main","config":{"value":4}}])),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        if let Some(configured) = configured {
+            cache
+                .update(
+                    Configuration::from_value(json!({"system":{"plugins":configured}})).unwrap(),
+                    false,
+                    None,
+                    || true,
+                )
+                .unwrap();
+        }
+        let before = cache.snapshot().unwrap();
+        let checked = exchange(&handle, "check_config", json!({})).await;
+        if matches!(round, 0 | 3) {
+            assert_eq!(checked.unwrap()["value"], 11);
+        } else {
+            assert!(matches!(checked, Err(plugins::Error::Rejected(_))));
+        }
+        assert_eq!(
+            host(
+                &handle,
+                "find_config",
+                json!({"path":["value"],"steps":["schema_default"]})
+            )
+            .await,
+            json!({"found":true,"value":7})
+        );
+        assert_eq!(
+            host(
+                &handle,
+                "find_config",
+                json!({"path":["value"],"steps":["user"]})
+            )
+            .await,
+            json!({"found":false})
+        );
+        let candidate = json!({"value":5,"mode":"$HOME/candidate"});
+        assert_eq!(
+            exchange(
+                &handle,
+                "validate_config",
+                json!({"candidate":candidate.clone()})
+            )
+            .await
+            .unwrap(),
+            candidate
+        );
+        assert_eq!(
+            exchange(&handle, "validate_config", json!({"candidate":{}}))
+                .await
+                .unwrap(),
+            json!({})
+        );
+        let invalid = exchange(
+            &handle,
+            "validate_config",
+            json!({"candidate":{"value":"ordinary mismatch"}}),
+        )
+        .await;
+        assert!(
+            matches!(invalid, Err(plugins::Error::Rejected(ref message)) if message.contains("Configuration"))
+        );
+        let missing = exchange(&handle, "validate_config", json!({})).await;
+        assert!(
+            matches!(missing, Err(plugins::Error::Rejected(ref message)) if message.contains("Protocol"))
+        );
+        // The same real owner remains usable after both ordinary refusals.
+        assert_eq!(
+            exchange(&handle, "validate_config", json!({"candidate":{"value":6}}))
+                .await
+                .unwrap(),
+            json!({"value":6})
+        );
+        assert_eq!(
+            host(
+                &handle,
+                "find_config",
+                json!({"path":["value"],"steps":["schema_default"]})
+            )
+            .await,
+            json!({"found":true,"value":7})
+        );
+        let after = cache.snapshot().unwrap();
+        assert_eq!(after.revision, before.revision);
+        assert_eq!(
+            after.configuration.user_map(),
+            before.configuration.user_map()
+        );
+        let status = handle.status();
+        assert_eq!(status.packages[0].phase, Phase::Active);
+        assert_eq!(
+            status.packages[0].process_id,
+            pid.as_u64().map(|id| id as u32)
+        );
+    }
+    let last = call(&handle, "main", "state", json!({})).await;
+    assert_eq!(last["pid"], pid);
+    assert_eq!(last["configuration"], initial["configuration"]);
+    assert_eq!(last["counter"], 0);
+    // Two state calls and four rounds of nine actual call/reply exchanges.
+    assert_eq!(last["calls"], 38);
+    let status = handle.status();
+    assert_eq!(status.packages[0].accepted, 38);
+    assert_eq!(status.packages[0].completed, 38);
+    assert!(within(running.shutdown()).await.unwrap().status().joined);
+    assert!(parent.status().joined);
+    assert!(handle.status().joined);
+    assert!(
+        handle
+            .status()
+            .packages
+            .iter()
+            .all(|package| package.joined)
+    );
+    let journal = events(&lab);
+    assert_eq!(journal.len(), 2);
+    assert!(journal[0].starts_with("start:main:"));
+    assert!(journal[1].starts_with("stop:main:"));
+}
+
+#[tokio::test]
+async fn standalone_candidate_file_host_reconsults_without_replacing_worker_or_checked_state() {
+    async fn exchange(handle: &plugins::Handle, args: Value) -> Result<Value, plugins::Error> {
+        let ticket = handle
+            .call(
+                "main",
+                "host",
+                json!({"operation":"validate_config","arguments":args}),
+            )
+            .unwrap();
+        let id = ticket.id();
+        let reply = within(ticket.wait()).await.unwrap();
+        assert_eq!(reply.id, id);
+        reply.result.clone()
+    }
+    let fixture: Value = serde_json::from_str(include_str!(
+        "../fixtures/erlang_plugin_candidate_validation.json"
+    ))
+    .unwrap();
+    let optional = serde_json::to_vec(&fixture["schemas"]["optional"]).unwrap();
+    let required = serde_json::to_vec(&fixture["schemas"]["required"]).unwrap();
+    let lab = lab();
+    package(&lab, "main", "1", true, json!([]));
+    let priv_dir = lab.0.join("plugins/main-1/priv");
+    std::fs::create_dir(&priv_dir).unwrap();
+    let selected = priv_dir.join("candidate.json");
+    std::fs::write(&selected, &optional).unwrap();
+    let absolute = lab.0.join("external.json");
+    std::fs::write(&absolute, &required).unwrap();
+    select(&lab, &["main"]);
+    let running = launch(plan(&lab, Default::default()).open().unwrap()).await;
+    let parent = running.handle();
+    let handle = running.plugins();
+    active(&handle, "main").await;
+    let initial = call(&handle, "main", "state", json!({})).await;
+    assert_eq!(initial["configuration"]["value"], 11);
+    let pid = initial["pid"].clone();
+    assert_eq!(host(&handle, "check_config", json!({})).await["value"], 11);
+    let cache = running.storage().configuration();
+    cache.update(Configuration::from_value(json!({"system":{"plugins":[{"name":"main","config":{"value":"ordinary mismatch"}}]}})).unwrap(), false, None, || true).unwrap();
+    let before = cache.snapshot().unwrap();
+    // File validation is independent of the configured raw map, environment11,
+    // declared schema default7 and the existing checked-schema cache.
+    assert_eq!(
+        exchange(
+            &handle,
+            json!({"candidate":{},"schema_filename":"candidate.json"})
+        )
+        .await
+        .unwrap(),
+        json!({})
+    );
+    assert_eq!(
+        exchange(
+            &handle,
+            json!({"candidate":{"number":5},"schema_filename":absolute.to_str().unwrap()})
+        )
+        .await
+        .unwrap(),
+        json!({"number":5})
+    );
+    std::fs::write(&selected, &required).unwrap();
+    let missing_number = exchange(
+        &handle,
+        json!({"candidate":{},"schema_filename":"candidate.json"}),
+    )
+    .await;
+    assert!(
+        matches!(missing_number, Err(plugins::Error::Rejected(ref message)) if message.contains("Configuration"))
+    );
+    let literal = json!({"number":6,"label":"$HOME/candidate"});
+    assert_eq!(
+        exchange(
+            &handle,
+            json!({"candidate":literal.clone(),"schema_filename":"candidate.json"})
+        )
+        .await
+        .unwrap(),
+        literal
+    );
+    // Omitting a filename keeps the pre-existing declared-snapshot API.
+    assert_eq!(
+        exchange(&handle, json!({"candidate":{"value":5}}))
+            .await
+            .unwrap(),
+        json!({"value":5})
+    );
+    assert_eq!(
+        host(
+            &handle,
+            "find_config",
+            json!({"path":["value"],"steps":["schema_default"]})
+        )
+        .await,
+        json!({"found":true,"value":7})
+    );
+    let missing_relative = exchange(
+        &handle,
+        json!({"candidate":{"number":5},"schema_filename":"missing.json"}),
+    )
+    .await;
+    assert!(
+        matches!(missing_relative, Err(plugins::Error::Rejected(ref message)) if message.contains("Io(NotFound)"))
+    );
+    let missing_absolute = exchange(&handle, json!({"candidate":{"number":5},"schema_filename":lab.0.join("missing.json").to_str().unwrap()})).await;
+    assert!(
+        matches!(missing_absolute, Err(plugins::Error::Rejected(ref message)) if message.contains("Io(NotFound)"))
+    );
+    std::fs::write(&selected, b"{").unwrap();
+    let invalid_json = exchange(
+        &handle,
+        json!({"candidate":{},"schema_filename":"candidate.json"}),
+    )
+    .await;
+    assert!(
+        matches!(invalid_json, Err(plugins::Error::Rejected(ref message)) if message.contains("schema JSON"))
+    );
+    std::fs::write(&selected, &optional).unwrap();
+    assert_eq!(
+        exchange(
+            &handle,
+            json!({"candidate":{},"schema_filename":"candidate.json"})
+        )
+        .await
+        .unwrap(),
+        json!({})
+    );
+    let invalid_filename = exchange(&handle, json!({"candidate":{},"schema_filename":7})).await;
+    assert!(
+        matches!(invalid_filename, Err(plugins::Error::Rejected(ref message)) if message.contains("Protocol"))
+    );
+    let after = cache.snapshot().unwrap();
+    assert_eq!(after.revision, before.revision);
+    assert_eq!(
+        after.configuration.user_map(),
+        before.configuration.user_map()
+    );
+    let last = call(&handle, "main", "state", json!({})).await;
+    assert_eq!(last["pid"], pid);
+    assert_eq!(last["configuration"], initial["configuration"]);
+    assert_eq!(last["counter"], 0);
+    // Two state calls, check/find and ten candidate calls all use one owner.
+    assert_eq!(last["calls"], 14);
+    let status = handle.status();
+    assert_eq!(status.packages[0].phase, Phase::Active);
+    assert_eq!(
+        status.packages[0].process_id,
+        pid.as_u64().map(|id| id as u32)
+    );
+    assert_eq!(status.packages[0].accepted, 14);
+    assert_eq!(status.packages[0].completed, 14);
+    assert!(within(running.shutdown()).await.unwrap().status().joined);
+    assert!(parent.status().joined);
+    assert!(handle.status().joined);
+    assert!(
+        handle
+            .status()
+            .packages
+            .iter()
+            .all(|package| package.joined)
+    );
+    let journal = events(&lab);
+    assert_eq!(journal.len(), 2);
+    assert!(journal[0].starts_with("start:main:"));
+    assert!(journal[1].starts_with("stop:main:"));
+}
