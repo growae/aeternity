@@ -623,3 +623,6 @@ mod operator_config;
 
 #[path = "application/cpu_selection.rs"]
 mod cpu_selection;
+
+#[path = "application/sync_listener.rs"]
+mod sync_listener;

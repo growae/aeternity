@@ -8,11 +8,11 @@ use std::{
 };
 use tokio::net::{TcpListener, TcpStream};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Status {
     pub active: usize,
     pub acceptors: usize,
-    pub maximum_connections: usize,
+    pub maximum_connections: ae_p2p::registry::limit::Limit,
     pub sleeping: usize,
     pub closed: bool,
 }

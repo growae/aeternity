@@ -122,6 +122,7 @@ pub struct Prepared {
     dry_run: http::DryRunConfig,
     plugins: crate::plugins::Plan,
     plugin_logging: Option<crate::operational_log::Handle>,
+    cpu_logging: Option<crate::operational_log::Handle>,
 }
 impl Prepared {
     pub fn load(
@@ -177,6 +178,11 @@ impl Prepared {
         };
         observer.peer_log = logging.map(|log| log.peer_output());
     }
+    /// Bind diagnostics before launch; no source is constructed or read here.
+    /// Repeated binding replaces this pending binding without nesting factories.
+    pub fn configure_cpu_logging(&mut self, logging: Option<crate::operational_log::Handle>) {
+        self.cpu_logging = logging;
+    }
     pub fn configure_plugin_logging(&mut self, logging: Option<crate::operational_log::Handle>) {
         self.plugin_logging = logging;
     }
@@ -188,7 +194,19 @@ impl Prepared {
             .configure_metrics_output(output)
             .map_err(|error| Error::at("metrics output binding", error))
     }
-    pub fn launch(self) -> Result<Running, Error> {
+    pub fn launch(mut self) -> Result<Running, Error> {
+        if let Some(log) = self.cpu_logging.take() {
+            let feedback = match &mut self.settings {
+                runtime::Settings::Cuckoo(s) | runtime::Settings::OnDemandAutomatic(s) => {
+                    &mut s.config.workers.tx_pool_push
+                }
+                runtime::Settings::OnDemand(s) => &mut s.config.workers.tx_pool_push,
+                runtime::Settings::Hyperchain(s) => &mut s.config.workers.tx_pool_push,
+            };
+            if let Some(cpu) = feedback.as_mut().and_then(|config| config.cpu.as_mut()) {
+                cpu.factory = log.cpu_factory(cpu.factory.clone());
+            }
+        }
         let node = self
             .node
             .launch_with_monitor_publication(

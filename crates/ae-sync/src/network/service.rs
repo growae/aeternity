@@ -242,7 +242,7 @@ impl Service {
             return Ok(());
         }
         if let Some(address) = self.config.listen {
-            let listener = Listener::bind(address, self.config.listener).await?;
+            let listener = Listener::bind(address, self.config.listener.clone()).await?;
             self.current.listening = Some(listener.address()?);
             self.listener = Some(listener);
         }

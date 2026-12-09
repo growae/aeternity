@@ -22,6 +22,9 @@ impl Unavailable {
     }
 }
 impl Source for Unavailable {
+    fn unavailable_reason(&self) -> Option<Reason> {
+        Some(self.reason)
+    }
     fn read(&mut self) -> Result<Reading, ReadError> {
         Ok(Reading::NonList)
     }

@@ -116,3 +116,18 @@ fn unavailable_service_returns_native_nonlist_and_initialization_discards_it() {
         assert_eq!(serde_json::json!(history(&cpu)), row["final_history"]);
     }
 }
+
+#[test]
+fn unavailable_reason_is_explicit_and_does_not_classify_generic_results() {
+    for reason in [Reason::NotStarted, Reason::Disabled] {
+        let mut source = Unavailable::new(reason);
+        assert_eq!(source.unavailable_reason(), Some(reason));
+        assert!(matches!(source.read(), Ok(Reading::NonList)));
+    }
+    let mut nonlist = || Ok(Reading::NonList);
+    assert_eq!(nonlist.unavailable_reason(), None);
+    assert!(matches!(nonlist.read(), Ok(Reading::NonList)));
+    let mut failed = || -> Result<Reading, ReadError> { Err(ReadError::Read) };
+    assert_eq!(failed.unavailable_reason(), None);
+    assert!(matches!(failed.read(), Err(ReadError::Read)));
+}

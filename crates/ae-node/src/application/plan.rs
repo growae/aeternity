@@ -416,6 +416,7 @@ impl Assembly {
             dry_run: options.dry_run,
             plugins,
             plugin_logging: None,
+            cpu_logging: None,
         })
     }
 }

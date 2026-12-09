@@ -145,19 +145,25 @@ impl Snapshot {
                     (
                         "jobs",
                         "samplers" | "sample_interval" | "sample_update_delay"
-                    ) | ("aecore", "config")
-                        | (
-                            "aehttp",
-                            "external"
-                                | "internal"
-                                | "rosetta"
-                                | "rosetta_offline"
-                                | "http"
-                                | "channel"
-                                | "protocol_options"
-                                | "$setup_vars"
-                        )
-                        | ("setup", "vars" | "home" | "data_dir" | "log_dir")
+                    ) | (
+                        "aecore",
+                        "config"
+                            | "sync_port"
+                            | "ext_sync_port"
+                            | "sync_listen_address"
+                            | "sync_acceptors"
+                            | "sync_max_inbound_hard"
+                    ) | (
+                        "aehttp",
+                        "external"
+                            | "internal"
+                            | "rosetta"
+                            | "rosetta_offline"
+                            | "http"
+                            | "channel"
+                            | "protocol_options"
+                            | "$setup_vars"
+                    ) | ("setup", "vars" | "home" | "data_dir" | "log_dir")
                 )
             })
             .collect()

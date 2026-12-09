@@ -60,6 +60,11 @@ pub enum SampleError {
 /// Caller allocations and synchronous read latency are outside sampler bounds.
 pub trait Source: Send + 'static {
     fn read(&mut self) -> Result<Reading, ReadError>;
+    /// Explicit unavailable-service metadata for operational diagnostics.
+    /// A non-list result or read failure alone never declares unavailability.
+    fn unavailable_reason(&self) -> Option<unavailable::Reason> {
+        None
+    }
 }
 impl<F> Source for F
 where

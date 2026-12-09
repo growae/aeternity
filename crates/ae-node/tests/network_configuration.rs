@@ -80,7 +80,7 @@ fn native_network_lookup_precedence_matches_all_schema_valid_cases() {
         let transport = got.transport();
         let peers = got.peers();
         let actual = json!({
-            "listener":{"sync_port":got.listen().port(),"ext_sync_port":got.advertised_port(),"sync_listen_address":got.listen().ip().octets(),"acceptors":listener.acceptors,"max_inbound_hard":listener.maximum_connections},
+            "listener":{"sync_port":got.listen().port(),"ext_sync_port":got.advertised_port(),"sync_listen_address":got.listen().ip().octets(),"acceptors":listener.acceptors,"max_inbound_hard":ae_sync::registry::limit::json(&listener.maximum_connections)},
             "transport":{"connect_timeout":transport.connect_timeout.as_millis(),"first_ping_timeout":transport.first_ping_timeout.as_millis(),"noise_hs_timeout":transport.noise_handshake_timeout.as_millis(),"close_timeout":transport.close_timeout.as_millis(),"gossiped_peers_count":got.ping().share,"max_gossiped_peers_count":32,"ping_connected_peer_percentage":got.ping().connected_percent,"is_node_info_sharing_enabled":got.share_node_info()},
             "peers":{"ping_interval":peers.ping_interval,"unblock_interval":u64::try_from(peers.unblock_interval.as_integer().unwrap()).unwrap(),"max_inbound":ae_sync::registry::limit::json(&peers.maximum_inbound),"max_outbound":ae_sync::registry::limit::json(&peers.maximum_outbound),"max_tcp_probes":ae_sync::registry::limit::json(&peers.maximum_probes),"single_outbound_per_group":peers.single_outbound_per_group,"resolve_max_retries":peers.resolver_retries,"resolve_backoff_times":peers.resolver_backoff,"log_peer_connection_count_interval":got.peer_count_interval().as_millis()},
             "minimum_ping_version":got.minimum_ping(),"pool_sync_interval":got.pool_sync_ms()
@@ -256,3 +256,6 @@ fn native_limit_values_and_getter_precedence_survive_projection() {
         assert_eq!(limit.allows(0), row["user"]["allowed"].as_bool().unwrap());
     }
 }
+
+#[path = "network_configuration/operator.rs"]
+mod operator;

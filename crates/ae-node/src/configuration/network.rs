@@ -189,10 +189,7 @@ impl Network {
                 &read("acceptors", "sync_acceptors", json!(10))?,
                 "acceptors",
             )?,
-            maximum_connections: size(
-                &read("max_inbound_hard", "sync_max_inbound_hard", json!(1000))?,
-                "max_inbound_hard",
-            )?,
+            maximum_connections: r.listener_maximum()?,
         };
         listener.validate().map_err(|_| Error::Range("acceptors"))?;
         let duration = |name, application, fallback| -> Result<Duration, Error> {
@@ -281,7 +278,7 @@ impl Network {
         self.advertised_port
     }
     pub fn listener(&self) -> listener::Config {
-        self.listener
+        self.listener.clone()
     }
     pub fn transport(&self) -> Transport {
         self.transport
@@ -309,7 +306,7 @@ impl Network {
         config.analytics_limits = self.user_limits.clone();
         let network = &mut config.network;
         network.listen = Some(self.listen);
-        network.listener = self.listener;
+        network.listener = self.listener.clone();
         let transport = &mut network.transport;
         transport.connect_timeout = self.transport.connect_timeout;
         transport.first_ping_timeout = self.transport.first_ping_timeout;

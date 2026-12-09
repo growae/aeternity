@@ -3,6 +3,7 @@ use super::*;
 async fn counts(h: &mut network::Handle, active: usize, sleeping: usize) {
     status(h, |s| {
         s.listener
+            .as_ref()
             .is_some_and(|l| l.active == active && l.sleeping == sleeping)
             && s.sockets == active
     })
@@ -16,7 +17,7 @@ async fn ranch_threshold_overshoot_and_sleeper_wakeup_drive_actual_tcp_accepts()
     let mut c = config();
     c.listener = network::listener::Config {
         acceptors: 3,
-        maximum_connections: 2,
+        maximum_connections: 2.into(),
     };
     c.transport.runtime.handshake_timeout = Duration::from_secs(30);
     c.registry.policy.admission_timeout = 30_000;
@@ -54,7 +55,7 @@ async fn zero_threshold_counts_initial_acceptors_and_zero_acceptors_never_start_
         let mut c = config();
         c.listener = network::listener::Config {
             acceptors,
-            maximum_connections: 0,
+            maximum_connections: 0.into(),
         };
         let (mut h, _events, _incoming, task) = start(&node, local, c).await;
         let address = h.status().listening.unwrap();
@@ -80,7 +81,7 @@ async fn noise_failure_and_first_ping_expiry_release_listener_lifetimes() {
         let mut c = config();
         c.listener = network::listener::Config {
             acceptors: 1,
-            maximum_connections: 1,
+            maximum_connections: 1.into(),
         };
         c.transport.runtime.handshake_timeout = Duration::from_millis(500);
         c.transport.first_ping_timeout = Duration::from_millis(500);

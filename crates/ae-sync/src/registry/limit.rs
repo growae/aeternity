@@ -106,6 +106,15 @@ pub fn json(limit: &Limit) -> Value {
                 Err(_) => json!({"binary": b}),
             },
             Native::List(v) => Value::Array(v.iter().map(value).collect()),
+            Native::Improper(v, tail) => {
+                json!({"improper": v.iter().map(value).collect::<Vec<_>>(), "tail": value(tail)})
+            }
+            Native::Bits { bytes, length } => json!({"bits": bytes, "length": length}),
+            Native::ExternalFun {
+                module,
+                function,
+                arity,
+            } => json!({"external_fun": [json!(module), json!(function), json!(arity)]}),
             Native::Tuple(v) => json!({"tuple": v.iter().map(value).collect::<Vec<_>>()}),
             Native::Map(v) => {
                 let object: Option<serde_json::Map<_, _>> = v
@@ -126,19 +135,28 @@ pub fn json(limit: &Limit) -> Value {
 
 // The caller supplies the actual log column: ~p can wrap composite terms.
 pub fn text(limit: &Limit, column: usize) -> Result<String, ae_vm_fate::Error> {
-    fn term(v: &Native) -> Term<'_> {
-        match v {
+    fn term(v: &Native) -> Result<Term<'_>, ae_vm_fate::Error> {
+        Ok(match v {
             Native::Integer(n) => Term::Integer(Cow::Borrowed(n)),
             Native::Float(bits) => Term::FloatBits(*bits),
             Native::Atom(s) => Term::Atom(Cow::Borrowed(s)),
             Native::Binary(b) => Term::Binary(Cow::Borrowed(b)),
-            Native::List(v) => Term::List(v.iter().map(term).collect()),
-            Native::Tuple(v) => Term::Tuple(v.iter().map(term).collect()),
-            Native::Map(v) => Term::Map(v.iter().map(|(k, v)| (term(k), term(v))).collect()),
-        }
+            Native::List(v) => Term::List(v.iter().map(term).collect::<Result<_, _>>()?),
+            Native::Tuple(v) => Term::Tuple(v.iter().map(term).collect::<Result<_, _>>()?),
+            Native::Map(v) => Term::Map(
+                v.iter()
+                    .map(|(k, v)| Ok((term(k)?, term(v)?)))
+                    .collect::<Result<_, ae_vm_fate::Error>>()?,
+            ),
+            // These additive raw listener values are not peer-counter inputs.
+            // The existing diagnostic formatter has no such term variants.
+            Native::Improper(..) | Native::Bits { .. } | Native::ExternalFun { .. } => {
+                return Err(ae_vm_fate::Error::InvalidType);
+            }
+        })
     }
     let (bytes, _) = diagnostic::format(
-        &term(limit.value()),
+        &term(limit.value())?,
         Style::Pretty,
         -1,
         column,

@@ -199,7 +199,7 @@ pub async fn verify(
             }
             let status = generation.network.status();
             let listener = status.listener.unwrap();
-            assert_eq!((listener.acceptors, listener.maximum_connections), (3, 2));
+            assert_eq!((listener.acceptors, listener.maximum_connections), (3, 2.into()));
             assert!(status.listening.unwrap().ip().is_loopback());
             assert_eq!(generation.gossip.status().policy.max_peers, 1);
             services

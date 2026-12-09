@@ -801,3 +801,5 @@ mod sync_events;
 mod peer_counts;
 
 mod history_layout;
+
+mod cpu;

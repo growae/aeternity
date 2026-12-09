@@ -257,7 +257,11 @@ impl Context {
     pub fn application(&self, app: &str, key: &str) -> Result<Option<Value>, Error> {
         self.validate()?;
         let Some(value) = self.applications.get(app).and_then(|m| m.get(key)) else {
-            return Ok(None);
+            return if typed::sync_listener_key(app, key) && key != "sync_max_inbound_hard" {
+                typed::application_path(self, app, &[key])
+            } else {
+                Ok(None)
+            };
         };
         // setup:get_env/2 starts with an empty visited set, unlike recursive
         // $env references. The interpreter adds names at that later boundary.
@@ -432,6 +436,27 @@ impl Resolved<'_> {
             .applications
             .get(app)
             .and_then(|values| values.get(key))
+    }
+    // This consumer keeps typed application values instead of coercing atoms,
+    // lists or arbitrary-size numeric thresholds through JSON or usize.
+    pub(crate) fn listener_maximum(&self) -> Result<ae_p2p::registry::limit::Limit, Error> {
+        let from_json =
+            |value: &Value| ae_sync::registry::limit::from_json(value).map_err(|_| Error::Limit);
+        if let Some(value) = self.get(&["sync", "max_inbound_hard"])? {
+            return from_json(value);
+        }
+        if self
+            .raw_application("aecore", "sync_max_inbound_hard")
+            .is_some()
+        {
+            return from_json(
+                &self
+                    .context
+                    .application("aecore", "sync_max_inbound_hard")?
+                    .ok_or(Error::Lookup)?,
+            );
+        }
+        Ok(typed::listener_maximum(self.context)?.unwrap_or_else(|| 1000.into()))
     }
     pub fn expand_value(&self, application: &str, value: &Value) -> Result<Value, Error> {
         self.context.expand(application, value)

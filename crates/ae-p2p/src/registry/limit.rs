@@ -1,7 +1,7 @@
 use super::Error;
 use num_bigint::BigInt;
 use num_traits::FromPrimitive;
-use std::sync::Arc;
+use std::{cmp::Ordering, sync::Arc};
 
 // Connection policy follows Erlang numeric/term ordering. These representation
 // budgets are service limits; they do not cap the numeric threshold or reserve
@@ -18,6 +18,16 @@ pub enum Value {
     List(Vec<Value>),
     Tuple(Vec<Value>),
     Map(Vec<(Value, Value)>),
+    Improper(Vec<Value>, Box<Value>),
+    Bits {
+        bytes: Vec<u8>,
+        length: usize,
+    },
+    ExternalFun {
+        module: String,
+        function: String,
+        arity: u8,
+    },
 }
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Limit {
@@ -48,6 +58,30 @@ impl Limit {
                 }
                 Value::Atom(s) => s.len(),
                 Value::Binary(b) => b.len(),
+                Value::Bits { bytes, length } => {
+                    if bytes.len() != length.div_ceil(8)
+                        || (!length.is_multiple_of(8)
+                            && bytes
+                                .last()
+                                .is_some_and(|b| b & ((1 << (8 - length % 8)) - 1) != 0))
+                    {
+                        return Err(Error::Configuration);
+                    }
+                    bytes.len()
+                }
+                Value::ExternalFun {
+                    module, function, ..
+                } => module
+                    .len()
+                    .checked_add(function.len())
+                    .ok_or(Error::ResourceLimit)?,
+                Value::Improper(v, tail) => {
+                    for v in v {
+                        check(v, depth + 1, bytes, nodes)?;
+                    }
+                    check(tail, depth + 1, bytes, nodes)?;
+                    0
+                }
                 Value::List(v) | Value::Tuple(v) => {
                     for v in v {
                         check(v, depth + 1, bytes, nodes)?;
@@ -63,7 +97,7 @@ impl Limit {
                 }
             };
             *bytes = bytes
-                .checked_sub(64 + payload)
+                .checked_sub(64usize.checked_add(payload).ok_or(Error::ResourceLimit)?)
                 .ok_or(Error::ResourceLimit)?;
             Ok(())
         }
@@ -93,6 +127,24 @@ impl Limit {
         match self.value() {
             Value::Integer(n) => count < n,
             _ => self.ceiling.as_ref().is_none_or(|n| count < n.as_ref()),
+        }
+    }
+    /// Compare a live integer count with the preserved native threshold.
+    /// No integer is rounded through f64, including counts above 2^53.
+    pub fn compare_count(&self, count: usize) -> Ordering {
+        let count = BigInt::from(count);
+        match self.value() {
+            Value::Integer(n) => count.cmp(n),
+            Value::Float(bits) => {
+                let value = f64::from_bits(*bits);
+                let integer = BigInt::from_f64(value).expect("validated finite float");
+                match count.cmp(&integer) {
+                    Ordering::Equal if value.fract() > 0.0 => Ordering::Less,
+                    Ordering::Equal if value.fract() < 0.0 => Ordering::Greater,
+                    order => order,
+                }
+            }
+            _ => Ordering::Less,
         }
     }
     pub fn as_integer(&self) -> Option<&BigInt> {

@@ -45,6 +45,7 @@ pub(super) fn bind(launch: &Launch, prepared: &mut application::Prepared) -> Res
         prepared.configure_sync_logging(Some(log.clone()));
         prepared.configure_peer_logging(Some(log.clone()));
         prepared.configure_plugin_logging(Some(log.clone()));
+        prepared.configure_cpu_logging(Some(log.clone()));
         prepared.configure_metrics_output(Some(Box::new(log.metrics_output())))?;
     }
     Ok(())

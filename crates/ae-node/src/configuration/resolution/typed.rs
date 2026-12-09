@@ -5,10 +5,23 @@ use crate::configuration::application_input::Term;
 use num_traits::ToPrimitive;
 use std::rc::Rc;
 
+mod listener;
 #[cfg(test)]
 mod tests;
 mod value;
+pub(super) use listener::maximum as listener_maximum;
 
+pub(super) fn sync_listener_key(app: &str, key: &str) -> bool {
+    app == "aecore"
+        && matches!(
+            key,
+            "sync_port"
+                | "ext_sync_port"
+                | "sync_listen_address"
+                | "sync_acceptors"
+                | "sync_max_inbound_hard"
+        )
+}
 pub(super) fn http_path(app: &str, path: &[&str]) -> bool {
     app == "aehttp"
         && matches!(

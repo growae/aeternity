@@ -10,6 +10,7 @@ use std::{
 use tokio::sync::oneshot;
 
 mod calendar;
+mod cpu;
 mod gc;
 mod history;
 pub use history::HistoryLayout;
@@ -261,6 +262,7 @@ enum Queued {
 }
 struct State {
     settings: Settings,
+    next_cpu_owner: Option<u64>,
     // aeu_log changes General and Sync console backends together. Database
     // console and every file retain their configured thresholds.
     console_level: Level,
@@ -306,6 +308,7 @@ impl Owner {
         let shared = Arc::new(Shared {
             state: Mutex::new(State {
                 console_level: settings.level.unwrap_or(Level::Info),
+                next_cpu_owner: Some(1),
                 settings,
                 queue: VecDeque::new(),
                 status: Status {
