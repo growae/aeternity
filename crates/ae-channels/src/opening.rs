@@ -375,6 +375,8 @@ fn id(bytes: &[u8]) -> Result<[u8; 32], Error> {
 
 #[derive(Debug, Clone)]
 pub struct Config {
+    // Responder attachment allowance. Outgoing handshakes use the saved
+    // connection timeout property, within their enclosing owner's deadline.
     pub connect_timeout: Duration,
     pub connect_retry: ConnectRetry,
     pub accept_timeout: Duration,

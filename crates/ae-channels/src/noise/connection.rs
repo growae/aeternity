@@ -1,10 +1,10 @@
 use super::{Error as NoiseError, Handshake, MAX_PLAINTEXT, MAX_RECORD, Role, Transport};
 use crate::codec::{self, Limits, Message};
-use std::io;
+use std::{io, time::Duration};
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
     net::TcpStream,
-    time::{Instant, timeout_at},
+    time::{Instant, timeout, timeout_at},
 };
 use zeroize::Zeroizing;
 
@@ -82,6 +82,16 @@ impl Connection {
         limits: Limits,
         deadline: Instant,
     ) -> Result<Self, Error> {
+        Self::handshake_with_receive_timeout(socket, role, prologue, limits, None, deadline).await
+    }
+    pub async fn handshake_with_receive_timeout(
+        socket: TcpStream,
+        role: Role,
+        prologue: &[u8],
+        limits: Limits,
+        receive_timeout: Option<Duration>,
+        deadline: Instant,
+    ) -> Result<Self, Error> {
         if Instant::now() >= deadline {
             return Err(Error::Timeout);
         }
@@ -96,7 +106,8 @@ impl Connection {
                     let record = handshake.write(&[])?;
                     write_record(&mut socket, &record).await?;
                 } else {
-                    let record = read_record(&mut socket, MAX_RECORD).await?;
+                    let record =
+                        read_record_with_timeout(&mut socket, MAX_RECORD, receive_timeout).await?;
                     // enoise accepts handshake payloads but its connection discards them.
                     drop(handshake.read(&record)?);
                 }
@@ -171,8 +182,15 @@ impl Connection {
 }
 
 async fn read_record(socket: &mut TcpStream, limit: usize) -> Result<Vec<u8>, Error> {
+    read_record_with_timeout(socket, limit, None).await
+}
+async fn read_record_with_timeout(
+    socket: &mut TcpStream,
+    limit: usize,
+    receive_timeout: Option<Duration>,
+) -> Result<Vec<u8>, Error> {
     let mut prefix = [0; 2];
-    socket.read_exact(&mut prefix).await?;
+    read_fully(socket, &mut prefix, receive_timeout).await?;
     let len = usize::from(u16::from_be_bytes(prefix));
     if len < 16 {
         return Err(NoiseError::InvalidRecord.into());
@@ -181,8 +199,28 @@ async fn read_record(socket: &mut TcpStream, limit: usize) -> Result<Vec<u8>, Er
         return Err(NoiseError::ResourceLimit.into());
     }
     let mut out = vec![0; len];
-    socket.read_exact(&mut out).await?;
+    read_fully(socket, &mut out, receive_timeout).await?;
     Ok(out)
+}
+async fn read_fully(
+    socket: &mut TcpStream,
+    mut remaining: &mut [u8],
+    receive_timeout: Option<Duration>,
+) -> Result<(), Error> {
+    while !remaining.is_empty() {
+        // Reset after every received chunk, as enoise:gen_tcp_rcv_msg does.
+        // Keeping this inside the caller's deadline also bounds infinity.
+        let read = socket.read(remaining);
+        let received = match receive_timeout {
+            Some(wait) => timeout(wait, read).await.map_err(|_| Error::Timeout)??,
+            None => read.await?,
+        };
+        if received == 0 {
+            return Err(io::Error::from(io::ErrorKind::UnexpectedEof).into());
+        }
+        remaining = &mut remaining[received..];
+    }
+    Ok(())
 }
 async fn write_record(socket: &mut TcpStream, record: &[u8]) -> Result<(), Error> {
     if !(16..=MAX_RECORD).contains(&record.len()) {

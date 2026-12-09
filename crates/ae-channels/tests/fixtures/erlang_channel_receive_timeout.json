@@ -1,0 +1,171 @@
+{
+  "cases": [
+    {
+      "case_name": "default",
+      "chunk_bytes": 50,
+      "delay_ms": 120,
+      "options": {
+        "list": []
+      },
+      "result": "connected"
+    },
+    {
+      "case_name": "infinity",
+      "chunk_bytes": 50,
+      "delay_ms": 120,
+      "options": {
+        "list": [
+          {
+            "tuple": [
+              {
+                "atom": "timeout"
+              },
+              {
+                "atom": "infinity"
+              }
+            ]
+          }
+        ]
+      },
+      "result": "connected"
+    },
+    {
+      "case_name": "finite_ready",
+      "chunk_bytes": 50,
+      "delay_ms": 25,
+      "options": {
+        "list": [
+          {
+            "tuple": [
+              {
+                "atom": "timeout"
+              },
+              {
+                "integer": "100"
+              }
+            ]
+          }
+        ]
+      },
+      "result": "connected"
+    },
+    {
+      "case_name": "progress_resets_timeout",
+      "chunk_bytes": 10,
+      "delay_ms": 40,
+      "options": {
+        "list": [
+          {
+            "tuple": [
+              {
+                "atom": "timeout"
+              },
+              {
+                "integer": "100"
+              }
+            ]
+          }
+        ]
+      },
+      "result": "connected"
+    },
+    {
+      "case_name": "finite_idle",
+      "chunk_bytes": 50,
+      "delay_ms": 120,
+      "options": {
+        "list": [
+          {
+            "tuple": [
+              {
+                "atom": "timeout"
+              },
+              {
+                "integer": "40"
+              }
+            ]
+          }
+        ]
+      },
+      "result": "timeout"
+    },
+    {
+      "case_name": "first_finite_wins",
+      "chunk_bytes": 50,
+      "delay_ms": 120,
+      "options": {
+        "list": [
+          {
+            "tuple": [
+              {
+                "atom": "timeout"
+              },
+              {
+                "integer": "40"
+              }
+            ]
+          },
+          {
+            "tuple": [
+              {
+                "atom": "timeout"
+              },
+              {
+                "integer": "1000"
+              }
+            ]
+          }
+        ]
+      },
+      "result": "timeout"
+    },
+    {
+      "case_name": "first_infinity_wins",
+      "chunk_bytes": 50,
+      "delay_ms": 120,
+      "options": {
+        "list": [
+          {
+            "tuple": [
+              {
+                "atom": "timeout"
+              },
+              {
+                "atom": "infinity"
+              }
+            ]
+          },
+          {
+            "tuple": [
+              {
+                "atom": "timeout"
+              },
+              {
+                "integer": "40"
+              }
+            ]
+          }
+        ]
+      },
+      "result": "connected"
+    }
+  ],
+  "receive_values": [
+    {
+      "result": "completed",
+      "value": "0"
+    },
+    {
+      "result": "waiting",
+      "value": "4294967295"
+    },
+    {
+      "result": "invalid",
+      "value": "4294967296"
+    },
+    {
+      "result": "invalid",
+      "value": "18446744073709551615"
+    }
+  ]
+}

@@ -26,6 +26,7 @@ pub(super) enum Case {
     Pair,
     DelayedPeer,
     CachedPrologue,
+    CachedTimeout,
     Stopped,
     Gap,
     BadAck,
@@ -105,6 +106,28 @@ pub(super) async fn run(
             .await
             .unwrap();
     }
+    if matches!(case, Case::CachedTimeout) {
+        use ae_channels::options::{Cached, Value, term_map};
+        let fetched = a.channel.cache().fetch(deadline()).await.unwrap();
+        let mut saved = Cached::from_cache(&fetched.options).unwrap();
+        let Some(Value::List(properties)) = &mut saved.connection.noise else {
+            panic!()
+        };
+        properties.extend([
+            Value::Tuple(vec![Value::atom("timeout"), Value::integer(40)]),
+            Value::Tuple(vec![Value::atom("timeout"), Value::integer(1000)]),
+        ]);
+        let mut options = fetched.options;
+        options.insert(
+            "connection".into(),
+            term_map(&saved.connection.terms()).encode().unwrap(),
+        );
+        a.channel
+            .cache()
+            .update_options_if_current(fetched.state, options, deadline())
+            .await
+            .unwrap();
+    }
     if let Case::Owned(which) = case {
         let blocker = if matches!(which, owned::Case::Duplicate) {
             let id = handle
@@ -128,16 +151,11 @@ pub(super) async fn run(
     let (b, mut bc) = recovered(handle, ids[1], old.clone()).await;
     let raw = a.restored.state.latest_signed().unwrap().1.encode();
     let before = a.restored.state.serialize(Default::default()).unwrap();
-    if matches!(case, Case::DelayedPeer | Case::CachedPrologue) {
-        retry::run(
-            handle,
-            network,
-            binding,
-            (a, b, ac, bc),
-            old,
-            matches!(case, Case::CachedPrologue),
-        )
-        .await;
+    if matches!(
+        case,
+        Case::DelayedPeer | Case::CachedPrologue | Case::CachedTimeout
+    ) {
+        retry::run(handle, network, binding, (a, b, ac, bc), old, case).await;
         return;
     }
     let mut gap = vec![];

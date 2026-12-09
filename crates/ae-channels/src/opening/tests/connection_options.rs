@@ -1,7 +1,7 @@
 use super::*;
 use crate::options::{Connection as Options, Value};
 
-fn term(row: &J) -> Value {
+pub(super) fn term(row: &J) -> Value {
     if let Some(atom) = row["atom"].as_str() {
         Value::atom(atom)
     } else if let Some(integer) = row["integer"].as_str() {

@@ -40,6 +40,9 @@ pub(super) async fn connect(
         crate::options::Error::Capacity => Error::Capacity,
         _ => Error::Configuration,
     })?;
+    let receive_timeout = options
+        .outgoing_receive_timeout()
+        .map_err(|_| Error::Configuration)?;
     retry(config.connect_retry, deadline, || async {
         // Resolve the retained address again on each attempt, as gen_tcp does.
         let socket = timeout_at(
@@ -49,14 +52,16 @@ pub(super) async fn connect(
         .await
         .map_err(|_| Error::Timeout)?
         .map_err(Error::Io)?;
-        // Each handshake receives its own configured allowance, within the
-        // caller's deadline. A failed attempt drops its socket before backoff.
-        Connection::handshake(
+        // Native timeout applies to each receive, not the whole handshake.
+        // The owner deadline still bounds every attempt, including infinity.
+        // A failed attempt drops its socket before the next retry's backoff.
+        Connection::handshake_with_receive_timeout(
             socket,
             noise::Role::Initiator,
             prologue,
             config.codec,
-            until(config.connect_timeout, deadline),
+            receive_timeout,
+            deadline,
         )
         .await
         .map_err(Error::Connection)
