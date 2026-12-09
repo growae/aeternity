@@ -5,6 +5,9 @@ use ae_tx::{
     TransactionLeaf,
 };
 use ae_types::{Id, IdTag};
+#[path = "oracles/lifecycle.rs"]
+mod lifecycle;
+
 fn signed(
     open: &configured::Open,
     nonce: u64,
