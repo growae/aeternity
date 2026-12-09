@@ -15,6 +15,7 @@ use tokio::{
     time::timeout,
 };
 mod redirect;
+mod retry;
 
 trait Stream: AsyncRead + AsyncWrite + Unpin + Send {}
 impl<T: AsyncRead + AsyncWrite + Unpin + Send> Stream for T {}
@@ -184,11 +185,15 @@ impl Transport {
                 Err(_) => return Ok(None),
             }
         }
-        match http::read(
+        match http::read_with_policy(
             &mut stream,
             &http::Limits {
                 header_bytes: self.config.maximum_header_bytes,
                 body_bytes: remaining_body,
+            },
+            http::ReadPolicy {
+                native_retry_after: true,
+                ..Default::default()
             },
         )
         .await
@@ -220,7 +225,8 @@ impl Transport {
             let mut body = body;
             let authorization = body.is_some();
             let mut remaining = self.config.maximum_body_bytes;
-            for follows in 0..=5 {
+            let mut follows = 0;
+            loop {
                 let Some(reply) = self
                     .exchange(node, &target, body, authorization, remaining)
                     .await?
@@ -230,6 +236,17 @@ impl Transport {
                 remaining = remaining
                     .checked_sub(reply.response.body.len())
                     .ok_or(Error::ResourceLimit)?;
+                if reply.response.status == 503 {
+                    let delay = match retry::delay(reply.retry_after.as_deref()) {
+                        Ok(Some(delay)) => delay,
+                        Ok(None) => return Ok(Some(reply.response)),
+                        Err(()) => return Ok(None),
+                    };
+                    // Native retries have no fixed count. The existing request
+                    // deadline, response budget and owner cancellation remain.
+                    tokio::time::sleep(delay).await;
+                    continue;
+                }
                 // OTP uses redircount > HTTP_MAX_REDIRECTS (4): the sixth
                 // response, or a response without Location, stays transparent.
                 if follows == 5 || !redirect::followed(reply.response.status) {
@@ -244,11 +261,11 @@ impl Transport {
                     return Ok(None);
                 };
                 target = next;
+                follows += 1;
                 if matches!(reply.response.status, 301..=303) {
                     body = None;
                 }
             }
-            unreachable!("bounded redirect chain")
         })
         .await
         {

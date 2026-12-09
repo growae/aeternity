@@ -526,3 +526,6 @@ fn tls_verifies_configured_trust_and_parent_hostname() {
 
 #[path = "parent_blocks/redirects.rs"]
 mod redirects;
+
+#[path = "parent_blocks/retry.rs"]
+mod retry;

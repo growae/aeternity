@@ -1,3 +1,5 @@
+mod retry_after;
+
 use std::{future::poll_fn, pin::Pin};
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 #[derive(Debug, Clone, Copy)]
@@ -39,6 +41,7 @@ pub struct ReadPolicy {
     pub ignore_surplus: bool,
     pub interim_responses: usize,
     pub retry_after: bool,
+    pub native_retry_after: bool,
 }
 pub async fn write<S: AsyncWrite + Unpin>(stream: &mut S, mut bytes: &[u8]) -> Result<(), Error> {
     while !bytes.is_empty() {
@@ -282,7 +285,9 @@ pub async fn read_with_policy<S: AsyncRead + Unpin>(
                     end,
                     framing,
                     response_field(&raw[..end], "Location")?,
-                    if policy.retry_after {
+                    if policy.native_retry_after && status == 503 {
+                        retry_after::native(&raw[..end])?
+                    } else if policy.retry_after {
                         response_field(&raw[..end], "Retry-After")?
                     } else {
                         None

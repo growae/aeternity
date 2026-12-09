@@ -350,3 +350,6 @@ fn response_storage_failure_preserves_unknown_and_recovery_does_not_repost() {
 }
 #[path = "durable/recovery.rs"]
 mod recovery;
+
+#[path = "durable/retry.rs"]
+mod retry;

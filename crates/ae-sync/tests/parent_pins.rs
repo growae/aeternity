@@ -408,3 +408,6 @@ fn tls_checks_parent_identity_and_uses_explicit_trust() {
         server.join().unwrap();
     }
 }
+
+#[path = "parent_pins/retry.rs"]
+mod retry;
