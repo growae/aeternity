@@ -100,6 +100,18 @@ impl Transition {
             state.quota.clone()
         };
         let configuration = quota::reflect(configuration, &context, &quota)?;
+        let height = if before_file.height != after_file.height {
+            Arc::new(after_file.height.clone())
+        } else {
+            state.height.clone()
+        };
+        let configuration = height::reflect(configuration, &context, &height)?;
+        let interval = if before_file.interval != after_file.interval {
+            Arc::new(after_file.interval.clone())
+        } else {
+            state.interval.clone()
+        };
+        let configuration = interval::reflect(configuration, &context, &interval)?;
         let peers = peers::file_changes(before_file.peers, after_file.peers, &state.peers);
         let configuration = peers::reflect(configuration, &context, &peers)?;
         let connection = crate::configuration::network::connection::Policy::file_changes(
@@ -142,6 +154,8 @@ impl Transition {
         state.pool = Arc::new(pool);
         state.gossip = gossip;
         state.quota = quota;
+        state.height = height;
+        state.interval = interval;
         state.peers = peers;
         state.connection = connection;
         state.monitoring = Arc::new(monitoring);
@@ -187,6 +201,8 @@ impl Transition {
             let pool = pool::project(&configuration, context)?;
             let gossip = gossip::project(&configuration, context)?;
             let quota = quota::project(&configuration, context)?;
+            let height = height::project(&configuration, context)?;
+            let interval = interval::project(&configuration, context)?;
             let peers = peers::project(&configuration, context)?;
             let connection = connection::project(&configuration, context)?;
             let monitoring = monitor::project(&configuration, context)?;
@@ -195,6 +211,8 @@ impl Transition {
             state.pool = pool;
             state.gossip = gossip;
             state.quota = quota;
+            state.height = height;
+            state.interval = interval;
             state.peers = peers;
             state.connection = connection;
             state.monitoring = monitoring;

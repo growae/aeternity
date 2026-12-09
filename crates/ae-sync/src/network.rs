@@ -33,6 +33,7 @@ pub struct Config {
     pub transport: transport::Settings,
     pub connection_policy: Option<ae_p2p::connection_policy::Reader>,
     pub pool: pool::Config,
+    pub pool_interval: Option<pool::interval::Reader>,
 }
 impl Default for Config {
     fn default() -> Self {
@@ -59,6 +60,7 @@ impl Default for Config {
                 },
                 ..Default::default()
             },
+            pool_interval: None,
             pool: pool::Config {
                 peers: 512,
                 ..Default::default()
@@ -612,7 +614,8 @@ pub(crate) async fn create_bound_admissions(
     )?;
     let database = Arc::downgrade(&db);
     let instrumentation = db.instrumentation().clone();
-    let (peers, incoming, pool_service) = pool::create_bound(db, admission, config.pool)?;
+    let (peers, incoming, pool_service) =
+        pool::create_bound_with_interval(db, admission, config.pool, config.pool_interval.clone())?;
     let pool_service = match received {
         Some(regulator) => pool_service.with_received(regulator)?,
         None => pool_service,

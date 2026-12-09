@@ -21,6 +21,7 @@ enum Material {
 }
 fn preliminary(error: PreparationError) -> Error {
     match error {
+        PreparationError::Gossip(gossip::Error::HeightPolicy(e)) => Error::GossipHeight(e),
         PreparationError::Gossip(e) => Error::Gossip(e),
         PreparationError::Repository(e) => Error::Storage(e),
     }
@@ -63,6 +64,7 @@ fn prepare(
     height: Option<u64>,
     limits: message::Limits,
     settings: Settings,
+    source: Option<&gossip::height::Binding>,
 ) -> Result<Material, Error> {
     if held.received.generation != *client.generation() {
         return Err(Error::Stale);
@@ -83,7 +85,8 @@ fn prepare(
         if !gossip::allows_height(light.header.common().height, height) {
             return Ok(Material::Ignore(Ignored::Height));
         }
-        if gossip::precheck_stored(stored.chain(), &light.header, settings).map_err(preliminary)?
+        if gossip::precheck_stored_with_height(stored.chain(), &light.header, settings, source)
+            .map_err(preliminary)?
             == Precheck::Known
         {
             return Ok(Material::Ignore(Ignored::Known));
@@ -236,6 +239,7 @@ async fn receive<O: MapOrder + Send + Sync + 'static>(
                     height,
                     worker.config.messages,
                     settings,
+                    worker.importer.context.config.gossip_height.as_ref(),
                 )?;
                 Ok((held, material))
             },
@@ -313,5 +317,30 @@ pub(super) async fn run<O: MapOrder + Send + Sync + 'static>(
         peer,
         generation,
         result,
+    }
+}
+
+#[cfg(test)]
+mod height_tests {
+    use super::*;
+    #[test]
+    fn local_height_read_failure_is_not_an_invalid_remote_block() {
+        let error = preliminary(PreparationError::Gossip(gossip::Error::HeightPolicy(
+            gossip::height::ReadError::Arithmetic,
+        )));
+        assert!(matches!(
+            error,
+            Error::GossipHeight(gossip::height::ReadError::Arithmetic)
+        ));
+        assert!(!invalid(&error));
+        assert!(!invalid(&Error::Import(chain::Failure {
+            progress: None,
+            error: chain::Error::GossipHeight(gossip::height::ReadError::Unavailable)
+        })));
+        assert!(invalid(&Error::Gossip(gossip::Error::TooOld)));
+        assert!(invalid(&Error::Import(chain::Failure {
+            progress: None,
+            error: chain::Error::Policy { height: 1, top: 10 }
+        })));
     }
 }

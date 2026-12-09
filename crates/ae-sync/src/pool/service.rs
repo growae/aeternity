@@ -5,6 +5,7 @@ pub struct Service {
     db: Arc<Database>,
     admission: crate::bindings::Admission,
     config: Config,
+    interval: Option<interval::Reader>,
     commands: mpsc::Receiver<Command>,
     forwarded: mpsc::Sender<Forwarded>,
     stopped: watch::Receiver<bool>,
@@ -28,21 +29,27 @@ impl Service {
         db: Arc<Database>,
         admission: crate::bindings::Admission,
         config: Config,
+        interval: Option<interval::Reader>,
         blocking: blocking::Pool,
         commands: mpsc::Receiver<Command>,
         forwarded: mpsc::Sender<Forwarded>,
         stopped: watch::Receiver<bool>,
         status: watch::Sender<Status>,
     ) -> Self {
+        let current = Status {
+            interval_source: interval.is_some(),
+            ..Status::default()
+        };
         Self {
             db,
             admission,
             config,
+            interval,
             commands,
             forwarded,
             stopped,
             status,
-            current: Status::default(),
+            current,
             peers: Connections::new(),
             next_id: 1,
             manager: session::Manager::new(config.session),
@@ -74,7 +81,10 @@ impl Service {
         Ok(self)
     }
     pub async fn run(mut self) -> Status {
-        self.run_inner().await;
+        if let Err(error) = self.run_inner().await {
+            self.current.interval_failure = Some(error);
+            self.current.counts.failures = self.current.counts.failures.saturating_add(1);
+        }
         self.commands.close();
         while let Ok(command) = self.commands.try_recv() {
             drop(command);
@@ -98,12 +108,12 @@ impl Service {
         self.refresh();
         self.current.clone()
     }
-    async fn run_inner(&mut self) {
+    async fn run_inner(&mut self) -> Result<(), interval::ReadError> {
         loop {
             if *self.stopped.borrow() {
                 break;
             }
-            self.expire();
+            self.expire()?;
             self.refresh();
             let deadline = self.deadline();
             tokio::select! {
@@ -120,15 +130,16 @@ impl Service {
                     }
                 } => (),
                 command = self.commands.recv() => match command {
-                    Some(command) => self.command(command),
+                    Some(command) => self.command(command)?,
                     None => break,
                 },
-                event = self.peers.next() => self.peer(event),
-                (key, result) = self.tasks.next() => self.finished(key, result),
+                event = self.peers.next() => self.peer(event)?,
+                (key, result) = self.tasks.next() => self.finished(key, result)?,
             }
         }
+        Ok(())
     }
-    fn command(&mut self, command: Command) {
+    fn command(&mut self, command: Command) -> Result<(), interval::ReadError> {
         match command {
             Command::Peers(reply) => {
                 let _ = reply.send(Ok(self.peers.clients()));
@@ -142,7 +153,7 @@ impl Service {
             } => {
                 let Some(next) = self.next_id.checked_add(1) else {
                     let _ = reply.send(Err(Error::IdExhausted));
-                    return;
+                    return Ok(());
                 };
                 let id = self.next_id;
                 self.next_id = next;
@@ -150,7 +161,7 @@ impl Service {
                 self.peers.add(id, *connection, permit, admitted);
                 if initiate {
                     let effects = self.manager.connect(Hash256(peer.0), id);
-                    self.effects(effects);
+                    self.effects(effects)?;
                 }
                 let _ = reply.send(Ok(id));
             }
@@ -161,13 +172,14 @@ impl Service {
                 if let Some(entry) = self.peers.current(peer) {
                     let effects = self.manager.connect(Hash256(peer.0), entry.id);
                     let started = !effects.is_empty();
-                    self.effects(effects);
+                    self.effects(effects)?;
                     let _ = reply.send(Ok(started));
                 } else {
                     let _ = reply.send(Err(Error::NoPeer));
                 }
             }
         }
+        Ok(())
     }
     fn deadline(&self) -> Option<Instant> {
         self.actions
@@ -177,7 +189,7 @@ impl Service {
             .chain(self.cooldown.as_ref().map(|(_, d)| *d))
             .min()
     }
-    fn expire(&mut self) {
+    fn expire(&mut self) -> Result<(), interval::ReadError> {
         let now = Instant::now();
         let expired: Vec<_> = self
             .actions
@@ -187,7 +199,7 @@ impl Service {
             .collect();
         for token in expired {
             let transition = self.manager.timeout(&token);
-            self.transition(transition);
+            self.transition(transition)?;
         }
         let incoming: Vec<_> = self
             .incoming
@@ -208,15 +220,16 @@ impl Service {
             let (token, _) = self.cooldown.take().unwrap();
             self.manager.resync(&token);
         }
+        Ok(())
     }
-    fn transition(&mut self, transition: session::Transition) {
+    fn transition(&mut self, transition: session::Transition) -> Result<(), interval::ReadError> {
         if let Some(failure) = transition.failure {
             self.current.counts.failures = self.current.counts.failures.saturating_add(1);
             self.current.last_failure = Some(failure);
         }
-        self.effects(transition.effects);
+        self.effects(transition.effects)
     }
-    fn effects(&mut self, effects: Vec<session::Effect>) {
+    fn effects(&mut self, effects: Vec<session::Effect>) -> Result<(), interval::ReadError> {
         let mut queue: VecDeque<_> = effects.into();
         while let Some(effect) = queue.pop_front() {
             match effect {
@@ -229,6 +242,16 @@ impl Service {
                     self.actions.retain(|a| a.action.token != token);
                 }
                 session::Effect::Resync { token, delay_ms } => {
+                    if let Some(source) = &self.interval {
+                        // Earlier effects already canceled the action and removed
+                        // its watch. Select once; an installed timer keeps this value.
+                        self.current.counts.interval_reads =
+                            self.current.counts.interval_reads.saturating_add(1);
+                        let selected = source.read()?;
+                        let deadline = selected.deadline(Instant::now())?;
+                        self.cooldown = Some((token, deadline));
+                        continue;
+                    }
                     if let Some(deadline) =
                         Instant::now().checked_add(Duration::from_millis(delay_ms))
                     {
@@ -267,6 +290,7 @@ impl Service {
                 }
             }
         }
+        Ok(())
     }
     fn start(&mut self, action: session::Action) {
         let key = Key::Action(action.token.clone());
@@ -339,7 +363,7 @@ impl Service {
             self.insert_action(key, async move { Done::Action(Outcome::reply(result)) });
         }
     }
-    fn finished(&mut self, key: Key, result: Done) {
+    fn finished(&mut self, key: Key, result: Done) -> Result<(), interval::ReadError> {
         if let Key::Action(token) = &key
             && self
                 .actions
@@ -347,8 +371,8 @@ impl Service {
                 .any(|a| a.action.token == *token && a.deadline <= Instant::now())
         {
             let transition = self.manager.timeout(token);
-            self.transition(transition);
-            return;
+            self.transition(transition)?;
+            return Ok(());
         }
         match (key, result) {
             (Key::Action(token), Done::Wake(action)) => {
@@ -358,7 +382,7 @@ impl Service {
             }
             (Key::Action(token), Done::Action(outcome)) => {
                 let Some(index) = self.actions.iter().position(|a| a.action.token == token) else {
-                    return;
+                    return Ok(());
                 };
                 self.actions.swap_remove(index);
                 self.current.counts.fetched = self
@@ -378,7 +402,7 @@ impl Service {
                     .saturating_add(outcome.rejected as u64);
                 let finishing = matches!(self.manager.local(),session::Local::Active(s)if s.pending().is_some_and(|a|matches!(*a.work,session::Work::Finish(true))));
                 let transition = self.manager.complete(&token, outcome.reply);
-                self.transition(transition);
+                self.transition(transition)?;
                 if finishing && matches!(self.manager.local(), session::Local::Cooldown(_)) {
                     self.current.counts.completed = self.current.counts.completed.saturating_add(1);
                 }
@@ -392,8 +416,9 @@ impl Service {
             }
             _ => unreachable!("typed task/result pair"),
         }
+        Ok(())
     }
-    fn peer(&mut self, event: PeerEvent) {
+    fn peer(&mut self, event: PeerEvent) -> Result<(), interval::ReadError> {
         match event {
             PeerEvent::Down { id, peer } => {
                 self.current.counts.connections_closed =
@@ -409,7 +434,7 @@ impl Service {
                     .collect();
                 for monitor in watches {
                     let effects = self.manager.connection_down(&monitor, replacement);
-                    self.effects(effects);
+                    self.effects(effects)?;
                 }
             }
             PeerEvent::Message { id, peer, event } => {
@@ -418,7 +443,7 @@ impl Service {
                     .get(id)
                     .filter(|e| !e.connection.client.is_closed() && e.connection.peer() == peer)
                 else {
-                    return;
+                    return Ok(());
                 };
                 let generation = match &event {
                     net::Event::Message(m) => &m.generation,
@@ -426,7 +451,7 @@ impl Service {
                 };
                 if generation != entry.connection.client.generation() {
                     self.peers.close(id);
-                    return;
+                    return Ok(());
                 }
                 let client = entry.connection.client.clone();
                 if let net::Event::Message(received) = event {
@@ -434,8 +459,8 @@ impl Service {
                         received.message().kind(),
                         Kind::PoolInit | Kind::PoolUnfold | Kind::PoolGet | Kind::PoolFinish
                     ) {
-                        self.request(id, peer, received);
-                        return;
+                        self.request(id, peer, received)?;
+                        return Ok(());
                     }
                     if self
                         .forwarded
@@ -461,14 +486,20 @@ impl Service {
                 }
             }
         }
+        Ok(())
     }
-    fn request(&mut self, id: u64, peer: PeerPublicKey, received: net::Received) {
+    fn request(
+        &mut self,
+        id: u64,
+        peer: PeerPublicKey,
+        received: net::Received,
+    ) -> Result<(), interval::ReadError> {
         if self.tasks.len() >= self.config.operations {
             self.peers.close(id);
-            return;
+            return Ok(());
         }
         let Some(entry) = self.peers.get(id) else {
-            return;
+            return Ok(());
         };
         let client = entry.connection.client.clone();
         let key = Hash256(peer.0);
@@ -476,7 +507,7 @@ impl Service {
         let response = match kind {
             Kind::PoolInit => match self.manager.accept(key, id) {
                 Ok(effects) => {
-                    self.effects(effects);
+                    self.effects(effects)?;
                     wire::Reply::Init.into_response(self.config.messages)
                 }
                 Err(error) => Message::response_error(
@@ -490,10 +521,10 @@ impl Service {
                     wire::Request::from_message(received.message())
                 else {
                     self.peers.close(id);
-                    return;
+                    return Ok(());
                 };
                 let effects = self.manager.finish_remote(key);
-                self.effects(effects);
+                self.effects(effects)?;
                 wire::Reply::Finished(done).into_response(self.config.messages)
             }
             Kind::PoolGet | Kind::PoolUnfold => {
@@ -519,7 +550,7 @@ impl Service {
                         self.respond(id, async move {
                             operations::serve(received, tree, db, client, jobs, config).await
                         });
-                        return;
+                        return Ok(());
                     }
                     Err(error) => Message::response_error(
                         if kind == Kind::PoolGet {
@@ -541,6 +572,7 @@ impl Service {
             }
             Err(_) => self.peers.close(id),
         }
+        Ok(())
     }
     fn respond(
         &mut self,
@@ -595,3 +627,6 @@ impl Drop for Service {
         self.blocking.stop();
     }
 }
+
+#[cfg(test)]
+mod interval_tests;

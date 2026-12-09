@@ -562,3 +562,9 @@ mod operator;
 
 #[path = "pool_configuration/gossip_quota.rs"]
 mod gossip_quota;
+
+#[path = "pool_configuration/gossip_height.rs"]
+mod gossip_height;
+
+#[path = "pool_configuration/interval.rs"]
+mod interval;

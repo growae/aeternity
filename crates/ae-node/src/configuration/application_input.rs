@@ -175,6 +175,8 @@ impl Snapshot {
                             | "peer_pool"
                             | "cache_size"
                             | "sync_max_gossip"
+                            | "gossip_allowed_height_from_top"
+                            | "mempool_sync_interval"
                             | "blocked_peers"
                             | "mainnet_peers"
                             | "testnet_peers"

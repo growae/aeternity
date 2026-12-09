@@ -685,3 +685,6 @@ async fn fetched_received_transaction_waits_on_injected_queue_and_reopens_durabl
         vec![good.hash()]
     );
 }
+
+#[path = "pool_runtime/interval.rs"]
+mod interval;

@@ -5,8 +5,9 @@ use ae_codec::headers::{Header, KeyHeader, MicroHeader};
 use ae_tx::{SignedTransaction, Transaction};
 use ae_types::{AccountPublicKey, Signature};
 
+pub mod height;
 mod stored;
-pub use stored::{PreparationError, Settings, precheck_stored};
+pub use stored::{PreparationError, Settings, precheck_stored, precheck_stored_with_height};
 
 type Signed = SignedTransaction<Transaction>;
 
@@ -31,6 +32,7 @@ pub enum Error {
     Future,
     Orphan,
     TooOld,
+    HeightPolicy(height::ReadError),
     Height,
     PreviousKeyHash,
     Signature,
@@ -55,6 +57,13 @@ pub struct Environment<'a> {
     pub hyperchain: bool,
 }
 pub fn precheck(header: &Header, env: Environment<'_>) -> Result<Precheck, Error> {
+    precheck_with_height(header, env, None)
+}
+pub fn precheck_with_height(
+    header: &Header,
+    env: Environment<'_>,
+    source: Option<&height::Binding>,
+) -> Result<Precheck, Error> {
     header.hash()?;
     if env.known {
         return Ok(Precheck::Known);
@@ -86,11 +95,16 @@ pub fn precheck(header: &Header, env: Environment<'_>) -> Result<Precheck, Error
     if !env.connected {
         return Err(Error::Orphan);
     }
-    if env
-        .top_height
-        .is_some_and(|top| m.common.height < top.saturating_sub(env.gossip_depth))
-    {
-        return Err(Error::TooOld);
+    if let Some(top) = env.top_height {
+        let allowed = match source {
+            Some(source) => source
+                .allows(m.common.height, top)
+                .map_err(Error::HeightPolicy)?,
+            None => m.common.height >= top.saturating_sub(env.gossip_depth),
+        };
+        if !allowed {
+            return Err(Error::TooOld);
+        }
     }
     let previous = env.previous.ok_or(Error::Orphan)?;
     let expected = u128::from(previous.common().height)

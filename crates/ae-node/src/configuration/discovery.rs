@@ -6,6 +6,7 @@ use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 
 mod captured;
+pub(crate) mod height;
 pub(crate) mod quota;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -173,7 +174,7 @@ pub struct Discovery {
     pool: discovery::Config,
     geometry: BTreeSet<&'static str>,
     maximum_gossip: quota::Policy,
-    gossip_depth: u64,
+    gossip_height: height::Policy,
 }
 impl Discovery {
     pub fn resolve(resolved: &Resolved<'_>) -> Result<Self, Error> {
@@ -182,20 +183,12 @@ impl Discovery {
             None => legacy_pool(resolved)?,
         };
         let maximum_gossip = quota::Policy::resolve(resolved)?;
-        let gossip_depth = integer(
-            &resolved.user_or_application(
-                &["sync", "gossip_allowed_height_from_top"],
-                "aecore",
-                "gossip_allowed_height_from_top",
-                &json!(5),
-            )?,
-            "gossip_allowed_height_from_top",
-        )?;
+        let gossip_height = height::Policy::resolve(resolved)?;
         Ok(Self {
             pool,
             geometry,
             maximum_gossip,
-            gossip_depth,
+            gossip_height,
         })
     }
     pub fn pool(&self) -> &discovery::Config {
@@ -205,8 +198,14 @@ impl Discovery {
     pub fn maximum_gossip(&self) -> Result<usize, Error> {
         self.maximum_gossip.finite()
     }
-    pub fn gossip_depth(&self) -> u64 {
-        self.gossip_depth
+    /// Explicit legacy-width inspection; planning does not evaluate captured input.
+    pub fn gossip_depth(&self) -> Result<u64, Error> {
+        self.gossip_height.finite()
+    }
+    pub fn gossip_height(
+        &self,
+    ) -> Result<ae_chain::gossip::height::Numeric, ae_chain::gossip::height::ReadError> {
+        ae_chain::gossip::height::Source::read(&self.gossip_height)
     }
     pub fn apply(&self, config: &mut connection::Config) -> Result<(), Error> {
         if self
@@ -244,7 +243,12 @@ impl Discovery {
             config.propagation.received_peers = value;
         }
         config.gossip_quota = Some(std::sync::Arc::new(self.maximum_gossip.clone()));
-        config.importer.ledger.policy.gossip_depth = self.gossip_depth;
+        if let Some(depth) = self.gossip_height.legacy() {
+            config.importer.ledger.policy.gossip_depth = depth;
+        }
+        config.importer.gossip_height = Some(ae_chain::gossip::height::Binding::new(
+            std::sync::Arc::new(self.gossip_height.clone()),
+        ));
         Ok(())
     }
 }

@@ -85,7 +85,12 @@ impl<O: MapOrder + Clone + Send + Sync + 'static> Sources<O> {
             ),
             Ledger::Borrowed(importer) => {
                 importer.check_open()?;
-                if importer.gossip_depth() != config.ledger.policy.gossip_depth {
+                if !ae_chain::gossip::height::Binding::same(
+                    importer.gossip_height(),
+                    config.gossip_height.as_ref(),
+                ) || (config.gossip_height.is_none()
+                    && importer.gossip_depth() != config.ledger.policy.gossip_depth)
+                {
                     return Err(chain::Error::Configuration);
                 }
                 Ok(importer.shared())

@@ -99,12 +99,21 @@ struct Live<H> {
 pub struct Owner<O, H> {
     database: Arc<Database>,
     config: Config<O>,
+    gossip_height: Option<ae_chain::gossip::height::Binding>,
     live: Mutex<Live<H>>,
     _lease: Arc<()>,
     pinning: Mutex<Weak<()>>,
 }
 impl<O: MapOrder + Clone, H: Clone> Owner<O, H> {
     pub fn start(database: Arc<Database>, config: Config<O>, host: H) -> Result<Self, repo::Error> {
+        Self::start_with_height(database, config, host, None)
+    }
+    pub fn start_with_height(
+        database: Arc<Database>,
+        config: Config<O>,
+        host: H,
+        gossip_height: Option<ae_chain::gossip::height::Binding>,
+    ) -> Result<Self, repo::Error> {
         config.validate_execution()?;
         let checkpoint = {
             let mut lease = database
@@ -137,6 +146,7 @@ impl<O: MapOrder + Clone, H: Clone> Owner<O, H> {
         Ok(Self {
             database,
             config,
+            gossip_height,
             live: Mutex::new(Live {
                 revision: checkpoint.0.revision,
                 state: checkpoint.0.state,
@@ -364,7 +374,7 @@ impl<O: MapOrder + Clone, H: Clone> Owner<O, H> {
         let mut config = self.config.clone();
         config.limits.policy.origin = origin;
         let update = loop {
-            let prepared = repo::prepare_hyperchain_observed(
+            let prepared = repo::prepare_hyperchain_observed_with_height(
                 &view,
                 block,
                 &config,
@@ -372,6 +382,7 @@ impl<O: MapOrder + Clone, H: Clone> Owner<O, H> {
                 &mut state,
                 &mut host,
                 observation,
+                self.gossip_height.as_ref(),
             );
             check().map_err(Error::Guard)?;
             match prepared {

@@ -149,9 +149,14 @@ impl Service {
     }
     fn pool_finished(&mut self, status: pool::Status) {
         self.pool_run = None;
+        let failure = status
+            .interval_failure
+            .map(pool::Error::Interval)
+            .unwrap_or(pool::Error::Closed);
+        // Keep the joined pool status even if a sibling initiated stop first.
         self.pool_exit = Some(status);
         if !self.stopping {
-            self.fail(Error::Pool(pool::Error::Closed));
+            self.fail(Error::Pool(failure));
         }
     }
     // Drive owned network work while a serialized registry or attachment reply

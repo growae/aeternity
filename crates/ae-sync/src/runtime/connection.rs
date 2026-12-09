@@ -79,6 +79,7 @@ pub struct Failure {
     pub child: Child,
     pub detail: String,
     pub selection: Option<crate::quota::ReadError>,
+    pub interval: Option<crate::pool::interval::ReadError>,
 }
 impl Failure {
     fn selected(child: Child, error: crate::quota::ReadError) -> Self {
@@ -86,10 +87,36 @@ impl Failure {
             child,
             detail: format!("{error:?}"),
             selection: Some(error),
+            interval: None,
         }
+    }
+    fn interval(child: Child, error: crate::pool::interval::ReadError) -> Self {
+        Self {
+            child,
+            detail: format!("{error:?}"),
+            selection: None,
+            interval: Some(error),
+        }
+    }
+    fn callback(&self) -> bool {
+        self.selection.is_some() || self.interval.is_some()
+    }
+    fn dependency(&self) -> bool {
+        self.selection == Some(crate::quota::ReadError::Unavailable)
+            || self.interval == Some(crate::pool::interval::ReadError::Unavailable)
+    }
+    fn callback_priority(&self) -> u8 {
+        u8::from(self.dependency()) * 2 + u8::from(self.interval.is_some())
     }
     fn callback_restart(&self) -> bool {
         matches!(
+            self.interval,
+            Some(
+                crate::pool::interval::ReadError::Value
+                    | crate::pool::interval::ReadError::Expansion
+                    | crate::pool::interval::ReadError::TimerRange
+            )
+        ) || matches!(
             self.selection,
             Some(crate::quota::ReadError::Value | crate::quota::ReadError::Expansion)
         )
@@ -100,6 +127,7 @@ impl Failure {
             child,
             detail: format!("{detail:?}"),
             selection: None,
+            interval: None,
         }
     }
 }
@@ -180,6 +208,8 @@ impl Handle {
 pub struct Service<O, F> {
     #[cfg(test)]
     ready_publication: Option<Arc<std::sync::atomic::AtomicBool>>,
+    #[cfg(test)]
+    prepared_observer: Option<tokio::sync::mpsc::Sender<Generation>>,
     inputs: Sources<O>,
     dependencies: super::workers::Bindings,
     upnp_listener: Option<crate::upnp::ListenerLease>,
@@ -428,6 +458,8 @@ where
         Service {
             #[cfg(test)]
             ready_publication: None,
+            #[cfg(test)]
+            prepared_observer: None,
             inputs,
             dependencies,
             upnp_listener,
@@ -643,6 +675,12 @@ where
                 Ok(mut generation) => {
                     if !self.stopping() {
                         group.launch();
+                        // Test observation only: no wait, readiness publication, or
+                        // authority transfer. The single sender is dropped here.
+                        #[cfg(test)]
+                        if let Some(observer) = self.prepared_observer.take() {
+                            let _ = observer.try_send(generation.clone());
+                        }
                         let mut health = tokio::time::interval(self.config.health_interval);
                         health.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
                         loop {
@@ -714,10 +752,9 @@ where
                 failure = Some(network_failure);
             }
             let callback_restart = failure.as_ref().is_some_and(Failure::callback_restart);
-            let selection_dependency = failure.as_ref().and_then(|error| {
-                (error.selection == Some(crate::quota::ReadError::Unavailable))
-                    .then_some(Error::Dependency(error.child))
-            });
+            let selection_dependency = failure
+                .as_ref()
+                .and_then(|error| error.dependency().then_some(Error::Dependency(error.child)));
             if let Some(error) = failure {
                 self.current.last_failure = Some(error);
             }
@@ -774,3 +811,6 @@ impl<O, F> Drop for Service<O, F> {
 
 #[cfg(test)]
 mod quota_tests;
+
+#[cfg(test)]
+mod interval_tests;

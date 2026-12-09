@@ -50,6 +50,7 @@ pub struct Config {
     pub conflicts: usize,
     pub timeout: Duration,
     pub ledger: ledger::Limits,
+    pub gossip_height: Option<ae_chain::gossip::height::Binding>,
     pub messages: message::Limits,
 }
 impl Default for Config {
@@ -67,6 +68,7 @@ impl Default for Config {
                 },
                 ..Default::default()
             },
+            gossip_height: None,
             messages: Default::default(),
         }
     }
@@ -90,6 +92,7 @@ pub enum Error {
         height: u64,
         top: u64,
     },
+    GossipHeight(ae_chain::gossip::height::ReadError),
     Refused(Vec<u8>),
     Message(message::Error),
     Block(ae_chain::block::Error),
@@ -306,6 +309,10 @@ impl<O: MapOrder + Send + Sync + 'static> Importer<O> {
     }
     pub(crate) fn database(&self) -> &Arc<Database> {
         &self.context.db
+    }
+    /// The retained callback binding; inspecting identity does not read it.
+    pub fn gossip_height(&self) -> Option<&ae_chain::gossip::height::Binding> {
+        self.context.config.gossip_height.as_ref()
     }
     pub(crate) fn gossip_depth(&self) -> u64 {
         self.context.config.ledger.policy.gossip_depth

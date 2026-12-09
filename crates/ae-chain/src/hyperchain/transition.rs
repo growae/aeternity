@@ -1,7 +1,7 @@
 use super::{Error, Outcome, Parent, Rules, validation};
 use crate::{block::Block, execution, key, rewards};
 use ae_codec::headers::{Header, KeyHeader};
-use ae_execution::{Context, transactions::batch};
+use ae_execution::{Context as ExecutionContext, transactions::batch};
 use ae_hyperchain::{
     block as hc,
     chain::{self, Reader},
@@ -22,7 +22,7 @@ pub(super) fn frame<E, A: Clone, C: Clone>(
     gas: &Unsigned,
 ) -> Result<chain::View<A, C>, Error<E, A, C>> {
     let mut v = parent.view.clone();
-    v.context = Context::transaction(
+    v.context = ExecutionContext::transaction(
         height,
         Protocol::try_from(key.common.version).map_err(Error::Protocol)?,
     );
@@ -155,41 +155,79 @@ pub(crate) fn execute_observed<
     rules: &Rules,
     observation: Option<&crate::instrumentation::Insertion>,
 ) -> Result<Outcome<A, C>, Error<H::Error, A, C>> {
-    let mut next = state.clone();
-    let mut staged = host.clone();
-    let result = execute_inner(
-        block,
-        parent,
-        history,
-        reader,
-        &mut next,
-        &mut staged,
-        rules,
-        observation,
-    );
-    if !result.as_ref().is_err_and(|e| e.is_operational::<H>()) {
-        *state = next;
-        *host = staged;
-    }
-    result
+    let checked = validate_context(block, parent, reader, state, host, rules)?;
+    execute_validated(checked, history, state, host, rules, observation)
 }
-#[allow(clippy::too_many_arguments)]
-fn execute_inner<
+
+struct Context<'a, 'p, A, C, O, S> {
+    block: &'a Block,
+    parent: &'a Parent<'p, A, C>,
+    reader: Reader<A, C, O, S>,
+    current: chain::View<A, C>,
+    header: Header,
+    gas: Unsigned,
+}
+// This token owns the exact staged cache/host pair used by contextual
+// validation. The execution suffix cannot be supplied a different pair.
+pub(crate) struct ValidatedContext<'a, 'p, A, C, O, S, H> {
+    context: Context<'a, 'p, A, C, O, S>,
+    state: hc::State,
+    host: H,
+}
+#[allow(clippy::type_complexity)]
+pub(crate) fn validate_context<
+    'a,
+    'p,
     A: NodeWriter + Clone,
     C: NodeWriter + Clone,
     O: MapOrder,
     S: chain::Source<A, C>,
     H: hc::Host,
 >(
-    block: &Block,
-    parent: &Parent<'_, A, C>,
-    history: &rewards::History,
+    block: &'a Block,
+    parent: &'a Parent<'p, A, C>,
     reader: &Reader<A, C, O, S>,
     state: &mut hc::State,
     host: &mut H,
     rules: &Rules,
-    observation: Option<&crate::instrumentation::Insertion>,
-) -> Result<Outcome<A, C>, Error<H::Error, A, C>> {
+) -> Result<
+    ValidatedContext<'a, 'p, A, C, O, chain::source::Pinned<S::Snapshot>, H>,
+    Error<H::Error, A, C>,
+> {
+    let mut next = state.clone();
+    let mut staged = host.clone();
+    match context_inner(block, parent, reader, &mut next, &mut staged, rules) {
+        Ok(context) => Ok(ValidatedContext {
+            context,
+            state: next,
+            host: staged,
+        }),
+        Err(error) => {
+            if !error.is_operational::<H>() {
+                *state = next;
+                *host = staged;
+            }
+            Err(error)
+        }
+    }
+}
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
+fn context_inner<
+    'a,
+    'p,
+    A: NodeWriter + Clone,
+    C: NodeWriter + Clone,
+    O: MapOrder,
+    S: chain::Source<A, C>,
+    H: hc::Host,
+>(
+    block: &'a Block,
+    parent: &'a Parent<'p, A, C>,
+    reader: &Reader<A, C, O, S>,
+    state: &mut hc::State,
+    host: &mut H,
+    rules: &Rules,
+) -> Result<Context<'a, 'p, A, C, O, chain::source::Pinned<S::Snapshot>>, Error<H::Error, A, C>> {
     if parent.view.environment.consensus != Consensus::Pos
         || parent.view.environment.network_id != reader.profile.network.network_id()
         || rules.reward_delay < coinbase::FRAUD_REPORT_DELAY
@@ -219,7 +257,7 @@ fn execute_inner<
         Block::Key(_) => hash,
         Block::Micro(m) => Hash256(m.header.common.previous_key_hash),
     };
-    let mut current = frame(
+    let current = frame(
         parent,
         key,
         h.common().height,
@@ -239,6 +277,66 @@ fn execute_inner<
         )
         .map_err(Error::Micro)?,
     }
+    Ok(Context {
+        block,
+        parent,
+        reader,
+        current,
+        header: h,
+        gas,
+    })
+}
+// Consume the context and its owned pair after the captured admission read.
+// Operational errors discard the complete prefix/suffix; native errors retain
+// the same staged cache/host prefix as the original execute_observed path.
+pub(crate) fn execute_validated<
+    A: NodeWriter + Clone,
+    C: NodeWriter + Clone,
+    O: MapOrder,
+    S: chain::Source<A, C>,
+    H: hc::Host,
+>(
+    checked: ValidatedContext<'_, '_, A, C, O, S, H>,
+    history: &rewards::History,
+    state: &mut hc::State,
+    host: &mut H,
+    rules: &Rules,
+    observation: Option<&crate::instrumentation::Insertion>,
+) -> Result<Outcome<A, C>, Error<H::Error, A, C>> {
+    let ValidatedContext {
+        context,
+        state: mut next,
+        host: mut staged,
+    } = checked;
+    let result = execute_context(context, history, &mut next, &mut staged, rules, observation);
+    if !result.as_ref().is_err_and(|e| e.is_operational::<H>()) {
+        *state = next;
+        *host = staged;
+    }
+    result
+}
+fn execute_context<
+    A: NodeWriter + Clone,
+    C: NodeWriter + Clone,
+    O: MapOrder,
+    S: chain::Source<A, C>,
+    H: hc::Host,
+>(
+    checked: Context<'_, '_, A, C, O, S>,
+    history: &rewards::History,
+    state: &mut hc::State,
+    host: &mut H,
+    rules: &Rules,
+    observation: Option<&crate::instrumentation::Insertion>,
+) -> Result<Outcome<A, C>, Error<H::Error, A, C>> {
+    let Context {
+        block,
+        parent,
+        reader,
+        mut current,
+        header: h,
+        gas,
+    } = checked;
     if parent.view.trees.roots().hash().0 != parent.header.common().state_hash {
         return Err(Error::ParentState);
     }

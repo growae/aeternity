@@ -28,12 +28,15 @@ struct State {
     pool: Arc<ae_mempool::pool::Config>,
     gossip: Arc<runtime::GossipPolicy>,
     quota: Arc<super::super::discovery::quota::Policy>,
+    height: Arc<super::super::discovery::height::Policy>,
+    interval: Arc<super::super::network::interval::Policy>,
     peers: crate::configuration::network::registry::Policy,
     connection: crate::configuration::network::connection::Policy,
     monitoring: Arc<crate::configuration::monitor::Policy>,
     http_cache: Arc<crate::configuration::http::cache::Policy>,
 }
 struct Shared {
+    height_identity: ae_chain::gossip::height::Identity,
     source: resilience::Source,
     failures: Arc<ae_mempool::pool::FailureSettings>,
     state: Mutex<State>,
@@ -44,7 +47,9 @@ pub struct Owner(Arc<Shared>);
 pub struct Client(Weak<Shared>);
 mod connection;
 mod gossip;
+mod height;
 mod http;
+mod interval;
 mod monitor;
 mod peers;
 mod pool;
@@ -141,6 +146,8 @@ impl Owner {
         let pool = pool::project(&configuration, &context)?;
         let gossip = gossip::project(&configuration, &context)?;
         let quota = quota::project(&configuration, &context)?;
+        let height = height::project(&configuration, &context)?;
+        let interval = interval::project(&configuration, &context)?;
         let peers = peers::project(&configuration, &context)?;
         let connection = connection::project(&configuration, &context)?;
         let monitoring = monitor::project(&configuration, &context)?;
@@ -155,6 +162,7 @@ impl Owner {
                 .map_err(|e| Error::Publication(PublishError::Policy(e)))?,
         );
         Ok(Self(Arc::new(Shared {
+            height_identity: Default::default(),
             source,
             failures,
             state: Mutex::new(State {
@@ -167,6 +175,8 @@ impl Owner {
                 pool,
                 gossip,
                 quota,
+                height,
+                interval,
                 peers,
                 connection,
                 monitoring,
@@ -192,6 +202,8 @@ impl Owner {
         let configuration = pool::reflect(configuration, &context, &state.pool)?;
         let configuration = gossip::reflect(configuration, &context, &state.gossip)?;
         let configuration = quota::reflect(configuration, &context, &state.quota)?;
+        let configuration = height::reflect(configuration, &context, &state.height)?;
+        let configuration = interval::reflect(configuration, &context, &state.interval)?;
         let configuration = peers::reflect(configuration, &context, &state.peers)?;
         let configuration = state.connection.reflect(configuration, &context)?;
         let configuration = state.monitoring.reflect(configuration, &context)?;
@@ -326,6 +338,8 @@ impl Shared {
         let pool = pool::project(update.configuration(), &state.context)?;
         let gossip = gossip::project(update.configuration(), &state.context)?;
         let quota = quota::project(update.configuration(), &state.context)?;
+        let height = height::project(update.configuration(), &state.context)?;
+        let interval = interval::project(update.configuration(), &state.context)?;
         let peers = peers::project(update.configuration(), &state.context)?;
         let connection = connection::project(update.configuration(), &state.context)?;
         let monitoring = monitor::project(update.configuration(), &state.context)?;
@@ -341,6 +355,8 @@ impl Shared {
         state.pool = pool;
         state.gossip = gossip;
         state.quota = quota;
+        state.height = height;
+        state.interval = interval;
         state.peers = peers;
         state.connection = connection;
         state.monitoring = monitoring;

@@ -1009,3 +1009,78 @@ mod forks_tests;
 mod rollback_tests;
 #[path = "scan_tests.rs"]
 mod scan_tests;
+
+#[test]
+fn captured_height_policy_reads_only_non_sync_and_keeps_errors_operational() {
+    use crate::gossip::height::{Binding, Numeric, ReadError};
+    use std::sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    };
+    let calls = Arc::new(AtomicUsize::new(0));
+    let count = calls.clone();
+    let source = Binding::new(Arc::new(move || {
+        count.fetch_add(1, Ordering::SeqCst);
+        Err(ReadError::Arithmetic)
+    }));
+    let mut policy = Policy {
+        origin: Origin::Sync,
+        gossip_depth: 5,
+    };
+    assert!(
+        check_policy_with_height::<MemoryStore>(
+            0,
+            10,
+            policy,
+            Default::default(),
+            None,
+            Some(&source)
+        )
+        .is_ok()
+    );
+    assert_eq!(calls.load(Ordering::SeqCst), 0);
+    for origin in [Origin::Created, Origin::Gossip] {
+        policy.origin = origin;
+        let error = check_policy_with_height::<MemoryStore>(
+            10,
+            10,
+            policy,
+            Default::default(),
+            None,
+            Some(&source),
+        )
+        .unwrap_err();
+        assert!(matches!(
+            error,
+            InsertError::GossipHeight(ReadError::Arithmetic)
+        ));
+        assert!(error.is_operational());
+    }
+    assert_eq!(calls.load(Ordering::SeqCst), 2);
+    let source = Binding::new(Arc::new(|| Ok(Numeric::integer((-1).into()))));
+    assert!(matches!(
+        check_policy_with_height::<MemoryStore>(
+            10,
+            10,
+            policy,
+            Default::default(),
+            None,
+            Some(&source)
+        ),
+        Err(InsertError::Policy {
+            height: 10,
+            top: 10
+        })
+    ));
+    assert!(
+        check_policy_with_height::<MemoryStore>(
+            11,
+            10,
+            policy,
+            Default::default(),
+            None,
+            Some(&source)
+        )
+        .is_ok()
+    );
+}

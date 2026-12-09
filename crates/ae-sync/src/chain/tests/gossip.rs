@@ -275,3 +275,272 @@ async fn resilience_lost_acknowledgment_quarantines_all_shared_import_paths() {
         importer.join().await;
     }
 }
+
+#[tokio::test]
+async fn captured_height_reloads_between_light_check_and_admission_without_partial_commit() {
+    use ae_chain::gossip::height::{Binding, Numeric, ReadError};
+    use std::sync::atomic::AtomicUsize;
+    let mode = Arc::new(AtomicUsize::new(0));
+    let calls = Arc::new(AtomicUsize::new(0));
+    let selected = mode.clone();
+    let count = calls.clone();
+    let source = Binding::new(Arc::new(move || {
+        count.fetch_add(1, Ordering::SeqCst);
+        match selected.load(Ordering::SeqCst) {
+            0 => Ok(Numeric::from(5)),
+            1 => Ok(Numeric::integer((-1).into())),
+            2 => Err(ReadError::Arithmetic),
+            _ => Err(ReadError::Expansion("selected setup failure".into())),
+        }
+    }));
+    let (_temp, importer) = setup(Config {
+        gossip_height: Some(source.clone()),
+        ..Default::default()
+    });
+    let blocks = fixtures::blocks(&NetworkProfile::mainnet());
+    within(
+        importer
+            .import_block(blocks[0].encode().unwrap(), NOW)
+            .unwrap()
+            .wait(),
+    )
+    .await
+    .unwrap();
+    calls.store(0, Ordering::SeqCst);
+    let view = importer.context.db.view().unwrap();
+    let before = view.status();
+    let roots = view.require_record(before.tip.unwrap()).unwrap().roots;
+    assert_eq!(
+        gossip::precheck_stored_with_height(&view, &blocks[1].header(), settings(), Some(&source)),
+        Ok(Precheck::Assemble)
+    );
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+    drop(view);
+    for state in [1, 2, 3] {
+        mode.store(state, Ordering::SeqCst);
+        let failure = within(
+            importer
+                .import_block(blocks[1].encode().unwrap(), NOW)
+                .unwrap()
+                .wait(),
+        )
+        .await
+        .unwrap_err();
+        match state {
+            1 => assert!(matches!(failure.error, Error::Policy { height: 1, top: 1 })),
+            2 => assert_eq!(failure.error, Error::GossipHeight(ReadError::Arithmetic)),
+            _ => assert_eq!(
+                failure.error,
+                Error::GossipHeight(ReadError::Expansion("selected setup failure".into()))
+            ),
+        }
+        let view = importer.context.db.view().unwrap();
+        assert_eq!(view.status(), before);
+        assert_eq!(
+            view.require_record(before.tip.unwrap()).unwrap().roots,
+            roots
+        );
+        assert_eq!(importer.recovery_reason(), None);
+    }
+    assert_eq!(calls.load(Ordering::SeqCst), 4);
+    mode.store(0, Ordering::SeqCst);
+    within(
+        importer
+            .import_block(blocks[1].encode().unwrap(), NOW)
+            .unwrap()
+            .wait(),
+    )
+    .await
+    .unwrap();
+    mode.store(2, Ordering::SeqCst);
+    let read_count = calls.load(Ordering::SeqCst);
+    assert_eq!(
+        gossip::precheck_stored_with_height(
+            &importer.context.db.view().unwrap(),
+            &blocks[1].header(),
+            settings(),
+            Some(&source)
+        ),
+        Ok(Precheck::Known)
+    );
+    within(
+        importer
+            .import_block(blocks[1].encode().unwrap(), NOW)
+            .unwrap()
+            .wait(),
+    )
+    .await
+    .unwrap();
+    // Generation import is Sync: its separate resilience policy never reads
+    // the failing gossip callback, including the already-known micro prefix.
+    within(
+        importer
+            .import(
+                packet(&blocks[2], &[blocks[1].clone()], Direction::Backward),
+                blocks[2].hash().unwrap(),
+                Direction::Backward,
+                NOW,
+            )
+            .unwrap()
+            .wait(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(calls.load(Ordering::SeqCst), read_count);
+    assert_eq!(
+        importer.context.db.view().unwrap().status().tip,
+        Some(blocks[2].hash().unwrap())
+    );
+    importer.stop();
+    importer.join().await;
+}
+
+#[tokio::test]
+async fn final_height_read_waits_for_pow_context_and_skips_known_and_sync() {
+    use ae_chain::gossip::height::{Binding, ReadError};
+    use std::sync::atomic::AtomicUsize;
+    let calls = Arc::new(AtomicUsize::new(0));
+    let count = calls.clone();
+    let source = Binding::new(Arc::new(move || {
+        count.fetch_add(1, Ordering::SeqCst);
+        Err(ReadError::Arithmetic)
+    }));
+    let (_temp, importer) = setup(Default::default());
+    let network = NetworkProfile::mainnet();
+    let owned = fixtures::execution(&network);
+    let blocks = fixtures::blocks(&network);
+    let mut rules = fixtures::rules(importer.context.db.view().unwrap().identity().genesis);
+    rules.admission.now_ms = NOW;
+    let view = importer.context.db.view().unwrap();
+    let before = view.status();
+    let mut checkpoint = rules.clone();
+    checkpoint.checkpoints.insert(1, Hash256::ZERO);
+    let error = owned
+        .with_config(|config| {
+            ledger::prepare_observed_with_height(
+                &view,
+                &blocks[0],
+                config,
+                &checkpoint,
+                Default::default(),
+                None,
+                Some(&source),
+            )
+        })
+        .err()
+        .unwrap();
+    assert!(matches!(error, ledger::InsertError::Key(e)
+        if matches!(*e, ae_chain::key::Error::Header(ae_consensus::headers::Error::Checkpoint))));
+    assert_eq!(calls.load(Ordering::SeqCst), 0);
+    assert_eq!(importer.context.db.view().unwrap().status(), before);
+    drop(view);
+    within(
+        importer
+            .import_block(blocks[0].encode().unwrap(), NOW)
+            .unwrap()
+            .wait(),
+    )
+    .await
+    .unwrap();
+    let view = importer.context.db.view().unwrap();
+    let before = view.status();
+    let roots = view.require_record(before.tip.unwrap()).unwrap().roots;
+    let mut invalid = Vec::new();
+    for mode in 0..4 {
+        let Block::Micro(mut m) = blocks[1].clone() else {
+            panic!()
+        };
+        match mode {
+            0 => m.header.common.previous_hash = [71; 32],
+            1 => m.header.common.previous_key_hash = [72; 32],
+            2 => m.header.common.height += 1,
+            _ => m.header.signature = [0; 64],
+        }
+        invalid.push(Block::Micro(m));
+    }
+    for (index, block) in invalid.iter().enumerate() {
+        let error = owned
+            .with_config(|config| {
+                ledger::prepare_observed_with_height(
+                    &view,
+                    block,
+                    config,
+                    &rules,
+                    Default::default(),
+                    None,
+                    Some(&source),
+                )
+            })
+            .err()
+            .unwrap();
+        if index == 0 {
+            assert!(matches!(error, ledger::InsertError::Repository(_)));
+        } else {
+            assert!(matches!(error, ledger::InsertError::Micro(e)
+                if matches!(*e, ae_chain::execution::Error::Header(_))));
+        }
+        assert_eq!(calls.load(Ordering::SeqCst), 0);
+    }
+    let error = owned
+        .with_config(|config| {
+            ledger::prepare_observed_with_height(
+                &view,
+                &blocks[1],
+                config,
+                &rules,
+                Default::default(),
+                None,
+                Some(&source),
+            )
+        })
+        .err()
+        .unwrap();
+    assert!(matches!(
+        error,
+        ledger::InsertError::GossipHeight(ReadError::Arithmetic)
+    ));
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+    let duplicate = owned
+        .with_config(|config| {
+            ledger::prepare_observed_with_height(
+                &view,
+                &blocks[0],
+                config,
+                &rules,
+                Default::default(),
+                None,
+                Some(&source),
+            )
+        })
+        .err()
+        .unwrap();
+    assert!(matches!(
+        duplicate,
+        ledger::InsertError::Repository(repository::Error::AlreadyPresent)
+    ));
+    let mut sync = ledger::Limits::default();
+    sync.policy.origin = ledger::Origin::Sync;
+    let update = owned
+        .with_config(|config| {
+            ledger::prepare_observed_with_height(
+                &view,
+                &blocks[1],
+                config,
+                &rules,
+                sync,
+                None,
+                Some(&source),
+            )
+        })
+        .unwrap();
+    drop(update); // Successful preparation alone never publishes.
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+    assert_eq!(view.status(), before);
+    assert_eq!(
+        view.require_record(before.tip.unwrap()).unwrap().roots,
+        roots
+    );
+    drop(view);
+    importer.stop();
+    importer.join().await;
+}

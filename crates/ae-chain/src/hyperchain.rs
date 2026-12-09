@@ -12,8 +12,8 @@ pub mod candidate;
 mod transition;
 mod validation;
 pub use transition::execute;
-pub(crate) use transition::execute_observed;
 pub(crate) use transition::input_trees;
+pub(crate) use transition::{execute_observed, execute_validated, validate_context};
 pub use validation::{keep_tip, score, standalone};
 
 #[derive(Debug)]

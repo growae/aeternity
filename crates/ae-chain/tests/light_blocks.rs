@@ -196,3 +196,64 @@ fn original_preassembly_validation_order_and_height_boundaries_match() {
         );
     }
 }
+
+#[test]
+fn captured_height_read_follows_preassembly_short_circuits_and_preserves_failure_kind() {
+    use ae_chain::gossip::height::{Binding, ReadError};
+    use std::sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    };
+    let calls = Arc::new(AtomicUsize::new(0));
+    let count = calls.clone();
+    let source = Binding::new(Arc::new(move || {
+        count.fetch_add(1, Ordering::SeqCst);
+        Err(ReadError::Arithmetic)
+    }));
+    let rows = DATA["precheck"].as_array().unwrap();
+    for (expected, no_top) in [
+        ("known", false),
+        ("protocol_version_mismatch", false),
+        ("orphan_blocks_not_allowed", false),
+        ("ok", true),
+        ("ok", false),
+    ] {
+        let row = rows
+            .iter()
+            .find(|row| {
+                row["result"] == expected && (expected != "ok" || row["top"].is_null() == no_top)
+            })
+            .expect("retained native precheck row");
+        let previous = (!row["previous"].is_null()).then(|| header(&row["previous"]));
+        let key = (!row["previous_key"].is_null()).then(|| header(&row["previous_key"]));
+        let key = key.as_ref().map(|h| {
+            let Header::Key(k) = h else { panic!() };
+            k
+        });
+        let checked = gossip::precheck_with_height(
+            &header(&row["header"]),
+            Environment {
+                known: row["known"].as_bool().unwrap(),
+                previous: previous.as_ref(),
+                previous_key: key,
+                connected: row["connected"].as_bool().unwrap(),
+                top_height: row["top"].as_u64(),
+                gossip_depth: row["depth"].as_u64().unwrap(),
+                now_ms: row["now"].as_u64().unwrap(),
+                micro_cycle_ms: row["cycle"].as_u64().unwrap(),
+                hyperchain: row["hyperchain"].as_bool().unwrap(),
+            },
+            Some(&source),
+        );
+        if expected == "ok" && !no_top {
+            assert_eq!(
+                checked,
+                Err(gossip::Error::HeightPolicy(ReadError::Arithmetic))
+            );
+            assert_eq!(calls.load(Ordering::SeqCst), 1);
+        } else {
+            assert_eq!(reason(checked), expected);
+            assert_eq!(calls.load(Ordering::SeqCst), 0);
+        }
+    }
+}

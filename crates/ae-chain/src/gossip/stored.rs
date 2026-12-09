@@ -33,6 +33,14 @@ pub fn precheck_stored<S: Read>(
     header: &Header,
     settings: Settings,
 ) -> Result<Precheck, PreparationError> {
+    precheck_stored_with_height(view, header, settings, None)
+}
+pub fn precheck_stored_with_height<S: Read>(
+    view: &View<S>,
+    header: &Header,
+    settings: Settings,
+    source: Option<&height::Binding>,
+) -> Result<Precheck, PreparationError> {
     let hash = header.hash().map_err(Error::Header)?;
     if view.block(hash)?.is_some() {
         view.require_record(hash)?;
@@ -65,7 +73,7 @@ pub fn precheck_stored<S: Read>(
         .tip
         .map(|h| view.require_block(h).map(|b| b.header().common().height))
         .transpose()?;
-    precheck(
+    precheck_with_height(
         header,
         Environment {
             known: false,
@@ -78,6 +86,7 @@ pub fn precheck_stored<S: Read>(
             micro_cycle_ms: settings.micro_cycle_ms,
             hyperchain: view.config().mode == ae_codec::headers::HeaderMode::Hyperchain,
         },
+        source,
     )
     .map_err(Into::into)
 }

@@ -409,16 +409,21 @@ pub fn on_demand_key<A: NodeWriter + Clone, C: NodeWriter + Clone, O: MapOrder>(
 ) -> Result<Executed, Error<A, C>> {
     execute_key(header, trees, parent, history, execution, rules, true)
 }
-fn execute_key<A: NodeWriter + Clone, C: NodeWriter + Clone, O: MapOrder>(
-    header: &KeyHeader,
-    trees: &mut Trees<A, C>,
-    parent: &Parent<'_>,
-    history: &rewards::History,
-    execution: &transactions::Config<'_, O>,
+pub(crate) struct KeyContext<'a, 'p> {
+    header: &'a KeyHeader,
+    parent: &'a Parent<'p>,
+    block: Block,
+    on_demand: bool,
+}
+pub(crate) fn key_context<'a, 'p, A, C>(
+    header: &'a KeyHeader,
+    parent: &'a Parent<'p>,
+    network: &ae_protocol::NetworkProfile,
+    consensus: ConsensusType,
     rules: &Rules,
     on_demand: bool,
-) -> Result<Executed, Error<A, C>> {
-    if execution.consensus != ConsensusType::Pow {
+) -> Result<KeyContext<'a, 'p>, Error<A, C>> {
+    if consensus != ConsensusType::Pow {
         return Err(Error::WrongConsensus);
     }
     let block = Block::Key(header.clone());
@@ -429,7 +434,7 @@ fn execute_key<A: NodeWriter + Clone, C: NodeWriter + Clone, O: MapOrder>(
     };
     validate(
         &block,
-        execution.network,
+        network,
         Some(parent.headers.previous),
         &rules.admission,
     )
@@ -445,6 +450,45 @@ fn execute_key<A: NodeWriter + Clone, C: NodeWriter + Clone, O: MapOrder>(
         )
         .map_err(Error::Header)?;
     }
+    Ok(KeyContext {
+        header,
+        parent,
+        block,
+        on_demand,
+    })
+}
+fn execute_key<A: NodeWriter + Clone, C: NodeWriter + Clone, O: MapOrder>(
+    header: &KeyHeader,
+    trees: &mut Trees<A, C>,
+    parent: &Parent<'_>,
+    history: &rewards::History,
+    execution: &transactions::Config<'_, O>,
+    rules: &Rules,
+    on_demand: bool,
+) -> Result<Executed, Error<A, C>> {
+    let checked = key_context::<A, C>(
+        header,
+        parent,
+        execution.network,
+        execution.consensus,
+        rules,
+        on_demand,
+    )?;
+    key_validated(checked, trees, history, execution, rules)
+}
+pub(crate) fn key_validated<A: NodeWriter + Clone, C: NodeWriter + Clone, O: MapOrder>(
+    checked: KeyContext<'_, '_>,
+    trees: &mut Trees<A, C>,
+    history: &rewards::History,
+    execution: &transactions::Config<'_, O>,
+    rules: &Rules,
+) -> Result<Executed, Error<A, C>> {
+    let KeyContext {
+        header,
+        parent,
+        block,
+        on_demand,
+    } = checked;
     if trees.roots().hash().0 != parent.headers.previous.common().state_hash {
         return Err(Error::ParentState);
     }

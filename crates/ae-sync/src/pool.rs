@@ -16,6 +16,7 @@ use tokio::{
 };
 
 mod connections;
+pub mod interval;
 mod operations;
 #[cfg(test)]
 mod rebinding;
@@ -36,6 +37,7 @@ pub enum Error {
     Storage,
     Decode,
     Panicked,
+    Interval(interval::ReadError),
 }
 impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -87,21 +89,23 @@ impl Default for Config {
     }
 }
 impl Config {
-    fn validate(self) -> Result<(), Error> {
+    fn validate(self, selected_interval: bool) -> Result<(), Error> {
         for count in [self.peers, self.commands, self.forwarded, self.operations] {
             if count == 0 || count > Semaphore::MAX_PERMITS {
                 return Err(Error::Configuration);
             }
         }
-        for duration in [
-            self.action_timeout,
-            self.get_timeout,
-            self.response_timeout,
-            Duration::from_millis(self.session.resync_ms),
-        ] {
+        for duration in [self.action_timeout, self.get_timeout, self.response_timeout] {
             if Instant::now().checked_add(duration).is_none() {
                 return Err(Error::Configuration);
             }
+        }
+        if !selected_interval
+            && Instant::now()
+                .checked_add(Duration::from_millis(self.session.resync_ms))
+                .is_none()
+        {
+            return Err(Error::Configuration);
         }
         if self.action_timeout.is_zero()
             || self.get_timeout.is_zero()
@@ -127,29 +131,35 @@ pub struct Counts {
     pub admitted: u64,
     pub rejected: u64,
     pub completed: u64,
+    /// Reached successful Finish callbacks that selected a live interval.
+    pub interval_reads: u64,
     pub failures: u64,
     pub connections_closed: u64,
 }
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Status {
     pub running: bool,
+    pub interval_source: bool,
     pub peers: usize,
     pub incoming: usize,
     pub operations: usize,
     pub local: Local,
     pub counts: Counts,
     pub last_failure: Option<session::Failure>,
+    pub interval_failure: Option<interval::ReadError>,
 }
 impl Default for Status {
     fn default() -> Self {
         Self {
             running: true,
+            interval_source: false,
             peers: 0,
             incoming: 0,
             operations: 0,
             local: Local::Idle,
             counts: Counts::default(),
             last_failure: None,
+            interval_failure: None,
         }
     }
 }
@@ -302,7 +312,29 @@ pub(crate) fn create_bound(
     admission: crate::bindings::Admission,
     config: Config,
 ) -> Result<(Handle, Events, Service), Error> {
-    config.validate()?;
+    create_bound_with_interval(db, admission, config, None)
+}
+/// The optional source is read only after a successful local Finish.
+/// Its selected value overrides the otherwise unchanged fixed resync interval.
+pub fn create_with_interval(
+    db: Arc<Database>,
+    admission: worker::Client,
+    config: Config,
+    interval: interval::Reader,
+) -> Result<(Handle, Events, Service), Error> {
+    if !admission.uses_database(&db) {
+        return Err(Error::Configuration);
+    }
+    let binding = crate::bindings::Admission::fixed(&db, admission);
+    create_bound_with_interval(db, binding, config, Some(interval))
+}
+pub(crate) fn create_bound_with_interval(
+    db: Arc<Database>,
+    admission: crate::bindings::Admission,
+    config: Config,
+    interval: Option<interval::Reader>,
+) -> Result<(Handle, Events, Service), Error> {
+    config.validate(interval.is_some())?;
     if !admission.uses_database(&db) {
         return Err(Error::Configuration);
     }
@@ -314,7 +346,10 @@ pub(crate) fn create_bound(
     let (commands, receiver) = mpsc::channel(config.commands);
     let (forwarded, events) = mpsc::channel(config.forwarded);
     let (stop, stopped) = watch::channel(false);
-    let (status, observed) = watch::channel(Status::default());
+    let (status, observed) = watch::channel(Status {
+        interval_source: interval.is_some(),
+        ..Status::default()
+    });
     let handle = Handle {
         commands,
         slots: Arc::new(Semaphore::new(config.peers)),
@@ -325,7 +360,7 @@ pub(crate) fn create_bound(
         handle,
         Events(events),
         Service::new(
-            db, admission, config, blocking, receiver, forwarded, stopped, status,
+            db, admission, config, interval, blocking, receiver, forwarded, stopped, status,
         ),
     ))
 }

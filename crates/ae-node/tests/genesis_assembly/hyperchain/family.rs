@@ -1074,3 +1074,9 @@ mod cpu_selection;
 
 #[path = "family/gossip_quota.rs"]
 mod gossip_quota;
+
+#[path = "family/gossip_height.rs"]
+mod gossip_height;
+
+#[path = "family/pool_interval.rs"]
+mod pool_interval;

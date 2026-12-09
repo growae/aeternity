@@ -382,19 +382,23 @@ impl<O: MapOrder> Context<O> {
                             .with_config(|execution| {
                                 let mut limits = self.config.ledger;
                                 limits.policy.origin = origin;
-                                ledger::prepare_observed(
+                                ledger::prepare_observed_with_height(
                                     &view,
                                     block,
                                     execution,
                                     &rules,
                                     limits,
                                     Some(observation),
+                                    self.config.gossip_height.as_ref(),
                                 )
                             })
                             .map_err(|e| match e {
                                 ledger::InsertError::Repository(error) => Error::Storage(error),
                                 ledger::InsertError::Policy { height, top } => {
                                     Error::Policy { height, top }
+                                }
+                                ledger::InsertError::GossipHeight(error) => {
+                                    Error::GossipHeight(error)
                                 }
                                 ledger::InsertError::WrongConsensus => Error::WrongConsensus,
                                 other => Error::Validation {

@@ -6,6 +6,8 @@ use ae_sync::resilience;
 pub(crate) struct FilePolicies<'a> {
     pub core: &'a runtime::Core,
     pub quota: &'a super::discovery::quota::Policy,
+    pub height: &'a super::discovery::height::Policy,
+    pub interval: &'a super::network::interval::Policy,
     pub peers: &'a super::network::registry::Policy,
     pub connection: &'a super::network::connection::Policy,
     pub monitoring: &'a super::monitor::Policy,

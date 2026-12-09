@@ -104,6 +104,7 @@ where
                 repository::HyperchainError::Repository(repository::Error::AlreadyPresent) => Error::Storage(repository::Error::Conflict),
                 repository::HyperchainError::Repository(error) | repository::HyperchainError::Common(ledger::InsertError::Repository(error)) => error.into(),
                 repository::HyperchainError::Common(ledger::InsertError::Policy { height, top }) => Error::Policy { height, top },
+                repository::HyperchainError::Common(ledger::InsertError::GossipHeight(error)) => Error::GossipHeight(error),
                 repository::HyperchainError::Common(ledger::InsertError::WrongConsensus) => Error::WrongConsensus,
                 error => Error::Validation { operational: error.is_operational::<P::Host<'_>>(), reason: format!("{error:?}") },
             }
@@ -355,10 +356,11 @@ impl<O: MapOrder + Clone + Send + Sync + 'static> Importer<O> {
         execution.limits = config.ledger;
         let network = execution.profile.network.clone();
         let rules = execution.rules.clone();
-        let owner = Arc::new(storage::Owner::start(
+        let owner = Arc::new(storage::Owner::start_with_height(
             db.clone(),
             execution,
             P::State::default(),
+            config.gossip_height.clone(),
         )?);
         let weak_owner = Arc::downgrade(&owner);
         let database = Arc::downgrade(&db);

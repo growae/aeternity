@@ -796,3 +796,189 @@ async fn check_fork_reports(importer: &Importer, admitted: &[Block]) {
     assert_eq!(reported, expected);
     assert_eq!(view.status(), importer.database().view().unwrap().status());
 }
+
+#[test]
+fn final_height_read_follows_hc_context_and_preserves_staged_host_custody() {
+    use ae_chain::gossip::height::{Binding, ReadError};
+    use std::sync::atomic::AtomicUsize;
+    fn resign(block: &mut Block, original: &Block) {
+        let bytes = original.header().signature_bytes().unwrap();
+        let signer = (12..=14)
+            .map(fixture::conductor::signer)
+            .find(|key| {
+                let signature = key.sign(&bytes).0;
+                match original {
+                    Block::Micro(m) => m.header.signature == signature,
+                    Block::Key(k) => k.seal[..16]
+                        .iter()
+                        .flat_map(|n| n.to_be_bytes())
+                        .eq(signature),
+                }
+            })
+            .unwrap();
+        let signature = signer.sign(&block.header().signature_bytes().unwrap()).0;
+        match block {
+            Block::Micro(m) => m.header.signature = signature,
+            Block::Key(k) => {
+                for (word, bytes) in k.seal[..16].iter_mut().zip(signature.chunks_exact(4)) {
+                    *word = u32::from_be_bytes(bytes.try_into().unwrap());
+                }
+            }
+        }
+    }
+    let node = fixture::Node::new(0);
+    let blocks = node.blocks();
+    assert!(matches!(blocks[0], Block::Micro(_)));
+    assert!(matches!(blocks[1], Block::Key(_)));
+    let calls = Arc::new(AtomicUsize::new(0));
+    let count = calls.clone();
+    let source = Binding::new(Arc::new(move || {
+        count.fetch_add(1, Ordering::SeqCst);
+        Err(ReadError::Arithmetic)
+    }));
+    let initial = node.db.view().unwrap().status();
+    let mut state = ae_hyperchain::block::State::default();
+    let mut host = fixture::Parent::default();
+    let mut bad_signature = blocks[0].clone();
+    let Block::Micro(m) = &mut bad_signature else {
+        panic!()
+    };
+    m.header.signature = [0; 64];
+    let error = ledger::prepare_hyperchain_observed_with_height(
+        &node.db.view().unwrap(),
+        &bad_signature,
+        &node.config,
+        HC_NOW,
+        &mut state,
+        &mut host,
+        None,
+        Some(&source),
+    )
+    .err()
+    .unwrap();
+    assert!(matches!(error, ledger::HyperchainError::Execution(e)
+        if matches!(*e, ae_chain::hyperchain::Error::Micro(_))));
+    assert_eq!(calls.load(Ordering::SeqCst), 0);
+    // A valid signature/context with a bad final state or transaction must
+    // reach the getter first. Its failure drops all context-cache/host work.
+    for mode in 0..2 {
+        let mut block = blocks[0].clone();
+        let Block::Micro(m) = &mut block else {
+            panic!()
+        };
+        if mode == 0 {
+            m.header.common.state_hash = [47; 32];
+        } else {
+            assert!(!m.transactions.is_empty());
+            m.transactions[0] =
+                ae_tx::SignedTransaction::new(m.transactions[0].transaction().clone(), vec![]);
+            let encoded: Vec<_> = m
+                .transactions
+                .iter()
+                .map(ae_tx::SignedTransaction::encode)
+                .collect();
+            m.header.transactions_hash =
+                ae_trie::transaction_root(encoded.iter().map(Vec::as_slice))
+                    .unwrap()
+                    .0;
+        }
+        resign(&mut block, &blocks[0]);
+        state = Default::default();
+        host = Default::default();
+        let before = (state.clone(), host.clone());
+        let error = ledger::prepare_hyperchain_observed_with_height(
+            &node.db.view().unwrap(),
+            &block,
+            &node.config,
+            HC_NOW,
+            &mut state,
+            &mut host,
+            None,
+            Some(&source),
+        )
+        .err()
+        .unwrap();
+        assert!(matches!(
+            error,
+            ledger::HyperchainError::Common(ledger::InsertError::GossipHeight(
+                ReadError::Arithmetic
+            ))
+        ));
+        assert_eq!(calls.load(Ordering::SeqCst), mode + 1);
+        assert_eq!((&state, &host), (&before.0, &before.1));
+        assert_eq!(node.db.view().unwrap().status(), initial);
+        let error = ledger::prepare_hyperchain_observed_with_height(
+            &node.db.view().unwrap(),
+            &block,
+            &node.config,
+            HC_NOW,
+            &mut state,
+            &mut host,
+            None,
+            None,
+        )
+        .err()
+        .unwrap();
+        assert!(matches!(error, ledger::HyperchainError::Execution(e)
+            if matches!(*e, ae_chain::hyperchain::Error::StateHash { .. } | ae_chain::hyperchain::Error::Transactions(_))));
+    }
+    let mut sync = node.config.clone();
+    sync.limits.policy.origin = ledger::Origin::Sync;
+    state = Default::default();
+    host = Default::default();
+    let update = ledger::prepare_hyperchain_observed_with_height(
+        &node.db.view().unwrap(),
+        &blocks[0],
+        &sync,
+        HC_NOW,
+        &mut state,
+        &mut host,
+        None,
+        Some(&source),
+    )
+    .unwrap();
+    node.db.commit(update).unwrap();
+    assert_eq!(calls.load(Ordering::SeqCst), 2);
+    let before = node.db.view().unwrap().status();
+    for eoe in [false, true] {
+        let mut block = blocks[1].clone();
+        let Block::Key(k) = &mut block else { panic!() };
+        k.target = k.common.height as u32 + 7;
+        k.end_of_epoch = eoe;
+        resign(&mut block, &blocks[1]);
+        let error = ledger::prepare_hyperchain_observed_with_height(
+            &node.db.view().unwrap(),
+            &block,
+            &node.config,
+            HC_NOW,
+            &mut state,
+            &mut host,
+            None,
+            Some(&source),
+        )
+        .err()
+        .unwrap();
+        assert!(matches!(error, ledger::HyperchainError::Execution(e)
+            if matches!(*e, ae_chain::hyperchain::Error::WrongTarget | ae_chain::hyperchain::Error::InvalidEndOfEpoch)));
+        assert_eq!(calls.load(Ordering::SeqCst), 2);
+        assert_eq!(node.db.view().unwrap().status(), before);
+    }
+    let error = ledger::prepare_hyperchain_observed_with_height(
+        &node.db.view().unwrap(),
+        &blocks[1],
+        &node.config,
+        HC_NOW,
+        &mut state,
+        &mut host,
+        None,
+        Some(&source),
+    )
+    .err()
+    .unwrap();
+    assert!(matches!(
+        error,
+        ledger::HyperchainError::Common(ledger::InsertError::GossipHeight(ReadError::Arithmetic))
+    ));
+    assert_eq!(calls.load(Ordering::SeqCst), 3);
+    assert_eq!(node.db.view().unwrap().status(), before);
+}

@@ -114,16 +114,21 @@ pub fn on_demand_micro<A: NodeWriter + Clone, C: NodeWriter + Clone, O: MapOrder
 ) -> Result<ExecutedMicro, Error<A, C>> {
     micro(block, trees, parent, config, rules, true, None)
 }
-pub(crate) fn micro<A: NodeWriter + Clone, C: NodeWriter + Clone, O: MapOrder>(
-    block: &MicroBlock,
-    trees: &mut Trees<A, C>,
-    parent: &Parent<'_>,
-    config: &transactions::Config<'_, O>,
+pub(crate) struct MicroContext<'a, 'p> {
+    block: &'a MicroBlock,
+    parent: &'a Parent<'p>,
+    header: Header,
+    on_demand: bool,
+}
+pub(crate) fn micro_context<'a, 'p, A, C>(
+    block: &'a MicroBlock,
+    parent: &'a Parent<'p>,
+    network: &ae_protocol::NetworkProfile,
+    consensus: ConsensusType,
     rules: &Rules,
     on_demand: bool,
-    observation: Option<&crate::instrumentation::Insertion>,
-) -> Result<ExecutedMicro, Error<A, C>> {
-    if config.consensus != ConsensusType::Pow {
+) -> Result<MicroContext<'a, 'p>, Error<A, C>> {
+    if consensus != ConsensusType::Pow {
         return Err(Error::WrongConsensus);
     }
     let header = Header::Micro(block.header.clone());
@@ -132,8 +137,7 @@ pub(crate) fn micro<A: NodeWriter + Clone, C: NodeWriter + Clone, O: MapOrder>(
     } else {
         admission::validate_pow_micro
     };
-    validate(block, config.network, Some(parent.headers.previous), rules)
-        .map_err(Error::Admission)?;
+    validate(block, network, Some(parent.headers.previous), rules).map_err(Error::Admission)?;
     if on_demand {
         headers::validate_linkage(&header, &parent.headers).map_err(Error::Header)?;
     } else {
@@ -168,6 +172,48 @@ pub(crate) fn micro<A: NodeWriter + Clone, C: NodeWriter + Clone, O: MapOrder>(
             return Err(Error::WrongProofKey);
         }
     }
+    Ok(MicroContext {
+        block,
+        parent,
+        header,
+        on_demand,
+    })
+}
+pub(crate) fn micro<A: NodeWriter + Clone, C: NodeWriter + Clone, O: MapOrder>(
+    block: &MicroBlock,
+    trees: &mut Trees<A, C>,
+    parent: &Parent<'_>,
+    config: &transactions::Config<'_, O>,
+    rules: &Rules,
+    on_demand: bool,
+    observation: Option<&crate::instrumentation::Insertion>,
+) -> Result<ExecutedMicro, Error<A, C>> {
+    let checked = micro_context::<A, C>(
+        block,
+        parent,
+        config.network,
+        config.consensus,
+        rules,
+        on_demand,
+    )?;
+    micro_validated(checked, trees, config, rules, observation)
+}
+// A checked context retains the exact block/parent and is consumed once. The
+// ledger may read its captured admission setting after the prefix and before
+// this suffix.
+pub(crate) fn micro_validated<A: NodeWriter + Clone, C: NodeWriter + Clone, O: MapOrder>(
+    checked: MicroContext<'_, '_>,
+    trees: &mut Trees<A, C>,
+    config: &transactions::Config<'_, O>,
+    rules: &Rules,
+    observation: Option<&crate::instrumentation::Insertion>,
+) -> Result<ExecutedMicro, Error<A, C>> {
+    let MicroContext {
+        block,
+        parent,
+        header,
+        on_demand,
+    } = checked;
     if trees.roots().hash().0 != parent.headers.previous.common().state_hash {
         return Err(Error::ParentState);
     }

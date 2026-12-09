@@ -211,6 +211,8 @@ async fn configured_discovery_controls_real_fanout_and_both_stale_block_paths() 
         let Block::Micro(mut stale) = blocks[1].clone() else {
             panic!()
         };
+        // Changing a signed public header creates a context-error control.
+        // Full insertion validates that context before reading the height policy.
         stale.header.time += 1;
         let revision = db.view().unwrap().status().revision;
         let failure = within(
@@ -224,10 +226,14 @@ async fn configured_discovery_controls_real_fanout_and_both_stale_block_paths() 
         )
         .await
         .unwrap_err();
-        assert!(matches!(
-            failure.error,
-            ae_sync::chain::Error::Policy { height: 1, top: 2 }
-        ));
+        assert!(
+            matches!(
+                &failure.error,
+                ae_sync::chain::Error::Validation { operational: false, reason }
+                    if reason == "Micro(Header(MicroSignature))"
+            ),
+            "altered public header must fail context validation first: {failure:?}"
+        );
         let message = Message::new(
             WireKind::MicroBlock,
             1,
@@ -262,6 +268,184 @@ async fn configured_discovery_controls_real_fanout_and_both_stale_block_paths() 
             within(driver).await.unwrap();
         }
     }
+    valid_stale_branch_reaches_both_height_policies().await;
+}
+
+async fn discovery_block(h: &node::Handle, command: Command) -> Block {
+    let completion = within(h.commands().unwrap().client.submit(command).unwrap().wait())
+        .await
+        .unwrap();
+    let report = completion.result.as_ref().unwrap();
+    assert!(report.command.result.is_ok(), "{:?}", report.command.result);
+    assert_eq!(report.command.produced.len(), 1);
+    report.command.produced[0].as_ref().clone()
+}
+
+async fn valid_stale_branch_reaches_both_height_policies() {
+    let lab = Lab::new();
+    let mut p = prepare(lab.services("on_demand", json!({}), Default::default()));
+    let db = p.configured().chain().database().clone();
+    let mut settings = commands(&lab);
+    configure(&mut p, &mut settings, 1);
+    let running = p.launch(settings, || Ok(Default::default())).unwrap();
+    let mut h = running.handle();
+    ready(&mut h).await;
+    let Block::Key(key) = discovery_block(&h, Command::Key).await else {
+        panic!("key block")
+    };
+    let Block::Micro(mut stale) = discovery_block(&h, Command::Micro).await else {
+        panic!("micro block")
+    };
+    assert!(stale.transactions.is_empty());
+    let original_hash = Block::Micro(stale.clone()).hash().unwrap();
+    // Make a sibling while this generation's signing key is still active.
+    // Unlike the public control above, this header is signed again.
+    stale.header.time += 1;
+    let keys = h.pow().unwrap().workers().unwrap().bindings().keys.unwrap();
+    let keys = keys.current().unwrap();
+    stale.header = within(
+        keys.sign_micro_for(AccountPublicKey(key.miner), stale.header.clone())
+            .unwrap(),
+    )
+    .await
+    .unwrap()
+    .header;
+    let header = ae_codec::headers::Header::Micro(stale.header.clone());
+    let parent = ae_codec::headers::Header::Key(key.clone());
+    ae_consensus::headers::validate_context_with_cycle(
+        &header,
+        &ae_consensus::headers::Context {
+            previous: &parent,
+            previous_key: &key,
+            recent_keys: &[],
+        },
+        &Default::default(),
+        3000,
+    )
+    .expect("signed sibling passes full micro context, including its signature");
+    let stale_hash = header.hash().unwrap();
+    assert_ne!(stale_hash, original_hash);
+    assert!(db.view().unwrap().header(stale_hash).unwrap().is_none());
+    let Block::Key(top) = discovery_block(&h, Command::Key).await else {
+        panic!("next key block")
+    };
+    assert_eq!((stale.header.common.height, top.common.height), (1, 2));
+
+    let mut generation = connection_ready(&mut h.connections().unwrap(), 1).await;
+    within(async {
+        while !generation.network.status().ready {
+            generation.network.changed().await.unwrap();
+        }
+    })
+    .await;
+    let local = within(keys.peer_identity().unwrap())
+        .await
+        .unwrap()
+        .public_key();
+    let binding = db.view().unwrap().identity().clone();
+    let network = noise::Network::new(1, binding.genesis, &binding.network).unwrap();
+    let socket = within(tokio::net::TcpStream::connect(
+        generation.network.status().listening.unwrap(),
+    ))
+    .await
+    .unwrap();
+    let (peer, _incoming, driver) = within(net::establish(
+        socket,
+        &noise::Identity::from_secret([133; 32]),
+        &network,
+        noise::Role::Initiator(local),
+        Default::default(),
+    ))
+    .await
+    .unwrap();
+    let driver = tokio::spawn(driver.run());
+    let request = ping::encode(
+        &ae_sync::peer::snapshot::local(&db.view().unwrap(), false).unwrap(),
+        vec![],
+        &[],
+        ping::Encoding {
+            version: 2,
+            minimum_version: 1,
+            port: 4322,
+            share: 0.into(),
+            limits: Default::default(),
+        },
+    )
+    .unwrap();
+    assert!(matches!(
+        within(peer.request(&request, None).unwrap()).await.unwrap(),
+        net::Reply::Response(_)
+    ));
+    let importer = h.importer().unwrap();
+    let revision = db.view().unwrap().status().revision;
+    let bytes = Block::Micro(stale.clone()).encode().unwrap();
+    let failure = within(
+        importer
+            .import_block(bytes.clone(), u64::MAX - 600_000)
+            .unwrap()
+            .wait(),
+    )
+    .await
+    .unwrap_err();
+    assert!(
+        matches!(
+            failure.error,
+            ae_sync::chain::Error::Policy { height: 1, top: 2 }
+        ),
+        "valid unknown stale sibling must reach the full-block height policy: {failure:?}"
+    );
+    let message = Message::new(
+        WireKind::MicroBlock,
+        1,
+        BTreeMap::from([
+            (
+                "micro_block".into(),
+                WireValue::Binary(Light::from_micro(&stale).encode().unwrap()),
+            ),
+            ("light".into(), WireValue::Boolean(true)),
+        ]),
+        Default::default(),
+    )
+    .unwrap();
+    within(peer.send(&message).unwrap()).await.unwrap();
+    within(async {
+        while generation.sync.status().blocks.counts.ignored < 1 {
+            generation.sync.changed().await.unwrap();
+        }
+    })
+    .await;
+    assert_eq!(
+        generation.sync.status().blocks.last.unwrap().result,
+        Ok(blocks::Outcome::Ignored(blocks::Ignored::Invalid(
+            Box::new(sync::Error::Gossip(ae_chain::gossip::Error::TooOld))
+        )))
+    );
+    assert_eq!(db.view().unwrap().status().revision, revision);
+    assert!(db.view().unwrap().header(stale_hash).unwrap().is_none());
+    // Sync origin bypasses the gossip depth but still executes this exact body.
+    // A committed result proves that the fixture is a valid unimported sibling.
+    let accepted = within(
+        importer
+            .import_synced_block(bytes, u64::MAX - 600_000)
+            .unwrap()
+            .wait(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(accepted.accepted.len(), 1);
+    assert_eq!(accepted.accepted[0].hash, stale_hash);
+    assert!(matches!(
+        accepted.accepted[0].outcome,
+        ae_sync::chain::Outcome::Committed { .. }
+    ));
+    assert_eq!(
+        db.view().unwrap().require_block(stale_hash).unwrap(),
+        Block::Micro(stale)
+    );
+    let exit = running.shutdown().await.unwrap();
+    assert!(exit.status().joined && exit.status().failure.is_none());
+    assert_eq!(generation.network.status().listener.unwrap().active, 0);
+    within(driver).await.unwrap();
 }
 
 #[tokio::test]
@@ -277,10 +461,16 @@ async fn configured_discovery_rejects_a_mismatched_retained_importer_and_joins_s
         configure(&mut p, &mut s, 1);
         match &mut s {
             node::Settings::Cuckoo(s) => {
-                s.config.connections.importer.ledger.policy.gossip_depth = 1
+                s.config.connections.importer.gossip_height =
+                    Some(ae_chain::gossip::height::Binding::new(Arc::new(|| {
+                        Ok(ae_chain::gossip::height::Numeric::from(1))
+                    })))
             }
             node::Settings::OnDemand(s) => {
-                s.config.connections.importer.ledger.policy.gossip_depth = 1
+                s.config.connections.importer.gossip_height =
+                    Some(ae_chain::gossip::height::Binding::new(Arc::new(|| {
+                        Ok(ae_chain::gossip::height::Numeric::from(1))
+                    })))
             }
             _ => unreachable!(),
         }

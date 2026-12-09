@@ -162,6 +162,7 @@ pub enum Error {
     Header,
     Block(ae_chain::block::Error),
     Gossip(ae_chain::gossip::Error),
+    GossipHeight(ae_chain::gossip::height::ReadError),
     Hash,
     KeyExpected,
     MicroExpected,

@@ -115,6 +115,12 @@ impl Context {
     pub fn operator_environment(&self) -> Option<&super::application_input::Environment> {
         self.operator_environment.as_deref()
     }
+    pub(crate) fn pool_interval_value(&self) -> Result<super::application_input::Term, Error> {
+        typed::connection_value(self, "mempool_sync_interval")
+    }
+    pub(crate) fn gossip_height_value(&self) -> Result<super::application_input::Term, Error> {
+        typed::connection_value(self, "gossip_allowed_height_from_top")
+    }
     pub(crate) fn gossip_quota_value(&self) -> Result<super::application_input::Term, Error> {
         typed::connection_value(self, "sync_max_gossip")
     }
@@ -484,6 +490,18 @@ impl Resolved<'_> {
             return None;
         }
         typed::PeerPool::new(self.context)
+    }
+    pub(crate) fn captured_pool_interval_context(&self) -> Option<Arc<Context>> {
+        self.context
+            .operator_environment()?
+            .get("aecore", "mempool_sync_interval")?;
+        Some(Arc::new(self.context.clone()))
+    }
+    pub(crate) fn captured_gossip_height_context(&self) -> Option<Arc<Context>> {
+        self.context
+            .operator_environment()?
+            .get("aecore", "gossip_allowed_height_from_top")?;
+        Some(Arc::new(self.context.clone()))
     }
     pub(crate) fn captured_gossip_quota_context(&self) -> Option<Arc<Context>> {
         self.context

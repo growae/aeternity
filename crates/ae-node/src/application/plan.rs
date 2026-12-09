@@ -14,6 +14,8 @@ struct Assembly {
     snapshot: Snapshot,
     core: configuration::runtime::Core,
     quota: configuration::discovery::quota::Policy,
+    height: configuration::discovery::height::Policy,
+    interval: configuration::network::interval::Policy,
     peers: configuration::network::registry::Policy,
     connection: configuration::network::connection::Policy,
     stratum_directory: PathBuf,
@@ -135,6 +137,10 @@ impl Plan {
             .map_err(|e| Error::at("core configuration", e))?;
         let quota = configuration::discovery::quota::Policy::resolve(&resolved)
             .map_err(|e| Error::at("gossip quota configuration", e))?;
+        let height = configuration::discovery::height::Policy::resolve(&resolved)
+            .map_err(|e| Error::at("discovery configuration", e))?;
+        let interval = configuration::network::interval::Policy::resolve(&resolved)
+            .map_err(|e| Error::at("pool interval configuration", e))?;
         let peers = configuration::network::registry::Policy::resolve(&resolved)
             .map_err(|e| Error::at("peer configuration", e))?;
         let connection = configuration::network::connection::Policy::resolve(&resolved)
@@ -158,6 +164,8 @@ impl Plan {
                 snapshot,
                 core,
                 quota,
+                height,
+                interval,
                 peers,
                 connection,
                 stratum_directory,
@@ -269,6 +277,8 @@ impl Plan {
                 configuration::updates::FilePolicies {
                     core: &previous.assembly.core,
                     quota: &previous.assembly.quota,
+                    height: &previous.assembly.height,
+                    interval: &previous.assembly.interval,
                     peers: &previous.assembly.peers,
                     connection: &previous.assembly.connection,
                     monitoring: &before_monitoring,
@@ -277,6 +287,8 @@ impl Plan {
                 configuration::updates::FilePolicies {
                     core: &self.assembly.core,
                     quota: &self.assembly.quota,
+                    height: &self.assembly.height,
+                    interval: &self.assembly.interval,
                     peers: &self.assembly.peers,
                     connection: &self.assembly.connection,
                     monitoring: &after_monitoring,
@@ -320,6 +332,8 @@ impl Assembly {
             snapshot,
             core,
             quota: _,
+            height: _,
+            interval: _,
             peers: _,
             connection: _,
             stratum_directory,
@@ -410,6 +424,14 @@ impl Assembly {
         node.configure_discovery(&resolved, &mut settings)
             .map_err(|e| Error::at("discovery configuration", e))?;
         settings.retain_gossip_quota(Arc::new(storage.configuration()));
+        settings.retain_pool_interval(storage.configuration().pool_interval());
+        node.retain_gossip_height(
+            &mut settings,
+            storage
+                .configuration()
+                .gossip_height()
+                .map_err(|e| Error::at("gossip height configuration", format!("{e:?}")))?,
+        );
         node.configure_metrics(&resolved, &mut settings)
             .map_err(|e| Error::at("metrics configuration", e))?;
         Ok(Prepared {

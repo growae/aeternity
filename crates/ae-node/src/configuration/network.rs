@@ -12,6 +12,7 @@ use std::{
     time::Duration,
 };
 pub(crate) mod connection;
+pub(crate) mod interval;
 mod optional;
 pub(crate) mod registry;
 pub use optional::Optional;
@@ -67,6 +68,7 @@ pub struct Network {
     minimum_ping: u16,
     share_node_info: bool,
     pool_sync_ms: u64,
+    interval: interval::Policy,
     peer_count_interval: Duration,
     startup: startup::Configuration,
 }
@@ -290,6 +292,18 @@ impl Network {
         )?;
         ae_p2p::requests::PingVersions::new(minimum_ping)
             .map_err(|_| Error::Range("minimum_ping_version"))?;
+        let share_node_info = flag(
+            &schema(r, &["sync", "provide_node_info"])?,
+            "provide_node_info",
+        )?;
+        let interval = interval::Policy::resolve(r)?;
+        // Public eager resolution exposes the selected scalar. Live resolution
+        // always pairs this unused fallback with the retained source below.
+        let pool_sync_ms = if live {
+            interval.legacy().unwrap_or(1_800_000)
+        } else {
+            interval.eager_ms()?
+        };
         Ok(Self {
             listen: SocketAddrV4::new(address, listening_port),
             advertised_port,
@@ -298,19 +312,9 @@ impl Network {
             peers,
             ping,
             minimum_ping,
-            share_node_info: flag(
-                &schema(r, &["sync", "provide_node_info"])?,
-                "provide_node_info",
-            )?,
-            pool_sync_ms: number(
-                &r.user_or_application(
-                    &["mempool", "sync_interval"],
-                    "aecore",
-                    "mempool_sync_interval",
-                    &json!(1800000),
-                )?,
-                "mempool.sync_interval",
-            )?,
+            share_node_info,
+            pool_sync_ms,
+            interval,
             peer_count_interval: duration(
                 "log_peer_connection_count_interval",
                 "log_peer_connection_count_interval",
@@ -374,6 +378,7 @@ impl Network {
             .resolver_backoff
             .clone_from(&self.peers.resolver_backoff);
         network.pool.session.resync_ms = self.pool_sync_ms;
+        network.pool_interval = Some(ae_sync::pool::interval::Reader::new(self.interval.clone()));
         network.startup.peers.clone_from(&self.startup.peers);
         network
             .startup

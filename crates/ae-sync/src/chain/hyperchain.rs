@@ -89,6 +89,9 @@ where
                         height,
                         top,
                     }) => Error::Policy { height, top },
+                    repository::HyperchainError::Common(ledger::InsertError::GossipHeight(
+                        error,
+                    )) => Error::GossipHeight(error),
                     repository::HyperchainError::Common(ledger::InsertError::WrongConsensus) => {
                         Error::WrongConsensus
                     }
@@ -142,7 +145,12 @@ impl<O: MapOrder + Clone + Send + Sync + 'static> Importer<O> {
         execution.limits = config.ledger;
         let network = execution.profile.network.clone();
         let rules = execution.rules.clone();
-        let owner = storage::Owner::start(db.clone(), execution, host)?;
+        let owner = storage::Owner::start_with_height(
+            db.clone(),
+            execution,
+            host,
+            config.gossip_height.clone(),
+        )?;
         Self::with_strategy(
             db,
             strategy::Strategy::Hyperchain(Box::new(Strategy {

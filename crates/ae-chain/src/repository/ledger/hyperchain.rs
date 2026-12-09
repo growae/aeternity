@@ -100,6 +100,28 @@ pub fn prepare_hyperchain_observed<S: Read, O: MapOrder + Clone, H: consensus::H
     host: &mut H,
     observation: Option<&crate::instrumentation::Insertion>,
 ) -> Result<Update, HyperchainError<H::Error, S>> {
+    prepare_hyperchain_observed_with_height(
+        view,
+        block,
+        config,
+        now_ms,
+        state,
+        host,
+        observation,
+        None,
+    )
+}
+#[allow(clippy::too_many_arguments)]
+pub fn prepare_hyperchain_observed_with_height<S: Read, O: MapOrder + Clone, H: consensus::Host>(
+    view: &View<S>,
+    block: &Block,
+    config: &HyperchainConfig<O>,
+    now_ms: u64,
+    state: &mut consensus::State,
+    host: &mut H,
+    observation: Option<&crate::instrumentation::Insertion>,
+    source: Option<&crate::gossip::height::Binding>,
+) -> Result<Update, HyperchainError<H::Error, S>> {
     let limits = config.limits;
     if view.identity != config.identity
         || view.identity.consensus != ConsensusType::Pos
@@ -127,14 +149,18 @@ pub fn prepare_hyperchain_observed<S: Read, O: MapOrder + Clone, H: consensus::H
     }
     let top_height = view.require_block(top)?.header().common().height;
     view.require_retained(header.common().height)?;
-    check_policy(
-        header.common().height,
-        top_height,
-        limits.policy,
-        view.resilience().state,
-        view.finalized_height()?,
-    )
-    .map_err(|(height, top)| HyperchainError::Common(InsertError::Policy { height, top }))?;
+    let captured = source.filter(|_| !matches!(limits.policy.origin, Origin::Sync));
+    if captured.is_none() {
+        check_policy_with_height(
+            header.common().height,
+            top_height,
+            limits.policy,
+            view.resilience().state,
+            view.finalized_height()?,
+            None,
+        )
+        .map_err(HyperchainError::Common)?;
+    }
     let (network, mut writes) = view.resolve_protocol(
         &config.profile.network,
         header.common().height,
@@ -184,16 +210,44 @@ pub fn prepare_hyperchain_observed<S: Read, O: MapOrder + Clone, H: consensus::H
     let mut rules = config.rules.clone();
     rules.now_ms = now_ms;
     let (mut next, mut staged) = (state.clone(), host.clone());
-    let out = match hc::execute_observed(
-        block,
-        &parent,
-        &history,
-        &reader,
-        &mut next,
-        &mut staged,
-        &rules,
-        observation,
-    ) {
+    let result = if let Some(source) = captured {
+        match hc::validate_context(block, &parent, &reader, &mut next, &mut staged, &rules) {
+            Err(error) => Err(error),
+            Ok(checked) => {
+                // Both local policy refusal and source failure are operational:
+                // drop this staged context without installing cache/host changes.
+                check_policy_with_height(
+                    header.common().height,
+                    top_height,
+                    limits.policy,
+                    view.resilience().state,
+                    None,
+                    Some(source),
+                )
+                .map_err(HyperchainError::Common)?;
+                hc::execute_validated(
+                    checked,
+                    &history,
+                    &mut next,
+                    &mut staged,
+                    &rules,
+                    observation,
+                )
+            }
+        }
+    } else {
+        hc::execute_observed(
+            block,
+            &parent,
+            &history,
+            &reader,
+            &mut next,
+            &mut staged,
+            &rules,
+            observation,
+        )
+    };
+    let out = match result {
         Ok(out) => out,
         Err(e) => {
             if !e.is_operational::<H>() {

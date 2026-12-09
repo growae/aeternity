@@ -99,7 +99,11 @@ impl<O: MapOrder + Clone + Send + Sync + 'static> Group<O> {
         self.network = Some(network.clone());
         let handle = network.clone();
         self.add(Child::Network, move || handle.shutdown(), async move {
-            Failure::new(Child::Network, service.run().await.status.failure)
+            let exit = service.run().await;
+            match exit.pool.and_then(|status| status.interval_failure) {
+                Some(error) => Failure::interval(Child::Network, error),
+                None => Failure::new(Child::Network, exit.status.failure),
+            }
         });
         let regulator = gossip::Regulator::new(gossip_queue);
         let (gossip, incoming, service) = gossip::create_with_quota(
@@ -279,9 +283,11 @@ impl<O: MapOrder + Clone + Send + Sync + 'static> Group<O> {
         };
         // A dependent channel can close before this child's JoinSet completion
         // is observed. Retain typed causes through the entire joined teardown.
-        if result.selection.is_some()
-            && (self.selection_failure.is_none()
-                || result.selection == Some(crate::quota::ReadError::Unavailable))
+        if result.callback()
+            && self
+                .selection_failure
+                .as_ref()
+                .is_none_or(|before| result.callback_priority() > before.callback_priority())
         {
             self.selection_failure = Some(result.clone());
         }
@@ -393,3 +399,6 @@ mod quota_completion_tests {
         }
     }
 }
+
+#[cfg(test)]
+mod interval_completion_tests;

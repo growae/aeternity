@@ -69,6 +69,17 @@ impl CpuAcquisition<'_> {
 }
 
 impl Settings {
+    pub(crate) fn retain_gossip_height(&mut self, source: ae_chain::gossip::height::Binding) {
+        let connections = match self {
+            Self::Cuckoo(s) | Self::OnDemandAutomatic(s) => &mut s.config.connections,
+            Self::OnDemand(s) => &mut s.config.connections,
+            Self::Hyperchain(s) => {
+                s.runtime.admission.gossip_height = Some(source.clone());
+                &mut s.config.connections
+            }
+        };
+        connections.importer.gossip_height = Some(source);
+    }
     fn has_startup_defaults(&self) -> bool {
         let connections = match self {
             Self::Cuckoo(s) | Self::OnDemandAutomatic(s) => &s.config.connections,
@@ -264,6 +275,14 @@ impl Settings {
         };
         connections.network.registry.policy_source = Some(source);
     }
+    pub(crate) fn retain_pool_interval(&mut self, source: ae_sync::pool::interval::Reader) {
+        let connections = match self {
+            Self::Cuckoo(s) | Self::OnDemandAutomatic(s) => &mut s.config.connections,
+            Self::OnDemand(s) => &mut s.config.connections,
+            Self::Hyperchain(s) => &mut s.config.connections,
+        };
+        connections.network.pool_interval = Some(source);
+    }
     pub(crate) fn retain_gossip_quota(
         &mut self,
         source: std::sync::Arc<dyn ae_sync::quota::Source>,
@@ -427,6 +446,16 @@ impl Prepared {
         }
         Ok(())
     }
+    pub(crate) fn retain_gossip_height(
+        &mut self,
+        settings: &mut Settings,
+        source: ae_chain::gossip::height::Binding,
+    ) {
+        settings.retain_gossip_height(source.clone());
+        if let super::PreparedInner::Pow(prepared) = &mut self.0 {
+            prepared.set_gossip_height(Some(source));
+        }
+    }
     pub fn configure_discovery(
         &mut self,
         resolved: &Resolved<'_>,
@@ -444,11 +473,19 @@ impl Prepared {
             Settings::OnDemand(s) => discovery.apply(&mut s.config.connections)?,
             Settings::Hyperchain(s) => {
                 discovery.apply(&mut s.config.connections)?;
-                s.runtime.admission.ledger.policy.gossip_depth = discovery.gossip_depth();
+                s.runtime.admission.gossip_height =
+                    s.config.connections.importer.gossip_height.clone();
             }
         }
         if let super::PreparedInner::Pow(prepared) = &mut self.0 {
-            prepared.set_gossip_depth(discovery.gossip_depth());
+            let source = match settings {
+                Settings::Cuckoo(s) | Settings::OnDemandAutomatic(s) => {
+                    s.config.connections.importer.gossip_height.clone()
+                }
+                Settings::OnDemand(s) => s.config.connections.importer.gossip_height.clone(),
+                Settings::Hyperchain(_) => unreachable!("matched runtime family"),
+            };
+            prepared.set_gossip_height(source);
         }
         Ok(())
     }
@@ -517,3 +554,9 @@ mod gc_scan_tests;
 
 #[cfg(test)]
 mod quota_tests;
+
+#[cfg(test)]
+mod height_tests;
+
+#[cfg(test)]
+mod interval_tests;

@@ -12,7 +12,7 @@ use ae_vm_fate::maps::MapOrder;
 mod hyperchain_insert;
 pub use hyperchain_insert::{
     HyperchainConfig, HyperchainError, PinRequestError, hyperchain_pin_request, prepare_hyperchain,
-    prepare_hyperchain_observed,
+    prepare_hyperchain_observed, prepare_hyperchain_observed_with_height,
 };
 
 #[derive(Debug, Clone, Copy)]
@@ -79,6 +79,7 @@ pub enum InsertError<S = MemoryStore> {
     WrongGenesis,
     GenesisMicro,
     Policy { height: u64, top: u64 },
+    GossipHeight(crate::gossip::height::ReadError),
     InvalidHistory,
 }
 impl<S> From<Error> for InsertError<S> {
@@ -94,7 +95,8 @@ impl<S> InsertError<S> {
             Self::Repository(_)
             | Self::WrongConsensus
             | Self::InvalidHistory
-            | Self::Policy { .. } => true,
+            | Self::Policy { .. }
+            | Self::GossipHeight(_) => true,
             _ => false,
         }
     }
@@ -733,6 +735,29 @@ fn check_policy(
     let accepted = p.allows(height, top, state, finalized);
     if accepted { Ok(()) } else { Err((height, top)) }
 }
+fn check_policy_with_height<S>(
+    height: u64,
+    top: u64,
+    policy: Policy,
+    state: crate::resilience::State,
+    finalized: Option<u64>,
+    source: Option<&crate::gossip::height::Binding>,
+) -> Result<(), InsertError<S>> {
+    if !matches!(policy.origin, Origin::Sync)
+        && let Some(source) = source
+    {
+        return if source
+            .allows(height, top)
+            .map_err(InsertError::GossipHeight)?
+        {
+            Ok(())
+        } else {
+            Err(InsertError::Policy { height, top })
+        };
+    }
+    check_policy(height, top, policy, state, finalized)
+        .map_err(|(height, top)| InsertError::Policy { height, top })
+}
 pub fn prepare<S: Read, O: MapOrder>(
     view: &View<S>,
     block: &Block,
@@ -749,6 +774,17 @@ pub fn prepare_observed<S: Read, O: MapOrder>(
     rules: &key_execution::Rules,
     limits: Limits,
     observation: Option<&crate::instrumentation::Insertion>,
+) -> Result<Update, InsertError<S>> {
+    prepare_observed_with_height(view, block, config, rules, limits, observation, None)
+}
+pub fn prepare_observed_with_height<S: Read, O: MapOrder>(
+    view: &View<S>,
+    block: &Block,
+    config: &transactions::Config<'_, O>,
+    rules: &key_execution::Rules,
+    limits: Limits,
+    observation: Option<&crate::instrumentation::Insertion>,
+    source: Option<&crate::gossip::height::Binding>,
 ) -> Result<Update, InsertError<S>> {
     if config.consensus != ConsensusType::Pow || view.identity.consensus != ConsensusType::Pow {
         return Err(InsertError::WrongConsensus);
@@ -776,14 +812,17 @@ pub fn prepare_observed<S: Read, O: MapOrder>(
     }
     let top_height = view.require_block(top)?.header().common().height;
     view.require_retained(header.common().height)?;
-    check_policy(
-        header.common().height,
-        top_height,
-        limits.policy,
-        view.resilience().state,
-        view.finalized_height()?,
-    )
-    .map_err(|(height, top)| InsertError::Policy { height, top })?;
+    let captured = source.filter(|_| !matches!(limits.policy.origin, Origin::Sync));
+    if captured.is_none() {
+        check_policy_with_height(
+            header.common().height,
+            top_height,
+            limits.policy,
+            view.resilience().state,
+            view.finalized_height()?,
+            None,
+        )?;
+    }
     let (network, mut writes) =
         view.resolve_protocol(config.network, header.common().height, limits.history)?;
     if let (Block::Key(k), Some(fork)) = (block, network.community_fork()) {
@@ -846,6 +885,51 @@ pub fn prepare_observed<S: Read, O: MapOrder>(
         fees: incoming_fees,
         reported_fraud: incoming_fraud,
     };
+    // Native insertion builds/validates predecessor and consensus context before
+    // the non-sync getter. The token makes the execution suffix reuse that work.
+    let (checked_micro, checked_key) = if let Some(source) = captured {
+        let checked = match block {
+            Block::Micro(m) => (
+                Some(
+                    execution::micro_context::<Overlay<S>, Overlay<S>>(
+                        m,
+                        &parent,
+                        &network,
+                        config.consensus,
+                        &rules.admission,
+                        on_demand,
+                    )
+                    .map_err(|e| InsertError::Micro(Box::new(e)))?,
+                ),
+                None,
+            ),
+            Block::Key(k) => (
+                None,
+                Some(
+                    key_execution::key_context::<Overlay<S>, Overlay<S>>(
+                        k,
+                        &parent,
+                        &network,
+                        config.consensus,
+                        rules,
+                        on_demand,
+                    )
+                    .map_err(|e| InsertError::Key(Box::new(e)))?,
+                ),
+            ),
+        };
+        check_policy_with_height(
+            header.common().height,
+            top_height,
+            limits.policy,
+            view.resilience().state,
+            None,
+            Some(source),
+        )?;
+        checked
+    } else {
+        (None, None)
+    };
     let mut state =
         view.insertion_trees(parent_hash, matches!(block, Block::Key(_)), limits.overlay)?;
     let vm_key = match block {
@@ -864,15 +948,24 @@ pub fn prepare_observed<S: Read, O: MapOrder>(
         |config| -> Result<_, InsertError<S>> {
             Ok(match block {
                 Block::Micro(m) => {
-                    let r = execution::micro(
-                        m,
-                        &mut state,
-                        &parent,
-                        config,
-                        &rules.admission,
-                        on_demand,
-                        observation,
-                    )
+                    let r = match checked_micro {
+                        Some(checked) => execution::micro_validated(
+                            checked,
+                            &mut state,
+                            config,
+                            &rules.admission,
+                            observation,
+                        ),
+                        None => execution::micro(
+                            m,
+                            &mut state,
+                            &parent,
+                            config,
+                            &rules.admission,
+                            on_demand,
+                            observation,
+                        ),
+                    }
                     .map_err(|e| InsertError::Micro(Box::new(e)))?;
                     (
                         rewards::unsigned(r.fees().clone()),
@@ -893,8 +986,13 @@ pub fn prepare_observed<S: Read, O: MapOrder>(
                     } else {
                         key_execution::pow_key
                     };
-                    let r = execute(k, &mut state, &parent, &history, config, rules)
-                        .map_err(|e| InsertError::Key(Box::new(e)))?;
+                    let r = match checked_key {
+                        Some(checked) => key_execution::key_validated(
+                            checked, &mut state, &history, config, rules,
+                        ),
+                        None => execute(k, &mut state, &parent, &history, config, rules),
+                    }
+                    .map_err(|e| InsertError::Key(Box::new(e)))?;
                     (
                         r.closed_generation_fees().clone(),
                         parent.reported_fraud,
