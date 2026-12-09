@@ -8,6 +8,7 @@ use std::{
     collections::BTreeMap,
     net::{IpAddr, SocketAddr},
 };
+mod connection;
 pub mod value;
 pub use value::Value;
 pub type Map = BTreeMap<String, Value>;

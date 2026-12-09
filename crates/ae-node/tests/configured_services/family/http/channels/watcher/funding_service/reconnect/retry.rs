@@ -4,6 +4,10 @@ use super::*;
 async fn restored_channel_retries_late_peer_then_preserves_history_cache_and_signed_updates() {
     super::super::run(super::super::Case::Reconnect(Case::DelayedPeer)).await;
 }
+#[tokio::test]
+async fn restored_channel_consumes_saved_prologue_and_keeps_cache_history_and_signed_updates() {
+    super::super::run(super::super::Case::Reconnect(Case::CachedPrologue)).await;
+}
 pub(super) async fn run(
     handle: &node::Handle,
     network: &ae_protocol::NetworkProfile,
@@ -15,17 +19,32 @@ pub(super) async fn run(
         Receiver,
     ),
     old: Token,
+    configured: bool,
 ) {
     let raw = a.restored.state.latest_signed().unwrap().1.encode();
     let before = a.restored.state.serialize(Default::default()).unwrap();
     let admission = Admission::new(8, 8);
     let router = Router::new(Default::default()).unwrap();
     let budget = Budget::new(8 << 20, 8 << 20).unwrap();
+    let saved = a.restored.options.connection.clone();
+    if configured {
+        use ae_channels::options::Value;
+        assert!(
+            matches!(&saved.noise, Some(Value::List(properties)) if properties.contains(&Value::Tuple(vec![Value::atom("prologue"), Value::Binary(SAVED_PROLOGUE.to_vec())])))
+        );
+    }
     let manager = Manager::new(
         router.clone(),
         budget.clone(),
         Intake::new(8).unwrap(),
-        Default::default(),
+        ae_channels::listener::Config {
+            prologue: if configured {
+                SAVED_PROLOGUE.to_vec()
+            } else {
+                Vec::new()
+            },
+            ..Default::default()
+        },
         Default::default(),
     )
     .unwrap();
@@ -34,26 +53,37 @@ pub(super) async fn run(
     drop(reserved);
     let at = Token::from_bytes([32; 32]);
     let bt = Token::from_bytes([33; 32]);
+    let config = opening::Config {
+        prologue: if configured {
+            b"different local default".to_vec()
+        } else {
+            Vec::new()
+        },
+        connect_retry: opening::ConnectRetry {
+            attempts: 20,
+            tcp_timeout: Duration::from_millis(50),
+            delay: Duration::from_millis(50),
+        },
+        ..Default::default()
+    };
+    let peer = if configured {
+        Peer::ConnectConfigured(Box::new(owner::Connect {
+            transport: opening::reconnect::Connecting::new(binding, &admission, config).unwrap(),
+            host: "127.0.0.1".into(),
+            port: address.port().into(),
+            options: saved.clone(),
+            budget: budget.clone(),
+        }))
+    } else {
+        Peer::Connect {
+            address,
+            admission: admission.clone(),
+            budget: budget.clone(),
+            config,
+        }
+    };
     let mut ar = handle
-        .start_channel_reconnect(
-            a,
-            Peer::Connect {
-                address,
-                admission: admission.clone(),
-                budget: budget.clone(),
-                config: opening::Config {
-                    connect_retry: opening::ConnectRetry {
-                        attempts: 20,
-                        tcp_timeout: Duration::from_millis(50),
-                        delay: Duration::from_millis(50),
-                    },
-                    ..Default::default()
-                },
-            },
-            at.clone(),
-            Default::default(),
-            deadline(),
-        )
+        .start_channel_reconnect(a, peer, at.clone(), Default::default(), deadline())
         .unwrap();
     up(&mut ac, &at).await;
     assert!(matches!(
@@ -78,6 +108,15 @@ pub(super) async fn run(
     let (mut a, mut b) = tokio::join!(connected(&mut ar), connected(&mut br));
     history::check(&mut a, "restart_initiator", binding, &raw);
     history::check(&mut b, "restart_responder", binding, &raw);
+    if configured {
+        let fetched = a.cache().fetch(deadline()).await.unwrap();
+        assert_eq!(
+            ae_channels::options::Cached::from_cache(&fetched.options)
+                .unwrap()
+                .connection,
+            saved
+        );
+    }
     for (session, token) in [(&a, at), (&b, bt)] {
         assert!(
             session

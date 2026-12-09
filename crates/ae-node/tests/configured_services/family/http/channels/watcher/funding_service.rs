@@ -401,11 +401,19 @@ async fn run(case: Case) {
     let admission = Admission::new(4, 4);
     let router = Router::new(Default::default()).unwrap();
     let budget = Budget::new(8 << 20, 8 << 20).unwrap();
+    let prologue = if matches!(case, Case::Reconnect(reconnect::Case::CachedPrologue)) {
+        reconnect::SAVED_PROLOGUE.to_vec()
+    } else {
+        Vec::new()
+    };
     let manager = Manager::new(
         router.clone(),
         budget.clone(),
         Intake::new(4).unwrap(),
-        Default::default(),
+        ae_channels::listener::Config {
+            prologue: prologue.clone(),
+            ..Default::default()
+        },
         Default::default(),
     )
     .unwrap();
@@ -456,7 +464,10 @@ async fn run(case: Case) {
             setup,
             &admission,
             budget,
-            Default::default(),
+            opening::Config {
+                prologue,
+                ..Default::default()
+            },
             deadline()
         ),
         listener.wait(|_| async { panic!("exact initiator") }, deadline())

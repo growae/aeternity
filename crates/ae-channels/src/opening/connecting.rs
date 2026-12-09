@@ -33,8 +33,13 @@ impl ConnectRetry {
 pub(super) async fn connect(
     address: impl ToSocketAddrs,
     config: &Config,
+    options: &crate::options::Connection,
     deadline: Instant,
 ) -> Result<Connection, Error> {
+    let prologue = options.outgoing_prologue().map_err(|error| match error {
+        crate::options::Error::Capacity => Error::Capacity,
+        _ => Error::Configuration,
+    })?;
     retry(config.connect_retry, deadline, || async {
         // Resolve the retained address again on each attempt, as gen_tcp does.
         let socket = timeout_at(
@@ -49,7 +54,7 @@ pub(super) async fn connect(
         Connection::handshake(
             socket,
             noise::Role::Initiator,
-            &config.prologue,
+            prologue,
             config.codec,
             until(config.connect_timeout, deadline),
         )

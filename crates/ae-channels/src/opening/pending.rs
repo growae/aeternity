@@ -162,7 +162,7 @@ impl Connecting {
             config,
             data,
         } = self;
-        let connection = connecting::connect(address, &config, deadline).await?;
+        let connection = connecting::connect(address, &config, &options, deadline).await?;
         let session = Session::spawn(connection, budget, config.session).map_err(Error::Session)?;
         Ok(Pending {
             first: None,

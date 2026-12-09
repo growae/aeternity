@@ -1,0 +1,209 @@
+{
+  "cases": [
+    {
+      "case_name": "default",
+      "options": {
+        "list": []
+      },
+      "prologue": {
+        "binary": ""
+      },
+      "roundtrip": true,
+      "wire": {
+        "binary": "5e0000000000000000000000000000000000000000000000000000000000000009"
+      }
+    },
+    {
+      "case_name": "empty",
+      "options": {
+        "list": [
+          {
+            "tuple": [
+              {
+                "atom": "prologue"
+              },
+              {
+                "binary": ""
+              }
+            ]
+          }
+        ]
+      },
+      "prologue": {
+        "binary": ""
+      },
+      "roundtrip": true,
+      "wire": {
+        "binary": "5e0000000000000000000000000000000000000000000000000000000000000009"
+      }
+    },
+    {
+      "case_name": "binary",
+      "options": {
+        "list": [
+          {
+            "tuple": [
+              {
+                "atom": "prologue"
+              },
+              {
+                "binary": "00ff018061"
+              }
+            ]
+          }
+        ]
+      },
+      "prologue": {
+        "binary": "00ff018061"
+      },
+      "roundtrip": true,
+      "wire": {
+        "binary": "5e0000000000000000000000000000000000000000000000000000000000000009"
+      }
+    },
+    {
+      "case_name": "first_wins",
+      "options": {
+        "list": [
+          {
+            "tuple": [
+              {
+                "atom": "prologue"
+              },
+              {
+                "binary": "6669727374"
+              }
+            ]
+          },
+          {
+            "tuple": [
+              {
+                "atom": "prologue"
+              },
+              {
+                "binary": "7365636f6e64"
+              }
+            ]
+          }
+        ]
+      },
+      "prologue": {
+        "binary": "6669727374"
+      },
+      "roundtrip": true,
+      "wire": {
+        "binary": "5e0000000000000000000000000000000000000000000000000000000000000009"
+      }
+    },
+    {
+      "case_name": "empty_first_wins",
+      "options": {
+        "list": [
+          {
+            "tuple": [
+              {
+                "atom": "prologue"
+              },
+              {
+                "binary": ""
+              }
+            ]
+          },
+          {
+            "tuple": [
+              {
+                "atom": "prologue"
+              },
+              {
+                "binary": "7365636f6e64"
+              }
+            ]
+          }
+        ]
+      },
+      "prologue": {
+        "binary": ""
+      },
+      "roundtrip": true,
+      "wire": {
+        "binary": "5e0000000000000000000000000000000000000000000000000000000000000009"
+      }
+    },
+    {
+      "case_name": "unrelated",
+      "options": {
+        "list": [
+          {
+            "tuple": [
+              {
+                "atom": "tcp"
+              },
+              {
+                "list": [
+                  {
+                    "tuple": [
+                      {
+                        "atom": "nodelay"
+                      },
+                      {
+                        "atom": "true"
+                      }
+                    ]
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "tuple": [
+              {
+                "binary": "70726f6c6f677565"
+              },
+              {
+                "binary": "69676e6f726564"
+              }
+            ]
+          },
+          {
+            "tuple": [
+              {
+                "atom": "prologue"
+              },
+              {
+                "binary": "63686f73656e"
+              }
+            ]
+          },
+          {
+            "tuple": [
+              {
+                "atom": "custom"
+              },
+              {
+                "list": [
+                  {
+                    "tuple": [
+                      {
+                        "atom": "prologue"
+                      },
+                      {
+                        "binary": "6e6573746564"
+                      }
+                    ]
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      "prologue": {
+        "binary": "63686f73656e"
+      },
+      "roundtrip": true,
+      "wire": {
+        "binary": "5e0000000000000000000000000000000000000000000000000000000000000009"
+      }
+    }
+  ]
+}
