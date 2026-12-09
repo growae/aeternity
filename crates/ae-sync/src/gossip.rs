@@ -23,6 +23,9 @@ pub use service::Service;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Error {
+    Selection(crate::quota::ReadError),
+    QuotaOwned,
+    Registration(crate::bindings::RegistrationError),
     Configuration,
     Regulator(crate::jobs::Error),
     Feedback(crate::jobs::feedback::Error),
@@ -168,6 +171,7 @@ pub struct Counts {
 }
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Status {
+    pub quota_source: bool,
     pub running: bool,
     pub policy: Policy,
     pub feed: Feed,
@@ -217,6 +221,7 @@ pub struct Handle {
     status: watch::Receiver<Status>,
     config: Config,
     regulator: Regulator,
+    quota_source: bool,
 }
 impl Handle {
     pub fn regulator(&self) -> crate::jobs::Handle {
@@ -296,7 +301,16 @@ impl Handle {
         Ok(Ticket(wait))
     }
     pub fn set_policy(&self, policy: Policy) -> Result<(), Error> {
-        policy.validate()?;
+        if self.quota_source {
+            if policy.max_peers != self.policy.borrow().max_peers {
+                return Err(Error::QuotaOwned);
+            }
+            if policy.snapshot_limit > 1_000_000 {
+                return Err(Error::Configuration);
+            }
+        } else {
+            policy.validate()?;
+        }
         if *self.stop.borrow() || self.commands.is_closed() {
             return Err(Error::Closed);
         }
@@ -330,6 +344,7 @@ struct Context {
     published: mpsc::Sender<Arc<Signed>>,
     config: Config,
     received: Option<crate::tx_pool_push::Driver>,
+    quota: Option<Arc<dyn crate::quota::Source>>,
 }
 #[allow(clippy::too_many_arguments)]
 pub fn create(
@@ -469,6 +484,34 @@ fn create_regulated(
     managed_votes: Option<crate::votes::Binding>,
     regulator: Option<Regulator>,
 ) -> Result<(Handle, Events, Service), Error> {
+    create_with_quota(
+        db,
+        binding,
+        peers,
+        incoming,
+        network,
+        consensus,
+        config,
+        managed_votes,
+        regulator,
+        None,
+    )
+}
+/// Source-enabled services subscribe at the live tail, including the first
+/// generation. Legacy constructors retain their binding-origin cursor.
+#[allow(clippy::too_many_arguments)]
+pub fn create_with_quota(
+    db: Arc<Database>,
+    binding: crate::bindings::Admission,
+    peers: impl Into<pool::Reader>,
+    incoming: pool::Events,
+    network: NetworkProfile,
+    consensus: ConsensusType,
+    config: Config,
+    managed_votes: Option<crate::votes::Binding>,
+    regulator: Option<Regulator>,
+    quota: Option<Arc<dyn crate::quota::Source>>,
+) -> Result<(Handle, Events, Service), Error> {
     if binding.managed() && (consensus == ConsensusType::Pos) != managed_votes.is_some() {
         return Err(Error::Configuration);
     }
@@ -487,7 +530,13 @@ fn create_regulated(
         })
         .transpose()
         .map_err(Error::VoteWorker)?;
-    config.validate()?;
+    let quota_source = quota.is_some();
+    // Only the inactive fixed quota is ignored; all resource controls remain.
+    let mut checked = config;
+    if quota_source {
+        checked.policy.max_peers = 0;
+    }
+    checked.validate()?;
     let owner = if regulator.is_none() {
         Some(
             crate::jobs::Owner::new(regulator::default_policy(), Default::default())
@@ -502,7 +551,18 @@ fn create_regulated(
     if !binding.uses_database(&db) {
         return Err(Error::Configuration);
     }
-    let snapshot = binding.snapshot();
+    let (snapshot, cursor) = if quota_source {
+        binding.live_snapshot().map_err(Error::Registration)?
+    } else {
+        let snapshot = binding.snapshot();
+        let cursor = snapshot
+            .value
+            .as_ref()
+            .ok_or(Error::Configuration)?
+            .after
+            .clone();
+        (snapshot, cursor)
+    };
     let bound = snapshot.value.ok_or(Error::Configuration)?;
     let admission = bound.client;
 
@@ -528,6 +588,7 @@ fn create_regulated(
     let (policy, policies) = watch::channel(config.policy);
     let (stop, stopped) = watch::channel(false);
     let current = Status {
+        quota_source,
         running: true,
         policy: config.policy,
         feed: Feed::Live,
@@ -536,7 +597,6 @@ fn create_regulated(
         last_error: None,
     };
     let (status, view) = watch::channel(current.clone());
-    let cursor = bound.after;
     let database = Arc::downgrade(&db);
     let context = Context {
         db,
@@ -549,6 +609,7 @@ fn create_regulated(
         published,
         config,
         received: None,
+        quota,
     };
     let service = Service::new(
         context,
@@ -581,6 +642,7 @@ fn create_regulated(
             status: view,
             config,
             regulator,
+            quota_source,
         },
         Events(events),
         service,
@@ -613,3 +675,6 @@ enum Done {
     Fanout(Result<Fanout, Error>),
     Operation(Result<Input, Error>),
 }
+
+#[cfg(test)]
+mod quota_tests;

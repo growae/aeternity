@@ -166,6 +166,9 @@ pub struct Status {
     pub pings: usize,
     pub counts: Counts,
     pub failure: Option<Error>,
+    // Only the initial listener/configuration operation can set this.
+    // Final failure also retains dependent teardown and cleanup diagnostics.
+    pub initial_setup_failure: Option<Error>,
 }
 pub struct Ping {
     pub token: policy::Token,
@@ -634,6 +637,7 @@ pub(crate) async fn create_bound_admissions(
         pings: 0,
         counts: Default::default(),
         failure: None,
+        initial_setup_failure: None,
     };
     let (status, observed) = watch::channel(current.clone());
     let handle = Handle {

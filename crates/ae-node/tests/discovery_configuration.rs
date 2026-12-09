@@ -72,7 +72,10 @@ fn original_effective_constructor_geometry_and_gossip_settings_match_schema_clas
             json!({"max_refs":pool.maximum_references,"skew":pool.eviction_skew,"bucket_count":pool.unverified_buckets,"bucket_size":pool.unverified_size}),
             case["result"]["unverified_pool"]
         );
-        assert_eq!(json!(result.maximum_gossip()), case["result"]["max_gossip"]);
+        assert_eq!(
+            json!(result.maximum_gossip().unwrap()),
+            case["result"]["max_gossip"]
+        );
         assert_eq!(json!(result.gossip_depth()), case["result"]["gossip_depth"]);
         matched += 1;
     }

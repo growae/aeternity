@@ -559,3 +559,6 @@ async fn signed_and_wide_pool_ttls_survive_live_updates_http_and_worker_replay()
 
 #[path = "pool_configuration/operator.rs"]
 mod operator;
+
+#[path = "pool_configuration/gossip_quota.rs"]
+mod gossip_quota;

@@ -36,6 +36,7 @@ impl Default for Config {
 }
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Error {
+    Selection(crate::quota::ReadError),
     Configuration,
     Closed,
     SourceClosed,
@@ -89,6 +90,7 @@ impl Handle {
     }
 }
 pub struct Service {
+    quota: Option<Arc<dyn crate::quota::Source>>,
     network: network::Handle,
     sync: sync::Handle,
     source: events::Reader,
@@ -107,6 +109,16 @@ pub fn create(
     after: Option<events::Cursor>,
     config: Config,
 ) -> Result<(Handle, Service), Error> {
+    create_with_quota(database, network, sync, after, config, None)
+}
+pub fn create_with_quota(
+    database: Arc<Database>,
+    network: network::Handle,
+    sync: sync::Handle,
+    after: Option<events::Cursor>,
+    config: Config,
+    quota: Option<Arc<dyn crate::quota::Source>>,
+) -> Result<(Handle, Service), Error> {
     let source = database.events();
     let weight = config
         .messages
@@ -117,7 +129,7 @@ pub fn create(
         .ok_or(Error::Configuration)?;
     if !network.uses_database(&database)
         || !sync.uses_database(&database)
-        || config.received_peers > config.peer_limit
+        || (quota.is_none() && config.received_peers > config.peer_limit)
         || config.peer_limit == 0
         || config.peer_limit > 65_536
         || config.read_bytes < weight
@@ -154,6 +166,7 @@ pub fn create(
             events: source.clone(),
         },
         Service {
+            quota,
             network,
             sync,
             source,
@@ -196,6 +209,15 @@ impl Service {
         payload: Arc<Payload>,
         origin: Propagation,
     ) -> Result<(u64, u64), Error> {
+        let selection = if origin == Propagation::Received {
+            self.quota
+                .as_ref()
+                .map(|source| source.read())
+                .transpose()
+                .map_err(Error::Selection)?
+        } else {
+            None
+        };
         let mut clients = self
             .network
             .peers()
@@ -213,7 +235,11 @@ impl Service {
                 self.random
                     .hash_one((payload.change().revision, c.peer().0))
             });
-            clients.truncate(self.config.received_peers);
+            clients.truncate(
+                selection
+                    .as_ref()
+                    .map_or(self.config.received_peers, |q| q.count_for(clients.len())),
+            );
             // Native chooses its random subset before excluding all peers
             // associated with a sync task, including retained suspect tasks.
             let busy = self.sync.peers_in_sync().map_err(|_| Error::SyncClosed)?;

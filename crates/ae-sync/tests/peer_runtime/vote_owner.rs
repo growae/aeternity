@@ -44,7 +44,7 @@ async fn pos_connection_owner_preserves_the_unimplemented_importer_guard() {
     let status = within(service.run()).await;
     assert!(status.joined);
     assert!(
-        matches!(status.error,Some(owner::Error::Startup(owner::Failure {child:owner::Child::Importer,detail})) if detail=="WrongConsensus")
+        matches!(status.error,Some(owner::Error::Startup(owner::Failure {child:owner::Child::Importer,detail,selection:None})) if detail=="WrongConsensus")
     );
     workers.shutdown();
     assert!(within(worker_task).await.unwrap().joined);

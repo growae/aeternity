@@ -94,6 +94,12 @@ impl Transition {
             state.gossip.clone()
         };
         let configuration = gossip::reflect(configuration, &context, &gossip)?;
+        let quota = if before_file.quota != after_file.quota {
+            Arc::new(after_file.quota.clone())
+        } else {
+            state.quota.clone()
+        };
+        let configuration = quota::reflect(configuration, &context, &quota)?;
         let peers = peers::file_changes(before_file.peers, after_file.peers, &state.peers);
         let configuration = peers::reflect(configuration, &context, &peers)?;
         let connection = crate::configuration::network::connection::Policy::file_changes(
@@ -135,6 +141,7 @@ impl Transition {
         state.configuration = configuration;
         state.pool = Arc::new(pool);
         state.gossip = gossip;
+        state.quota = quota;
         state.peers = peers;
         state.connection = connection;
         state.monitoring = Arc::new(monitoring);
@@ -179,6 +186,7 @@ impl Transition {
             let configuration = reflect(configuration.clone(), context, source.value)?;
             let pool = pool::project(&configuration, context)?;
             let gossip = gossip::project(&configuration, context)?;
+            let quota = quota::project(&configuration, context)?;
             let peers = peers::project(&configuration, context)?;
             let connection = connection::project(&configuration, context)?;
             let monitoring = monitor::project(&configuration, context)?;
@@ -186,6 +194,7 @@ impl Transition {
             state.configuration = configuration;
             state.pool = pool;
             state.gossip = gossip;
+            state.quota = quota;
             state.peers = peers;
             state.connection = connection;
             state.monitoring = monitoring;

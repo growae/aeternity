@@ -29,6 +29,7 @@ pub struct Config {
     pub network: network::Config,
     pub analytics_limits: crate::analytics::NetworkLimits,
     pub gossip: gossip::Config,
+    pub gossip_quota: Option<Arc<dyn crate::quota::Source>>,
     pub gossip_regulator: crate::jobs::Policy,
     pub tasks_regulator: crate::jobs::Policy,
     pub ping_regulator: crate::jobs::Policy,
@@ -46,6 +47,7 @@ impl Default for Config {
             network: Default::default(),
             analytics_limits: Default::default(),
             gossip: Default::default(),
+            gossip_quota: None,
             gossip_regulator: gossip::default_regulator_policy(),
             tasks_regulator: sync::default_regulator_policy(),
             ping_regulator: peer::default_ping_regulator_policy(),
@@ -76,12 +78,28 @@ pub enum Child {
 pub struct Failure {
     pub child: Child,
     pub detail: String,
+    pub selection: Option<crate::quota::ReadError>,
 }
 impl Failure {
+    fn selected(child: Child, error: crate::quota::ReadError) -> Self {
+        Self {
+            child,
+            detail: format!("{error:?}"),
+            selection: Some(error),
+        }
+    }
+    fn callback_restart(&self) -> bool {
+        matches!(
+            self.selection,
+            Some(crate::quota::ReadError::Value | crate::quota::ReadError::Expansion)
+        )
+    }
+
     fn new(child: Child, detail: impl std::fmt::Debug) -> Self {
         Self {
             child,
             detail: format!("{detail:?}"),
+            selection: None,
         }
     }
 }
@@ -160,6 +178,8 @@ impl Handle {
 }
 
 pub struct Service<O, F> {
+    #[cfg(test)]
+    ready_publication: Option<Arc<std::sync::atomic::AtomicBool>>,
     inputs: Sources<O>,
     dependencies: super::workers::Bindings,
     upnp_listener: Option<crate::upnp::ListenerLease>,
@@ -406,6 +426,8 @@ where
             generation: observed,
         },
         Service {
+            #[cfg(test)]
+            ready_publication: None,
             inputs,
             dependencies,
             upnp_listener,
@@ -428,6 +450,13 @@ where
     O: MapOrder + Clone + Send + Sync + 'static,
     F: FnMut() -> Result<observe::Outputs, observe::Error> + Send + 'static,
 {
+    fn may_publish_ready(&self) -> bool {
+        #[cfg(test)]
+        if let Some(gate) = &self.ready_publication {
+            return gate.load(std::sync::atomic::Ordering::SeqCst);
+        }
+        true
+    }
     fn stopping(&self) -> bool {
         *self.stopped.borrow() || self.stopped.has_changed().is_err()
     }
@@ -633,6 +662,7 @@ where
                                 break;
                             }
                             if !self.current.ready
+                                && self.may_publish_ready()
                                 && generation.network.status().ready
                                 && generation.observer.status().ready
                             {
@@ -674,11 +704,20 @@ where
             }
             group.shutdown().await;
             self.current.terminated_generations += 1;
-            // A failed listener can close consumers before its own cleanup
-            // completes. Attribute initial startup to the actual bind failure.
-            if !ever_ready && let Some(network_failure) = group.network_failure() {
+            if let Some(cause) = group.selection_failure() {
+                failure = Some(cause);
+            }
+            // Initial bind/configuration failures can close consumers before
+            // cleanup completes. Only explicit setup provenance takes priority;
+            // dependent closure and cleanup diagnostics cannot mask a callback.
+            if !ever_ready && let Some(network_failure) = group.network_setup_failure() {
                 failure = Some(network_failure);
             }
+            let callback_restart = failure.as_ref().is_some_and(Failure::callback_restart);
+            let selection_dependency = failure.as_ref().and_then(|error| {
+                (error.selection == Some(crate::quota::ReadError::Unavailable))
+                    .then_some(Error::Dependency(error.child))
+            });
             if let Some(error) = failure {
                 self.current.last_failure = Some(error);
             }
@@ -689,11 +728,14 @@ where
             if self.stopping() {
                 break;
             }
-            if let Some(error) = terminal.or_else(|| self.health().err()) {
+            if let Some(error) = terminal
+                .or_else(|| self.health().err())
+                .or(selection_dependency)
+            {
                 self.current.error = Some(error);
                 break;
             }
-            if !ever_ready {
+            if !ever_ready && !callback_restart {
                 self.current.error = self.current.last_failure.clone().map(Error::Startup);
                 break;
             }
@@ -729,3 +771,6 @@ impl<O, F> Drop for Service<O, F> {
         }
     }
 }
+
+#[cfg(test)]
+mod quota_tests;

@@ -414,3 +414,6 @@ async fn conductor_replays_retained_commits_and_fails_explicitly_on_gaps() {
         running.stop().await;
     }
 }
+
+#[path = "conductor/quota.rs"]
+mod quota;

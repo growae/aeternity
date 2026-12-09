@@ -12,6 +12,7 @@ pub(super) struct Group<O: MapOrder + Send + Sync + 'static> {
     stop: Vec<Box<dyn Fn() + Send>>,
     network: Option<network::Handle>,
     received_metrics: Option<crate::tx_pool_push::RegistryBinding>,
+    selection_failure: Option<Failure>,
 }
 impl<O: MapOrder + Clone + Send + Sync + 'static> Group<O> {
     pub fn new() -> Self {
@@ -24,6 +25,7 @@ impl<O: MapOrder + Clone + Send + Sync + 'static> Group<O> {
             stop: vec![],
             network: None,
             received_metrics: None,
+            selection_failure: None,
         }
     }
     fn add(
@@ -100,7 +102,7 @@ impl<O: MapOrder + Clone + Send + Sync + 'static> Group<O> {
             Failure::new(Child::Network, service.run().await.status.failure)
         });
         let regulator = gossip::Regulator::new(gossip_queue);
-        let (gossip, incoming, service) = gossip::create_regulated_bound(
+        let (gossip, incoming, service) = gossip::create_with_quota(
             db.clone(),
             dependencies.admission.clone(),
             network.peers(),
@@ -109,7 +111,8 @@ impl<O: MapOrder + Clone + Send + Sync + 'static> Group<O> {
             consensus,
             config.gossip,
             dependencies.votes.clone(),
-            regulator.clone(),
+            Some(regulator.clone()),
+            config.gossip_quota.clone(),
         )
         .map_err(|e| Failure::new(Child::Gossip, e))?;
         let service = match received.as_ref() {
@@ -120,7 +123,10 @@ impl<O: MapOrder + Clone + Send + Sync + 'static> Group<O> {
         };
         let handle = gossip.clone();
         self.add(Child::Gossip, move || handle.shutdown(), async move {
-            Failure::new(Child::Gossip, service.run().await.last_error)
+            match service.run().await.last_error {
+                Some(gossip::Error::Selection(error)) => Failure::selected(Child::Gossip, error),
+                error => Failure::new(Child::Gossip, error),
+            }
         });
         let mut peer_config = config.peer.clone();
         peer_config.port_mapping = dependencies.upnp_listener.clone();
@@ -156,17 +162,23 @@ impl<O: MapOrder + Clone + Send + Sync + 'static> Group<O> {
         });
         // Native event subscriptions start at the live tail on each new owner.
         // An old owner's completed broadcasts are never replayed on restart.
-        let (propagation, service) = conductor::create(
+        let (propagation, service) = conductor::create_with_quota(
             db.clone(),
             network.clone(),
             sync.clone(),
             None,
             config.propagation.clone(),
+            config.gossip_quota.clone(),
         )
         .map_err(|e| Failure::new(Child::Propagation, e))?;
         let handle = propagation.clone();
         self.add(Child::Propagation, move || handle.shutdown(), async move {
-            Failure::new(Child::Propagation, service.run().await.last_error)
+            match service.run().await.last_error {
+                Some(conductor::Error::Selection(error)) => {
+                    Failure::selected(Child::Propagation, error)
+                }
+                error => Failure::new(Child::Propagation, error),
+            }
         });
         let maintenance = if let Some(gc) = &dependencies.gc {
             let (handle, service) =
@@ -250,7 +262,7 @@ impl<O: MapOrder + Clone + Send + Sync + 'static> Group<O> {
         }
     }
     pub async fn next(&mut self) -> Failure {
-        match self
+        let result = match self
             .tasks
             .join_next_with_id()
             .await
@@ -264,7 +276,19 @@ impl<O: MapOrder + Clone + Send + Sync + 'static> Group<O> {
                 let child = self.ids.remove(&error.id()).expect("owned child");
                 Failure::new(child, error)
             }
+        };
+        // A dependent channel can close before this child's JoinSet completion
+        // is observed. Retain typed causes through the entire joined teardown.
+        if result.selection.is_some()
+            && (self.selection_failure.is_none()
+                || result.selection == Some(crate::quota::ReadError::Unavailable))
+        {
+            self.selection_failure = Some(result.clone());
         }
+        result
+    }
+    pub fn selection_failure(&self) -> Option<Failure> {
+        self.selection_failure.clone()
     }
     pub fn recovery_required(&self) -> bool {
         self.importer
@@ -277,11 +301,11 @@ impl<O: MapOrder + Clone + Send + Sync + 'static> Group<O> {
             .filter(|cache| !cache.is_running())
             .map(|_| Failure::new(Child::GossipCache, "cache stopped"))
     }
-    pub fn network_failure(&self) -> Option<Failure> {
+    pub fn network_setup_failure(&self) -> Option<Failure> {
         self.network
             .as_ref()?
             .status()
-            .failure
+            .initial_setup_failure
             .map(|error| Failure::new(Child::Network, error))
     }
     pub async fn shutdown(&mut self) {
@@ -322,5 +346,50 @@ impl<O: MapOrder + Send + Sync + 'static> Drop for Group<O> {
         }
         // JoinSet aborts remaining tasks on abrupt owner cancellation. That
         // path deliberately leaves the public joined flag false.
+    }
+}
+
+#[cfg(test)]
+mod quota_completion_tests {
+    use super::*;
+    use crate::{quota::ReadError, test_support::within};
+    #[tokio::test]
+    async fn joined_sibling_results_retain_callback_cause_and_dependency_priority() {
+        for reasons in [
+            vec![ReadError::Value],
+            vec![ReadError::Expansion],
+            vec![ReadError::Value, ReadError::Unavailable],
+            vec![ReadError::Unavailable, ReadError::Expansion],
+        ] {
+            let mut group = Group::<ae_vm_fate::maps::order::Otp26>::new();
+            group.add(Child::Peer, || {}, async {
+                Failure::new(Child::Peer, "ordinary closed")
+            });
+            let mut sends = vec![];
+            for reason in &reasons {
+                let (send, wait) = tokio::sync::oneshot::channel();
+                sends.push(send);
+                let reason = *reason;
+                group.add(Child::Gossip, || {}, async move {
+                    wait.await.unwrap();
+                    Failure::selected(Child::Gossip, reason)
+                });
+            }
+            group.launch();
+            assert!(within(group.next()).await.selection.is_none());
+            assert!(group.selection_failure().is_none());
+            for send in sends {
+                send.send(()).unwrap();
+            }
+            within(group.shutdown()).await;
+            let expected = if reasons.contains(&ReadError::Unavailable) {
+                ReadError::Unavailable
+            } else {
+                reasons[0]
+            };
+            assert_eq!(group.selection_failure().unwrap().selection, Some(expected));
+            assert!(group.tasks.is_empty());
+            assert!(group.ids.is_empty());
+        }
     }
 }

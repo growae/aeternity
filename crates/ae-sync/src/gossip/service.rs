@@ -140,7 +140,10 @@ impl Service {
             if self.policies.has_changed().unwrap_or(false) {
                 self.policy();
             }
-            self.schedule();
+            if let Err(error) = self.schedule() {
+                self.current.last_error = Some(error);
+                break;
+            }
             self.refresh();
             let available = self.active + self.fanouts < self.context.config.operations;
             tokio::select! {
@@ -210,11 +213,20 @@ impl Service {
             self.current.feed = Feed::Recovering;
         }
     }
-    fn schedule(&mut self) {
+    fn schedule(&mut self) -> Result<(), Error> {
         while self.active + self.fanouts < self.context.config.operations
             && !self.pending.is_empty()
         {
             if self.current.policy.enabled {
+                // Select before consuming event/publication custody or reserving
+                // a fanout. Selection errors retire this child, not just a send.
+                let selection = self
+                    .context
+                    .quota
+                    .as_ref()
+                    .map(|source| source.read())
+                    .transpose()
+                    .map_err(Error::Selection)?;
                 let Some(next) = self.next_id.checked_add(1) else {
                     self.current.last_error = Some(Error::IdExhausted);
                     break;
@@ -236,7 +248,9 @@ impl Service {
                 self.tasks.insert(Key::Fanout(id), async move {
                     let result = operations::bounded(
                         timeout,
-                        operations::fanout(ctx, jobs, peers, tx, policy, random, round, regulator),
+                        operations::fanout(
+                            ctx, jobs, peers, tx, policy, random, round, regulator, selection,
+                        ),
                     )
                     .await;
                     // Vote publication custody continues through transport receipts,
@@ -286,6 +300,7 @@ impl Service {
                 _ => (),
             }
         }
+        Ok(())
     }
     fn operation(
         &mut self,

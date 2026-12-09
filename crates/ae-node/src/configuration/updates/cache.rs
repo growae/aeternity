@@ -27,6 +27,7 @@ struct State {
     transitioning: bool,
     pool: Arc<ae_mempool::pool::Config>,
     gossip: Arc<runtime::GossipPolicy>,
+    quota: Arc<super::super::discovery::quota::Policy>,
     peers: crate::configuration::network::registry::Policy,
     connection: crate::configuration::network::connection::Policy,
     monitoring: Arc<crate::configuration::monitor::Policy>,
@@ -47,6 +48,7 @@ mod http;
 mod monitor;
 mod peers;
 mod pool;
+mod quota;
 mod transition;
 
 pub struct Transition {
@@ -138,6 +140,7 @@ impl Owner {
         }
         let pool = pool::project(&configuration, &context)?;
         let gossip = gossip::project(&configuration, &context)?;
+        let quota = quota::project(&configuration, &context)?;
         let peers = peers::project(&configuration, &context)?;
         let connection = connection::project(&configuration, &context)?;
         let monitoring = monitor::project(&configuration, &context)?;
@@ -163,6 +166,7 @@ impl Owner {
                 transitioning: false,
                 pool,
                 gossip,
+                quota,
                 peers,
                 connection,
                 monitoring,
@@ -187,6 +191,7 @@ impl Owner {
         let configuration = reflect(configuration, &context, source.value)?;
         let configuration = pool::reflect(configuration, &context, &state.pool)?;
         let configuration = gossip::reflect(configuration, &context, &state.gossip)?;
+        let configuration = quota::reflect(configuration, &context, &state.quota)?;
         let configuration = peers::reflect(configuration, &context, &state.peers)?;
         let configuration = state.connection.reflect(configuration, &context)?;
         let configuration = state.monitoring.reflect(configuration, &context)?;
@@ -320,6 +325,7 @@ impl Shared {
         // publication. The shared lock makes the cache and projection one read.
         let pool = pool::project(update.configuration(), &state.context)?;
         let gossip = gossip::project(update.configuration(), &state.context)?;
+        let quota = quota::project(update.configuration(), &state.context)?;
         let peers = peers::project(update.configuration(), &state.context)?;
         let connection = connection::project(update.configuration(), &state.context)?;
         let monitoring = monitor::project(update.configuration(), &state.context)?;
@@ -334,6 +340,7 @@ impl Shared {
         state.configuration = update.into_configuration();
         state.pool = pool;
         state.gossip = gossip;
+        state.quota = quota;
         state.peers = peers;
         state.connection = connection;
         state.monitoring = monitoring;

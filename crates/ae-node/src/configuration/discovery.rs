@@ -6,6 +6,7 @@ use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 
 mod captured;
+pub(crate) mod quota;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Error {
@@ -171,7 +172,7 @@ fn legacy_pool(
 pub struct Discovery {
     pool: discovery::Config,
     geometry: BTreeSet<&'static str>,
-    maximum_gossip: usize,
+    maximum_gossip: quota::Policy,
     gossip_depth: u64,
 }
 impl Discovery {
@@ -180,18 +181,7 @@ impl Discovery {
             Some(input) => captured::pool(resolved, input)?,
             None => legacy_pool(resolved)?,
         };
-        let maximum_gossip = size(
-            &resolved.user_or_application(
-                &["sync", "max_gossip"],
-                "aecore",
-                "sync_max_gossip",
-                &json!(16),
-            )?,
-            "max_gossip",
-        )?;
-        if maximum_gossip > 65_536 {
-            return Err(Error::Range("max_gossip"));
-        }
+        let maximum_gossip = quota::Policy::resolve(resolved)?;
         let gossip_depth = integer(
             &resolved.user_or_application(
                 &["sync", "gossip_allowed_height_from_top"],
@@ -211,14 +201,19 @@ impl Discovery {
     pub fn pool(&self) -> &discovery::Config {
         &self.pool
     }
-    pub fn maximum_gossip(&self) -> usize {
-        self.maximum_gossip
+    /// Explicit inspection; ordinary planning never reads a captured callback.
+    pub fn maximum_gossip(&self) -> Result<usize, Error> {
+        self.maximum_gossip.finite()
     }
     pub fn gossip_depth(&self) -> u64 {
         self.gossip_depth
     }
     pub fn apply(&self, config: &mut connection::Config) -> Result<(), Error> {
-        if self.maximum_gossip > config.propagation.peer_limit {
+        if self
+            .maximum_gossip
+            .legacy()
+            .is_some_and(|n| n > config.propagation.peer_limit)
+        {
             return Err(Error::Range("max_gossip capacity"));
         }
         let mut pool = config.network.registry.policy.pool.clone();
@@ -244,8 +239,11 @@ impl Discovery {
         copy!("eviction_skew", eviction_skew);
         pool.validate().map_err(|_| Error::Range("peer_pool"))?;
         config.network.registry.policy.pool = pool;
-        config.gossip.policy.max_peers = self.maximum_gossip;
-        config.propagation.received_peers = self.maximum_gossip;
+        if let Some(value) = self.maximum_gossip.legacy() {
+            config.gossip.policy.max_peers = value;
+            config.propagation.received_peers = value;
+        }
+        config.gossip_quota = Some(std::sync::Arc::new(self.maximum_gossip.clone()));
         config.importer.ledger.policy.gossip_depth = self.gossip_depth;
         Ok(())
     }

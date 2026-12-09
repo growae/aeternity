@@ -119,7 +119,41 @@ impl MetricsRouting {
         Self::fixed_value(db, client)
     }
 }
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RegistrationError {
+    Unavailable,
+    Changed,
+}
 impl Admission {
+    pub(crate) fn live_snapshot(
+        &self,
+    ) -> Result<(Snapshot<Pool>, worker::events::Cursor), RegistrationError> {
+        self.live_snapshot_using(worker::Client::event_cursor)
+    }
+    fn live_snapshot_using(
+        &self,
+        mut cursor: impl FnMut(&worker::Client) -> worker::events::Cursor,
+    ) -> Result<(Snapshot<Pool>, worker::events::Cursor), RegistrationError> {
+        for _ in 0..4 {
+            let first = self.snapshot();
+            if !first.available || first.closed {
+                return Err(RegistrationError::Unavailable);
+            }
+            let pool = first.value.as_ref().ok_or(RegistrationError::Unavailable)?;
+            // The feed lock also orders accepted publication. The subsequent
+            // wait checks retained sequence before sleeping: no subscribe gap.
+            let after = cursor(&pool.client);
+            let second = self.snapshot();
+            if !second.available || second.closed {
+                return Err(RegistrationError::Unavailable);
+            }
+            if first.generation == second.generation && Arc::ptr_eq(&first.lease, &second.lease) {
+                return Ok((first, after));
+            }
+        }
+        Err(RegistrationError::Changed)
+    }
+
     pub fn event_subscription(&self) -> Option<PoolSubscription> {
         let snapshot = self.snapshot();
         if !snapshot.available || snapshot.closed {
@@ -204,3 +238,6 @@ impl<T: Clone> Drop for Owner<T> {
         self.close();
     }
 }
+
+#[cfg(test)]
+mod quota_registration;

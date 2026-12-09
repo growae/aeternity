@@ -1071,3 +1071,6 @@ async fn application_cpu_option_reaches_hyperchain_only_at_root_activation() {
 
 #[path = "family/cpu_selection.rs"]
 mod cpu_selection;
+
+#[path = "family/gossip_quota.rs"]
+mod gossip_quota;

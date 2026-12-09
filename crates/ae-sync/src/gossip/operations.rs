@@ -417,6 +417,7 @@ struct PreparedFanout {
     peers: Vec<net::Client>,
     message: net::Prepared,
 }
+#[allow(clippy::too_many_arguments)]
 fn prepare_fanout(
     context: &Context,
     mut clients: Vec<net::Client>,
@@ -424,10 +425,15 @@ fn prepare_fanout(
     policy: Policy,
     random: RandomState,
     round: u64,
+    selection: Option<crate::quota::Selection>,
 ) -> Result<Option<PreparedFanout>, Error> {
     clients.retain(|c| !c.is_closed() && !c.is_disconnecting());
     clients.sort_by_cached_key(|c| random.hash_one((round, c.peer().0)));
-    clients.truncate(policy.max_peers);
+    clients.truncate(
+        selection
+            .as_ref()
+            .map_or(policy.max_peers, |q| q.count_for(clients.len())),
+    );
     if clients.is_empty() {
         return Ok(None);
     }
@@ -459,8 +465,12 @@ pub(super) async fn fanout(
     random: RandomState,
     round: u64,
     regulator: Regulator,
+    selection: Option<crate::quota::Selection>,
 ) -> Result<Fanout, Error> {
-    if policy.max_peers == 0 {
+    if selection.as_ref().map_or(
+        policy.max_peers == 0,
+        crate::quota::Selection::is_legacy_zero,
+    ) {
         return Ok(Fanout { sent: 0, failed: 0 });
     }
     let clients = peers
@@ -481,7 +491,7 @@ pub(super) async fn fanout(
                 task.complete(Err(Error::Closed));
                 return;
             }
-            match prepare_fanout(&context, clients, &tx, policy, random, round) {
+            match prepare_fanout(&context, clients, &tx, policy, random, round, selection) {
                 Ok(Some(packet)) => {
                     let _ = prepared.send((packet, task));
                 }

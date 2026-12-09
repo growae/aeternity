@@ -13,6 +13,7 @@ struct Assembly {
     configuration: Configuration,
     snapshot: Snapshot,
     core: configuration::runtime::Core,
+    quota: configuration::discovery::quota::Policy,
     peers: configuration::network::registry::Policy,
     connection: configuration::network::connection::Policy,
     stratum_directory: PathBuf,
@@ -132,6 +133,8 @@ impl Plan {
         };
         let core = configuration::runtime::Core::resolve(&resolved, &options.cwd)
             .map_err(|e| Error::at("core configuration", e))?;
+        let quota = configuration::discovery::quota::Policy::resolve(&resolved)
+            .map_err(|e| Error::at("gossip quota configuration", e))?;
         let peers = configuration::network::registry::Policy::resolve(&resolved)
             .map_err(|e| Error::at("peer configuration", e))?;
         let connection = configuration::network::connection::Policy::resolve(&resolved)
@@ -154,6 +157,7 @@ impl Plan {
                 configuration,
                 snapshot,
                 core,
+                quota,
                 peers,
                 connection,
                 stratum_directory,
@@ -264,6 +268,7 @@ impl Plan {
                 self.assembly.snapshot.context(),
                 configuration::updates::FilePolicies {
                     core: &previous.assembly.core,
+                    quota: &previous.assembly.quota,
                     peers: &previous.assembly.peers,
                     connection: &previous.assembly.connection,
                     monitoring: &before_monitoring,
@@ -271,6 +276,7 @@ impl Plan {
                 },
                 configuration::updates::FilePolicies {
                     core: &self.assembly.core,
+                    quota: &self.assembly.quota,
                     peers: &self.assembly.peers,
                     connection: &self.assembly.connection,
                     monitoring: &after_monitoring,
@@ -313,6 +319,7 @@ impl Assembly {
             configuration,
             snapshot,
             core,
+            quota: _,
             peers: _,
             connection: _,
             stratum_directory,
@@ -402,6 +409,7 @@ impl Assembly {
         settings.retain_analytics_owner(analytics);
         node.configure_discovery(&resolved, &mut settings)
             .map_err(|e| Error::at("discovery configuration", e))?;
+        settings.retain_gossip_quota(Arc::new(storage.configuration()));
         node.configure_metrics(&resolved, &mut settings)
             .map_err(|e| Error::at("metrics configuration", e))?;
         Ok(Prepared {

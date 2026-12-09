@@ -237,22 +237,55 @@ impl Service {
             pool: self.pool_exit.take(),
         }
     }
-    async fn run_inner(&mut self) -> Result<(), Error> {
-        if *self.stopped.borrow() {
-            return Ok(());
-        }
+    fn setup_active(&self) -> bool {
+        !self.stopping
+            && !*self.stopped.borrow()
+            && self.stopped.has_changed().is_ok()
+            && !self.events.is_closed()
+    }
+    async fn bind_listener(&mut self) -> Result<(), Error> {
         if let Some(address) = self.config.listen {
             let listener = Listener::bind(address, self.config.listener.clone()).await?;
             self.current.listening = Some(listener.address()?);
             self.listener = Some(listener);
         }
+        Ok(())
+    }
+    async fn configure_initial_policy(&mut self) -> Result<(), Error> {
         let ticket = self.client.configure_startup(
             self.now()?,
             self.config.startup.clone(),
             self.config.startup_limits,
         )?;
         self.wait(ticket).await?;
-        self.refresh().await?;
+        if self.setup_active() {
+            self.refresh().await?;
+        }
+        Ok(())
+    }
+    async fn run_inner(&mut self) -> Result<(), Error> {
+        if !self.setup_active() {
+            return Ok(());
+        }
+        if let Err(error) = self.bind_listener().await {
+            // This error belongs to the actual bind/address operation, not a
+            // dependent channel or a later joined cleanup operation.
+            self.current.initial_setup_failure = Some(error.clone());
+            return Err(error);
+        }
+        let configured = self.configure_initial_policy().await;
+        // wait/refresh also drive pool completion, parent stop and receiver
+        // closure. An error after any such interruption is still diagnostic,
+        // but must not override the joined cause that initiated teardown.
+        if self.setup_active()
+            && let Err(error) = &configured
+        {
+            self.current.initial_setup_failure = Some(error.clone());
+        }
+        configured?;
+        if !self.setup_active() {
+            return Ok(());
+        }
         self.current.ready = true;
         loop {
             if self.stopping || *self.stopped.borrow() {

@@ -264,6 +264,17 @@ impl Settings {
         };
         connections.network.registry.policy_source = Some(source);
     }
+    pub(crate) fn retain_gossip_quota(
+        &mut self,
+        source: std::sync::Arc<dyn ae_sync::quota::Source>,
+    ) {
+        let connections = match self {
+            Self::Cuckoo(s) | Self::OnDemandAutomatic(s) => &mut s.config.connections,
+            Self::OnDemand(s) => &mut s.config.connections,
+            Self::Hyperchain(s) => &mut s.config.connections,
+        };
+        connections.gossip_quota = Some(source);
+    }
     pub(crate) fn retain_gossip_configuration(
         &mut self,
         source: std::sync::Arc<dyn ae_mempool::gossip::CapacitySource>,
@@ -503,3 +514,6 @@ impl Prepared {
 
 #[cfg(test)]
 mod gc_scan_tests;
+
+#[cfg(test)]
+mod quota_tests;

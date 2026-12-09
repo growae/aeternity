@@ -5,6 +5,7 @@ use ae_sync::resilience;
 
 pub(crate) struct FilePolicies<'a> {
     pub core: &'a runtime::Core,
+    pub quota: &'a super::discovery::quota::Policy,
     pub peers: &'a super::network::registry::Policy,
     pub connection: &'a super::network::connection::Policy,
     pub monitoring: &'a super::monitor::Policy,
@@ -27,6 +28,7 @@ pub enum PublishError {
     Resolution(resolution::Error),
     Policy(runtime::Error),
     Network(super::network::Error),
+    Discovery(super::discovery::Error),
     Source(resilience::Error),
 }
 impl std::fmt::Display for PublishError {

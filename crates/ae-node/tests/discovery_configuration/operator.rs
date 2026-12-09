@@ -124,7 +124,10 @@ fn captured_pool_matches_existing_native_constructor_projection() {
             json!({"max_refs":p.maximum_references,"skew":p.eviction_skew,"bucket_count":p.unverified_buckets,"bucket_size":p.unverified_size}),
             case["result"]["unverified_pool"]
         );
-        assert_eq!(json!(got.maximum_gossip()), case["result"]["max_gossip"]);
+        assert_eq!(
+            json!(got.maximum_gossip().unwrap()),
+            case["result"]["max_gossip"]
+        );
         assert_eq!(json!(got.gossip_depth()), case["result"]["gossip_depth"]);
         matched += 1;
     }

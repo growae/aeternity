@@ -174,6 +174,7 @@ impl Snapshot {
                             | "peer_unblock_interval"
                             | "peer_pool"
                             | "cache_size"
+                            | "sync_max_gossip"
                             | "blocked_peers"
                             | "mainnet_peers"
                             | "testnet_peers"
