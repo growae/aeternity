@@ -1,5 +1,7 @@
 use super::{Connection, Error, Value};
 use num_traits::ToPrimitive;
+mod binding;
+pub(crate) use binding::Binding;
 
 #[derive(Debug, Clone)]
 pub(crate) struct TcpOptions {
@@ -8,6 +10,7 @@ pub(crate) struct TcpOptions {
     pub keepalive: bool,
     pub send_buffer: Option<u32>,
     pub receive_buffer: Option<u32>,
+    pub binding: Binding,
 }
 impl Default for TcpOptions {
     fn default() -> Self {
@@ -17,12 +20,16 @@ impl Default for TcpOptions {
             keepalive: false,
             send_buffer: None,
             receive_buffer: None,
+            binding: Binding::default(),
         }
     }
 }
 impl Connection {
     pub(crate) fn outgoing_tcp(&self) -> Result<TcpOptions, Error> {
-        let mut options = TcpOptions::default();
+        let mut options = TcpOptions {
+            binding: Binding::for_host(self.host.as_ref()),
+            ..Default::default()
+        };
         let properties = match &self.noise {
             None => return Ok(options),
             Some(Value::List(values)) => values,
@@ -43,6 +50,9 @@ impl Connection {
         };
         let mut linger_enabled = false;
         for value in values {
+            if options.binding.family_option(value)? {
+                continue;
+            }
             if matches!(value, Value::Atom(mode) if mode == "binary") {
                 continue;
             }
@@ -52,6 +62,9 @@ impl Connection {
             let [Value::Atom(key), value] = fields.as_slice() else {
                 return Err(Error::Malformed);
             };
+            if options.binding.address_option(key, value)? {
+                continue;
+            }
             match key.as_str() {
                 "reuseaddr" => options.reuseaddr = boolean(value)?,
                 "nodelay" => options.nodelay = boolean(value)?,

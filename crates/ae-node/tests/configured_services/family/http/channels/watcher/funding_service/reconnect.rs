@@ -9,6 +9,8 @@ use ae_node::channels::{
     reconnect::{self as owner, Peer},
     recovery as replay,
 };
+#[path = "reconnect/bound.rs"]
+mod bound;
 #[path = "reconnect/failure.rs"]
 mod failure;
 #[path = "reconnect/history.rs"]
@@ -27,6 +29,7 @@ pub(super) enum Case {
     DelayedPeer,
     CachedPrologue,
     CachedTimeout,
+    CachedBinding,
     Stopped,
     Gap,
     BadAck,
@@ -106,17 +109,37 @@ pub(super) async fn run(
             .await
             .unwrap();
     }
-    if matches!(case, Case::CachedTimeout) {
+    let source_binding = if matches!(case, Case::CachedBinding) {
+        Some(tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap())
+    } else {
+        None
+    };
+    if matches!(case, Case::CachedTimeout | Case::CachedBinding) {
         use ae_channels::options::{Cached, Value, term_map};
         let fetched = a.channel.cache().fetch(deadline()).await.unwrap();
         let mut saved = Cached::from_cache(&fetched.options).unwrap();
         let Some(Value::List(properties)) = &mut saved.connection.noise else {
             panic!()
         };
-        properties.extend([
-            Value::Tuple(vec![Value::atom("timeout"), Value::integer(40)]),
-            Value::Tuple(vec![Value::atom("timeout"), Value::integer(1000)]),
-        ]);
+        if let Some(source) = &source_binding {
+            properties.push(Value::Tuple(vec![
+                Value::atom("tcp"),
+                Value::List(vec![
+                    Value::atom("inet"),
+                    Value::atom("inet6"),
+                    Value::Tuple(vec![Value::atom("ip"), Value::atom("loopback")]),
+                    Value::Tuple(vec![
+                        Value::atom("port"),
+                        Value::integer(source.local_addr().unwrap().port()),
+                    ]),
+                ]),
+            ]));
+        } else {
+            properties.extend([
+                Value::Tuple(vec![Value::atom("timeout"), Value::integer(40)]),
+                Value::Tuple(vec![Value::atom("timeout"), Value::integer(1000)]),
+            ]);
+        }
         let mut options = fetched.options;
         options.insert(
             "connection".into(),
@@ -151,6 +174,10 @@ pub(super) async fn run(
     let (b, mut bc) = recovered(handle, ids[1], old.clone()).await;
     let raw = a.restored.state.latest_signed().unwrap().1.encode();
     let before = a.restored.state.serialize(Default::default()).unwrap();
+    if let Some(blocker) = source_binding {
+        bound::run(handle, network, binding, (a, b, ac, bc), old, blocker).await;
+        return;
+    }
     if matches!(
         case,
         Case::DelayedPeer | Case::CachedPrologue | Case::CachedTimeout
