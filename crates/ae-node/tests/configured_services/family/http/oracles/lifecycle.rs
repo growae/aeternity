@@ -4,6 +4,9 @@ use ae_node::http::{
     construction::{Operation, schema::Endpoint},
 };
 
+#[path = "lifecycle/forks.rs"]
+mod forks;
+
 const BALANCE: u64 = 1_000_000_000_000_000_000;
 const FEE: u64 = 100_000_000_000_000;
 const QUERY_FEE: u64 = 7000;
