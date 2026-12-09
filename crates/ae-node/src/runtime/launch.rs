@@ -190,7 +190,7 @@ impl Prepared {
                 .configured()
                 .chain()
                 .settings()
-                .expected_mine_rate()
+                .mine_rate_input()
                 .clone(),
             order: self.configured().execution().execution().with_config(|c| {
                 c.fate

@@ -22,7 +22,7 @@ pub(crate) struct Bound {
     auction: Option<Unsigned>,
 }
 enum Interval {
-    Pow(Value),
+    Pow(crate::configuration::chain::mine_rate::Input),
     Pos(Unsigned),
 }
 impl Bound {
@@ -34,7 +34,7 @@ impl Bound {
                     pow.configured()
                         .chain()
                         .settings()
-                        .expected_mine_rate()
+                        .mine_rate_input()
                         .clone(),
                 ),
             )
@@ -74,8 +74,10 @@ impl Bound {
                 .ok_or_else(|| Response::unavailable(true))?;
         }
         let interval = match &self.interval {
-            Interval::Pow(v) => {
-                let length = match v {
+            Interval::Pow(input) => {
+                let selected = input.read().map_err(|_| Response::internal())?;
+                let v = selected.json().map_err(|_| Response::invalid_response())?;
+                let length = match &v {
                     Value::Number(n) => n.as_str().len(),
                     Value::String(s) => s.len(),
                     _ => return Err(Response::invalid_response()),

@@ -1,6 +1,9 @@
 // aec_dry_run timeout/profile and worker configuration, fa2a6d7.
 // Copyright (c) Aeternity developers. ISC: repository LICENSE.
-use super::resolution::{Error, Resolved, Strategy};
+use super::{
+    http::input::{Field, Input},
+    resolution::{Error, Resolved, Strategy},
+};
 use ae_execution::dry_run::Profile;
 use num_bigint::BigInt;
 use serde_json::{Value, json};
@@ -29,21 +32,6 @@ impl Timeout {
 fn integer(v: &Value) -> Option<BigInt> {
     v.as_number()?.as_str().parse().ok()
 }
-fn setting(resolved: &Resolved<'_>, field: &str, default: &Value) -> Result<Value, Error> {
-    resolved
-        .find(
-            &["http", "dry_run", field],
-            &[
-                Strategy::User,
-                Strategy::ApplicationPath {
-                    app: "aehttp",
-                    path: &["dry_run", field],
-                },
-                Strategy::Value(default),
-            ],
-        )?
-        .ok_or(Error::Lookup)
-}
 pub fn timeout(
     resolved: &Resolved<'_>,
     profile: Profile,
@@ -53,7 +41,7 @@ pub fn timeout(
         integer(value).ok_or(Error::Field("timeout_ms"))?;
         return Ok(Timeout::Milliseconds(value.clone()));
     }
-    let value = match profile {
+    let input = match profile {
         Profile::Public => {
             // The original evaluates micro_block_cycle before cfg_timeout,
             // even when an explicit public configuration value will win.
@@ -70,19 +58,15 @@ pub fn timeout(
                     ],
                 )?
                 .ok_or(Error::Lookup)?;
-            setting(resolved, "timeout_ms", &cycle)?
+            Input::with_fallback(resolved, Field::Timeout, cycle)
         }
-        Profile::Replay => setting(resolved, "replay_timeout_ms", &json!(10000))?,
+        Profile::Replay => Input::select(resolved, Field::ReplayTimeout),
         _ => return Ok(Timeout::Unbounded),
     };
-    Ok(if integer(&value) == Some(BigInt::ZERO) {
-        Timeout::Unbounded
-    } else {
-        Timeout::Milliseconds(value)
-    })
+    input.configured_timeout()
 }
 pub fn max_heap_words(resolved: &Resolved<'_>) -> Result<Value, Error> {
-    setting(resolved, "max_heap_words", &json!(256000000))
+    Input::select(resolved, Field::Heap).json()
 }
 pub fn heap_guard_words(value: &Value) -> Option<BigInt> {
     integer(value).filter(|n| n > &BigInt::ZERO)
@@ -90,10 +74,22 @@ pub fn heap_guard_words(value: &Value) -> Option<BigInt> {
 // Native policy alone, for the child core phase. The service cap remains an
 // independent bootstrap policy throughout decoding, execution and rendering.
 pub fn native_heap_bytes(value: &Value, word_bytes: usize) -> Result<Option<usize>, Error> {
+    heap_words_bytes(heap_guard_words(value), word_bytes)
+}
+pub(crate) fn selected_heap_bytes(
+    resolved: &Resolved<'_>,
+    word_bytes: usize,
+) -> Result<Option<usize>, Error> {
+    heap_words_bytes(
+        Input::select(resolved, Field::Heap).positive_integer()?,
+        word_bytes,
+    )
+}
+fn heap_words_bytes(words: Option<BigInt>, word_bytes: usize) -> Result<Option<usize>, Error> {
     if !matches!(word_bytes, 4 | 8) {
         return Err(Error::Field("dry_run_heap_budget"));
     }
-    heap_guard_words(value)
+    words
         .map(|words| {
             usize::try_from(words * word_bytes)
                 .ok()
@@ -127,7 +123,7 @@ pub fn heap_limit(
     })
 }
 pub fn store_read_gas_metering(resolved: &Resolved<'_>) -> Result<Value, Error> {
-    setting(resolved, "store_read_gas_metering", &json!(true))
+    Input::select(resolved, Field::Metering).json()
 }
 
 #[cfg(test)]

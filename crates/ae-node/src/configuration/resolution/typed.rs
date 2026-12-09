@@ -17,6 +17,17 @@ mod value;
 pub(super) use listener::{application_maximum as registry_maximum, maximum as listener_maximum};
 pub(super) use registry::{key as registry_key, scalar as registry_scalar};
 
+// aemon_config getters retain their native term domain. Adaptation belongs to
+// the selected monitoring reader, not application input capture or expansion.
+pub(super) fn monitoring_value(context: &Context, key: &str) -> Result<Term, Error> {
+    context.validate()?;
+    let raw = context
+        .operator_environment()
+        .and_then(|environment| environment.get("aemon", key))
+        .ok_or(Error::Lookup)?;
+    State::new(context)?.expand("aemon", raw, &[], 0)
+}
+
 pub(super) fn connection_input_value(term: &Term) -> Result<Value, Error> {
     value::getter(term)
 }
@@ -131,6 +142,50 @@ pub(super) fn http_path(app: &str, path: &[&str]) -> bool {
                 | ["protocol_options", "max_skip_body_length"]
         )
 }
+pub(super) fn http_scalar_path(app: &str, path: &[&str]) -> bool {
+    app == "aehttp"
+        && matches!(
+            path,
+            ["internal", "debug_endpoints"]
+                | ["external", "gas_limit"]
+                | [
+                    "gas_price",
+                    "min_relay_gas_price" | "reporting_utilization_override"
+                ]
+                | [
+                    "dry_run",
+                    "timeout_ms"
+                        | "replay_timeout_ms"
+                        | "max_heap_words"
+                        | "store_read_gas_metering"
+                ]
+                | [
+                    "cache",
+                    "enabled" | "aged_blocks_time" | "aged_blocks_cache_time"
+                ]
+        )
+}
+// Same whole-top setup expansion and ordered lookup as the listener path,
+// retaining the leaf's native type for ordinary HTTP consumers.
+pub(super) fn application_term(
+    context: &Context,
+    app: &str,
+    path: &[&str],
+) -> Result<Option<Term>, Error> {
+    context.validate()?;
+    if path.len() > MAX_DEPTH {
+        return Err(Error::Limit);
+    }
+    let (key, rest) = path.split_first().ok_or(Error::Lookup)?;
+    let Some(raw) = context
+        .operator_environment()
+        .and_then(|env| env.get(app, key))
+    else {
+        return Ok(None);
+    };
+    let value = State::new(context)?.expand(app, raw, &[], 0)?;
+    Ok(lookup(&value, rest)?.cloned())
+}
 pub(super) fn application_path(
     context: &Context,
     app: &str,
@@ -223,6 +278,15 @@ impl<'a> State<'a> {
         }
         // These atoms are already in the original setup/aehttp/aec_metrics/aec_tx_pool/aec_peers modules.
         atoms.extend([
+            "aemon",
+            "active",
+            "publisher_pubkey",
+            "publisher_privkey",
+            "publisher_autostart",
+            "publisher_spend_amount",
+            "publisher_fee",
+            "publisher_spend_ttl",
+            "publisher_interval",
             "aehttp",
             "setup",
             "$value",

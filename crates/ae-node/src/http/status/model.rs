@@ -40,12 +40,29 @@ fn floating(value: &Value) -> Option<f64> {
         number.as_str().parse::<BigInt>().ok()?.to_f64()
     }
 }
+pub(super) fn hashrate_input(
+    target: u32,
+    family: ConsensusAlgorithm,
+    input: &crate::configuration::chain::mine_rate::Input,
+) -> Result<Value, ()> {
+    hashrate_with(target, family, || {
+        input.read().map_err(|_| ())?.numeric().map_err(|_| ())
+    })
+}
+#[cfg(test)]
 pub(super) fn hashrate(target: u32, family: ConsensusAlgorithm, rate: &Value) -> Result<Value, ()> {
+    hashrate_with(target, family, || Ok(rate.clone()))
+}
+fn hashrate_with(
+    target: u32,
+    family: ConsensusAlgorithm,
+    read: impl FnOnce() -> Result<Value, ()>,
+) -> Result<Value, ()> {
     if family != ConsensusAlgorithm::Cuckoo || Target(target).value() == 0.into() {
         return Ok(json!(0));
     }
     let difficulty = raw_difficulty(target, family)?.to_f64().ok_or(())? / (1u32 << 24) as f64;
-    let rate = floating(rate).ok_or(())? / 1000.0;
+    let rate = floating(&read()?).ok_or(())? / 1000.0;
     let value = ((difficulty * 42.0) / rate).round();
     if !rate.is_finite() || rate == 0.0 || !value.is_finite() {
         return Err(());

@@ -206,22 +206,17 @@ fn original_header_callbacks_match_real_http_requests_and_quorum_results() {
         let mut p = pool(backend, Arc::new(AtomicBool::new(false)));
         let result = query(&mut p, q, bytes(&row["seed"]).try_into().unwrap());
         if row["name"] == "http_redirect" {
-            // Redirect refusal is an explicit local acquisition policy, not a
-            // negative parent vote. The native fixture stubs the httpc boundary.
+            // The scripted native boundary supplies no Location. Native httpc
+            // returns this response unchanged, and the adapter rejects its status.
             redirects += 1;
-            assert_eq!(
-                result,
-                Err(fetch::Error::Backend(BackendError::Unavailable))
-            );
-        } else {
-            assert_eq!(
-                result,
-                Ok(expected(row)),
-                "{} {}",
-                row["chain"],
-                row["name"]
-            );
         }
+        assert_eq!(
+            result,
+            Ok(expected(row)),
+            "{} {}",
+            row["chain"],
+            row["name"]
+        );
         drop(p);
         let l = server.join().unwrap();
         assert!(l.accept().is_err());
@@ -528,3 +523,6 @@ fn tls_verifies_configured_trust_and_parent_hostname() {
         server.join().unwrap();
     }
 }
+
+#[path = "parent_blocks/redirects.rs"]
+mod redirects;

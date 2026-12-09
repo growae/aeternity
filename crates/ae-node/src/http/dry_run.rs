@@ -1,5 +1,7 @@
 // aehttp_dispatch_ext/int and aehttp_helpers dry-run preparation, fa2a6d7.
 // Copyright (c) Aeternity developers. ISC: repository LICENSE.
+#[cfg(test)]
+mod captured_tests;
 pub mod execution;
 pub mod failure;
 #[cfg(test)]
@@ -86,6 +88,7 @@ pub struct Config<'a, O> {
 pub enum GasLimit<'a> {
     Integer(&'a BigInt),
     Native(Value),
+    Captured(crate::configuration::application_input::Term),
 }
 #[derive(Debug)]
 pub enum Error<E> {
@@ -391,9 +394,25 @@ fn preflight<'c, S: Source, O>(
                 sum.over(&budget.integer(text)?)
             }
         }
+        GasLimit::Captured(crate::configuration::application_input::Term::Integer(limit)) => {
+            if limit.bits() > config.limits.number_chars.saturating_mul(4) as u64 {
+                return Err(Error::Capacity);
+            }
+            sum.over(&limit)
+        }
+        GasLimit::Captured(crate::configuration::application_input::Term::Float(bits)) => {
+            let limit = f64::from_bits(bits);
+            if !limit.is_finite() {
+                return Err(internal());
+            }
+            match sum {
+                Gas::Integer(n) => n > BigInt::from_f64(limit.floor()).expect("finite limit"),
+                Gas::Float(n) => n > limit,
+            }
+        }
         // Every non-number Erlang term sorts after a numeric gas sum. Preserve
         // application settings that bypass schema validation without coercion.
-        GasLimit::Native(_) => false,
+        GasLimit::Native(_) | GasLimit::Captured(_) => false,
     };
     if over {
         Err(reject(403, "Over the gas limit"))

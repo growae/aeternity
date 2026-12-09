@@ -143,6 +143,16 @@ impl Snapshot {
                 !matches!(
                     (*app, *key),
                     (
+                        "aemon",
+                        "active"
+                            | "publisher_pubkey"
+                            | "publisher_privkey"
+                            | "publisher_autostart"
+                            | "publisher_spend_amount"
+                            | "publisher_fee"
+                            | "publisher_spend_ttl"
+                            | "publisher_interval"
+                    ) | (
                         "jobs",
                         "samplers" | "sample_interval" | "sample_update_delay"
                     ) | (
@@ -177,6 +187,8 @@ impl Snapshot {
                             | "sync_max_gossip"
                             | "gossip_allowed_height_from_top"
                             | "mempool_sync_interval"
+                            | "micro_block_cycle"
+                            | "expected_mine_rate"
                             | "blocked_peers"
                             | "mainnet_peers"
                             | "testnet_peers"
@@ -197,6 +209,9 @@ impl Snapshot {
                             | "http"
                             | "channel"
                             | "protocol_options"
+                            | "gas_price"
+                            | "dry_run"
+                            | "cache"
                             | "$setup_vars"
                     ) | ("setup", "vars" | "home" | "data_dir" | "log_dir")
                 )

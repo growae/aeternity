@@ -72,7 +72,9 @@ pub enum Error<A = MemoryStore, C = MemoryStore> {
 impl<A, C> Error<A, C> {
     pub fn is_operational(&self) -> bool {
         match self {
-            Self::Header(headers::Error::Target(TargetError::InvalidRate)) => true,
+            Self::Header(headers::Error::Target(
+                TargetError::InvalidRate | TargetError::RateRead,
+            )) => true,
             Self::Admission(admission::PowError::Header(headers::Error::Protocol(e)))
             | Self::Header(headers::Error::Protocol(e))
                 if e.is_operational() =>

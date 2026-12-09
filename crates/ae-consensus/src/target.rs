@@ -8,19 +8,8 @@ use std::fmt;
 pub const HIGHEST_TARGET: Target = Target(0x2100ffff);
 pub const DIFFICULTY_WINDOW: usize = 17;
 
-// Captured governance input, never a lookup of mutable process configuration.
-// Files require a positive integer; application settings can supply other
-// values. Retain their arithmetic behavior when adjustment is actually used.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum MineRate {
-    Integer(BigInt),
-    NonInteger,
-}
-impl Default for MineRate {
-    fn default() -> Self {
-        Self::Integer(180_000.into())
-    }
-}
+mod rate;
+pub use rate::{MineRate, RateBinding, RateSource};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Target(pub u32);
@@ -31,6 +20,7 @@ pub enum TargetError {
     OutsideHeaderDomain,
     ZeroCapacity,
     InvalidRate,
+    RateRead,
 }
 impl fmt::Display for TargetError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -120,14 +110,17 @@ pub fn retarget_with_rate(samples: &[WorkSample], rate: &MineRate) -> Result<Tar
         }
         capacity += &k / target;
     }
-    if capacity.is_zero() {
-        return Err(TargetError::ZeroCapacity);
-    }
-    let MineRate::Integer(rate) = rate else {
+    // Native reads the getter after summing capacity, before the later
+    // denominator division can fail for a zero sum.
+    let resolved = rate.resolved()?;
+    let MineRate::Integer(rate) = &resolved else {
         return Err(TargetError::InvalidRate);
     };
     if rate.is_zero() {
         return Err(TargetError::InvalidRate);
+    }
+    if capacity.is_zero() {
+        return Err(TargetError::ZeroCapacity);
     }
     let minimum = BigInt::from(-540_000);
     let maximum = rate * 6;

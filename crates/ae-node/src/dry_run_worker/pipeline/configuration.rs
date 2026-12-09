@@ -32,6 +32,10 @@ impl Settings {
     pub fn gas_limit(&self) -> Result<serde_json::Value, Error> {
         http::external_dry_run_gas_limit(&self.snapshot.resolved())
     }
+    pub(crate) fn selected_gas_limit(&self) -> Result<http::input::Selected, Error> {
+        http::input::Input::select(&self.snapshot.resolved(), http::input::Field::GasLimit)
+            .selected()
+    }
     pub fn internal_debug_endpoints(&self) -> Result<bool, Error> {
         http::internal_debug_endpoints(&self.snapshot.resolved())
     }
@@ -75,15 +79,11 @@ impl Settings {
         dry_run::timeout(&self.snapshot.resolved(), profile, None)?.runtime()
     }
     pub fn heap(&self) -> Result<Option<usize>, Error> {
-        dry_run::native_heap_bytes(
-            &dry_run::max_heap_words(&self.snapshot.resolved())?,
-            self.word_bytes,
-        )
+        dry_run::selected_heap_bytes(&self.snapshot.resolved(), self.word_bytes)
     }
     pub fn metering(&self) -> Result<bool, Error> {
-        dry_run::store_read_gas_metering(&self.snapshot.resolved())?
-            .as_bool()
-            .ok_or(Error::Field("store_read_gas_metering"))
+        http::input::Input::select(&self.snapshot.resolved(), http::input::Field::Metering)
+            .boolean("store_read_gas_metering")
     }
     pub fn reporting_floor(&self) -> Result<Option<Unsigned>, Error> {
         http::reporting_floor(&self.snapshot.resolved())

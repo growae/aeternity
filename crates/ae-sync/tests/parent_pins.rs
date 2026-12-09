@@ -198,13 +198,19 @@ fn payload() -> String {
 }
 #[test]
 fn bounded_framing_and_failed_lookups_keep_operational_errors_separate() {
+    let other = listener();
     assert_eq!(
         one_reply(
-            b"HTTP/1.1 302 FOUND\r\nLocation: /elsewhere\r\nContent-Length: 0\r\n\r\n".to_vec(),
+            format!(
+                "HTTP/1.1 302 FOUND\r\nLocation: ftp://{}/elsewhere\r\nContent-Length: 0\r\n\r\n",
+                other.local_addr().unwrap()
+            )
+            .into_bytes(),
             config()
         ),
         Err(Error::Redirect)
     );
+    assert!(other.accept().is_err());
     let b = payload();
     let raw = format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n{b}", b.len()).into_bytes();
     assert_eq!(
@@ -246,6 +252,7 @@ fn bounded_framing_and_failed_lookups_keep_operational_errors_separate() {
         Err(Error::ResourceLimit)
     );
     for raw in [
+        b"HTTP/1.1 302 FOUND\r\nContent-Length: 0\r\n\r\n".to_vec(),
         b"HTTP/1.1 404 NOT FOUND\r\nContent-Length: 0\r\n\r\n".to_vec(),
         b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nxx".to_vec(),
         b"HTTP/1.1 200 OK\r\nContent-Length: 1\r\nContent-Length: 1\r\n\r\nx".to_vec(),

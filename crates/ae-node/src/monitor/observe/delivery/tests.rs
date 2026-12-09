@@ -1959,75 +1959,210 @@ mod statistics_child {
     }
     #[test]
     fn statistics_recovery_allowance_crosses_actual_joined_custody_and_enabled_rekey() {
-        let parent = continuity::Parent::default();
-        let now = Instant::now();
-        let (lease, worker) = parent
-            .reserve()
-            .unwrap()
-            .spawn(|start| {
-                std::thread::Builder::new().spawn(move || {
-                    let (mut checkpoint, _) = start.begin(public()).unwrap();
-                    let (view, _) = fixture();
-                    let mut child = Child::default();
-                    // Same method as the publisher's allowance; no publisher panic injected.
-                    assert!(checkpoint.restarts.allow(now));
-                    for _ in 0..4 {
-                        child.probe.retire_next(StatisticsPoint::BeforeAcquisition);
-                        assert_eq!(
-                            child.owner.query(
-                                &view,
-                                request(),
-                                None,
-                                &mut checkpoint.restarts,
-                                || now
-                            ),
-                            Err(Error::StatisticsChildExited)
-                        );
-                        assert!(child.owner.status().joined);
-                    }
-                    child.owner.finish();
-                    checkpoint
-                })
-            })
-            .unwrap_or_else(|_| panic!("owned checkpoint thread"));
-        let checkpoint = worker.join().unwrap();
-        assert!(matches!(parent.reserve(), Err(Error::Busy)));
-        lease.joined(Ok(Some(checkpoint)));
-        assert!(matches!(
-            parent
+        // Shared publisher allowance at zero, then four actual statistics child
+        // exits at seconds one through four. Joined replacement must retain all
+        // five at equality; a separate logical owner permits the attempt at eleven.
+        for (second, allowed) in [(10, false), (11, true)] {
+            let parent = continuity::Parent::default();
+            let now = Instant::now();
+            let (lease, worker) = parent
                 .reserve()
                 .unwrap()
-                .spawn::<()>(|_| Err(std::io::Error::other("ordinary spawn refusal"))),
-            Err(Error::Unavailable)
-        ));
-        let (lease, worker) = parent
-            .reserve()
-            .unwrap()
-            .spawn(|start| {
-                std::thread::Builder::new().spawn(move || {
-                    let (mut checkpoint, disposition) =
-                        start.begin(AccountPublicKey([2; 32])).unwrap();
-                    assert!(matches!(
-                        disposition,
-                        continuity::Disposition::ResetIdentity { discarded: 0 }
-                    ));
-                    let (view, _) = fixture();
-                    let mut child = Child::default();
-                    child.probe.retire_next(StatisticsPoint::BeforeAcquisition);
-                    assert_eq!(
-                        child
-                            .owner
-                            .query(&view, request(), None, &mut checkpoint.restarts, || now),
-                        Err(Error::RestartExhausted)
-                    );
-                    assert_eq!(child.owner.failure(), Some(&Error::RestartExhausted));
-                    assert!(child.owner.status().joined);
-                    Err(Error::RestartExhausted)
+                .spawn(|start| {
+                    std::thread::Builder::new().spawn(move || {
+                        let (mut checkpoint, _) = start.begin(public()).unwrap();
+                        let (view, _) = fixture();
+                        let mut child = Child::default();
+                        // Same method as the publisher's allowance; no publisher panic injected.
+                        assert!(checkpoint.restarts.allow(now));
+                        for second in 1..5 {
+                            child.probe.retire_next(StatisticsPoint::BeforeAcquisition);
+                            assert_eq!(
+                                child.owner.query(
+                                    &view,
+                                    request(),
+                                    None,
+                                    &mut checkpoint.restarts,
+                                    || now + std::time::Duration::from_secs(second)
+                                ),
+                                Err(Error::StatisticsChildExited)
+                            );
+                            assert!(child.owner.status().joined);
+                        }
+                        child.owner.finish();
+                        checkpoint
+                    })
                 })
-            })
-            .unwrap_or_else(|_| panic!("owned checkpoint thread"));
-        lease.joined(worker.join().unwrap());
-        assert!(matches!(parent.reserve(), Err(Error::UncertainState)));
+                .unwrap_or_else(|_| panic!("owned checkpoint thread"));
+            let checkpoint = worker.join().unwrap();
+            assert!(matches!(parent.reserve(), Err(Error::Busy)));
+            lease.joined(Ok(Some(checkpoint)));
+            assert!(matches!(
+                parent
+                    .reserve()
+                    .unwrap()
+                    .spawn::<()>(|_| Err(std::io::Error::other("ordinary spawn refusal"))),
+                Err(Error::Unavailable)
+            ));
+            let (lease, worker) = parent
+                .reserve()
+                .unwrap()
+                .spawn(|start| {
+                    std::thread::Builder::new().spawn(move || {
+                        let (mut checkpoint, disposition) =
+                            start.begin(AccountPublicKey([2; 32])).unwrap();
+                        assert!(matches!(
+                            disposition,
+                            continuity::Disposition::ResetIdentity { discarded: 0 }
+                        ));
+                        let (view, _) = fixture();
+                        let mut child = Child::default();
+                        child.probe.retire_next(StatisticsPoint::BeforeAcquisition);
+                        let result = child.owner.query(
+                            &view,
+                            request(),
+                            None,
+                            &mut checkpoint.restarts,
+                            || now + std::time::Duration::from_secs(second),
+                        );
+                        assert_eq!(
+                            result,
+                            Err(if allowed {
+                                Error::StatisticsChildExited
+                            } else {
+                                Error::RestartExhausted
+                            })
+                        );
+                        assert!(child.owner.status().joined);
+                        assert_eq!(child.owner.status().restarts, u64::from(allowed));
+                        if allowed {
+                            assert!(child.owner.failure().is_none());
+                            child.owner.finish();
+                            Ok(Some(checkpoint))
+                        } else {
+                            assert_eq!(child.owner.failure(), Some(&Error::RestartExhausted));
+                            child.owner.finish();
+                            Err(Error::RestartExhausted)
+                        }
+                    })
+                })
+                .unwrap_or_else(|_| panic!("owned checkpoint thread"));
+            lease.joined(worker.join().unwrap());
+            if allowed {
+                assert!(parent.reserve().is_ok());
+            } else {
+                assert!(matches!(parent.reserve(), Err(Error::UncertainState)));
+            }
+        }
+    }
+    #[test]
+    fn fractional_statistics_restart_window_survives_joined_rekey_and_spawn_refusal() {
+        // Same shared allowance as publication, followed by actual child exits.
+        // Every fractional refusal ends its own joined logical lifetime.
+        for (first_ms, final_ms, allowed) in [
+            (100, 10_600, false),
+            (900, 10_999, false),
+            (900, 11_000, true),
+        ] {
+            let parent = continuity::Parent::default();
+            let now = Instant::now() + std::time::Duration::from_secs(60);
+            let (lease, worker) = parent
+                .reserve()
+                .unwrap()
+                .spawn(|start| {
+                    std::thread::Builder::new().spawn(move || {
+                        let (mut checkpoint, _) = start.begin(public()).unwrap();
+                        let (view, _) = fixture();
+                        let mut child = Child::default();
+                        checkpoint.restarts = RestartBudget::with_origin(now);
+                        // The production publisher charges this same retained budget.
+                        assert!(
+                            checkpoint
+                                .restarts
+                                .allow(now + std::time::Duration::from_millis(first_ms))
+                        );
+                        for second in 1..5 {
+                            child.probe.retire_next(StatisticsPoint::BeforeAcquisition);
+                            assert_eq!(
+                                child.owner.query(
+                                    &view,
+                                    request(),
+                                    None,
+                                    &mut checkpoint.restarts,
+                                    || now
+                                        + std::time::Duration::from_millis(
+                                            first_ms + second * 1000
+                                        )
+                                ),
+                                Err(Error::StatisticsChildExited)
+                            );
+                            assert!(child.owner.status().joined);
+                        }
+                        child.owner.finish();
+                        checkpoint
+                    })
+                })
+                .unwrap_or_else(|_| panic!("owned checkpoint thread"));
+            let checkpoint = worker.join().unwrap();
+            assert!(matches!(parent.reserve(), Err(Error::Busy)));
+            lease.joined(Ok(Some(checkpoint)));
+            assert!(matches!(
+                parent
+                    .reserve()
+                    .unwrap()
+                    .spawn::<()>(|_| Err(std::io::Error::other("ordinary spawn refusal"))),
+                Err(Error::Unavailable)
+            ));
+            let (lease, worker) = parent
+                .reserve()
+                .unwrap()
+                .spawn(|start| {
+                    std::thread::Builder::new().spawn(move || {
+                        let (mut checkpoint, disposition) =
+                            start.begin(AccountPublicKey([2; 32])).unwrap();
+                        assert!(matches!(
+                            disposition,
+                            continuity::Disposition::ResetIdentity { discarded: 0 }
+                        ));
+                        let (view, _) = fixture();
+                        let mut child = Child::default();
+                        child.probe.retire_next(StatisticsPoint::BeforeAcquisition);
+                        let result = child.owner.query(
+                            &view,
+                            request(),
+                            None,
+                            &mut checkpoint.restarts,
+                            || now + std::time::Duration::from_millis(final_ms),
+                        );
+                        assert_eq!(
+                            result,
+                            Err(if allowed {
+                                Error::StatisticsChildExited
+                            } else {
+                                Error::RestartExhausted
+                            })
+                        );
+                        assert!(child.owner.status().joined);
+                        assert_eq!(child.owner.status().restarts, u64::from(allowed));
+                        if allowed {
+                            assert!(child.owner.failure().is_none());
+                            child.owner.finish();
+                            Ok(Some(checkpoint))
+                        } else {
+                            assert_eq!(child.owner.failure(), Some(&Error::RestartExhausted));
+                            child.owner.finish();
+                            Err(Error::RestartExhausted)
+                        }
+                    })
+                })
+                .unwrap_or_else(|_| panic!("owned checkpoint thread"));
+            lease.joined(worker.join().unwrap());
+            if allowed {
+                assert!(parent.reserve().is_ok());
+            } else {
+                assert!(matches!(parent.reserve(), Err(Error::UncertainState)));
+            }
+        }
     }
 }
 

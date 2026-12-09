@@ -9,7 +9,7 @@ static KEY: LazyLock<J> =
 fn saved_mainnet_key_admission_uses_captured_rate_before_state_execution() {
     use ae_consensus::{
         headers,
-        target::{MineRate, TargetError},
+        target::{MineRate, RateBinding, TargetError},
     };
     let data: J = serde_json::from_str(include_str!(
         "../../../ae-consensus/tests/fixtures/mainnet_context.json"
@@ -54,6 +54,9 @@ fn saved_mainnet_key_admission_uses_captured_rate_before_state_execution() {
         MineRate::Integer(1000.into()),
         MineRate::Integer(0.into()),
         MineRate::NonInteger,
+        MineRate::Deferred(RateBinding::new(std::sync::Arc::new(|| {
+            Err(TargetError::RateRead)
+        }))),
     ] {
         rules.expected_mine_rate = rate.clone();
         // The real saved seal/linkage/target are checked. The unavailable
@@ -68,6 +71,13 @@ fn saved_mainnet_key_admission_uses_captured_rate_before_state_execution() {
         )
         .unwrap_err();
         match rate {
+            MineRate::Deferred(_) => {
+                assert!(matches!(
+                    error,
+                    transition::Error::Header(headers::Error::Target(TargetError::RateRead))
+                ));
+                assert!(error.is_operational());
+            }
             MineRate::NonInteger => {
                 assert!(matches!(
                     error,

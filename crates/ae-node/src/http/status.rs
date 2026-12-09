@@ -43,7 +43,7 @@ async fn body(parent: &runtime::Handle) -> Result<Value, Response> {
     let raw = model::raw_difficulty(key.header.target, key.algorithm)
         .map_err(|_| Response::internal())?;
     let difficulty = model::difficulty(&raw, key.algorithm);
-    let hashrate = model::hashrate(
+    let hashrate = model::hashrate_input(
         key.header.target,
         key.algorithm,
         &information.expected_mine_rate,

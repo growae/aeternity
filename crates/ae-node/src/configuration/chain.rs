@@ -10,6 +10,8 @@ use ae_protocol::{ConsensusAlgorithm, NetworkProfile};
 use ae_types::Hash256;
 use std::fmt;
 
+pub mod mine_rate;
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Error {
     Resolution(super::resolution::Error),
@@ -27,14 +29,27 @@ impl fmt::Display for Error {
     }
 }
 impl std::error::Error for Error {}
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone)]
 pub struct Settings {
     profile: NetworkProfile,
     consensus: Checked,
     genesis_time: u64,
-    expected_mine_rate: serde_json::Value,
+    expected_mine_rate: mine_rate::Input,
+    retarget_rate: ae_consensus::target::MineRate,
     micro_cycle_ms: u64,
     cuckoo_edge_bits: ae_consensus::cuckoo::EdgeBits,
+}
+impl PartialEq for Settings {
+    fn eq(&self, other: &Self) -> bool {
+        // Rebinding compares captured inputs, not the private capability
+        // allocated while resolving an equivalent configured generation.
+        self.profile == other.profile
+            && self.consensus == other.consensus
+            && self.genesis_time == other.genesis_time
+            && self.expected_mine_rate == other.expected_mine_rate
+            && self.micro_cycle_ms == other.micro_cycle_ms
+            && self.cuckoo_edge_bits == other.cuckoo_edge_bits
+    }
 }
 impl Settings {
     pub fn resolve(
@@ -82,6 +97,8 @@ impl Settings {
         } else {
             Default::default()
         };
+        let expected_mine_rate = mine_rate::Input::select(resolved);
+        let retarget_rate = expected_mine_rate.retarget();
         Ok(Self {
             cuckoo_edge_bits,
             profile,
@@ -92,17 +109,10 @@ impl Settings {
                 .as_u64()
                 .filter(|v| *v <= 86_400_000)
                 .ok_or(Error::MicroCycle)?,
-            // This governance value is not part of canonical chain identity.
-            // Preserve the original consumer's user/application/default order
-            // and integer domain; status arithmetic handles invalid app values.
-            expected_mine_rate: resolved
-                .user_or_application(
-                    &["mining", "expected_mine_rate"],
-                    "aecore",
-                    "expected_mine_rate",
-                    &serde_json::json!(180_000),
-                )
-                .map_err(Error::Resolution)?,
+            // Keep one lazy input and retarget identity per configured generation.
+            // Neither is part of the canonical chain identity.
+            expected_mine_rate,
+            retarget_rate,
         })
     }
     pub fn profile(&self) -> &NetworkProfile {
@@ -111,7 +121,10 @@ impl Settings {
     pub fn consensus(&self) -> &Checked {
         &self.consensus
     }
-    pub fn expected_mine_rate(&self) -> &serde_json::Value {
+    pub fn expected_mine_rate(&self) -> Result<mine_rate::Value, super::resolution::Error> {
+        self.expected_mine_rate.read()
+    }
+    pub(crate) fn mine_rate_input(&self) -> &mine_rate::Input {
         &self.expected_mine_rate
     }
     pub fn micro_cycle_ms(&self) -> u64 {
@@ -121,10 +134,7 @@ impl Settings {
         self.cuckoo_edge_bits
     }
     pub fn retarget_rate(&self) -> ae_consensus::target::MineRate {
-        protocols::integer(&self.expected_mine_rate).map_or(
-            ae_consensus::target::MineRate::NonInteger,
-            ae_consensus::target::MineRate::Integer,
-        )
+        self.retarget_rate.clone()
     }
     pub fn genesis_header(&self, state_hash: Hash256) -> KeyHeader {
         let target = match self.consensus.genesis().kind() {
@@ -213,3 +223,9 @@ pub fn micro_block_cycle(
         &serde_json::json!(3000),
     )
 }
+
+#[cfg(test)]
+mod operator_tests;
+
+#[cfg(test)]
+mod operator_mine_rate;

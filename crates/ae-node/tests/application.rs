@@ -635,3 +635,14 @@ mod discovery_configuration;
 
 #[path = "application/startup_peer_inputs.rs"]
 mod startup_peer_inputs;
+
+#[path = "application/monitoring_operator.rs"]
+mod monitoring_operator;
+
+#[path = "application/http_scalars.rs"]
+mod http_scalars;
+#[path = "application/micro_cycle.rs"]
+mod micro_cycle;
+
+#[path = "application/mine_rate.rs"]
+mod mine_rate;

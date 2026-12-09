@@ -273,6 +273,21 @@ impl Context {
         budget(value).map_err(|_| Error::Limit)?;
         expand::State::new(self).value(app, value, &[], 0)
     }
+    pub(crate) fn monitoring_value(
+        &self,
+        key: &str,
+    ) -> Result<super::application_input::Term, Error> {
+        typed::monitoring_value(self, key)
+    }
+    pub(crate) fn http_application_value(
+        &self,
+        path: &[&str],
+    ) -> Result<Option<super::application_input::Term>, Error> {
+        typed::application_term(self, "aehttp", path)
+    }
+    pub(crate) fn mine_rate_value(&self) -> Result<Option<super::application_input::Term>, Error> {
+        typed::application_term(self, "aecore", &["expected_mine_rate"])
+    }
     pub fn application(&self, app: &str, key: &str) -> Result<Option<Value>, Error> {
         self.validate()?;
         let Some(value) = self.applications.get(app).and_then(|m| m.get(key)) else {
@@ -284,6 +299,7 @@ impl Context {
                 typed::pool_policy(self, app, key)
             } else if (typed::sync_listener_key(app, key) && key != "sync_max_inbound_hard")
                 || typed::metrics_key(app, key)
+                || (app == "aecore" && matches!(key, "micro_block_cycle" | "expected_mine_rate"))
             {
                 typed::application_path(self, app, &[key])
             } else {
@@ -308,9 +324,16 @@ impl Context {
             .applications
             .get(app)
             .is_some_and(|values| values.contains_key(*key))
-            && typed::http_path(app, path)
+            && (typed::http_path(app, path) || typed::http_scalar_path(app, path))
         {
-            return typed::application_path(self, app, path);
+            return if typed::http_scalar_path(app, path) {
+                typed::application_term(self, app, path)?
+                    .as_ref()
+                    .map(super::http::input::native_json)
+                    .transpose()
+            } else {
+                typed::application_path(self, app, path)
+            };
         }
         let Some(mut value) = self.application(app, key)? else {
             return Ok(None);
@@ -491,6 +514,16 @@ impl Resolved<'_> {
         }
         typed::PeerPool::new(self.context)
     }
+    pub(crate) fn captured_mine_rate_context(&self) -> Option<Arc<Context>> {
+        self.context
+            .operator_environment()?
+            .get("aecore", "expected_mine_rate")?;
+        Some(Arc::new(self.context.clone()))
+    }
+    pub(crate) fn captured_http_context(&self, key: &str) -> Option<Arc<Context>> {
+        self.context.operator_environment()?.get("aehttp", key)?;
+        Some(Arc::new(self.context.clone()))
+    }
     pub(crate) fn captured_pool_interval_context(&self) -> Option<Arc<Context>> {
         self.context
             .operator_environment()?
@@ -513,6 +546,10 @@ impl Resolved<'_> {
         self.context
             .operator_environment()?
             .get("aecore", "cache_size")?;
+        Some(Arc::new(self.context.clone()))
+    }
+    pub(crate) fn captured_monitoring(&self, key: &str) -> Option<Arc<Context>> {
+        self.context.operator_environment()?.get("aemon", key)?;
         Some(Arc::new(self.context.clone()))
     }
     pub(crate) fn captured_connection(

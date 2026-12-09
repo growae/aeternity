@@ -47,6 +47,7 @@ fn signer() -> Ed25519SecretKey {
 }
 fn settings(autostart: bool, secret: bool) -> Settings {
     Settings {
+        policy: None,
         public_key: signer().public_key(),
         secret: secret.then(|| Arc::new(signer())),
         autostart,

@@ -390,68 +390,77 @@ mod tests {
     #[test]
     fn healthy_join_and_enabled_rekey_preserve_restart_allowance() {
         use std::time::{Duration, Instant};
-        let parent = Parent::default();
-        let start = Instant::now();
-        saved_with_allowance(&parent, start);
-        let (lease, mut checkpoint, disposition) = join_checkpoint_worker(&parent, 1);
-        assert_eq!(disposition, Disposition::Resumed);
-        assert_eq!(checkpoint.state.revision, Some(17));
-        assert_eq!(checkpoint.state.last_height, Some(9));
-        assert_eq!(checkpoint.state.seen, vec![Hash256([3; 32])]);
-        assert_eq!(checkpoint.state.queue.len(), 1);
-        assert!(!checkpoint.restarts.allow(start + Duration::from_secs(9)));
-        lease.joined(Ok(Some(checkpoint)));
+        // Equality and one-past use independent logical lifetimes.
+        for (second, allowed) in [(10, false), (11, true)] {
+            let parent = Parent::default();
+            let start = Instant::now();
+            saved_with_allowance(&parent, start);
+            let (lease, checkpoint, disposition) = join_checkpoint_worker(&parent, 1);
+            assert_eq!(disposition, Disposition::Resumed);
+            assert_eq!(checkpoint.state.revision, Some(17));
+            assert_eq!(checkpoint.state.last_height, Some(9));
+            assert_eq!(checkpoint.state.seen, vec![Hash256([3; 32])]);
+            assert_eq!(checkpoint.state.queue.len(), 1);
+            lease.joined(Ok(Some(checkpoint)));
 
-        let (lease, mut checkpoint, disposition) = join_checkpoint_worker(&parent, 2);
-        assert_eq!(disposition, Disposition::ResetIdentity { discarded: 1 });
-        assert_eq!(checkpoint.key, key(2));
-        assert_eq!(checkpoint.state.revision, None);
-        assert_eq!(checkpoint.state.last_height, None);
-        assert!(checkpoint.state.seen.is_empty());
-        assert_eq!(checkpoint.state.queue.len(), 0);
-        assert!(!checkpoint.restarts.allow(start + Duration::from_secs(9)));
-        assert!(checkpoint.restarts.allow(start + Duration::from_secs(10)));
-        assert!(!checkpoint.restarts.allow(start + Duration::from_secs(10)));
-        assert!(checkpoint.restarts.allow(start + Duration::from_secs(11)));
-        lease.joined(Ok(Some(checkpoint)));
+            let (lease, mut checkpoint, disposition) = join_checkpoint_worker(&parent, 2);
+            assert_eq!(disposition, Disposition::ResetIdentity { discarded: 1 });
+            assert_eq!(checkpoint.key, key(2));
+            assert_eq!(checkpoint.state.revision, None);
+            assert_eq!(checkpoint.state.last_height, None);
+            assert!(checkpoint.state.seen.is_empty());
+            assert_eq!(checkpoint.state.queue.len(), 0);
+            assert_eq!(
+                checkpoint
+                    .restarts
+                    .allow(start + Duration::from_secs(second)),
+                allowed
+            );
+            lease.joined(Ok(Some(checkpoint)));
+        }
     }
     #[test]
     fn cancelled_unbound_and_failed_spawn_keep_latest_restart_allowance() {
         use std::time::{Duration, Instant};
-        let parent = Parent::default();
-        let start = Instant::now();
-        saved_with_allowance(&parent, start);
-        drop(parent.reserve().unwrap());
-        let failure = parent
-            .reserve()
-            .unwrap()
-            .spawn::<()>(|_| Err(std::io::Error::other("ordinary thread creation failure")));
-        assert!(matches!(failure, Err(Error::Unavailable)));
-        let (lease, worker) = parent
-            .reserve()
-            .unwrap()
-            .spawn(|_start| std::thread::Builder::new().spawn(|| ()))
-            .unwrap_or_else(|_| panic!("unbound worker start"));
-        worker.join().unwrap();
-        lease.joined(Ok(None));
+        for (second, allowed) in [(11, false), (12, true)] {
+            let parent = Parent::default();
+            let start = Instant::now();
+            saved_with_allowance(&parent, start);
+            drop(parent.reserve().unwrap());
+            let failure = parent
+                .reserve()
+                .unwrap()
+                .spawn::<()>(|_| Err(std::io::Error::other("ordinary thread creation failure")));
+            assert!(matches!(failure, Err(Error::Unavailable)));
+            let (lease, worker) = parent
+                .reserve()
+                .unwrap()
+                .spawn(|_start| std::thread::Builder::new().spawn(|| ()))
+                .unwrap_or_else(|_| panic!("unbound worker start"));
+            worker.join().unwrap();
+            lease.joined(Ok(None));
 
-        let (lease, mut checkpoint, disposition) = join_checkpoint_worker(&parent, 1);
-        assert_eq!(disposition, Disposition::Resumed);
-        assert!(!checkpoint.restarts.allow(start + Duration::from_secs(9)));
-        assert!(checkpoint.state.queue.confirm(&Hash256([4; 32])));
-        checkpoint.state.revision = Some(18);
-        assert!(checkpoint.restarts.allow(start + Duration::from_secs(10)));
-        lease.joined(Ok(Some(checkpoint)));
-        // Recovery takes the latest healthy candidate checkpoint, not the
-        // original allowance from before that candidate made progress.
-        drop(parent.reserve().unwrap());
-        let (lease, mut checkpoint, disposition) = join_checkpoint_worker(&parent, 1);
-        assert_eq!(disposition, Disposition::Resumed);
-        assert_eq!(checkpoint.state.revision, Some(18));
-        assert_eq!(checkpoint.state.queue.len(), 0);
-        assert!(!checkpoint.restarts.allow(start + Duration::from_secs(10)));
-        assert!(checkpoint.restarts.allow(start + Duration::from_secs(11)));
-        lease.joined(Ok(Some(checkpoint)));
+            let (lease, mut checkpoint, disposition) = join_checkpoint_worker(&parent, 1);
+            assert_eq!(disposition, Disposition::Resumed);
+            assert!(checkpoint.state.queue.confirm(&Hash256([4; 32])));
+            checkpoint.state.revision = Some(18);
+            assert!(checkpoint.restarts.allow(start + Duration::from_secs(11)));
+            lease.joined(Ok(Some(checkpoint)));
+            // Recovery takes the latest healthy candidate checkpoint, including
+            // its fifth retained attempt at eleven, after the attempt at zero aged out.
+            drop(parent.reserve().unwrap());
+            let (lease, mut checkpoint, disposition) = join_checkpoint_worker(&parent, 1);
+            assert_eq!(disposition, Disposition::Resumed);
+            assert_eq!(checkpoint.state.revision, Some(18));
+            assert_eq!(checkpoint.state.queue.len(), 0);
+            assert_eq!(
+                checkpoint
+                    .restarts
+                    .allow(start + Duration::from_secs(second)),
+                allowed
+            );
+            lease.joined(Ok(Some(checkpoint)));
+        }
     }
     #[test]
     fn successful_disabled_and_cold_lifetimes_reset_restart_allowance() {

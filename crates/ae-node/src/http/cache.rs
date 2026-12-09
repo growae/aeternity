@@ -315,7 +315,7 @@ fn cache_time(
         }
     }
     // The native aged branch samples now again after its strict comparison.
-    if now() - seconds(&header) > policy.aged_time()? {
+    if policy.is_aged(&(now() - seconds(&header)))? {
         Ok(now() + policy.aged_cache_time()?)
     } else {
         next_time(false, reader, policy)

@@ -191,3 +191,46 @@ fn original_status_schema_boundaries_match_all_717_wrapper_results() {
         );
     }
 }
+
+#[test]
+fn captured_mine_rate_status_skips_raw_getter_for_non_cuckoo_and_zero_target() {
+    use crate::configuration::{
+        Configuration,
+        application_input::Environment,
+        resolution::{Context, Directories},
+    };
+    use std::sync::Arc;
+    for term in [
+        "undefined",
+        "{rate,17}",
+        r#"{'$value',"$env(expected_mine_rate)"}"#,
+    ] {
+        let environment = Environment::default()
+            .with_arguments("aecore", &[vec!["expected_mine_rate".into(), term.into()]])
+            .unwrap();
+        let mut context = Context::new(Directories {
+            home: "/status-rate-fixture".into(),
+            data: "data".into(),
+            log: "log".into(),
+        })
+        .unwrap();
+        context.set_operator_environment(Arc::new(environment));
+        let configuration = Configuration::empty();
+        let input = crate::configuration::chain::mine_rate::Input::select(
+            &configuration.resolve(&context).unwrap(),
+        );
+        assert_eq!(
+            model::hashrate_input(0x2100ffff, ConsensusAlgorithm::OnDemand, &input),
+            Ok(json!(0))
+        );
+        assert_eq!(
+            model::hashrate_input(0x2100ffff, ConsensusAlgorithm::Hyperchain, &input),
+            Ok(json!(0))
+        );
+        assert_eq!(
+            model::hashrate_input(0, ConsensusAlgorithm::Cuckoo, &input),
+            Ok(json!(0))
+        );
+        assert!(model::hashrate_input(0x2100ffff, ConsensusAlgorithm::Cuckoo, &input).is_err());
+    }
+}

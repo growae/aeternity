@@ -114,7 +114,10 @@ fn expected_mine_rate_preserves_precedence_large_integers_and_chain_identity() {
     let mut ctx = context();
     let default =
         Settings::resolve(&empty.resolve(&ctx).unwrap(), Some(b"mine-rate-test")).unwrap();
-    assert_eq!(default.expected_mine_rate(), &json!(180_000));
+    assert_eq!(
+        default.expected_mine_rate().unwrap().json().unwrap(),
+        json!(180_000)
+    );
     assert_eq!(
         default.retarget_rate(),
         ae_consensus::target::MineRate::default()
@@ -132,7 +135,7 @@ fn expected_mine_rate_preserves_precedence_large_integers_and_chain_identity() {
             .unwrap();
         let app =
             Settings::resolve(&empty.resolve(&ctx).unwrap(), Some(b"mine-rate-test")).unwrap();
-        assert_eq!(app.expected_mine_rate(), &value);
+        assert_eq!(app.expected_mine_rate().unwrap().json().unwrap(), value);
         assert_eq!(
             app.retarget_rate(),
             ae_consensus::target::MineRate::Integer(int(&value))
@@ -145,7 +148,10 @@ fn expected_mine_rate_preserves_precedence_large_integers_and_chain_identity() {
             Configuration::from_value(json!({"mining":{"expected_mine_rate":1234}})).unwrap();
         let chosen =
             Settings::resolve(&user.resolve(&ctx).unwrap(), Some(b"mine-rate-test")).unwrap();
-        assert_eq!(chosen.expected_mine_rate(), &json!(1234));
+        assert_eq!(
+            chosen.expected_mine_rate().unwrap().json().unwrap(),
+            json!(1234)
+        );
         assert_eq!(
             chosen.retarget_rate(),
             ae_consensus::target::MineRate::Integer(1234.into())

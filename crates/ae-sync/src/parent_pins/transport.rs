@@ -14,6 +14,8 @@ use tokio::{
     net::TcpStream,
     time::timeout,
 };
+mod redirect;
+
 trait Stream: AsyncRead + AsyncWrite + Unpin + Send {}
 impl<T: AsyncRead + AsyncWrite + Unpin + Send> Stream for T {}
 pub(crate) struct Transport {
@@ -77,13 +79,12 @@ impl Transport {
             resolver: OnceLock::new(),
         })
     }
-    async fn addresses(&self, node: &Node) -> Result<Vec<SocketAddr>, Error> {
-        let port = node.origin.port_or_known_default().expect("checked port");
-        let host = match node.origin.host().expect("checked host") {
-            url::Host::Ipv4(ip) => return Ok(vec![SocketAddr::new(IpAddr::V4(ip), port)]),
-            url::Host::Ipv6(ip) => return Ok(vec![SocketAddr::new(IpAddr::V6(ip), port)]),
-            url::Host::Domain(host) => host.to_owned(),
-        };
+    async fn addresses(&self, target: &redirect::Target) -> Result<Vec<SocketAddr>, Error> {
+        let port = target.origin.port_or_known_default().expect("checked port");
+        if let Ok(ip) = target.host.parse::<IpAddr>() {
+            return Ok(vec![SocketAddr::new(ip, port)]);
+        }
+        let host = target.host.clone();
         let pool = self
             .resolver
             .get_or_init(|| blocking::Pool::named("ae-parent-pin-dns", 1, 2, 16384).map_err(worker))
@@ -110,13 +111,15 @@ impl Transport {
     async fn exchange(
         &self,
         node: &Node,
-        path: &str,
+        target: &redirect::Target,
         body: Option<&[u8]>,
-    ) -> Result<Option<http::Response>, Error> {
-        if body.is_some() && node.chain != super::Chain::Aeternity && node.credentials.is_none() {
+        authorization: bool,
+        remaining_body: usize,
+    ) -> Result<Option<http::Received>, Error> {
+        if authorization && node.chain != super::Chain::Aeternity && node.credentials.is_none() {
             return Err(Error::Configuration);
         }
-        let addresses = self.addresses(node).await?;
+        let addresses = self.addresses(target).await?;
         let mut stream = None;
         for address in addresses {
             match TcpStream::connect(address).await {
@@ -131,15 +134,9 @@ impl Transport {
         let Some(tcp) = stream else {
             return Ok(None);
         };
-        let mut stream: Box<dyn Stream> = if node.origin.scheme() == "https" {
-            let host = node
-                .origin
-                .host_str()
-                .expect("checked host")
-                .trim_matches(['[', ']'])
-                .to_owned();
-            let name =
-                rustls::pki_types::ServerName::try_from(host).map_err(|_| Error::Configuration)?;
+        let mut stream: Box<dyn Stream> = if target.origin.scheme() == "https" {
+            let name = rustls::pki_types::ServerName::try_from(target.host.clone())
+                .map_err(|_| Error::Configuration)?;
             match tokio_rustls::TlsConnector::from(self.tls.clone())
                 .connect(name, tcp)
                 .await
@@ -151,24 +148,25 @@ impl Transport {
         } else {
             Box::new(tcp)
         };
-        let authority = &node.origin[url::Position::BeforeHost..url::Position::AfterPort];
+        let authority = &target.authority;
+        let path = &target.path;
         let mut headers = format!(
             "{} {path} HTTP/1.1\r\nHost: {authority}\r\nConnection: close\r\n",
             if body.is_some() { "POST" } else { "GET" }
         );
+        if authorization && node.chain != super::Chain::Aeternity {
+            let (user, password) = node.credentials.as_ref().ok_or(Error::Configuration)?;
+            let mut plain = user.clone();
+            plain.push(b':');
+            plain.extend_from_slice(password);
+            use zeroize::Zeroize;
+            let auth = base64::engine::general_purpose::STANDARD.encode(&plain);
+            plain.zeroize();
+            headers.push_str(&format!("Authorization: Basic {auth}\r\n"));
+        }
         if let Some(body) = body {
             if body.len() > self.config.maximum_body_bytes {
                 return Err(Error::ResourceLimit);
-            }
-            if node.chain != super::Chain::Aeternity {
-                let (user, password) = node.credentials.as_ref().ok_or(Error::Configuration)?;
-                let mut plain = user.clone();
-                plain.push(b':');
-                plain.extend_from_slice(password);
-                use zeroize::Zeroize;
-                let auth = base64::engine::general_purpose::STANDARD.encode(&plain);
-                plain.zeroize();
-                headers.push_str(&format!("Authorization: Basic {auth}\r\n"));
             }
             headers.push_str(&format!(
                 "Content-Type: application/json\r\nContent-Length: {}\r\n",
@@ -190,12 +188,12 @@ impl Transport {
             &mut stream,
             &http::Limits {
                 header_bytes: self.config.maximum_header_bytes,
-                body_bytes: self.config.maximum_body_bytes,
+                body_bytes: remaining_body,
             },
         )
         .await
         {
-            Ok(reply) => Ok(Some(reply.response)),
+            Ok(reply) => Ok(Some(reply)),
             Err(http::Error::Limit | http::Error::Io(std::io::ErrorKind::OutOfMemory)) => {
                 Err(Error::ResourceLimit)
             }
@@ -214,20 +212,49 @@ impl Transport {
         {
             return Ok(None);
         }
-        let reply =
-            match timeout(self.config.request_timeout, self.exchange(node, path, body)).await {
-                Ok(reply) => reply?,
-                Err(_) => return Ok(None), // native HTTP timeout is a failed lookup
-            };
-        // Redirect policy is an acquisition capability boundary, not evidence
-        // that a pin is invalid. A supervisor can fix the configured endpoint.
-        if reply
-            .as_ref()
-            .is_some_and(|r| matches!(r.status, 300..=308))
+        // One request deadline covers every follow, including DNS/connect/body.
+        match timeout(self.config.request_timeout, async {
+            // Destination state changes per hop; the configured Node remains
+            // the credential owner under the caller's original admission slot.
+            let mut target = redirect::Target::initial(&node.origin, path);
+            let mut body = body;
+            let authorization = body.is_some();
+            let mut remaining = self.config.maximum_body_bytes;
+            for follows in 0..=5 {
+                let Some(reply) = self
+                    .exchange(node, &target, body, authorization, remaining)
+                    .await?
+                else {
+                    return Ok(None);
+                };
+                remaining = remaining
+                    .checked_sub(reply.response.body.len())
+                    .ok_or(Error::ResourceLimit)?;
+                // OTP uses redircount > HTTP_MAX_REDIRECTS (4): the sixth
+                // response, or a response without Location, stays transparent.
+                if follows == 5 || !redirect::followed(reply.response.status) {
+                    return Ok(Some(reply.response));
+                }
+                let Some(location) = reply.location else {
+                    return Ok(Some(reply.response));
+                };
+                let Some(next) =
+                    redirect::target(&target, &location, self.config.maximum_header_bytes)?
+                else {
+                    return Ok(None);
+                };
+                target = next;
+                if matches!(reply.response.status, 301..=303) {
+                    body = None;
+                }
+            }
+            unreachable!("bounded redirect chain")
+        })
+        .await
         {
-            return Err(Error::Redirect);
+            Ok(reply) => reply,
+            Err(_) => Ok(None), // native HTTP timeout is a failed lookup
         }
-        Ok(reply)
     }
     pub async fn request(
         &self,

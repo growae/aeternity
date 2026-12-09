@@ -1,6 +1,8 @@
 // aemon_config, aeternity fa2a6d7. ISC: repository LICENSE.
-use super::resolution::{Error, Resolved, Strategy};
-use ae_codec::api::{self, ApiType};
+use super::resolution::{Error, Resolved};
+#[cfg(test)]
+use ae_codec::api;
+use ae_codec::api::ApiType;
 use ae_crypto::Ed25519SecretKey;
 use ae_types::{AccountPublicKey, Unsigned};
 use serde_json::{Value, json};
@@ -9,6 +11,9 @@ use std::{
     time::{Duration, Instant},
 };
 use zeroize::Zeroizing;
+
+mod input;
+use input::{Field, Input};
 
 // Secret material deliberately has no Debug/Display implementation.
 pub struct Settings {
@@ -19,27 +24,27 @@ pub struct Settings {
     pub fee: Unsigned,
     pub ttl: Unsigned,
     pub interval: Duration,
+    // Captured numeric inputs stay lazy. The public scalar fields retain their
+    // legacy projection/defaults; runtime readers use this owned policy.
+    pub(crate) policy: Option<Policy>,
 }
-const PUBLISHER_FIELDS: [(&str, u64); 4] = [
-    ("amount", 20_000),
-    ("fee", 0),
-    ("ttl", 10),
-    ("interval", 10_000),
+const PUBLISHER_FIELDS: [(&str, Field); 4] = [
+    ("amount", Field::Amount),
+    ("fee", Field::Fee),
+    ("ttl", Field::Ttl),
+    ("interval", Field::Interval),
 ];
 
-// Only numeric inputs are retained here. Identity and activation still belong
-// to the service owner; this policy does not implement dynamic key rotation.
+// Numeric selections preserve origin and deferred getter failures. Identity is
+// separately captured per dispatched job and activation belongs to the owner.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Policy {
-    input: [Result<Value, Error>; 4],
+    input: [Input; 4],
 }
 impl Policy {
     pub(crate) fn resolve(resolved: &Resolved<'_>) -> Self {
         Self {
-            input: std::array::from_fn(|i| {
-                let (field, fallback) = PUBLISHER_FIELDS[i];
-                value(resolved, field, json!(fallback))
-            }),
+            input: std::array::from_fn(|i| Input::select(resolved, PUBLISHER_FIELDS[i].1)),
         }
     }
     pub(crate) fn fixed(settings: &Settings) -> Self {
@@ -51,24 +56,32 @@ impl Policy {
                     .expect("canonical nonnegative integer"),
             )
         };
-        Self {
+        let mut fixed = Self {
             input: [
-                Ok(integer(&settings.amount)),
-                Ok(integer(&settings.fee)),
-                Ok(integer(&settings.ttl)),
-                Ok(Value::Number(
+                Input::Legacy(Ok(integer(&settings.amount))),
+                Input::Legacy(Ok(integer(&settings.fee))),
+                Input::Legacy(Ok(integer(&settings.ttl))),
+                Input::Legacy(Ok(Value::Number(
                     settings
                         .interval
                         .as_millis()
                         .to_string()
                         .parse()
                         .expect("duration"),
-                )),
+                ))),
             ],
+        };
+        if let Some(policy) = &settings.policy {
+            for (i, input) in policy.input.iter().enumerate() {
+                if input.captured() {
+                    fixed.input[i] = input.clone();
+                }
+            }
         }
+        fixed
     }
     fn integer(&self, index: usize) -> Result<Unsigned, Error> {
-        parse_integer(self.input[index].as_ref().map_err(Clone::clone)?)
+        self.input[index].integer()
     }
     pub(crate) fn amount(&self) -> Result<Unsigned, Error> {
         self.integer(0)
@@ -115,8 +128,8 @@ impl Policy {
         for (i, (field, _)) in PUBLISHER_FIELDS.iter().enumerate() {
             if before.input[i] != self.input[i] {
                 let value = self.input[i]
-                    .as_ref()
-                    .map_err(|e| CacheError::Publication(PublishError::Resolution(e.clone())))?;
+                    .legacy()
+                    .map_err(|e| CacheError::Publication(PublishError::Resolution(e)))?;
                 publisher.insert((*field).into(), value.clone());
             }
         }
@@ -130,36 +143,6 @@ impl Policy {
             .map(super::updates::Update::into_configuration)
             .map_err(CacheError::Configuration)
     }
-}
-fn value(resolved: &Resolved<'_>, field: &str, default: Value) -> Result<Value, Error> {
-    let path = if field == "active" {
-        vec!["monitoring", "active"]
-    } else {
-        vec!["monitoring", "publisher", field]
-    };
-    let app_key = match field {
-        "active" => "active".into(),
-        "amount" => "publisher_spend_amount".into(),
-        "ttl" => "publisher_spend_ttl".into(),
-        _ => format!("publisher_{field}"),
-    };
-    resolved
-        .find(
-            &path,
-            &[
-                Strategy::User,
-                Strategy::Application {
-                    app: "aemon",
-                    key: &app_key,
-                },
-                Strategy::Value(&default),
-            ],
-        )?
-        .ok_or(Error::Field("monitoring"))
-}
-fn integer(resolved: &Resolved<'_>, field: &str, default: u64) -> Result<Unsigned, Error> {
-    let v = value(resolved, field, json!(default))?;
-    parse_integer(&v)
 }
 fn parse_integer(v: &Value) -> Result<Unsigned, Error> {
     let n: num_bigint::BigUint = v
@@ -180,30 +163,22 @@ pub(crate) struct PublisherIdentity {
 }
 impl PublisherIdentity {
     pub(crate) fn resolve(resolved: &Resolved<'_>) -> Result<Self, Error> {
-        let public = value(resolved, "pubkey", json!(""))?;
-        let public = public
-            .as_str()
-            .ok_or(Error::Field("monitoring_publisher_pubkey"))?;
         let public_key = AccountPublicKey(
-            api::decode_as(ApiType::AccountPubkey, public)
-                .map_err(|_| Error::Field("monitoring_publisher_pubkey"))?
+            Input::select(resolved, Field::Public)
+                .key(ApiType::AccountPubkey, "monitoring_publisher_pubkey")?
                 .try_into()
                 .map_err(|_| Error::Field("monitoring_publisher_pubkey"))?,
         );
         Self::with_public(resolved, public_key)
     }
     fn with_public(resolved: &Resolved<'_>, public_key: AccountPublicKey) -> Result<Self, Error> {
-        let private = value(resolved, "privkey", json!(""))?;
-        let private = private
-            .as_str()
-            .ok_or(Error::Field("monitoring_publisher_privkey"))?;
-        let secret = if private.is_empty() {
+        let bytes = Zeroizing::new(
+            Input::select(resolved, Field::Private)
+                .key(ApiType::Signature, "monitoring_publisher_privkey")?,
+        );
+        let secret = if bytes.is_empty() {
             None
         } else {
-            let bytes = Zeroizing::new(
-                api::decode_as(ApiType::Signature, private)
-                    .map_err(|_| Error::Field("monitoring_publisher_privkey"))?,
-            );
             if bytes.len() != 64 {
                 return Err(Error::Field("monitoring_publisher_privkey"));
             }
@@ -224,47 +199,71 @@ impl Settings {
         }
     }
     pub fn resolve(resolved: &Resolved<'_>) -> Result<Option<Self>, Error> {
-        let public = value(resolved, "pubkey", json!(""))?;
-        let public = public
-            .as_str()
-            .ok_or(Error::Field("monitoring_publisher_pubkey"))?;
-        // Native active/0 short circuits before reading the active setting.
+        let selected_public = Input::select(resolved, Field::Public);
+        let public = selected_public.key(ApiType::AccountPubkey, "monitoring_publisher_pubkey")?;
+        // Native active/0 tests decoded bytes, including a nonempty encoding
+        // whose payload is empty, before reading active.
         if public.is_empty() {
             return Ok(None);
         }
-        let public_key = AccountPublicKey(
-            api::decode_as(ApiType::AccountPubkey, public)
-                .map_err(|_| Error::Field("monitoring_publisher_pubkey"))?
-                .try_into()
-                .map_err(|_| Error::Field("monitoring_publisher_pubkey"))?,
-        );
-        if !value(resolved, "active", json!(false))?
-            .as_bool()
-            .ok_or(Error::Field("monitoring_active"))?
-        {
+        let public_key = |bytes: &[u8]| -> Result<AccountPublicKey, Error> {
+            Ok(AccountPublicKey(bytes.try_into().map_err(|_| {
+                Error::Field("monitoring_publisher_pubkey")
+            })?))
+        };
+        // Preserve the legacy eager size check. A captured native getter can
+        // return non-account bytes while inactive; only the active service
+        // needs the AccountPublicKey adapter.
+        let legacy_public = if selected_public.captured() {
+            None
+        } else {
+            Some(public_key(&public)?)
+        };
+        if !Input::select(resolved, Field::Active).boolean("monitoring_active")? {
             return Ok(None);
         }
+        let public_key = match legacy_public {
+            Some(key) => key,
+            None => public_key(&public)?,
+        };
         let PublisherIdentity { secret, .. } =
             PublisherIdentity::with_public(resolved, public_key)?;
         let autostart = secret.is_some()
-            && value(resolved, "autostart", json!(false))?
-                .as_bool()
-                .ok_or(Error::Field("monitoring_publisher_autostart"))?;
-        let interval = integer(resolved, "interval", 10_000)?
-            .to_u64()
-            .map_err(|_| Error::Field("monitoring_publisher_interval"))?;
-        let interval = Duration::from_millis(interval);
-        if Instant::now().checked_add(interval).is_none() {
-            return Err(Error::Field("monitoring_publisher_interval"));
-        }
+            && Input::select(resolved, Field::Autostart)
+                .boolean("monitoring_publisher_autostart")?;
+        let policy = Policy::resolve(resolved);
+        // Keep the established eager JSON/embedding domain, but native captured
+        // numeric getters are not consumed by activation. No captured field is
+        // expanded, defaulted after error, or range-checked here.
+        let interval = if policy.input[3].captured() {
+            Duration::from_millis(10_000)
+        } else {
+            policy.interval()?
+        };
+        let amount = if policy.input[0].captured() {
+            20_000.into()
+        } else {
+            policy.amount()?
+        };
+        let fee = if policy.input[1].captured() {
+            0.into()
+        } else {
+            policy.fee()?
+        };
+        let ttl = if policy.input[2].captured() {
+            10.into()
+        } else {
+            policy.ttl()?
+        };
         Ok(Some(Self {
             public_key,
             secret,
             autostart,
-            amount: integer(resolved, "amount", 20_000)?,
-            fee: integer(resolved, "fee", 0)?,
-            ttl: integer(resolved, "ttl", 10)?,
+            amount,
+            fee,
+            ttl,
             interval,
+            policy: Some(policy),
         }))
     }
 }

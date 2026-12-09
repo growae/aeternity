@@ -285,17 +285,43 @@ impl Drop for Publisher {
     }
 }
 
-// The logical monitoring lifetime owns this bounded allowance. Healthy joined
-// runtime replacement transfers it; a new Publisher never replenishes it.
+// One stable process origin supplies the same second boundaries to every
+// monitoring lifetime. It is local; it does not identify another OTP VM's epoch.
+#[derive(Clone, Copy)]
+struct RestartClock(Instant);
+impl Default for RestartClock {
+    fn default() -> Self {
+        static ORIGIN: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
+        Self(*ORIGIN.get_or_init(Instant::now))
+    }
+}
+impl RestartClock {
+    fn second(self, now: Instant) -> i128 {
+        match now.checked_duration_since(self.0) {
+            Some(elapsed) => i128::from(elapsed.as_secs()),
+            None => {
+                // OTP convert_time_unit floors negative times too. Keeping the
+                // sign avoids clamping a sample just before the origin to zero.
+                let elapsed = self.0.duration_since(now);
+                -i128::from(elapsed.as_secs()) - if elapsed.subsec_nanos() == 0 { 0 } else { 1 }
+            }
+        }
+    }
+}
+
+// The logical monitoring lifetime owns this bounded allowance and its clock.
+// Healthy joined replacement/rekey transfers both; a new Publisher never resets
+// either. Quantize each timestamp before applying OTP's inclusive Now-10 window.
 #[derive(Default)]
-pub(super) struct RestartBudget(VecDeque<Instant>);
+pub(super) struct RestartBudget(VecDeque<i128>, RestartClock);
 impl RestartBudget {
+    #[cfg(test)]
+    pub(super) fn with_origin(origin: Instant) -> Self {
+        Self(VecDeque::new(), RestartClock(origin))
+    }
     pub(super) fn allow(&mut self, now: Instant) -> bool {
-        while self
-            .0
-            .front()
-            .is_some_and(|t| now.duration_since(*t) >= Duration::from_secs(10))
-        {
+        let now = self.1.second(now);
+        while self.0.front().is_some_and(|t| *t < now - 10) {
             self.0.pop_front();
         }
         if self.0.len() >= 5 {
@@ -310,15 +336,89 @@ mod tests {
     use super::*;
     #[test]
     fn permanent_child_restart_budget_is_five_in_a_rolling_ten_seconds() {
-        let mut budget = RestartBudget::default();
+        let fixture: serde_json::Value = serde_json::from_str(include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../ae-sync/tests/fixtures/erlang_connection_owner.json"
+        )))
+        .unwrap();
+        assert_eq!(fixture["policy"]["intensity"], 5);
+        assert_eq!(fixture["policy"]["period"], 10);
         let start = Instant::now();
-        for second in 0..5 {
-            assert!(budget.allow(start + Duration::from_secs(second)));
+        // Each original trace owns a fresh budget. In particular, refusal at
+        // second ten is not followed by recovery of that terminal owner at eleven.
+        for trace in fixture["budgets"].as_array().unwrap() {
+            let mut budget = RestartBudget::default();
+            let rows = trace.as_array().unwrap();
+            for (index, row) in rows.iter().enumerate() {
+                let allowed =
+                    budget.allow(start + Duration::from_secs(row["now"].as_u64().unwrap()));
+                assert_eq!(allowed, row["allowed"].as_bool().unwrap());
+                assert!(budget.0.len() <= 5);
+                if !allowed {
+                    assert_eq!(index + 1, rows.len(), "denial ends the native owner trace");
+                }
+            }
         }
-        assert!(!budget.allow(start + Duration::from_secs(9)));
-        assert!(budget.allow(start + Duration::from_secs(10)));
-        assert!(!budget.allow(start + Duration::from_secs(10)));
-        assert!(budget.allow(start + Duration::from_secs(11)));
-        assert!(budget.allow(start + Duration::from_secs(21)));
+    }
+
+    #[test]
+    fn restart_clock_shares_one_origin_and_floors_signed_seconds() {
+        let first = RestartBudget::default();
+        let origin = Instant::now() + Duration::from_secs(2);
+        let clock = RestartClock(origin);
+        for (milliseconds, expected) in [
+            (-1_500_i64, -2_i128),
+            (-1_000, -1),
+            (-1, -1),
+            (0, 0),
+            (999, 0),
+            (1_000, 1),
+        ] {
+            let span = Duration::from_millis(milliseconds.unsigned_abs());
+            let sample = if milliseconds < 0 {
+                origin - span
+            } else {
+                origin + span
+            };
+            assert_eq!(clock.second(sample), expected);
+        }
+        let second = RestartBudget::default();
+        assert_eq!(first.1.0, second.1.0);
+        assert!(first.0.is_empty() && second.0.is_empty());
+    }
+
+    #[test]
+    fn fractional_restart_window_quantizes_each_timestamp_before_comparison() {
+        let origin = Instant::now() + Duration::from_secs(2);
+        for (first_ms, last_ms, allowed) in [
+            (-900_i64, 9_600_i64, false),
+            (-100, 10_000, true),
+            (100, 10_600, false),
+            (900, 10_999, false),
+            (900, 11_000, true),
+            (100, 11_000, true),
+        ] {
+            let sample = |milliseconds: i64| {
+                let span = Duration::from_millis(milliseconds.unsigned_abs());
+                if milliseconds < 0 {
+                    origin - span
+                } else {
+                    origin + span
+                }
+            };
+            let mut budget = RestartBudget::with_origin(origin);
+            for step in 0..5 {
+                assert!(budget.allow(sample(first_ms + step * 1000)));
+            }
+            // Fresh owner per trace: a refusal is never followed by recovery.
+            // 100ms->10600ms counts despite age10.5s;900ms->11000ms expires
+            // despite truncating that age to only10 whole seconds.
+            assert_eq!(
+                budget.allow(sample(last_ms)),
+                allowed,
+                "{first_ms}->{last_ms}"
+            );
+            assert_eq!(budget.0.len(), 5);
+        }
     }
 }

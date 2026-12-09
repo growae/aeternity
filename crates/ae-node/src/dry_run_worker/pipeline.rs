@@ -128,7 +128,10 @@ type HeapPolicy =
 type TimeoutPolicy = Box<
     dyn FnOnce(core::Profile) -> Result<Timeout, crate::configuration::resolution::Error> + Send,
 >;
-type GasPolicy = Box<dyn FnOnce() -> Result<Value, crate::configuration::resolution::Error> + Send>;
+enum GasPolicy {
+    Legacy(Box<dyn FnOnce() -> Result<Value, crate::configuration::resolution::Error> + Send>),
+    Captured(Arc<configuration::Settings>),
+}
 impl<S> Captured<S> {
     // Call inside the admitted capture closure, from one owner/configuration
     // generation. Native helper preparation and selected execution share source.
@@ -189,7 +192,7 @@ impl<S> Captured<S> {
         mut self,
         read: impl FnOnce() -> Result<Value, crate::configuration::resolution::Error> + Send + 'static,
     ) -> Self {
-        self.gas_limit = Some(Box::new(read));
+        self.gas_limit = Some(GasPolicy::Legacy(Box::new(read)));
         self
     }
     pub fn with_store_read_metering(
@@ -207,8 +210,8 @@ impl<S> Captured<S> {
         let timeout = settings.clone();
         let heap = settings.clone();
         let metering = settings.clone();
-        self.with_gas_limit(move || gas.gas_limit())
-            .with_timeout_policy(move |profile| timeout.timeout(profile))
+        self.gas_limit = Some(GasPolicy::Captured(gas));
+        self.with_timeout_policy(move |profile| timeout.timeout(profile))
             .with_native_heap(move || heap.heap())
             .with_store_read_metering(move || metering.metering())
             .with_reporting_floor(move || settings.reporting_floor())
@@ -479,9 +482,19 @@ fn run<S: Source>(
                 .check()
                 .map_err(|e| http::Error::Source(ReadError::Control(e)))?;
             let value = match gas_policy {
-                Some(read) => http::GasLimit::Native(
+                Some(GasPolicy::Legacy(read)) => http::GasLimit::Native(
                     read().map_err(|e| http::Error::Source(ReadError::Configuration(e)))?,
                 ),
+                Some(GasPolicy::Captured(settings)) => {
+                    use crate::configuration::http::input::Selected;
+                    match settings
+                        .selected_gas_limit()
+                        .map_err(|e| http::Error::Source(ReadError::Configuration(e)))?
+                    {
+                        Selected::Legacy(value) => http::GasLimit::Native(value),
+                        Selected::Native(term) => http::GasLimit::Captured(term),
+                    }
+                }
                 None => http::GasLimit::Integer(&helper.gas_limit),
             };
             control
