@@ -36,6 +36,34 @@ impl Input {
             expanded: expanded.map(Arc::new),
         })
     }
+    pub(super) fn socket_wait(&self) -> Result<Wait, ReadError> {
+        if let Self::Captured(value) = self {
+            let term = value
+                .expanded
+                .as_deref()
+                .map_err(|_| ReadError::Expansion)?;
+            if term.atom() == Some("infinity") {
+                return Ok(Wait::Infinity);
+            }
+        }
+        self.u64()
+            .map(|millis| Wait::Finite(Duration::from_millis(millis)))
+    }
+    pub(super) fn eager_wait(&self, field: &'static str) -> Result<Wait, Error> {
+        let value = match self {
+            Self::Json(value) => value.clone(),
+            Self::Captured(value) => {
+                let term = value.expanded.as_deref().map_err(Clone::clone)?;
+                if term.atom() == Some("infinity") {
+                    return Ok(Wait::Infinity);
+                }
+                resolution::connection_input_value(term)?
+            }
+        };
+        // Keep the previous eager numeric/error boundary; live readers and
+        // socket consumers still apply their original finite lifetime limits.
+        number(&value, field).map(|millis| Wait::Finite(Duration::from_millis(millis)))
+    }
     pub(super) fn u64(&self) -> Result<u64, ReadError> {
         match self {
             Self::Json(v) => v.as_u64().ok_or(ReadError::Value),

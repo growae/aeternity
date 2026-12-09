@@ -15,6 +15,11 @@ mod pattern;
 mod services;
 mod text;
 mod typed;
+pub(crate) fn connection_input_value(
+    term: &super::application_input::Term,
+) -> Result<Value, Error> {
+    typed::connection_input_value(term)
+}
 pub use services::{ApplicationMode, Mode};
 pub(crate) use typed::PeerPool;
 

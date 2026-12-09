@@ -105,7 +105,10 @@ fn captured_connection_states_match_native_and_existing_precedence() {
             .unwrap(),
     )
     .unwrap();
-    assert_eq!(eager.transport().connect_timeout, Duration::from_millis(25));
+    assert_eq!(
+        eager.transport().connect_timeout,
+        Wait::Finite(Duration::from_millis(25))
+    );
     assert_eq!(captured.retained_only(), [("aecore", "delay")]);
     ctx.set("aecore".into(), "sync_connect_timeout".into(), json!(35))
         .unwrap();
@@ -299,3 +302,6 @@ fn captured_connection_identity_reflection_and_file_merge_remain_lossless() {
         Ok(Duration::from_millis(7))
     );
 }
+
+#[path = "operator/infinity.rs"]
+mod infinity;

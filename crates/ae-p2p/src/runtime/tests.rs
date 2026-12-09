@@ -225,7 +225,7 @@ async fn raw_streams(a: TcpStream, b: TcpStream, config: Config) -> (Client, Eve
             &kb,
             &network,
             noise::Role::Responder,
-            Ok(Duration::from_secs(2))
+            Ok(Duration::from_secs(2).into())
         )
     );
     let (client, events, driver) = a.unwrap();
@@ -690,7 +690,7 @@ async fn handshake_deadlines_wrong_network_and_invalid_configuration_close_socke
             &network(),
             noise::Role::Responder,
             Config {
-                handshake_timeout: Duration::from_millis(20),
+                handshake_timeout: Duration::from_millis(20).into(),
                 ..Config::default()
             }
         )
@@ -906,3 +906,5 @@ async fn ping_response_metadata_and_current_version_do_not_depend_on_event_consu
     client.shutdown();
     within(task).await.unwrap();
 }
+
+mod infinity;

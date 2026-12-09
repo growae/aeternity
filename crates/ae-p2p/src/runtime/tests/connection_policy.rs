@@ -54,7 +54,7 @@ async fn pair(policy: &Arc<Policy>) -> (Client, Events, Driver, Raw) {
             &kb,
             &network,
             noise::Role::Responder,
-            Ok(Duration::from_secs(2))
+            Ok(Duration::from_secs(2).into())
         )
     );
     let (client, events, driver) = local.unwrap();
@@ -212,7 +212,7 @@ async fn noise_partial_payload_activity_resets_idle_timeout_but_idle_peer_expire
             &ka,
             &network,
             noise::Role::Responder,
-            Ok(Duration::from_millis(400))
+            Ok(Duration::from_millis(400).into())
         ),
         async {
             // Each chunk arrives inside the idle bound; their total exceeds it.

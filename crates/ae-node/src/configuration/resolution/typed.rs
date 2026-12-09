@@ -15,6 +15,10 @@ mod value;
 pub(super) use listener::{application_maximum as registry_maximum, maximum as listener_maximum};
 pub(super) use registry::{key as registry_key, scalar as registry_scalar};
 
+pub(super) fn connection_input_value(term: &Term) -> Result<Value, Error> {
+    value::getter(term)
+}
+
 pub(super) fn connection_key(app: &str, key: &str) -> bool {
     app == "aecore"
         && matches!(

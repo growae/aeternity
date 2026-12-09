@@ -1,5 +1,6 @@
 use crate::{pool::Connection, tasks::Tasks};
 use ae_p2p::{
+    connection_policy::Wait,
     discovery::Peer,
     message::{Kind, Value},
     noise,
@@ -13,7 +14,7 @@ use tokio::{net::TcpStream, time::Instant};
 #[derive(Debug, Clone, Copy)]
 pub struct Settings {
     pub connections: usize,
-    pub connect_timeout: Duration,
+    pub connect_timeout: Wait,
     pub first_ping_timeout: Duration,
     pub pre_admission_events: usize,
     pub runtime: net::Config,
@@ -22,7 +23,7 @@ impl Default for Settings {
     fn default() -> Self {
         Self {
             connections: 512,
-            connect_timeout: Duration::from_secs(1),
+            connect_timeout: Duration::from_secs(1).into(),
             first_ping_timeout: Duration::from_secs(30),
             pre_admission_events: 64,
             runtime: Default::default(),
@@ -147,9 +148,9 @@ impl Sockets {
             || settings.connections > 65_536
             || settings.pre_admission_events == 0
             || settings.pre_admission_events > 65_536
-            || [settings.connect_timeout, settings.first_ping_timeout]
+            || [settings.connect_timeout, settings.first_ping_timeout.into()]
                 .iter()
-                .any(|d| Instant::now().checked_add(*d).is_none())
+                .any(|wait| matches!(wait, Wait::Finite(d) if Instant::now().checked_add(*d).is_none()))
         {
             return Err(Error::Configuration);
         }
@@ -202,15 +203,20 @@ impl Sockets {
             let timeout = source
                 .as_ref()
                 .map_or(Ok(settings.connect_timeout), |s| {
-                    s.timeout(ae_p2p::connection_policy::Timeout::Connect)
+                    s.wait(ae_p2p::connection_policy::Timeout::Connect)
                 })
                 .map_err(Error::Policy)?;
-            let deadline = Instant::now()
-                .checked_add(timeout)
-                .ok_or(Error::Configuration)?;
-            let socket = tokio::time::timeout_at(deadline, TcpStream::connect(peer.socket()))
-                .await
-                .map_err(|_| Error::Timeout(Stage::Connect))??;
+            let socket = match timeout {
+                Wait::Finite(duration) => {
+                    let deadline = Instant::now()
+                        .checked_add(duration)
+                        .ok_or(Error::Configuration)?;
+                    tokio::time::timeout_at(deadline, TcpStream::connect(peer.socket()))
+                        .await
+                        .map_err(|_| Error::Timeout(Stage::Connect))??
+                }
+                Wait::Infinity => TcpStream::connect(peer.socket()).await?,
+            };
             if probe {
                 // Native tcp probes stop on connect, without writing Noise or
                 // ping bytes. Close the socket before reporting reachability.

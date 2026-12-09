@@ -281,3 +281,6 @@ async fn configured_peer_count_timer_consumes_updates_without_restarting_connect
 
 #[path = "connection_configuration/operator.rs"]
 mod operator;
+
+#[path = "connection_configuration/infinity.rs"]
+mod infinity;

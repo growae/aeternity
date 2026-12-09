@@ -1,5 +1,5 @@
 use super::*;
-use ae_p2p::connection_policy::{Error as ReadError, Timeout};
+use ae_p2p::connection_policy::{Error as ReadError, Timeout, Wait};
 use ae_types::Unsigned;
 
 mod input;
@@ -34,10 +34,41 @@ const FIELDS: [(&[&str], &str, u64); 7] = [
     ),
 ];
 
+// Share one selected-input path without constructing unused fields in eager
+// Network resolution. Live Policy continues to cache each expansion separately.
+fn select(
+    r: &Resolved<'_>,
+    path: &[&str],
+    key: &'static str,
+    fallback: u64,
+) -> Result<Input, Error> {
+    if r.get(path)?.is_some() || r.raw_application("aecore", key).is_some() {
+        Ok(Input::Json(r.user_or_application(
+            path,
+            "aecore",
+            key,
+            &json!(fallback),
+        )?))
+    } else if let Some((environment, expanded)) = r.captured_connection(key) {
+        Ok(Input::captured(environment, key, expanded))
+    } else {
+        Ok(Input::Json(json!(fallback)))
+    }
+}
+pub(super) fn eager_wait(r: &Resolved<'_>, which: Timeout) -> Result<Wait, Error> {
+    let i = match which {
+        Timeout::Connect => 0,
+        Timeout::Handshake => 1,
+        _ => unreachable!("only socket waits use the additive domain"),
+    };
+    let (path, key, fallback) = FIELDS[i];
+    select(r, path, key, fallback)?.eager_wait(path[1])
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Policy {
     input: [Input; 7],
-    timeouts: [Result<Duration, ReadError>; 5],
+    timeouts: [Result<Wait, ReadError>; 5],
     share: Result<Unsigned, ReadError>,
     percent: Result<u8, ReadError>,
 }
@@ -45,21 +76,22 @@ impl Policy {
     pub fn resolve(r: &Resolved<'_>) -> Result<Self, Error> {
         let mut values = Vec::with_capacity(FIELDS.len());
         for (path, key, fallback) in FIELDS {
-            // Keep the existing user/embedding path and its error precedence.
-            let value = if r.get(path)?.is_some() || r.raw_application("aecore", key).is_some() {
-                Input::Json(r.user_or_application(path, "aecore", key, &json!(fallback))?)
-            } else if let Some((environment, expanded)) = r.captured_connection(key) {
-                Input::captured(environment, key, expanded)
-            } else {
-                Input::Json(json!(fallback))
-            };
+            let value = select(r, path, key, fallback)?;
             values.push(value);
         }
         Ok(Self::new(values.try_into().expect("seven fields")))
     }
     fn new(input: [Input; 7]) -> Self {
         let timeouts = std::array::from_fn(|i| {
-            let value = input[if i == 4 { 6 } else { i }].u64()?;
+            let selected = &input[if i == 4 { 6 } else { i }];
+            let wait = if i < 2 {
+                selected.socket_wait()?
+            } else {
+                Wait::Finite(Duration::from_millis(selected.u64()?))
+            };
+            let Wait::Finite(duration) = wait else {
+                return Ok(Wait::Infinity);
+            };
             // The pinned OTP26 runtime exposes this maximum lifetime in ms.
             // Its exact moving end-of-VM boundary remains a clock-profile limit.
             let maximum = if i == 1 {
@@ -67,10 +99,10 @@ impl Policy {
             } else {
                 9_223_372_035_000
             };
-            if value > maximum {
+            if duration.as_millis() > u128::from(maximum) {
                 return Err(ReadError::Value);
             }
-            Ok(Duration::from_millis(value))
+            Ok(wait)
         });
         let share = input[4].unsigned();
         let percent = input[5].u64().and_then(|n| {
@@ -88,6 +120,9 @@ impl Policy {
         }
     }
     pub fn timeout(&self, which: Timeout) -> Result<Duration, ReadError> {
+        self.wait(which)?.finite()
+    }
+    pub fn wait(&self, which: Timeout) -> Result<Wait, ReadError> {
         self.timeouts[match which {
             Timeout::Connect => 0,
             Timeout::Handshake => 1,

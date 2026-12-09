@@ -1,7 +1,10 @@
 // Native configuration consumers at aeternity fa2a6d7. Resolution is pure;
 // socket/worker activation belongs to the existing connection owner.
 use super::resolution::{self, Resolved, Strategy};
-use ae_p2p::{listener, ping};
+use ae_p2p::{
+    connection_policy::{Timeout, Wait},
+    listener, ping,
+};
 use ae_sync::{registry::startup, runtime::connection as sync_connection};
 use serde_json::{Value, json};
 use std::{
@@ -36,9 +39,9 @@ impl std::error::Error for Error {}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Transport {
-    pub connect_timeout: Duration,
+    pub connect_timeout: Wait,
     pub first_ping_timeout: Duration,
-    pub noise_handshake_timeout: Duration,
+    pub noise_handshake_timeout: Wait,
     pub close_timeout: Duration,
 }
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -215,9 +218,17 @@ impl Network {
             Ok(Duration::from_millis(millis))
         };
         let transport = Transport {
-            connect_timeout: duration("connect_timeout", "sync_connect_timeout", 1000)?,
+            connect_timeout: if live {
+                Duration::from_millis(1000).into()
+            } else {
+                connection::eager_wait(r, Timeout::Connect)?
+            },
             first_ping_timeout: duration("first_ping_timeout", "sync_first_ping_timeout", 30000)?,
-            noise_handshake_timeout: duration("noise_hs_timeout", "sync_noise_hs_timeout", 5000)?,
+            noise_handshake_timeout: if live {
+                Duration::from_millis(5000).into()
+            } else {
+                connection::eager_wait(r, Timeout::Handshake)?
+            },
             close_timeout: duration("close_timeout", "sync_close_timeout", 3000)?,
         };
         let peers = peers(r)?;

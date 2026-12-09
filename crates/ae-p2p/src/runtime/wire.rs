@@ -28,15 +28,17 @@ pub(super) async fn write(socket: &TcpStream, mut bytes: &[u8]) -> Result<(), Er
 async fn handshake_read(
     socket: &TcpStream,
     mut bytes: &mut [u8],
-    timeout: Result<Duration, crate::connection_policy::Error>,
+    timeout: Result<crate::connection_policy::Wait, crate::connection_policy::Error>,
 ) -> Result<(), Error> {
     let timeout = timeout.map_err(Error::Policy)?;
     // OTP receive-after (used by enoise) has a different domain from BIF timers.
-    if timeout.as_millis() > u128::from(u32::MAX) {
+    if let crate::connection_policy::Wait::Finite(duration) = timeout
+        && duration.as_millis() > u128::from(u32::MAX)
+    {
         return Err(Error::Policy(crate::connection_policy::Error::Value));
     }
     while !bytes.is_empty() {
-        let count = tokio::time::timeout(timeout, async {
+        let read = async {
             loop {
                 socket.readable().await?;
                 match socket.try_read(bytes) {
@@ -46,9 +48,15 @@ async fn handshake_read(
                     Err(e) => return Err(e.into()),
                 }
             }
-        })
-        .await
-        .map_err(|_| Error::Timeout)??;
+        };
+        let count = match timeout {
+            crate::connection_policy::Wait::Finite(duration) => {
+                tokio::time::timeout(duration, read)
+                    .await
+                    .map_err(|_| Error::Timeout)??
+            }
+            crate::connection_policy::Wait::Infinity => read.await?,
+        };
         bytes = &mut bytes[count..];
     }
     Ok(())
@@ -58,7 +66,7 @@ pub(super) async fn handshake(
     identity: &noise::Identity,
     network: &noise::Network,
     role: noise::Role,
-    timeout: Result<Duration, crate::connection_policy::Error>,
+    timeout: Result<crate::connection_policy::Wait, crate::connection_policy::Error>,
 ) -> Result<noise::Transport, Error> {
     let mut handshake = noise::Handshake::new(identity, network, role)?;
     while !handshake.is_finished() {

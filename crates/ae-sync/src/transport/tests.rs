@@ -133,7 +133,7 @@ fn configuration_and_advertised_ports_are_checked_without_truncation() {
             ..Default::default()
         },
         Settings {
-            connect_timeout: Duration::MAX,
+            connect_timeout: Duration::MAX.into(),
             ..Default::default()
         },
         Settings {
@@ -437,7 +437,7 @@ async fn outbound_authentication_uses_expected_key_and_network_and_times_out() {
     for case in 0..4 {
         let mut sockets = sockets(Settings {
             runtime: net::Config {
-                handshake_timeout: Duration::from_millis(100),
+                handshake_timeout: Duration::from_millis(100).into(),
                 ..Default::default()
             },
             ..Default::default()
@@ -509,3 +509,5 @@ async fn outbound_authentication_uses_expected_key_and_network_and_times_out() {
         }
     }
 }
+
+mod infinity;

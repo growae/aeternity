@@ -61,7 +61,7 @@ pub struct Config {
     pub events: usize,
     pub outgoing_bytes: usize,
     pub incoming_bytes: usize,
-    pub handshake_timeout: Duration,
+    pub handshake_timeout: crate::connection_policy::Wait,
     pub write_timeout: Duration,
     pub partial_timeout: Duration,
     pub messages: message::Limits,
@@ -79,7 +79,7 @@ impl Default for Config {
             events: 64,
             outgoing_bytes: 64 * 1024 * 1024,
             incoming_bytes: 64 * 1024 * 1024,
-            handshake_timeout: Duration::from_secs(10),
+            handshake_timeout: Duration::from_secs(10).into(),
             write_timeout: Duration::from_secs(30),
             partial_timeout: Duration::from_secs(30),
             messages: message::Limits::default(),
@@ -114,7 +114,10 @@ impl Config {
                 return Err(Error::Configuration);
             }
         }
-        for duration in [self.handshake_timeout, self.close_timeout] {
+        for duration in [self.handshake_timeout, self.close_timeout.into()] {
+            let crate::connection_policy::Wait::Finite(duration) = duration else {
+                continue;
+            };
             if Instant::now().checked_add(duration).is_none() {
                 return Err(Error::Configuration);
             }
@@ -159,7 +162,7 @@ pub async fn establish_with_policy(
 ) -> Result<(Client, Events, Driver), Error> {
     config.validate()?;
     let timeout = source.as_ref().map_or(Ok(config.handshake_timeout), |s| {
-        s.timeout(crate::connection_policy::Timeout::Handshake)
+        s.wait(crate::connection_policy::Timeout::Handshake)
     });
     if let Err(
         error @ (crate::connection_policy::Error::Unavailable
