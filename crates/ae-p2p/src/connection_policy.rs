@@ -11,6 +11,8 @@ pub enum Timeout {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Error {
     Unavailable,
+    // The selected getter failed before returning a value to its consumer.
+    Expansion,
     Value,
 }
 // Read each setting at its actual consumer. In particular, a zero-share ping

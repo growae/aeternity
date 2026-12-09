@@ -226,3 +226,26 @@ async fn noise_partial_payload_activity_resets_idle_timeout_but_idle_peer_expire
     );
     assert!(matches!(result, Err(Error::Timeout)));
 }
+
+#[tokio::test]
+async fn noise_expansion_failure_precedes_handshake_output() {
+    let policy = Policy::new();
+    *policy.handshake.lock().unwrap() = Err(PolicyError::Expansion);
+    let (a, b) = sockets().await;
+    let ka = noise::Identity::from_secret([1; 32]);
+    let kb = noise::Identity::from_secret([2; 32]);
+    let network = network();
+    let result = within(establish_with_policy(
+        a,
+        &ka,
+        &network,
+        noise::Role::Initiator(kb.public_key()),
+        Config::default(),
+        Some(Reader::new(policy.clone())),
+    ))
+    .await;
+    assert!(matches!(result, Err(Error::Policy(PolicyError::Expansion))));
+    within(b.readable()).await.unwrap();
+    assert_eq!(b.try_read(&mut [0u8; 1]).unwrap(), 0);
+    assert_eq!(*policy.calls.lock().unwrap(), [Timeout::Handshake]);
+}

@@ -257,7 +257,9 @@ impl Context {
     pub fn application(&self, app: &str, key: &str) -> Result<Option<Value>, Error> {
         self.validate()?;
         let Some(value) = self.applications.get(app).and_then(|m| m.get(key)) else {
-            return if typed::registry_key(app, key) {
+            return if typed::connection_key(app, key) {
+                typed::connection_application(self, key)
+            } else if typed::registry_key(app, key) {
                 typed::registry_scalar(self, app, key)
             } else if typed::pool_policy_key(app, key) {
                 typed::pool_policy(self, app, key)
@@ -463,6 +465,20 @@ impl Resolved<'_> {
             );
         }
         Ok(typed::listener_maximum(self.context)?.unwrap_or_else(|| 1000.into()))
+    }
+    pub(crate) fn captured_connection(
+        &self,
+        key: &'static str,
+    ) -> Option<(
+        Arc<super::application_input::Environment>,
+        Result<super::application_input::Term, Error>,
+    )> {
+        let environment = self.context.operator_environment.as_ref()?;
+        environment.get("aecore", key)?;
+        Some((
+            environment.clone(),
+            typed::connection_value(self.context, key),
+        ))
     }
     pub(crate) fn captured_registry_maximum(
         &self,

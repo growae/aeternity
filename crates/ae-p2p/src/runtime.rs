@@ -161,8 +161,12 @@ pub async fn establish_with_policy(
     let timeout = source.as_ref().map_or(Ok(config.handshake_timeout), |s| {
         s.timeout(crate::connection_policy::Timeout::Handshake)
     });
-    if timeout == Err(crate::connection_policy::Error::Unavailable) {
-        return Err(Error::Policy(crate::connection_policy::Error::Unavailable));
+    if let Err(
+        error @ (crate::connection_policy::Error::Unavailable
+        | crate::connection_policy::Error::Expansion),
+    ) = timeout
+    {
+        return Err(Error::Policy(error));
     }
     let requests =
         requests::Requests::new(config.requests, config.minimum_ping).map_err(Error::Request)?;

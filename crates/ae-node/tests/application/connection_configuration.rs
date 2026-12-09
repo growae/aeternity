@@ -278,3 +278,6 @@ async fn configured_peer_count_timer_consumes_updates_without_restarting_connect
         stop(running).await;
     }
 }
+
+#[path = "connection_configuration/operator.rs"]
+mod operator;

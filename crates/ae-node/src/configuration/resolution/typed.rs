@@ -13,6 +13,43 @@ mod value;
 pub(super) use listener::{application_maximum as registry_maximum, maximum as listener_maximum};
 pub(super) use registry::{key as registry_key, scalar as registry_scalar};
 
+pub(super) fn connection_key(app: &str, key: &str) -> bool {
+    app == "aecore"
+        && matches!(
+            key,
+            "sync_connect_timeout"
+                | "sync_noise_hs_timeout"
+                | "sync_first_ping_timeout"
+                | "sync_close_timeout"
+                | "gossiped_peers_count"
+                | "sync_ping_connected_peer_percentage"
+                | "log_peer_connection_count_interval"
+        )
+}
+// The explicit eager Network projection remains eager. Live Plan uses the
+// dedicated cached input path below and defers failures to individual readers.
+pub(super) fn connection_application(context: &Context, key: &str) -> Result<Option<Value>, Error> {
+    if context
+        .operator_environment()
+        .and_then(|env| env.get("aecore", key))
+        .is_none()
+    {
+        return Ok(None);
+    }
+    value::getter(&connection_value(context, key)?).map(Some)
+}
+
+// Connection input is evaluated against an immutable snapshot, but its result
+// belongs to the selected reader. Do not turn an unused failure into Plan error.
+pub(super) fn connection_value(context: &Context, key: &str) -> Result<Term, Error> {
+    context.validate()?;
+    let raw = context
+        .operator_environment()
+        .and_then(|env| env.get("aecore", key))
+        .ok_or(Error::Lookup)?;
+    State::new(context)?.expand("aecore", raw, &[], 0)
+}
+
 pub(super) fn sync_listener_key(app: &str, key: &str) -> bool {
     app == "aecore"
         && matches!(
@@ -220,6 +257,13 @@ impl<'a> State<'a> {
             "sync_resolver_max_retries",
             "sync_resolver_backoff_times",
             "peer_unblock_interval",
+            "sync_connect_timeout",
+            "sync_noise_hs_timeout",
+            "sync_first_ping_timeout",
+            "sync_close_timeout",
+            "gossiped_peers_count",
+            "sync_ping_connected_peer_percentage",
+            "log_peer_connection_count_interval",
             "true",
             "false",
         ]);

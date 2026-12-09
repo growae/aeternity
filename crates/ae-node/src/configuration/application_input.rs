@@ -172,6 +172,13 @@ impl Snapshot {
                             | "sync_resolver_max_retries"
                             | "sync_resolver_backoff_times"
                             | "peer_unblock_interval"
+                            | "sync_connect_timeout"
+                            | "sync_noise_hs_timeout"
+                            | "sync_first_ping_timeout"
+                            | "sync_close_timeout"
+                            | "gossiped_peers_count"
+                            | "sync_ping_connected_peer_percentage"
+                            | "log_peer_connection_count_interval"
                     ) | (
                         "aehttp",
                         "external"

@@ -144,3 +144,38 @@ async fn scheduled_ping_and_followup_probe_each_read_current_share_and_percentag
     within(task).await.unwrap();
     stop(app).await;
 }
+
+#[tokio::test]
+async fn expansion_failure_is_not_hidden_by_reply_share_or_zero_sampling() {
+    let node = Node::new();
+    let policy = Policy::new(0);
+    *policy.percent.lock().unwrap() = Err(PolicyError::Expansion);
+    let app = start(&node, config(), policy.config()).await;
+    let (remote, _events, task) = connect(&node, &app).await;
+    let first = response(&remote, &ping(&node, 2, true)).await;
+    assert_eq!(body(&first).fields()["share"], Value::Integer(0.into()));
+    assert!(
+        policy
+            .calls
+            .lock()
+            .unwrap()
+            .iter()
+            .all(|call| *call == "share")
+    );
+    *policy.share.lock().unwrap() = Err(PolicyError::Expansion);
+    assert!(
+        within(remote.request(&ping(&node, 2, true), None).unwrap())
+            .await
+            .is_err()
+    );
+    assert!(
+        policy
+            .calls
+            .lock()
+            .unwrap()
+            .iter()
+            .all(|call| *call == "share")
+    );
+    within(task).await.unwrap();
+    stop(app).await;
+}

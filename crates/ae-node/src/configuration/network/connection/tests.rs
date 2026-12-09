@@ -217,3 +217,6 @@ fn native_close_and_noise_timer_domains_are_deferred_until_the_selected_read() {
     assert_eq!(policy.percent(), Err(ReadError::Value));
     assert_eq!(policy.timeout(Timeout::Connect), Ok(Duration::from_secs(1)));
 }
+
+#[path = "tests/operator.rs"]
+mod operator;

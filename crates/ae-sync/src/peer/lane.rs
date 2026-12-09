@@ -119,8 +119,12 @@ impl Session {
             .connection_policy
             .as_ref()
             .map_or_else(|| Ok(self.ctx.config.ping.share.into()), |s| s.share());
-        if local_share == Err(ae_p2p::connection_policy::Error::Unavailable) {
-            return Err(Error::Policy(ae_p2p::connection_policy::Error::Unavailable));
+        if let Err(
+            error @ (ae_p2p::connection_policy::Error::Unavailable
+            | ae_p2p::connection_policy::Error::Expansion),
+        ) = &local_share
+        {
+            return Err(Error::Policy(*error));
         }
         let share = match response_to {
             Some(m) => ping::Remote::from_message(m)?.share.clone(),
