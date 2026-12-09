@@ -164,6 +164,14 @@ impl Snapshot {
                             | "mempool_allow_reentry"
                             | "mining_min_miner_gas_price"
                             | "mining_max_auth_fun_gas"
+                            | "ping_interval"
+                            | "sync_max_inbound"
+                            | "sync_max_outbound"
+                            | "sync_max_tcp_probes"
+                            | "sync_single_outbound_per_group"
+                            | "sync_resolver_max_retries"
+                            | "sync_resolver_backoff_times"
+                            | "peer_unblock_interval"
                     ) | (
                         "aehttp",
                         "external"

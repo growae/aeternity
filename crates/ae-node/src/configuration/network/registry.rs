@@ -56,3 +56,20 @@ pub(super) fn unblock(value: &Value) -> ae_p2p::registry::unblock::Interval {
     }
     Interval::non_numeric()
 }
+
+// application:get_env returns this value without setup expansion. Capture
+// already bounded its integer text; preserve the deferred arithmetic category.
+pub(super) fn captured_unblock(
+    term: Option<&super::super::application_input::Term>,
+) -> ae_p2p::registry::unblock::Interval {
+    use super::super::application_input::Term;
+    use ae_p2p::registry::unblock::Interval;
+    match term {
+        None => 900000u64.into(),
+        Some(Term::Integer(value)) => value.clone().into(),
+        Some(Term::Float(bits)) => {
+            Interval::float(f64::from_bits(*bits)).unwrap_or_else(Interval::non_numeric)
+        }
+        Some(_) => Interval::non_numeric(),
+    }
+}

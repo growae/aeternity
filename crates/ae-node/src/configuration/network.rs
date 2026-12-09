@@ -93,6 +93,22 @@ fn user_limits(r: &Resolved<'_>) -> Result<ae_sync::analytics::NetworkLimits, Er
         outbound: read("max_outbound")?,
     })
 }
+fn registry_limit(
+    r: &Resolved<'_>,
+    name: &'static str,
+    application: &str,
+    fallback: u64,
+) -> Result<ae_p2p::registry::limit::Limit, Error> {
+    // Keep the existing JSON/embedding path and its error classification.
+    if r.get(&["sync", name])?.is_some() || r.raw_application("aecore", application).is_some() {
+        return limit(
+            &r.user_or_application(&["sync", name], "aecore", application, &json!(fallback))?,
+            name,
+        );
+    }
+    Ok(r.captured_registry_maximum(application)?
+        .unwrap_or_else(|| fallback.into()))
+}
 fn peers(r: &Resolved<'_>) -> Result<Peers, Error> {
     let read = |name, application, fallback| {
         r.user_or_application(&["sync", name], "aecore", application, &fallback)
@@ -114,26 +130,24 @@ fn peers(r: &Resolved<'_>) -> Result<Peers, Error> {
     }
     let unblock = r
         .raw_application("aecore", "peer_unblock_interval")
-        .cloned()
-        .unwrap_or_else(|| json!(900000));
+        .map_or_else(
+            || {
+                registry::captured_unblock(
+                    r.operator_environment()
+                        .and_then(|env| env.get("aecore", "peer_unblock_interval")),
+                )
+            },
+            registry::unblock,
+        );
     let peers = Peers {
         ping_interval: number(
             &read("ping_interval", "ping_interval", json!(120000))?,
             "ping_interval",
         )?,
-        unblock_interval: registry::unblock(&unblock),
-        maximum_inbound: limit(
-            &read("max_inbound", "sync_max_inbound", json!(100))?,
-            "max_inbound",
-        )?,
-        maximum_outbound: limit(
-            &read("max_outbound", "sync_max_outbound", json!(10))?,
-            "max_outbound",
-        )?,
-        maximum_probes: limit(
-            &read("max_tcp_probes", "sync_max_tcp_probes", json!(100))?,
-            "max_tcp_probes",
-        )?,
+        unblock_interval: unblock,
+        maximum_inbound: registry_limit(r, "max_inbound", "sync_max_inbound", 100)?,
+        maximum_outbound: registry_limit(r, "max_outbound", "sync_max_outbound", 10)?,
+        maximum_probes: registry_limit(r, "max_tcp_probes", "sync_max_tcp_probes", 100)?,
         single_outbound_per_group: flag(
             &read(
                 "single_outbound_per_group",

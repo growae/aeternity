@@ -259,3 +259,6 @@ fn native_limit_values_and_getter_precedence_survive_projection() {
 
 #[path = "network_configuration/operator.rs"]
 mod operator;
+
+#[path = "network_configuration/registry.rs"]
+mod operator_registry;

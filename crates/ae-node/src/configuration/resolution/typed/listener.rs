@@ -5,10 +5,17 @@ use ae_p2p::registry::limit::{
 };
 
 pub(in super::super) fn maximum(context: &Context) -> Result<Option<Limit>, Error> {
+    application_maximum(context, "sync_max_inbound_hard")
+}
+
+pub(in super::super) fn application_maximum(
+    context: &Context,
+    key: &str,
+) -> Result<Option<Limit>, Error> {
     context.validate()?;
     let Some(raw) = context
         .operator_environment()
-        .and_then(|env| env.get("aecore", "sync_max_inbound_hard"))
+        .and_then(|env| env.get("aecore", key))
     else {
         return Ok(None);
     };

@@ -269,3 +269,6 @@ async fn signed_wide_limits_survive_live_metrics_analytics_and_rebinding() {
         stop(rebound).await;
     }
 }
+
+#[path = "peer_configuration/operator.rs"]
+mod operator;

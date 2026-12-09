@@ -6,10 +6,12 @@ use num_traits::ToPrimitive;
 use std::rc::Rc;
 
 mod listener;
+mod registry;
 #[cfg(test)]
 mod tests;
 mod value;
-pub(super) use listener::maximum as listener_maximum;
+pub(super) use listener::{application_maximum as registry_maximum, maximum as listener_maximum};
+pub(super) use registry::{key as registry_key, scalar as registry_scalar};
 
 pub(super) fn sync_listener_key(app: &str, key: &str) -> bool {
     app == "aecore"
@@ -174,7 +176,7 @@ impl<'a> State<'a> {
                 }
             }
         }
-        // These atoms are already in the original setup/aehttp/aec_metrics/aec_tx_pool modules.
+        // These atoms are already in the original setup/aehttp/aec_metrics/aec_tx_pool/aec_peers modules.
         atoms.extend([
             "aehttp",
             "setup",
@@ -210,6 +212,14 @@ impl<'a> State<'a> {
             "mempool_allow_reentry",
             "mining_min_miner_gas_price",
             "mining_max_auth_fun_gas",
+            "ping_interval",
+            "sync_max_inbound",
+            "sync_max_outbound",
+            "sync_max_tcp_probes",
+            "sync_single_outbound_per_group",
+            "sync_resolver_max_retries",
+            "sync_resolver_backoff_times",
+            "peer_unblock_interval",
             "true",
             "false",
         ]);

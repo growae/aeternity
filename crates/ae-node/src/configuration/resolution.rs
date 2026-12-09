@@ -257,7 +257,9 @@ impl Context {
     pub fn application(&self, app: &str, key: &str) -> Result<Option<Value>, Error> {
         self.validate()?;
         let Some(value) = self.applications.get(app).and_then(|m| m.get(key)) else {
-            return if typed::pool_policy_key(app, key) {
+            return if typed::registry_key(app, key) {
+                typed::registry_scalar(self, app, key)
+            } else if typed::pool_policy_key(app, key) {
                 typed::pool_policy(self, app, key)
             } else if (typed::sync_listener_key(app, key) && key != "sync_max_inbound_hard")
                 || typed::metrics_key(app, key)
@@ -461,6 +463,12 @@ impl Resolved<'_> {
             );
         }
         Ok(typed::listener_maximum(self.context)?.unwrap_or_else(|| 1000.into()))
+    }
+    pub(crate) fn captured_registry_maximum(
+        &self,
+        key: &str,
+    ) -> Result<Option<ae_p2p::registry::limit::Limit>, Error> {
+        typed::registry_maximum(self.context, key)
     }
     pub fn expand_value(&self, application: &str, value: &Value) -> Result<Value, Error> {
         self.context.expand(application, value)
