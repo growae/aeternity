@@ -262,7 +262,12 @@ pub(super) fn from_json(value: &Value, work: &mut Work, depth: usize) -> Result<
         }
     })
 }
-fn iolist(term: &Term, out: &mut Vec<u8>, work: &mut Work, depth: usize) -> Result<bool, Error> {
+pub(super) fn iolist(
+    term: &Term,
+    out: &mut Vec<u8>,
+    work: &mut Work,
+    depth: usize,
+) -> Result<bool, Error> {
     work.visit(depth)?;
     match term {
         Term::Bits { bytes, length } if length.is_multiple_of(8) => {

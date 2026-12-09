@@ -113,16 +113,14 @@ impl Resolved<'_> {
         let configured = self.get(&["peers"])?;
         let blocked =
             self.user_or_application(&["blocked_peers"], "aecore", "blocked_peers", &json!([]))?;
-        let defaults = self
-            .find(
-                &["include_default_peers"],
-                &[
-                    Strategy::User,
-                    Strategy::SchemaDefault,
-                    Strategy::Value(&json!(true)),
-                ],
-            )?
-            .ok_or(Error::Lookup)?;
+        let captured_blocked = if self.get(&["blocked_peers"])?.is_none()
+            && self.raw_application("aecore", "blocked_peers").is_none()
+        {
+            typed::startup_peer_list(self.context, "blocked_peers")?
+        } else {
+            None
+        };
+        let defaults = self.include_default_setting()?;
         fn peers(value: Option<&Value>) -> Result<Vec<Vec<u8>>, Error> {
             value.map_or(Ok(Vec::new()), |v| {
                 v.as_array()
@@ -134,12 +132,52 @@ impl Resolved<'_> {
         }
         Ok(startup::Configuration {
             peers: peers(configured)?,
-            blocked_peers: peers(Some(&blocked))?,
+            blocked_peers: captured_blocked.map_or_else(|| peers(Some(&blocked)), Ok)?,
             include_default_peers: defaults
                 .as_bool()
                 .ok_or(Error::Field("include_default_peers"))?,
             ..Default::default()
         })
+    }
+    fn include_default_setting(&self) -> Result<Value, Error> {
+        self.find(
+            &["include_default_peers"],
+            &[
+                Strategy::User,
+                Strategy::SchemaDefault,
+                Strategy::Value(&json!(true)),
+            ],
+        )?
+        .ok_or(Error::Lookup)
+    }
+    // Called only when there are no caller-owned defaults. Check the default
+    // flag before expanding the list for the configured chain identity.
+    pub(crate) fn default_peer_inputs(
+        &self,
+        network: &[u8],
+    ) -> Result<Option<Vec<Vec<u8>>>, Error> {
+        if !self
+            .include_default_setting()?
+            .as_bool()
+            .ok_or(Error::Field("include_default_peers"))?
+        {
+            return Ok(None);
+        }
+
+        let key = match network {
+            b"ae_mainnet" => "mainnet_peers",
+            b"ae_uat" => "testnet_peers",
+            _ => "peers",
+        };
+        if self.raw_application("aecore", key).is_some() {
+            let value = self
+                .context
+                .application("aecore", key)?
+                .ok_or(Error::Lookup)?;
+            let rows = value.as_array().ok_or(Error::Field("peer list"))?;
+            return rows.iter().map(bytes).collect::<Result<_, _>>().map(Some);
+        }
+        typed::startup_peer_list(self.context, key)
     }
     pub fn mining(
         &self,

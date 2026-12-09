@@ -69,6 +69,14 @@ impl CpuAcquisition<'_> {
 }
 
 impl Settings {
+    fn has_startup_defaults(&self) -> bool {
+        let connections = match self {
+            Self::Cuckoo(s) | Self::OnDemandAutomatic(s) => &s.config.connections,
+            Self::OnDemand(s) => &s.config.connections,
+            Self::Hyperchain(s) => &s.config.connections,
+        };
+        connections.network.startup.defaults.is_some()
+    }
     pub(crate) fn validate_sampler_timing(
         resolved: &Resolved<'_>,
     ) -> Result<(), tx_pool_push::Error> {
@@ -443,7 +451,14 @@ impl Prepared {
         if self.family() != settings.family() {
             return Err(crate::configuration::network::Error::Family);
         }
-        let network = crate::configuration::network::Network::resolve(resolved)?;
+        let network = if settings.has_startup_defaults() {
+            crate::configuration::network::Network::resolve(resolved)?
+        } else {
+            crate::configuration::network::Network::resolve_for_network(
+                resolved,
+                self.configured().chain().settings().profile().network_id(),
+            )?
+        };
         settings.apply_network(&network);
         Ok(())
     }
@@ -456,9 +471,15 @@ impl Prepared {
         if self.family() != settings.family() {
             return Err(crate::configuration::network::Error::Family);
         }
-        settings.apply_network(&crate::configuration::network::Network::resolve_live(
-            resolved,
-        )?);
+        let network = if settings.has_startup_defaults() {
+            crate::configuration::network::Network::resolve_live(resolved)?
+        } else {
+            crate::configuration::network::Network::resolve_live_for_network(
+                resolved,
+                self.configured().chain().settings().profile().network_id(),
+            )?
+        };
+        settings.apply_network(&network);
         let connections = match settings {
             Settings::Cuckoo(s) | Settings::OnDemandAutomatic(s) => &mut s.config.connections,
             Settings::OnDemand(s) => &mut s.config.connections,

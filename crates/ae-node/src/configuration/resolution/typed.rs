@@ -9,6 +9,8 @@ mod listener;
 mod peer_pool;
 pub(crate) use peer_pool::PeerPool;
 mod registry;
+mod startup_peers;
+pub(super) use startup_peers::list as startup_peer_list;
 #[cfg(test)]
 mod tests;
 mod value;

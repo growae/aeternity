@@ -178,6 +178,30 @@ impl Network {
     pub fn resolve(r: &Resolved<'_>) -> Result<Self, Error> {
         Self::resolve_mode(r, false)
     }
+    /// Resolve explicit default-peer input for a known chain identity.
+    /// Missing captured keys preserve packaged defaults. Embedded callers with
+    /// their own startup.defaults should retain them and skip this selection.
+    pub fn resolve_for_network(r: &Resolved<'_>, network: &[u8]) -> Result<Self, Error> {
+        Self::resolve_for_network_mode(r, network, false)
+    }
+    pub(crate) fn resolve_live_for_network(
+        r: &Resolved<'_>,
+        network: &[u8],
+    ) -> Result<Self, Error> {
+        Self::resolve_for_network_mode(r, network, true)
+    }
+    fn resolve_for_network_mode(
+        r: &Resolved<'_>,
+        network: &[u8],
+        live: bool,
+    ) -> Result<Self, Error> {
+        // Native selects and expands defaults before looking up blocked peers.
+        // Callers retaining their own defaults use the unselected path instead.
+        let defaults = r.default_peer_inputs(network)?;
+        let mut value = Self::resolve_mode(r, live)?;
+        value.startup.defaults = defaults;
+        Ok(value)
+    }
     pub(crate) fn resolve_live(r: &Resolved<'_>) -> Result<Self, Error> {
         Self::resolve_mode(r, true)
     }
@@ -356,6 +380,9 @@ impl Network {
             .blocked_peers
             .clone_from(&self.startup.blocked_peers);
         network.startup.include_default_peers = self.startup.include_default_peers;
+        if network.startup.defaults.is_none() {
+            network.startup.defaults.clone_from(&self.startup.defaults);
+        }
         config.peer.port = self.advertised_port;
         config.peer.ping.share = self.ping.share;
         config.peer.ping.connected_percent = self.ping.connected_percent;

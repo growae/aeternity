@@ -632,3 +632,6 @@ mod operator_metrics;
 
 #[path = "application/discovery_configuration.rs"]
 mod discovery_configuration;
+
+#[path = "application/startup_peer_inputs.rs"]
+mod startup_peer_inputs;

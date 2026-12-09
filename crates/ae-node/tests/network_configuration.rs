@@ -262,3 +262,6 @@ mod operator;
 
 #[path = "network_configuration/registry.rs"]
 mod operator_registry;
+
+#[path = "network_configuration/startup_peers.rs"]
+mod startup_peers;
