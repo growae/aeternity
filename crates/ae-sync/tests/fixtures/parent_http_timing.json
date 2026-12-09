@@ -1,0 +1,230 @@
+[
+  {
+    "name": "retry_get_short",
+    "request_timeout_ms": 400,
+    "handshake_delay_ms": 0,
+    "steps": [
+      {
+        "response_delay_ms": 0,
+        "status": 503,
+        "fields": "Retry-After: 1\r\n"
+      },
+      {
+        "response_delay_ms": 0,
+        "status": 200,
+        "fields": ""
+      }
+    ],
+    "actual": "error:timeout",
+    "observed_native_requests": 2
+  },
+  {
+    "name": "retry_post_short",
+    "request_timeout_ms": 400,
+    "handshake_delay_ms": 0,
+    "steps": [
+      {
+        "response_delay_ms": 0,
+        "status": 503,
+        "fields": "Retry-After: 1\r\n"
+      },
+      {
+        "response_delay_ms": 0,
+        "status": 200,
+        "fields": ""
+      }
+    ],
+    "actual": "error:timeout",
+    "observed_native_requests": 2
+  },
+  {
+    "name": "retry_get_long",
+    "request_timeout_ms": 1800,
+    "handshake_delay_ms": 0,
+    "steps": [
+      {
+        "response_delay_ms": 0,
+        "status": 503,
+        "fields": "Retry-After: 1\r\n"
+      },
+      {
+        "response_delay_ms": 0,
+        "status": 200,
+        "fields": ""
+      }
+    ],
+    "actual": "ok:200",
+    "observed_native_requests": 2
+  },
+  {
+    "name": "retry_post_long",
+    "request_timeout_ms": 1800,
+    "handshake_delay_ms": 0,
+    "steps": [
+      {
+        "response_delay_ms": 0,
+        "status": 503,
+        "fields": "Retry-After: 1\r\n"
+      },
+      {
+        "response_delay_ms": 0,
+        "status": 200,
+        "fields": ""
+      }
+    ],
+    "actual": "ok:200",
+    "observed_native_requests": 2
+  },
+  {
+    "name": "redirect_get_short",
+    "request_timeout_ms": 400,
+    "handshake_delay_ms": 0,
+    "steps": [
+      {
+        "response_delay_ms": 250,
+        "status": 307,
+        "fields": "Location: /next\r\n"
+      },
+      {
+        "response_delay_ms": 250,
+        "status": 307,
+        "fields": "Location: /last\r\n"
+      },
+      {
+        "response_delay_ms": 250,
+        "status": 200,
+        "fields": ""
+      }
+    ],
+    "actual": "error:timeout",
+    "observed_native_requests": 2
+  },
+  {
+    "name": "redirect_post_short",
+    "request_timeout_ms": 400,
+    "handshake_delay_ms": 0,
+    "steps": [
+      {
+        "response_delay_ms": 250,
+        "status": 307,
+        "fields": "Location: /next\r\n"
+      },
+      {
+        "response_delay_ms": 250,
+        "status": 307,
+        "fields": "Location: /last\r\n"
+      },
+      {
+        "response_delay_ms": 250,
+        "status": 200,
+        "fields": ""
+      }
+    ],
+    "actual": "error:timeout",
+    "observed_native_requests": 2
+  },
+  {
+    "name": "redirect_get_long",
+    "request_timeout_ms": 1800,
+    "handshake_delay_ms": 0,
+    "steps": [
+      {
+        "response_delay_ms": 250,
+        "status": 307,
+        "fields": "Location: /next\r\n"
+      },
+      {
+        "response_delay_ms": 250,
+        "status": 307,
+        "fields": "Location: /last\r\n"
+      },
+      {
+        "response_delay_ms": 250,
+        "status": 200,
+        "fields": ""
+      }
+    ],
+    "actual": "ok:200",
+    "observed_native_requests": 3
+  },
+  {
+    "name": "redirect_post_long",
+    "request_timeout_ms": 1800,
+    "handshake_delay_ms": 0,
+    "steps": [
+      {
+        "response_delay_ms": 250,
+        "status": 307,
+        "fields": "Location: /next\r\n"
+      },
+      {
+        "response_delay_ms": 250,
+        "status": 307,
+        "fields": "Location: /last\r\n"
+      },
+      {
+        "response_delay_ms": 250,
+        "status": 200,
+        "fields": ""
+      }
+    ],
+    "actual": "ok:200",
+    "observed_native_requests": 3
+  },
+  {
+    "name": "slow_response",
+    "request_timeout_ms": 400,
+    "handshake_delay_ms": 0,
+    "steps": [
+      {
+        "response_delay_ms": 800,
+        "status": 200,
+        "fields": ""
+      }
+    ],
+    "actual": "error:timeout",
+    "observed_native_requests": 1
+  },
+  {
+    "name": "tls_cumulative_short",
+    "request_timeout_ms": 400,
+    "handshake_delay_ms": 250,
+    "steps": [
+      {
+        "response_delay_ms": 250,
+        "status": 200,
+        "fields": ""
+      }
+    ],
+    "actual": "error:timeout",
+    "observed_native_requests": 1
+  },
+  {
+    "name": "tls_cumulative_long",
+    "request_timeout_ms": 1800,
+    "handshake_delay_ms": 250,
+    "steps": [
+      {
+        "response_delay_ms": 250,
+        "status": 200,
+        "fields": ""
+      }
+    ],
+    "actual": "ok:200",
+    "observed_native_requests": 1
+  },
+  {
+    "name": "tls_connect_timeout",
+    "request_timeout_ms": 400,
+    "handshake_delay_ms": 800,
+    "steps": [
+      {
+        "response_delay_ms": 0,
+        "status": 200,
+        "fields": ""
+      }
+    ],
+    "actual": "error:timeout",
+    "observed_native_requests": 0
+  }
+]

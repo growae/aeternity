@@ -529,3 +529,6 @@ mod redirects;
 
 #[path = "parent_blocks/retry.rs"]
 mod retry;
+
+#[path = "parent_blocks/timeouts.rs"]
+mod timeouts;
