@@ -504,3 +504,6 @@ fn configured_signed_nonce_and_custom_failure_values_match_native() {
     assert!(ae_mempool::pool::FailureThreshold::float(f64::INFINITY).is_none());
     assert!(ae_mempool::pool::FailureThreshold::float(f64::NEG_INFINITY).is_none());
 }
+
+#[path = "runtime_configuration/operator.rs"]
+mod operator;

@@ -626,3 +626,6 @@ mod cpu_selection;
 
 #[path = "application/sync_listener.rs"]
 mod sync_listener;
+
+#[path = "application/operator_metrics.rs"]
+mod operator_metrics;

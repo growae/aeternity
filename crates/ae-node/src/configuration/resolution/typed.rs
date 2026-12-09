@@ -22,6 +22,52 @@ pub(super) fn sync_listener_key(app: &str, key: &str) -> bool {
                 | "sync_max_inbound_hard"
         )
 }
+pub(super) fn metrics_key(app: &str, key: &str) -> bool {
+    app == "aecore"
+        && matches!(
+            key,
+            "metrics_host" | "metrics_port" | "metrics_reconnect_interval"
+        )
+}
+pub(super) fn pool_policy_key(app: &str, key: &str) -> bool {
+    app == "aecore"
+        && matches!(
+            key,
+            "mempool_tx_ttl"
+                | "mempool_invalid_tx_ttl"
+                | "mempool_future_nonce_tx_ttl"
+                | "mempool_nonce_baseline"
+                | "mempool_nonce_offset"
+                | "mempool_allow_reentry"
+                | "mining_min_miner_gas_price"
+                | "mining_max_auth_fun_gas"
+        )
+}
+pub(super) fn pool_policy(context: &Context, app: &str, key: &str) -> Result<Option<Value>, Error> {
+    context.validate()?;
+    let Some(raw) = context
+        .operator_environment()
+        .and_then(|env| env.get(app, key))
+    else {
+        return Ok(None);
+    };
+    // setup:get_env expands the complete top-level value before the pool
+    // consumer selects its strict integer or true/false domain.
+    let term = State::new(context)?.expand(app, raw, &[], 0)?;
+    let value = if key == "mempool_allow_reentry" {
+        match term.atom() {
+            Some("true") => Value::Bool(true),
+            Some("false") => Value::Bool(false),
+            _ => return Err(Error::Setup("pool reentry getter requires true or false")),
+        }
+    } else {
+        match &term {
+            Term::Integer(_) => value::getter(&term)?,
+            _ => return Err(Error::Setup("pool policy getter requires an integer")),
+        }
+    };
+    Ok(Some(value))
+}
 pub(super) fn http_path(app: &str, path: &[&str]) -> bool {
     app == "aehttp"
         && matches!(
@@ -128,7 +174,7 @@ impl<'a> State<'a> {
                 }
             }
         }
-        // These atoms are already in the original setup/aehttp modules.
+        // These atoms are already in the original setup/aehttp/aec_metrics/aec_tx_pool modules.
         atoms.extend([
             "aehttp",
             "setup",
@@ -153,6 +199,19 @@ impl<'a> State<'a> {
             "listen_address",
             "protocol_options",
             "max_skip_body_length",
+            "metrics_host",
+            "metrics_port",
+            "metrics_reconnect_interval",
+            "mempool_tx_ttl",
+            "mempool_invalid_tx_ttl",
+            "mempool_future_nonce_tx_ttl",
+            "mempool_nonce_baseline",
+            "mempool_nonce_offset",
+            "mempool_allow_reentry",
+            "mining_min_miner_gas_price",
+            "mining_max_auth_fun_gas",
+            "true",
+            "false",
         ]);
         work.charge(atoms.len(), 0)?;
         Ok(Self {

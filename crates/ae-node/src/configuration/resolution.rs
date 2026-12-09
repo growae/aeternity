@@ -257,7 +257,11 @@ impl Context {
     pub fn application(&self, app: &str, key: &str) -> Result<Option<Value>, Error> {
         self.validate()?;
         let Some(value) = self.applications.get(app).and_then(|m| m.get(key)) else {
-            return if typed::sync_listener_key(app, key) && key != "sync_max_inbound_hard" {
+            return if typed::pool_policy_key(app, key) {
+                typed::pool_policy(self, app, key)
+            } else if (typed::sync_listener_key(app, key) && key != "sync_max_inbound_hard")
+                || typed::metrics_key(app, key)
+            {
                 typed::application_path(self, app, &[key])
             } else {
                 Ok(None)

@@ -153,6 +153,17 @@ impl Snapshot {
                             | "sync_listen_address"
                             | "sync_acceptors"
                             | "sync_max_inbound_hard"
+                            | "metrics_host"
+                            | "metrics_port"
+                            | "metrics_reconnect_interval"
+                            | "mempool_tx_ttl"
+                            | "mempool_invalid_tx_ttl"
+                            | "mempool_future_nonce_tx_ttl"
+                            | "mempool_nonce_baseline"
+                            | "mempool_nonce_offset"
+                            | "mempool_allow_reentry"
+                            | "mining_min_miner_gas_price"
+                            | "mining_max_auth_fun_gas"
                     ) | (
                         "aehttp",
                         "external"

@@ -138,3 +138,6 @@ fn metrics_resolution_preserves_caller_resources_and_applies_atomically() {
     assert_eq!(routing.unwrap().config.rules, metrics.rules);
     assert_eq!(observer.interval, Duration::from_secs(20));
 }
+
+#[path = "metrics_configuration/operator.rs"]
+mod operator;

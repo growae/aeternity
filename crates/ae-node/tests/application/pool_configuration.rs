@@ -554,3 +554,6 @@ async fn signed_and_wide_pool_ttls_survive_live_updates_http_and_worker_replay()
         stop(running).await;
     }
 }
+
+#[path = "pool_configuration/operator.rs"]
+mod operator;
