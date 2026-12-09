@@ -20,6 +20,8 @@ use tokio::{
     time::{Instant, timeout_at},
 };
 mod attachment;
+mod connecting;
+pub use connecting::ConnectRetry;
 pub mod events;
 mod listen;
 pub use attachment::{AcceptedAttachment, AttachmentOutcome};
@@ -38,6 +40,7 @@ pub enum Error {
     Codec(codec::Error),
     Io(std::io::Error),
     Configuration,
+    ConnectTimeout,
     Timeout,
     Closed,
     Capacity,
@@ -373,6 +376,7 @@ fn id(bytes: &[u8]) -> Result<[u8; 32], Error> {
 #[derive(Debug, Clone)]
 pub struct Config {
     pub connect_timeout: Duration,
+    pub connect_retry: ConnectRetry,
     pub accept_timeout: Duration,
     pub idle_timeout: Duration,
     pub keep_running: bool,
@@ -385,6 +389,7 @@ impl Default for Config {
     fn default() -> Self {
         Self {
             connect_timeout: Duration::from_secs(10),
+            connect_retry: ConnectRetry::default(),
             accept_timeout: Duration::from_secs(120),
             idle_timeout: Duration::from_secs(600),
             keep_running: false,
@@ -408,6 +413,7 @@ impl Config {
                 return Err(Error::Configuration);
             }
         }
+        self.connect_retry.validate()?;
         self.session.validate().map_err(Error::Session)
     }
 }

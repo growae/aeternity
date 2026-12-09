@@ -162,20 +162,7 @@ impl Connecting {
             config,
             data,
         } = self;
-        let connect_deadline = until(config.connect_timeout, deadline);
-        let socket = timeout_at(connect_deadline, TcpStream::connect(address))
-            .await
-            .map_err(|_| Error::Timeout)?
-            .map_err(Error::Io)?;
-        let connection = Connection::handshake(
-            socket,
-            noise::Role::Initiator,
-            &config.prologue,
-            config.codec,
-            connect_deadline,
-        )
-        .await
-        .map_err(Error::Connection)?;
+        let connection = connecting::connect(address, &config, deadline).await?;
         let session = Session::spawn(connection, budget, config.session).map_err(Error::Session)?;
         Ok(Pending {
             first: None,

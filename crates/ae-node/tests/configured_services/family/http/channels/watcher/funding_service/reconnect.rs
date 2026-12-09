@@ -15,11 +15,14 @@ mod failure;
 pub(super) mod history;
 #[path = "reconnect/owned.rs"]
 pub(super) mod owned;
+#[path = "reconnect/retry.rs"]
+mod retry;
 
 #[derive(Clone, Copy)]
 pub(super) enum Case {
     Owned(owned::Case),
     Pair,
+    DelayedPeer,
     Stopped,
     Gap,
     BadAck,
@@ -122,6 +125,10 @@ pub(super) async fn run(
     let (b, mut bc) = recovered(handle, ids[1], old.clone()).await;
     let raw = a.restored.state.latest_signed().unwrap().1.encode();
     let before = a.restored.state.serialize(Default::default()).unwrap();
+    if matches!(case, Case::DelayedPeer) {
+        retry::run(handle, network, binding, (a, b, ac, bc), old).await;
+        return;
+    }
     let mut gap = vec![];
     if matches!(case, Case::Gap) {
         for n in 2..=3 {

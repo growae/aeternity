@@ -13,6 +13,7 @@ use tokio::{
 mod admitted;
 mod attachment;
 mod reconnect;
+mod retry;
 
 static NATIVE: LazyLock<J> = LazyLock::new(|| {
     serde_json::from_str(include_str!(

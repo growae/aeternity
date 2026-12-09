@@ -5,6 +5,8 @@ mod attachment;
 mod events;
 #[path = "opening_service/owner.rs"]
 mod owner;
+#[path = "opening_service/retry.rs"]
+mod retry;
 use ae_node::channels::{
     client::HistoryValue,
     funding_service::{
@@ -26,6 +28,7 @@ pub(super) enum Case {
     BadAccept,
     Events(events::Case),
     Attachment(attachment::Case),
+    Retry(retry::Case),
 }
 impl Case {
     pub(super) fn wildcard(self) -> bool {
@@ -142,6 +145,10 @@ pub(super) async fn run(
     network: &ae_protocol::NetworkProfile,
     input: Input,
 ) {
+    if let Case::Retry(case) = case {
+        retry::run(case, handle, input).await;
+        return;
+    }
     if let Case::Owner(case) = case {
         owner::run(case, handle, network, input).await;
         return;
@@ -272,7 +279,11 @@ pub(super) async fn run(
             handle.request_shutdown();
             assert!(matches!(b.finish(deadline()).await, Err(Error::Runtime(_))));
         }
-        Case::BadAccept | Case::Events(_) | Case::Attachment(_) | Case::Owner(_) => unreachable!(),
+        Case::BadAccept
+        | Case::Events(_)
+        | Case::Attachment(_)
+        | Case::Owner(_)
+        | Case::Retry(_) => unreachable!(),
         Case::Pair | Case::Wildcard => {
             if matches!(case, Case::Wildcard) {
                 let mut missing = setup.clone();

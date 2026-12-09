@@ -2,7 +2,7 @@ use super::*;
 use crate::funding::exchange::{Exchange, Failure, Phase};
 use crate::opening::reconnect::{self, Binding, Listener, Transport};
 
-fn restored() -> (Binding, Arc<State>, Vec<u8>) {
+pub(super) fn restored() -> (Binding, Arc<State>, Vec<u8>) {
     let data: J = serde_json::from_str(include_str!(
         "../../../tests/fixtures/erlang_channel_reestablish.json"
     ))
