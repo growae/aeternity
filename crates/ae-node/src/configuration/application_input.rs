@@ -173,6 +173,7 @@ impl Snapshot {
                             | "sync_resolver_backoff_times"
                             | "peer_unblock_interval"
                             | "peer_pool"
+                            | "cache_size"
                             | "blocked_peers"
                             | "mainnet_peers"
                             | "testnet_peers"

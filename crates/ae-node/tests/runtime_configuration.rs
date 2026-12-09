@@ -182,7 +182,7 @@ fn original_core_consumer_defaults_precedence_merges_and_tree_expansion() {
             "{name}"
         );
         assert_eq!(
-            got.cache_size().to_string(),
+            got.cache_size().unwrap().to_string(),
             want["cache_size"].to_string(),
             "{name}"
         );
@@ -274,8 +274,9 @@ fn applying_core_is_atomic_and_keeps_resource_and_consensus_settings() {
     assert_eq!(
         Core::resolve(&invalid.resolve(&context()).unwrap(), Path::new("/startup"))
             .unwrap()
-            .cache_size(),
-        &0.into()
+            .cache_size()
+            .unwrap(),
+        0.into()
     );
     let core = core(
         json!({"mempool":{"tx_ttl":73,"cache_size":7},"chain":{"garbage_collection":{"history":55}}}),

@@ -141,7 +141,7 @@ impl Plan {
         resolved: &Resolved<'_>,
         node: &runtime::Prepared,
         directories: &mining::Directories,
-        cache_size: &num_bigint::BigInt,
+        cache_source: Arc<dyn ae_mempool::gossip::CapacitySource>,
         stratum: Option<crate::stratum::configured::Config>,
     ) -> Result<runtime::Settings, Error> {
         Ok(match node.family() {
@@ -207,7 +207,7 @@ impl Plan {
             }
             runtime::Family::Hyperchain => {
                 let (gossip, cache) = ae_storage::pool::worker::GossipCache::managed_with_source(
-                    ae_mempool::gossip::fixed_capacity(cache_size.clone()),
+                    cache_source,
                     100_000,
                 )
                 .map_err(|e| Error::at("gossip cache", e))?;

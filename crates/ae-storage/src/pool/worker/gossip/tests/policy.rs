@@ -143,3 +143,69 @@ fn capacity_reads_precede_hits_and_failed_transactions_preserve_cache_incarnatio
     assert!(!third.is_running());
     assert_eq!(cache.stats(), Err(Error::CacheUnavailable));
 }
+
+#[test]
+fn typed_capacity_callback_errors_precede_hits_and_keep_transaction_custody() {
+    use ae_mempool::gossip::{Capacity, CapacityReadError, CapacitySource};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    struct Typed {
+        calls: AtomicUsize,
+        value: Mutex<Result<Arc<Capacity>, CapacityReadError>>,
+    }
+    impl CapacitySource for Typed {
+        fn capacity(&self) -> Result<Arc<BigInt>, CapacityUnavailable> {
+            panic!("managed typed checks must not use the integer compatibility accessor")
+        }
+        fn threshold(&self) -> Result<Arc<Capacity>, CapacityReadError> {
+            self.calls.fetch_add(1, Ordering::SeqCst);
+            self.value.lock().unwrap().clone()
+        }
+    }
+    let source = Arc::new(Typed {
+        calls: AtomicUsize::new(0),
+        value: Mutex::new(Ok(Arc::new(Capacity::float(1.5).unwrap()))),
+    });
+    let (cache, mut controller) = GossipCache::managed_with_source(source.clone(), 3).unwrap();
+    let first = controller.start().unwrap();
+    cache.reset().unwrap();
+    assert_eq!(cache.stats().unwrap(), Stats::default());
+    assert_eq!(source.calls.load(Ordering::SeqCst), 0);
+    assert!(!cache.check(hash(1)));
+    assert!(!cache.check(hash(2)));
+    assert!(cache.check(hash(1)));
+    let before = cache.stats().unwrap();
+    *source.value.lock().unwrap() = Err(CapacityReadError::Expansion);
+    cache.transact(Box::new(|check| {
+        assert!(!check(hash(1)));
+        assert!(!check(hash(2)));
+        false
+    }));
+    assert_eq!(source.calls.load(Ordering::SeqCst), 4);
+    assert_eq!(cache.stats().unwrap(), before);
+    assert!(first.is_running());
+    assert!(!cache.check(hash(1)));
+    assert_eq!(source.calls.load(Ordering::SeqCst), 5);
+    assert!(!first.is_running());
+    assert_eq!(cache.stats(), Err(Error::CacheUnavailable));
+    *source.value.lock().unwrap() = Ok(Arc::new(Capacity::non_numeric()));
+    let second = controller.start().unwrap();
+    drop(first);
+    assert!(second.is_running());
+    assert_eq!(source.calls.load(Ordering::SeqCst), 5);
+    for n in 1..=3 {
+        assert!(!cache.check(hash(n)));
+    }
+    assert!(cache.check(hash(1)));
+    assert!(!cache.check(hash(4)));
+    assert!(!second.is_running());
+    assert_eq!(source.calls.load(Ordering::SeqCst), 10);
+    *source.value.lock().unwrap() = Ok(Arc::new(Capacity::float(-0.25).unwrap()));
+    let third = controller.start().unwrap();
+    drop(second);
+    assert!(!cache.check(hash(1)));
+    assert!(!third.is_running());
+    assert_eq!(source.calls.load(Ordering::SeqCst), 11);
+    controller.shutdown();
+    assert!(!cache.check(hash(1)));
+    assert_eq!(source.calls.load(Ordering::SeqCst), 11);
+}

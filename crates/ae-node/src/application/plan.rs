@@ -359,7 +359,7 @@ impl Assembly {
             &resolved,
             &node,
             &options.miner_directories,
-            core.cache_size(),
+            core.cache_source(),
             stratum,
         )?;
         settings

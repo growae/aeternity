@@ -8,6 +8,9 @@ use ae_types::Unsigned;
 use serde_json::{Value, json};
 use std::{collections::BTreeMap, path::Path};
 
+mod gossip;
+pub(crate) use gossip::Policy as GossipPolicy;
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Error {
     Resolution(resolution::Error),
@@ -38,7 +41,7 @@ pub struct Core {
     pub(crate) gc: retention::Config,
     pub(crate) resilience: resilience::Config,
     pub(crate) keys: keys::Config,
-    pub(crate) cache_size: num_bigint::BigInt,
+    pub(crate) cache_size: GossipPolicy,
 }
 impl std::fmt::Debug for Core {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -59,16 +62,9 @@ fn signed(v: &Value, field: &'static str) -> Result<num_bigint::BigInt, Error> {
         .parse()
         .map_err(|_| Error::Range(field))
 }
+// Explicit integer-only compatibility accessor. Live assembly retains Policy.
 pub fn gossip_capacity(r: &Resolved<'_>) -> Result<num_bigint::BigInt, Error> {
-    signed(
-        &r.user_or_application(
-            &["mempool", "cache_size"],
-            "aecore",
-            "cache_size",
-            &json!(200),
-        )?,
-        "cache_size",
-    )
+    GossipPolicy::resolve(r)?.integer()
 }
 fn flag(v: &Value, field: &'static str) -> Result<bool, Error> {
     v.as_bool().ok_or(Error::Field(field))
@@ -241,7 +237,7 @@ impl Core {
         gc.validate()
             .map_err(|_| Error::Range("garbage_collection.history"))?;
         let resilience = resilience(r)?;
-        let cache_size = gossip_capacity(r)?;
+        let cache_size = GossipPolicy::resolve(r)?;
         let mut keys = r.keys()?;
         keys.directory = cwd.join(&keys.directory);
         Ok(Self {
@@ -268,7 +264,10 @@ impl Core {
     pub fn keys(&self) -> &keys::Config {
         &self.keys
     }
-    pub fn cache_size(&self) -> &num_bigint::BigInt {
-        &self.cache_size
+    pub fn cache_size(&self) -> Result<num_bigint::BigInt, Error> {
+        self.cache_size.integer()
+    }
+    pub fn cache_source(&self) -> std::sync::Arc<dyn ae_mempool::gossip::CapacitySource> {
+        std::sync::Arc::new(self.cache_size.clone())
     }
 }

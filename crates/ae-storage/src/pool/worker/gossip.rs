@@ -130,8 +130,8 @@ impl GossipCache {
         if let Source::Managed(state) = &self.source
             && let Some(source) = state.capacity_source()
         {
-            let capacity = source.capacity().map_err(|_| ())?;
-            cache.check_with_capacity(hash, &capacity).map_err(|_| ())
+            let capacity = source.threshold().map_err(|_| ())?;
+            cache.check_with_threshold(hash, &capacity).map_err(|_| ())
         } else {
             Ok(cache.check(hash))
         }

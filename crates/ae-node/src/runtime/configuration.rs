@@ -29,7 +29,7 @@ fn resilience(core: &Core, target: &mut Option<ae_sync::resilience::Config>) {
 fn pow<P>(core: &Core, target: &mut crate::pow::Config<P>) -> Result<(), Error> {
     // Validate before changing any caller-owned settings.
     ae_mempool::gossip::Cache::new(1, target.cache_limit).map_err(Error::Cache)?;
-    target.cache_source = Some(ae_mempool::gossip::fixed_capacity(core.cache_size.clone()));
+    target.cache_source = Some(core.cache_source());
     keys(core, &mut target.workers.keys);
     gc(core, &mut target.workers.gc);
     pool(core, &mut target.workers.pool);
@@ -319,9 +319,7 @@ impl Settings {
                     return Err(Error::CacheBinding);
                 }
                 s.cache
-                    .configure_source_idle(ae_mempool::gossip::fixed_capacity(
-                        core.cache_size.clone(),
-                    ))
+                    .configure_source_idle(core.cache_source())
                     .map_err(|e| {
                         Error::CacheConfiguration(
                             ae_storage::pool::worker::CacheConfigurationError::Lifecycle(e),

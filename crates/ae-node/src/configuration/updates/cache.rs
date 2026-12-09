@@ -26,7 +26,7 @@ struct State {
     closed: bool,
     transitioning: bool,
     pool: Arc<ae_mempool::pool::Config>,
-    gossip: Arc<num_bigint::BigInt>,
+    gossip: Arc<runtime::GossipPolicy>,
     peers: crate::configuration::network::registry::Policy,
     connection: crate::configuration::network::connection::Policy,
     monitoring: Arc<crate::configuration::monitor::Policy>,

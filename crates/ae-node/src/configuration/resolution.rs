@@ -115,6 +115,10 @@ impl Context {
     pub fn operator_environment(&self) -> Option<&super::application_input::Environment> {
         self.operator_environment.as_deref()
     }
+    pub(crate) fn gossip_capacity_value(&self) -> Result<super::application_input::Term, Error> {
+        // This bounded pure interpreter is reused, not its cached connection input.
+        typed::connection_value(self, "cache_size")
+    }
 
     pub fn new(directories: Directories) -> Result<Self, Error> {
         let result = Self {
@@ -477,6 +481,12 @@ impl Resolved<'_> {
             return None;
         }
         typed::PeerPool::new(self.context)
+    }
+    pub(crate) fn captured_gossip_context(&self) -> Option<Arc<Context>> {
+        self.context
+            .operator_environment()?
+            .get("aecore", "cache_size")?;
+        Some(Arc::new(self.context.clone()))
     }
     pub(crate) fn captured_connection(
         &self,

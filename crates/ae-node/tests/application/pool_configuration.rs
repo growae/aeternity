@@ -12,6 +12,8 @@ use std::sync::Arc;
 mod failures;
 #[path = "pool_configuration/gossip.rs"]
 mod gossip;
+#[path = "pool_configuration/gossip_operator.rs"]
+mod gossip_operator;
 #[path = "pool_configuration/numeric.rs"]
 mod numeric;
 
