@@ -16,6 +16,8 @@ use num_bigint::{BigInt, Sign};
 use serde_json::{Value as J, json};
 use std::collections::BTreeMap;
 
+mod lifecycle;
+
 const FIXTURE: &str = include_str!("../../tests/fixtures/erlang_oracle_unanswered_refund.json");
 // Filled only by the separately reviewed builder after actual native acceptance.
 const DIGEST: &str = "38511f73332ca35d6d2fd2a48a2304a1dc83ab515402317abf31cead76f84f96";
