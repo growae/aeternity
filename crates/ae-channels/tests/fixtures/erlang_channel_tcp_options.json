@@ -1,0 +1,1558 @@
+{
+  "cases": [
+    {
+      "case_name": "default",
+      "options": {
+        "list": []
+      },
+      "prologue": {
+        "binary": ""
+      },
+      "roundtrip": true,
+      "socket_options": {
+        "list": [
+          {
+            "tuple": [
+              {
+                "atom": "nodelay"
+              },
+              {
+                "atom": "false"
+              }
+            ]
+          },
+          {
+            "tuple": [
+              {
+                "atom": "keepalive"
+              },
+              {
+                "atom": "false"
+              }
+            ]
+          },
+          {
+            "tuple": [
+              {
+                "atom": "reuseaddr"
+              },
+              {
+                "atom": "true"
+              }
+            ]
+          },
+          {
+            "tuple": [
+              {
+                "atom": "sndbuf"
+              },
+              {
+                "integer": "146988"
+              }
+            ]
+          },
+          {
+            "tuple": [
+              {
+                "atom": "recbuf"
+              },
+              {
+                "integer": "408300"
+              }
+            ]
+          },
+          {
+            "tuple": [
+              {
+                "atom": "linger"
+              },
+              {
+                "tuple": [
+                  {
+                    "atom": "false"
+                  },
+                  {
+                    "integer": "0"
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      "wire": {
+        "binary": "5e0000000000000000000000000000000000000000000000000000000000000009"
+      }
+    },
+    {
+      "case_name": "empty_tcp",
+      "options": {
+        "list": [
+          {
+            "tuple": [
+              {
+                "atom": "tcp"
+              },
+              {
+                "list": []
+              }
+            ]
+          }
+        ]
+      },
+      "prologue": {
+        "binary": ""
+      },
+      "roundtrip": true,
+      "socket_options": {
+        "list": [
+          {
+            "tuple": [
+              {
+                "atom": "nodelay"
+              },
+              {
+                "atom": "false"
+              }
+            ]
+          },
+          {
+            "tuple": [
+              {
+                "atom": "keepalive"
+              },
+              {
+                "atom": "false"
+              }
+            ]
+          },
+          {
+            "tuple": [
+              {
+                "atom": "reuseaddr"
+              },
+              {
+                "atom": "true"
+              }
+            ]
+          },
+          {
+            "tuple": [
+              {
+                "atom": "sndbuf"
+              },
+              {
+                "integer": "146988"
+              }
+            ]
+          },
+          {
+            "tuple": [
+              {
+                "atom": "recbuf"
+              },
+              {
+                "integer": "408300"
+              }
+            ]
+          },
+          {
+            "tuple": [
+              {
+                "atom": "linger"
+              },
+              {
+                "tuple": [
+                  {
+                    "atom": "false"
+                  },
+                  {
+                    "integer": "0"
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      "wire": {
+        "binary": "5e0000000000000000000000000000000000000000000000000000000000000009"
+      }
+    },
+    {
+      "case_name": "enabled_flags",
+      "options": {
+        "list": [
+          {
+            "tuple": [
+              {
+                "atom": "tcp"
+              },
+              {
+                "list": [
+                  {
+                    "tuple": [
+                      {
+                        "atom": "nodelay"
+                      },
+                      {
+                        "atom": "true"
+                      }
+                    ]
+                  },
+                  {
+                    "tuple": [
+                      {
+                        "atom": "keepalive"
+                      },
+                      {
+                        "atom": "true"
+                      }
+                    ]
+                  },
+                  {
+                    "tuple": [
+                      {
+                        "atom": "reuseaddr"
+                      },
+                      {
+                        "atom": "true"
+                      }
+                    ]
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      "prologue": {
+        "binary": ""
+      },
+      "roundtrip": true,
+      "socket_options": {
+        "list": [
+          {
+            "tuple": [
+              {
+                "atom": "nodelay"
+              },
+              {
+                "atom": "true"
+              }
+            ]
+          },
+          {
+            "tuple": [
+              {
+                "atom": "keepalive"
+              },
+              {
+                "atom": "true"
+              }
+            ]
+          },
+          {
+            "tuple": [
+              {
+                "atom": "reuseaddr"
+              },
+              {
+                "atom": "true"
+              }
+            ]
+          },
+          {
+            "tuple": [
+              {
+                "atom": "sndbuf"
+              },
+              {
+                "integer": "146988"
+              }
+            ]
+          },
+          {
+            "tuple": [
+              {
+                "atom": "recbuf"
+              },
+              {
+                "integer": "408300"
+              }
+            ]
+          },
+          {
+            "tuple": [
+              {
+                "atom": "linger"
+              },
+              {
+                "tuple": [
+                  {
+                    "atom": "false"
+                  },
+                  {
+                    "integer": "0"
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      "wire": {
+        "binary": "5e0000000000000000000000000000000000000000000000000000000000000009"
+      }
+    },
+    {
+      "case_name": "disabled_flags",
+      "options": {
+        "list": [
+          {
+            "tuple": [
+              {
+                "atom": "tcp"
+              },
+              {
+                "list": [
+                  {
+                    "tuple": [
+                      {
+                        "atom": "nodelay"
+                      },
+                      {
+                        "atom": "false"
+                      }
+                    ]
+                  },
+                  {
+                    "tuple": [
+                      {
+                        "atom": "keepalive"
+                      },
+                      {
+                        "atom": "false"
+                      }
+                    ]
+                  },
+                  {
+                    "tuple": [
+                      {
+                        "atom": "reuseaddr"
+                      },
+                      {
+                        "atom": "false"
+                      }
+                    ]
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      "prologue": {
+        "binary": ""
+      },
+      "roundtrip": true,
+      "socket_options": {
+        "list": [
+          {
+            "tuple": [
+              {
+                "atom": "nodelay"
+              },
+              {
+                "atom": "false"
+              }
+            ]
+          },
+          {
+            "tuple": [
+              {
+                "atom": "keepalive"
+              },
+              {
+                "atom": "false"
+              }
+            ]
+          },
+          {
+            "tuple": [
+              {
+                "atom": "reuseaddr"
+              },
+              {
+                "atom": "false"
+              }
+            ]
+          },
+          {
+            "tuple": [
+              {
+                "atom": "sndbuf"
+              },
+              {
+                "integer": "146988"
+              }
+            ]
+          },
+          {
+            "tuple": [
+              {
+                "atom": "recbuf"
+              },
+              {
+                "integer": "408300"
+              }
+            ]
+          },
+          {
+            "tuple": [
+              {
+                "atom": "linger"
+              },
+              {
+                "tuple": [
+                  {
+                    "atom": "false"
+                  },
+                  {
+                    "integer": "0"
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      "wire": {
+        "binary": "5e0000000000000000000000000000000000000000000000000000000000000009"
+      }
+    },
+    {
+      "case_name": "inner_last_true",
+      "options": {
+        "list": [
+          {
+            "tuple": [
+              {
+                "atom": "tcp"
+              },
+              {
+                "list": [
+                  {
+                    "tuple": [
+                      {
+                        "atom": "nodelay"
+                      },
+                      {
+                        "atom": "false"
+                      }
+                    ]
+                  },
+                  {
+                    "tuple": [
+                      {
+                        "atom": "nodelay"
+                      },
+                      {
+                        "atom": "true"
+                      }
+                    ]
+                  },
+                  {
+                    "tuple": [
+                      {
+                        "atom": "keepalive"
+                      },
+                      {
+                        "atom": "false"
+                      }
+                    ]
+                  },
+                  {
+                    "tuple": [
+                      {
+                        "atom": "keepalive"
+                      },
+                      {
+                        "atom": "true"
+                      }
+                    ]
+                  },
+                  {
+                    "tuple": [
+                      {
+                        "atom": "reuseaddr"
+                      },
+                      {
+                        "atom": "false"
+                      }
+                    ]
+                  },
+                  {
+                    "tuple": [
+                      {
+                        "atom": "reuseaddr"
+                      },
+                      {
+                        "atom": "true"
+                      }
+                    ]
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      "prologue": {
+        "binary": ""
+      },
+      "roundtrip": true,
+      "socket_options": {
+        "list": [
+          {
+            "tuple": [
+              {
+                "atom": "nodelay"
+              },
+              {
+                "atom": "true"
+              }
+            ]
+          },
+          {
+            "tuple": [
+              {
+                "atom": "keepalive"
+              },
+              {
+                "atom": "true"
+              }
+            ]
+          },
+          {
+            "tuple": [
+              {
+                "atom": "reuseaddr"
+              },
+              {
+                "atom": "true"
+              }
+            ]
+          },
+          {
+            "tuple": [
+              {
+                "atom": "sndbuf"
+              },
+              {
+                "integer": "146988"
+              }
+            ]
+          },
+          {
+            "tuple": [
+              {
+                "atom": "recbuf"
+              },
+              {
+                "integer": "408300"
+              }
+            ]
+          },
+          {
+            "tuple": [
+              {
+                "atom": "linger"
+              },
+              {
+                "tuple": [
+                  {
+                    "atom": "false"
+                  },
+                  {
+                    "integer": "0"
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      "wire": {
+        "binary": "5e0000000000000000000000000000000000000000000000000000000000000009"
+      }
+    },
+    {
+      "case_name": "inner_last_false",
+      "options": {
+        "list": [
+          {
+            "tuple": [
+              {
+                "atom": "tcp"
+              },
+              {
+                "list": [
+                  {
+                    "tuple": [
+                      {
+                        "atom": "nodelay"
+                      },
+                      {
+                        "atom": "true"
+                      }
+                    ]
+                  },
+                  {
+                    "tuple": [
+                      {
+                        "atom": "nodelay"
+                      },
+                      {
+                        "atom": "false"
+                      }
+                    ]
+                  },
+                  {
+                    "tuple": [
+                      {
+                        "atom": "keepalive"
+                      },
+                      {
+                        "atom": "true"
+                      }
+                    ]
+                  },
+                  {
+                    "tuple": [
+                      {
+                        "atom": "keepalive"
+                      },
+                      {
+                        "atom": "false"
+                      }
+                    ]
+                  },
+                  {
+                    "tuple": [
+                      {
+                        "atom": "reuseaddr"
+                      },
+                      {
+                        "atom": "true"
+                      }
+                    ]
+                  },
+                  {
+                    "tuple": [
+                      {
+                        "atom": "reuseaddr"
+                      },
+                      {
+                        "atom": "false"
+                      }
+                    ]
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      "prologue": {
+        "binary": ""
+      },
+      "roundtrip": true,
+      "socket_options": {
+        "list": [
+          {
+            "tuple": [
+              {
+                "atom": "nodelay"
+              },
+              {
+                "atom": "false"
+              }
+            ]
+          },
+          {
+            "tuple": [
+              {
+                "atom": "keepalive"
+              },
+              {
+                "atom": "false"
+              }
+            ]
+          },
+          {
+            "tuple": [
+              {
+                "atom": "reuseaddr"
+              },
+              {
+                "atom": "false"
+              }
+            ]
+          },
+          {
+            "tuple": [
+              {
+                "atom": "sndbuf"
+              },
+              {
+                "integer": "146988"
+              }
+            ]
+          },
+          {
+            "tuple": [
+              {
+                "atom": "recbuf"
+              },
+              {
+                "integer": "408300"
+              }
+            ]
+          },
+          {
+            "tuple": [
+              {
+                "atom": "linger"
+              },
+              {
+                "tuple": [
+                  {
+                    "atom": "false"
+                  },
+                  {
+                    "integer": "0"
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      "wire": {
+        "binary": "5e0000000000000000000000000000000000000000000000000000000000000009"
+      }
+    },
+    {
+      "case_name": "outer_first",
+      "options": {
+        "list": [
+          {
+            "tuple": [
+              {
+                "atom": "tcp"
+              },
+              {
+                "list": [
+                  {
+                    "tuple": [
+                      {
+                        "atom": "nodelay"
+                      },
+                      {
+                        "atom": "true"
+                      }
+                    ]
+                  },
+                  {
+                    "tuple": [
+                      {
+                        "atom": "keepalive"
+                      },
+                      {
+                        "atom": "true"
+                      }
+                    ]
+                  },
+                  {
+                    "tuple": [
+                      {
+                        "atom": "reuseaddr"
+                      },
+                      {
+                        "atom": "false"
+                      }
+                    ]
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "tuple": [
+              {
+                "atom": "tcp"
+              },
+              {
+                "list": [
+                  {
+                    "tuple": [
+                      {
+                        "atom": "nodelay"
+                      },
+                      {
+                        "atom": "false"
+                      }
+                    ]
+                  },
+                  {
+                    "tuple": [
+                      {
+                        "atom": "keepalive"
+                      },
+                      {
+                        "atom": "false"
+                      }
+                    ]
+                  },
+                  {
+                    "tuple": [
+                      {
+                        "atom": "reuseaddr"
+                      },
+                      {
+                        "atom": "true"
+                      }
+                    ]
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      "prologue": {
+        "binary": ""
+      },
+      "roundtrip": true,
+      "socket_options": {
+        "list": [
+          {
+            "tuple": [
+              {
+                "atom": "nodelay"
+              },
+              {
+                "atom": "true"
+              }
+            ]
+          },
+          {
+            "tuple": [
+              {
+                "atom": "keepalive"
+              },
+              {
+                "atom": "true"
+              }
+            ]
+          },
+          {
+            "tuple": [
+              {
+                "atom": "reuseaddr"
+              },
+              {
+                "atom": "false"
+              }
+            ]
+          },
+          {
+            "tuple": [
+              {
+                "atom": "sndbuf"
+              },
+              {
+                "integer": "146988"
+              }
+            ]
+          },
+          {
+            "tuple": [
+              {
+                "atom": "recbuf"
+              },
+              {
+                "integer": "408300"
+              }
+            ]
+          },
+          {
+            "tuple": [
+              {
+                "atom": "linger"
+              },
+              {
+                "tuple": [
+                  {
+                    "atom": "false"
+                  },
+                  {
+                    "integer": "0"
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      "wire": {
+        "binary": "5e0000000000000000000000000000000000000000000000000000000000000009"
+      }
+    },
+    {
+      "case_name": "buffers",
+      "options": {
+        "list": [
+          {
+            "tuple": [
+              {
+                "atom": "tcp"
+              },
+              {
+                "list": [
+                  {
+                    "tuple": [
+                      {
+                        "atom": "sndbuf"
+                      },
+                      {
+                        "integer": "32768"
+                      }
+                    ]
+                  },
+                  {
+                    "tuple": [
+                      {
+                        "atom": "recbuf"
+                      },
+                      {
+                        "integer": "32768"
+                      }
+                    ]
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      "prologue": {
+        "binary": ""
+      },
+      "roundtrip": true,
+      "socket_options": {
+        "list": [
+          {
+            "tuple": [
+              {
+                "atom": "nodelay"
+              },
+              {
+                "atom": "false"
+              }
+            ]
+          },
+          {
+            "tuple": [
+              {
+                "atom": "keepalive"
+              },
+              {
+                "atom": "false"
+              }
+            ]
+          },
+          {
+            "tuple": [
+              {
+                "atom": "reuseaddr"
+              },
+              {
+                "atom": "true"
+              }
+            ]
+          },
+          {
+            "tuple": [
+              {
+                "atom": "sndbuf"
+              },
+              {
+                "integer": "65328"
+              }
+            ]
+          },
+          {
+            "tuple": [
+              {
+                "atom": "recbuf"
+              },
+              {
+                "integer": "326640"
+              }
+            ]
+          },
+          {
+            "tuple": [
+              {
+                "atom": "linger"
+              },
+              {
+                "tuple": [
+                  {
+                    "atom": "false"
+                  },
+                  {
+                    "integer": "0"
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      "wire": {
+        "binary": "5e0000000000000000000000000000000000000000000000000000000000000009"
+      }
+    },
+    {
+      "case_name": "buffer_last",
+      "options": {
+        "list": [
+          {
+            "tuple": [
+              {
+                "atom": "tcp"
+              },
+              {
+                "list": [
+                  {
+                    "tuple": [
+                      {
+                        "atom": "sndbuf"
+                      },
+                      {
+                        "integer": "16384"
+                      }
+                    ]
+                  },
+                  {
+                    "tuple": [
+                      {
+                        "atom": "sndbuf"
+                      },
+                      {
+                        "integer": "32768"
+                      }
+                    ]
+                  },
+                  {
+                    "tuple": [
+                      {
+                        "atom": "recbuf"
+                      },
+                      {
+                        "integer": "16384"
+                      }
+                    ]
+                  },
+                  {
+                    "tuple": [
+                      {
+                        "atom": "recbuf"
+                      },
+                      {
+                        "integer": "32768"
+                      }
+                    ]
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      "prologue": {
+        "binary": ""
+      },
+      "roundtrip": true,
+      "socket_options": {
+        "list": [
+          {
+            "tuple": [
+              {
+                "atom": "nodelay"
+              },
+              {
+                "atom": "false"
+              }
+            ]
+          },
+          {
+            "tuple": [
+              {
+                "atom": "keepalive"
+              },
+              {
+                "atom": "false"
+              }
+            ]
+          },
+          {
+            "tuple": [
+              {
+                "atom": "reuseaddr"
+              },
+              {
+                "atom": "true"
+              }
+            ]
+          },
+          {
+            "tuple": [
+              {
+                "atom": "sndbuf"
+              },
+              {
+                "integer": "65328"
+              }
+            ]
+          },
+          {
+            "tuple": [
+              {
+                "atom": "recbuf"
+              },
+              {
+                "integer": "326640"
+              }
+            ]
+          },
+          {
+            "tuple": [
+              {
+                "atom": "linger"
+              },
+              {
+                "tuple": [
+                  {
+                    "atom": "false"
+                  },
+                  {
+                    "integer": "0"
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      "wire": {
+        "binary": "5e0000000000000000000000000000000000000000000000000000000000000009"
+      }
+    },
+    {
+      "case_name": "linger_enabled",
+      "options": {
+        "list": [
+          {
+            "tuple": [
+              {
+                "atom": "tcp"
+              },
+              {
+                "list": [
+                  {
+                    "tuple": [
+                      {
+                        "atom": "linger"
+                      },
+                      {
+                        "tuple": [
+                          {
+                            "atom": "true"
+                          },
+                          {
+                            "integer": "2"
+                          }
+                        ]
+                      }
+                    ]
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      "prologue": {
+        "binary": ""
+      },
+      "roundtrip": true,
+      "socket_options": {
+        "list": [
+          {
+            "tuple": [
+              {
+                "atom": "nodelay"
+              },
+              {
+                "atom": "false"
+              }
+            ]
+          },
+          {
+            "tuple": [
+              {
+                "atom": "keepalive"
+              },
+              {
+                "atom": "false"
+              }
+            ]
+          },
+          {
+            "tuple": [
+              {
+                "atom": "reuseaddr"
+              },
+              {
+                "atom": "true"
+              }
+            ]
+          },
+          {
+            "tuple": [
+              {
+                "atom": "sndbuf"
+              },
+              {
+                "integer": "146988"
+              }
+            ]
+          },
+          {
+            "tuple": [
+              {
+                "atom": "recbuf"
+              },
+              {
+                "integer": "408300"
+              }
+            ]
+          },
+          {
+            "tuple": [
+              {
+                "atom": "linger"
+              },
+              {
+                "tuple": [
+                  {
+                    "atom": "true"
+                  },
+                  {
+                    "integer": "2"
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      "wire": {
+        "binary": "5e0000000000000000000000000000000000000000000000000000000000000009"
+      }
+    },
+    {
+      "case_name": "linger_disabled_last",
+      "options": {
+        "list": [
+          {
+            "tuple": [
+              {
+                "atom": "tcp"
+              },
+              {
+                "list": [
+                  {
+                    "tuple": [
+                      {
+                        "atom": "linger"
+                      },
+                      {
+                        "tuple": [
+                          {
+                            "atom": "true"
+                          },
+                          {
+                            "integer": "2"
+                          }
+                        ]
+                      }
+                    ]
+                  },
+                  {
+                    "tuple": [
+                      {
+                        "atom": "linger"
+                      },
+                      {
+                        "tuple": [
+                          {
+                            "atom": "false"
+                          },
+                          {
+                            "integer": "0"
+                          }
+                        ]
+                      }
+                    ]
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      "prologue": {
+        "binary": ""
+      },
+      "roundtrip": true,
+      "socket_options": {
+        "list": [
+          {
+            "tuple": [
+              {
+                "atom": "nodelay"
+              },
+              {
+                "atom": "false"
+              }
+            ]
+          },
+          {
+            "tuple": [
+              {
+                "atom": "keepalive"
+              },
+              {
+                "atom": "false"
+              }
+            ]
+          },
+          {
+            "tuple": [
+              {
+                "atom": "reuseaddr"
+              },
+              {
+                "atom": "true"
+              }
+            ]
+          },
+          {
+            "tuple": [
+              {
+                "atom": "sndbuf"
+              },
+              {
+                "integer": "146988"
+              }
+            ]
+          },
+          {
+            "tuple": [
+              {
+                "atom": "recbuf"
+              },
+              {
+                "integer": "408300"
+              }
+            ]
+          },
+          {
+            "tuple": [
+              {
+                "atom": "linger"
+              },
+              {
+                "tuple": [
+                  {
+                    "atom": "false"
+                  },
+                  {
+                    "integer": "0"
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      "wire": {
+        "binary": "5e0000000000000000000000000000000000000000000000000000000000000009"
+      }
+    },
+    {
+      "case_name": "explicit_framing",
+      "options": {
+        "list": [
+          {
+            "tuple": [
+              {
+                "atom": "tcp"
+              },
+              {
+                "list": [
+                  {
+                    "atom": "binary"
+                  },
+                  {
+                    "tuple": [
+                      {
+                        "atom": "mode"
+                      },
+                      {
+                        "atom": "binary"
+                      }
+                    ]
+                  },
+                  {
+                    "tuple": [
+                      {
+                        "atom": "packet"
+                      },
+                      {
+                        "atom": "raw"
+                      }
+                    ]
+                  },
+                  {
+                    "tuple": [
+                      {
+                        "atom": "header"
+                      },
+                      {
+                        "integer": "0"
+                      }
+                    ]
+                  },
+                  {
+                    "tuple": [
+                      {
+                        "atom": "packet_size"
+                      },
+                      {
+                        "integer": "0"
+                      }
+                    ]
+                  },
+                  {
+                    "tuple": [
+                      {
+                        "atom": "active"
+                      },
+                      {
+                        "atom": "once"
+                      }
+                    ]
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      "prologue": {
+        "binary": ""
+      },
+      "roundtrip": true,
+      "socket_options": {
+        "list": [
+          {
+            "tuple": [
+              {
+                "atom": "nodelay"
+              },
+              {
+                "atom": "false"
+              }
+            ]
+          },
+          {
+            "tuple": [
+              {
+                "atom": "keepalive"
+              },
+              {
+                "atom": "false"
+              }
+            ]
+          },
+          {
+            "tuple": [
+              {
+                "atom": "reuseaddr"
+              },
+              {
+                "atom": "true"
+              }
+            ]
+          },
+          {
+            "tuple": [
+              {
+                "atom": "sndbuf"
+              },
+              {
+                "integer": "146988"
+              }
+            ]
+          },
+          {
+            "tuple": [
+              {
+                "atom": "recbuf"
+              },
+              {
+                "integer": "408300"
+              }
+            ]
+          },
+          {
+            "tuple": [
+              {
+                "atom": "linger"
+              },
+              {
+                "tuple": [
+                  {
+                    "atom": "false"
+                  },
+                  {
+                    "integer": "0"
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      "wire": {
+        "binary": "5e0000000000000000000000000000000000000000000000000000000000000009"
+      }
+    }
+  ]
+}

@@ -1,6 +1,7 @@
 use super::*;
 use std::{
     future::{Future, pending},
+    io::IoSlice,
     pin::Pin,
 };
 
@@ -205,12 +206,13 @@ impl Driver {
     }
     fn write(&mut self) -> Result<(), Error> {
         let w = self.writing.as_mut().expect("pending write");
-        let bytes = if w.used < 2 {
-            &w.header[w.used..]
+        let written = if w.used < 2 {
+            self.socket
+                .try_write_vectored(&[IoSlice::new(&w.header[w.used..]), IoSlice::new(&w.bytes)])
         } else {
-            &w.bytes[w.used - 2..]
+            self.socket.try_write(&w.bytes[w.used - 2..])
         };
-        match self.socket.try_write(bytes) {
+        match written {
             Ok(0) => return Err(Error::PeerClosed),
             Ok(n) => w.used += n,
             Err(e)

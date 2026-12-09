@@ -9,6 +9,7 @@ use std::{
     net::{IpAddr, SocketAddr},
 };
 mod connection;
+pub(crate) use connection::TcpOptions;
 pub mod value;
 pub use value::Value;
 pub type Map = BTreeMap<String, Value>;

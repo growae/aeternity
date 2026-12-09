@@ -1,6 +1,8 @@
 use super::{Connection, Error, Value};
 use num_traits::ToPrimitive;
 use std::time::Duration;
+mod tcp;
+pub(crate) use tcp::TcpOptions;
 
 impl Connection {
     // enoise:create_hstate reads the first prologue property, defaulting to

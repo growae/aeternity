@@ -21,10 +21,18 @@ fn cases() -> Vec<(Options, Vec<u8>, Vec<u8>)> {
         "../../../tests/fixtures/erlang_channel_connection_prologue.json"
     ))
     .unwrap();
+    let tcp: J = serde_json::from_str(include_str!(
+        "../../../tests/fixtures/erlang_channel_tcp_options.json"
+    ))
+    .unwrap();
     let cases = fixture["cases"].as_array().unwrap();
+    let tcp_cases = tcp["cases"].as_array().unwrap();
     assert_eq!(cases.len(), 6);
+    assert_eq!(tcp_cases.len(), 12);
     cases
         .iter()
+        .chain(tcp_cases)
+        .filter(|row| row["case_name"] != "linger_enabled")
         .map(|row| {
             assert_eq!(row["roundtrip"], true);
             let options = Options {

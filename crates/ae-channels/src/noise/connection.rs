@@ -71,7 +71,7 @@ pub struct Connection {
     limits: Limits,
 }
 impl Connection {
-    pub(super) fn into_parts(mut self) -> Result<(TcpStream, Transport, Limits), NoiseError> {
+    pub(crate) fn into_parts(mut self) -> Result<(TcpStream, Transport, Limits), NoiseError> {
         let inner = self.inner.take().ok_or(NoiseError::Closed)?;
         Ok((inner.socket, inner.transport, self.limits))
     }
@@ -99,7 +99,6 @@ impl Connection {
         limits.message_bytes = limits.message_bytes.min(MAX_PLAINTEXT);
         timeout_at(deadline, async move {
             let mut socket = socket;
-            socket.set_nodelay(true)?;
             let mut handshake = Handshake::new(role, prologue)?;
             while !handshake.is_finished() {
                 if handshake.is_my_turn() {
@@ -226,10 +225,18 @@ async fn write_record(socket: &mut TcpStream, record: &[u8]) -> Result<(), Error
     if !(16..=MAX_RECORD).contains(&record.len()) {
         return Err(NoiseError::InvalidRecord.into());
     }
-    socket
-        .write_all(&(record.len() as u16).to_be_bytes())
-        .await?;
-    socket.write_all(record).await?;
+    let prefix = (record.len() as u16).to_be_bytes();
+    let mut parts = [io::IoSlice::new(&prefix), io::IoSlice::new(record)];
+    let mut remaining = &mut parts[..];
+    // enoise submits the length and body together. Keeping them in one write
+    // also avoids a separate tiny write when the caller has Nagle enabled.
+    while !remaining.is_empty() {
+        let written = socket.write_vectored(remaining).await?;
+        if written == 0 {
+            return Err(io::Error::from(io::ErrorKind::WriteZero).into());
+        }
+        io::IoSlice::advance_slices(&mut remaining, written);
+    }
     Ok(())
 }
 

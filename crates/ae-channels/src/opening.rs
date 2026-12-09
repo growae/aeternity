@@ -15,10 +15,7 @@ use ae_execution::channels::state::{Initial, State};
 use ae_types::{AccountPublicKey, Unsigned};
 use num_bigint::{BigInt, Sign};
 use std::{collections::VecDeque, future::Future, net::SocketAddr, sync::Arc, time::Duration};
-use tokio::{
-    net::TcpStream,
-    time::{Instant, timeout_at},
-};
+use tokio::time::{Instant, timeout_at};
 mod attachment;
 mod connecting;
 pub use connecting::ConnectRetry;

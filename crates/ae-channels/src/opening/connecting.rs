@@ -1,5 +1,6 @@
 use super::*;
 use tokio::{net::ToSocketAddrs, time::sleep_until};
+mod tcp;
 
 #[derive(Debug, Clone, Copy)]
 pub struct ConnectRetry {
@@ -43,11 +44,12 @@ pub(super) async fn connect(
     let receive_timeout = options
         .outgoing_receive_timeout()
         .map_err(|_| Error::Configuration)?;
+    let tcp = options.outgoing_tcp().map_err(|_| Error::Configuration)?;
     retry(config.connect_retry, deadline, || async {
         // Resolve the retained address again on each attempt, as gen_tcp does.
         let socket = timeout_at(
             until(config.connect_retry.tcp_timeout, deadline),
-            TcpStream::connect(&address),
+            tcp::connect(&address, &tcp),
         )
         .await
         .map_err(|_| Error::Timeout)?
