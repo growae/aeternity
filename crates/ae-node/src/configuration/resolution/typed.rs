@@ -6,6 +6,8 @@ use num_traits::ToPrimitive;
 use std::rc::Rc;
 
 mod listener;
+mod peer_pool;
+pub(crate) use peer_pool::PeerPool;
 mod registry;
 #[cfg(test)]
 mod tests;

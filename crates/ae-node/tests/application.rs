@@ -629,3 +629,6 @@ mod sync_listener;
 
 #[path = "application/operator_metrics.rs"]
 mod operator_metrics;
+
+#[path = "application/discovery_configuration.rs"]
+mod discovery_configuration;

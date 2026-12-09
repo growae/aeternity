@@ -238,3 +238,6 @@ fn resolved_pool_drives_selection_standby_removal_and_stale_bucket_eviction() {
     assert!(replaced.effects.contains(&Effect::Delete(c)));
     assert_eq!(pool.all(Target::Both).collect::<Vec<_>>(), vec![&d]);
 }
+
+#[path = "discovery_configuration/operator.rs"]
+mod operator;

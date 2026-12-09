@@ -16,6 +16,7 @@ mod services;
 mod text;
 mod typed;
 pub use services::{ApplicationMode, Mode};
+pub(crate) use typed::PeerPool;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Error {
@@ -465,6 +466,12 @@ impl Resolved<'_> {
             );
         }
         Ok(typed::listener_maximum(self.context)?.unwrap_or_else(|| 1000.into()))
+    }
+    pub(crate) fn captured_peer_pool(&self) -> Option<PeerPool<'_>> {
+        if self.raw_application("aecore", "peer_pool").is_some() {
+            return None;
+        }
+        typed::PeerPool::new(self.context)
     }
     pub(crate) fn captured_connection(
         &self,

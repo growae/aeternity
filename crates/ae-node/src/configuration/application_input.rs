@@ -172,6 +172,7 @@ impl Snapshot {
                             | "sync_resolver_max_retries"
                             | "sync_resolver_backoff_times"
                             | "peer_unblock_interval"
+                            | "peer_pool"
                             | "sync_connect_timeout"
                             | "sync_noise_hs_timeout"
                             | "sync_first_ping_timeout"

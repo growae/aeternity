@@ -5,6 +5,8 @@ use ae_sync::runtime::connection;
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 
+mod captured;
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Error {
     Resolution(resolution::Error),
@@ -72,6 +74,99 @@ fn float(value: &Value, field: &'static str) -> Result<f64, Error> {
         .ok_or(Error::Range(field))
 }
 
+fn legacy_pool(
+    resolved: &Resolved<'_>,
+) -> Result<(discovery::Config, BTreeSet<&'static str>), Error> {
+    let options = Options::parse(resolved.raw_application("aecore", "peer_pool"))?;
+    // These native diagnostic entropy controls need a separate explicit
+    // random-source binding; never silently turn them into fresh entropy.
+    for name in ["secret", "seed"] {
+        if options.get(name).is_some() {
+            return Err(Error::Unsupported(name));
+        }
+    }
+    if options
+        .get("disable_strong_random")
+        .is_some_and(|v| v != &json!(false))
+    {
+        return Err(Error::Unsupported("disable_strong_random"));
+    }
+    let read = |name, option, fallback| -> Result<Value, Error> {
+        // Native get_opt eagerly evaluates the user-aware getter, then
+        // lets the raw application constructor option override its result.
+        let default = match resolved.get(&["sync", "peer_pool", name])? {
+            Some(user) => user.clone(),
+            None => {
+                let expanded = resolved.find(
+                    &[],
+                    &[Strategy::Application {
+                        app: "aecore",
+                        key: "peer_pool",
+                    }],
+                )?;
+                Options::parse(expanded.as_ref())?
+                    .get(name)
+                    .cloned()
+                    .unwrap_or(fallback)
+            }
+        };
+        Ok(options.get(option).cloned().unwrap_or(default))
+    };
+    let mut pool = discovery::Config {
+        verified_probability: float(
+            &read(
+                "select_verified_peer_probability",
+                "select_verif_prob",
+                json!(1.0),
+            )?,
+            "select_verified_peer_probability",
+        )?,
+        maximum_update_lapse: integer(
+            &read("max_update_lapse", "max_update_lapse", json!(10_800_000))?,
+            "max_update_lapse",
+        )?,
+        maximum_rejections: integer(
+            &read("max_rejections", "max_rejections", json!(7))?,
+            "max_rejections",
+        )?,
+        ..Default::default()
+    };
+    let standby = read(
+        "standby_times",
+        "standby_times",
+        json!([5000, 15000, 30000, 60000, 120000, 300000, 600000]),
+    )?;
+    pool.standby_times = standby
+        .as_array()
+        .ok_or(Error::Field("standby_times"))?
+        .iter()
+        .map(|v| integer(v, "standby_times"))
+        .collect::<Result<_, _>>()?;
+    let mut geometry = BTreeSet::new();
+    macro_rules! option {
+        ($name:literal,$field:ident) => {
+            if let Some(value) = options.get($name) {
+                pool.$field = size(value, $name)?;
+                geometry.insert($name);
+            }
+        };
+    }
+    option!("verif_bcount", verified_buckets);
+    option!("verif_bsize", verified_size);
+    option!("verif_group_shard", verified_group_shard);
+    option!("unver_bcount", unverified_buckets);
+    option!("unver_bsize", unverified_size);
+    option!("unver_source_shard", unverified_source_shard);
+    option!("unver_group_shard", unverified_group_shard);
+    option!("unver_max_refs", maximum_references);
+    if let Some(value) = options.get("eviction_skew") {
+        pool.eviction_skew = float(value, "eviction_skew")?;
+        geometry.insert("eviction_skew");
+    }
+    pool.validate().map_err(|_| Error::Range("peer_pool"))?;
+    Ok((pool, geometry))
+}
+
 #[derive(Debug, Clone)]
 pub struct Discovery {
     pool: discovery::Config,
@@ -81,93 +176,10 @@ pub struct Discovery {
 }
 impl Discovery {
     pub fn resolve(resolved: &Resolved<'_>) -> Result<Self, Error> {
-        let options = Options::parse(resolved.raw_application("aecore", "peer_pool"))?;
-        // These native diagnostic entropy controls need a separate explicit
-        // random-source binding; never silently turn them into fresh entropy.
-        for name in ["secret", "seed"] {
-            if options.get(name).is_some() {
-                return Err(Error::Unsupported(name));
-            }
-        }
-        if options
-            .get("disable_strong_random")
-            .is_some_and(|v| v != &json!(false))
-        {
-            return Err(Error::Unsupported("disable_strong_random"));
-        }
-        let read = |name, option, fallback| -> Result<Value, Error> {
-            // Native get_opt eagerly evaluates the user-aware getter, then
-            // lets the raw application constructor option override its result.
-            let default = match resolved.get(&["sync", "peer_pool", name])? {
-                Some(user) => user.clone(),
-                None => {
-                    let expanded = resolved.find(
-                        &[],
-                        &[Strategy::Application {
-                            app: "aecore",
-                            key: "peer_pool",
-                        }],
-                    )?;
-                    Options::parse(expanded.as_ref())?
-                        .get(name)
-                        .cloned()
-                        .unwrap_or(fallback)
-                }
-            };
-            Ok(options.get(option).cloned().unwrap_or(default))
+        let (pool, geometry) = match resolved.captured_peer_pool() {
+            Some(input) => captured::pool(resolved, input)?,
+            None => legacy_pool(resolved)?,
         };
-        let mut pool = discovery::Config {
-            verified_probability: float(
-                &read(
-                    "select_verified_peer_probability",
-                    "select_verif_prob",
-                    json!(1.0),
-                )?,
-                "select_verified_peer_probability",
-            )?,
-            maximum_update_lapse: integer(
-                &read("max_update_lapse", "max_update_lapse", json!(10_800_000))?,
-                "max_update_lapse",
-            )?,
-            maximum_rejections: integer(
-                &read("max_rejections", "max_rejections", json!(7))?,
-                "max_rejections",
-            )?,
-            ..Default::default()
-        };
-        let standby = read(
-            "standby_times",
-            "standby_times",
-            json!([5000, 15000, 30000, 60000, 120000, 300000, 600000]),
-        )?;
-        pool.standby_times = standby
-            .as_array()
-            .ok_or(Error::Field("standby_times"))?
-            .iter()
-            .map(|v| integer(v, "standby_times"))
-            .collect::<Result<_, _>>()?;
-        let mut geometry = BTreeSet::new();
-        macro_rules! option {
-            ($name:literal,$field:ident) => {
-                if let Some(value) = options.get($name) {
-                    pool.$field = size(value, $name)?;
-                    geometry.insert($name);
-                }
-            };
-        }
-        option!("verif_bcount", verified_buckets);
-        option!("verif_bsize", verified_size);
-        option!("verif_group_shard", verified_group_shard);
-        option!("unver_bcount", unverified_buckets);
-        option!("unver_bsize", unverified_size);
-        option!("unver_source_shard", unverified_source_shard);
-        option!("unver_group_shard", unverified_group_shard);
-        option!("unver_max_refs", maximum_references);
-        if let Some(value) = options.get("eviction_skew") {
-            pool.eviction_skew = float(value, "eviction_skew")?;
-            geometry.insert("eviction_skew");
-        }
-        pool.validate().map_err(|_| Error::Range("peer_pool"))?;
         let maximum_gossip = size(
             &resolved.user_or_application(
                 &["sync", "max_gossip"],
