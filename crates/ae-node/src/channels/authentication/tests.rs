@@ -123,7 +123,7 @@ impl Fixture {
             .unwrap();
         Self::from_row(row, creation).await
     }
-    async fn from_row(row: &J, creation: bool) -> Self {
+    fn initial(row: &J) -> Trees {
         let accounts = tree(field(&row["before"], "accounts"));
         let contracts = tree(field(&row["before"], "contracts"));
         let channels = tree(field(&row["before"], "channels"));
@@ -155,6 +155,10 @@ impl Fixture {
                 .as_slice(),
             bytes(field(&row["before"], "root"))
         );
+        trees
+    }
+    async fn from_row(row: &J, creation: bool) -> Self {
+        let trees = Self::initial(row);
         // These are native contract/state fixtures on a synthetic dev genesis,
         // not an historical mainnet state or a GA attach transaction replay.
         let clock = Arc::new(Clock(AtomicU64::new(12344)));

@@ -1,19 +1,27 @@
 use super::*;
 
+mod process;
+
 async fn returning(world: &Established, responder: bool) -> Socket {
     let (role, token) = if responder {
         ("responder", &world.world.b_token)
     } else {
         ("initiator", &world.world.a_token)
     };
+    connect_returning(world.world.address, &world.channel, role, token).await
+}
+async fn connect_returning(
+    address: std::net::SocketAddr,
+    channel: &str,
+    role: &str,
+    token: &str,
+) -> Socket {
     let token = token.replace('+', "%2B").replace('=', "%3D");
     // Both a live reattachment and cached restoration retain the original
     // connection options; these replacement host/port values are unused.
     let query = format!(
-        "protocol=json-rpc&role={role}&host=invalid.invalid&port=1&existing_channel_id={}&existing_fsm_id={token}",
-        world.channel
+        "protocol=json-rpc&role={role}&host=invalid.invalid&port=1&existing_channel_id={channel}&existing_fsm_id={token}"
     );
-    let address = world.world.address;
     let stream = TcpStream::connect(address).await.unwrap();
     tokio_tungstenite::client_async(format!("ws://{address}/channel?{query}"), stream)
         .await

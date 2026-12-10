@@ -1,0 +1,215 @@
+use super::*;
+use std::{
+    fs,
+    path::{Path, PathBuf},
+    process::Command as Process,
+};
+
+mod checkpoint;
+
+const ROOT_ENV: &str = "AE_GA_PROCESS_ROOT";
+const STAGE_ENV: &str = "AE_GA_PROCESS_STAGE";
+const ABI_ENV: &str = "AE_GA_PROCESS_ABI";
+const RETIRED_ENV: &str = "AE_GA_PROCESS_RETIRED";
+
+#[test]
+fn live_aevm_channel_recovers_in_two_successive_new_processes() {
+    run(1, false);
+}
+#[test]
+fn retired_aevm_channel_recovers_in_two_successive_new_processes() {
+    run(1, true);
+}
+#[test]
+fn live_fate_channel_recovers_in_two_successive_new_processes() {
+    run(3, false);
+}
+#[test]
+fn retired_fate_channel_recovers_in_two_successive_new_processes() {
+    run(3, true);
+}
+
+struct Root(PathBuf);
+impl Drop for Root {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+struct Child(std::process::Child);
+impl Drop for Child {
+    fn drop(&mut self) {
+        if self.0.try_wait().ok().flatten().is_none() {
+            let _ = self.0.kill();
+        }
+        let _ = self.0.wait();
+    }
+}
+fn run(abi: u64, retired: bool) {
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    let root = Root(std::env::temp_dir().join(format!(
+        "ae-ga-process-{}-{}",
+        std::process::id(),
+        NEXT.fetch_add(1, Ordering::Relaxed)
+    )));
+    fs::create_dir(&root.0).unwrap();
+    let path = root.0.canonicalize().unwrap();
+    let test = format!(
+        "{}::process_stage",
+        module_path!().split_once("::").unwrap().1
+    );
+    let mut previous: Option<J> = None;
+    for stage in 0..3 {
+        let log_path = path.join(format!("stage-{stage}.log"));
+        let log = fs::File::create(&log_path).unwrap();
+        let mut child = Child(
+            Process::new(std::env::current_exe().unwrap())
+                .args([
+                    &test,
+                    "--exact",
+                    "--ignored",
+                    "--test-threads=1",
+                    "--nocapture",
+                ])
+                .env(ROOT_ENV, &path)
+                .env(STAGE_ENV, stage.to_string())
+                .env(ABI_ENV, abi.to_string())
+                .env(RETIRED_ENV, retired.to_string())
+                .env("TMPDIR", &path)
+                .env("TMP", &path)
+                .env("TEMP", &path)
+                .stdin(std::process::Stdio::null())
+                .stdout(log.try_clone().unwrap())
+                .stderr(log)
+                .spawn()
+                .unwrap(),
+        );
+        let pid = child.0.id();
+        let limit = std::time::Instant::now() + Duration::from_secs(45);
+        let status = loop {
+            assert!(fs::metadata(&log_path).unwrap().len() <= 1024 * 1024);
+            if let Some(status) = child.0.try_wait().unwrap() {
+                break status;
+            }
+            assert!(
+                std::time::Instant::now() < limit,
+                "child stage {stage} timed out"
+            );
+            std::thread::sleep(Duration::from_millis(5));
+        };
+        let log = fs::read_to_string(&log_path).unwrap();
+        assert!(status.success(), "stage {stage}: {log}");
+        assert!(
+            log.contains("test result: ok. 1 passed; 0 failed;"),
+            "{log}"
+        );
+        let saved: J =
+            serde_json::from_slice(&fs::read(path.join(format!("stage-{stage}.json"))).unwrap())
+                .unwrap();
+        assert_eq!(saved["pid"], pid);
+        assert_ne!(pid, std::process::id());
+        assert_eq!(saved["stage"], stage);
+        assert_eq!(saved["abi"], abi);
+        assert_eq!(saved["retired"], retired);
+        assert_eq!(saved["joined"], true);
+        assert!(Path::new(saved["directory"].as_str().unwrap()).starts_with(&path));
+        check_state(
+            &saved["state"],
+            abi,
+            stage + 2,
+            account(&saved["initiator"]),
+        );
+        if let Some(previous) = previous {
+            for field in [
+                "directory",
+                "channel",
+                "chain_status",
+                "record",
+                "pending",
+                "fixture",
+                "initiator",
+                "responder",
+                "clock",
+            ] {
+                assert_eq!(saved[field], previous[field], "{field}");
+            }
+            for field in ["a_token", "b_token", "state"] {
+                assert_ne!(saved[field], previous[field], "{field}");
+            }
+        }
+        println!(
+            "GA process stage {stage}: pid {pid}, signed round {}",
+            stage + 2
+        );
+        previous = Some(saved);
+    }
+    println!(
+        "GA channel recovery: 3 joined processes, 2 disk restorations, abi={abi}, retired={retired}"
+    );
+}
+
+fn raw(value: &J) -> Vec<u8> {
+    hex::decode(value.as_str().unwrap()).unwrap()
+}
+fn account(value: &J) -> AccountPublicKey {
+    AccountPublicKey(raw(value).try_into().unwrap())
+}
+fn transaction(value: &J) -> Signed {
+    Signed::decode(&api::decode_as(ApiType::Transaction, value.as_str().unwrap()).unwrap()).unwrap()
+}
+fn check_state(state: &J, abi: u64, round: u64, initiator: AccountPublicKey) {
+    let signed = transaction(&state["signed_tx"]);
+    assert_eq!(signed.transaction().leaf().nonce(), &round.into());
+    let layers = signed.transaction().layers();
+    assert_eq!(layers.len(), 1);
+    let Wrapper::GaMeta(meta) = layers[0].wrapper() else {
+        panic!("GA state wrapper")
+    };
+    assert_eq!(meta.abi_version, abi.into());
+    assert_eq!(meta.account, initiator);
+    assert_eq!(state["half_signed_tx"], "");
+}
+
+#[tokio::test]
+#[ignore = "child stage invoked only by bounded GA process recovery tests"]
+async fn process_stage() {
+    let root = PathBuf::from(std::env::var_os(ROOT_ENV).expect("parent-owned directory"));
+    let stage: u64 = std::env::var(STAGE_ENV).unwrap().parse().unwrap();
+    let abi: u64 = std::env::var(ABI_ENV).unwrap().parse().unwrap();
+    let retired: bool = std::env::var(RETIRED_ENV).unwrap().parse().unwrap();
+    assert!(stage < 3 && [1, 3].contains(&abi));
+    let mut world = if stage == 0 {
+        Established::new(abi).await
+    } else {
+        let saved: J = serde_json::from_slice(
+            &fs::read(root.join(format!("stage-{}.json", stage - 1))).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(saved["stage"], stage - 1);
+        assert_eq!(saved["abi"], abi);
+        assert_eq!(saved["retired"], retired);
+        checkpoint::restore(&root, &saved, abi).await
+    };
+    let record = world.world.fixture.record();
+    transfer(&mut world, stage + 2).await;
+    let state = world.state().await;
+    assert_eq!(
+        request(&mut world.world.b, "channels.get.offchain_state", json!({})).await["result"],
+        state
+    );
+    check_state(&state, abi, stage + 2, world.initiator);
+    assert_eq!(world.world.fixture.record(), record);
+    let balances = request(&mut world.world.a, "channels.get.balances", json!({"accounts":[
+        api::encode(ApiType::AccountPubkey, &world.initiator.0), api::encode(ApiType::AccountPubkey, &world.responder.0)
+    ]})).await;
+    assert_eq!(balances["result"][0]["balance"], 999 - stage);
+    assert_eq!(balances["result"][1]["balance"], 2001 + stage);
+    if retired {
+        leave(&mut world).await;
+    }
+    let saved = checkpoint::preserve(world, state, abi, stage, retired).await;
+    fs::write(
+        root.join(format!("stage-{stage}.json")),
+        serde_json::to_vec(&saved).unwrap(),
+    )
+    .unwrap();
+}

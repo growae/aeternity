@@ -119,6 +119,7 @@ async fn worker_admission_uses_the_shared_clock_and_does_not_extend_it_on_each_f
 
 pub(crate) struct Node {
     path: PathBuf,
+    retain_directory: bool,
     pub running: Option<runtime::Running>,
     pub handle: runtime::Handle,
     pub key_preparation: ae_sync::chain::pow::preparation::Config<ae_vm_fate::maps::order::Otp26>,
@@ -180,6 +181,13 @@ impl Node {
         node.ready().await;
         node
     }
+    pub async fn reopen(path: PathBuf, trees: Trees, clock: Arc<dyn generator::Clock>) -> Self {
+        assert!(path.join("chain/CURRENT").is_file());
+        assert!(path.join("alloc.json").is_file());
+        let mut node = Self::launch_in(path, trees, clock, None);
+        node.ready().await;
+        node
+    }
     fn launch_with_initial(
         allocations: serde_json::Value,
         trees: Trees,
@@ -199,6 +207,14 @@ impl Node {
             serde_json::to_vec(&allocations).unwrap(),
         )
         .unwrap();
+        Self::launch_in(path, trees, clock, channels)
+    }
+    fn launch_in(
+        path: PathBuf,
+        trees: Trees,
+        clock: Arc<dyn generator::Clock>,
+        channels: Option<serde_json::Value>,
+    ) -> Self {
         let mut value = json!({
             "fork_management":{"network_id":"ae_channel_supervision"},
             "system":{"dev_mode":true,"custom_prefunded_accs_file":"alloc.json"},
@@ -264,6 +280,7 @@ impl Node {
         let handle = running.handle();
         Self {
             path,
+            retain_directory: false,
             running: Some(running),
             handle,
             key_preparation,
@@ -287,11 +304,47 @@ impl Node {
             .unwrap();
         assert!(exit.status().joined);
     }
+    pub async fn preserve<T>(mut self, retained: T) -> PathBuf {
+        let exit = tokio::time::timeout_at(deadline(), self.running.take().unwrap().shutdown())
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(exit.status().joined && exit.status().failure.is_none());
+        let status = self.handle.channels().unwrap();
+        assert!(status.joined && status.socket_cleanup.joined);
+        assert_eq!(
+            (status.admitted, status.websockets, status.jobs.active),
+            (0, 0, 0)
+        );
+        assert_eq!(
+            (
+                status.socket_cleanup.active,
+                status.socket_cleanup.retiring,
+                status.socket_cleanup.workers
+            ),
+            (0, 0, 0)
+        );
+        let database = exit.configured().unwrap().chain().database();
+        assert!(database.is_persistent());
+        let released = Arc::downgrade(database);
+        let path = self.path.clone();
+        self.retain_directory = true;
+        drop(retained);
+        drop(exit);
+        drop(self);
+        assert!(
+            released.upgrade().is_none(),
+            "previous database owner survived shutdown"
+        );
+        path
+    }
 }
 impl Drop for Node {
     fn drop(&mut self) {
         self.handle.request_shutdown();
         self.running.take();
-        let _ = std::fs::remove_dir_all(&self.path);
+        if !self.retain_directory {
+            let _ = std::fs::remove_dir_all(&self.path);
+        }
     }
 }

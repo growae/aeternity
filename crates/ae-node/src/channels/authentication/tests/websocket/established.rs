@@ -84,23 +84,27 @@ impl Established {
     async fn with_timeout(abi: u64, operation_timeout: Duration) -> Self {
         Self::with_policy(abi, operation_timeout, false).await
     }
-    async fn with_policy(abi: u64, operation_timeout: Duration, keep_responder: bool) -> Self {
+    fn native_row(abi: u64) -> J {
         let native: J = serde_json::from_str(include_str!(
             "../../../../../tests/fixtures/erlang_channel_runtime_ga.json"
         ))
         .unwrap();
-        let row = native["cases"]
+        native["cases"]
             .as_array()
             .unwrap()
             .iter()
             .find(|r| r["abi"] == abi)
-            .unwrap();
+            .unwrap()
+            .clone()
+    }
+    async fn with_policy(abi: u64, operation_timeout: Duration, keep_responder: bool) -> Self {
+        let row = Self::native_row(abi);
         let channel = ae_state::channels::Channel::deserialize(
             bytes(&row["channel_key"]).try_into().unwrap(),
             &bytes(&row["channel"]),
         )
         .unwrap();
-        let fixture = Fixture::from_row(row, false).await;
+        let fixture = Fixture::from_row(&row, false).await;
         let mut world = World::with_fixture_policy(
             fixture,
             operation_timeout,
