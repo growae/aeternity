@@ -18,7 +18,9 @@ use tokio::{
 };
 use zeroize::Zeroizing;
 
+mod closing;
 mod driver;
+pub use closing::Closing;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Error {
@@ -342,10 +344,18 @@ impl Session {
     // A peer closing during the drain also completes requested shutdown;
     // individual tickets still distinguish successful writes from unsent data.
     pub async fn shutdown(self) -> Error {
-        self.shutdown_until(Instant::now() + Duration::from_secs(180))
-            .await
+        self.begin_shutdown().join().await
     }
-    pub async fn shutdown_until(mut self, deadline: Instant) -> Error {
+    pub async fn shutdown_until(self, deadline: Instant) -> Error {
+        self.begin_shutdown_until(deadline).join().await
+    }
+    /// Stop admission and retain the driver until its complete shutdown is joined.
+    pub fn begin_shutdown(self) -> Closing {
+        self.begin_shutdown_until(Instant::now() + Duration::from_secs(180))
+    }
+    /// The deadline bounds the transport drain. A shorter wait on the returned
+    /// owner does not change this deadline or discard admitted output.
+    pub fn begin_shutdown_until(self, deadline: Instant) -> Closing {
         self.sender.shared.live.store(false, Ordering::Release);
         self.sender.shared.stop.send_if_modified(|stop| {
             if matches!(stop, Stop::Running) {
@@ -355,11 +365,7 @@ impl Session {
                 false
             }
         });
-        self.task
-            .as_mut()
-            .expect("owned session task")
-            .await
-            .unwrap_or(Error::Aborted)
+        Closing::new(self)
     }
 }
 impl Drop for Session {

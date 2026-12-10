@@ -12,6 +12,7 @@ use tokio::{
     net::TcpSocket,
     time::{timeout, timeout_at},
 };
+mod closing;
 
 const MEMORY: usize = 8 * 1024 * 1024;
 
