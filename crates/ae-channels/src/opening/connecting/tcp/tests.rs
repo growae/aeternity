@@ -192,3 +192,73 @@ async fn configured_tcp_socket_tries_later_resolved_addresses() {
     assert_eq!(socket.peer_addr().unwrap(), ready);
     assert!(socket.nodelay().unwrap());
 }
+
+#[tokio::test]
+async fn native_address_defaults_leave_zero_port_unbound_until_connect() {
+    let property = |key: &str, value| Value::Tuple(vec![Value::atom(key), value]);
+    for ip in [
+        std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST),
+        std::net::IpAddr::V6(std::net::Ipv6Addr::LOCALHOST),
+    ] {
+        for (name, properties, bound_before_connect) in [
+            ("absent", vec![], false),
+            (
+                "zero_port",
+                vec![property("port", Value::integer(0))],
+                false,
+            ),
+            (
+                "undefined_ip",
+                vec![property("ip", Value::atom("undefined"))],
+                false,
+            ),
+            (
+                "undefined_ifaddr_zero_port",
+                vec![
+                    property("ifaddr", Value::atom("undefined")),
+                    property("port", Value::integer(0)),
+                ],
+                false,
+            ),
+            (
+                "explicit_any_zero_port",
+                vec![
+                    property("ip", Value::atom("any")),
+                    property("port", Value::integer(0)),
+                ],
+                true,
+            ),
+            (
+                "explicit_loopback",
+                vec![property("ifaddr", Value::atom("loopback"))],
+                true,
+            ),
+        ] {
+            let listener = TcpListener::bind((ip, 0)).await.unwrap();
+            let address = listener.local_addr().unwrap();
+            let mut tcp = vec![Value::atom(if ip.is_ipv4() { "inet" } else { "inet6" })];
+            tcp.extend(properties);
+            let mut options = Options::for_socket(address, noise::Role::Initiator, &[]);
+            options.noise = Some(Value::List(vec![property("tcp", Value::List(tcp))]));
+            let restored = Options::normalize(&Default::default(), &options.terms()).unwrap();
+            assert_eq!(restored, options);
+            let prepared = socket(address, &restored.outgoing_tcp().unwrap()).unwrap();
+            let before = prepared.local_addr().unwrap();
+            // Observe the real socket before connect: an explicit wildcard
+            // bind has already allocated a port, whereas native open/8 leaves
+            // the default address/zero-port combination unbound.
+            assert_eq!(before.port() != 0, bound_before_connect, "{ip} {name}");
+            let client = tokio::time::timeout_at(deadline(), prepared.connect(address));
+            let server = tokio::time::timeout_at(deadline(), listener.accept());
+            let (client, server) = tokio::join!(client, server);
+            let client = client.unwrap().unwrap();
+            let (_server, observed) = server.unwrap().unwrap();
+            assert_eq!(client.local_addr().unwrap(), observed);
+            assert_eq!(observed.ip(), ip);
+            assert_ne!(observed.port(), 0);
+            if bound_before_connect {
+                assert_eq!(observed.port(), before.port());
+            }
+        }
+    }
+}

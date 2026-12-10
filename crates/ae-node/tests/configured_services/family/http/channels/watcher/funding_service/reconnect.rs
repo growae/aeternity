@@ -30,6 +30,7 @@ pub(super) enum Case {
     CachedPrologue,
     CachedTimeout,
     CachedBinding,
+    CachedDefaultBinding,
     Stopped,
     Gap,
     BadAck,
@@ -109,12 +110,15 @@ pub(super) async fn run(
             .await
             .unwrap();
     }
-    let source_binding = if matches!(case, Case::CachedBinding) {
+    let source_binding = if matches!(case, Case::CachedBinding | Case::CachedDefaultBinding) {
         Some(tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap())
     } else {
         None
     };
-    if matches!(case, Case::CachedTimeout | Case::CachedBinding) {
+    if matches!(
+        case,
+        Case::CachedTimeout | Case::CachedBinding | Case::CachedDefaultBinding
+    ) {
         use ae_channels::options::{Cached, Value, term_map};
         let fetched = a.channel.cache().fetch(deadline()).await.unwrap();
         let mut saved = Cached::from_cache(&fetched.options).unwrap();
@@ -122,22 +126,26 @@ pub(super) async fn run(
             panic!()
         };
         if let Some(source) = &source_binding {
-            properties.push(Value::Tuple(vec![
-                Value::atom("tcp"),
-                Value::List(vec![
-                    Value::atom("inet"),
-                    Value::atom("inet6"),
-                    Value::atom("local"),
-                    Value::Tuple(vec![Value::atom("tcp_module"), Value::atom("undefined")]),
-                    Value::Tuple(vec![Value::atom("ifaddr"), Value::atom("undefined")]),
-                    Value::Tuple(vec![Value::atom("ip"), Value::atom("loopback")]),
-                    Value::Tuple(vec![Value::atom("port"), Value::integer(-1)]),
-                    Value::Tuple(vec![
-                        Value::atom("port"),
-                        Value::integer(source.local_addr().unwrap().port()),
-                    ]),
+            let mut tcp = vec![
+                Value::atom("inet"),
+                Value::atom("inet6"),
+                Value::atom("local"),
+                Value::Tuple(vec![Value::atom("tcp_module"), Value::atom("undefined")]),
+                Value::Tuple(vec![Value::atom("ifaddr"), Value::atom("undefined")]),
+                Value::Tuple(vec![Value::atom("ip"), Value::atom("loopback")]),
+                Value::Tuple(vec![Value::atom("port"), Value::integer(-1)]),
+                Value::Tuple(vec![
+                    Value::atom("port"),
+                    Value::integer(source.local_addr().unwrap().port()),
                 ]),
-            ]));
+            ];
+            if matches!(case, Case::CachedDefaultBinding) {
+                tcp.push(Value::Tuple(vec![
+                    Value::atom("ip"),
+                    Value::atom("undefined"),
+                ]));
+            }
+            properties.push(Value::Tuple(vec![Value::atom("tcp"), Value::List(tcp)]));
         } else {
             properties.extend([
                 Value::Tuple(vec![Value::atom("timeout"), Value::integer(40)]),
@@ -179,7 +187,16 @@ pub(super) async fn run(
     let raw = a.restored.state.latest_signed().unwrap().1.encode();
     let before = a.restored.state.serialize(Default::default()).unwrap();
     if let Some(blocker) = source_binding {
-        bound::run(handle, network, binding, (a, b, ac, bc), old, blocker).await;
+        bound::run(
+            handle,
+            network,
+            binding,
+            (a, b, ac, bc),
+            old,
+            blocker,
+            matches!(case, Case::CachedDefaultBinding),
+        )
+        .await;
         return;
     }
     if matches!(

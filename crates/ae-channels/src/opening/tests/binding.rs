@@ -14,7 +14,18 @@ fn cases() -> Vec<J> {
     .unwrap();
     let overrides = precedence["cases"].as_array().unwrap();
     assert_eq!(overrides.len(), 14);
-    cases.iter().chain(overrides).cloned().collect()
+    let defaults: J = serde_json::from_str(include_str!(
+        "../../../tests/fixtures/erlang_channel_tcp_binding_defaults.json"
+    ))
+    .unwrap();
+    let defaults = defaults["cases"].as_array().unwrap();
+    assert_eq!(defaults.len(), 7);
+    cases
+        .iter()
+        .chain(overrides)
+        .chain(defaults)
+        .cloned()
+        .collect()
 }
 fn ports(value: &mut Value, source: u16, peer: u16) {
     match value {

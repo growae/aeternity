@@ -1,0 +1,62 @@
+// aesc_session_noise:pp_msg/1 at aeternity fa2a6d7.
+// Copyright (c) Aeternity developers. ISC notice: repository LICENSE.
+use crate::options::Value;
+use std::collections::BTreeMap;
+
+/// Shorten the native session's hash fields in an owned display value.
+/// This is a display transformation, not a wire or cached-option encoding.
+pub fn message(mut value: Value) -> Value {
+    match &mut value {
+        Value::Map(fields) => shorten_fields(fields),
+        Value::Tuple(fields) => match fields.as_mut_slice() {
+            [Value::Atom(_), Value::Map(fields)]
+            | [Value::Atom(_), Value::Atom(_), Value::Map(fields)] => shorten_fields(fields),
+            _ => {}
+        },
+        _ => {}
+    }
+    value
+}
+
+fn shorten_fields(fields: &mut BTreeMap<Value, Value>) {
+    for (key, value) in fields {
+        match key {
+            Value::Atom(name)
+                if matches!(
+                    name.as_str(),
+                    "chain_hash"
+                        | "initiator"
+                        | "responder"
+                        | "temporary_channel_id"
+                        | "block_hash"
+                        | "channel_id"
+                ) =>
+            {
+                shorten(value);
+            }
+            Value::Atom(name) if name == "data" => {
+                if let Value::Map(data) = value
+                    && let Some(tx) = data.get_mut(&Value::atom("tx"))
+                {
+                    shorten(tx);
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+fn shorten(value: &mut Value) {
+    if let Value::Binary(bytes) = value
+        && bytes.len() > 12
+    {
+        let mut tail = [0; 5];
+        tail.copy_from_slice(&bytes[bytes.len() - 5..]);
+        bytes.truncate(5);
+        bytes.extend_from_slice(&[0; 4]);
+        bytes.extend_from_slice(&tail);
+    }
+}
+
+#[cfg(test)]
+mod tests;

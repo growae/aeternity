@@ -51,7 +51,9 @@ impl Binding {
         if !self.accepts(peer) {
             return Err(Error::Malformed);
         }
-        if self.address.is_none() && self.port.is_none() {
+        // inet:open leaves an absent/default address unbound when the source
+        // port is zero, allowing connect to choose the originating endpoint.
+        if self.address.is_none() && self.port.unwrap_or(0) == 0 {
             return Ok(None);
         }
         let ip = match (self.address.unwrap_or(Address::Any), peer.is_ipv4()) {
@@ -122,7 +124,10 @@ impl<'a> Builder<'a> {
     pub(super) fn finish(mut self) -> Result<Binding, Error> {
         // con_opt retains raw scalar bindings until all overrides have been
         // applied. Only the effective address and port reach the socket.
-        self.binding.address = self.address.map(address).transpose()?;
+        self.binding.address = match self.address {
+            Some(Value::Atom(name)) if name == "undefined" => None,
+            value => value.map(address).transpose()?,
+        };
         self.binding.port = self
             .port
             .map(|value| number(value)?.try_into().map_err(|_| Error::Malformed))
