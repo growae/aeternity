@@ -104,10 +104,26 @@ impl World {
         Self::with_fixture_policy(fixture, operation_timeout, participants, false).await
     }
     async fn with_fixture_policy(
+        fixture: Fixture,
+        operation_timeout: Duration,
+        participants: (ae_types::AccountPublicKey, ae_types::AccountPublicKey),
+        keep_responder: bool,
+    ) -> Self {
+        Self::with_fixture_amounts(
+            fixture,
+            operation_timeout,
+            participants,
+            keep_responder,
+            [1000, 2000],
+        )
+        .await
+    }
+    async fn with_fixture_amounts(
         mut fixture: Fixture,
         operation_timeout: Duration,
         (initiator, responder): (ae_types::AccountPublicKey, ae_types::AccountPublicKey),
         keep_responder: bool,
+        [initiator_amount, responder_amount]: [u64; 2],
     ) -> Self {
         let address = fixture
             .node
@@ -131,7 +147,7 @@ impl World {
         let query = |role| {
             let keep = role == "responder" && keep_responder;
             format!(
-                "protocol=json-rpc&role={role}&host=127.0.0.1&port={port}&initiator_id={}&responder_id={}&initiator_amount=1000&responder_amount=2000&channel_reserve=1&push_amount=0&lock_period=5&minimum_depth_strategy=plain&minimum_depth=1&keep_running={keep}&fee=100000000000000&log_keep=64",
+                "protocol=json-rpc&role={role}&host=127.0.0.1&port={port}&initiator_id={}&responder_id={}&initiator_amount={initiator_amount}&responder_amount={responder_amount}&channel_reserve=1&push_amount=0&lock_period=5&minimum_depth_strategy=plain&minimum_depth=1&keep_running={keep}&fee=100000000000000&log_keep=64",
                 api::encode(ApiType::AccountPubkey, &initiator.0),
                 api::encode(ApiType::AccountPubkey, &responder.0)
             )

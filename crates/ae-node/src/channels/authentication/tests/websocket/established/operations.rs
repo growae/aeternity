@@ -1,0 +1,326 @@
+use super::*;
+use ae_state::calls::{ReturnType, ga_call_id};
+use ae_tx::{TransactionLeaf, channels::Operation};
+use ae_types::Unsigned;
+
+const AMOUNTS: [u64; 2] = [1_000_000_000_000_000, 2_000_000_000_000_000];
+const FEE: u64 = 100_000_000_000_000;
+
+fn socket(world: &mut Established, initiator: bool) -> &mut Socket {
+    if initiator {
+        &mut world.world.a
+    } else {
+        &mut world.world.b
+    }
+}
+
+fn amount(value: &Unsigned) -> u128 {
+    let bytes = value.as_bytes();
+    assert!(bytes.len() <= 16);
+    let mut word = [0; 16];
+    word[16 - bytes.len()..].copy_from_slice(bytes);
+    u128::from_be_bytes(word)
+}
+
+struct Ledger {
+    balances: [u128; 2],
+    nonces: [Unsigned; 2],
+    charges: [u128; 2],
+    channel: Option<ae_state::channels::Channel>,
+    root: Hash256,
+}
+
+fn ledger(world: &Established, signed: Option<&Signed>) -> Ledger {
+    let database = world.world.fixture.database();
+    let view = database.view().unwrap();
+    let top = world.world.fixture.top();
+    let trees = view.trees(top, Default::default()).unwrap();
+    let peers = [world.initiator, world.responder];
+    let accounts = peers.map(|account| trees.accounts.lookup(account).unwrap().unwrap());
+    let mut charges = [0; 2];
+    if let Some(signed) = signed {
+        assert_eq!(view.location(signed.hash()).unwrap(), Some(top));
+        assert_eq!(signed.transaction().layers().len(), 2);
+        assert!(signed.signatures().is_empty());
+        for layer in signed.transaction().layers() {
+            let Wrapper::GaMeta(meta) = layer.wrapper() else {
+                panic!("GA wrapper")
+            };
+            let index = peers
+                .iter()
+                .position(|account| *account == meta.account)
+                .unwrap();
+            assert_eq!(charges[index], 0);
+            assert!(layer.inner_signatures().is_empty());
+            let auth = accounts[index].authorization().unwrap();
+            let id = ga_call_id(meta.auth_id().0, auth.contract.value).0;
+            let call = trees.calls.lookup(&meta.account.0, id).unwrap().unwrap();
+            assert_eq!(call.return_type, ReturnType::Ok);
+            assert_eq!(call.caller.value, meta.account.0);
+            assert_eq!(call.contract, auth.contract.value);
+            assert_eq!(call.gas_price, meta.gas_price);
+            assert!(amount(&call.gas_used) > 0);
+            charges[index] = amount(&meta.fee) + amount(&call.gas_used) * amount(&call.gas_price);
+        }
+        assert!(charges.into_iter().all(|charge| charge > 0));
+    }
+    Ledger {
+        balances: accounts.each_ref().map(|a| amount(a.balance())),
+        nonces: accounts.each_ref().map(|a| a.nonce().clone()),
+        charges,
+        channel: trees
+            .channels
+            .lookup(
+                api::decode_as(ApiType::Channel, &world.channel)
+                    .unwrap()
+                    .try_into()
+                    .unwrap(),
+            )
+            .unwrap(),
+        root: trees.roots().hash(),
+    }
+}
+
+async fn notice(socket: &mut Socket, name: &str) {
+    loop {
+        let report = event(socket, "channels.info").await;
+        if report["params"]["data"]["event"] == name {
+            return;
+        }
+    }
+}
+
+async fn mine(world: &Established, kind: Kind) {
+    world
+        .world
+        .fixture
+        .clock
+        .0
+        .fetch_add(10_000, Ordering::Release);
+    world.world.fixture.mine(kind).await;
+}
+
+async fn sign(world: &mut Established, initiator: bool, kind: &str) -> Signed {
+    let (tag, ack) = match kind {
+        "deposit" => ("deposit_tx", "deposit_ack"),
+        "withdraw" => ("withdraw_tx", "withdraw_ack"),
+        "shutdown" => ("shutdown_sign", "shutdown_sign_ack"),
+        _ => unreachable!(),
+    };
+    let first_account = if initiator {
+        world.initiator
+    } else {
+        world.responder
+    };
+    let report = event(socket(world, initiator), &format!("channels.sign.{tag}")).await;
+    let first = dual::signed(&world.world, &signed_report(&report), first_account, false);
+    assert_eq!(first.transaction().leaf().nonce(), &0.into());
+    assert_eq!(first.transaction().leaf().fee(), &FEE.into());
+    signature(socket(world, initiator), &format!("channels.{tag}"), &first).await;
+    let report = event(socket(world, !initiator), &format!("channels.sign.{ack}")).await;
+    let complete = dual::signed(&world.world, &signed_report(&report), first_account, true);
+    signature(
+        socket(world, !initiator),
+        &format!("channels.{ack}"),
+        &complete,
+    )
+    .await;
+    complete
+}
+
+async fn balances(world: &mut Established, expected: [u64; 2]) {
+    let accounts =
+        [world.initiator, world.responder].map(|a| api::encode(ApiType::AccountPubkey, &a.0));
+    for socket in [&mut world.world.a, &mut world.world.b] {
+        let reply = request(
+            socket,
+            "channels.get.balances",
+            json!({"accounts":accounts}),
+        )
+        .await;
+        for (index, balance) in expected.into_iter().enumerate() {
+            assert_eq!(reply["result"][index]["balance"], balance);
+        }
+    }
+}
+
+async fn adjust(
+    world: &mut Established,
+    initiator: bool,
+    kind: &str,
+    delta: u64,
+    round: u64,
+    expected: [u64; 2],
+) {
+    let before = ledger(world, None);
+    assert_eq!(
+        request(
+            socket(world, initiator),
+            &format!("channels.{kind}"),
+            json!({"amount":delta,"fee":FEE})
+        )
+        .await["result"],
+        "ok"
+    );
+    let signed = sign(world, initiator, kind).await;
+    let TransactionLeaf::Channel(tx) = signed.transaction().leaf() else {
+        panic!("channel transaction")
+    };
+    let (owner, state_hash) = match tx.operation() {
+        Operation::Deposit {
+            from,
+            amount,
+            round: actual,
+            state_hash,
+            ..
+        } if kind == "deposit" => {
+            assert_eq!(amount, &delta.into());
+            assert_eq!(actual, &round.into());
+            (*from, state_hash)
+        }
+        Operation::Withdraw {
+            to,
+            amount,
+            round: actual,
+            state_hash,
+            ..
+        } if kind == "withdraw" => {
+            assert_eq!(amount, &delta.into());
+            assert_eq!(actual, &round.into());
+            (*to, state_hash)
+        }
+        other => panic!("unexpected adjustment {other:?}"),
+    };
+    assert_eq!(
+        owner,
+        if initiator {
+            world.initiator
+        } else {
+            world.responder
+        }
+    );
+    for socket in [&mut world.world.a, &mut world.world.b] {
+        let report = event(socket, "channels.on_chain_tx").await;
+        assert_eq!(
+            report["params"]["data"]["tx"],
+            api::encode(ApiType::Transaction, &signed.encode())
+        );
+    }
+    mine(world, Kind::Micro).await;
+    for socket in [&mut world.world.a, &mut world.world.b] {
+        assert_eq!(
+            event(socket, "channels.on_chain_tx").await["params"]["data"]["info"],
+            "channel_changed"
+        );
+    }
+    let after = ledger(world, Some(&signed));
+    assert_ne!(after.root, before.root);
+    assert_eq!(after.nonces, before.nonces);
+    let channel = after.channel.as_ref().unwrap();
+    assert_eq!(channel.round, round.into());
+    assert_eq!(channel.channel_amount, (expected[0] + expected[1]).into());
+    assert_eq!(&channel.state_hash, state_hash);
+    for index in 0..2 {
+        let mut balance = before.balances[index] - after.charges[index];
+        if (index == 0) == initiator {
+            balance -= u128::from(FEE);
+            if kind == "deposit" {
+                balance -= u128::from(delta);
+            } else {
+                balance += u128::from(delta);
+            }
+        }
+        assert_eq!(after.balances[index], balance);
+    }
+    mine(world, Kind::Key).await;
+    for socket in [&mut world.world.a, &mut world.world.b] {
+        notice(socket, &format!("own_{kind}_locked")).await;
+        notice(socket, &format!("{kind}_locked")).await;
+    }
+    world.settled(&signed).await;
+    balances(world, expected).await;
+}
+
+async fn run(abi: u64, responder_abi: u64) {
+    let row = Established::row_for_pair(abi, responder_abi, true);
+    let mut world = Established::with_amounts(row, Duration::from_secs(10), false, AMOUNTS).await;
+    balances(&mut world, AMOUNTS).await;
+    let mut expected = AMOUNTS;
+    for (initiator, kind, delta, round) in [
+        (true, "deposit", 17, 2),
+        (false, "deposit", 19, 3),
+        (true, "withdraw", 5, 4),
+        (false, "withdraw", 7, 5),
+    ] {
+        let index = usize::from(!initiator);
+        if kind == "deposit" {
+            expected[index] += delta;
+        } else {
+            expected[index] -= delta;
+        }
+        adjust(&mut world, initiator, kind, delta, round, expected).await;
+    }
+    let before = ledger(&world, None);
+    assert_eq!(
+        request(&mut world.world.a, "channels.shutdown", json!({"fee":FEE})).await["result"],
+        "ok"
+    );
+    let signed = sign(&mut world, true, "shutdown").await;
+    let TransactionLeaf::Channel(tx) = signed.transaction().leaf() else {
+        panic!("channel transaction")
+    };
+    let Operation::CloseMutual {
+        initiator_amount,
+        responder_amount,
+        ..
+    } = tx.operation()
+    else {
+        panic!("mutual close")
+    };
+    let payouts = [amount(initiator_amount), amount(responder_amount)];
+    assert_eq!(
+        payouts,
+        expected.map(|balance| u128::from(balance - FEE / 2))
+    );
+    for socket in [&mut world.world.a, &mut world.world.b] {
+        let report = event(socket, "channels.on_chain_tx").await;
+        assert_eq!(report["params"]["data"]["info"], "close_mutual");
+        notice(socket, "closing").await;
+    }
+    mine(&world, Kind::Micro).await;
+    for socket in [&mut world.world.a, &mut world.world.b] {
+        assert_eq!(
+            event(socket, "channels.on_chain_tx").await["params"]["data"]["info"],
+            "channel_closed"
+        );
+    }
+    let after = ledger(&world, Some(&signed));
+    assert!(after.channel.is_none());
+    assert_eq!(after.nonces, before.nonces);
+    for (index, payout) in payouts.into_iter().enumerate() {
+        assert_eq!(
+            after.balances[index],
+            before.balances[index] + payout - after.charges[index]
+        );
+    }
+    mine(&world, Kind::Key).await;
+    for socket in [&mut world.world.a, &mut world.world.b] {
+        notice(socket, "closed_confirmed").await;
+        closed(socket).await;
+    }
+    world.stop().await;
+}
+
+#[tokio::test]
+async fn dual_ga_channels_deposit_withdraw_from_both_roles_and_close_with_exact_payouts() {
+    for abi in [1, 3] {
+        run(abi, abi).await;
+    }
+}
+
+#[tokio::test]
+async fn mixed_ga_channels_deposit_withdraw_from_both_roles_and_close_with_exact_payouts() {
+    for (abi, responder) in [(1, 3), (3, 1)] {
+        run(abi, responder).await;
+    }
+}

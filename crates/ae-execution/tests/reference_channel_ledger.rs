@@ -528,3 +528,6 @@ mod hc_votes;
 mod recovery;
 #[path = "channels/session_state.rs"]
 mod session_state;
+
+#[path = "channels/ga_operations.rs"]
+mod ga_operations;

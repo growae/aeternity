@@ -6,6 +6,7 @@ use ae_types::AccountPublicKey;
 mod dual;
 mod faults;
 mod mixed;
+mod operations;
 mod recovery;
 
 struct Established {
@@ -121,17 +122,26 @@ impl Established {
         .await
     }
     async fn with_row(row: J, operation_timeout: Duration, keep_responder: bool) -> Self {
+        Self::with_amounts(row, operation_timeout, keep_responder, [1000, 2000]).await
+    }
+    async fn with_amounts(
+        row: J,
+        operation_timeout: Duration,
+        keep_responder: bool,
+        amounts: [u64; 2],
+    ) -> Self {
         let channel = ae_state::channels::Channel::deserialize(
             bytes(&row["channel_key"]).try_into().unwrap(),
             &bytes(&row["channel"]),
         )
         .unwrap();
         let fixture = Fixture::from_row(&row, false).await;
-        let mut world = World::with_fixture_policy(
+        let mut world = World::with_fixture_amounts(
             fixture,
             operation_timeout,
             (channel.initiator, channel.responder),
             keep_responder,
+            amounts,
         )
         .await;
         let inner = Transaction::new(world.pending.transaction().leaf().clone());

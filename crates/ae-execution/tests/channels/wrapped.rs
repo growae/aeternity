@@ -77,10 +77,19 @@ pub(super) fn execute<A: ae_trie::NodeWriter + Clone, C: ae_trie::NodeWriter + C
     c: &Context,
     signature_limits: SignatureLimits,
 ) -> Result<Receipt, Error<A, C>> {
+    execute_profile(s, t, c, signature_limits, &WRAPPED["profile"])
+}
+pub(super) fn execute_profile<A: ae_trie::NodeWriter + Clone, C: ae_trie::NodeWriter + Clone>(
+    s: &SignedTransaction<Transaction>,
+    t: &mut Trees<A, C>,
+    c: &Context,
+    signature_limits: SignatureLimits,
+    profile: &J,
+) -> Result<Receipt, Error<A, C>> {
     let network = NetworkProfile::mainnet();
     let vm = vm();
     let env = environment();
-    let order = otp_order::profile(&WRAPPED["profile"]);
+    let order = otp_order::profile(profile);
     let overrides = Overrides::default();
     let f = fate::Config {
         control: None,
