@@ -20,6 +20,7 @@ mod fate3_token_sequence;
 mod iris_map_listing;
 mod iris_transition;
 mod memory;
+mod name_auction_lifecycle;
 mod oracle_expiry_refund;
 pub(crate) struct Temp(pub(crate) PathBuf);
 impl Temp {
