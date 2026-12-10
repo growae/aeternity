@@ -20,6 +20,7 @@ impl From<watch::Error> for Error {
 }
 impl runtime::Handle {
     // An explicit history-fallback audit, not a continuously scheduled watcher.
+    // Absent channels include a retained closing effect when one can be proven.
     pub async fn channel_change_observation(
         &self,
         channel: [u8; 32],

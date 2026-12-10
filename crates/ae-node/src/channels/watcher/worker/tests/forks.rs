@@ -7,6 +7,7 @@ use ae_tx::{
     CanonicalTransaction, ChannelTransaction, SignedTransaction, Transaction, TransactionLeaf,
     channels::{CreateDelegates, Operation},
 };
+mod closed;
 mod durable;
 
 type Signed = Arc<SignedTransaction<Transaction>>;

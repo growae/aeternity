@@ -1,4 +1,4 @@
-use super::{Latest, Previous, Status};
+use super::{Closed, Latest, Previous, Status, closure};
 use crate::{
     channel::{self, closing, history},
     repository::{self as repo, Read, View, point},
@@ -54,11 +54,15 @@ pub struct Observation {
     pub tip: Hash256,
     pub height: u64,
     pub status: Option<Status>,
+    // An absent channel can have a proven closing effect on this ancestry.
+    // None also covers legacy records without durable execution evidence.
+    pub closed: Option<Closed<()>>,
 }
 
 // Chronological audit without cached events. New microblocks retain actual
 // executed channel effects; older records use native GA/paying-for fallback
-// classification. This read does not replace event replay.
+// classification. Absent channels report a closing transaction only when its
+// committed effect was retained. This read does not replace event replay.
 pub fn read<S: Read>(
     view: &View<S>,
     channel: [u8; 32],
@@ -108,10 +112,33 @@ pub fn read<S: Read>(
             Some(status)
         }
     };
+    let closed = if status.is_none() {
+        let closed = closure::latest_at(
+            &view,
+            observed.tip,
+            channel,
+            history::Limits {
+                reads: limits.state.reads,
+                blocks: limits.blocks,
+                transactions: limits.transactions,
+                results: 1,
+            },
+        )?;
+        if let Some(closed) = &closed
+            && (view.location(closed.fields.transaction_hash)? != Some(closed.fields.block)
+                || !view.is_canonical(closed.fields.block)?)
+        {
+            return Err(repo::Error::Corrupt("channel report transaction location").into());
+        }
+        closed
+    } else {
+        None
+    };
     Ok(Observation {
         revision: observed.revision,
         tip: observed.tip,
         height: observed.height,
         status,
+        closed,
     })
 }

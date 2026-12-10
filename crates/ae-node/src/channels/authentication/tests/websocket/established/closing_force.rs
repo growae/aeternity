@@ -66,7 +66,31 @@ pub(super) async fn finish(world: &mut Established, row: &J, settle: &Signed) {
         locked_before.add(&row["locked_amount"].as_u64().unwrap().into())
     );
     reports(world, "channel_closed", settle).await;
+    let closing_block = world.world.fixture.top();
     key(world).await;
+    let channel = ae_execution::channels::channel_key(settle).unwrap();
+    let observation = world
+        .world
+        .fixture
+        .node
+        .handle
+        .channel_change_observation(
+            channel,
+            ae_chain::channel::report::Previous::Unknown,
+            Default::default(),
+            deadline(),
+        )
+        .await
+        .unwrap();
+    assert!(observation.status.is_none());
+    let closing_report = observation.closed.unwrap();
+    assert_eq!(
+        closing_report.fields.transaction_type,
+        ae_tx::TransactionKind::ChannelSettle
+    );
+    assert_eq!(closing_report.fields.block, closing_block);
+    assert_eq!(closing_report.fields.height, 10.into());
+    assert_eq!(closing_report.transaction.encode(), settle.encode());
     for owner in [1, 2] {
         info(world, owner, "closed_confirmed").await;
         closed(socket(world, owner)).await;

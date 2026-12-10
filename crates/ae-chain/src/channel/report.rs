@@ -5,6 +5,7 @@ use ae_tx::{SignedTransaction, Transaction, TransactionKind};
 use ae_types::{Hash256, Unsigned};
 use std::sync::Arc;
 
+mod closure;
 pub mod observation;
 pub mod replay;
 

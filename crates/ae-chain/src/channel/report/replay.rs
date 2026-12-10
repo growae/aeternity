@@ -1,6 +1,6 @@
 // Historical committed-event resolution for aesc_chain_watcher, aeternity fa2a6d7.
 // Copyright (c) Aeternity developers. ISC: repository LICENSE.
-use super::{self as report};
+use super::{self as report, closure};
 use crate::{
     channel::{
         self,
@@ -196,38 +196,39 @@ pub fn query<S: Read>(
     } else {
         let mut total = 0usize;
         for event in events {
-            if !matches!(
-                event.kind,
-                TransactionKind::ChannelCloseMutual | TransactionKind::ChannelSettle
-            ) {
+            let Some(report) = closure::from_event(&view, event, top.hash, top.height.into())?
+            else {
                 continue;
-            }
-            let transaction = Arc::new(
-                view.transaction(event.transaction)?
-                    .ok_or(Error::MissingLatest)?,
-            );
-            let bytes = credit(transaction.encode().len())?;
+            };
+            let bytes = credit(report.transaction.encode().len())?;
             total = total
                 .checked_add(bytes)
                 .filter(|n| *n <= CALLBACK_BYTES)
                 .ok_or(Error::Capacity)?;
-            notifications.push((
-                Notification::Closed {
-                    channel,
-                    report: report::Closed {
-                        extra: None,
-                        closed_at: None,
-                        transaction,
-                        fields: report::ClosedFields {
-                            transaction_type: event.kind,
-                            transaction_hash: event.transaction,
-                            block: top.hash,
-                            height: top.height.into(),
-                        },
-                    },
+            notifications.push((Notification::Closed { channel, report }, bytes));
+        }
+        if notifications.is_empty()
+            && let Some(report) = closure::latest_at(
+                &view,
+                top.hash,
+                channel,
+                history::Limits {
+                    reads: limits.reads,
+                    ..Default::default()
                 },
-                bytes,
-            ));
+            )
+            .map_err(Error::History)?
+        {
+            let bytes = credit(report.transaction.encode().len())?;
+            index
+                .record(
+                    channel,
+                    report.fields.height.clone(),
+                    report.fields.block,
+                    &[report.fields.transaction_hash],
+                )
+                .map_err(Error::Index)?;
+            notifications.push((Notification::Closed { channel, report }, bytes));
         }
     }
     Ok(Resolved {
