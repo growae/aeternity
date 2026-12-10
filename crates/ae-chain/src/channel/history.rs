@@ -9,6 +9,8 @@ use ae_tx::{TransactionLeaf, Wrapper, channels::Operation};
 use ae_types::Hash256;
 
 pub mod index;
+mod latest;
+pub use latest::{LatestCursor, LatestPage};
 
 #[derive(Debug, Clone, Copy)]
 pub enum Stop {

@@ -178,10 +178,27 @@ impl Worker {
                     .copied()
                     .collect();
                 let revision = payload.change().revision;
-                let mut resolved = read::job(&self.parent, &self.importer, 64 << 20, move |view| {
-                    read::query(view, revision, top, channel, index, relevant)
-                })
+                let slot = &self.clients[&key.client];
+                let sender = slot.sender.clone();
+                let active = slot.subscriptions[&channel].active.clone();
+                let resolved = read::resolve(
+                    &self.parent,
+                    &self.importer,
+                    read::Request {
+                        revision,
+                        top,
+                        channel,
+                        index,
+                        events: relevant,
+                    },
+                    move || active.load(Ordering::Acquire) && !sender.is_closed(),
+                )
                 .await?;
+                let Some(mut resolved) = resolved else {
+                    self.cleanup();
+                    pass.advance();
+                    continue;
+                };
                 self.index = std::mem::take(&mut resolved.index);
                 self.cleanup();
                 if !self.alive(key) {

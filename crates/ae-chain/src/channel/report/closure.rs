@@ -52,6 +52,14 @@ pub(super) fn latest_at<S: Read>(
     let Some(latest) = history::latest_at(view, tip, channel, None, limits)? else {
         return Ok(None);
     };
+    from_latest(view, channel, latest).map_err(Into::into)
+}
+
+pub(super) fn from_latest<S: Read>(
+    view: &View<S>,
+    channel: [u8; 32],
+    latest: history::index::Latest,
+) -> Result<Option<Closed<()>>, repo::Error> {
     // Legacy classification alone cannot establish whether a GA inner close
     // succeeded. Do not turn an accepted envelope into a closure assertion.
     let Some(events) = view.channel_events(latest.entry.block)? else {
@@ -61,5 +69,5 @@ pub(super) fn latest_at<S: Read>(
         .into_iter()
         .find(|event| event.channel == channel && event.transaction == latest.entry.transaction)
         .ok_or(repo::Error::Corrupt("channel closing history binding"))?;
-    from_event(view, event, latest.entry.block, latest.height).map_err(Into::into)
+    from_event(view, event, latest.entry.block, latest.height)
 }

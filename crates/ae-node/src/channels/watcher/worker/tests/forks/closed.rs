@@ -2,7 +2,7 @@ use super::*;
 use ae_chain::channel::{history, report};
 use ae_tx::{PayingFor, TransactionKind, Wrapper};
 
-fn closing(fixture: &Fixture, channel: [u8; 32], nonce: u64, paid: bool) -> Signed {
+pub(super) fn closing(fixture: &Fixture, channel: [u8; 32], nonce: u64, paid: bool) -> Signed {
     let operation = Operation::CloseMutual {
         channel,
         from: ae_types::Id::new(ae_types::IdTag::Account, fixture.payer.public_key().0),

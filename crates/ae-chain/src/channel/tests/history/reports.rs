@@ -5,6 +5,7 @@ use crate::channel::report::{
 };
 use serde_json::json;
 
+mod paged;
 mod recovery;
 
 fn prepared(channel: [u8; 32]) -> (Memory, Hash256, Hash256) {
@@ -153,7 +154,22 @@ fn committed_channel_events_report_the_new_microblock_in_both_hash_orders() {
             top.height,
             view.require_header(older_block).unwrap().common().height
         );
-        let audit = replay::query(&view, 6, top, channel, Index::default(), vec![]).unwrap();
+        let mut index = Index::default();
+        // The cache can retain an older same-height event whose hash sorts
+        // after the observed block. Runtime audits need only the latest entry
+        // on this ancestry, not reconstruction of every older cache row.
+        let older = query::latest_at(&view, older_block, channel, None, Default::default())
+            .unwrap()
+            .unwrap();
+        index
+            .record(
+                channel,
+                older.height,
+                older_block,
+                &[older.entry.transaction],
+            )
+            .unwrap();
+        let audit = replay::query(&view, 6, top, channel, index, vec![]).unwrap();
         let selected = audit.status.unwrap().latest.unwrap();
         assert_eq!(selected.block, current);
         assert_eq!(selected.transaction.as_ref(), &signed);
