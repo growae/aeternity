@@ -246,6 +246,7 @@ name = "ae-protocol"
 version = "0.1.0"
 dependencies = [
  "ae-types",
+ "num-bigint",
 ]
 
 [[package]]

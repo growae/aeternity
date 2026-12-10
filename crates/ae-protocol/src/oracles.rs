@@ -25,12 +25,8 @@ impl Ttl {
 pub const STATE_GAS_PART: u64 = 32_000;
 pub const STATE_GAS_WHOLE: u64 = 175_200;
 pub fn state_gas(delta: &Unsigned) -> Unsigned {
-    delta
-        .mul_u64(STATE_GAS_PART)
-        .add(&(STATE_GAS_WHOLE - 1).into())
-        .div_rem_u64(STATE_GAS_WHOLE)
+    crate::gas::state_gas(&STATE_GAS_PART.into(), &STATE_GAS_WHOLE.into(), delta)
         .expect("nonzero denominator")
-        .0
 }
 pub fn abi_available(abi: &Unsigned, protocol: Protocol) -> bool {
     match abi.to_u64() {
