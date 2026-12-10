@@ -15,6 +15,23 @@ pub struct Cursor {
     complete: bool,
 }
 impl Cursor {
+    // Native close/unlock checks return an absent channel directly from
+    // get_basic_ch_status_. Only watch reports recover its closing transaction.
+    // Existing channels still need their latest transaction for status payloads.
+    pub fn for_status<S: Read>(
+        view: &View<S>,
+        revision: u64,
+        top: BlockInfo,
+        channel: [u8; 32],
+        index: Index,
+        events: Vec<Event>,
+    ) -> Result<Self, Error> {
+        let mut cursor = Self::new(view, revision, top, channel, index, events)?;
+        if cursor.state.is_none() {
+            cursor.selected = Some(None);
+        }
+        Ok(cursor)
+    }
     pub fn new<S: Read>(
         view: &View<S>,
         revision: u64,

@@ -10,6 +10,7 @@ pub(super) struct Pass {
     pending: Option<schedule::Pending>,
     notification: usize,
     observed: BTreeMap<[u8; 32], read::Resolved>,
+    absent: BTreeSet<[u8; 32]>,
     resident: usize,
     fork: bool,
     has_tx: bool,
@@ -128,6 +129,7 @@ impl Worker {
             pending: None,
             notification: 0,
             observed: BTreeMap::new(),
+            absent: BTreeSet::new(),
             resident: 0,
             fork,
             has_tx,
@@ -168,7 +170,11 @@ impl Worker {
                 self.probe(tests::Point::AfterBegin).await;
             }
             let pending = pass.pending.as_mut().expect("retained request check");
-            if pending.needs_state() && !pass.observed.contains_key(&key.channel) {
+            let report_closed = key.mode == Mode::Watch;
+            if pending.needs_state()
+                && !pass.observed.contains_key(&key.channel)
+                && (report_closed || !pass.absent.contains(&key.channel))
+            {
                 let index = self.index.clone();
                 let channel = key.channel;
                 let relevant = pass
@@ -181,19 +187,19 @@ impl Worker {
                 let slot = &self.clients[&key.client];
                 let sender = slot.sender.clone();
                 let active = slot.subscriptions[&channel].active.clone();
-                let resolved = read::resolve(
-                    &self.parent,
-                    &self.importer,
-                    read::Request {
-                        revision,
-                        top,
-                        channel,
-                        index,
-                        events: relevant,
-                    },
-                    move || active.load(Ordering::Acquire) && !sender.is_closed(),
-                )
-                .await?;
+                let request = read::Request {
+                    revision,
+                    top,
+                    channel,
+                    index,
+                    events: relevant,
+                };
+                let alive = move || active.load(Ordering::Acquire) && !sender.is_closed();
+                let resolved = if report_closed {
+                    read::resolve(&self.parent, &self.importer, request, alive).await?
+                } else {
+                    read::resolve_status(&self.parent, &self.importer, request, alive).await?
+                };
                 let Some(mut resolved) = resolved else {
                     self.cleanup();
                     pass.advance();
@@ -222,7 +228,13 @@ impl Worker {
                 if resolved.status.is_some() {
                     self.cached_states.insert(channel);
                 }
-                pass.observed.insert(channel, resolved);
+                if resolved.status.is_none() && !report_closed {
+                    // A later watch in this same pass still needs its closed
+                    // report. An absent status must not suppress that lookup.
+                    pass.absent.insert(channel);
+                } else {
+                    pass.observed.insert(channel, resolved);
+                }
             }
             match pending.request.as_ref() {
                 Request::Watch => {

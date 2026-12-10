@@ -24,11 +24,33 @@ pub(super) async fn resolve(
     request: Request,
     alive: impl Fn() -> bool + Send,
 ) -> Result<Option<Resolved>, super::Error> {
+    resolve_for(parent, expected, request, alive, true).await
+}
+pub(super) async fn resolve_status(
+    parent: &runtime::Handle,
+    expected: &Weak<chain::Importer>,
+    request: Request,
+    alive: impl Fn() -> bool + Send,
+) -> Result<Option<Resolved>, super::Error> {
+    resolve_for(parent, expected, request, alive, false).await
+}
+async fn resolve_for(
+    parent: &runtime::Handle,
+    expected: &Weak<chain::Importer>,
+    request: Request,
+    alive: impl Fn() -> bool + Send,
+    report_closed: bool,
+) -> Result<Option<Resolved>, super::Error> {
     if !alive() {
         return Ok(None);
     }
     let mut cursor = job(parent, expected, 64 << 20, move |view| {
-        replay::Cursor::new(
+        let create = if report_closed {
+            replay::Cursor::new
+        } else {
+            replay::Cursor::for_status
+        };
+        create(
             view,
             request.revision,
             request.top,

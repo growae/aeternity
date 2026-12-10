@@ -134,6 +134,62 @@ async fn audit(
 }
 
 #[tokio::test]
+async fn close_status_and_watch_share_a_pass_without_losing_closure_reports() {
+    for paid in [false, true] {
+        let fixture = Fixture::new().await;
+        let channel = *fixture.channels.keys().next().unwrap();
+        let parent = &fixture.node.handle;
+        let mut client = parent.watch_channels(deadline()).await.unwrap();
+        let checkpoint = client
+            .register_checkpoint(
+                channel,
+                vec![
+                    Request::Watch,
+                    Request::Close {
+                        minimum_depth: 1.into(),
+                    },
+                ],
+                deadline(),
+            )
+            .await
+            .unwrap();
+        let signed = closing(&fixture, channel, 3, paid);
+        admit(parent, signed.clone()).await;
+        mine_kind(parent, ae_sync::chain::on_demand::control::Kind::Micro).await;
+        let closed_at = fixture.database().view().unwrap().status().tip.unwrap();
+        // Close sorts before Watch. Its absent status must not become a
+        // cached empty report that suppresses the later watch notification.
+        let Notification::Closed {
+            channel: actual,
+            report,
+        } = client.recv(deadline()).await.unwrap()
+        else {
+            panic!("closed report");
+        };
+        assert_eq!(actual, channel);
+        matches_closed(&report, &signed, closed_at);
+        client.barrier(deadline()).await.unwrap();
+        quiet(&mut client).await;
+        mine(parent).await;
+        let Notification::MinimumDepth {
+            channel: actual,
+            transaction,
+            tag,
+        } = client.recv(deadline()).await.unwrap()
+        else {
+            panic!("close minimum depth");
+        };
+        assert_eq!(actual, channel);
+        assert!(transaction.is_none());
+        assert_eq!(tag, "close");
+        client.barrier(deadline()).await.unwrap();
+        quiet(&mut client).await;
+        drop((client, checkpoint));
+        fixture.node.stop().await;
+    }
+}
+
+#[tokio::test]
 async fn ordinary_and_sponsored_closures_survive_later_blocks_reopen_and_rollback() {
     let fixture = Fixture::new().await;
     let (mut client, checkpoints) = fixture.client().await;

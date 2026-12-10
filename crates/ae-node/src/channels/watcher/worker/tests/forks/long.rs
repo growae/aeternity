@@ -69,6 +69,30 @@ async fn watcher_reads_old_open_and_closed_channels_and_reports_a_fresh_deposit(
     let top = replay::metadata(&view, status.tip.unwrap()).unwrap();
     assert_eq!(top.height, 4114);
     let importer = Arc::downgrade(&fixture.node.handle.importer().unwrap());
+    for channel in [channels[0], [99; 32]] {
+        let checks = std::sync::atomic::AtomicUsize::new(0);
+        let resolved = read::resolve_status(
+            &fixture.node.handle,
+            &importer,
+            read::Request {
+                revision: status.revision,
+                top,
+                channel,
+                index: Default::default(),
+                events: vec![],
+            },
+            || {
+                checks.fetch_add(1, Ordering::AcqRel);
+                true
+            },
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        assert!(resolved.status.is_none() && resolved.notifications.is_empty());
+        // Construction and one completion page, irrespective of chain age.
+        assert_eq!(checks.load(Ordering::Acquire), 4);
+    }
     for (index, channel) in channels.iter().enumerate() {
         assert!(matches!(
             replay::query(

@@ -144,3 +144,97 @@ fn paged_reports_preserve_position_on_read_failure_and_follow_the_captured_branc
         matches!(retired.next_page(&View::load(db).unwrap(), small), Err(replay::Error::History(history::Error::Repository(repo::Error::Missing(hash)))) if hash == tip)
     );
 }
+
+#[test]
+fn absent_status_does_not_require_old_blocks_or_signed_transactions() {
+    let (mut db, tip, _) = prepared(channel_id());
+    let original = View::load(db.clone()).unwrap();
+    let top = replay::metadata(&original, tip).unwrap();
+    db.remove(&repo::key(repo::BLOCKS, top.previous.0));
+    for transaction in fixture()["transactions"].as_array().unwrap() {
+        db.remove(&repo::key(repo::TRANSACTIONS, hash(&transaction["hash"]).0));
+    }
+    let view = View::load(db.clone()).unwrap();
+    let mut status =
+        replay::Cursor::for_status(&view, 5, top, [99; 32], Default::default(), vec![]).unwrap();
+    let resolved = status
+        .next_page(
+            &view,
+            history::Limits {
+                blocks: 1,
+                ..Default::default()
+            },
+        )
+        .unwrap()
+        .unwrap();
+    assert!(status.is_complete());
+    assert!(resolved.status.is_none() && resolved.notifications.is_empty());
+    assert_eq!(resolved.index.len(), 0);
+    // A watch still requires closure history, and an existing channel still
+    // requires the latest transaction for its full status payload.
+    let mut watch =
+        replay::Cursor::new(&view, 5, top, [99; 32], Default::default(), vec![]).unwrap();
+    let mut existing =
+        replay::Cursor::for_status(&view, 5, top, channel_id(), Default::default(), vec![])
+            .unwrap();
+    for cursor in [&mut watch, &mut existing] {
+        assert!(matches!(
+            cursor.next_page(&view, Default::default()),
+            Err(replay::Error::History(history::Error::Repository(repo::Error::Missing(hash))))
+                if hash == top.previous
+        ));
+    }
+    // Missing current state is an error, never a substitute for absence.
+    db.remove(&repo::key(repo::RECORDS, tip.0));
+    assert!(
+        replay::Cursor::for_status(
+            &View::load(db).unwrap(),
+            5,
+            top,
+            [99; 32],
+            Default::default(),
+            vec![]
+        )
+        .is_err()
+    );
+}
+
+#[test]
+fn absent_status_stays_bound_to_its_captured_source_and_block() {
+    let (mut db, tip, latest) = prepared(channel_id());
+    let original = View::load(db.clone()).unwrap();
+    let top = replay::metadata(&original, tip).unwrap();
+    let make = || {
+        replay::Cursor::for_status(&original, 5, top, [99; 32], Default::default(), vec![]).unwrap()
+    };
+    let mut cursor = make();
+    let mut foreign = db.clone();
+    let mut identity = original.identity().clone();
+    identity.network = b"other-status-source".to_vec();
+    foreign.put(repo::IDENTITY.to_vec(), identity.encode());
+    assert!(matches!(
+        cursor.next_page(&View::load(foreign).unwrap(), Default::default()),
+        Err(replay::Error::History(history::Error::SnapshotChanged))
+    ));
+    db.put(
+        repo::STATUS.to_vec(),
+        Status {
+            revision: 6,
+            tip: Some(latest),
+        }
+        .encode(),
+    );
+    db.remove(&repo::key(repo::CANONICAL, tip.0));
+    let result = cursor
+        .next_page(&View::load(db.clone()).unwrap(), Default::default())
+        .unwrap()
+        .unwrap();
+    assert!(result.status.is_none() && result.notifications.is_empty());
+    let mut discarded = make();
+    db.remove(&repo::key(repo::BLOCKS, tip.0));
+    assert!(matches!(
+        discarded.next_page(&View::load(db).unwrap(), Default::default()),
+        Err(replay::Error::History(history::Error::Repository(repo::Error::Missing(hash))))
+            if hash == tip
+    ));
+}
