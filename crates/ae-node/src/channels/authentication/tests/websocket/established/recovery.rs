@@ -2,7 +2,7 @@ use super::*;
 
 mod process;
 
-async fn returning(world: &Established, responder: bool) -> Socket {
+pub(super) async fn returning(world: &Established, responder: bool) -> Socket {
     let (role, token) = if responder {
         ("responder", &world.world.b_token)
     } else {
@@ -28,7 +28,7 @@ async fn connect_returning(
         .unwrap()
         .0
 }
-async fn leave(world: &mut Established) {
+pub(super) async fn leave(world: &mut Established) {
     assert_eq!(
         request(&mut world.world.a, "channels.leave", json!({})).await["result"],
         "ok"

@@ -167,21 +167,26 @@ impl Fixture {
         let signed = if creation {
             native
         } else {
-            // Preserve the captured GA program and wrapper. The basic responder
-            // signs the same inner transaction for this isolated network.
+            // Keep every captured GA wrapper. Only a basic responder needs a
+            // replacement signature for the isolated network's inner payload.
             let mut seed = [0; 32];
             seed[31] = 2;
             let responder = ae_crypto::Ed25519SecretKey::from_seed(&seed);
-            let inner = Transaction::new(native.transaction().leaf().clone());
+            let mut inner = Transaction::new(native.transaction().leaf().clone());
             let mut payload = node.handle.information.network.signing_prefix(false);
             payload.extend(inner.encode());
-            Signed::new(
-                inner.wrap(
-                    native.transaction().layers()[0].wrapper().clone(),
-                    vec![responder.sign(&payload)],
-                ),
-                vec![],
-            )
+            let generalized = native.transaction().layers().iter().any(|layer| {
+                matches!(layer.wrapper(), ae_tx::Wrapper::GaMeta(meta) if meta.account == responder.public_key())
+            });
+            let mut signatures = if generalized {
+                vec![]
+            } else {
+                vec![responder.sign(&payload)]
+            };
+            for layer in native.transaction().layers().iter().rev() {
+                inner = inner.wrap(layer.wrapper().clone(), std::mem::take(&mut signatures));
+            }
+            Signed::new(inner, vec![])
         };
         let mut fixture = Self {
             node,

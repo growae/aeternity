@@ -165,7 +165,18 @@ impl World {
         .unwrap();
         let pending = Signed::new(
             pending.transaction().clone().wrap(
-                fixture.signed.transaction().layers()[0].wrapper().clone(),
+                fixture
+                    .signed
+                    .transaction()
+                    .layers()
+                    .iter()
+                    .find_map(|layer| match layer.wrapper() {
+                        ae_tx::Wrapper::GaMeta(meta) if meta.account == initiator => {
+                            Some(layer.wrapper().clone())
+                        }
+                        _ => None,
+                    })
+                    .expect("initiator GA fixture"),
                 vec![],
             ),
             vec![],

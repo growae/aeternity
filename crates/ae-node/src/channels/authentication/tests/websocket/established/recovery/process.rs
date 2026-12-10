@@ -11,22 +11,40 @@ const ROOT_ENV: &str = "AE_GA_PROCESS_ROOT";
 const STAGE_ENV: &str = "AE_GA_PROCESS_STAGE";
 const ABI_ENV: &str = "AE_GA_PROCESS_ABI";
 const RETIRED_ENV: &str = "AE_GA_PROCESS_RETIRED";
+const DUAL_ENV: &str = "AE_GA_PROCESS_DUAL";
 
 #[test]
 fn live_aevm_channel_recovers_in_two_successive_new_processes() {
-    run(1, false);
+    run(1, false, false);
 }
 #[test]
 fn retired_aevm_channel_recovers_in_two_successive_new_processes() {
-    run(1, true);
+    run(1, true, false);
 }
 #[test]
 fn live_fate_channel_recovers_in_two_successive_new_processes() {
-    run(3, false);
+    run(3, false, false);
 }
 #[test]
 fn retired_fate_channel_recovers_in_two_successive_new_processes() {
-    run(3, true);
+    run(3, true, false);
+}
+
+#[test]
+fn live_dual_aevm_channel_recovers_in_two_successive_new_processes() {
+    run(1, false, true);
+}
+#[test]
+fn retired_dual_aevm_channel_recovers_in_two_successive_new_processes() {
+    run(1, true, true);
+}
+#[test]
+fn live_dual_fate_channel_recovers_in_two_successive_new_processes() {
+    run(3, false, true);
+}
+#[test]
+fn retired_dual_fate_channel_recovers_in_two_successive_new_processes() {
+    run(3, true, true);
 }
 
 struct Root(PathBuf);
@@ -44,7 +62,7 @@ impl Drop for Child {
         let _ = self.0.wait();
     }
 }
-fn run(abi: u64, retired: bool) {
+fn run(abi: u64, retired: bool, dual: bool) {
     static NEXT: AtomicU64 = AtomicU64::new(0);
     let root = Root(std::env::temp_dir().join(format!(
         "ae-ga-process-{}-{}",
@@ -74,6 +92,7 @@ fn run(abi: u64, retired: bool) {
                 .env(STAGE_ENV, stage.to_string())
                 .env(ABI_ENV, abi.to_string())
                 .env(RETIRED_ENV, retired.to_string())
+                .env(DUAL_ENV, dual.to_string())
                 .env("TMPDIR", &path)
                 .env("TMP", &path)
                 .env("TEMP", &path)
@@ -110,6 +129,7 @@ fn run(abi: u64, retired: bool) {
         assert_eq!(saved["stage"], stage);
         assert_eq!(saved["abi"], abi);
         assert_eq!(saved["retired"], retired);
+        assert_eq!(saved["dual"], dual);
         assert_eq!(saved["joined"], true);
         assert!(Path::new(saved["directory"].as_str().unwrap()).starts_with(&path));
         check_state(
@@ -117,6 +137,8 @@ fn run(abi: u64, retired: bool) {
             abi,
             stage + 2,
             account(&saved["initiator"]),
+            account(&saved["responder"]),
+            dual,
         );
         if let Some(previous) = previous {
             for field in [
@@ -143,7 +165,7 @@ fn run(abi: u64, retired: bool) {
         previous = Some(saved);
     }
     println!(
-        "GA channel recovery: 3 joined processes, 2 disk restorations, abi={abi}, retired={retired}"
+        "GA channel recovery: 3 joined processes, 2 disk restorations, abi={abi}, retired={retired}, dual={dual}"
     );
 }
 
@@ -156,16 +178,38 @@ fn account(value: &J) -> AccountPublicKey {
 fn transaction(value: &J) -> Signed {
     Signed::decode(&api::decode_as(ApiType::Transaction, value.as_str().unwrap()).unwrap()).unwrap()
 }
-fn check_state(state: &J, abi: u64, round: u64, initiator: AccountPublicKey) {
+fn check_state(
+    state: &J,
+    abi: u64,
+    round: u64,
+    initiator: AccountPublicKey,
+    responder: AccountPublicKey,
+    dual: bool,
+) {
     let signed = transaction(&state["signed_tx"]);
     assert_eq!(signed.transaction().leaf().nonce(), &round.into());
     let layers = signed.transaction().layers();
-    assert_eq!(layers.len(), 1);
-    let Wrapper::GaMeta(meta) = layers[0].wrapper() else {
-        panic!("GA state wrapper")
-    };
-    assert_eq!(meta.abi_version, abi.into());
-    assert_eq!(meta.account, initiator);
+    assert_eq!(layers.len(), if dual { 2 } else { 1 });
+    let mut accounts = Vec::new();
+    for layer in layers {
+        let Wrapper::GaMeta(meta) = layer.wrapper() else {
+            panic!("GA state wrapper")
+        };
+        assert_eq!(meta.abi_version, abi.into());
+        accounts.push(meta.account);
+        if dual {
+            assert!(layer.inner_signatures().is_empty());
+        }
+    }
+    if dual {
+        assert!(signed.signatures().is_empty());
+        accounts.sort();
+        let mut expected = vec![initiator, responder];
+        expected.sort();
+        assert_eq!(accounts, expected);
+    } else {
+        assert_eq!(accounts, vec![initiator]);
+    }
     assert_eq!(state["half_signed_tx"], "");
 }
 
@@ -176,9 +220,10 @@ async fn process_stage() {
     let stage: u64 = std::env::var(STAGE_ENV).unwrap().parse().unwrap();
     let abi: u64 = std::env::var(ABI_ENV).unwrap().parse().unwrap();
     let retired: bool = std::env::var(RETIRED_ENV).unwrap().parse().unwrap();
+    let dual: bool = std::env::var(DUAL_ENV).unwrap().parse().unwrap();
     assert!(stage < 3 && [1, 3].contains(&abi));
     let mut world = if stage == 0 {
-        Established::new(abi).await
+        Established::with_participants(abi, dual).await
     } else {
         let saved: J = serde_json::from_slice(
             &fs::read(root.join(format!("stage-{}.json", stage - 1))).unwrap(),
@@ -187,7 +232,8 @@ async fn process_stage() {
         assert_eq!(saved["stage"], stage - 1);
         assert_eq!(saved["abi"], abi);
         assert_eq!(saved["retired"], retired);
-        checkpoint::restore(&root, &saved, abi).await
+        assert_eq!(saved["dual"], dual);
+        checkpoint::restore(&root, &saved, abi, dual).await
     };
     let record = world.world.fixture.record();
     transfer(&mut world, stage + 2).await;
@@ -196,7 +242,14 @@ async fn process_stage() {
         request(&mut world.world.b, "channels.get.offchain_state", json!({})).await["result"],
         state
     );
-    check_state(&state, abi, stage + 2, world.initiator);
+    check_state(
+        &state,
+        abi,
+        stage + 2,
+        world.initiator,
+        world.responder,
+        dual,
+    );
     assert_eq!(world.world.fixture.record(), record);
     let balances = request(&mut world.world.a, "channels.get.balances", json!({"accounts":[
         api::encode(ApiType::AccountPubkey, &world.initiator.0), api::encode(ApiType::AccountPubkey, &world.responder.0)
@@ -206,7 +259,8 @@ async fn process_stage() {
     if retired {
         leave(&mut world).await;
     }
-    let saved = checkpoint::preserve(world, state, abi, stage, retired).await;
+    let mut saved = checkpoint::preserve(world, state, abi, stage, retired).await;
+    saved["dual"] = json!(dual);
     fs::write(
         root.join(format!("stage-{stage}.json")),
         serde_json::to_vec(&saved).unwrap(),

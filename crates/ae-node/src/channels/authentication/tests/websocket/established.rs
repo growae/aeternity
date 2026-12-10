@@ -3,6 +3,7 @@ use ae_channels::noise::Role;
 use ae_tx::Wrapper;
 use ae_types::AccountPublicKey;
 
+mod dual;
 mod faults;
 mod recovery;
 
@@ -99,6 +100,19 @@ impl Established {
     }
     async fn with_policy(abi: u64, operation_timeout: Duration, keep_responder: bool) -> Self {
         let row = Self::native_row(abi);
+        Self::with_row(row, operation_timeout, keep_responder).await
+    }
+    fn row_for(abi: u64, dual: bool) -> J {
+        if dual {
+            dual::row(abi)
+        } else {
+            Self::native_row(abi)
+        }
+    }
+    async fn with_participants(abi: u64, dual: bool) -> Self {
+        Self::with_row(Self::row_for(abi, dual), Duration::from_secs(10), false).await
+    }
+    async fn with_row(row: J, operation_timeout: Duration, keep_responder: bool) -> Self {
         let channel = ae_state::channels::Channel::deserialize(
             bytes(&row["channel_key"]).try_into().unwrap(),
             &bytes(&row["channel"]),
@@ -175,6 +189,12 @@ impl Established {
         }
     }
     fn authorize(world: &World, unsigned: &Signed, both: bool) -> Signed {
+        if world.fixture.signed.transaction().layers().len() == 2 {
+            let Wrapper::GaMeta(meta) = world.pending.transaction().layers()[0].wrapper() else {
+                panic!("initiator GA wrapper")
+            };
+            return dual::signed(world, unsigned, meta.account, both);
+        }
         let inner = Transaction::new(unsigned.transaction().leaf().clone());
         let mut signatures = Vec::new();
         if both {

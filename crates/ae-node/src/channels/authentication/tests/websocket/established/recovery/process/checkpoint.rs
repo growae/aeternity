@@ -1,12 +1,12 @@
 use super::*;
 
-pub(super) async fn restore(root: &Path, saved: &J, abi: u64) -> Established {
+pub(super) async fn restore(root: &Path, saved: &J, abi: u64, dual: bool) -> Established {
     let path = PathBuf::from(saved["directory"].as_str().unwrap());
     assert!(path.starts_with(root));
     let clock = Arc::new(Clock(AtomicU64::new(saved["clock"].as_u64().unwrap())));
     let node = Node::reopen(
         path,
-        Fixture::initial(&Established::native_row(abi)),
+        Fixture::initial(&Established::row_for(abi, dual)),
         clock.clone(),
     )
     .await;
