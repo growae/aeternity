@@ -13,13 +13,15 @@ use std::{
     collections::BTreeMap,
     sync::{Arc, LazyLock},
 };
+#[path = "durable/api.rs"]
+mod api;
 
 static DATA: LazyLock<J> = LazyLock::new(|| {
     serde_json::from_str(include_str!("../fixtures/erlang_hc_selected.json")).unwrap()
 });
 
 // Lookup fixtures, not admitted PoS blocks. Headers and contract roots come
-// from native queries; the production importer remains explicitly PoW-only.
+// from native queries; admitted-chain tests exercise the importer separately.
 #[derive(Clone, Debug, Default)]
 struct Memory {
     entries: Arc<BTreeMap<Vec<u8>, Vec<u8>>>,

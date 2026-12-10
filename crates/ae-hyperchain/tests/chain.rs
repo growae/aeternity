@@ -24,6 +24,8 @@ use std::{
     thread,
     time::{Duration, Instant},
 };
+#[path = "chain/api_aliases.rs"]
+mod api_aliases;
 #[path = "chain/block.rs"]
 mod block;
 #[path = "chain/durable.rs"]
