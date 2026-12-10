@@ -12,6 +12,9 @@ mod contracts;
 mod diagnostics;
 #[path = "returning/force_progress.rs"]
 mod force_progress;
+#[cfg(unix)]
+#[path = "returning/linger.rs"]
+mod linger;
 #[path = "returning/messages.rs"]
 mod messages;
 #[path = "returning/onchain.rs"]
