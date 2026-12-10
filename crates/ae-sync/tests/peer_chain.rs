@@ -11,6 +11,9 @@ use ae_types::Hash256;
 use serde_json::Value as Json;
 use std::{cell::Cell, collections::BTreeMap, rc::Rc, sync::Arc};
 
+#[path = "peer_chain/micro_history.rs"]
+mod micro_history;
+
 #[derive(Clone)]
 struct Store {
     values: Arc<BTreeMap<Vec<u8>, Vec<u8>>>,

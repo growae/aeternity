@@ -3,6 +3,9 @@ use super::{Block, Error, HEIGHTS, Read, View, key};
 use ae_codec::headers::HeaderMode;
 use ae_types::{Hash256, Unsigned};
 
+mod micro_history;
+pub use micro_history::{MicroHistoryLimits, micro_blocks_between};
+
 #[derive(Clone, Copy, Debug)]
 pub struct Limits {
     pub items: usize,

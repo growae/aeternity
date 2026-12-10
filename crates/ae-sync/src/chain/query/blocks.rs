@@ -212,8 +212,32 @@ impl<O: MapOrder + Send + Sync + 'static> Importer<O> {
     pub fn blocks(&self, request: Request) -> Result<Ticket<Reply>, Error> {
         self.block_query()?.submit(request)
     }
+    pub fn micro_blocks_between(&self, from: u64, to: u64) -> Result<Ticket<Vec<Block>>, Error> {
+        self.block_query()?.submit_micro_history(from, to)
+    }
 }
 impl<O: MapOrder + Send + Sync + 'static> Permit<'_, O> {
+    // Uses the same read-job and byte reservations as other block queries.
+    // wait_retained keeps those credits with the full returned block bodies.
+    pub fn submit_micro_history(self, from: u64, to: u64) -> Result<Ticket<Vec<Block>>, Error> {
+        self.importer.check_open()?;
+        let context = self.importer.context.clone();
+        let limits = serving::MicroHistoryLimits {
+            key_headers: self.limits.items,
+            blocks: self.limits,
+        };
+        let pending = self.reservation.submit(move |cancel| {
+            context.check(&cancel, None)?;
+            let view = context.db.view()?;
+            let reply = serving::micro_blocks_between(&view, from, to, limits)?;
+            context.check(&cancel, None)?;
+            Ok(reply)
+        })?;
+        Ok(Ticket {
+            pending,
+            timeout: self.importer.context.config.timeout,
+        })
+    }
     pub fn submit(self, request: Request) -> Result<Ticket<Reply>, Error> {
         self.importer.check_open()?;
         let context = self.importer.context.clone();
