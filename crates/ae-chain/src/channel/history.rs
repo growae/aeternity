@@ -92,6 +92,7 @@ pub struct Cursor {
     next: Option<Hash256>,
     remaining: Option<usize>,
     strict_boundary: bool,
+    committed: bool,
 }
 impl Cursor {
     pub fn new<S: Read>(
@@ -105,6 +106,18 @@ impl Cursor {
         if !view.is_canonical(cursor.tip)? {
             return Err(Error::SnapshotChanged);
         }
+        Ok(cursor)
+    }
+    // Runtime history prefers actual committed effects. Native reconstruction
+    // remains available through new/read/latest for reference comparisons.
+    pub fn committed<S: Read>(
+        view: &View<S>,
+        channel: [u8; 32],
+        stop: Stop,
+        reads: point::Limits,
+    ) -> Result<Self, Error> {
+        let mut cursor = Self::new(view, channel, stop, reads)?;
+        cursor.committed = true;
         Ok(cursor)
     }
     fn begin<S: Read>(view: &View<S>, channel: [u8; 32], stop: Stop) -> Result<Self, Error> {
@@ -126,6 +139,7 @@ impl Cursor {
             next: Some(tip),
             remaining: None,
             strict_boundary: false,
+            committed: false,
         })
     }
     // Reconnect catch-up has an exclusive earlier commit and an inclusive
@@ -171,6 +185,7 @@ impl Cursor {
             next: Some(anchors[1]),
             remaining: None,
             strict_boundary: true,
+            committed: true,
         })
     }
     pub fn is_complete(&self) -> bool {
@@ -228,6 +243,7 @@ impl Cursor {
                 next.channel,
                 next.stop,
                 limits.transactions - transactions,
+                next.committed,
             ) {
                 Ok(chunk) => chunk,
                 Err(Error::ResourceLimit) if blocks > 0 => break,
@@ -288,6 +304,7 @@ struct Chunk {
     examined: usize,
     genesis: bool,
     entries: Vec<Entry>,
+    committed: bool,
 }
 fn chunk<S: Read>(
     view: &View<S>,
@@ -295,6 +312,7 @@ fn chunk<S: Read>(
     channel: [u8; 32],
     stop: Stop,
     transaction_budget: usize,
+    committed: bool,
 ) -> Result<Chunk, Error> {
     let block = view.block(current)?.ok_or(repo::Error::Missing(current))?;
     let header = block.header();
@@ -304,12 +322,44 @@ fn chunk<S: Read>(
     let mut entries = vec![];
     let mut first_is_create = false;
     let mut examined = 0;
+    let mut journaled = false;
     if let Block::Micro(block) = block {
         examined = block.transactions.len();
         if examined > transaction_budget {
             return Err(Error::ResourceLimit);
         }
+        let journal = if committed {
+            view.channel_events(current)?
+        } else {
+            None
+        };
+        journaled = journal.is_some();
+        let mut effects = journal.as_deref().unwrap_or_default().iter().peekable();
         for tx in block.transactions {
+            if journaled {
+                // Journal order is execution order, with at most one channel
+                // effect per outer transaction. Failed GA inner operations do
+                // not appear, even though their outer envelope was accepted.
+                let Some(event) = effects
+                    .peek()
+                    .filter(|event| event.transaction == tx.hash())
+                else {
+                    continue;
+                };
+                let matches = event.channel == channel;
+                effects.next();
+                if !matches {
+                    continue;
+                }
+                if entries.is_empty() {
+                    first_is_create = matches!(tx.transaction().leaf(), TransactionLeaf::Channel(tx) if matches!(tx.operation(), Operation::Create { .. }));
+                }
+                entries.push(Entry {
+                    block: current,
+                    transaction: tx.hash(),
+                });
+                continue;
+            }
             match channels::channel_key(&tx) {
                 Ok(key) if key == channel => {}
                 Ok(_)
@@ -331,6 +381,9 @@ fn chunk<S: Read>(
                 transaction: tx.hash(),
             });
         }
+        if effects.next().is_some() {
+            return Err(repo::Error::Corrupt("channel event block binding").into());
+        }
     }
     let done = match stop {
         Stop::Transaction(hash) => match entries.iter().position(|entry| entry.transaction == hash)
@@ -350,6 +403,7 @@ fn chunk<S: Read>(
         examined,
         genesis,
         entries,
+        committed: journaled,
     })
 }
 
@@ -377,6 +431,7 @@ pub fn latest<S: Read>(
             channel,
             Stop::Block(None),
             limits.transactions - transactions,
+            false,
         )?;
         blocks += 1;
         transactions += chunk.examined;
@@ -404,8 +459,8 @@ pub fn latest<S: Read>(
 
 // Runtime reports follow the ancestry of the observed block. The first
 // matching block is latest regardless of hash order or retained side branches.
-// Cached committed events can include wrappers omitted by native fallback
-// classification; they take precedence within their exact block.
+// The durable journal takes precedence over the cache. Cached events augment
+// only legacy blocks without a journal, where native fallback omits wrappers.
 pub fn latest_at<S: Read>(
     view: &View<S>,
     tip: Hash256,
@@ -423,10 +478,12 @@ pub fn latest_at<S: Read>(
             channel,
             Stop::Block(None),
             limits.transactions - transactions,
+            true,
         )?;
         transactions += chunk.examined;
         let height = chunk.height.into();
         let cached = index
+            .filter(|_| !chunk.committed)
             .map(|index| index.at_block(channel, &height, current))
             .transpose()
             .map_err(Error::Index)?
@@ -453,7 +510,18 @@ pub fn read<S: Read>(
 ) -> Result<History, Error> {
     let view = point::view(view, limits.reads)?;
     let cursor = Cursor::begin(&view, channel, stop)?;
-    read_in(&view, cursor.tip, channel, stop, limits)
+    read_in(&view, cursor.tip, channel, stop, limits, false)
+}
+
+pub fn read_committed<S: Read>(
+    view: &View<S>,
+    channel: [u8; 32],
+    stop: Stop,
+    limits: Limits,
+) -> Result<History, Error> {
+    let view = point::view(view, limits.reads)?;
+    let cursor = Cursor::begin(&view, channel, stop)?;
+    read_in(&view, cursor.tip, channel, stop, limits, true)
 }
 
 // Read an explicitly anchored block suffix for committed event replay. This
@@ -467,7 +535,7 @@ pub fn read_from_block<S: Read>(
     limits: Limits,
 ) -> Result<History, Error> {
     let view = point::view(view, limits.reads)?;
-    read_in(&view, tip, channel, Stop::Block(after), limits)
+    read_in(&view, tip, channel, Stop::Block(after), limits, true)
 }
 
 fn read_in<S: Read>(
@@ -476,6 +544,7 @@ fn read_in<S: Read>(
     channel: [u8; 32],
     stop: Stop,
     limits: Limits,
+    committed: bool,
 ) -> Result<History, Error> {
     let mut current = tip;
     let mut groups = vec![];
@@ -496,6 +565,7 @@ fn read_in<S: Read>(
             channel,
             stop,
             limits.transactions - transactions,
+            committed,
         )?;
         transactions = transactions
             .checked_add(chunk.examined)

@@ -76,7 +76,9 @@ impl runtime::Handle {
             &expected,
             limits.reads.read_bytes,
             deadline,
-            move |view| history::read(view, channel, stop, limits).map_err(Error::History),
+            move |view| {
+                history::read_committed(view, channel, stop, limits).map_err(Error::History)
+            },
         )
         .await
     }
@@ -95,7 +97,9 @@ impl runtime::Handle {
             &importer,
             reads.read_bytes,
             deadline,
-            move |view| history::Cursor::new(view, channel, stop, reads).map_err(Error::History),
+            move |view| {
+                history::Cursor::committed(view, channel, stop, reads).map_err(Error::History)
+            },
         )
         .await?;
         Ok(Cursor {

@@ -56,10 +56,9 @@ pub struct Observation {
     pub status: Option<Status>,
 }
 
-// Chronological history fallback for an audit without cached events. It
-// shares the existing GA/paying-for classification rules. A live
-// watcher must additionally retain channel-event history, including wrappers
-// not recognized by that fallback. This read does not replace event replay.
+// Chronological audit without cached events. New microblocks retain actual
+// executed channel effects; older records use native GA/paying-for fallback
+// classification. This read does not replace event replay.
 pub fn read<S: Read>(
     view: &View<S>,
     channel: [u8; 32],

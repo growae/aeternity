@@ -20,6 +20,7 @@ use std::{
 };
 use tokio::sync::oneshot;
 
+mod history;
 mod websocket;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

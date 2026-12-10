@@ -11,6 +11,7 @@ use ae_trie::{NodeReader, Overlay, OverlayLimits, Value};
 use ae_types::{Hash256, Unsigned};
 use std::collections::BTreeMap;
 mod blocks;
+mod channel_events;
 mod codec;
 mod consensus;
 mod decoding;
@@ -57,6 +58,8 @@ pub const GC_PENDING: u8 = 15;
 // Local v2 GC scope records and their bounded pending-work index.
 pub const GC_SCOPES: u8 = 27;
 pub const GC_SCOPES_PENDING: u8 = 28;
+// Execution-derived channel effects, committed atomically with each microblock.
+pub const CHANNEL_EVENTS: u8 = 29;
 pub const GC_SCAN_CURSOR: &[u8] = b"\0gc-scan-cursor";
 // 16..=18 belong to the storage pool and peer repositories; 20 to parent posts; 21 to child pins.
 pub const HC_EVENTS: u8 = 19;

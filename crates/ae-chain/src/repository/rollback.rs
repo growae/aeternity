@@ -230,7 +230,15 @@ pub fn prepare<S: Read>(view: &View<S>, target: Target, limits: Limits) -> Resul
     let mut end_candidates = BTreeSet::new();
     let mut writes = Writes::new();
     for (h, b) in &removed {
-        for prefix in [BLOCKS, RECORDS, CANONICAL, SIGNALS, PROOFS, ENDS] {
+        for prefix in [
+            BLOCKS,
+            RECORDS,
+            CANONICAL,
+            SIGNALS,
+            PROOFS,
+            ENDS,
+            CHANNEL_EVENTS,
+        ] {
             remove(&mut writes, prefix, h.0);
         }
         let mut index = b.header.common().height.to_be_bytes().to_vec();

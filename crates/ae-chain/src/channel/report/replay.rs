@@ -89,6 +89,13 @@ pub fn query<S: Read>(
     if view.status().revision < revision || metadata(&view, top.hash)? != top {
         return Err(repo::Error::Corrupt("watcher event state binding").into());
     }
+    let events = match view.channel_events(top.hash)? {
+        Some(events) => events
+            .into_iter()
+            .filter(|event| event.channel == channel)
+            .collect(),
+        None => events,
+    };
     for event in &events {
         index
             .record(channel, top.height.into(), top.hash, &[event.transaction])

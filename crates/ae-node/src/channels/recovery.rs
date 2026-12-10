@@ -422,7 +422,7 @@ impl Session {
                     || channel.responder.0 != options.responder
                     || matches!(options.initiator, Initiator::Exact(k) if k != channel.initiator.0)
                 { return Err(Error::Binding); }
-                let cursor = history::Cursor::new(view, id.channel, stop, limits.environment.reads).map_err(Error::History)?;
+                let cursor = history::Cursor::committed(view, id.channel, stop, limits.environment.reads).map_err(Error::History)?;
                 let anchor = Anchor { tip: cursor.tip(), revision: cursor.revision(), source: view.source().source_id() };
                 Ok(Prepared { anchor, channel, cursor })
             }).await?);

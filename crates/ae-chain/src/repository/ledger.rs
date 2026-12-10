@@ -1095,6 +1095,13 @@ fn finish<S: Read>(
         raw_nodes(&mut writes, s.pending())?;
     }
     store_block(&mut writes, block, &record, &view.config)?;
+    if matches!(block, Block::Micro(_)) {
+        put(
+            &mut writes,
+            key(CHANNEL_EVENTS, current.0),
+            super::channel_events::encode(&events),
+        );
+    }
     canonical(view, block, &mut change, &mut writes)?;
     if change.new_tip == current
         && matches!(block, Block::Key(_))
