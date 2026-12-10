@@ -7,6 +7,9 @@ use ae_tx::{
 };
 use ae_types::{Id, IdTag, Unsigned};
 
+#[path = "names/resolution.rs"]
+mod resolution;
+
 fn signed(
     open: &configured::Open,
     nonce: u64,
