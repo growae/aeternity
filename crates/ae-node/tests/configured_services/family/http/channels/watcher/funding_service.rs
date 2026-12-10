@@ -33,6 +33,8 @@ mod reestablish;
 mod retained;
 #[path = "funding_service/retained_start.rs"]
 mod retained_start;
+#[path = "funding_service/retirement_overlap.rs"]
+mod retirement_overlap;
 #[path = "funding_service/signatures.rs"]
 mod signatures;
 #[path = "funding_service/termination.rs"]
@@ -124,6 +126,7 @@ enum Case {
     RecoveryHalf(bool),
     Reconnect(reconnect::Case),
     Retained(retained::Case),
+    RetirementOverlap(bool),
     AdjustmentFlow,
     Leave(leave::Case),
     AdjustmentFailure(adjustment_flow::Failure),
@@ -463,9 +466,17 @@ async fn run(case: Case) {
             [9; 32],
             setup,
             &admission,
-            budget,
+            budget.clone(),
             opening::Config {
                 prologue,
+                session: if matches!(case, Case::RetirementOverlap(_)) {
+                    ae_channels::noise::session::Config {
+                        incoming_messages: 1,
+                        ..Default::default()
+                    }
+                } else {
+                    Default::default()
+                },
                 ..Default::default()
             },
             deadline()
@@ -511,6 +522,7 @@ async fn run(case: Case) {
     if matches!(
         case,
         Case::Leave(leave::Case::KeepResponder | leave::Case::Pair(false))
+            | Case::RetirementOverlap(false)
             | Case::Retained(
                 retained::Case::Pair
                     | retained::Case::Slow
@@ -674,6 +686,7 @@ async fn run(case: Case) {
             | Case::RecoveryReplay
             | Case::Reconnect(_)
             | Case::Retained(_)
+            | Case::RetirementOverlap(_)
             | Case::OnchainInputs
             | Case::AdjustmentPreparation
             | Case::Leave(_)
@@ -866,6 +879,17 @@ async fn run(case: Case) {
                     reconnect::run(which, &handle, &database, &network, a, b).await;
                 } else if let Case::Retained(which) = case {
                     retained::run(which, &handle, &network, a, b, b_client).await;
+                } else if let Case::RetirementOverlap(closing) = case {
+                    retirement_overlap::run(
+                        &handle,
+                        &network,
+                        a,
+                        b,
+                        b_client,
+                        budget.clone(),
+                        closing,
+                    )
+                    .await;
                 } else if let Case::Leave(which) = case {
                     leave::run(which, &handle, &network, a, b, a_client, b_client).await;
                 } else if matches!(case, Case::AdjustmentFlow) {
