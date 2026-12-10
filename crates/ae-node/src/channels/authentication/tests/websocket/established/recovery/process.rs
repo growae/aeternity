@@ -11,6 +11,7 @@ const ROOT_ENV: &str = "AE_GA_PROCESS_ROOT";
 const STAGE_ENV: &str = "AE_GA_PROCESS_STAGE";
 const ABI_ENV: &str = "AE_GA_PROCESS_ABI";
 const RETIRED_ENV: &str = "AE_GA_PROCESS_RETIRED";
+const RESPONDER_ABI_ENV: &str = "AE_GA_PROCESS_RESPONDER_ABI";
 const DUAL_ENV: &str = "AE_GA_PROCESS_DUAL";
 
 #[test]
@@ -47,6 +48,26 @@ fn retired_dual_fate_channel_recovers_in_two_successive_new_processes() {
     run(3, true, true);
 }
 
+#[test]
+fn live_mixed_aevm_fate_channel_recovers_in_two_successive_new_processes() {
+    run_pair(1, 3, false, true);
+}
+
+#[test]
+fn retired_mixed_aevm_fate_channel_recovers_in_two_successive_new_processes() {
+    run_pair(1, 3, true, true);
+}
+
+#[test]
+fn live_mixed_fate_aevm_channel_recovers_in_two_successive_new_processes() {
+    run_pair(3, 1, false, true);
+}
+
+#[test]
+fn retired_mixed_fate_aevm_channel_recovers_in_two_successive_new_processes() {
+    run_pair(3, 1, true, true);
+}
+
 struct Root(PathBuf);
 impl Drop for Root {
     fn drop(&mut self) {
@@ -63,6 +84,10 @@ impl Drop for Child {
     }
 }
 fn run(abi: u64, retired: bool, dual: bool) {
+    run_pair(abi, abi, retired, dual);
+}
+
+fn run_pair(abi: u64, responder_abi: u64, retired: bool, dual: bool) {
     static NEXT: AtomicU64 = AtomicU64::new(0);
     let root = Root(std::env::temp_dir().join(format!(
         "ae-ga-process-{}-{}",
@@ -91,6 +116,7 @@ fn run(abi: u64, retired: bool, dual: bool) {
                 .env(ROOT_ENV, &path)
                 .env(STAGE_ENV, stage.to_string())
                 .env(ABI_ENV, abi.to_string())
+                .env(RESPONDER_ABI_ENV, responder_abi.to_string())
                 .env(RETIRED_ENV, retired.to_string())
                 .env(DUAL_ENV, dual.to_string())
                 .env("TMPDIR", &path)
@@ -128,6 +154,7 @@ fn run(abi: u64, retired: bool, dual: bool) {
         assert_ne!(pid, std::process::id());
         assert_eq!(saved["stage"], stage);
         assert_eq!(saved["abi"], abi);
+        assert_eq!(saved["responder_abi"], responder_abi);
         assert_eq!(saved["retired"], retired);
         assert_eq!(saved["dual"], dual);
         assert_eq!(saved["joined"], true);
@@ -135,6 +162,7 @@ fn run(abi: u64, retired: bool, dual: bool) {
         check_state(
             &saved["state"],
             abi,
+            responder_abi,
             stage + 2,
             account(&saved["initiator"]),
             account(&saved["responder"]),
@@ -165,7 +193,7 @@ fn run(abi: u64, retired: bool, dual: bool) {
         previous = Some(saved);
     }
     println!(
-        "GA channel recovery: 3 joined processes, 2 disk restorations, abi={abi}, retired={retired}, dual={dual}"
+        "GA channel recovery: 3 joined processes, 2 disk restorations, abi={abi}, retired={retired}, dual={dual}, responder_abi={responder_abi}"
     );
 }
 
@@ -181,6 +209,7 @@ fn transaction(value: &J) -> Signed {
 fn check_state(
     state: &J,
     abi: u64,
+    responder_abi: u64,
     round: u64,
     initiator: AccountPublicKey,
     responder: AccountPublicKey,
@@ -195,7 +224,15 @@ fn check_state(
         let Wrapper::GaMeta(meta) = layer.wrapper() else {
             panic!("GA state wrapper")
         };
-        assert_eq!(meta.abi_version, abi.into());
+        assert_eq!(
+            meta.abi_version,
+            if meta.account == initiator {
+                abi
+            } else {
+                responder_abi
+            }
+            .into()
+        );
         accounts.push(meta.account);
         if dual {
             assert!(layer.inner_signatures().is_empty());
@@ -219,11 +256,17 @@ async fn process_stage() {
     let root = PathBuf::from(std::env::var_os(ROOT_ENV).expect("parent-owned directory"));
     let stage: u64 = std::env::var(STAGE_ENV).unwrap().parse().unwrap();
     let abi: u64 = std::env::var(ABI_ENV).unwrap().parse().unwrap();
+    let responder_abi: u64 = std::env::var(RESPONDER_ABI_ENV).unwrap().parse().unwrap();
     let retired: bool = std::env::var(RETIRED_ENV).unwrap().parse().unwrap();
     let dual: bool = std::env::var(DUAL_ENV).unwrap().parse().unwrap();
-    assert!(stage < 3 && [1, 3].contains(&abi));
+    assert!(stage < 3 && [1, 3].contains(&abi) && [1, 3].contains(&responder_abi));
     let mut world = if stage == 0 {
-        Established::with_participants(abi, dual).await
+        Established::with_row(
+            Established::row_for_pair(abi, responder_abi, dual),
+            Duration::from_secs(10),
+            false,
+        )
+        .await
     } else {
         let saved: J = serde_json::from_slice(
             &fs::read(root.join(format!("stage-{}.json", stage - 1))).unwrap(),
@@ -231,9 +274,10 @@ async fn process_stage() {
         .unwrap();
         assert_eq!(saved["stage"], stage - 1);
         assert_eq!(saved["abi"], abi);
+        assert_eq!(saved["responder_abi"], responder_abi);
         assert_eq!(saved["retired"], retired);
         assert_eq!(saved["dual"], dual);
-        checkpoint::restore(&root, &saved, abi, dual).await
+        checkpoint::restore(&root, &saved, abi, responder_abi, dual).await
     };
     let record = world.world.fixture.record();
     transfer(&mut world, stage + 2).await;
@@ -245,6 +289,7 @@ async fn process_stage() {
     check_state(
         &state,
         abi,
+        responder_abi,
         stage + 2,
         world.initiator,
         world.responder,
@@ -261,6 +306,7 @@ async fn process_stage() {
     }
     let mut saved = checkpoint::preserve(world, state, abi, stage, retired).await;
     saved["dual"] = json!(dual);
+    saved["responder_abi"] = json!(responder_abi);
     fs::write(
         root.join(format!("stage-{stage}.json")),
         serde_json::to_vec(&saved).unwrap(),

@@ -5,6 +5,7 @@ use ae_types::AccountPublicKey;
 
 mod dual;
 mod faults;
+mod mixed;
 mod recovery;
 
 struct Established {
@@ -102,15 +103,22 @@ impl Established {
         let row = Self::native_row(abi);
         Self::with_row(row, operation_timeout, keep_responder).await
     }
-    fn row_for(abi: u64, dual: bool) -> J {
-        if dual {
+    fn row_for_pair(abi: u64, responder_abi: u64, dual: bool) -> J {
+        if dual && abi != responder_abi {
+            mixed::row(abi, responder_abi)
+        } else if dual {
             dual::row(abi)
         } else {
             Self::native_row(abi)
         }
     }
     async fn with_participants(abi: u64, dual: bool) -> Self {
-        Self::with_row(Self::row_for(abi, dual), Duration::from_secs(10), false).await
+        Self::with_row(
+            Self::row_for_pair(abi, abi, dual),
+            Duration::from_secs(10),
+            false,
+        )
+        .await
     }
     async fn with_row(row: J, operation_timeout: Duration, keep_responder: bool) -> Self {
         let channel = ae_state::channels::Channel::deserialize(

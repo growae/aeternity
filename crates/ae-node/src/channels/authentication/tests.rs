@@ -183,7 +183,7 @@ impl Fixture {
             } else {
                 vec![responder.sign(&payload)]
             };
-            for layer in native.transaction().layers().iter().rev() {
+            for layer in native.transaction().layers() {
                 inner = inner.wrap(layer.wrapper().clone(), std::mem::take(&mut signatures));
             }
             Signed::new(inner, vec![])

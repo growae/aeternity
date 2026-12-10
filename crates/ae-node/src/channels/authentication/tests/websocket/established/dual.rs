@@ -100,29 +100,33 @@ async fn update(world: &mut Established, initiator: bool, round: u64) {
 async fn funded_dual_ga_channels_update_from_both_roles_and_restore_cached_state() {
     for abi in [1, 3] {
         let mut world = Established::with_participants(abi, true).await;
-        let record = world.world.fixture.record();
-        update(&mut world, true, 2).await;
-        update(&mut world, false, 3).await;
-        let state = world.state().await;
-        recovery::leave(&mut world).await;
-        world.world.b = recovery::returning(&world, true).await;
-        let next_b = token(&next(&mut world.world.b).await);
-        assert_ne!(next_b, world.world.b_token);
-        world.world.b_token = next_b;
-        world.world.a = recovery::returning(&world, false).await;
-        let next_a = token(&next(&mut world.world.a).await);
-        assert_ne!(next_a, world.world.a_token);
-        world.world.a_token = next_a;
-        event(&mut world.world.a, "channels.update").await;
-        event(&mut world.world.b, "channels.update").await;
-        assert_eq!(world.state().await, state);
-        assert_eq!(
-            request(&mut world.world.b, "channels.get.offchain_state", json!({})).await["result"],
-            state
-        );
-        update(&mut world, true, 4).await;
-        update(&mut world, false, 5).await;
-        assert_eq!(world.world.fixture.record(), record);
+        cached(&mut world).await;
         world.stop().await;
     }
+}
+
+pub(super) async fn cached(world: &mut Established) {
+    let record = world.world.fixture.record();
+    update(world, true, 2).await;
+    update(world, false, 3).await;
+    let state = world.state().await;
+    recovery::leave(world).await;
+    world.world.b = recovery::returning(world, true).await;
+    let next_b = token(&next(&mut world.world.b).await);
+    assert_ne!(next_b, world.world.b_token);
+    world.world.b_token = next_b;
+    world.world.a = recovery::returning(world, false).await;
+    let next_a = token(&next(&mut world.world.a).await);
+    assert_ne!(next_a, world.world.a_token);
+    world.world.a_token = next_a;
+    event(&mut world.world.a, "channels.update").await;
+    event(&mut world.world.b, "channels.update").await;
+    assert_eq!(world.state().await, state);
+    assert_eq!(
+        request(&mut world.world.b, "channels.get.offchain_state", json!({})).await["result"],
+        state
+    );
+    update(world, true, 4).await;
+    update(world, false, 5).await;
+    assert_eq!(world.world.fixture.record(), record);
 }
