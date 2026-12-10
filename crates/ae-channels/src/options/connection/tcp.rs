@@ -48,9 +48,10 @@ impl Connection {
         let [_, Value::List(values)] = fields.as_slice() else {
             return Err(Error::Malformed);
         };
+        let mut binding = binding::Builder::new(options.binding);
         let mut linger_enabled = false;
         for value in values {
-            if options.binding.family_option(value)? {
+            if binding.family_option(value)? {
                 continue;
             }
             if matches!(value, Value::Atom(mode) if mode == "binary") {
@@ -62,7 +63,7 @@ impl Connection {
             let [Value::Atom(key), value] = fields.as_slice() else {
                 return Err(Error::Malformed);
             };
-            if options.binding.address_option(key, value)? {
+            if binding.address_option(key, value)? {
                 continue;
             }
             match key.as_str() {
@@ -99,6 +100,7 @@ impl Connection {
         if linger_enabled {
             return Err(Error::Malformed);
         }
+        options.binding = binding.finish()?;
         Ok(options)
     }
 }

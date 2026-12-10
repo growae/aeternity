@@ -127,7 +127,11 @@ pub(super) async fn run(
                 Value::List(vec![
                     Value::atom("inet"),
                     Value::atom("inet6"),
+                    Value::atom("local"),
+                    Value::Tuple(vec![Value::atom("tcp_module"), Value::atom("undefined")]),
+                    Value::Tuple(vec![Value::atom("ifaddr"), Value::atom("undefined")]),
                     Value::Tuple(vec![Value::atom("ip"), Value::atom("loopback")]),
+                    Value::Tuple(vec![Value::atom("port"), Value::integer(-1)]),
                     Value::Tuple(vec![
                         Value::atom("port"),
                         Value::integer(source.local_addr().unwrap().port()),

@@ -1,0 +1,1476 @@
+{
+  "cases": [
+    {
+      "case_name": "v4_ip_default_replaced",
+      "family": "inet",
+      "host": {
+        "tuple": [
+          {
+            "integer": "127"
+          },
+          {
+            "integer": "0"
+          },
+          {
+            "integer": "0"
+          },
+          {
+            "integer": "1"
+          }
+        ]
+      },
+      "local_ip": {
+        "tuple": [
+          {
+            "integer": "127"
+          },
+          {
+            "integer": "0"
+          },
+          {
+            "integer": "0"
+          },
+          {
+            "integer": "1"
+          }
+        ]
+      },
+      "options": {
+        "list": [
+          {
+            "tuple": [
+              {
+                "atom": "tcp"
+              },
+              {
+                "list": [
+                  {
+                    "tuple": [
+                      {
+                        "atom": "ip"
+                      },
+                      {
+                        "atom": "undefined"
+                      }
+                    ]
+                  },
+                  {
+                    "tuple": [
+                      {
+                        "atom": "ifaddr"
+                      },
+                      {
+                        "tuple": [
+                          {
+                            "integer": "127"
+                          },
+                          {
+                            "integer": "0"
+                          },
+                          {
+                            "integer": "0"
+                          },
+                          {
+                            "integer": "1"
+                          }
+                        ]
+                      }
+                    ]
+                  },
+                  {
+                    "tuple": [
+                      {
+                        "atom": "port"
+                      },
+                      {
+                        "atom": "source_port"
+                      }
+                    ]
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      "peer_observed_local": true,
+      "requested_port_used": true,
+      "roundtrip": true,
+      "wire": {
+        "binary": "5e0000000000000000000000000000000000000000000000000000000000000009"
+      }
+    },
+    {
+      "case_name": "v6_ifaddr_default_replaced",
+      "family": "inet6",
+      "host": {
+        "tuple": [
+          {
+            "integer": "0"
+          },
+          {
+            "integer": "0"
+          },
+          {
+            "integer": "0"
+          },
+          {
+            "integer": "0"
+          },
+          {
+            "integer": "0"
+          },
+          {
+            "integer": "0"
+          },
+          {
+            "integer": "0"
+          },
+          {
+            "integer": "1"
+          }
+        ]
+      },
+      "local_ip": {
+        "tuple": [
+          {
+            "integer": "0"
+          },
+          {
+            "integer": "0"
+          },
+          {
+            "integer": "0"
+          },
+          {
+            "integer": "0"
+          },
+          {
+            "integer": "0"
+          },
+          {
+            "integer": "0"
+          },
+          {
+            "integer": "0"
+          },
+          {
+            "integer": "1"
+          }
+        ]
+      },
+      "options": {
+        "list": [
+          {
+            "tuple": [
+              {
+                "atom": "tcp"
+              },
+              {
+                "list": [
+                  {
+                    "tuple": [
+                      {
+                        "atom": "ifaddr"
+                      },
+                      {
+                        "atom": "undefined"
+                      }
+                    ]
+                  },
+                  {
+                    "tuple": [
+                      {
+                        "atom": "ip"
+                      },
+                      {
+                        "tuple": [
+                          {
+                            "integer": "0"
+                          },
+                          {
+                            "integer": "0"
+                          },
+                          {
+                            "integer": "0"
+                          },
+                          {
+                            "integer": "0"
+                          },
+                          {
+                            "integer": "0"
+                          },
+                          {
+                            "integer": "0"
+                          },
+                          {
+                            "integer": "0"
+                          },
+                          {
+                            "integer": "1"
+                          }
+                        ]
+                      }
+                    ]
+                  },
+                  {
+                    "tuple": [
+                      {
+                        "atom": "port"
+                      },
+                      {
+                        "atom": "source_port"
+                      }
+                    ]
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      "peer_observed_local": true,
+      "requested_port_used": true,
+      "roundtrip": true,
+      "wire": {
+        "binary": "5e0000000000000000000000000000000000000000000000000000000000000009"
+      }
+    },
+    {
+      "case_name": "v4_octet_replaced",
+      "family": "inet",
+      "host": {
+        "tuple": [
+          {
+            "integer": "127"
+          },
+          {
+            "integer": "0"
+          },
+          {
+            "integer": "0"
+          },
+          {
+            "integer": "1"
+          }
+        ]
+      },
+      "local_ip": {
+        "tuple": [
+          {
+            "integer": "127"
+          },
+          {
+            "integer": "0"
+          },
+          {
+            "integer": "0"
+          },
+          {
+            "integer": "1"
+          }
+        ]
+      },
+      "options": {
+        "list": [
+          {
+            "tuple": [
+              {
+                "atom": "tcp"
+              },
+              {
+                "list": [
+                  {
+                    "tuple": [
+                      {
+                        "atom": "ip"
+                      },
+                      {
+                        "tuple": [
+                          {
+                            "integer": "256"
+                          },
+                          {
+                            "integer": "0"
+                          },
+                          {
+                            "integer": "0"
+                          },
+                          {
+                            "integer": "1"
+                          }
+                        ]
+                      }
+                    ]
+                  },
+                  {
+                    "tuple": [
+                      {
+                        "atom": "ip"
+                      },
+                      {
+                        "tuple": [
+                          {
+                            "integer": "127"
+                          },
+                          {
+                            "integer": "0"
+                          },
+                          {
+                            "integer": "0"
+                          },
+                          {
+                            "integer": "1"
+                          }
+                        ]
+                      }
+                    ]
+                  },
+                  {
+                    "tuple": [
+                      {
+                        "atom": "port"
+                      },
+                      {
+                        "atom": "source_port"
+                      }
+                    ]
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      "peer_observed_local": true,
+      "requested_port_used": true,
+      "roundtrip": true,
+      "wire": {
+        "binary": "5e0000000000000000000000000000000000000000000000000000000000000009"
+      }
+    },
+    {
+      "case_name": "v6_segment_replaced",
+      "family": "inet6",
+      "host": {
+        "tuple": [
+          {
+            "integer": "0"
+          },
+          {
+            "integer": "0"
+          },
+          {
+            "integer": "0"
+          },
+          {
+            "integer": "0"
+          },
+          {
+            "integer": "0"
+          },
+          {
+            "integer": "0"
+          },
+          {
+            "integer": "0"
+          },
+          {
+            "integer": "1"
+          }
+        ]
+      },
+      "local_ip": {
+        "tuple": [
+          {
+            "integer": "0"
+          },
+          {
+            "integer": "0"
+          },
+          {
+            "integer": "0"
+          },
+          {
+            "integer": "0"
+          },
+          {
+            "integer": "0"
+          },
+          {
+            "integer": "0"
+          },
+          {
+            "integer": "0"
+          },
+          {
+            "integer": "1"
+          }
+        ]
+      },
+      "options": {
+        "list": [
+          {
+            "tuple": [
+              {
+                "atom": "tcp"
+              },
+              {
+                "list": [
+                  {
+                    "tuple": [
+                      {
+                        "atom": "ifaddr"
+                      },
+                      {
+                        "tuple": [
+                          {
+                            "integer": "0"
+                          },
+                          {
+                            "integer": "0"
+                          },
+                          {
+                            "integer": "0"
+                          },
+                          {
+                            "integer": "0"
+                          },
+                          {
+                            "integer": "0"
+                          },
+                          {
+                            "integer": "0"
+                          },
+                          {
+                            "integer": "0"
+                          },
+                          {
+                            "integer": "65536"
+                          }
+                        ]
+                      }
+                    ]
+                  },
+                  {
+                    "tuple": [
+                      {
+                        "atom": "ifaddr"
+                      },
+                      {
+                        "tuple": [
+                          {
+                            "integer": "0"
+                          },
+                          {
+                            "integer": "0"
+                          },
+                          {
+                            "integer": "0"
+                          },
+                          {
+                            "integer": "0"
+                          },
+                          {
+                            "integer": "0"
+                          },
+                          {
+                            "integer": "0"
+                          },
+                          {
+                            "integer": "0"
+                          },
+                          {
+                            "integer": "1"
+                          }
+                        ]
+                      }
+                    ]
+                  },
+                  {
+                    "tuple": [
+                      {
+                        "atom": "port"
+                      },
+                      {
+                        "atom": "source_port"
+                      }
+                    ]
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      "peer_observed_local": true,
+      "requested_port_used": true,
+      "roundtrip": true,
+      "wire": {
+        "binary": "5e0000000000000000000000000000000000000000000000000000000000000009"
+      }
+    },
+    {
+      "case_name": "v4_port_default_replaced",
+      "family": "inet",
+      "host": {
+        "tuple": [
+          {
+            "integer": "127"
+          },
+          {
+            "integer": "0"
+          },
+          {
+            "integer": "0"
+          },
+          {
+            "integer": "1"
+          }
+        ]
+      },
+      "local_ip": {
+        "tuple": [
+          {
+            "integer": "127"
+          },
+          {
+            "integer": "0"
+          },
+          {
+            "integer": "0"
+          },
+          {
+            "integer": "1"
+          }
+        ]
+      },
+      "options": {
+        "list": [
+          {
+            "tuple": [
+              {
+                "atom": "tcp"
+              },
+              {
+                "list": [
+                  {
+                    "tuple": [
+                      {
+                        "atom": "port"
+                      },
+                      {
+                        "atom": "undefined"
+                      }
+                    ]
+                  },
+                  {
+                    "tuple": [
+                      {
+                        "atom": "port"
+                      },
+                      {
+                        "atom": "source_port"
+                      }
+                    ]
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      "peer_observed_local": true,
+      "requested_port_used": true,
+      "roundtrip": true,
+      "wire": {
+        "binary": "5e0000000000000000000000000000000000000000000000000000000000000009"
+      }
+    },
+    {
+      "case_name": "v6_large_port_replaced",
+      "family": "inet6",
+      "host": {
+        "tuple": [
+          {
+            "integer": "0"
+          },
+          {
+            "integer": "0"
+          },
+          {
+            "integer": "0"
+          },
+          {
+            "integer": "0"
+          },
+          {
+            "integer": "0"
+          },
+          {
+            "integer": "0"
+          },
+          {
+            "integer": "0"
+          },
+          {
+            "integer": "1"
+          }
+        ]
+      },
+      "local_ip": {
+        "tuple": [
+          {
+            "integer": "0"
+          },
+          {
+            "integer": "0"
+          },
+          {
+            "integer": "0"
+          },
+          {
+            "integer": "0"
+          },
+          {
+            "integer": "0"
+          },
+          {
+            "integer": "0"
+          },
+          {
+            "integer": "0"
+          },
+          {
+            "integer": "1"
+          }
+        ]
+      },
+      "options": {
+        "list": [
+          {
+            "tuple": [
+              {
+                "atom": "tcp"
+              },
+              {
+                "list": [
+                  {
+                    "tuple": [
+                      {
+                        "atom": "port"
+                      },
+                      {
+                        "integer": "65536"
+                      }
+                    ]
+                  },
+                  {
+                    "tuple": [
+                      {
+                        "atom": "port"
+                      },
+                      {
+                        "atom": "source_port"
+                      }
+                    ]
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      "peer_observed_local": true,
+      "requested_port_used": true,
+      "roundtrip": true,
+      "wire": {
+        "binary": "5e0000000000000000000000000000000000000000000000000000000000000009"
+      }
+    },
+    {
+      "case_name": "v4_negative_port_replaced",
+      "family": "inet",
+      "host": {
+        "tuple": [
+          {
+            "integer": "127"
+          },
+          {
+            "integer": "0"
+          },
+          {
+            "integer": "0"
+          },
+          {
+            "integer": "1"
+          }
+        ]
+      },
+      "local_ip": {
+        "tuple": [
+          {
+            "integer": "127"
+          },
+          {
+            "integer": "0"
+          },
+          {
+            "integer": "0"
+          },
+          {
+            "integer": "1"
+          }
+        ]
+      },
+      "options": {
+        "list": [
+          {
+            "tuple": [
+              {
+                "atom": "tcp"
+              },
+              {
+                "list": [
+                  {
+                    "tuple": [
+                      {
+                        "atom": "port"
+                      },
+                      {
+                        "integer": "-1"
+                      }
+                    ]
+                  },
+                  {
+                    "tuple": [
+                      {
+                        "atom": "port"
+                      },
+                      {
+                        "atom": "source_port"
+                      }
+                    ]
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      "peer_observed_local": true,
+      "requested_port_used": true,
+      "roundtrip": true,
+      "wire": {
+        "binary": "5e0000000000000000000000000000000000000000000000000000000000000009"
+      }
+    },
+    {
+      "case_name": "v4_unused_module_default",
+      "family": "inet",
+      "host": {
+        "tuple": [
+          {
+            "integer": "127"
+          },
+          {
+            "integer": "0"
+          },
+          {
+            "integer": "0"
+          },
+          {
+            "integer": "1"
+          }
+        ]
+      },
+      "local_ip": {
+        "tuple": [
+          {
+            "integer": "127"
+          },
+          {
+            "integer": "0"
+          },
+          {
+            "integer": "0"
+          },
+          {
+            "integer": "1"
+          }
+        ]
+      },
+      "options": {
+        "list": [
+          {
+            "tuple": [
+              {
+                "atom": "tcp"
+              },
+              {
+                "list": [
+                  {
+                    "atom": "inet"
+                  },
+                  {
+                    "tuple": [
+                      {
+                        "atom": "tcp_module"
+                      },
+                      {
+                        "atom": "undefined"
+                      }
+                    ]
+                  },
+                  {
+                    "tuple": [
+                      {
+                        "atom": "ip"
+                      },
+                      {
+                        "atom": "loopback"
+                      }
+                    ]
+                  },
+                  {
+                    "tuple": [
+                      {
+                        "atom": "port"
+                      },
+                      {
+                        "atom": "source_port"
+                      }
+                    ]
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      "peer_observed_local": true,
+      "requested_port_used": true,
+      "roundtrip": true,
+      "wire": {
+        "binary": "5e0000000000000000000000000000000000000000000000000000000000000009"
+      }
+    },
+    {
+      "case_name": "v6_unused_module_default",
+      "family": "inet6",
+      "host": {
+        "tuple": [
+          {
+            "integer": "0"
+          },
+          {
+            "integer": "0"
+          },
+          {
+            "integer": "0"
+          },
+          {
+            "integer": "0"
+          },
+          {
+            "integer": "0"
+          },
+          {
+            "integer": "0"
+          },
+          {
+            "integer": "0"
+          },
+          {
+            "integer": "1"
+          }
+        ]
+      },
+      "local_ip": {
+        "tuple": [
+          {
+            "integer": "0"
+          },
+          {
+            "integer": "0"
+          },
+          {
+            "integer": "0"
+          },
+          {
+            "integer": "0"
+          },
+          {
+            "integer": "0"
+          },
+          {
+            "integer": "0"
+          },
+          {
+            "integer": "0"
+          },
+          {
+            "integer": "1"
+          }
+        ]
+      },
+      "options": {
+        "list": [
+          {
+            "tuple": [
+              {
+                "atom": "tcp"
+              },
+              {
+                "list": [
+                  {
+                    "tuple": [
+                      {
+                        "atom": "tcp_module"
+                      },
+                      {
+                        "atom": "inet6_tcp"
+                      }
+                    ]
+                  },
+                  {
+                    "tuple": [
+                      {
+                        "atom": "tcp_module"
+                      },
+                      {
+                        "atom": "undefined"
+                      }
+                    ]
+                  },
+                  {
+                    "tuple": [
+                      {
+                        "atom": "ip"
+                      },
+                      {
+                        "atom": "loopback"
+                      }
+                    ]
+                  },
+                  {
+                    "tuple": [
+                      {
+                        "atom": "port"
+                      },
+                      {
+                        "atom": "source_port"
+                      }
+                    ]
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      "peer_observed_local": true,
+      "requested_port_used": true,
+      "roundtrip": true,
+      "wire": {
+        "binary": "5e0000000000000000000000000000000000000000000000000000000000000009"
+      }
+    },
+    {
+      "case_name": "v4_unused_numeric_module",
+      "family": "inet",
+      "host": {
+        "tuple": [
+          {
+            "integer": "127"
+          },
+          {
+            "integer": "0"
+          },
+          {
+            "integer": "0"
+          },
+          {
+            "integer": "1"
+          }
+        ]
+      },
+      "local_ip": {
+        "tuple": [
+          {
+            "integer": "127"
+          },
+          {
+            "integer": "0"
+          },
+          {
+            "integer": "0"
+          },
+          {
+            "integer": "1"
+          }
+        ]
+      },
+      "options": {
+        "list": [
+          {
+            "tuple": [
+              {
+                "atom": "tcp"
+              },
+              {
+                "list": [
+                  {
+                    "tuple": [
+                      {
+                        "atom": "tcp_module"
+                      },
+                      {
+                        "atom": "inet_tcp"
+                      }
+                    ]
+                  },
+                  {
+                    "tuple": [
+                      {
+                        "atom": "tcp_module"
+                      },
+                      {
+                        "integer": "0"
+                      }
+                    ]
+                  },
+                  {
+                    "tuple": [
+                      {
+                        "atom": "port"
+                      },
+                      {
+                        "atom": "source_port"
+                      }
+                    ]
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      "peer_observed_local": true,
+      "requested_port_used": true,
+      "roundtrip": true,
+      "wire": {
+        "binary": "5e0000000000000000000000000000000000000000000000000000000000000009"
+      }
+    },
+    {
+      "case_name": "v4_neutral_address_last",
+      "family": "inet",
+      "host": {
+        "tuple": [
+          {
+            "integer": "127"
+          },
+          {
+            "integer": "0"
+          },
+          {
+            "integer": "0"
+          },
+          {
+            "integer": "1"
+          }
+        ]
+      },
+      "local_ip": {
+        "tuple": [
+          {
+            "integer": "127"
+          },
+          {
+            "integer": "0"
+          },
+          {
+            "integer": "0"
+          },
+          {
+            "integer": "1"
+          }
+        ]
+      },
+      "options": {
+        "list": [
+          {
+            "tuple": [
+              {
+                "atom": "tcp"
+              },
+              {
+                "list": [
+                  {
+                    "tuple": [
+                      {
+                        "atom": "ip"
+                      },
+                      {
+                        "tuple": [
+                          {
+                            "integer": "0"
+                          },
+                          {
+                            "integer": "0"
+                          },
+                          {
+                            "integer": "0"
+                          },
+                          {
+                            "integer": "0"
+                          },
+                          {
+                            "integer": "0"
+                          },
+                          {
+                            "integer": "0"
+                          },
+                          {
+                            "integer": "0"
+                          },
+                          {
+                            "integer": "1"
+                          }
+                        ]
+                      }
+                    ]
+                  },
+                  {
+                    "tuple": [
+                      {
+                        "atom": "ip"
+                      },
+                      {
+                        "atom": "loopback"
+                      }
+                    ]
+                  },
+                  {
+                    "tuple": [
+                      {
+                        "atom": "port"
+                      },
+                      {
+                        "atom": "source_port"
+                      }
+                    ]
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      "peer_observed_local": true,
+      "requested_port_used": true,
+      "roundtrip": true,
+      "wire": {
+        "binary": "5e0000000000000000000000000000000000000000000000000000000000000009"
+      }
+    },
+    {
+      "case_name": "v6_explicit_family_neutral_address",
+      "family": "inet6",
+      "host": {
+        "tuple": [
+          {
+            "integer": "0"
+          },
+          {
+            "integer": "0"
+          },
+          {
+            "integer": "0"
+          },
+          {
+            "integer": "0"
+          },
+          {
+            "integer": "0"
+          },
+          {
+            "integer": "0"
+          },
+          {
+            "integer": "0"
+          },
+          {
+            "integer": "1"
+          }
+        ]
+      },
+      "local_ip": {
+        "tuple": [
+          {
+            "integer": "0"
+          },
+          {
+            "integer": "0"
+          },
+          {
+            "integer": "0"
+          },
+          {
+            "integer": "0"
+          },
+          {
+            "integer": "0"
+          },
+          {
+            "integer": "0"
+          },
+          {
+            "integer": "0"
+          },
+          {
+            "integer": "1"
+          }
+        ]
+      },
+      "options": {
+        "list": [
+          {
+            "tuple": [
+              {
+                "atom": "tcp"
+              },
+              {
+                "list": [
+                  {
+                    "atom": "inet6"
+                  },
+                  {
+                    "tuple": [
+                      {
+                        "atom": "ip"
+                      },
+                      {
+                        "tuple": [
+                          {
+                            "integer": "127"
+                          },
+                          {
+                            "integer": "0"
+                          },
+                          {
+                            "integer": "0"
+                          },
+                          {
+                            "integer": "1"
+                          }
+                        ]
+                      }
+                    ]
+                  },
+                  {
+                    "tuple": [
+                      {
+                        "atom": "ip"
+                      },
+                      {
+                        "atom": "loopback"
+                      }
+                    ]
+                  },
+                  {
+                    "tuple": [
+                      {
+                        "atom": "port"
+                      },
+                      {
+                        "atom": "source_port"
+                      }
+                    ]
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      "peer_observed_local": true,
+      "requested_port_used": true,
+      "roundtrip": true,
+      "wire": {
+        "binary": "5e0000000000000000000000000000000000000000000000000000000000000009"
+      }
+    },
+    {
+      "case_name": "v4_unused_local_family",
+      "family": "inet",
+      "host": {
+        "tuple": [
+          {
+            "integer": "127"
+          },
+          {
+            "integer": "0"
+          },
+          {
+            "integer": "0"
+          },
+          {
+            "integer": "1"
+          }
+        ]
+      },
+      "local_ip": {
+        "tuple": [
+          {
+            "integer": "127"
+          },
+          {
+            "integer": "0"
+          },
+          {
+            "integer": "0"
+          },
+          {
+            "integer": "1"
+          }
+        ]
+      },
+      "options": {
+        "list": [
+          {
+            "tuple": [
+              {
+                "atom": "tcp"
+              },
+              {
+                "list": [
+                  {
+                    "atom": "inet"
+                  },
+                  {
+                    "atom": "local"
+                  },
+                  {
+                    "tuple": [
+                      {
+                        "atom": "port"
+                      },
+                      {
+                        "atom": "source_port"
+                      }
+                    ]
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      "peer_observed_local": true,
+      "requested_port_used": true,
+      "roundtrip": true,
+      "wire": {
+        "binary": "5e0000000000000000000000000000000000000000000000000000000000000009"
+      }
+    },
+    {
+      "case_name": "v6_unused_local_family",
+      "family": "inet6",
+      "host": {
+        "tuple": [
+          {
+            "integer": "0"
+          },
+          {
+            "integer": "0"
+          },
+          {
+            "integer": "0"
+          },
+          {
+            "integer": "0"
+          },
+          {
+            "integer": "0"
+          },
+          {
+            "integer": "0"
+          },
+          {
+            "integer": "0"
+          },
+          {
+            "integer": "1"
+          }
+        ]
+      },
+      "local_ip": {
+        "tuple": [
+          {
+            "integer": "0"
+          },
+          {
+            "integer": "0"
+          },
+          {
+            "integer": "0"
+          },
+          {
+            "integer": "0"
+          },
+          {
+            "integer": "0"
+          },
+          {
+            "integer": "0"
+          },
+          {
+            "integer": "0"
+          },
+          {
+            "integer": "1"
+          }
+        ]
+      },
+      "options": {
+        "list": [
+          {
+            "tuple": [
+              {
+                "atom": "tcp"
+              },
+              {
+                "list": [
+                  {
+                    "atom": "inet6"
+                  },
+                  {
+                    "atom": "local"
+                  },
+                  {
+                    "tuple": [
+                      {
+                        "atom": "port"
+                      },
+                      {
+                        "atom": "source_port"
+                      }
+                    ]
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      "peer_observed_local": true,
+      "requested_port_used": true,
+      "roundtrip": true,
+      "wire": {
+        "binary": "5e0000000000000000000000000000000000000000000000000000000000000009"
+      }
+    }
+  ]
+}

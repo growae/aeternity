@@ -42,38 +42,6 @@ impl Binding {
             ..Default::default()
         }
     }
-    pub(super) fn family_option(&mut self, value: &Value) -> Result<bool, Error> {
-        let family = match value {
-            Value::Atom(name) if name == "inet" => Family::V4,
-            Value::Atom(name) if name == "inet6" => Family::V6,
-            Value::Tuple(fields) if matches!(fields.first(), Some(Value::Atom(key)) if key == "tcp_module") => {
-                match fields.as_slice() {
-                    [_, Value::Atom(module)] if module == "inet_tcp" => Family::V4,
-                    [_, Value::Atom(module)] if module == "inet6_tcp" => Family::V6,
-                    _ => return Err(Error::Malformed),
-                }
-            }
-            _ => return Ok(false),
-        };
-        // inet:mod keeps the first explicit family/module selection.
-        self.explicit_family.get_or_insert(family);
-        Ok(true)
-    }
-    pub(super) fn address_option(&mut self, key: &str, value: &Value) -> Result<bool, Error> {
-        match key {
-            "ip" | "ifaddr" => {
-                self.address = Some(address(value)?);
-                // The last raw address option also replaces the family hint,
-                // even when it is the family-neutral atom any or loopback.
-                self.inferred_family = Some(Family::of_term(value));
-            }
-            "port" => {
-                self.port = Some(number(value)?.try_into().map_err(|_| Error::Malformed)?);
-            }
-            _ => return Ok(false),
-        }
-        Ok(true)
-    }
     pub(crate) fn accepts(&self, peer: SocketAddr) -> bool {
         self.explicit_family
             .or(self.inferred_family)
@@ -95,6 +63,71 @@ impl Binding {
             _ => return Err(Error::Malformed),
         };
         Ok(Some(SocketAddr::new(ip, self.port.unwrap_or(0))))
+    }
+}
+
+pub(super) struct Builder<'a> {
+    binding: Binding,
+    address: Option<&'a Value>,
+    port: Option<&'a Value>,
+}
+impl<'a> Builder<'a> {
+    pub(super) fn new(binding: Binding) -> Self {
+        Self {
+            binding,
+            address: None,
+            port: None,
+        }
+    }
+    pub(super) fn family_option(&mut self, value: &Value) -> Result<bool, Error> {
+        let family = match value {
+            Value::Atom(name) if name == "inet" => Family::V4,
+            Value::Atom(name) if name == "inet6" => Family::V6,
+            Value::Atom(name) if name == "local" && self.binding.explicit_family.is_some() => {
+                return Ok(true);
+            }
+            Value::Tuple(fields) if matches!(fields.first(), Some(Value::Atom(key)) if key == "tcp_module") => {
+                match fields.as_slice() {
+                    [_, _] if self.binding.explicit_family.is_some() => return Ok(true),
+                    [_, Value::Atom(module)] if module == "inet_tcp" => Family::V4,
+                    [_, Value::Atom(module)] if module == "inet6_tcp" => Family::V6,
+                    _ => return Err(Error::Malformed),
+                }
+            }
+            _ => return Ok(false),
+        };
+        // inet:mod keeps the first explicit family/module selection and does
+        // not inspect a later unused module value.
+        self.binding.explicit_family.get_or_insert(family);
+        Ok(true)
+    }
+    pub(super) fn address_option(&mut self, key: &str, value: &'a Value) -> Result<bool, Error> {
+        match key {
+            "ip" | "ifaddr" => {
+                // Native sockaddr maps have additional ordered merge rules;
+                // they remain unsupported, even when later replaced.
+                if matches!(value, Value::Map(_)) {
+                    return Err(Error::Malformed);
+                }
+                self.address = Some(value);
+                // The last raw address option also replaces the family hint,
+                // even when it is the family-neutral atom any or loopback.
+                self.binding.inferred_family = Some(Family::of_term(value));
+            }
+            "port" => self.port = Some(value),
+            _ => return Ok(false),
+        }
+        Ok(true)
+    }
+    pub(super) fn finish(mut self) -> Result<Binding, Error> {
+        // con_opt retains raw scalar bindings until all overrides have been
+        // applied. Only the effective address and port reach the socket.
+        self.binding.address = self.address.map(address).transpose()?;
+        self.binding.port = self
+            .port
+            .map(|value| number(value)?.try_into().map_err(|_| Error::Malformed))
+            .transpose()?;
+        Ok(self.binding)
     }
 }
 fn address(value: &Value) -> Result<Address, Error> {
