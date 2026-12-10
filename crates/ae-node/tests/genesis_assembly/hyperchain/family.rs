@@ -33,6 +33,8 @@ mod network_settings;
 mod peers;
 #[path = "family/pending_transactions.rs"]
 mod pending_transactions;
+#[path = "family/producer_eligibility.rs"]
+mod producer_eligibility;
 #[cfg(unix)]
 #[path = "family/status.rs"]
 mod status;

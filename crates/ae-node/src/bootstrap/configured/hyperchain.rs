@@ -201,7 +201,18 @@ impl Prepared {
             },
             events_per_step: 64,
             producing: false,
-            block_producer: true,
+            // Native eligibility uses configured stakers, not the merged
+            // signing-key set: a pinner alone is not a block producer.
+            block_producer: self
+                .open
+                .chain()
+                .settings()
+                .consensus()
+                .genesis()
+                .config()
+                .get("stakers")
+                .and_then(serde_json::Value::as_array)
+                .is_some_and(|stakers| !stakers.is_empty()),
         }
     }
     pub fn activate(

@@ -214,16 +214,6 @@ impl Plan {
                 let mut runtime = node.hyperchain().expect("checked family").runtime();
                 runtime.gossip = gossip;
                 runtime.producing = self.autostart;
-                runtime.block_producer = node
-                    .configured()
-                    .chain()
-                    .settings()
-                    .consensus()
-                    .genesis()
-                    .config()
-                    .get("stakers")
-                    .and_then(Value::as_array)
-                    .is_some_and(|s| !s.is_empty());
                 runtime::Settings::Hyperchain(Box::new(runtime::Hyperchain {
                     config: Default::default(),
                     runtime,
