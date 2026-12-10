@@ -219,7 +219,7 @@ async fn failed_final_announcement_cannot_activate_monitor_publication() {
 #[tokio::test]
 async fn operational_logging_policy_is_published_after_real_reload_and_preserved_on_rejection_or_recovery()
  {
-    use ae_node::operational_log::{Admission, Level, Sink};
+    use ae_node::operational_log::{Admission, ConsoleFilter, Error as LogError, Level, Sink};
     let fixture = Fixture::new();
     let (account, _) = identity(95);
     fixture.write(
@@ -280,6 +280,11 @@ async fn operational_logging_policy_is_published_after_real_reload_and_preserved
     logging::prepare(&launch, &mut logger, &plan).unwrap();
     let log = launch.logging.get().unwrap().clone();
     let root = log.settings().root;
+    assert_eq!(
+        log.set_console_log_filter(ConsoleFilter::parse("=debug").unwrap()),
+        Ok(Level::Info)
+    );
+    assert!(log.enabled(Sink::General, Level::Debug));
     assert_eq!(root, fixture.0.join("./log"));
     let mut running = plan.clone().open().unwrap().launch().unwrap();
     within(running.start_http()).await.unwrap();
@@ -311,6 +316,14 @@ async fn operational_logging_policy_is_published_after_real_reload_and_preserved
     assert_eq!(log.settings().level, Some(Level::Error));
     assert_eq!(log.settings().hwm, Some(70));
     assert_eq!(log.settings().root, root);
+    assert!(!log.enabled(Sink::General, Level::Debug));
+    assert_eq!(
+        log.set_console_log_filter(ConsoleFilter::parse("!=info").unwrap()),
+        Ok(Level::Error)
+    );
+    assert!(log.enabled(Sink::General, Level::Debug));
+    assert!(log.enabled(Sink::Sync, Level::Debug));
+    assert!(!log.enabled(Sink::Database, Level::Debug));
     assert_eq!(
         log.record(Sink::General, Level::Info, "info after reload"),
         Ok(Admission::Filtered)
@@ -331,6 +344,7 @@ async fn operational_logging_policy_is_published_after_real_reload_and_preserved
     );
     assert_eq!(log.settings(), applied);
     assert_eq!(plan.logging().unwrap(), applied);
+    assert!(log.enabled(Sink::General, Level::Debug));
     assert!(active.running.as_ref().unwrap().handle().status().ready);
     config["logging"]
         .as_object_mut()
@@ -346,6 +360,7 @@ async fn operational_logging_policy_is_published_after_real_reload_and_preserved
     );
     assert_eq!(log.settings(), applied);
     assert!(active.running.as_ref().unwrap().handle().status().ready);
+    assert!(log.enabled(Sink::General, Level::Debug));
     // A normal occupied HTTP endpoint fails activation after old services join.
     // Recovery uses the previous captured Plan and keeps its logging policy.
     let occupied = std::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).unwrap();
@@ -360,12 +375,13 @@ async fn operational_logging_policy_is_published_after_real_reload_and_preserved
     assert_eq!(log.settings(), applied);
     assert_eq!(plan.logging().unwrap(), applied);
     assert!(active.running.as_ref().unwrap().handle().status().ready);
+    assert!(log.enabled(Sink::General, Level::Debug));
     drop(occupied);
     // Rust reload publishes one complete captured policy. Removing overrides
     // restores declared defaults instead of retaining Lager's old app env.
     assert_eq!(
         log.record(Sink::General, Level::Debug, "debug before removal"),
-        Ok(Admission::Filtered)
+        Ok(Admission::Accepted)
     );
     config["http"]["external"]["port"] = json!(0);
     config["logging"] = json!({});
@@ -379,6 +395,7 @@ async fn operational_logging_policy_is_published_after_real_reload_and_preserved
     assert_eq!(log.settings().hwm, None);
     assert_eq!(log.settings().root, root);
     assert_eq!(plan.logging().unwrap(), log.settings());
+    assert_eq!(log.set_console_log_level(Level::Info), Ok(Level::Info));
     assert_eq!(
         log.record(Sink::General, Level::Debug, "debug restored default"),
         Ok(Admission::Accepted)
@@ -388,6 +405,10 @@ async fn operational_logging_policy_is_published_after_real_reload_and_preserved
     within(log.flush()).await.unwrap();
     let status = within(logger.take().unwrap().shutdown()).await.unwrap();
     assert!(status.joined && !status.running);
+    assert_eq!(
+        log.set_console_log_filter(ConsoleFilter::parse("=debug").unwrap()),
+        Err(LogError::Closed)
+    );
     let records: Vec<Value> = std::fs::read_to_string(root.join("aeternity.log"))
         .unwrap()
         .lines()

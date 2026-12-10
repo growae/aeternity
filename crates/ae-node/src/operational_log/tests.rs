@@ -1,4 +1,5 @@
 use super::*;
+mod console_filter;
 use std::{
     io::Write,
     sync::atomic::{AtomicU64, Ordering},

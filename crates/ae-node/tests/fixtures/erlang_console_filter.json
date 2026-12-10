@@ -1,0 +1,5096 @@
+{
+  "cases": [
+    {
+      "console": [
+        "general:debug",
+        "general:info",
+        "general:notice",
+        "general:warning",
+        "general:error",
+        "general:critical",
+        "general:alert",
+        "general:emergency",
+        "sync:debug",
+        "sync:info",
+        "sync:notice",
+        "sync:warning",
+        "sync:error",
+        "sync:critical",
+        "sync:alert",
+        "sync:emergency",
+        "database:warning",
+        "database:error",
+        "database:critical",
+        "database:alert",
+        "database:emergency"
+      ],
+      "lowest": "debug",
+      "mask": 255,
+      "selector": "debug"
+    },
+    {
+      "console": [
+        "general:info",
+        "general:notice",
+        "general:warning",
+        "general:error",
+        "general:critical",
+        "general:alert",
+        "general:emergency",
+        "sync:info",
+        "sync:notice",
+        "sync:warning",
+        "sync:error",
+        "sync:critical",
+        "sync:alert",
+        "sync:emergency",
+        "database:warning",
+        "database:error",
+        "database:critical",
+        "database:alert",
+        "database:emergency"
+      ],
+      "lowest": "info",
+      "mask": 127,
+      "selector": "info"
+    },
+    {
+      "console": [
+        "general:notice",
+        "general:warning",
+        "general:error",
+        "general:critical",
+        "general:alert",
+        "general:emergency",
+        "sync:notice",
+        "sync:warning",
+        "sync:error",
+        "sync:critical",
+        "sync:alert",
+        "sync:emergency",
+        "database:warning",
+        "database:error",
+        "database:critical",
+        "database:alert",
+        "database:emergency"
+      ],
+      "lowest": "notice",
+      "mask": 63,
+      "selector": "notice"
+    },
+    {
+      "console": [
+        "general:warning",
+        "general:error",
+        "general:critical",
+        "general:alert",
+        "general:emergency",
+        "sync:warning",
+        "sync:error",
+        "sync:critical",
+        "sync:alert",
+        "sync:emergency",
+        "database:warning",
+        "database:error",
+        "database:critical",
+        "database:alert",
+        "database:emergency"
+      ],
+      "lowest": "warning",
+      "mask": 31,
+      "selector": "warning"
+    },
+    {
+      "console": [
+        "general:error",
+        "general:critical",
+        "general:alert",
+        "general:emergency",
+        "sync:error",
+        "sync:critical",
+        "sync:alert",
+        "sync:emergency",
+        "database:warning",
+        "database:error",
+        "database:critical",
+        "database:alert",
+        "database:emergency"
+      ],
+      "lowest": "error",
+      "mask": 15,
+      "selector": "error"
+    },
+    {
+      "console": [
+        "general:critical",
+        "general:alert",
+        "general:emergency",
+        "sync:critical",
+        "sync:alert",
+        "sync:emergency",
+        "database:warning",
+        "database:error",
+        "database:critical",
+        "database:alert",
+        "database:emergency"
+      ],
+      "lowest": "critical",
+      "mask": 7,
+      "selector": "critical"
+    },
+    {
+      "console": [
+        "general:alert",
+        "general:emergency",
+        "sync:alert",
+        "sync:emergency",
+        "database:warning",
+        "database:error",
+        "database:critical",
+        "database:alert",
+        "database:emergency"
+      ],
+      "lowest": "alert",
+      "mask": 3,
+      "selector": "alert"
+    },
+    {
+      "console": [
+        "general:emergency",
+        "sync:emergency",
+        "database:warning",
+        "database:error",
+        "database:critical",
+        "database:alert",
+        "database:emergency"
+      ],
+      "lowest": "emergency",
+      "mask": 1,
+      "selector": "emergency"
+    },
+    {
+      "console": [
+        "database:warning",
+        "database:error",
+        "database:critical",
+        "database:alert",
+        "database:emergency"
+      ],
+      "lowest": "none",
+      "mask": 0,
+      "selector": "none"
+    },
+    {
+      "console": [
+        "general:debug",
+        "sync:debug",
+        "database:warning",
+        "database:error",
+        "database:critical",
+        "database:alert",
+        "database:emergency"
+      ],
+      "lowest": "debug",
+      "mask": 128,
+      "selector": "=debug"
+    },
+    {
+      "console": [
+        "general:info",
+        "sync:info",
+        "database:warning",
+        "database:error",
+        "database:critical",
+        "database:alert",
+        "database:emergency"
+      ],
+      "lowest": "info",
+      "mask": 64,
+      "selector": "=info"
+    },
+    {
+      "console": [
+        "general:notice",
+        "sync:notice",
+        "database:warning",
+        "database:error",
+        "database:critical",
+        "database:alert",
+        "database:emergency"
+      ],
+      "lowest": "notice",
+      "mask": 32,
+      "selector": "=notice"
+    },
+    {
+      "console": [
+        "general:warning",
+        "sync:warning",
+        "database:warning",
+        "database:error",
+        "database:critical",
+        "database:alert",
+        "database:emergency"
+      ],
+      "lowest": "warning",
+      "mask": 16,
+      "selector": "=warning"
+    },
+    {
+      "console": [
+        "general:error",
+        "sync:error",
+        "database:warning",
+        "database:error",
+        "database:critical",
+        "database:alert",
+        "database:emergency"
+      ],
+      "lowest": "error",
+      "mask": 8,
+      "selector": "=error"
+    },
+    {
+      "console": [
+        "general:critical",
+        "sync:critical",
+        "database:warning",
+        "database:error",
+        "database:critical",
+        "database:alert",
+        "database:emergency"
+      ],
+      "lowest": "critical",
+      "mask": 4,
+      "selector": "=critical"
+    },
+    {
+      "console": [
+        "general:alert",
+        "sync:alert",
+        "database:warning",
+        "database:error",
+        "database:critical",
+        "database:alert",
+        "database:emergency"
+      ],
+      "lowest": "alert",
+      "mask": 2,
+      "selector": "=alert"
+    },
+    {
+      "console": [
+        "general:emergency",
+        "sync:emergency",
+        "database:warning",
+        "database:error",
+        "database:critical",
+        "database:alert",
+        "database:emergency"
+      ],
+      "lowest": "emergency",
+      "mask": 1,
+      "selector": "=emergency"
+    },
+    {
+      "console": [
+        "database:warning",
+        "database:error",
+        "database:critical",
+        "database:alert",
+        "database:emergency"
+      ],
+      "lowest": "none",
+      "mask": 0,
+      "selector": "=none"
+    },
+    {
+      "console": [
+        "database:warning",
+        "database:error",
+        "database:critical",
+        "database:alert",
+        "database:emergency"
+      ],
+      "lowest": "none",
+      "mask": 0,
+      "selector": "<debug"
+    },
+    {
+      "console": [
+        "general:debug",
+        "sync:debug",
+        "database:warning",
+        "database:error",
+        "database:critical",
+        "database:alert",
+        "database:emergency"
+      ],
+      "lowest": "debug",
+      "mask": 128,
+      "selector": "<info"
+    },
+    {
+      "console": [
+        "general:debug",
+        "general:info",
+        "sync:debug",
+        "sync:info",
+        "database:warning",
+        "database:error",
+        "database:critical",
+        "database:alert",
+        "database:emergency"
+      ],
+      "lowest": "debug",
+      "mask": 192,
+      "selector": "<notice"
+    },
+    {
+      "console": [
+        "general:debug",
+        "general:info",
+        "general:notice",
+        "sync:debug",
+        "sync:info",
+        "sync:notice",
+        "database:warning",
+        "database:error",
+        "database:critical",
+        "database:alert",
+        "database:emergency"
+      ],
+      "lowest": "debug",
+      "mask": 224,
+      "selector": "<warning"
+    },
+    {
+      "console": [
+        "general:debug",
+        "general:info",
+        "general:notice",
+        "general:warning",
+        "sync:debug",
+        "sync:info",
+        "sync:notice",
+        "sync:warning",
+        "database:warning",
+        "database:error",
+        "database:critical",
+        "database:alert",
+        "database:emergency"
+      ],
+      "lowest": "debug",
+      "mask": 240,
+      "selector": "<error"
+    },
+    {
+      "console": [
+        "general:debug",
+        "general:info",
+        "general:notice",
+        "general:warning",
+        "general:error",
+        "sync:debug",
+        "sync:info",
+        "sync:notice",
+        "sync:warning",
+        "sync:error",
+        "database:warning",
+        "database:error",
+        "database:critical",
+        "database:alert",
+        "database:emergency"
+      ],
+      "lowest": "debug",
+      "mask": 248,
+      "selector": "<critical"
+    },
+    {
+      "console": [
+        "general:debug",
+        "general:info",
+        "general:notice",
+        "general:warning",
+        "general:error",
+        "general:critical",
+        "sync:debug",
+        "sync:info",
+        "sync:notice",
+        "sync:warning",
+        "sync:error",
+        "sync:critical",
+        "database:warning",
+        "database:error",
+        "database:critical",
+        "database:alert",
+        "database:emergency"
+      ],
+      "lowest": "debug",
+      "mask": 252,
+      "selector": "<alert"
+    },
+    {
+      "console": [
+        "general:debug",
+        "general:info",
+        "general:notice",
+        "general:warning",
+        "general:error",
+        "general:critical",
+        "general:alert",
+        "sync:debug",
+        "sync:info",
+        "sync:notice",
+        "sync:warning",
+        "sync:error",
+        "sync:critical",
+        "sync:alert",
+        "database:warning",
+        "database:error",
+        "database:critical",
+        "database:alert",
+        "database:emergency"
+      ],
+      "lowest": "debug",
+      "mask": 254,
+      "selector": "<emergency"
+    },
+    {
+      "console": [
+        "general:debug",
+        "general:info",
+        "general:notice",
+        "general:warning",
+        "general:error",
+        "general:critical",
+        "general:alert",
+        "general:emergency",
+        "sync:debug",
+        "sync:info",
+        "sync:notice",
+        "sync:warning",
+        "sync:error",
+        "sync:critical",
+        "sync:alert",
+        "sync:emergency",
+        "database:warning",
+        "database:error",
+        "database:critical",
+        "database:alert",
+        "database:emergency"
+      ],
+      "lowest": "debug",
+      "mask": 255,
+      "selector": "<none"
+    },
+    {
+      "console": [
+        "general:info",
+        "general:notice",
+        "general:warning",
+        "general:error",
+        "general:critical",
+        "general:alert",
+        "general:emergency",
+        "sync:info",
+        "sync:notice",
+        "sync:warning",
+        "sync:error",
+        "sync:critical",
+        "sync:alert",
+        "sync:emergency",
+        "database:warning",
+        "database:error",
+        "database:critical",
+        "database:alert",
+        "database:emergency"
+      ],
+      "lowest": "info",
+      "mask": 127,
+      "selector": ">debug"
+    },
+    {
+      "console": [
+        "general:notice",
+        "general:warning",
+        "general:error",
+        "general:critical",
+        "general:alert",
+        "general:emergency",
+        "sync:notice",
+        "sync:warning",
+        "sync:error",
+        "sync:critical",
+        "sync:alert",
+        "sync:emergency",
+        "database:warning",
+        "database:error",
+        "database:critical",
+        "database:alert",
+        "database:emergency"
+      ],
+      "lowest": "notice",
+      "mask": 63,
+      "selector": ">info"
+    },
+    {
+      "console": [
+        "general:warning",
+        "general:error",
+        "general:critical",
+        "general:alert",
+        "general:emergency",
+        "sync:warning",
+        "sync:error",
+        "sync:critical",
+        "sync:alert",
+        "sync:emergency",
+        "database:warning",
+        "database:error",
+        "database:critical",
+        "database:alert",
+        "database:emergency"
+      ],
+      "lowest": "warning",
+      "mask": 31,
+      "selector": ">notice"
+    },
+    {
+      "console": [
+        "general:error",
+        "general:critical",
+        "general:alert",
+        "general:emergency",
+        "sync:error",
+        "sync:critical",
+        "sync:alert",
+        "sync:emergency",
+        "database:warning",
+        "database:error",
+        "database:critical",
+        "database:alert",
+        "database:emergency"
+      ],
+      "lowest": "error",
+      "mask": 15,
+      "selector": ">warning"
+    },
+    {
+      "console": [
+        "general:critical",
+        "general:alert",
+        "general:emergency",
+        "sync:critical",
+        "sync:alert",
+        "sync:emergency",
+        "database:warning",
+        "database:error",
+        "database:critical",
+        "database:alert",
+        "database:emergency"
+      ],
+      "lowest": "critical",
+      "mask": 7,
+      "selector": ">error"
+    },
+    {
+      "console": [
+        "general:alert",
+        "general:emergency",
+        "sync:alert",
+        "sync:emergency",
+        "database:warning",
+        "database:error",
+        "database:critical",
+        "database:alert",
+        "database:emergency"
+      ],
+      "lowest": "alert",
+      "mask": 3,
+      "selector": ">critical"
+    },
+    {
+      "console": [
+        "general:emergency",
+        "sync:emergency",
+        "database:warning",
+        "database:error",
+        "database:critical",
+        "database:alert",
+        "database:emergency"
+      ],
+      "lowest": "emergency",
+      "mask": 1,
+      "selector": ">alert"
+    },
+    {
+      "console": [
+        "database:warning",
+        "database:error",
+        "database:critical",
+        "database:alert",
+        "database:emergency"
+      ],
+      "lowest": "none",
+      "mask": 0,
+      "selector": ">emergency"
+    },
+    {
+      "console": [
+        "database:warning",
+        "database:error",
+        "database:critical",
+        "database:alert",
+        "database:emergency"
+      ],
+      "lowest": "none",
+      "mask": 0,
+      "selector": ">none"
+    },
+    {
+      "console": [
+        "general:debug",
+        "sync:debug",
+        "database:warning",
+        "database:error",
+        "database:critical",
+        "database:alert",
+        "database:emergency"
+      ],
+      "lowest": "debug",
+      "mask": 128,
+      "selector": "<=debug"
+    },
+    {
+      "console": [
+        "general:debug",
+        "general:info",
+        "sync:debug",
+        "sync:info",
+        "database:warning",
+        "database:error",
+        "database:critical",
+        "database:alert",
+        "database:emergency"
+      ],
+      "lowest": "debug",
+      "mask": 192,
+      "selector": "<=info"
+    },
+    {
+      "console": [
+        "general:debug",
+        "general:info",
+        "general:notice",
+        "sync:debug",
+        "sync:info",
+        "sync:notice",
+        "database:warning",
+        "database:error",
+        "database:critical",
+        "database:alert",
+        "database:emergency"
+      ],
+      "lowest": "debug",
+      "mask": 224,
+      "selector": "<=notice"
+    },
+    {
+      "console": [
+        "general:debug",
+        "general:info",
+        "general:notice",
+        "general:warning",
+        "sync:debug",
+        "sync:info",
+        "sync:notice",
+        "sync:warning",
+        "database:warning",
+        "database:error",
+        "database:critical",
+        "database:alert",
+        "database:emergency"
+      ],
+      "lowest": "debug",
+      "mask": 240,
+      "selector": "<=warning"
+    },
+    {
+      "console": [
+        "general:debug",
+        "general:info",
+        "general:notice",
+        "general:warning",
+        "general:error",
+        "sync:debug",
+        "sync:info",
+        "sync:notice",
+        "sync:warning",
+        "sync:error",
+        "database:warning",
+        "database:error",
+        "database:critical",
+        "database:alert",
+        "database:emergency"
+      ],
+      "lowest": "debug",
+      "mask": 248,
+      "selector": "<=error"
+    },
+    {
+      "console": [
+        "general:debug",
+        "general:info",
+        "general:notice",
+        "general:warning",
+        "general:error",
+        "general:critical",
+        "sync:debug",
+        "sync:info",
+        "sync:notice",
+        "sync:warning",
+        "sync:error",
+        "sync:critical",
+        "database:warning",
+        "database:error",
+        "database:critical",
+        "database:alert",
+        "database:emergency"
+      ],
+      "lowest": "debug",
+      "mask": 252,
+      "selector": "<=critical"
+    },
+    {
+      "console": [
+        "general:debug",
+        "general:info",
+        "general:notice",
+        "general:warning",
+        "general:error",
+        "general:critical",
+        "general:alert",
+        "sync:debug",
+        "sync:info",
+        "sync:notice",
+        "sync:warning",
+        "sync:error",
+        "sync:critical",
+        "sync:alert",
+        "database:warning",
+        "database:error",
+        "database:critical",
+        "database:alert",
+        "database:emergency"
+      ],
+      "lowest": "debug",
+      "mask": 254,
+      "selector": "<=alert"
+    },
+    {
+      "console": [
+        "general:debug",
+        "general:info",
+        "general:notice",
+        "general:warning",
+        "general:error",
+        "general:critical",
+        "general:alert",
+        "general:emergency",
+        "sync:debug",
+        "sync:info",
+        "sync:notice",
+        "sync:warning",
+        "sync:error",
+        "sync:critical",
+        "sync:alert",
+        "sync:emergency",
+        "database:warning",
+        "database:error",
+        "database:critical",
+        "database:alert",
+        "database:emergency"
+      ],
+      "lowest": "debug",
+      "mask": 255,
+      "selector": "<=emergency"
+    },
+    {
+      "console": [
+        "general:debug",
+        "general:info",
+        "general:notice",
+        "general:warning",
+        "general:error",
+        "general:critical",
+        "general:alert",
+        "general:emergency",
+        "sync:debug",
+        "sync:info",
+        "sync:notice",
+        "sync:warning",
+        "sync:error",
+        "sync:critical",
+        "sync:alert",
+        "sync:emergency",
+        "database:warning",
+        "database:error",
+        "database:critical",
+        "database:alert",
+        "database:emergency"
+      ],
+      "lowest": "debug",
+      "mask": 255,
+      "selector": "<=none"
+    },
+    {
+      "console": [
+        "general:debug",
+        "sync:debug",
+        "database:warning",
+        "database:error",
+        "database:critical",
+        "database:alert",
+        "database:emergency"
+      ],
+      "lowest": "debug",
+      "mask": 128,
+      "selector": "=<debug"
+    },
+    {
+      "console": [
+        "general:debug",
+        "general:info",
+        "sync:debug",
+        "sync:info",
+        "database:warning",
+        "database:error",
+        "database:critical",
+        "database:alert",
+        "database:emergency"
+      ],
+      "lowest": "debug",
+      "mask": 192,
+      "selector": "=<info"
+    },
+    {
+      "console": [
+        "general:debug",
+        "general:info",
+        "general:notice",
+        "sync:debug",
+        "sync:info",
+        "sync:notice",
+        "database:warning",
+        "database:error",
+        "database:critical",
+        "database:alert",
+        "database:emergency"
+      ],
+      "lowest": "debug",
+      "mask": 224,
+      "selector": "=<notice"
+    },
+    {
+      "console": [
+        "general:debug",
+        "general:info",
+        "general:notice",
+        "general:warning",
+        "sync:debug",
+        "sync:info",
+        "sync:notice",
+        "sync:warning",
+        "database:warning",
+        "database:error",
+        "database:critical",
+        "database:alert",
+        "database:emergency"
+      ],
+      "lowest": "debug",
+      "mask": 240,
+      "selector": "=<warning"
+    },
+    {
+      "console": [
+        "general:debug",
+        "general:info",
+        "general:notice",
+        "general:warning",
+        "general:error",
+        "sync:debug",
+        "sync:info",
+        "sync:notice",
+        "sync:warning",
+        "sync:error",
+        "database:warning",
+        "database:error",
+        "database:critical",
+        "database:alert",
+        "database:emergency"
+      ],
+      "lowest": "debug",
+      "mask": 248,
+      "selector": "=<error"
+    },
+    {
+      "console": [
+        "general:debug",
+        "general:info",
+        "general:notice",
+        "general:warning",
+        "general:error",
+        "general:critical",
+        "sync:debug",
+        "sync:info",
+        "sync:notice",
+        "sync:warning",
+        "sync:error",
+        "sync:critical",
+        "database:warning",
+        "database:error",
+        "database:critical",
+        "database:alert",
+        "database:emergency"
+      ],
+      "lowest": "debug",
+      "mask": 252,
+      "selector": "=<critical"
+    },
+    {
+      "console": [
+        "general:debug",
+        "general:info",
+        "general:notice",
+        "general:warning",
+        "general:error",
+        "general:critical",
+        "general:alert",
+        "sync:debug",
+        "sync:info",
+        "sync:notice",
+        "sync:warning",
+        "sync:error",
+        "sync:critical",
+        "sync:alert",
+        "database:warning",
+        "database:error",
+        "database:critical",
+        "database:alert",
+        "database:emergency"
+      ],
+      "lowest": "debug",
+      "mask": 254,
+      "selector": "=<alert"
+    },
+    {
+      "console": [
+        "general:debug",
+        "general:info",
+        "general:notice",
+        "general:warning",
+        "general:error",
+        "general:critical",
+        "general:alert",
+        "general:emergency",
+        "sync:debug",
+        "sync:info",
+        "sync:notice",
+        "sync:warning",
+        "sync:error",
+        "sync:critical",
+        "sync:alert",
+        "sync:emergency",
+        "database:warning",
+        "database:error",
+        "database:critical",
+        "database:alert",
+        "database:emergency"
+      ],
+      "lowest": "debug",
+      "mask": 255,
+      "selector": "=<emergency"
+    },
+    {
+      "console": [
+        "general:debug",
+        "general:info",
+        "general:notice",
+        "general:warning",
+        "general:error",
+        "general:critical",
+        "general:alert",
+        "general:emergency",
+        "sync:debug",
+        "sync:info",
+        "sync:notice",
+        "sync:warning",
+        "sync:error",
+        "sync:critical",
+        "sync:alert",
+        "sync:emergency",
+        "database:warning",
+        "database:error",
+        "database:critical",
+        "database:alert",
+        "database:emergency"
+      ],
+      "lowest": "debug",
+      "mask": 255,
+      "selector": "=<none"
+    },
+    {
+      "console": [
+        "general:debug",
+        "general:info",
+        "general:notice",
+        "general:warning",
+        "general:error",
+        "general:critical",
+        "general:alert",
+        "general:emergency",
+        "sync:debug",
+        "sync:info",
+        "sync:notice",
+        "sync:warning",
+        "sync:error",
+        "sync:critical",
+        "sync:alert",
+        "sync:emergency",
+        "database:warning",
+        "database:error",
+        "database:critical",
+        "database:alert",
+        "database:emergency"
+      ],
+      "lowest": "debug",
+      "mask": 255,
+      "selector": ">=debug"
+    },
+    {
+      "console": [
+        "general:info",
+        "general:notice",
+        "general:warning",
+        "general:error",
+        "general:critical",
+        "general:alert",
+        "general:emergency",
+        "sync:info",
+        "sync:notice",
+        "sync:warning",
+        "sync:error",
+        "sync:critical",
+        "sync:alert",
+        "sync:emergency",
+        "database:warning",
+        "database:error",
+        "database:critical",
+        "database:alert",
+        "database:emergency"
+      ],
+      "lowest": "info",
+      "mask": 127,
+      "selector": ">=info"
+    },
+    {
+      "console": [
+        "general:notice",
+        "general:warning",
+        "general:error",
+        "general:critical",
+        "general:alert",
+        "general:emergency",
+        "sync:notice",
+        "sync:warning",
+        "sync:error",
+        "sync:critical",
+        "sync:alert",
+        "sync:emergency",
+        "database:warning",
+        "database:error",
+        "database:critical",
+        "database:alert",
+        "database:emergency"
+      ],
+      "lowest": "notice",
+      "mask": 63,
+      "selector": ">=notice"
+    },
+    {
+      "console": [
+        "general:warning",
+        "general:error",
+        "general:critical",
+        "general:alert",
+        "general:emergency",
+        "sync:warning",
+        "sync:error",
+        "sync:critical",
+        "sync:alert",
+        "sync:emergency",
+        "database:warning",
+        "database:error",
+        "database:critical",
+        "database:alert",
+        "database:emergency"
+      ],
+      "lowest": "warning",
+      "mask": 31,
+      "selector": ">=warning"
+    },
+    {
+      "console": [
+        "general:error",
+        "general:critical",
+        "general:alert",
+        "general:emergency",
+        "sync:error",
+        "sync:critical",
+        "sync:alert",
+        "sync:emergency",
+        "database:warning",
+        "database:error",
+        "database:critical",
+        "database:alert",
+        "database:emergency"
+      ],
+      "lowest": "error",
+      "mask": 15,
+      "selector": ">=error"
+    },
+    {
+      "console": [
+        "general:critical",
+        "general:alert",
+        "general:emergency",
+        "sync:critical",
+        "sync:alert",
+        "sync:emergency",
+        "database:warning",
+        "database:error",
+        "database:critical",
+        "database:alert",
+        "database:emergency"
+      ],
+      "lowest": "critical",
+      "mask": 7,
+      "selector": ">=critical"
+    },
+    {
+      "console": [
+        "general:alert",
+        "general:emergency",
+        "sync:alert",
+        "sync:emergency",
+        "database:warning",
+        "database:error",
+        "database:critical",
+        "database:alert",
+        "database:emergency"
+      ],
+      "lowest": "alert",
+      "mask": 3,
+      "selector": ">=alert"
+    },
+    {
+      "console": [
+        "general:emergency",
+        "sync:emergency",
+        "database:warning",
+        "database:error",
+        "database:critical",
+        "database:alert",
+        "database:emergency"
+      ],
+      "lowest": "emergency",
+      "mask": 1,
+      "selector": ">=emergency"
+    },
+    {
+      "console": [
+        "database:warning",
+        "database:error",
+        "database:critical",
+        "database:alert",
+        "database:emergency"
+      ],
+      "lowest": "none",
+      "mask": 0,
+      "selector": ">=none"
+    },
+    {
+      "console": [
+        "general:debug",
+        "general:info",
+        "general:notice",
+        "general:warning",
+        "general:error",
+        "general:critical",
+        "general:alert",
+        "general:emergency",
+        "sync:debug",
+        "sync:info",
+        "sync:notice",
+        "sync:warning",
+        "sync:error",
+        "sync:critical",
+        "sync:alert",
+        "sync:emergency",
+        "database:warning",
+        "database:error",
+        "database:critical",
+        "database:alert",
+        "database:emergency"
+      ],
+      "lowest": "debug",
+      "mask": 255,
+      "selector": "=>debug"
+    },
+    {
+      "console": [
+        "general:info",
+        "general:notice",
+        "general:warning",
+        "general:error",
+        "general:critical",
+        "general:alert",
+        "general:emergency",
+        "sync:info",
+        "sync:notice",
+        "sync:warning",
+        "sync:error",
+        "sync:critical",
+        "sync:alert",
+        "sync:emergency",
+        "database:warning",
+        "database:error",
+        "database:critical",
+        "database:alert",
+        "database:emergency"
+      ],
+      "lowest": "info",
+      "mask": 127,
+      "selector": "=>info"
+    },
+    {
+      "console": [
+        "general:notice",
+        "general:warning",
+        "general:error",
+        "general:critical",
+        "general:alert",
+        "general:emergency",
+        "sync:notice",
+        "sync:warning",
+        "sync:error",
+        "sync:critical",
+        "sync:alert",
+        "sync:emergency",
+        "database:warning",
+        "database:error",
+        "database:critical",
+        "database:alert",
+        "database:emergency"
+      ],
+      "lowest": "notice",
+      "mask": 63,
+      "selector": "=>notice"
+    },
+    {
+      "console": [
+        "general:warning",
+        "general:error",
+        "general:critical",
+        "general:alert",
+        "general:emergency",
+        "sync:warning",
+        "sync:error",
+        "sync:critical",
+        "sync:alert",
+        "sync:emergency",
+        "database:warning",
+        "database:error",
+        "database:critical",
+        "database:alert",
+        "database:emergency"
+      ],
+      "lowest": "warning",
+      "mask": 31,
+      "selector": "=>warning"
+    },
+    {
+      "console": [
+        "general:error",
+        "general:critical",
+        "general:alert",
+        "general:emergency",
+        "sync:error",
+        "sync:critical",
+        "sync:alert",
+        "sync:emergency",
+        "database:warning",
+        "database:error",
+        "database:critical",
+        "database:alert",
+        "database:emergency"
+      ],
+      "lowest": "error",
+      "mask": 15,
+      "selector": "=>error"
+    },
+    {
+      "console": [
+        "general:critical",
+        "general:alert",
+        "general:emergency",
+        "sync:critical",
+        "sync:alert",
+        "sync:emergency",
+        "database:warning",
+        "database:error",
+        "database:critical",
+        "database:alert",
+        "database:emergency"
+      ],
+      "lowest": "critical",
+      "mask": 7,
+      "selector": "=>critical"
+    },
+    {
+      "console": [
+        "general:alert",
+        "general:emergency",
+        "sync:alert",
+        "sync:emergency",
+        "database:warning",
+        "database:error",
+        "database:critical",
+        "database:alert",
+        "database:emergency"
+      ],
+      "lowest": "alert",
+      "mask": 3,
+      "selector": "=>alert"
+    },
+    {
+      "console": [
+        "general:emergency",
+        "sync:emergency",
+        "database:warning",
+        "database:error",
+        "database:critical",
+        "database:alert",
+        "database:emergency"
+      ],
+      "lowest": "emergency",
+      "mask": 1,
+      "selector": "=>emergency"
+    },
+    {
+      "console": [
+        "database:warning",
+        "database:error",
+        "database:critical",
+        "database:alert",
+        "database:emergency"
+      ],
+      "lowest": "none",
+      "mask": 0,
+      "selector": "=>none"
+    },
+    {
+      "console": [
+        "database:warning",
+        "database:error",
+        "database:critical",
+        "database:alert",
+        "database:emergency"
+      ],
+      "lowest": "none",
+      "mask": 0,
+      "selector": "!debug"
+    },
+    {
+      "console": [
+        "general:debug",
+        "sync:debug",
+        "database:warning",
+        "database:error",
+        "database:critical",
+        "database:alert",
+        "database:emergency"
+      ],
+      "lowest": "debug",
+      "mask": 128,
+      "selector": "!info"
+    },
+    {
+      "console": [
+        "general:debug",
+        "general:info",
+        "sync:debug",
+        "sync:info",
+        "database:warning",
+        "database:error",
+        "database:critical",
+        "database:alert",
+        "database:emergency"
+      ],
+      "lowest": "debug",
+      "mask": 192,
+      "selector": "!notice"
+    },
+    {
+      "console": [
+        "general:debug",
+        "general:info",
+        "general:notice",
+        "sync:debug",
+        "sync:info",
+        "sync:notice",
+        "database:warning",
+        "database:error",
+        "database:critical",
+        "database:alert",
+        "database:emergency"
+      ],
+      "lowest": "debug",
+      "mask": 224,
+      "selector": "!warning"
+    },
+    {
+      "console": [
+        "general:debug",
+        "general:info",
+        "general:notice",
+        "general:warning",
+        "sync:debug",
+        "sync:info",
+        "sync:notice",
+        "sync:warning",
+        "database:warning",
+        "database:error",
+        "database:critical",
+        "database:alert",
+        "database:emergency"
+      ],
+      "lowest": "debug",
+      "mask": 240,
+      "selector": "!error"
+    },
+    {
+      "console": [
+        "general:debug",
+        "general:info",
+        "general:notice",
+        "general:warning",
+        "general:error",
+        "sync:debug",
+        "sync:info",
+        "sync:notice",
+        "sync:warning",
+        "sync:error",
+        "database:warning",
+        "database:error",
+        "database:critical",
+        "database:alert",
+        "database:emergency"
+      ],
+      "lowest": "debug",
+      "mask": 248,
+      "selector": "!critical"
+    },
+    {
+      "console": [
+        "general:debug",
+        "general:info",
+        "general:notice",
+        "general:warning",
+        "general:error",
+        "general:critical",
+        "sync:debug",
+        "sync:info",
+        "sync:notice",
+        "sync:warning",
+        "sync:error",
+        "sync:critical",
+        "database:warning",
+        "database:error",
+        "database:critical",
+        "database:alert",
+        "database:emergency"
+      ],
+      "lowest": "debug",
+      "mask": 252,
+      "selector": "!alert"
+    },
+    {
+      "console": [
+        "general:debug",
+        "general:info",
+        "general:notice",
+        "general:warning",
+        "general:error",
+        "general:critical",
+        "general:alert",
+        "sync:debug",
+        "sync:info",
+        "sync:notice",
+        "sync:warning",
+        "sync:error",
+        "sync:critical",
+        "sync:alert",
+        "database:warning",
+        "database:error",
+        "database:critical",
+        "database:alert",
+        "database:emergency"
+      ],
+      "lowest": "debug",
+      "mask": 254,
+      "selector": "!emergency"
+    },
+    {
+      "console": [
+        "general:debug",
+        "general:info",
+        "general:notice",
+        "general:warning",
+        "general:error",
+        "general:critical",
+        "general:alert",
+        "general:emergency",
+        "sync:debug",
+        "sync:info",
+        "sync:notice",
+        "sync:warning",
+        "sync:error",
+        "sync:critical",
+        "sync:alert",
+        "sync:emergency",
+        "database:warning",
+        "database:error",
+        "database:critical",
+        "database:alert",
+        "database:emergency"
+      ],
+      "lowest": "debug",
+      "mask": 255,
+      "selector": "!none"
+    },
+    {
+      "console": [
+        "general:info",
+        "general:notice",
+        "general:warning",
+        "general:error",
+        "general:critical",
+        "general:alert",
+        "general:emergency",
+        "sync:info",
+        "sync:notice",
+        "sync:warning",
+        "sync:error",
+        "sync:critical",
+        "sync:alert",
+        "sync:emergency",
+        "database:warning",
+        "database:error",
+        "database:critical",
+        "database:alert",
+        "database:emergency"
+      ],
+      "lowest": "info",
+      "mask": 127,
+      "selector": "!=debug"
+    },
+    {
+      "console": [
+        "general:debug",
+        "general:notice",
+        "general:warning",
+        "general:error",
+        "general:critical",
+        "general:alert",
+        "general:emergency",
+        "sync:debug",
+        "sync:notice",
+        "sync:warning",
+        "sync:error",
+        "sync:critical",
+        "sync:alert",
+        "sync:emergency",
+        "database:warning",
+        "database:error",
+        "database:critical",
+        "database:alert",
+        "database:emergency"
+      ],
+      "lowest": "debug",
+      "mask": 191,
+      "selector": "!=info"
+    },
+    {
+      "console": [
+        "general:debug",
+        "general:info",
+        "general:warning",
+        "general:error",
+        "general:critical",
+        "general:alert",
+        "general:emergency",
+        "sync:debug",
+        "sync:info",
+        "sync:warning",
+        "sync:error",
+        "sync:critical",
+        "sync:alert",
+        "sync:emergency",
+        "database:warning",
+        "database:error",
+        "database:critical",
+        "database:alert",
+        "database:emergency"
+      ],
+      "lowest": "debug",
+      "mask": 223,
+      "selector": "!=notice"
+    },
+    {
+      "console": [
+        "general:debug",
+        "general:info",
+        "general:notice",
+        "general:error",
+        "general:critical",
+        "general:alert",
+        "general:emergency",
+        "sync:debug",
+        "sync:info",
+        "sync:notice",
+        "sync:error",
+        "sync:critical",
+        "sync:alert",
+        "sync:emergency",
+        "database:warning",
+        "database:error",
+        "database:critical",
+        "database:alert",
+        "database:emergency"
+      ],
+      "lowest": "debug",
+      "mask": 239,
+      "selector": "!=warning"
+    },
+    {
+      "console": [
+        "general:debug",
+        "general:info",
+        "general:notice",
+        "general:warning",
+        "general:critical",
+        "general:alert",
+        "general:emergency",
+        "sync:debug",
+        "sync:info",
+        "sync:notice",
+        "sync:warning",
+        "sync:critical",
+        "sync:alert",
+        "sync:emergency",
+        "database:warning",
+        "database:error",
+        "database:critical",
+        "database:alert",
+        "database:emergency"
+      ],
+      "lowest": "debug",
+      "mask": 247,
+      "selector": "!=error"
+    },
+    {
+      "console": [
+        "general:debug",
+        "general:info",
+        "general:notice",
+        "general:warning",
+        "general:error",
+        "general:alert",
+        "general:emergency",
+        "sync:debug",
+        "sync:info",
+        "sync:notice",
+        "sync:warning",
+        "sync:error",
+        "sync:alert",
+        "sync:emergency",
+        "database:warning",
+        "database:error",
+        "database:critical",
+        "database:alert",
+        "database:emergency"
+      ],
+      "lowest": "debug",
+      "mask": 251,
+      "selector": "!=critical"
+    },
+    {
+      "console": [
+        "general:debug",
+        "general:info",
+        "general:notice",
+        "general:warning",
+        "general:error",
+        "general:critical",
+        "general:emergency",
+        "sync:debug",
+        "sync:info",
+        "sync:notice",
+        "sync:warning",
+        "sync:error",
+        "sync:critical",
+        "sync:emergency",
+        "database:warning",
+        "database:error",
+        "database:critical",
+        "database:alert",
+        "database:emergency"
+      ],
+      "lowest": "debug",
+      "mask": 253,
+      "selector": "!=alert"
+    },
+    {
+      "console": [
+        "general:debug",
+        "general:info",
+        "general:notice",
+        "general:warning",
+        "general:error",
+        "general:critical",
+        "general:alert",
+        "sync:debug",
+        "sync:info",
+        "sync:notice",
+        "sync:warning",
+        "sync:error",
+        "sync:critical",
+        "sync:alert",
+        "database:warning",
+        "database:error",
+        "database:critical",
+        "database:alert",
+        "database:emergency"
+      ],
+      "lowest": "debug",
+      "mask": 254,
+      "selector": "!=emergency"
+    },
+    {
+      "console": [
+        "general:debug",
+        "general:info",
+        "general:notice",
+        "general:warning",
+        "general:error",
+        "general:critical",
+        "general:alert",
+        "general:emergency",
+        "sync:debug",
+        "sync:info",
+        "sync:notice",
+        "sync:warning",
+        "sync:error",
+        "sync:critical",
+        "sync:alert",
+        "sync:emergency",
+        "database:warning",
+        "database:error",
+        "database:critical",
+        "database:alert",
+        "database:emergency"
+      ],
+      "lowest": "debug",
+      "mask": 255,
+      "selector": "!=none"
+    },
+    {
+      "console": [
+        "general:debug",
+        "general:info",
+        "general:notice",
+        "general:warning",
+        "general:error",
+        "general:critical",
+        "general:alert",
+        "general:emergency",
+        "sync:debug",
+        "sync:info",
+        "sync:notice",
+        "sync:warning",
+        "sync:error",
+        "sync:critical",
+        "sync:alert",
+        "sync:emergency",
+        "database:warning",
+        "database:error",
+        "database:critical",
+        "database:alert",
+        "database:emergency"
+      ],
+      "lowest": "debug",
+      "mask": 255,
+      "selector": "!<debug"
+    },
+    {
+      "console": [
+        "general:info",
+        "general:notice",
+        "general:warning",
+        "general:error",
+        "general:critical",
+        "general:alert",
+        "general:emergency",
+        "sync:info",
+        "sync:notice",
+        "sync:warning",
+        "sync:error",
+        "sync:critical",
+        "sync:alert",
+        "sync:emergency",
+        "database:warning",
+        "database:error",
+        "database:critical",
+        "database:alert",
+        "database:emergency"
+      ],
+      "lowest": "info",
+      "mask": 127,
+      "selector": "!<info"
+    },
+    {
+      "console": [
+        "general:notice",
+        "general:warning",
+        "general:error",
+        "general:critical",
+        "general:alert",
+        "general:emergency",
+        "sync:notice",
+        "sync:warning",
+        "sync:error",
+        "sync:critical",
+        "sync:alert",
+        "sync:emergency",
+        "database:warning",
+        "database:error",
+        "database:critical",
+        "database:alert",
+        "database:emergency"
+      ],
+      "lowest": "notice",
+      "mask": 63,
+      "selector": "!<notice"
+    },
+    {
+      "console": [
+        "general:warning",
+        "general:error",
+        "general:critical",
+        "general:alert",
+        "general:emergency",
+        "sync:warning",
+        "sync:error",
+        "sync:critical",
+        "sync:alert",
+        "sync:emergency",
+        "database:warning",
+        "database:error",
+        "database:critical",
+        "database:alert",
+        "database:emergency"
+      ],
+      "lowest": "warning",
+      "mask": 31,
+      "selector": "!<warning"
+    },
+    {
+      "console": [
+        "general:error",
+        "general:critical",
+        "general:alert",
+        "general:emergency",
+        "sync:error",
+        "sync:critical",
+        "sync:alert",
+        "sync:emergency",
+        "database:warning",
+        "database:error",
+        "database:critical",
+        "database:alert",
+        "database:emergency"
+      ],
+      "lowest": "error",
+      "mask": 15,
+      "selector": "!<error"
+    },
+    {
+      "console": [
+        "general:critical",
+        "general:alert",
+        "general:emergency",
+        "sync:critical",
+        "sync:alert",
+        "sync:emergency",
+        "database:warning",
+        "database:error",
+        "database:critical",
+        "database:alert",
+        "database:emergency"
+      ],
+      "lowest": "critical",
+      "mask": 7,
+      "selector": "!<critical"
+    },
+    {
+      "console": [
+        "general:alert",
+        "general:emergency",
+        "sync:alert",
+        "sync:emergency",
+        "database:warning",
+        "database:error",
+        "database:critical",
+        "database:alert",
+        "database:emergency"
+      ],
+      "lowest": "alert",
+      "mask": 3,
+      "selector": "!<alert"
+    },
+    {
+      "console": [
+        "general:emergency",
+        "sync:emergency",
+        "database:warning",
+        "database:error",
+        "database:critical",
+        "database:alert",
+        "database:emergency"
+      ],
+      "lowest": "emergency",
+      "mask": 1,
+      "selector": "!<emergency"
+    },
+    {
+      "console": [
+        "database:warning",
+        "database:error",
+        "database:critical",
+        "database:alert",
+        "database:emergency"
+      ],
+      "lowest": "none",
+      "mask": 0,
+      "selector": "!<none"
+    },
+    {
+      "console": [
+        "general:debug",
+        "sync:debug",
+        "database:warning",
+        "database:error",
+        "database:critical",
+        "database:alert",
+        "database:emergency"
+      ],
+      "lowest": "debug",
+      "mask": 128,
+      "selector": "!>debug"
+    },
+    {
+      "console": [
+        "general:debug",
+        "general:info",
+        "sync:debug",
+        "sync:info",
+        "database:warning",
+        "database:error",
+        "database:critical",
+        "database:alert",
+        "database:emergency"
+      ],
+      "lowest": "debug",
+      "mask": 192,
+      "selector": "!>info"
+    },
+    {
+      "console": [
+        "general:debug",
+        "general:info",
+        "general:notice",
+        "sync:debug",
+        "sync:info",
+        "sync:notice",
+        "database:warning",
+        "database:error",
+        "database:critical",
+        "database:alert",
+        "database:emergency"
+      ],
+      "lowest": "debug",
+      "mask": 224,
+      "selector": "!>notice"
+    },
+    {
+      "console": [
+        "general:debug",
+        "general:info",
+        "general:notice",
+        "general:warning",
+        "sync:debug",
+        "sync:info",
+        "sync:notice",
+        "sync:warning",
+        "database:warning",
+        "database:error",
+        "database:critical",
+        "database:alert",
+        "database:emergency"
+      ],
+      "lowest": "debug",
+      "mask": 240,
+      "selector": "!>warning"
+    },
+    {
+      "console": [
+        "general:debug",
+        "general:info",
+        "general:notice",
+        "general:warning",
+        "general:error",
+        "sync:debug",
+        "sync:info",
+        "sync:notice",
+        "sync:warning",
+        "sync:error",
+        "database:warning",
+        "database:error",
+        "database:critical",
+        "database:alert",
+        "database:emergency"
+      ],
+      "lowest": "debug",
+      "mask": 248,
+      "selector": "!>error"
+    },
+    {
+      "console": [
+        "general:debug",
+        "general:info",
+        "general:notice",
+        "general:warning",
+        "general:error",
+        "general:critical",
+        "sync:debug",
+        "sync:info",
+        "sync:notice",
+        "sync:warning",
+        "sync:error",
+        "sync:critical",
+        "database:warning",
+        "database:error",
+        "database:critical",
+        "database:alert",
+        "database:emergency"
+      ],
+      "lowest": "debug",
+      "mask": 252,
+      "selector": "!>critical"
+    },
+    {
+      "console": [
+        "general:debug",
+        "general:info",
+        "general:notice",
+        "general:warning",
+        "general:error",
+        "general:critical",
+        "general:alert",
+        "sync:debug",
+        "sync:info",
+        "sync:notice",
+        "sync:warning",
+        "sync:error",
+        "sync:critical",
+        "sync:alert",
+        "database:warning",
+        "database:error",
+        "database:critical",
+        "database:alert",
+        "database:emergency"
+      ],
+      "lowest": "debug",
+      "mask": 254,
+      "selector": "!>alert"
+    },
+    {
+      "console": [
+        "general:debug",
+        "general:info",
+        "general:notice",
+        "general:warning",
+        "general:error",
+        "general:critical",
+        "general:alert",
+        "general:emergency",
+        "sync:debug",
+        "sync:info",
+        "sync:notice",
+        "sync:warning",
+        "sync:error",
+        "sync:critical",
+        "sync:alert",
+        "sync:emergency",
+        "database:warning",
+        "database:error",
+        "database:critical",
+        "database:alert",
+        "database:emergency"
+      ],
+      "lowest": "debug",
+      "mask": 255,
+      "selector": "!>emergency"
+    },
+    {
+      "console": [
+        "general:debug",
+        "general:info",
+        "general:notice",
+        "general:warning",
+        "general:error",
+        "general:critical",
+        "general:alert",
+        "general:emergency",
+        "sync:debug",
+        "sync:info",
+        "sync:notice",
+        "sync:warning",
+        "sync:error",
+        "sync:critical",
+        "sync:alert",
+        "sync:emergency",
+        "database:warning",
+        "database:error",
+        "database:critical",
+        "database:alert",
+        "database:emergency"
+      ],
+      "lowest": "debug",
+      "mask": 255,
+      "selector": "!>none"
+    },
+    {
+      "console": [
+        "general:info",
+        "general:notice",
+        "general:warning",
+        "general:error",
+        "general:critical",
+        "general:alert",
+        "general:emergency",
+        "sync:info",
+        "sync:notice",
+        "sync:warning",
+        "sync:error",
+        "sync:critical",
+        "sync:alert",
+        "sync:emergency",
+        "database:warning",
+        "database:error",
+        "database:critical",
+        "database:alert",
+        "database:emergency"
+      ],
+      "lowest": "info",
+      "mask": 127,
+      "selector": "!<=debug"
+    },
+    {
+      "console": [
+        "general:notice",
+        "general:warning",
+        "general:error",
+        "general:critical",
+        "general:alert",
+        "general:emergency",
+        "sync:notice",
+        "sync:warning",
+        "sync:error",
+        "sync:critical",
+        "sync:alert",
+        "sync:emergency",
+        "database:warning",
+        "database:error",
+        "database:critical",
+        "database:alert",
+        "database:emergency"
+      ],
+      "lowest": "notice",
+      "mask": 63,
+      "selector": "!<=info"
+    },
+    {
+      "console": [
+        "general:warning",
+        "general:error",
+        "general:critical",
+        "general:alert",
+        "general:emergency",
+        "sync:warning",
+        "sync:error",
+        "sync:critical",
+        "sync:alert",
+        "sync:emergency",
+        "database:warning",
+        "database:error",
+        "database:critical",
+        "database:alert",
+        "database:emergency"
+      ],
+      "lowest": "warning",
+      "mask": 31,
+      "selector": "!<=notice"
+    },
+    {
+      "console": [
+        "general:error",
+        "general:critical",
+        "general:alert",
+        "general:emergency",
+        "sync:error",
+        "sync:critical",
+        "sync:alert",
+        "sync:emergency",
+        "database:warning",
+        "database:error",
+        "database:critical",
+        "database:alert",
+        "database:emergency"
+      ],
+      "lowest": "error",
+      "mask": 15,
+      "selector": "!<=warning"
+    },
+    {
+      "console": [
+        "general:critical",
+        "general:alert",
+        "general:emergency",
+        "sync:critical",
+        "sync:alert",
+        "sync:emergency",
+        "database:warning",
+        "database:error",
+        "database:critical",
+        "database:alert",
+        "database:emergency"
+      ],
+      "lowest": "critical",
+      "mask": 7,
+      "selector": "!<=error"
+    },
+    {
+      "console": [
+        "general:alert",
+        "general:emergency",
+        "sync:alert",
+        "sync:emergency",
+        "database:warning",
+        "database:error",
+        "database:critical",
+        "database:alert",
+        "database:emergency"
+      ],
+      "lowest": "alert",
+      "mask": 3,
+      "selector": "!<=critical"
+    },
+    {
+      "console": [
+        "general:emergency",
+        "sync:emergency",
+        "database:warning",
+        "database:error",
+        "database:critical",
+        "database:alert",
+        "database:emergency"
+      ],
+      "lowest": "emergency",
+      "mask": 1,
+      "selector": "!<=alert"
+    },
+    {
+      "console": [
+        "database:warning",
+        "database:error",
+        "database:critical",
+        "database:alert",
+        "database:emergency"
+      ],
+      "lowest": "none",
+      "mask": 0,
+      "selector": "!<=emergency"
+    },
+    {
+      "console": [
+        "database:warning",
+        "database:error",
+        "database:critical",
+        "database:alert",
+        "database:emergency"
+      ],
+      "lowest": "none",
+      "mask": 0,
+      "selector": "!<=none"
+    },
+    {
+      "console": [
+        "general:info",
+        "general:notice",
+        "general:warning",
+        "general:error",
+        "general:critical",
+        "general:alert",
+        "general:emergency",
+        "sync:info",
+        "sync:notice",
+        "sync:warning",
+        "sync:error",
+        "sync:critical",
+        "sync:alert",
+        "sync:emergency",
+        "database:warning",
+        "database:error",
+        "database:critical",
+        "database:alert",
+        "database:emergency"
+      ],
+      "lowest": "info",
+      "mask": 127,
+      "selector": "!=<debug"
+    },
+    {
+      "console": [
+        "general:notice",
+        "general:warning",
+        "general:error",
+        "general:critical",
+        "general:alert",
+        "general:emergency",
+        "sync:notice",
+        "sync:warning",
+        "sync:error",
+        "sync:critical",
+        "sync:alert",
+        "sync:emergency",
+        "database:warning",
+        "database:error",
+        "database:critical",
+        "database:alert",
+        "database:emergency"
+      ],
+      "lowest": "notice",
+      "mask": 63,
+      "selector": "!=<info"
+    },
+    {
+      "console": [
+        "general:warning",
+        "general:error",
+        "general:critical",
+        "general:alert",
+        "general:emergency",
+        "sync:warning",
+        "sync:error",
+        "sync:critical",
+        "sync:alert",
+        "sync:emergency",
+        "database:warning",
+        "database:error",
+        "database:critical",
+        "database:alert",
+        "database:emergency"
+      ],
+      "lowest": "warning",
+      "mask": 31,
+      "selector": "!=<notice"
+    },
+    {
+      "console": [
+        "general:error",
+        "general:critical",
+        "general:alert",
+        "general:emergency",
+        "sync:error",
+        "sync:critical",
+        "sync:alert",
+        "sync:emergency",
+        "database:warning",
+        "database:error",
+        "database:critical",
+        "database:alert",
+        "database:emergency"
+      ],
+      "lowest": "error",
+      "mask": 15,
+      "selector": "!=<warning"
+    },
+    {
+      "console": [
+        "general:critical",
+        "general:alert",
+        "general:emergency",
+        "sync:critical",
+        "sync:alert",
+        "sync:emergency",
+        "database:warning",
+        "database:error",
+        "database:critical",
+        "database:alert",
+        "database:emergency"
+      ],
+      "lowest": "critical",
+      "mask": 7,
+      "selector": "!=<error"
+    },
+    {
+      "console": [
+        "general:alert",
+        "general:emergency",
+        "sync:alert",
+        "sync:emergency",
+        "database:warning",
+        "database:error",
+        "database:critical",
+        "database:alert",
+        "database:emergency"
+      ],
+      "lowest": "alert",
+      "mask": 3,
+      "selector": "!=<critical"
+    },
+    {
+      "console": [
+        "general:emergency",
+        "sync:emergency",
+        "database:warning",
+        "database:error",
+        "database:critical",
+        "database:alert",
+        "database:emergency"
+      ],
+      "lowest": "emergency",
+      "mask": 1,
+      "selector": "!=<alert"
+    },
+    {
+      "console": [
+        "database:warning",
+        "database:error",
+        "database:critical",
+        "database:alert",
+        "database:emergency"
+      ],
+      "lowest": "none",
+      "mask": 0,
+      "selector": "!=<emergency"
+    },
+    {
+      "console": [
+        "database:warning",
+        "database:error",
+        "database:critical",
+        "database:alert",
+        "database:emergency"
+      ],
+      "lowest": "none",
+      "mask": 0,
+      "selector": "!=<none"
+    },
+    {
+      "console": [
+        "database:warning",
+        "database:error",
+        "database:critical",
+        "database:alert",
+        "database:emergency"
+      ],
+      "lowest": "none",
+      "mask": 0,
+      "selector": "!>=debug"
+    },
+    {
+      "console": [
+        "general:debug",
+        "sync:debug",
+        "database:warning",
+        "database:error",
+        "database:critical",
+        "database:alert",
+        "database:emergency"
+      ],
+      "lowest": "debug",
+      "mask": 128,
+      "selector": "!>=info"
+    },
+    {
+      "console": [
+        "general:debug",
+        "general:info",
+        "sync:debug",
+        "sync:info",
+        "database:warning",
+        "database:error",
+        "database:critical",
+        "database:alert",
+        "database:emergency"
+      ],
+      "lowest": "debug",
+      "mask": 192,
+      "selector": "!>=notice"
+    },
+    {
+      "console": [
+        "general:debug",
+        "general:info",
+        "general:notice",
+        "sync:debug",
+        "sync:info",
+        "sync:notice",
+        "database:warning",
+        "database:error",
+        "database:critical",
+        "database:alert",
+        "database:emergency"
+      ],
+      "lowest": "debug",
+      "mask": 224,
+      "selector": "!>=warning"
+    },
+    {
+      "console": [
+        "general:debug",
+        "general:info",
+        "general:notice",
+        "general:warning",
+        "sync:debug",
+        "sync:info",
+        "sync:notice",
+        "sync:warning",
+        "database:warning",
+        "database:error",
+        "database:critical",
+        "database:alert",
+        "database:emergency"
+      ],
+      "lowest": "debug",
+      "mask": 240,
+      "selector": "!>=error"
+    },
+    {
+      "console": [
+        "general:debug",
+        "general:info",
+        "general:notice",
+        "general:warning",
+        "general:error",
+        "sync:debug",
+        "sync:info",
+        "sync:notice",
+        "sync:warning",
+        "sync:error",
+        "database:warning",
+        "database:error",
+        "database:critical",
+        "database:alert",
+        "database:emergency"
+      ],
+      "lowest": "debug",
+      "mask": 248,
+      "selector": "!>=critical"
+    },
+    {
+      "console": [
+        "general:debug",
+        "general:info",
+        "general:notice",
+        "general:warning",
+        "general:error",
+        "general:critical",
+        "sync:debug",
+        "sync:info",
+        "sync:notice",
+        "sync:warning",
+        "sync:error",
+        "sync:critical",
+        "database:warning",
+        "database:error",
+        "database:critical",
+        "database:alert",
+        "database:emergency"
+      ],
+      "lowest": "debug",
+      "mask": 252,
+      "selector": "!>=alert"
+    },
+    {
+      "console": [
+        "general:debug",
+        "general:info",
+        "general:notice",
+        "general:warning",
+        "general:error",
+        "general:critical",
+        "general:alert",
+        "sync:debug",
+        "sync:info",
+        "sync:notice",
+        "sync:warning",
+        "sync:error",
+        "sync:critical",
+        "sync:alert",
+        "database:warning",
+        "database:error",
+        "database:critical",
+        "database:alert",
+        "database:emergency"
+      ],
+      "lowest": "debug",
+      "mask": 254,
+      "selector": "!>=emergency"
+    },
+    {
+      "console": [
+        "general:debug",
+        "general:info",
+        "general:notice",
+        "general:warning",
+        "general:error",
+        "general:critical",
+        "general:alert",
+        "general:emergency",
+        "sync:debug",
+        "sync:info",
+        "sync:notice",
+        "sync:warning",
+        "sync:error",
+        "sync:critical",
+        "sync:alert",
+        "sync:emergency",
+        "database:warning",
+        "database:error",
+        "database:critical",
+        "database:alert",
+        "database:emergency"
+      ],
+      "lowest": "debug",
+      "mask": 255,
+      "selector": "!>=none"
+    },
+    {
+      "console": [
+        "database:warning",
+        "database:error",
+        "database:critical",
+        "database:alert",
+        "database:emergency"
+      ],
+      "lowest": "none",
+      "mask": 0,
+      "selector": "!=>debug"
+    },
+    {
+      "console": [
+        "general:debug",
+        "sync:debug",
+        "database:warning",
+        "database:error",
+        "database:critical",
+        "database:alert",
+        "database:emergency"
+      ],
+      "lowest": "debug",
+      "mask": 128,
+      "selector": "!=>info"
+    },
+    {
+      "console": [
+        "general:debug",
+        "general:info",
+        "sync:debug",
+        "sync:info",
+        "database:warning",
+        "database:error",
+        "database:critical",
+        "database:alert",
+        "database:emergency"
+      ],
+      "lowest": "debug",
+      "mask": 192,
+      "selector": "!=>notice"
+    },
+    {
+      "console": [
+        "general:debug",
+        "general:info",
+        "general:notice",
+        "sync:debug",
+        "sync:info",
+        "sync:notice",
+        "database:warning",
+        "database:error",
+        "database:critical",
+        "database:alert",
+        "database:emergency"
+      ],
+      "lowest": "debug",
+      "mask": 224,
+      "selector": "!=>warning"
+    },
+    {
+      "console": [
+        "general:debug",
+        "general:info",
+        "general:notice",
+        "general:warning",
+        "sync:debug",
+        "sync:info",
+        "sync:notice",
+        "sync:warning",
+        "database:warning",
+        "database:error",
+        "database:critical",
+        "database:alert",
+        "database:emergency"
+      ],
+      "lowest": "debug",
+      "mask": 240,
+      "selector": "!=>error"
+    },
+    {
+      "console": [
+        "general:debug",
+        "general:info",
+        "general:notice",
+        "general:warning",
+        "general:error",
+        "sync:debug",
+        "sync:info",
+        "sync:notice",
+        "sync:warning",
+        "sync:error",
+        "database:warning",
+        "database:error",
+        "database:critical",
+        "database:alert",
+        "database:emergency"
+      ],
+      "lowest": "debug",
+      "mask": 248,
+      "selector": "!=>critical"
+    },
+    {
+      "console": [
+        "general:debug",
+        "general:info",
+        "general:notice",
+        "general:warning",
+        "general:error",
+        "general:critical",
+        "sync:debug",
+        "sync:info",
+        "sync:notice",
+        "sync:warning",
+        "sync:error",
+        "sync:critical",
+        "database:warning",
+        "database:error",
+        "database:critical",
+        "database:alert",
+        "database:emergency"
+      ],
+      "lowest": "debug",
+      "mask": 252,
+      "selector": "!=>alert"
+    },
+    {
+      "console": [
+        "general:debug",
+        "general:info",
+        "general:notice",
+        "general:warning",
+        "general:error",
+        "general:critical",
+        "general:alert",
+        "sync:debug",
+        "sync:info",
+        "sync:notice",
+        "sync:warning",
+        "sync:error",
+        "sync:critical",
+        "sync:alert",
+        "database:warning",
+        "database:error",
+        "database:critical",
+        "database:alert",
+        "database:emergency"
+      ],
+      "lowest": "debug",
+      "mask": 254,
+      "selector": "!=>emergency"
+    },
+    {
+      "console": [
+        "general:debug",
+        "general:info",
+        "general:notice",
+        "general:warning",
+        "general:error",
+        "general:critical",
+        "general:alert",
+        "general:emergency",
+        "sync:debug",
+        "sync:info",
+        "sync:notice",
+        "sync:warning",
+        "sync:error",
+        "sync:critical",
+        "sync:alert",
+        "sync:emergency",
+        "database:warning",
+        "database:error",
+        "database:critical",
+        "database:alert",
+        "database:emergency"
+      ],
+      "lowest": "debug",
+      "mask": 255,
+      "selector": "!=>none"
+    },
+    {
+      "console": [
+        "general:debug",
+        "general:info",
+        "general:notice",
+        "general:warning",
+        "general:error",
+        "general:critical",
+        "general:alert",
+        "general:emergency",
+        "sync:debug",
+        "sync:info",
+        "sync:notice",
+        "sync:warning",
+        "sync:error",
+        "sync:critical",
+        "sync:alert",
+        "sync:emergency",
+        "database:warning",
+        "database:error",
+        "database:critical",
+        "database:alert",
+        "database:emergency"
+      ],
+      "lowest": "debug",
+      "mask": 255,
+      "selector": "!!debug"
+    },
+    {
+      "console": [
+        "general:info",
+        "general:notice",
+        "general:warning",
+        "general:error",
+        "general:critical",
+        "general:alert",
+        "general:emergency",
+        "sync:info",
+        "sync:notice",
+        "sync:warning",
+        "sync:error",
+        "sync:critical",
+        "sync:alert",
+        "sync:emergency",
+        "database:warning",
+        "database:error",
+        "database:critical",
+        "database:alert",
+        "database:emergency"
+      ],
+      "lowest": "info",
+      "mask": 127,
+      "selector": "!!info"
+    },
+    {
+      "console": [
+        "general:notice",
+        "general:warning",
+        "general:error",
+        "general:critical",
+        "general:alert",
+        "general:emergency",
+        "sync:notice",
+        "sync:warning",
+        "sync:error",
+        "sync:critical",
+        "sync:alert",
+        "sync:emergency",
+        "database:warning",
+        "database:error",
+        "database:critical",
+        "database:alert",
+        "database:emergency"
+      ],
+      "lowest": "notice",
+      "mask": 63,
+      "selector": "!!notice"
+    },
+    {
+      "console": [
+        "general:warning",
+        "general:error",
+        "general:critical",
+        "general:alert",
+        "general:emergency",
+        "sync:warning",
+        "sync:error",
+        "sync:critical",
+        "sync:alert",
+        "sync:emergency",
+        "database:warning",
+        "database:error",
+        "database:critical",
+        "database:alert",
+        "database:emergency"
+      ],
+      "lowest": "warning",
+      "mask": 31,
+      "selector": "!!warning"
+    },
+    {
+      "console": [
+        "general:error",
+        "general:critical",
+        "general:alert",
+        "general:emergency",
+        "sync:error",
+        "sync:critical",
+        "sync:alert",
+        "sync:emergency",
+        "database:warning",
+        "database:error",
+        "database:critical",
+        "database:alert",
+        "database:emergency"
+      ],
+      "lowest": "error",
+      "mask": 15,
+      "selector": "!!error"
+    },
+    {
+      "console": [
+        "general:critical",
+        "general:alert",
+        "general:emergency",
+        "sync:critical",
+        "sync:alert",
+        "sync:emergency",
+        "database:warning",
+        "database:error",
+        "database:critical",
+        "database:alert",
+        "database:emergency"
+      ],
+      "lowest": "critical",
+      "mask": 7,
+      "selector": "!!critical"
+    },
+    {
+      "console": [
+        "general:alert",
+        "general:emergency",
+        "sync:alert",
+        "sync:emergency",
+        "database:warning",
+        "database:error",
+        "database:critical",
+        "database:alert",
+        "database:emergency"
+      ],
+      "lowest": "alert",
+      "mask": 3,
+      "selector": "!!alert"
+    },
+    {
+      "console": [
+        "general:emergency",
+        "sync:emergency",
+        "database:warning",
+        "database:error",
+        "database:critical",
+        "database:alert",
+        "database:emergency"
+      ],
+      "lowest": "emergency",
+      "mask": 1,
+      "selector": "!!emergency"
+    },
+    {
+      "console": [
+        "database:warning",
+        "database:error",
+        "database:critical",
+        "database:alert",
+        "database:emergency"
+      ],
+      "lowest": "none",
+      "mask": 0,
+      "selector": "!!none"
+    },
+    {
+      "console": [
+        "general:debug",
+        "sync:debug",
+        "database:warning",
+        "database:error",
+        "database:critical",
+        "database:alert",
+        "database:emergency"
+      ],
+      "lowest": "debug",
+      "mask": 128,
+      "selector": "!!=debug"
+    },
+    {
+      "console": [
+        "general:info",
+        "sync:info",
+        "database:warning",
+        "database:error",
+        "database:critical",
+        "database:alert",
+        "database:emergency"
+      ],
+      "lowest": "info",
+      "mask": 64,
+      "selector": "!!=info"
+    },
+    {
+      "console": [
+        "general:notice",
+        "sync:notice",
+        "database:warning",
+        "database:error",
+        "database:critical",
+        "database:alert",
+        "database:emergency"
+      ],
+      "lowest": "notice",
+      "mask": 32,
+      "selector": "!!=notice"
+    },
+    {
+      "console": [
+        "general:warning",
+        "sync:warning",
+        "database:warning",
+        "database:error",
+        "database:critical",
+        "database:alert",
+        "database:emergency"
+      ],
+      "lowest": "warning",
+      "mask": 16,
+      "selector": "!!=warning"
+    },
+    {
+      "console": [
+        "general:error",
+        "sync:error",
+        "database:warning",
+        "database:error",
+        "database:critical",
+        "database:alert",
+        "database:emergency"
+      ],
+      "lowest": "error",
+      "mask": 8,
+      "selector": "!!=error"
+    },
+    {
+      "console": [
+        "general:critical",
+        "sync:critical",
+        "database:warning",
+        "database:error",
+        "database:critical",
+        "database:alert",
+        "database:emergency"
+      ],
+      "lowest": "critical",
+      "mask": 4,
+      "selector": "!!=critical"
+    },
+    {
+      "console": [
+        "general:alert",
+        "sync:alert",
+        "database:warning",
+        "database:error",
+        "database:critical",
+        "database:alert",
+        "database:emergency"
+      ],
+      "lowest": "alert",
+      "mask": 2,
+      "selector": "!!=alert"
+    },
+    {
+      "console": [
+        "general:emergency",
+        "sync:emergency",
+        "database:warning",
+        "database:error",
+        "database:critical",
+        "database:alert",
+        "database:emergency"
+      ],
+      "lowest": "emergency",
+      "mask": 1,
+      "selector": "!!=emergency"
+    },
+    {
+      "console": [
+        "database:warning",
+        "database:error",
+        "database:critical",
+        "database:alert",
+        "database:emergency"
+      ],
+      "lowest": "none",
+      "mask": 0,
+      "selector": "!!=none"
+    },
+    {
+      "console": [
+        "database:warning",
+        "database:error",
+        "database:critical",
+        "database:alert",
+        "database:emergency"
+      ],
+      "lowest": "none",
+      "mask": 0,
+      "selector": "!!<debug"
+    },
+    {
+      "console": [
+        "general:debug",
+        "sync:debug",
+        "database:warning",
+        "database:error",
+        "database:critical",
+        "database:alert",
+        "database:emergency"
+      ],
+      "lowest": "debug",
+      "mask": 128,
+      "selector": "!!<info"
+    },
+    {
+      "console": [
+        "general:debug",
+        "general:info",
+        "sync:debug",
+        "sync:info",
+        "database:warning",
+        "database:error",
+        "database:critical",
+        "database:alert",
+        "database:emergency"
+      ],
+      "lowest": "debug",
+      "mask": 192,
+      "selector": "!!<notice"
+    },
+    {
+      "console": [
+        "general:debug",
+        "general:info",
+        "general:notice",
+        "sync:debug",
+        "sync:info",
+        "sync:notice",
+        "database:warning",
+        "database:error",
+        "database:critical",
+        "database:alert",
+        "database:emergency"
+      ],
+      "lowest": "debug",
+      "mask": 224,
+      "selector": "!!<warning"
+    },
+    {
+      "console": [
+        "general:debug",
+        "general:info",
+        "general:notice",
+        "general:warning",
+        "sync:debug",
+        "sync:info",
+        "sync:notice",
+        "sync:warning",
+        "database:warning",
+        "database:error",
+        "database:critical",
+        "database:alert",
+        "database:emergency"
+      ],
+      "lowest": "debug",
+      "mask": 240,
+      "selector": "!!<error"
+    },
+    {
+      "console": [
+        "general:debug",
+        "general:info",
+        "general:notice",
+        "general:warning",
+        "general:error",
+        "sync:debug",
+        "sync:info",
+        "sync:notice",
+        "sync:warning",
+        "sync:error",
+        "database:warning",
+        "database:error",
+        "database:critical",
+        "database:alert",
+        "database:emergency"
+      ],
+      "lowest": "debug",
+      "mask": 248,
+      "selector": "!!<critical"
+    },
+    {
+      "console": [
+        "general:debug",
+        "general:info",
+        "general:notice",
+        "general:warning",
+        "general:error",
+        "general:critical",
+        "sync:debug",
+        "sync:info",
+        "sync:notice",
+        "sync:warning",
+        "sync:error",
+        "sync:critical",
+        "database:warning",
+        "database:error",
+        "database:critical",
+        "database:alert",
+        "database:emergency"
+      ],
+      "lowest": "debug",
+      "mask": 252,
+      "selector": "!!<alert"
+    },
+    {
+      "console": [
+        "general:debug",
+        "general:info",
+        "general:notice",
+        "general:warning",
+        "general:error",
+        "general:critical",
+        "general:alert",
+        "sync:debug",
+        "sync:info",
+        "sync:notice",
+        "sync:warning",
+        "sync:error",
+        "sync:critical",
+        "sync:alert",
+        "database:warning",
+        "database:error",
+        "database:critical",
+        "database:alert",
+        "database:emergency"
+      ],
+      "lowest": "debug",
+      "mask": 254,
+      "selector": "!!<emergency"
+    },
+    {
+      "console": [
+        "general:debug",
+        "general:info",
+        "general:notice",
+        "general:warning",
+        "general:error",
+        "general:critical",
+        "general:alert",
+        "general:emergency",
+        "sync:debug",
+        "sync:info",
+        "sync:notice",
+        "sync:warning",
+        "sync:error",
+        "sync:critical",
+        "sync:alert",
+        "sync:emergency",
+        "database:warning",
+        "database:error",
+        "database:critical",
+        "database:alert",
+        "database:emergency"
+      ],
+      "lowest": "debug",
+      "mask": 255,
+      "selector": "!!<none"
+    },
+    {
+      "console": [
+        "general:info",
+        "general:notice",
+        "general:warning",
+        "general:error",
+        "general:critical",
+        "general:alert",
+        "general:emergency",
+        "sync:info",
+        "sync:notice",
+        "sync:warning",
+        "sync:error",
+        "sync:critical",
+        "sync:alert",
+        "sync:emergency",
+        "database:warning",
+        "database:error",
+        "database:critical",
+        "database:alert",
+        "database:emergency"
+      ],
+      "lowest": "info",
+      "mask": 127,
+      "selector": "!!>debug"
+    },
+    {
+      "console": [
+        "general:notice",
+        "general:warning",
+        "general:error",
+        "general:critical",
+        "general:alert",
+        "general:emergency",
+        "sync:notice",
+        "sync:warning",
+        "sync:error",
+        "sync:critical",
+        "sync:alert",
+        "sync:emergency",
+        "database:warning",
+        "database:error",
+        "database:critical",
+        "database:alert",
+        "database:emergency"
+      ],
+      "lowest": "notice",
+      "mask": 63,
+      "selector": "!!>info"
+    },
+    {
+      "console": [
+        "general:warning",
+        "general:error",
+        "general:critical",
+        "general:alert",
+        "general:emergency",
+        "sync:warning",
+        "sync:error",
+        "sync:critical",
+        "sync:alert",
+        "sync:emergency",
+        "database:warning",
+        "database:error",
+        "database:critical",
+        "database:alert",
+        "database:emergency"
+      ],
+      "lowest": "warning",
+      "mask": 31,
+      "selector": "!!>notice"
+    },
+    {
+      "console": [
+        "general:error",
+        "general:critical",
+        "general:alert",
+        "general:emergency",
+        "sync:error",
+        "sync:critical",
+        "sync:alert",
+        "sync:emergency",
+        "database:warning",
+        "database:error",
+        "database:critical",
+        "database:alert",
+        "database:emergency"
+      ],
+      "lowest": "error",
+      "mask": 15,
+      "selector": "!!>warning"
+    },
+    {
+      "console": [
+        "general:critical",
+        "general:alert",
+        "general:emergency",
+        "sync:critical",
+        "sync:alert",
+        "sync:emergency",
+        "database:warning",
+        "database:error",
+        "database:critical",
+        "database:alert",
+        "database:emergency"
+      ],
+      "lowest": "critical",
+      "mask": 7,
+      "selector": "!!>error"
+    },
+    {
+      "console": [
+        "general:alert",
+        "general:emergency",
+        "sync:alert",
+        "sync:emergency",
+        "database:warning",
+        "database:error",
+        "database:critical",
+        "database:alert",
+        "database:emergency"
+      ],
+      "lowest": "alert",
+      "mask": 3,
+      "selector": "!!>critical"
+    },
+    {
+      "console": [
+        "general:emergency",
+        "sync:emergency",
+        "database:warning",
+        "database:error",
+        "database:critical",
+        "database:alert",
+        "database:emergency"
+      ],
+      "lowest": "emergency",
+      "mask": 1,
+      "selector": "!!>alert"
+    },
+    {
+      "console": [
+        "database:warning",
+        "database:error",
+        "database:critical",
+        "database:alert",
+        "database:emergency"
+      ],
+      "lowest": "none",
+      "mask": 0,
+      "selector": "!!>emergency"
+    },
+    {
+      "console": [
+        "database:warning",
+        "database:error",
+        "database:critical",
+        "database:alert",
+        "database:emergency"
+      ],
+      "lowest": "none",
+      "mask": 0,
+      "selector": "!!>none"
+    },
+    {
+      "console": [
+        "general:debug",
+        "sync:debug",
+        "database:warning",
+        "database:error",
+        "database:critical",
+        "database:alert",
+        "database:emergency"
+      ],
+      "lowest": "debug",
+      "mask": 128,
+      "selector": "!!<=debug"
+    },
+    {
+      "console": [
+        "general:debug",
+        "general:info",
+        "sync:debug",
+        "sync:info",
+        "database:warning",
+        "database:error",
+        "database:critical",
+        "database:alert",
+        "database:emergency"
+      ],
+      "lowest": "debug",
+      "mask": 192,
+      "selector": "!!<=info"
+    },
+    {
+      "console": [
+        "general:debug",
+        "general:info",
+        "general:notice",
+        "sync:debug",
+        "sync:info",
+        "sync:notice",
+        "database:warning",
+        "database:error",
+        "database:critical",
+        "database:alert",
+        "database:emergency"
+      ],
+      "lowest": "debug",
+      "mask": 224,
+      "selector": "!!<=notice"
+    },
+    {
+      "console": [
+        "general:debug",
+        "general:info",
+        "general:notice",
+        "general:warning",
+        "sync:debug",
+        "sync:info",
+        "sync:notice",
+        "sync:warning",
+        "database:warning",
+        "database:error",
+        "database:critical",
+        "database:alert",
+        "database:emergency"
+      ],
+      "lowest": "debug",
+      "mask": 240,
+      "selector": "!!<=warning"
+    },
+    {
+      "console": [
+        "general:debug",
+        "general:info",
+        "general:notice",
+        "general:warning",
+        "general:error",
+        "sync:debug",
+        "sync:info",
+        "sync:notice",
+        "sync:warning",
+        "sync:error",
+        "database:warning",
+        "database:error",
+        "database:critical",
+        "database:alert",
+        "database:emergency"
+      ],
+      "lowest": "debug",
+      "mask": 248,
+      "selector": "!!<=error"
+    },
+    {
+      "console": [
+        "general:debug",
+        "general:info",
+        "general:notice",
+        "general:warning",
+        "general:error",
+        "general:critical",
+        "sync:debug",
+        "sync:info",
+        "sync:notice",
+        "sync:warning",
+        "sync:error",
+        "sync:critical",
+        "database:warning",
+        "database:error",
+        "database:critical",
+        "database:alert",
+        "database:emergency"
+      ],
+      "lowest": "debug",
+      "mask": 252,
+      "selector": "!!<=critical"
+    },
+    {
+      "console": [
+        "general:debug",
+        "general:info",
+        "general:notice",
+        "general:warning",
+        "general:error",
+        "general:critical",
+        "general:alert",
+        "sync:debug",
+        "sync:info",
+        "sync:notice",
+        "sync:warning",
+        "sync:error",
+        "sync:critical",
+        "sync:alert",
+        "database:warning",
+        "database:error",
+        "database:critical",
+        "database:alert",
+        "database:emergency"
+      ],
+      "lowest": "debug",
+      "mask": 254,
+      "selector": "!!<=alert"
+    },
+    {
+      "console": [
+        "general:debug",
+        "general:info",
+        "general:notice",
+        "general:warning",
+        "general:error",
+        "general:critical",
+        "general:alert",
+        "general:emergency",
+        "sync:debug",
+        "sync:info",
+        "sync:notice",
+        "sync:warning",
+        "sync:error",
+        "sync:critical",
+        "sync:alert",
+        "sync:emergency",
+        "database:warning",
+        "database:error",
+        "database:critical",
+        "database:alert",
+        "database:emergency"
+      ],
+      "lowest": "debug",
+      "mask": 255,
+      "selector": "!!<=emergency"
+    },
+    {
+      "console": [
+        "general:debug",
+        "general:info",
+        "general:notice",
+        "general:warning",
+        "general:error",
+        "general:critical",
+        "general:alert",
+        "general:emergency",
+        "sync:debug",
+        "sync:info",
+        "sync:notice",
+        "sync:warning",
+        "sync:error",
+        "sync:critical",
+        "sync:alert",
+        "sync:emergency",
+        "database:warning",
+        "database:error",
+        "database:critical",
+        "database:alert",
+        "database:emergency"
+      ],
+      "lowest": "debug",
+      "mask": 255,
+      "selector": "!!<=none"
+    },
+    {
+      "console": [
+        "general:debug",
+        "sync:debug",
+        "database:warning",
+        "database:error",
+        "database:critical",
+        "database:alert",
+        "database:emergency"
+      ],
+      "lowest": "debug",
+      "mask": 128,
+      "selector": "!!=<debug"
+    },
+    {
+      "console": [
+        "general:debug",
+        "general:info",
+        "sync:debug",
+        "sync:info",
+        "database:warning",
+        "database:error",
+        "database:critical",
+        "database:alert",
+        "database:emergency"
+      ],
+      "lowest": "debug",
+      "mask": 192,
+      "selector": "!!=<info"
+    },
+    {
+      "console": [
+        "general:debug",
+        "general:info",
+        "general:notice",
+        "sync:debug",
+        "sync:info",
+        "sync:notice",
+        "database:warning",
+        "database:error",
+        "database:critical",
+        "database:alert",
+        "database:emergency"
+      ],
+      "lowest": "debug",
+      "mask": 224,
+      "selector": "!!=<notice"
+    },
+    {
+      "console": [
+        "general:debug",
+        "general:info",
+        "general:notice",
+        "general:warning",
+        "sync:debug",
+        "sync:info",
+        "sync:notice",
+        "sync:warning",
+        "database:warning",
+        "database:error",
+        "database:critical",
+        "database:alert",
+        "database:emergency"
+      ],
+      "lowest": "debug",
+      "mask": 240,
+      "selector": "!!=<warning"
+    },
+    {
+      "console": [
+        "general:debug",
+        "general:info",
+        "general:notice",
+        "general:warning",
+        "general:error",
+        "sync:debug",
+        "sync:info",
+        "sync:notice",
+        "sync:warning",
+        "sync:error",
+        "database:warning",
+        "database:error",
+        "database:critical",
+        "database:alert",
+        "database:emergency"
+      ],
+      "lowest": "debug",
+      "mask": 248,
+      "selector": "!!=<error"
+    },
+    {
+      "console": [
+        "general:debug",
+        "general:info",
+        "general:notice",
+        "general:warning",
+        "general:error",
+        "general:critical",
+        "sync:debug",
+        "sync:info",
+        "sync:notice",
+        "sync:warning",
+        "sync:error",
+        "sync:critical",
+        "database:warning",
+        "database:error",
+        "database:critical",
+        "database:alert",
+        "database:emergency"
+      ],
+      "lowest": "debug",
+      "mask": 252,
+      "selector": "!!=<critical"
+    },
+    {
+      "console": [
+        "general:debug",
+        "general:info",
+        "general:notice",
+        "general:warning",
+        "general:error",
+        "general:critical",
+        "general:alert",
+        "sync:debug",
+        "sync:info",
+        "sync:notice",
+        "sync:warning",
+        "sync:error",
+        "sync:critical",
+        "sync:alert",
+        "database:warning",
+        "database:error",
+        "database:critical",
+        "database:alert",
+        "database:emergency"
+      ],
+      "lowest": "debug",
+      "mask": 254,
+      "selector": "!!=<alert"
+    },
+    {
+      "console": [
+        "general:debug",
+        "general:info",
+        "general:notice",
+        "general:warning",
+        "general:error",
+        "general:critical",
+        "general:alert",
+        "general:emergency",
+        "sync:debug",
+        "sync:info",
+        "sync:notice",
+        "sync:warning",
+        "sync:error",
+        "sync:critical",
+        "sync:alert",
+        "sync:emergency",
+        "database:warning",
+        "database:error",
+        "database:critical",
+        "database:alert",
+        "database:emergency"
+      ],
+      "lowest": "debug",
+      "mask": 255,
+      "selector": "!!=<emergency"
+    },
+    {
+      "console": [
+        "general:debug",
+        "general:info",
+        "general:notice",
+        "general:warning",
+        "general:error",
+        "general:critical",
+        "general:alert",
+        "general:emergency",
+        "sync:debug",
+        "sync:info",
+        "sync:notice",
+        "sync:warning",
+        "sync:error",
+        "sync:critical",
+        "sync:alert",
+        "sync:emergency",
+        "database:warning",
+        "database:error",
+        "database:critical",
+        "database:alert",
+        "database:emergency"
+      ],
+      "lowest": "debug",
+      "mask": 255,
+      "selector": "!!=<none"
+    },
+    {
+      "console": [
+        "general:debug",
+        "general:info",
+        "general:notice",
+        "general:warning",
+        "general:error",
+        "general:critical",
+        "general:alert",
+        "general:emergency",
+        "sync:debug",
+        "sync:info",
+        "sync:notice",
+        "sync:warning",
+        "sync:error",
+        "sync:critical",
+        "sync:alert",
+        "sync:emergency",
+        "database:warning",
+        "database:error",
+        "database:critical",
+        "database:alert",
+        "database:emergency"
+      ],
+      "lowest": "debug",
+      "mask": 255,
+      "selector": "!!>=debug"
+    },
+    {
+      "console": [
+        "general:info",
+        "general:notice",
+        "general:warning",
+        "general:error",
+        "general:critical",
+        "general:alert",
+        "general:emergency",
+        "sync:info",
+        "sync:notice",
+        "sync:warning",
+        "sync:error",
+        "sync:critical",
+        "sync:alert",
+        "sync:emergency",
+        "database:warning",
+        "database:error",
+        "database:critical",
+        "database:alert",
+        "database:emergency"
+      ],
+      "lowest": "info",
+      "mask": 127,
+      "selector": "!!>=info"
+    },
+    {
+      "console": [
+        "general:notice",
+        "general:warning",
+        "general:error",
+        "general:critical",
+        "general:alert",
+        "general:emergency",
+        "sync:notice",
+        "sync:warning",
+        "sync:error",
+        "sync:critical",
+        "sync:alert",
+        "sync:emergency",
+        "database:warning",
+        "database:error",
+        "database:critical",
+        "database:alert",
+        "database:emergency"
+      ],
+      "lowest": "notice",
+      "mask": 63,
+      "selector": "!!>=notice"
+    },
+    {
+      "console": [
+        "general:warning",
+        "general:error",
+        "general:critical",
+        "general:alert",
+        "general:emergency",
+        "sync:warning",
+        "sync:error",
+        "sync:critical",
+        "sync:alert",
+        "sync:emergency",
+        "database:warning",
+        "database:error",
+        "database:critical",
+        "database:alert",
+        "database:emergency"
+      ],
+      "lowest": "warning",
+      "mask": 31,
+      "selector": "!!>=warning"
+    },
+    {
+      "console": [
+        "general:error",
+        "general:critical",
+        "general:alert",
+        "general:emergency",
+        "sync:error",
+        "sync:critical",
+        "sync:alert",
+        "sync:emergency",
+        "database:warning",
+        "database:error",
+        "database:critical",
+        "database:alert",
+        "database:emergency"
+      ],
+      "lowest": "error",
+      "mask": 15,
+      "selector": "!!>=error"
+    },
+    {
+      "console": [
+        "general:critical",
+        "general:alert",
+        "general:emergency",
+        "sync:critical",
+        "sync:alert",
+        "sync:emergency",
+        "database:warning",
+        "database:error",
+        "database:critical",
+        "database:alert",
+        "database:emergency"
+      ],
+      "lowest": "critical",
+      "mask": 7,
+      "selector": "!!>=critical"
+    },
+    {
+      "console": [
+        "general:alert",
+        "general:emergency",
+        "sync:alert",
+        "sync:emergency",
+        "database:warning",
+        "database:error",
+        "database:critical",
+        "database:alert",
+        "database:emergency"
+      ],
+      "lowest": "alert",
+      "mask": 3,
+      "selector": "!!>=alert"
+    },
+    {
+      "console": [
+        "general:emergency",
+        "sync:emergency",
+        "database:warning",
+        "database:error",
+        "database:critical",
+        "database:alert",
+        "database:emergency"
+      ],
+      "lowest": "emergency",
+      "mask": 1,
+      "selector": "!!>=emergency"
+    },
+    {
+      "console": [
+        "database:warning",
+        "database:error",
+        "database:critical",
+        "database:alert",
+        "database:emergency"
+      ],
+      "lowest": "none",
+      "mask": 0,
+      "selector": "!!>=none"
+    },
+    {
+      "console": [
+        "general:debug",
+        "general:info",
+        "general:notice",
+        "general:warning",
+        "general:error",
+        "general:critical",
+        "general:alert",
+        "general:emergency",
+        "sync:debug",
+        "sync:info",
+        "sync:notice",
+        "sync:warning",
+        "sync:error",
+        "sync:critical",
+        "sync:alert",
+        "sync:emergency",
+        "database:warning",
+        "database:error",
+        "database:critical",
+        "database:alert",
+        "database:emergency"
+      ],
+      "lowest": "debug",
+      "mask": 255,
+      "selector": "!!=>debug"
+    },
+    {
+      "console": [
+        "general:info",
+        "general:notice",
+        "general:warning",
+        "general:error",
+        "general:critical",
+        "general:alert",
+        "general:emergency",
+        "sync:info",
+        "sync:notice",
+        "sync:warning",
+        "sync:error",
+        "sync:critical",
+        "sync:alert",
+        "sync:emergency",
+        "database:warning",
+        "database:error",
+        "database:critical",
+        "database:alert",
+        "database:emergency"
+      ],
+      "lowest": "info",
+      "mask": 127,
+      "selector": "!!=>info"
+    },
+    {
+      "console": [
+        "general:notice",
+        "general:warning",
+        "general:error",
+        "general:critical",
+        "general:alert",
+        "general:emergency",
+        "sync:notice",
+        "sync:warning",
+        "sync:error",
+        "sync:critical",
+        "sync:alert",
+        "sync:emergency",
+        "database:warning",
+        "database:error",
+        "database:critical",
+        "database:alert",
+        "database:emergency"
+      ],
+      "lowest": "notice",
+      "mask": 63,
+      "selector": "!!=>notice"
+    },
+    {
+      "console": [
+        "general:warning",
+        "general:error",
+        "general:critical",
+        "general:alert",
+        "general:emergency",
+        "sync:warning",
+        "sync:error",
+        "sync:critical",
+        "sync:alert",
+        "sync:emergency",
+        "database:warning",
+        "database:error",
+        "database:critical",
+        "database:alert",
+        "database:emergency"
+      ],
+      "lowest": "warning",
+      "mask": 31,
+      "selector": "!!=>warning"
+    },
+    {
+      "console": [
+        "general:error",
+        "general:critical",
+        "general:alert",
+        "general:emergency",
+        "sync:error",
+        "sync:critical",
+        "sync:alert",
+        "sync:emergency",
+        "database:warning",
+        "database:error",
+        "database:critical",
+        "database:alert",
+        "database:emergency"
+      ],
+      "lowest": "error",
+      "mask": 15,
+      "selector": "!!=>error"
+    },
+    {
+      "console": [
+        "general:critical",
+        "general:alert",
+        "general:emergency",
+        "sync:critical",
+        "sync:alert",
+        "sync:emergency",
+        "database:warning",
+        "database:error",
+        "database:critical",
+        "database:alert",
+        "database:emergency"
+      ],
+      "lowest": "critical",
+      "mask": 7,
+      "selector": "!!=>critical"
+    },
+    {
+      "console": [
+        "general:alert",
+        "general:emergency",
+        "sync:alert",
+        "sync:emergency",
+        "database:warning",
+        "database:error",
+        "database:critical",
+        "database:alert",
+        "database:emergency"
+      ],
+      "lowest": "alert",
+      "mask": 3,
+      "selector": "!!=>alert"
+    },
+    {
+      "console": [
+        "general:emergency",
+        "sync:emergency",
+        "database:warning",
+        "database:error",
+        "database:critical",
+        "database:alert",
+        "database:emergency"
+      ],
+      "lowest": "emergency",
+      "mask": 1,
+      "selector": "!!=>emergency"
+    },
+    {
+      "console": [
+        "database:warning",
+        "database:error",
+        "database:critical",
+        "database:alert",
+        "database:emergency"
+      ],
+      "lowest": "none",
+      "mask": 0,
+      "selector": "!!=>none"
+    }
+  ],
+  "ordinary": [
+    {
+      "previous": "debug",
+      "requested": "debug",
+      "returned": "debug",
+      "after_levels": [
+        "debug",
+        "debug",
+        "warning"
+      ]
+    },
+    {
+      "previous": "debug",
+      "requested": "info",
+      "returned": "debug",
+      "after_levels": [
+        "info",
+        "info",
+        "warning"
+      ]
+    },
+    {
+      "previous": "debug",
+      "requested": "notice",
+      "returned": "debug",
+      "after_levels": [
+        "notice",
+        "notice",
+        "warning"
+      ]
+    },
+    {
+      "previous": "debug",
+      "requested": "warning",
+      "returned": "debug",
+      "after_levels": [
+        "warning",
+        "warning",
+        "warning"
+      ]
+    },
+    {
+      "previous": "debug",
+      "requested": "error",
+      "returned": "debug",
+      "after_levels": [
+        "error",
+        "error",
+        "warning"
+      ]
+    },
+    {
+      "previous": "debug",
+      "requested": "critical",
+      "returned": "debug",
+      "after_levels": [
+        "critical",
+        "critical",
+        "warning"
+      ]
+    },
+    {
+      "previous": "debug",
+      "requested": "alert",
+      "returned": "debug",
+      "after_levels": [
+        "alert",
+        "alert",
+        "warning"
+      ]
+    },
+    {
+      "previous": "debug",
+      "requested": "emergency",
+      "returned": "debug",
+      "after_levels": [
+        "emergency",
+        "emergency",
+        "warning"
+      ]
+    },
+    {
+      "previous": "debug",
+      "requested": "none",
+      "returned": "debug",
+      "after_levels": [
+        "none",
+        "none",
+        "warning"
+      ]
+    },
+    {
+      "previous": "info",
+      "requested": "debug",
+      "returned": "info",
+      "after_levels": [
+        "debug",
+        "debug",
+        "warning"
+      ]
+    },
+    {
+      "previous": "info",
+      "requested": "info",
+      "returned": "info",
+      "after_levels": [
+        "info",
+        "info",
+        "warning"
+      ]
+    },
+    {
+      "previous": "info",
+      "requested": "notice",
+      "returned": "info",
+      "after_levels": [
+        "notice",
+        "notice",
+        "warning"
+      ]
+    },
+    {
+      "previous": "info",
+      "requested": "warning",
+      "returned": "info",
+      "after_levels": [
+        "warning",
+        "warning",
+        "warning"
+      ]
+    },
+    {
+      "previous": "info",
+      "requested": "error",
+      "returned": "info",
+      "after_levels": [
+        "error",
+        "error",
+        "warning"
+      ]
+    },
+    {
+      "previous": "info",
+      "requested": "critical",
+      "returned": "info",
+      "after_levels": [
+        "critical",
+        "critical",
+        "warning"
+      ]
+    },
+    {
+      "previous": "info",
+      "requested": "alert",
+      "returned": "info",
+      "after_levels": [
+        "alert",
+        "alert",
+        "warning"
+      ]
+    },
+    {
+      "previous": "info",
+      "requested": "emergency",
+      "returned": "info",
+      "after_levels": [
+        "emergency",
+        "emergency",
+        "warning"
+      ]
+    },
+    {
+      "previous": "info",
+      "requested": "none",
+      "returned": "info",
+      "after_levels": [
+        "none",
+        "none",
+        "warning"
+      ]
+    },
+    {
+      "previous": "notice",
+      "requested": "debug",
+      "returned": "notice",
+      "after_levels": [
+        "debug",
+        "debug",
+        "warning"
+      ]
+    },
+    {
+      "previous": "notice",
+      "requested": "info",
+      "returned": "notice",
+      "after_levels": [
+        "info",
+        "info",
+        "warning"
+      ]
+    },
+    {
+      "previous": "notice",
+      "requested": "notice",
+      "returned": "notice",
+      "after_levels": [
+        "notice",
+        "notice",
+        "warning"
+      ]
+    },
+    {
+      "previous": "notice",
+      "requested": "warning",
+      "returned": "notice",
+      "after_levels": [
+        "warning",
+        "warning",
+        "warning"
+      ]
+    },
+    {
+      "previous": "notice",
+      "requested": "error",
+      "returned": "notice",
+      "after_levels": [
+        "error",
+        "error",
+        "warning"
+      ]
+    },
+    {
+      "previous": "notice",
+      "requested": "critical",
+      "returned": "notice",
+      "after_levels": [
+        "critical",
+        "critical",
+        "warning"
+      ]
+    },
+    {
+      "previous": "notice",
+      "requested": "alert",
+      "returned": "notice",
+      "after_levels": [
+        "alert",
+        "alert",
+        "warning"
+      ]
+    },
+    {
+      "previous": "notice",
+      "requested": "emergency",
+      "returned": "notice",
+      "after_levels": [
+        "emergency",
+        "emergency",
+        "warning"
+      ]
+    },
+    {
+      "previous": "notice",
+      "requested": "none",
+      "returned": "notice",
+      "after_levels": [
+        "none",
+        "none",
+        "warning"
+      ]
+    },
+    {
+      "previous": "warning",
+      "requested": "debug",
+      "returned": "warning",
+      "after_levels": [
+        "debug",
+        "debug",
+        "warning"
+      ]
+    },
+    {
+      "previous": "warning",
+      "requested": "info",
+      "returned": "warning",
+      "after_levels": [
+        "info",
+        "info",
+        "warning"
+      ]
+    },
+    {
+      "previous": "warning",
+      "requested": "notice",
+      "returned": "warning",
+      "after_levels": [
+        "notice",
+        "notice",
+        "warning"
+      ]
+    },
+    {
+      "previous": "warning",
+      "requested": "warning",
+      "returned": "warning",
+      "after_levels": [
+        "warning",
+        "warning",
+        "warning"
+      ]
+    },
+    {
+      "previous": "warning",
+      "requested": "error",
+      "returned": "warning",
+      "after_levels": [
+        "error",
+        "error",
+        "warning"
+      ]
+    },
+    {
+      "previous": "warning",
+      "requested": "critical",
+      "returned": "warning",
+      "after_levels": [
+        "critical",
+        "critical",
+        "warning"
+      ]
+    },
+    {
+      "previous": "warning",
+      "requested": "alert",
+      "returned": "warning",
+      "after_levels": [
+        "alert",
+        "alert",
+        "warning"
+      ]
+    },
+    {
+      "previous": "warning",
+      "requested": "emergency",
+      "returned": "warning",
+      "after_levels": [
+        "emergency",
+        "emergency",
+        "warning"
+      ]
+    },
+    {
+      "previous": "warning",
+      "requested": "none",
+      "returned": "warning",
+      "after_levels": [
+        "none",
+        "none",
+        "warning"
+      ]
+    },
+    {
+      "previous": "error",
+      "requested": "debug",
+      "returned": "error",
+      "after_levels": [
+        "debug",
+        "debug",
+        "warning"
+      ]
+    },
+    {
+      "previous": "error",
+      "requested": "info",
+      "returned": "error",
+      "after_levels": [
+        "info",
+        "info",
+        "warning"
+      ]
+    },
+    {
+      "previous": "error",
+      "requested": "notice",
+      "returned": "error",
+      "after_levels": [
+        "notice",
+        "notice",
+        "warning"
+      ]
+    },
+    {
+      "previous": "error",
+      "requested": "warning",
+      "returned": "error",
+      "after_levels": [
+        "warning",
+        "warning",
+        "warning"
+      ]
+    },
+    {
+      "previous": "error",
+      "requested": "error",
+      "returned": "error",
+      "after_levels": [
+        "error",
+        "error",
+        "warning"
+      ]
+    },
+    {
+      "previous": "error",
+      "requested": "critical",
+      "returned": "error",
+      "after_levels": [
+        "critical",
+        "critical",
+        "warning"
+      ]
+    },
+    {
+      "previous": "error",
+      "requested": "alert",
+      "returned": "error",
+      "after_levels": [
+        "alert",
+        "alert",
+        "warning"
+      ]
+    },
+    {
+      "previous": "error",
+      "requested": "emergency",
+      "returned": "error",
+      "after_levels": [
+        "emergency",
+        "emergency",
+        "warning"
+      ]
+    },
+    {
+      "previous": "error",
+      "requested": "none",
+      "returned": "error",
+      "after_levels": [
+        "none",
+        "none",
+        "warning"
+      ]
+    },
+    {
+      "previous": "critical",
+      "requested": "debug",
+      "returned": "critical",
+      "after_levels": [
+        "debug",
+        "debug",
+        "warning"
+      ]
+    },
+    {
+      "previous": "critical",
+      "requested": "info",
+      "returned": "critical",
+      "after_levels": [
+        "info",
+        "info",
+        "warning"
+      ]
+    },
+    {
+      "previous": "critical",
+      "requested": "notice",
+      "returned": "critical",
+      "after_levels": [
+        "notice",
+        "notice",
+        "warning"
+      ]
+    },
+    {
+      "previous": "critical",
+      "requested": "warning",
+      "returned": "critical",
+      "after_levels": [
+        "warning",
+        "warning",
+        "warning"
+      ]
+    },
+    {
+      "previous": "critical",
+      "requested": "error",
+      "returned": "critical",
+      "after_levels": [
+        "error",
+        "error",
+        "warning"
+      ]
+    },
+    {
+      "previous": "critical",
+      "requested": "critical",
+      "returned": "critical",
+      "after_levels": [
+        "critical",
+        "critical",
+        "warning"
+      ]
+    },
+    {
+      "previous": "critical",
+      "requested": "alert",
+      "returned": "critical",
+      "after_levels": [
+        "alert",
+        "alert",
+        "warning"
+      ]
+    },
+    {
+      "previous": "critical",
+      "requested": "emergency",
+      "returned": "critical",
+      "after_levels": [
+        "emergency",
+        "emergency",
+        "warning"
+      ]
+    },
+    {
+      "previous": "critical",
+      "requested": "none",
+      "returned": "critical",
+      "after_levels": [
+        "none",
+        "none",
+        "warning"
+      ]
+    },
+    {
+      "previous": "alert",
+      "requested": "debug",
+      "returned": "alert",
+      "after_levels": [
+        "debug",
+        "debug",
+        "warning"
+      ]
+    },
+    {
+      "previous": "alert",
+      "requested": "info",
+      "returned": "alert",
+      "after_levels": [
+        "info",
+        "info",
+        "warning"
+      ]
+    },
+    {
+      "previous": "alert",
+      "requested": "notice",
+      "returned": "alert",
+      "after_levels": [
+        "notice",
+        "notice",
+        "warning"
+      ]
+    },
+    {
+      "previous": "alert",
+      "requested": "warning",
+      "returned": "alert",
+      "after_levels": [
+        "warning",
+        "warning",
+        "warning"
+      ]
+    },
+    {
+      "previous": "alert",
+      "requested": "error",
+      "returned": "alert",
+      "after_levels": [
+        "error",
+        "error",
+        "warning"
+      ]
+    },
+    {
+      "previous": "alert",
+      "requested": "critical",
+      "returned": "alert",
+      "after_levels": [
+        "critical",
+        "critical",
+        "warning"
+      ]
+    },
+    {
+      "previous": "alert",
+      "requested": "alert",
+      "returned": "alert",
+      "after_levels": [
+        "alert",
+        "alert",
+        "warning"
+      ]
+    },
+    {
+      "previous": "alert",
+      "requested": "emergency",
+      "returned": "alert",
+      "after_levels": [
+        "emergency",
+        "emergency",
+        "warning"
+      ]
+    },
+    {
+      "previous": "alert",
+      "requested": "none",
+      "returned": "alert",
+      "after_levels": [
+        "none",
+        "none",
+        "warning"
+      ]
+    },
+    {
+      "previous": "emergency",
+      "requested": "debug",
+      "returned": "emergency",
+      "after_levels": [
+        "debug",
+        "debug",
+        "warning"
+      ]
+    },
+    {
+      "previous": "emergency",
+      "requested": "info",
+      "returned": "emergency",
+      "after_levels": [
+        "info",
+        "info",
+        "warning"
+      ]
+    },
+    {
+      "previous": "emergency",
+      "requested": "notice",
+      "returned": "emergency",
+      "after_levels": [
+        "notice",
+        "notice",
+        "warning"
+      ]
+    },
+    {
+      "previous": "emergency",
+      "requested": "warning",
+      "returned": "emergency",
+      "after_levels": [
+        "warning",
+        "warning",
+        "warning"
+      ]
+    },
+    {
+      "previous": "emergency",
+      "requested": "error",
+      "returned": "emergency",
+      "after_levels": [
+        "error",
+        "error",
+        "warning"
+      ]
+    },
+    {
+      "previous": "emergency",
+      "requested": "critical",
+      "returned": "emergency",
+      "after_levels": [
+        "critical",
+        "critical",
+        "warning"
+      ]
+    },
+    {
+      "previous": "emergency",
+      "requested": "alert",
+      "returned": "emergency",
+      "after_levels": [
+        "alert",
+        "alert",
+        "warning"
+      ]
+    },
+    {
+      "previous": "emergency",
+      "requested": "emergency",
+      "returned": "emergency",
+      "after_levels": [
+        "emergency",
+        "emergency",
+        "warning"
+      ]
+    },
+    {
+      "previous": "emergency",
+      "requested": "none",
+      "returned": "emergency",
+      "after_levels": [
+        "none",
+        "none",
+        "warning"
+      ]
+    },
+    {
+      "previous": "none",
+      "requested": "debug",
+      "returned": "none",
+      "after_levels": [
+        "debug",
+        "debug",
+        "warning"
+      ]
+    },
+    {
+      "previous": "none",
+      "requested": "info",
+      "returned": "none",
+      "after_levels": [
+        "info",
+        "info",
+        "warning"
+      ]
+    },
+    {
+      "previous": "none",
+      "requested": "notice",
+      "returned": "none",
+      "after_levels": [
+        "notice",
+        "notice",
+        "warning"
+      ]
+    },
+    {
+      "previous": "none",
+      "requested": "warning",
+      "returned": "none",
+      "after_levels": [
+        "warning",
+        "warning",
+        "warning"
+      ]
+    },
+    {
+      "previous": "none",
+      "requested": "error",
+      "returned": "none",
+      "after_levels": [
+        "error",
+        "error",
+        "warning"
+      ]
+    },
+    {
+      "previous": "none",
+      "requested": "critical",
+      "returned": "none",
+      "after_levels": [
+        "critical",
+        "critical",
+        "warning"
+      ]
+    },
+    {
+      "previous": "none",
+      "requested": "alert",
+      "returned": "none",
+      "after_levels": [
+        "alert",
+        "alert",
+        "warning"
+      ]
+    },
+    {
+      "previous": "none",
+      "requested": "emergency",
+      "returned": "none",
+      "after_levels": [
+        "emergency",
+        "emergency",
+        "warning"
+      ]
+    },
+    {
+      "previous": "none",
+      "requested": "none",
+      "returned": "none",
+      "after_levels": [
+        "none",
+        "none",
+        "warning"
+      ]
+    }
+  ]
+}

@@ -11,6 +11,8 @@ use tokio::sync::oneshot;
 
 mod calendar;
 mod channels;
+mod console_filter;
+pub use console_filter::ConsoleFilter;
 mod cpu;
 mod gc;
 mod history;
@@ -266,7 +268,7 @@ struct State {
     next_cpu_owner: Option<u64>,
     // aeu_log changes General and Sync console backends together. Database
     // console and every file retain their configured thresholds.
-    console_level: Level,
+    console_filter: ConsoleFilter,
     queue: VecDeque<Queued>,
     status: Status,
 }
@@ -284,13 +286,13 @@ fn disposition(state: &State, limits: &Limits, sink: Sink, level: Level) -> (boo
         .level
         .unwrap_or(sink.default_level())
         .accepts(level);
-    let console_level = match sink {
-        Sink::General | Sink::Sync => state.console_level,
-        _ => state.settings.level.unwrap_or(Level::Info),
+    let console_filter = match sink {
+        Sink::General | Sink::Sync => state.console_filter,
+        _ => state.settings.level.unwrap_or(Level::Info).into(),
     };
     (
         file,
-        limits.console && sink.console() && console_level.accepts(level),
+        limits.console && sink.console() && console_filter.accepts(level),
     )
 }
 #[derive(Clone)]
@@ -323,7 +325,7 @@ impl Owner {
     fn start(settings: Settings, limits: Limits, outputs: worker::Outputs) -> Result<Self, Error> {
         let shared = Arc::new(Shared {
             state: Mutex::new(State {
-                console_level: settings.level.unwrap_or(Level::Info),
+                console_filter: settings.level.unwrap_or(Level::Info).into(),
                 next_cpu_owner: Some(1),
                 settings,
                 queue: VecDeque::new(),
@@ -416,19 +418,26 @@ impl Handle {
         // later records and never silently discards an accepted queue prefix.
         // A committed captured-snapshot reload resets the temporary console
         // override too, including restoring Info when the user field is absent.
-        state.console_level = settings.level.unwrap_or(Level::Info);
+        state.console_filter = settings.level.unwrap_or(Level::Info).into();
         state.settings = settings;
         Ok(())
     }
-    // aeu_log:set_console_log_level/1: return the previous General console
-    // threshold and change General + Sync only. Accepted records already own
+    // aeu_log:set_console_log_level/1: return the lowest enabled General
+    // console level and change General + Sync only. Accepted records already own
     // their file/console disposition; no I/O occurs under this policy lock.
     pub fn set_console_log_level(&self, level: Level) -> Result<Level, Error> {
+        self.set_console_log_filter(level.into())
+    }
+    /// Change General and Sync console filtering, returning the lowest level
+    /// enabled by their previous filter (None if empty), as native get_loglevel.
+    /// This owner changes both outputs atomically; file and Database policies
+    /// and the disposition of already admitted records remain intact.
+    pub fn set_console_log_filter(&self, filter: ConsoleFilter) -> Result<Level, Error> {
         let mut state = lock(&self.0.state);
         if !state.status.accepting {
             return Err(Error::Closed);
         }
-        Ok(std::mem::replace(&mut state.console_level, level))
+        Ok(std::mem::replace(&mut state.console_filter, filter).lowest_level())
     }
     pub fn record(&self, sink: Sink, level: Level, message: &str) -> Result<Admission, Error> {
         if message.len() > self.0.limits.record_bytes {
