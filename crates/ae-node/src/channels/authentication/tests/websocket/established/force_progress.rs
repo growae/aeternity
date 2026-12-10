@@ -120,7 +120,7 @@ fn check_ledger(world: &Established, before: &[Account; 2], signed: &Signed, ste
     assert_eq!(expected.solo_round, 3.into());
 }
 
-async fn included(world: &Established, signed: &Signed) {
+pub(super) async fn included(world: &Established, signed: &Signed) {
     let handle = &world.world.fixture.node.handle;
     timeout_at(deadline(), async {
         loop {
@@ -271,7 +271,7 @@ async fn force(world: &mut Established, step: &J) {
     contracts::receipt_matches(world, &offchain_receipt).await;
 }
 
-async fn cooperate(world: &mut Established, row: &J) {
+pub(super) async fn cooperate(world: &mut Established, row: &J) {
     let Update::Transfer { from, to, amount } =
         Update::decode(&hex::decode(row["update"].as_str().unwrap()).unwrap()).unwrap()
     else {

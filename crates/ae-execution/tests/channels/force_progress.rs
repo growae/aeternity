@@ -104,7 +104,11 @@ fn failure(e: &Error) -> J {
         _ => captured_error(e),
     }
 }
-fn compare<A: NodeReader, C: NodeReader>(row: &J, t: &Trees<A, C>, r: &Receipt) -> Option<String> {
+pub(super) fn compare<A: NodeReader, C: NodeReader>(
+    row: &J,
+    t: &Trees<A, C>,
+    r: &Receipt,
+) -> Option<String> {
     let signed = signed(row);
     let source = (option(row, "no_signed") != Some(&atom("true"))).then_some(&signed);
     let actual = snapshot(t, r, source);
