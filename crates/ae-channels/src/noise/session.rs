@@ -127,11 +127,18 @@ impl Received {
     }
 }
 
+#[derive(Clone, Copy)]
+enum Stop {
+    Running,
+    Drain(Instant),
+    Abort,
+}
+
 struct Shared {
     live: AtomicBool,
     handshake_hash: [u8; 64],
     generation: Generation,
-    stop: watch::Sender<bool>,
+    stop: watch::Sender<Stop>,
     terminal: watch::Sender<Option<Error>>,
     diagnostics: Option<Arc<dyn crate::diagnostics::Output>>,
 }
@@ -281,7 +288,7 @@ impl Session {
         let (socket, crypto, limits) = connection.into_parts()?;
         let (queue, commands) = mpsc::channel(config.queued_messages);
         let (publish, events) = mpsc::channel(config.incoming_messages);
-        let (stop, stopping) = watch::channel(false);
+        let (stop, stopping) = watch::channel(Stop::Running);
         let (terminal, status) = watch::channel(None);
         let shared = Arc::new(Shared {
             live: AtomicBool::new(true),
@@ -327,10 +334,25 @@ impl Session {
     }
     pub fn close(&self) {
         self.sender.shared.live.store(false, Ordering::Release);
-        self.sender.shared.stop.send_replace(true);
+        self.sender.shared.stop.send_replace(Stop::Abort);
     }
-    pub async fn shutdown(mut self) -> Error {
-        self.close();
+    // Like native casts followed by a close call, orderly shutdown retains
+    // admitted output. This cap bounds our entire drain; it does not configure
+    // OS linger or promise that the peer has acknowledged the bytes.
+    pub async fn shutdown(self) -> Error {
+        self.shutdown_until(Instant::now() + Duration::from_secs(180))
+            .await
+    }
+    pub async fn shutdown_until(mut self, deadline: Instant) -> Error {
+        self.sender.shared.live.store(false, Ordering::Release);
+        self.sender.shared.stop.send_if_modified(|stop| {
+            if matches!(stop, Stop::Running) {
+                *stop = Stop::Drain(deadline);
+                true
+            } else {
+                false
+            }
+        });
         self.task
             .as_mut()
             .expect("owned session task")

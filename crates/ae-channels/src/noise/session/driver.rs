@@ -65,7 +65,8 @@ pub(super) struct Driver {
     writing: Option<Writing>,
     commands: mpsc::Receiver<Command>,
     events: mpsc::Sender<Received>,
-    stopping: watch::Receiver<bool>,
+    stopping: watch::Receiver<Stop>,
+    drain_deadline: Option<Instant>,
     shared: Arc<Shared>,
     budget: Budget,
     config: Config,
@@ -83,7 +84,7 @@ impl Driver {
         crypto: Transport,
         commands: mpsc::Receiver<Command>,
         events: mpsc::Sender<Received>,
-        stopping: watch::Receiver<bool>,
+        stopping: watch::Receiver<Stop>,
         shared: Arc<Shared>,
         budget: Budget,
         config: Config,
@@ -98,6 +99,7 @@ impl Driver {
             commands,
             events,
             stopping,
+            drain_deadline: None,
             shared: shared.clone(),
             budget,
             config,
@@ -118,13 +120,23 @@ impl Driver {
     }
     async fn run_inner(&mut self) -> Error {
         loop {
-            if *self.stopping.borrow() {
-                return Error::Requested;
+            let stop = *self.stopping.borrow_and_update();
+            match stop {
+                Stop::Abort => return Error::Requested,
+                Stop::Drain(deadline) if self.drain_deadline.is_none() => {
+                    self.commands.close();
+                    self.drain_deadline = Some(deadline);
+                    // Shutdown owns the receiver. Its unread input must not
+                    // prevent flushing earlier output or retain input credits.
+                    self.input = Input::default();
+                }
+                _ => {}
             }
             let now = Instant::now();
             let deadline = [
                 self.input.deadline,
                 self.writing.as_ref().map(|w| w.deadline),
+                self.drain_deadline,
             ]
             .into_iter()
             .flatten()
@@ -135,17 +147,19 @@ impl Driver {
             if self.writing.as_ref().is_some_and(Writing::cancelled) {
                 return Error::Cancelled;
             }
-            let readable = self.input.readable();
+            let readable = self.drain_deadline.is_none() && self.input.readable();
             let waiting = self.input.waiting.is_some();
             let delivering = self.input.pending.is_some();
             let writing = self.writing.is_some();
             tokio::select! {
-                _=self.stopping.changed()=>{return Error::Requested;}
+                changed=self.stopping.changed()=>{if changed.is_err() {return Error::Requested;}}
                 _=self.events.closed()=>{return Error::Closed;}
                 _=async {if let Some(d)=deadline {tokio::time::sleep_until(d).await;}else{pending::<()>().await;}}=>{return Error::Timeout;}
                 _=async {self.writing.as_mut().expect("pending write").cancellation().await;},if writing=>{return Error::Cancelled;}
                 command=self.commands.recv(),if !writing=>{
-                    let Some(command)=command else{return Error::Closed;};
+                    let Some(command)=command else {
+                        return if self.drain_deadline.is_some() {Error::Requested} else {Error::Closed};
+                    };
                     if let Err(e)=self.start_write(command) {return e;}
                 }
                 credit=async {self.input.waiting.as_mut().expect("pending credit").as_mut().await},if waiting=>{
