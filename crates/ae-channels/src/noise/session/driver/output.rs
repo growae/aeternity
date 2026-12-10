@@ -85,6 +85,9 @@ impl Output {
     pub fn is_empty(&self) -> bool {
         self.frames.is_empty()
     }
+    pub fn pending(&self) -> usize {
+        self.pending
+    }
     pub fn can_accept(&self) -> bool {
         !self.busy
     }

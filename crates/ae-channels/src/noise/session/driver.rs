@@ -6,6 +6,8 @@ use std::{
 
 mod output;
 use output::Output;
+mod lifecycle;
+use lifecycle::Lifecycle;
 
 type CreditWait =
     Pin<Box<dyn Future<Output = Result<OwnedSemaphorePermit, tokio::sync::AcquireError>> + Send>>;
@@ -36,6 +38,14 @@ struct Terminal {
 impl Drop for Terminal {
     fn drop(&mut self) {
         self.shared.live.store(false, Ordering::Release);
+        self.shared.logical.send_if_modified(|state| {
+            if state.is_none() {
+                *state = Some(LogicalExit::from_error(self.reason));
+                true
+            } else {
+                false
+            }
+        });
         self.shared.terminal.send_replace(Some(self.reason));
     }
 }
@@ -47,8 +57,10 @@ pub(super) struct Driver {
     output: Output,
     commands_done: bool,
     failure: Option<Error>,
-    commands: mpsc::Receiver<Command>,
-    events: mpsc::Sender<Received>,
+    commands: Option<mpsc::Receiver<Command>>,
+    events: Option<mpsc::Sender<Received>>,
+    lifecycle: Lifecycle,
+    requested: bool,
     stopping: watch::Receiver<Stop>,
     drain_deadline: Option<Instant>,
     drain_input_closed: bool,
@@ -84,8 +96,10 @@ impl Driver {
             output: Output::new(watermarks),
             commands_done: false,
             failure: None,
-            commands,
-            events,
+            commands: Some(commands),
+            events: Some(events),
+            lifecycle: Lifecycle::default(),
+            requested: false,
             stopping,
             drain_deadline: None,
             drain_input_closed: false,
@@ -120,7 +134,7 @@ impl Driver {
             reason = Error::Requested;
         }
         self.shared.live.store(false, Ordering::Release);
-        self.commands.close();
+        self.commands = None;
         self.terminal.reason = reason;
         reason
     }
@@ -130,14 +144,54 @@ impl Driver {
             let stop = *self.stopping.borrow_and_update();
             match stop {
                 Stop::Abort => return Error::Requested,
-                Stop::Drain(deadline) if self.drain_deadline.is_none() => {
-                    self.commands.close();
-                    self.drain_deadline = Some(deadline);
+                Stop::Drain {
+                    deadline,
+                    started,
+                    kind,
+                } if !self.requested => {
+                    self.requested = true;
+                    if let Some(commands) = &mut self.commands {
+                        commands.close();
+                    }
+                    self.drain_deadline =
+                        Some(self.drain_deadline.map_or(deadline, |d| d.min(deadline)));
+                    self.lifecycle.request(kind, started);
                     // Shutdown owns the receiver. Its unread input must not
                     // prevent flushing earlier output or retain input credits.
                     self.input = Input::default();
                 }
                 _ => {}
+            }
+            let now = Instant::now();
+            let resource_deadline = [
+                self.input.deadline,
+                self.output.deadline(),
+                self.drain_deadline,
+            ]
+            .into_iter()
+            .flatten()
+            .min();
+            if resource_deadline.is_some_and(|d| d <= now) {
+                return Error::Timeout;
+            }
+            let step = self.lifecycle.tick(
+                now,
+                self.output.pending(),
+                !self.output.can_accept(),
+                self.commands_done,
+            );
+            if let Some(error) = step.failure {
+                self.failure = Some(error);
+                self.stop_commands();
+            }
+            if let Some(reason) = step.exit {
+                self.stop_commands();
+                // Publish before receive closure, while retaining ciphertext,
+                // credits, socket, worker and intake custody until final join.
+                self.shared.logical.send_replace(Some(reason));
+                self.events = None;
+                let end = now + Duration::from_secs(180);
+                self.drain_deadline = Some(self.drain_deadline.map_or(end, |d| d.min(end)));
             }
             if self.commands_done && self.output.is_empty() {
                 return if self.drain_deadline.is_some() || self.failure.is_some() {
@@ -146,18 +200,14 @@ impl Driver {
                     Error::Closed
                 };
             }
-            let now = Instant::now();
             let deadline = [
-                self.input.deadline,
-                self.output.deadline(),
+                resource_deadline,
                 self.drain_deadline,
+                self.lifecycle.deadline(),
             ]
             .into_iter()
             .flatten()
             .min();
-            if deadline.is_some_and(|d| d <= now) {
-                return Error::Timeout;
-            }
             let retiring = self.drain_deadline.is_some() || self.failure.is_some();
             let readable = if retiring {
                 !self.drain_input_closed
@@ -168,26 +218,27 @@ impl Driver {
             let delivering = self.input.pending.is_some();
             let writing = !self.output.is_empty();
             let accepting = !self.commands_done && self.output.can_accept();
+            let events = self.events.clone();
             tokio::select! {
                 changed=self.stopping.changed()=>{if changed.is_err() {return Error::Requested;}}
-                _=self.events.closed()=>{return Error::Closed;}
-                _=async {if let Some(d)=deadline {tokio::time::sleep_until(d).await;}else{pending::<()>().await;}}=>{return Error::Timeout;}
+                _=async {events.as_ref().expect("live events").closed().await},if events.is_some()=>{return Error::Closed;}
+                _=async {if let Some(d)=deadline {tokio::time::sleep_until(d).await;}else{pending::<()>().await;}}=>{}
                 _=cancellation.notified()=>{
                     if self.output.cancelled() {return Error::Cancelled;}
                 }
-                command=self.commands.recv(),if accepting=>{
+                command=async {self.commands.as_mut().expect("command intake").recv().await},if accepting=>{
                     match command {
-                        None => self.commands_done = true,
+                        None => {
+                            self.commands_done = true;
+                            self.commands = None;
+                        }
                         Some(command) => if let Err(error)=self.start_write(command) {
                             // Previously accepted driver output precedes this
                             // application failure. Retain it while rejecting and
                             // releasing later application commands.
                             self.failure = Some(error);
-                            self.shared.live.store(false, Ordering::Release);
-                            self.commands.close();
-                            while self.commands.try_recv().is_ok() {}
-                            self.commands_done = true;
-                            self.input = Input::default();
+                            self.lifecycle.fail(error, Instant::now());
+                            self.stop_commands();
                         }
                     }
                 }
@@ -197,7 +248,7 @@ impl Driver {
                     if self.input.body.try_reserve_exact(self.input.expected).is_err() {return Error::Capacity;}
                     self.input.body.resize(self.input.expected,0);
                 }
-                permit=self.events.clone().reserve_owned(),if delivering=>{
+                permit=async {events.clone().expect("live events").reserve_owned().await},if delivering=>{
                     let Ok(permit)=permit else{return Error::Closed;};
                     if self.input.deadline.is_some_and(|d| d<=Instant::now()) {return Error::Timeout;}
                     permit.send(self.input.pending.take().expect("complete message"));self.input=Input::default();
@@ -217,6 +268,14 @@ impl Driver {
                 }
             }
         }
+    }
+    fn stop_commands(&mut self) {
+        self.shared.live.store(false, Ordering::Release);
+        // Drop the receiver too: outstanding queue reservations must not keep
+        // later application messages alive after logical session termination.
+        self.commands = None;
+        self.commands_done = true;
+        self.input = Input::default();
     }
     fn discard_input(&mut self) -> Result<(), Error> {
         // The closing owner no longer consumes events. Continue reading without
@@ -258,6 +317,7 @@ impl Driver {
             }
             return Err(Error::Timeout);
         }
+        let started = Instant::now();
         let bytes = self.crypto.seal(&command.bytes?)?;
         self.output.push(
             &self.socket,
@@ -265,7 +325,9 @@ impl Driver {
             command.deadline,
             command.reply,
             command._credits,
-        )
+        )?;
+        self.lifecycle.sent(started, !self.output.can_accept());
+        Ok(())
     }
     fn read(&mut self) -> Result<(), Error> {
         let i = &mut self.input;

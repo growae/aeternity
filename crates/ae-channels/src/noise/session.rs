@@ -20,7 +20,7 @@ use zeroize::Zeroizing;
 
 mod closing;
 mod driver;
-pub use closing::Closing;
+pub use closing::{Closing, LogicalExit};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Error {
@@ -30,6 +30,7 @@ pub enum Error {
     Aborted,
     Capacity,
     Timeout,
+    CallTimeout,
     Cancelled,
     PeerClosed,
     Io(std::io::ErrorKind),
@@ -130,9 +131,19 @@ impl Received {
 }
 
 #[derive(Clone, Copy)]
+enum CloseKind {
+    Requested,
+    OwnerExited,
+}
+
+#[derive(Clone, Copy)]
 enum Stop {
     Running,
-    Drain(Instant),
+    Drain {
+        deadline: Instant,
+        started: Instant,
+        kind: CloseKind,
+    },
     Abort,
 }
 
@@ -142,6 +153,7 @@ struct Shared {
     generation: Generation,
     stop: watch::Sender<Stop>,
     terminal: watch::Sender<Option<Error>>,
+    logical: watch::Sender<Option<LogicalExit>>,
     diagnostics: Option<Arc<dyn crate::diagnostics::Output>>,
     cancellation: Arc<Notify>,
 }
@@ -308,12 +320,14 @@ impl Session {
         let (publish, events) = mpsc::channel(config.incoming_messages);
         let (stop, stopping) = watch::channel(Stop::Running);
         let (terminal, status) = watch::channel(None);
+        let (logical, _) = watch::channel(None);
         let shared = Arc::new(Shared {
             live: AtomicBool::new(true),
             handshake_hash: *crypto.handshake_hash(),
             generation: Generation(Arc::new(())),
             stop,
             terminal,
+            logical,
             diagnostics,
             cancellation: Arc::new(Notify::new()),
         });
@@ -344,21 +358,27 @@ impl Session {
     pub fn generation(&self) -> &Generation {
         self.sender.generation()
     }
-    // Completed messages precede the terminal state: drain until None before
-    // treating status() as a peer disconnect, as with the native session mailbox.
+    // Completed messages precede receive closure. Logical closure may precede
+    // status(), which is published only after final worker resource retirement.
     pub async fn receive(&mut self) -> Option<Received> {
         self.events.recv().await
     }
     pub fn status(&self) -> Option<Error> {
         *self.status.borrow()
     }
+    /// Logical session closure can precede final socket/output retirement.
+    /// Retain this Session or its Closing owner until the driver is joined.
+    pub fn logical_status(&self) -> Option<LogicalExit> {
+        *self.sender.shared.logical.borrow()
+    }
     pub fn close(&self) {
         self.sender.shared.live.store(false, Ordering::Release);
         self.sender.shared.stop.send_replace(Stop::Abort);
     }
-    // Like native casts followed by a close call, orderly shutdown retains
-    // admitted output. This cap bounds our entire drain; it does not configure
-    // OS linger or promise that the peer has acknowledged the bytes.
+    // Native call deadlines bound consumption of earlier application casts.
+    // Already accepted ciphertext stays owned after logical closure. This cap
+    // bounds final retirement; it does not configure OS linger or promise that
+    // the peer has acknowledged the bytes.
     // A peer closing during the drain also completes requested shutdown;
     // individual tickets still distinguish successful writes from unsent data.
     pub async fn shutdown(self) -> Error {
@@ -374,10 +394,23 @@ impl Session {
     /// The deadline bounds the transport drain. A shorter wait on the returned
     /// owner does not change this deadline or discard admitted output.
     pub fn begin_shutdown_until(self, deadline: Instant) -> Closing {
+        self.begin_close(CloseKind::Requested, deadline)
+    }
+    /// Model the owning FSM's exit: its monitor handler and terminate callback
+    /// close the transport without an outer public close-call deadline.
+    pub fn begin_owner_shutdown_until(self, deadline: Instant) -> Closing {
+        self.begin_close(CloseKind::OwnerExited, deadline)
+    }
+    fn begin_close(self, kind: CloseKind, deadline: Instant) -> Closing {
+        let started = Instant::now();
         self.sender.shared.live.store(false, Ordering::Release);
         self.sender.shared.stop.send_if_modified(|stop| {
             if matches!(stop, Stop::Running) {
-                *stop = Stop::Drain(deadline);
+                *stop = Stop::Drain {
+                    deadline,
+                    started,
+                    kind,
+                };
                 true
             } else {
                 false

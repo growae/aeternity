@@ -1,5 +1,21 @@
 use super::*;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LogicalExit {
+    Requested,
+    OwnerExited,
+    Failed(Error),
+}
+impl LogicalExit {
+    pub(super) fn from_error(error: Error) -> Self {
+        if error == Error::Requested {
+            Self::Requested
+        } else {
+            Self::Failed(error)
+        }
+    }
+}
+
 /// Custody of a closing session, including its event receiver and driver task.
 /// Dropping a wait future keeps this owner alive; dropping the owner aborts the
 /// session. Completion means the driver has been joined, not peer delivery.
@@ -25,6 +41,22 @@ impl Closing {
         tokio::time::timeout_at(deadline, self.complete())
             .await
             .ok()
+    }
+    /// Observe logical closure while retaining all final retirement custody.
+    /// This does not join the driver or assert that output/OS cleanup finished.
+    pub async fn wait_logical_until(&mut self, deadline: Instant) -> Option<LogicalExit> {
+        let mut logical = self.session.sender.shared.logical.subscribe();
+        tokio::time::timeout_at(deadline, async {
+            loop {
+                if let Some(reason) = *logical.borrow_and_update() {
+                    return reason;
+                }
+                // This Closing owns Shared and therefore the watch sender.
+                logical.changed().await.expect("owned logical status");
+            }
+        })
+        .await
+        .ok()
     }
     /// Request the existing abort policy. Retain this owner and join it to
     /// observe actual task retirement and release of queued output credits.
