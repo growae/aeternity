@@ -62,8 +62,9 @@ impl Settings {
     }
     pub(crate) fn channel_services(
         &self,
+        diagnostics: Option<std::sync::Arc<dyn ae_channels::diagnostics::Output>>,
     ) -> Result<crate::channels::application::Owner, crate::channels::application::Error> {
-        crate::channels::application::Owner::prepare(&self.snapshot.resolved())
+        crate::channels::application::Owner::prepare(&self.snapshot.resolved(), diagnostics)
     }
     pub(crate) fn development_emitter(
         &self,

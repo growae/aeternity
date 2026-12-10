@@ -2,6 +2,44 @@
 // Copyright (c) Aeternity developers. ISC notice: repository LICENSE.
 use crate::options::Value;
 use std::collections::BTreeMap;
+use std::{fmt, sync::Arc};
+
+mod peer;
+pub use peer::peer_message;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Direction {
+    Outgoing,
+    Incoming,
+}
+impl Direction {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Outgoing => "send",
+            Self::Incoming => "receive",
+        }
+    }
+}
+
+/// Optional synchronous diagnostic admission. Implementations must not wait on
+/// output I/O. Outgoing events describe accepted local sends, not peer receipts;
+/// incoming events describe decoded frames, before their owner consumes them.
+pub trait Output: fmt::Debug + Send + Sync {
+    fn enabled(&self) -> bool;
+    fn record(&self, direction: Direction, message: &crate::codec::Message<'_>);
+}
+
+pub(crate) fn record(
+    output: &Option<Arc<dyn Output>>,
+    direction: Direction,
+    message: &crate::codec::Message<'_>,
+) {
+    if let Some(output) = output
+        && output.enabled()
+    {
+        output.record(direction, message);
+    }
+}
 
 /// Shorten the native session's hash fields in an owned display value.
 /// This is a display transformation, not a wire or cached-option encoding.

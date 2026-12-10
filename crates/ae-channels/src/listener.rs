@@ -66,6 +66,7 @@ pub struct Config {
     pub prologue: Vec<u8>,
     pub limits: Limits,
     pub session: SessionConfig,
+    pub diagnostics: Option<Arc<dyn crate::diagnostics::Output>>,
 }
 impl Default for Config {
     fn default() -> Self {
@@ -79,6 +80,7 @@ impl Default for Config {
             prologue: Vec::new(),
             limits: Limits::default(),
             session: SessionConfig::default(),
+            diagnostics: None,
         }
     }
 }
@@ -442,7 +444,7 @@ async fn incoming(
     let Some(deadline) = Instant::now().checked_add(config.handshake_timeout) else {
         return;
     };
-    let Ok(connection) = Connection::handshake(
+    let Ok(mut connection) = Connection::handshake(
         socket,
         Role::Responder,
         &config.prologue,
@@ -453,6 +455,7 @@ async fn incoming(
     else {
         return;
     };
+    connection.set_diagnostics(config.diagnostics.clone());
     let Ok(mut session) = Session::spawn_retained(
         connection,
         budget,

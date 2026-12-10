@@ -69,8 +69,15 @@ struct Inner {
 pub struct Connection {
     inner: Option<Inner>,
     limits: Limits,
+    pub(super) diagnostics: Option<std::sync::Arc<dyn crate::diagnostics::Output>>,
 }
 impl Connection {
+    pub fn set_diagnostics(
+        &mut self,
+        output: Option<std::sync::Arc<dyn crate::diagnostics::Output>>,
+    ) {
+        self.diagnostics = output;
+    }
     pub(crate) fn into_parts(mut self) -> Result<(TcpStream, Transport, Limits), NoiseError> {
         let inner = self.inner.take().ok_or(NoiseError::Closed)?;
         Ok((inner.socket, inner.transport, self.limits))
@@ -120,6 +127,7 @@ impl Connection {
                     transport: handshake.finish()?,
                 }),
                 limits,
+                diagnostics: None,
             })
         })
         .await
@@ -144,6 +152,11 @@ impl Connection {
             self.close();
             return Err(Error::Timeout);
         }
+        crate::diagnostics::record(
+            &self.diagnostics,
+            crate::diagnostics::Direction::Outgoing,
+            message,
+        );
         // Taking ownership before awaiting makes cancellation close the socket and crypto state.
         let mut inner = self.inner.take().ok_or(NoiseError::Closed)?;
         let ciphertext = inner.transport.seal(&bytes)?;
@@ -168,10 +181,15 @@ impl Connection {
         .await
         .map_err(|_| Error::Timeout)??;
         let bytes = inner.transport.open(&record)?;
-        codec::decode(&bytes, self.limits)?;
+        let message = codec::decode(&bytes, self.limits)?;
         if Instant::now() >= deadline {
             return Err(Error::Timeout);
         }
+        crate::diagnostics::record(
+            &self.diagnostics,
+            crate::diagnostics::Direction::Incoming,
+            &message,
+        );
         self.inner = Some(inner);
         Ok(Frame {
             bytes,

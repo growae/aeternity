@@ -133,6 +133,7 @@ struct Shared {
     generation: Generation,
     stop: watch::Sender<bool>,
     terminal: watch::Sender<Option<Error>>,
+    diagnostics: Option<Arc<dyn crate::diagnostics::Output>>,
 }
 struct Command {
     bytes: Result<Zeroizing<Vec<u8>>, codec::Error>,
@@ -243,6 +244,11 @@ impl Sender {
         if Instant::now() >= deadline {
             return Err(Error::Timeout);
         }
+        crate::diagnostics::record(
+            &self.shared.diagnostics,
+            crate::diagnostics::Direction::Outgoing,
+            message,
+        );
         slot.send(Command {
             bytes: Ok(bytes),
             deadline,
@@ -264,13 +270,14 @@ impl Session {
         Self::spawn_retained(connection, budget, config, None)
     }
     pub(crate) fn spawn_retained(
-        connection: Connection,
+        mut connection: Connection,
         budget: Budget,
         config: Config,
         retained: Option<Box<dyn Send>>,
     ) -> Result<Self, Error> {
         config.validate()?;
         let runtime = tokio::runtime::Handle::try_current().map_err(|_| Error::Configuration)?;
+        let diagnostics = connection.diagnostics.take();
         let (socket, crypto, limits) = connection.into_parts()?;
         let (queue, commands) = mpsc::channel(config.queued_messages);
         let (publish, events) = mpsc::channel(config.incoming_messages);
@@ -282,6 +289,7 @@ impl Session {
             generation: Generation(Arc::new(())),
             stop,
             terminal,
+            diagnostics,
         });
         let sender = Sender {
             shared: shared.clone(),

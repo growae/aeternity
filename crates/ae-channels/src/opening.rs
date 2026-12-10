@@ -383,6 +383,7 @@ pub struct Config {
     pub prologue: Vec<u8>,
     pub codec: codec::Limits,
     pub session: session::Config,
+    pub diagnostics: Option<std::sync::Arc<dyn crate::diagnostics::Output>>,
 }
 impl Default for Config {
     fn default() -> Self {
@@ -396,6 +397,7 @@ impl Default for Config {
             prologue: vec![],
             codec: Default::default(),
             session: Default::default(),
+            diagnostics: None,
         }
     }
 }

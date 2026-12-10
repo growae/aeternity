@@ -8,6 +8,8 @@ mod assume_depth;
 mod channel_count;
 #[path = "returning/contracts.rs"]
 mod contracts;
+#[path = "returning/diagnostics.rs"]
+mod diagnostics;
 #[path = "returning/force_progress.rs"]
 mod force_progress;
 #[path = "returning/messages.rs"]
@@ -103,8 +105,16 @@ impl World {
         options: &str,
         debug: bool,
     ) -> (Self, ae_types::Hash256) {
+        Self::funding_with_logging(keep, options, debug, None).await
+    }
+    async fn funding_with_logging(
+        keep: bool,
+        options: &str,
+        debug: bool,
+        logging: Option<ae_node::operational_log::Handle>,
+    ) -> (Self, ae_types::Hash256) {
         let lab = Lab::new();
-        let (mut running, profile, _) = launch_mode_with_debug(&lab, true, debug).await;
+        let (mut running, profile, _) = launch_mode_with_logging(&lab, true, debug, logging).await;
         let reserved = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port = reserved.local_addr().unwrap().port();
         drop(reserved);

@@ -117,6 +117,7 @@ pub struct Prepared(
     Option<crate::configuration::updates::Client>,
     Option<crate::dev_mode::Config>,
     Option<crate::operational_log::Handle>,
+    Option<crate::operational_log::Handle>,
 );
 impl Prepared {
     // Optional application composition is explicit for embedded core runtimes.
@@ -153,6 +154,9 @@ impl Prepared {
     // never owns a logger thread or changes metric reporting policy.
     pub fn configure_monitor_logging(&mut self, logging: Option<crate::operational_log::Handle>) {
         self.4 = logging;
+    }
+    pub fn configure_channel_logging(&mut self, logging: Option<crate::operational_log::Handle>) {
+        self.5 = logging;
     }
     pub(crate) fn retain_http_configuration(
         &mut self,
@@ -193,7 +197,16 @@ impl Prepared {
                     )
                 });
                 configured_pow::Prepared::try_new(open, rules, p.importer, p.snapshots)
-                    .map(|p| Self(PreparedInner::Pow(Box::new(p)), None, None, None, None))
+                    .map(|p| {
+                        Self(
+                            PreparedInner::Pow(Box::new(p)),
+                            None,
+                            None,
+                            None,
+                            None,
+                            None,
+                        )
+                    })
                     .map_err(|f| {
                         Box::new(PrepareFailure {
                             error: PrepareError::Pow(f.error),
@@ -205,6 +218,7 @@ impl Prepared {
                 .map(|p| {
                     Self(
                         PreparedInner::Hyperchain(Box::new(p)),
+                        None,
                         None,
                         None,
                         None,

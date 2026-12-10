@@ -148,6 +148,9 @@ impl Prepared {
     pub fn configure_monitor_logging(&mut self, logging: Option<crate::operational_log::Handle>) {
         self.node.configure_monitor_logging(logging);
     }
+    pub fn configure_channel_logging(&mut self, logging: Option<crate::operational_log::Handle>) {
+        self.node.configure_channel_logging(logging);
+    }
     pub fn configure_gc_logging(&mut self, logging: Option<crate::operational_log::Handle>) {
         let observer = match &mut self.settings {
             runtime::Settings::Cuckoo(s) | runtime::Settings::OnDemandAutomatic(s) => {

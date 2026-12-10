@@ -66,6 +66,10 @@ pub(super) async fn connect(
             deadline,
         )
         .await
+        .map(|mut connection| {
+            connection.set_diagnostics(config.diagnostics.clone());
+            connection
+        })
         .map_err(Error::Connection)
     })
     .await

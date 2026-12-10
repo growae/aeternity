@@ -41,6 +41,7 @@ pub(super) fn bind(launch: &Launch, prepared: &mut application::Prepared) -> Res
     if let Some(log) = launch.logging.get() {
         prepared.configure_development_logging(Some(log.clone()));
         prepared.configure_monitor_logging(Some(log.clone()));
+        prepared.configure_channel_logging(Some(log.clone()));
         prepared.configure_gc_logging(Some(log.clone()));
         prepared.configure_sync_logging(Some(log.clone()));
         prepared.configure_peer_logging(Some(log.clone()));

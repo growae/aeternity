@@ -146,7 +146,12 @@ impl Prepared {
         };
         let metrics_config = self.1.clone();
         let monitoring_log = self.4.clone();
-        let mut channel_services = match self.configured().dry_run().channel_services() {
+        let channel_log = self.5.clone();
+        let mut channel_services = match self
+            .configured()
+            .dry_run()
+            .channel_services(channel_log.as_ref().map(|log| log.channel_output()))
+        {
             Ok(owner) => owner,
             Err(error) => {
                 return Err(Box::new(StartError {
@@ -255,6 +260,7 @@ impl Prepared {
                                 self.2,
                                 development_config,
                                 monitoring_log,
+                                channel_log,
                             ),
                             settings: Settings::Cuckoo(s),
                         }));
@@ -273,6 +279,7 @@ impl Prepared {
                                 self.2,
                                 development_config,
                                 monitoring_log,
+                                channel_log,
                             ),
                             settings: Settings::OnDemandAutomatic(s),
                         }));
@@ -291,6 +298,7 @@ impl Prepared {
                                 self.2,
                                 development_config,
                                 monitoring_log,
+                                channel_log,
                             ),
                             settings: Settings::OnDemand(s),
                         }));
@@ -336,6 +344,7 @@ impl Prepared {
                                 self.2,
                                 development_config,
                                 monitoring_log,
+                                channel_log,
                             ),
                             settings: Settings::Hyperchain(Box::new(Hyperchain {
                                 config,

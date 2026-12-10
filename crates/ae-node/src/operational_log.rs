@@ -10,6 +10,7 @@ use std::{
 use tokio::sync::oneshot;
 
 mod calendar;
+mod channels;
 mod cpu;
 mod gc;
 mod history;
@@ -277,6 +278,21 @@ struct Shared {
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
 }
+fn disposition(state: &State, limits: &Limits, sink: Sink, level: Level) -> (bool, bool) {
+    let file = state
+        .settings
+        .level
+        .unwrap_or(sink.default_level())
+        .accepts(level);
+    let console_level = match sink {
+        Sink::General | Sink::Sync => state.console_level,
+        _ => state.settings.level.unwrap_or(Level::Info),
+    };
+    (
+        file,
+        limits.console && sink.console() && console_level.accepts(level),
+    )
+}
 #[derive(Clone)]
 pub struct Handle(Arc<Shared>);
 pub struct Owner {
@@ -369,6 +385,13 @@ impl Drop for Owner {
     }
 }
 impl Handle {
+    /// Check current output policy before constructing an optional diagnostic.
+    /// `record` checks again, since a concurrent reload may change this policy.
+    pub fn enabled(&self, sink: Sink, level: Level) -> bool {
+        let state = lock(&self.0.state);
+        let (file, console) = disposition(&state, &self.0.limits, sink, level);
+        state.status.accepting && (file || console)
+    }
     pub fn settings(&self) -> Settings {
         lock(&self.0.state).settings.clone()
     }
@@ -415,16 +438,7 @@ impl Handle {
         if !state.status.accepting {
             return Err(Error::Closed);
         }
-        let file = state
-            .settings
-            .level
-            .unwrap_or(sink.default_level())
-            .accepts(level);
-        let console_level = match sink {
-            Sink::General | Sink::Sync => state.console_level,
-            _ => state.settings.level.unwrap_or(Level::Info),
-        };
-        let console = self.0.limits.console && sink.console() && console_level.accepts(level);
+        let (file, console) = disposition(&state, &self.0.limits, sink, level);
         if !file && !console {
             state.status.filtered = state.status.filtered.saturating_add(1);
             return Ok(Admission::Filtered);

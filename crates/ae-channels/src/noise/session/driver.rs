@@ -294,6 +294,13 @@ impl Driver {
             if i.used == i.expected {
                 let bytes = self.crypto.open(&i.body)?;
                 let frame = Frame::from_bytes(bytes, self.limits)?;
+                // Skip the display decode/allocation when diagnostics are disabled.
+                if let Some(output) = &self.shared.diagnostics
+                    && output.enabled()
+                    && let Ok(message) = frame.message()
+                {
+                    output.record(crate::diagnostics::Direction::Incoming, &message);
+                }
                 i.body = Vec::new();
                 i.pending = Some(Received {
                     frame,

@@ -90,7 +90,10 @@ impl Updates {
     }
 }
 impl Owner {
-    pub fn prepare(resolved: &Resolved<'_>) -> Result<Self, Error> {
+    pub fn prepare(
+        resolved: &Resolved<'_>,
+        diagnostics: Option<Arc<dyn ae_channels::diagnostics::Output>>,
+    ) -> Result<Self, Error> {
         let plan = channels::Plan::resolve(resolved).map_err(|_| Error::Configuration)?;
         let jobs = jobs::Owner::new(
             jobs::Policy::resolve(resolved).map_err(Error::Jobs)?,
@@ -105,7 +108,10 @@ impl Owner {
             router.clone(),
             budget.clone(),
             listener::Intake::new(128).map_err(|_| Error::Configuration)?,
-            Default::default(),
+            listener::Config {
+                diagnostics: diagnostics.clone(),
+                ..Default::default()
+            },
             manager::Config {
                 owners: 4096,
                 ..Default::default()
@@ -124,7 +130,10 @@ impl Owner {
             router,
             budget,
             bind: ([0, 0, 0, 0]).into(),
-            transport: Default::default(),
+            transport: ae_channels::opening::Config {
+                diagnostics,
+                ..Default::default()
+            },
             service: Default::default(),
         });
         Ok(Self(

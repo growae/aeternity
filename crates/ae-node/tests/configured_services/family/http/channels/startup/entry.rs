@@ -60,14 +60,23 @@ async fn launch_mode_with_debug(
     configured: bool,
     debug: bool,
 ) -> (node::Running, ae_protocol::NetworkProfile, [u8; 32]) {
+    launch_mode_with_logging(lab, configured, debug, None).await
+}
+async fn launch_mode_with_logging(
+    lab: &Lab,
+    configured: bool,
+    debug: bool,
+    logging: Option<ae_node::operational_log::Handle>,
+) -> (node::Running, ae_protocol::NetworkProfile, [u8; 32]) {
     lab.write("alloc.json",serde_json::to_vec(&json!({api::encode(ApiType::AccountPubkey,payer().public_key().as_ref()):1_000_000_000_000_000_000u64,api::encode(ApiType::AccountPubkey,responder().public_key().as_ref()):1_000_000_000_000_000_000u64})).unwrap());
-    let prepared = if configured {
+    let mut prepared = if configured {
         let mut http = crate::family::http::startup::settings();
         http["internal"]["debug_endpoints"] = json!(debug);
         crate::family::http::startup::prepared(lab, http, false).0
     } else {
         prepare(lab.services("on_demand", json!({"dev_mode":true}), Default::default()))
     };
+    prepared.configure_channel_logging(logging);
     let network = prepared.configured().chain().settings().profile().clone();
     let genesis = prepared.configured().chain().identity().genesis.0;
     let running = prepared
