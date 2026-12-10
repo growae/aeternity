@@ -43,7 +43,7 @@ fn operation(step: &J) -> (&'static str, J) {
     }
 }
 
-async fn state_matches(world: &mut Established, expected: &J) {
+pub(super) async fn state_matches(world: &mut Established, expected: &J) {
     for owner in [1, 2] {
         let state = request(
             socket(world, owner),
@@ -67,7 +67,7 @@ async fn state_matches(world: &mut Established, expected: &J) {
     }
 }
 
-async fn receipt_matches(world: &mut Established, step: &J) {
+pub(super) async fn receipt_matches(world: &mut Established, step: &J) {
     let call = &step["call_client"];
     let params = json!({"contract_id":call["contract_id"],"caller_id":call["caller_id"],
         "round":step["round"]});
@@ -82,7 +82,7 @@ async fn receipt_matches(world: &mut Established, step: &J) {
     }
 }
 
-async fn update(world: &mut Established, step: &J) {
+pub(super) async fn update(world: &mut Established, step: &J) {
     let owner = step["owner"].as_u64().unwrap();
     let account = if owner == 1 {
         world.initiator

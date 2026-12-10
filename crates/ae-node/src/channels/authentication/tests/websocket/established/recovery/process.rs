@@ -6,6 +6,7 @@ use std::{
 };
 
 mod checkpoint;
+mod contracts;
 
 const ROOT_ENV: &str = "AE_GA_PROCESS_ROOT";
 const STAGE_ENV: &str = "AE_GA_PROCESS_STAGE";
@@ -13,6 +14,7 @@ const ABI_ENV: &str = "AE_GA_PROCESS_ABI";
 const RETIRED_ENV: &str = "AE_GA_PROCESS_RETIRED";
 const RESPONDER_ABI_ENV: &str = "AE_GA_PROCESS_RESPONDER_ABI";
 const DUAL_ENV: &str = "AE_GA_PROCESS_DUAL";
+const CONTRACT_ENV: &str = "AE_GA_PROCESS_CONTRACT";
 
 #[test]
 fn live_aevm_channel_recovers_in_two_successive_new_processes() {
@@ -88,6 +90,10 @@ fn run(abi: u64, retired: bool, dual: bool) {
 }
 
 fn run_pair(abi: u64, responder_abi: u64, retired: bool, dual: bool) {
+    run_sequence(abi, responder_abi, retired, dual, false);
+}
+
+fn run_sequence(abi: u64, responder_abi: u64, retired: bool, dual: bool, contract: bool) {
     static NEXT: AtomicU64 = AtomicU64::new(0);
     let root = Root(std::env::temp_dir().join(format!(
         "ae-ga-process-{}-{}",
@@ -119,6 +125,7 @@ fn run_pair(abi: u64, responder_abi: u64, retired: bool, dual: bool) {
                 .env(RESPONDER_ABI_ENV, responder_abi.to_string())
                 .env(RETIRED_ENV, retired.to_string())
                 .env(DUAL_ENV, dual.to_string())
+                .env(CONTRACT_ENV, contract.to_string())
                 .env("TMPDIR", &path)
                 .env("TMP", &path)
                 .env("TEMP", &path)
@@ -157,18 +164,26 @@ fn run_pair(abi: u64, responder_abi: u64, retired: bool, dual: bool) {
         assert_eq!(saved["responder_abi"], responder_abi);
         assert_eq!(saved["retired"], retired);
         assert_eq!(saved["dual"], dual);
+        assert_eq!(saved["contract"], contract);
         assert_eq!(saved["joined"], true);
         assert!(Path::new(saved["directory"].as_str().unwrap()).starts_with(&path));
         check_state(
             &saved["state"],
             abi,
             responder_abi,
-            stage + 2,
+            stage + if contract { 3 } else { 2 },
             account(&saved["initiator"]),
             account(&saved["responder"]),
             dual,
         );
+        if contract {
+            assert_eq!(
+                saved["state"],
+                contracts::row(abi, responder_abi)["steps"][stage as usize + 1]["state"]["client"]
+            );
+        }
         if let Some(previous) = previous {
+            assert_ne!(saved["pid"], previous["pid"]);
             for field in [
                 "directory",
                 "channel",
@@ -188,12 +203,12 @@ fn run_pair(abi: u64, responder_abi: u64, retired: bool, dual: bool) {
         }
         println!(
             "GA process stage {stage}: pid {pid}, signed round {}",
-            stage + 2
+            stage + if contract { 3 } else { 2 }
         );
         previous = Some(saved);
     }
     println!(
-        "GA channel recovery: 3 joined processes, 2 disk restorations, abi={abi}, retired={retired}, dual={dual}, responder_abi={responder_abi}"
+        "GA channel recovery: 3 joined processes, 2 disk restorations, abi={abi}, retired={retired}, dual={dual}, responder_abi={responder_abi}, contract={contract}"
     );
 }
 
@@ -259,6 +274,7 @@ async fn process_stage() {
     let responder_abi: u64 = std::env::var(RESPONDER_ABI_ENV).unwrap().parse().unwrap();
     let retired: bool = std::env::var(RETIRED_ENV).unwrap().parse().unwrap();
     let dual: bool = std::env::var(DUAL_ENV).unwrap().parse().unwrap();
+    let contract: bool = std::env::var(CONTRACT_ENV).unwrap().parse().unwrap();
     assert!(stage < 3 && [1, 3].contains(&abi) && [1, 3].contains(&responder_abi));
     let mut world = if stage == 0 {
         Established::with_row(
@@ -277,10 +293,16 @@ async fn process_stage() {
         assert_eq!(saved["responder_abi"], responder_abi);
         assert_eq!(saved["retired"], retired);
         assert_eq!(saved["dual"], dual);
+        assert_eq!(saved["contract"], contract);
         checkpoint::restore(&root, &saved, abi, responder_abi, dual).await
     };
     let record = world.world.fixture.record();
-    transfer(&mut world, stage + 2).await;
+    if contract {
+        assert!(dual);
+        contracts::advance(&mut world, abi, responder_abi, stage).await;
+    } else {
+        transfer(&mut world, stage + 2).await;
+    }
     let state = world.state().await;
     assert_eq!(
         request(&mut world.world.b, "channels.get.offchain_state", json!({})).await["result"],
@@ -290,7 +312,7 @@ async fn process_stage() {
         &state,
         abi,
         responder_abi,
-        stage + 2,
+        stage + if contract { 3 } else { 2 },
         world.initiator,
         world.responder,
         dual,
@@ -299,14 +321,20 @@ async fn process_stage() {
     let balances = request(&mut world.world.a, "channels.get.balances", json!({"accounts":[
         api::encode(ApiType::AccountPubkey, &world.initiator.0), api::encode(ApiType::AccountPubkey, &world.responder.0)
     ]})).await;
-    assert_eq!(balances["result"][0]["balance"], 999 - stage);
-    assert_eq!(balances["result"][1]["balance"], 2001 + stage);
+    let expected = if contract {
+        contracts::row(abi, responder_abi)["steps"][stage as usize + 1]["state"]["balances"].clone()
+    } else {
+        json!([999 - stage, 2001 + stage])
+    };
+    assert_eq!(balances["result"][0]["balance"], expected[0]);
+    assert_eq!(balances["result"][1]["balance"], expected[1]);
     if retired {
         leave(&mut world).await;
     }
     let mut saved = checkpoint::preserve(world, state, abi, stage, retired).await;
     saved["dual"] = json!(dual);
     saved["responder_abi"] = json!(responder_abi);
+    saved["contract"] = json!(contract);
     fs::write(
         root.join(format!("stage-{stage}.json")),
         serde_json::to_vec(&saved).unwrap(),
