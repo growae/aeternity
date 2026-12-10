@@ -67,6 +67,7 @@ pub(super) struct Driver {
     events: mpsc::Sender<Received>,
     stopping: watch::Receiver<Stop>,
     drain_deadline: Option<Instant>,
+    drain_input_closed: bool,
     shared: Arc<Shared>,
     budget: Budget,
     config: Config,
@@ -100,6 +101,7 @@ impl Driver {
             events,
             stopping,
             drain_deadline: None,
+            drain_input_closed: false,
             shared: shared.clone(),
             budget,
             config,
@@ -112,7 +114,23 @@ impl Driver {
         }
     }
     pub(super) async fn run(mut self) -> Error {
-        let reason = self.run_inner().await;
+        let mut reason = self.run_inner().await;
+        // Native close ignores an already closed enoise connection, and native
+        // casts do not turn a gen_tcp send error into a failed close call. A
+        // peer completing its close therefore also completes our requested
+        // shutdown. Pending tickets still drop as Closed, never as successful
+        // writes. Errors before drain starts and explicit deadlines remain errors.
+        if self.drain_deadline.is_some()
+            && matches!(
+                reason,
+                Error::PeerClosed
+                    | Error::Io(
+                        std::io::ErrorKind::ConnectionReset | std::io::ErrorKind::BrokenPipe
+                    )
+            )
+        {
+            reason = Error::Requested;
+        }
         self.shared.live.store(false, Ordering::Release);
         self.commands.close();
         self.terminal.reason = reason;
@@ -147,7 +165,11 @@ impl Driver {
             if self.writing.as_ref().is_some_and(Writing::cancelled) {
                 return Error::Cancelled;
             }
-            let readable = self.drain_deadline.is_none() && self.input.readable();
+            let readable = if self.drain_deadline.is_some() {
+                !self.drain_input_closed
+            } else {
+                self.input.readable()
+            };
             let waiting = self.input.waiting.is_some();
             let delivering = self.input.pending.is_some();
             let writing = self.writing.is_some();
@@ -175,7 +197,12 @@ impl Driver {
                 }
                 ready=self.socket.readable(),if readable=>{
                     if let Err(e)=ready {return Error::Io(e.kind());}
-                    if let Err(e)=self.read() {return e;}
+                    let result = if self.drain_deadline.is_some() {
+                        self.discard_input()
+                    } else {
+                        self.read()
+                    };
+                    if let Err(e)=result {return e;}
                 }
                 ready=self.socket.writable(),if writing=>{
                     if let Err(e)=ready {return Error::Io(e.kind());}
@@ -183,6 +210,23 @@ impl Driver {
                 }
             }
         }
+    }
+    fn discard_input(&mut self) -> Result<(), Error> {
+        // The closing owner no longer consumes events. Continue reading without
+        // allocating frames: stopping TCP input can deadlock two draining peers.
+        // One bounded read per turn leaves writes and the close deadline runnable.
+        let mut bytes = [0; 16 * 1024];
+        match self.socket.try_read(&mut bytes) {
+            Ok(0) => self.drain_input_closed = true,
+            Ok(_) => {}
+            Err(e)
+                if matches!(
+                    e.kind(),
+                    std::io::ErrorKind::WouldBlock | std::io::ErrorKind::Interrupted
+                ) => {}
+            Err(e) => return Err(Error::Io(e.kind())),
+        }
+        Ok(())
     }
     fn start_write(&mut self, command: Command) -> Result<(), Error> {
         if command

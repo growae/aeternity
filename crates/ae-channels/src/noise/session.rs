@@ -339,6 +339,8 @@ impl Session {
     // Like native casts followed by a close call, orderly shutdown retains
     // admitted output. This cap bounds our entire drain; it does not configure
     // OS linger or promise that the peer has acknowledged the bytes.
+    // A peer closing during the drain also completes requested shutdown;
+    // individual tickets still distinguish successful writes from unsent data.
     pub async fn shutdown(self) -> Error {
         self.shutdown_until(Instant::now() + Duration::from_secs(180))
             .await

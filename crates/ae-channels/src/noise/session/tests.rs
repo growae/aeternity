@@ -526,3 +526,5 @@ async fn partial_record_and_credit_wait_deadlines_and_malformed_payloads_retire_
 }
 
 mod shutdown;
+
+mod duplex;
