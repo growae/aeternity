@@ -16,11 +16,24 @@ struct WatchState {
 }
 struct CloseWatch {
     state: Arc<WatchState>,
-    task: tokio::task::JoinHandle<()>,
+    task: Option<tokio::task::JoinHandle<()>>,
+}
+impl CloseWatch {
+    fn stop(&mut self, executor: &tokio::runtime::Handle) {
+        if let Some(task) = self.task.take() {
+            task.abort();
+            // This runs on the cache's dedicated thread. Joining releases the
+            // task's client and runtime/database ownership before reporting
+            // cache retirement or node shutdown complete.
+            let _ = executor.block_on(task);
+        }
+    }
 }
 impl Drop for CloseWatch {
     fn drop(&mut self) {
-        self.task.abort();
+        if let Some(task) = &self.task {
+            task.abort();
+        }
     }
 }
 pub(super) struct Worker {
@@ -82,7 +95,9 @@ impl Worker {
     pub fn effect(&mut self, effect: core::Effect) {
         match effect {
             core::Effect::StopCloseWatch { channel } => {
-                self.watches.remove(&channel);
+                if let Some(mut watch) = self.watches.remove(&channel) {
+                    watch.stop(&self.executor);
+                }
             }
             core::Effect::StartCloseWatch {
                 channel,
@@ -98,7 +113,13 @@ impl Worker {
                     minimum_depth,
                     state.clone(),
                 ));
-                self.watches.insert(channel, CloseWatch { state, task });
+                self.watches.insert(
+                    channel,
+                    CloseWatch {
+                        state,
+                        task: Some(task),
+                    },
+                );
             }
         }
     }
@@ -264,6 +285,11 @@ pub(super) fn run(
         let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             task(Err(Error::Closed));
         }));
+    }
+    // Freeze confirmation state and join every task before the final delete
+    // decision. A callback that completed during retirement must be included.
+    for watch in worker.watches.values_mut() {
+        watch.stop(&worker.executor);
     }
     let confirmed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| worker.confirmed()));
     if confirmed.is_err() {

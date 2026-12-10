@@ -95,6 +95,7 @@ pub(super) async fn finish(world: &mut Established, row: &J, settle: &Signed) {
         info(world, owner, "closed_confirmed").await;
         closed(socket(world, owner)).await;
     }
+    recovery::refused_after_removal(world).await;
 }
 
 async fn sequence(row: &J) {

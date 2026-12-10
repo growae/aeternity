@@ -16,6 +16,36 @@ fn state(amount: u64) -> Arc<State> {
 }
 
 #[tokio::test]
+async fn stopping_close_watches_joins_task_ownership_before_returning() {
+    let owner = Arc::new(());
+    let released = Arc::downgrade(&owner);
+    let (started, ready) = oneshot::channel();
+    let task = tokio::spawn(async move {
+        started.send(()).unwrap();
+        std::future::pending::<()>().await;
+        drop(owner);
+    });
+    ready.await.unwrap();
+    let executor = tokio::runtime::Handle::current();
+    let mut watch = CloseWatch {
+        state: Arc::new(WatchState::default()),
+        task: Some(task),
+    };
+    tokio::time::timeout_at(
+        deadline(),
+        tokio::task::spawn_blocking(move || {
+            watch.stop(&executor);
+            assert!(released.upgrade().is_none());
+            assert!(watch.task.is_none());
+            watch.stop(&executor);
+        }),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+}
+
+#[tokio::test]
 async fn cache_faults_retain_accepted_state_tokens_writer_and_live_owner_without_replay() {
     let expected = native();
     assert_eq!(

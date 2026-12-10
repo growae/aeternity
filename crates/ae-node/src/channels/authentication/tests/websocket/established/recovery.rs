@@ -1,6 +1,15 @@
 use super::*;
 
 mod process;
+mod removed;
+
+pub(super) async fn replace_closing_clients(world: &mut Established) {
+    removed::replace_closing_clients(world).await;
+}
+
+pub(super) async fn refused_after_removal(world: &Established) {
+    removed::refused_after_removal(world).await;
+}
 
 pub(super) async fn returning(world: &Established, responder: bool) -> Socket {
     let (role, token) = if responder {

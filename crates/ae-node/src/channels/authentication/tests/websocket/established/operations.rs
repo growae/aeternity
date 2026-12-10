@@ -303,11 +303,13 @@ async fn run(abi: u64, responder_abi: u64) {
             before.balances[index] + payout - after.charges[index]
         );
     }
+    recovery::replace_closing_clients(&mut world).await;
     mine(&world, Kind::Key).await;
     for socket in [&mut world.world.a, &mut world.world.b] {
         notice(socket, "closed_confirmed").await;
         closed(socket).await;
     }
+    recovery::refused_after_removal(&world).await;
     world.stop().await;
 }
 
