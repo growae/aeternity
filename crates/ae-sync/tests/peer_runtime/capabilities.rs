@@ -1,6 +1,9 @@
 use super::*;
 use ae_sync::peer::capabilities::{self, CHAIN_POI, Value as Capability};
 
+#[path = "capabilities/multiple.rs"]
+mod multiple;
+
 fn advertised(received: &net::Received) -> Vec<message::ChainPoi> {
     let Details::Ping {
         capabilities: Some(Ok(caps)),
