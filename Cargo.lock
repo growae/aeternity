@@ -40,6 +40,7 @@ dependencies = [
  "ae-vm-fate",
  "crypto_secretbox",
  "hex",
+ "nix",
  "num-bigint",
  "num-traits",
  "rand 0.8.5",

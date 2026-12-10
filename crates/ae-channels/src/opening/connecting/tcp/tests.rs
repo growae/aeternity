@@ -35,14 +35,21 @@ fn inspect(socket: &TcpSocket, row: &Json) {
             "reuseaddr" => assert_eq!(socket.reuseaddr().unwrap(), expected["atom"] == "true"),
             "linger" => {
                 let enabled = expected["tuple"][0]["atom"] == "true";
-                let seconds: u64 = expected["tuple"][1]["integer"]
+                let seconds: i32 = expected["tuple"][1]["integer"]
                     .as_str()
                     .unwrap()
                     .parse()
                     .unwrap();
+                #[cfg(unix)]
+                {
+                    use nix::sys::socket::{getsockopt, sockopt};
+                    let actual = getsockopt(socket, sockopt::Linger).unwrap();
+                    assert_eq!((actual.l_onoff != 0, actual.l_linger), (enabled, seconds));
+                }
+                #[cfg(not(unix))]
                 assert_eq!(
                     socket.linger().unwrap(),
-                    enabled.then_some(Duration::from_secs(seconds))
+                    enabled.then_some(Duration::from_secs(seconds as u64))
                 );
             }
             // The OS can resize these during a connection. The explicitly
@@ -55,6 +62,8 @@ fn inspect(socket: &TcpSocket, row: &Json) {
 
 #[tokio::test]
 async fn native_tcp_flags_survive_handshake_and_cached_option_restoration() {
+    let cleanup = crate::noise::cleanup::Owner::new(8, 2).unwrap();
+    let cleanup_handle = cleanup.handle();
     let fixture: Json = serde_json::from_str(include_str!(
         "../../../../tests/fixtures/erlang_channel_tcp_options.json"
     ))
@@ -69,36 +78,37 @@ async fn native_tcp_flags_survive_handshake_and_cached_option_restoration() {
         };
         let restored = Options::normalize(&Default::default(), &original.terms()).unwrap();
         assert_eq!(restored, original);
-        if row["case_name"] == "linger_enabled" {
-            // Keep the native accepted case visible: its blocking close
-            // semantics still need a separate owned Rust implementation.
-            assert!(matches!(
-                restored.outgoing_tcp(),
-                Err(crate::options::Error::Malformed)
-            ));
+        if !cfg!(unix) && row["case_name"] == "linger_enabled" {
             continue;
         }
         let tcp = restored.outgoing_tcp().unwrap();
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap();
-        let prepared = socket(address, &tcp).unwrap();
-        inspect(&prepared, row);
+        let prepared = prepare(address, &tcp, Some(&cleanup_handle)).unwrap();
+        inspect(&prepared.socket, row);
         if row["case_name"] == "buffers" || row["case_name"] == "buffer_last" {
             assert_eq!(tcp.send_buffer, Some(32768));
             assert_eq!(tcp.receive_buffer, Some(32768));
             // Linux reports twice the requested buffer allowance; Darwin
             // reports the request before a connection's autotuning starts.
-            assert!((32768..=65536).contains(&prepared.send_buffer_size().unwrap()));
-            assert!((32768..=65536).contains(&prepared.recv_buffer_size().unwrap()));
+            assert!((32768..=65536).contains(&prepared.socket.send_buffer_size().unwrap()));
+            assert!((32768..=65536).contains(&prepared.socket.recv_buffer_size().unwrap()));
         } else {
             assert_eq!((tcp.send_buffer, tcp.receive_buffer), (None, None));
         }
         drop(prepared);
         let client = async {
-            let mut connection =
-                super::super::connect(address, &Config::default(), &restored, deadline())
-                    .await
-                    .unwrap();
+            let mut connection = super::super::connect(
+                address,
+                &Config {
+                    socket_cleanup: Some(cleanup_handle.clone()),
+                    ..Default::default()
+                },
+                &restored,
+                deadline(),
+            )
+            .await
+            .unwrap();
             connection
                 .send(
                     &Message::Leave {
@@ -112,6 +122,9 @@ async fn native_tcp_flags_survive_handshake_and_cached_option_restoration() {
                 matches!(connection.receive(deadline()).await.unwrap().message().unwrap(), Message::LeaveAck { channel_id } if channel_id == [9;32])
             );
             let (stream, _, _) = connection.into_parts().unwrap();
+            #[cfg(unix)]
+            inspect(&stream.inspect_copy().unwrap(), row);
+            #[cfg(not(unix))]
             inspect(&TcpSocket::from_std_stream(stream.into_std().unwrap()), row);
         };
         let server = async {
@@ -145,6 +158,8 @@ async fn native_tcp_flags_survive_handshake_and_cached_option_restoration() {
         };
         tokio::join!(client, server);
     }
+    cleanup.finish().await;
+    assert!(cleanup_handle.status().joined);
 }
 
 #[tokio::test]
@@ -192,6 +207,9 @@ async fn configured_tcp_socket_tries_later_resolved_addresses() {
     assert_eq!(socket.peer_addr().unwrap(), ready);
     assert!(socket.nodelay().unwrap());
 }
+
+#[cfg(unix)]
+mod linger;
 
 #[tokio::test]
 async fn native_address_defaults_leave_zero_port_unbound_until_connect() {

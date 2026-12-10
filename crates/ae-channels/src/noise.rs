@@ -2,9 +2,11 @@
 // aeternity developers / Aeternity Anstalt. ISC notice: LICENSE.
 use zeroize::Zeroizing;
 
+pub mod cleanup;
 pub mod connection;
 mod resolver;
 pub mod session;
+pub(crate) mod socket;
 pub(crate) mod watermarks;
 
 pub const PROTOCOL: &str = "Noise_NN_25519_ChaChaPoly_BLAKE2b";

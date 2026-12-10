@@ -95,6 +95,10 @@ pub struct Connecting {
     data: Negotiation,
 }
 impl Connecting {
+    pub fn with_socket_cleanup(mut self, cleanup: noise::cleanup::Handle) -> Self {
+        self.config.socket_cleanup = Some(cleanup);
+        self
+    }
     pub fn participants(&self) -> ([u8; 32], [u8; 32]) {
         (
             self.data.parameters.initiator,

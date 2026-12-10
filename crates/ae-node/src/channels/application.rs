@@ -9,6 +9,7 @@ use crate::{
 use ae_channels::{
     admission::{self, Admission},
     listener::{self, manager},
+    noise::cleanup,
     noise::session::Budget,
     routing::Router,
 };
@@ -31,6 +32,7 @@ pub enum Error {
     Admission(admission::Error),
     Listeners(manager::Error),
     Jobs(jobs::Error),
+    SocketCleanup(std::io::ErrorKind),
 }
 impl std::fmt::Display for Error {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -44,6 +46,7 @@ pub struct Status {
     pub websockets: usize,
     pub admitted: usize,
     pub retiring: usize,
+    pub socket_cleanup: cleanup::Status,
     pub jobs: jobs::Status,
     pub listeners: manager::Snapshot,
     pub closed: bool,
@@ -54,6 +57,7 @@ struct Shared {
     clients: websocket::clients::Registry,
     manager: manager::Manager,
     jobs: jobs::Owner,
+    socket_cleanup: cleanup::Owner,
     settings: Arc<Settings>,
     closed: AtomicBool,
     stopping: watch::Sender<bool>,
@@ -78,6 +82,7 @@ impl Shared {
         self.settings.admission.close();
         self.jobs.close();
         self.manager.close();
+        self.socket_cleanup.close();
     }
 }
 // Only this node owner determines service lifetime. Handles retained by HTTP or
@@ -131,6 +136,8 @@ impl Owner {
         manager
             .prepare_initial(&plan.listeners)
             .map_err(Error::Listeners)?;
+        let socket_cleanup =
+            cleanup::Owner::new(4096, 4).map_err(|error| Error::SocketCleanup(error.kind()))?;
         let settings = Arc::new(Settings {
             configuration: None,
             admission: Admission::new(plan.policy.limit(), 4096),
@@ -141,6 +148,7 @@ impl Owner {
             bind: ([0, 0, 0, 0]).into(),
             transport: ae_channels::opening::Config {
                 diagnostics,
+                socket_cleanup: Some(socket_cleanup.handle()),
                 ..Default::default()
             },
             service: Default::default(),
@@ -151,6 +159,7 @@ impl Owner {
                 clients: Default::default(),
                 manager,
                 jobs,
+                socket_cleanup,
                 settings,
                 closed: AtomicBool::new(false),
                 stopping: watch::channel(false).0,
@@ -265,6 +274,7 @@ impl Owner {
             parent.information.channel_registry.finish().await;
             done.0.manager.finish().await;
             done.0.jobs.finish().await;
+            done.0.socket_cleanup.finish().await;
         };
         #[cfg(test)]
         let task = tests::observe_task(self.0.clone(), task);
@@ -277,6 +287,7 @@ impl Owner {
         }
         self.0.manager.finish().await;
         self.0.jobs.finish().await;
+        self.0.socket_cleanup.finish().await;
     }
 }
 impl Drop for Owner {
@@ -288,9 +299,14 @@ impl Drop for Owner {
     }
 }
 impl Handle {
+    pub(super) fn socket_cleanup(&self) -> cleanup::Handle {
+        self.0.socket_cleanup.handle()
+    }
     pub(crate) fn failure(&self) -> Option<Error> {
         if self.0.restarts.exhausted() {
             Some(Error::RestartIntensity)
+        } else if self.0.socket_cleanup.handle().status().failed {
+            Some(Error::SocketCleanup(std::io::ErrorKind::Other))
         } else {
             self.0
                 .failure
@@ -362,6 +378,7 @@ impl Handle {
             && jobs.active == 0
             && jobs.waiting == 0
             && self.0.manager.joined()
+            && self.0.socket_cleanup.handle().status().joined
     }
     pub fn status(&self) -> Result<Status, Error> {
         let websockets = self.0.clients.count();
@@ -374,18 +391,21 @@ impl Handle {
         let jobs = self.0.jobs.handle().status();
         let listeners = self.0.manager.snapshot().map_err(Error::Listeners)?;
         let retiring = self.0.retiring();
+        let socket_cleanup = self.0.socket_cleanup.handle().status();
         let closed = self.0.closed.load(Ordering::Acquire);
         let joined = closed
             && websockets == 0
             && self.0.watcher_done.load(Ordering::Acquire)
             && admitted == 0
             && retiring == 0
+            && socket_cleanup.joined
             && jobs.active == 0
             && jobs.waiting == 0
             && listeners.closed
             && listeners.bindings.is_empty()
             && listeners.owned_leases == 0;
         Ok(Status {
+            socket_cleanup,
             failure: self.readiness().err(),
             websockets,
             admitted,

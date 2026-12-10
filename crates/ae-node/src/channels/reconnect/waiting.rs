@@ -108,9 +108,12 @@ impl Session {
     pub(super) async fn connect(&mut self, limit: RunLimit) -> Result<(), Error> {
         let deadline = limit.deadline();
         if matches!(self.peer, Some(Peer::ConnectConfigured(_))) {
-            let Peer::ConnectConfigured(connect) = self.peer.take().unwrap() else {
+            let Peer::ConnectConfigured(mut connect) = self.peer.take().unwrap() else {
                 unreachable!()
             };
+            connect.transport = connect
+                .transport
+                .with_socket_cleanup(self.parent.information.channel_services.socket_cleanup());
             self.connecting = Some(Box::pin(async move {
                 use num_traits::ToPrimitive;
                 let port = connect.port.to_u16().ok_or(opening::Error::Protocol)?;
@@ -131,11 +134,12 @@ impl Session {
                 address,
                 admission,
                 budget,
-                config,
+                mut config,
             } = self.peer.take().unwrap()
             else {
                 unreachable!()
             };
+            config.socket_cleanup = Some(self.parent.information.channel_services.socket_cleanup());
             let binding = self.binding;
             self.connecting = Some(Box::pin(async move {
                 transport::connect(address, binding, &admission, budget, config, deadline)

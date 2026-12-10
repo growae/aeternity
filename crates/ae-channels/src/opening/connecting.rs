@@ -49,7 +49,7 @@ pub(super) async fn connect(
         // Resolve the retained address again on each attempt, as gen_tcp does.
         let socket = timeout_at(
             until(config.connect_retry.tcp_timeout, deadline),
-            tcp::connect(&address, &tcp),
+            tcp::connect(&address, &tcp, config.socket_cleanup.as_ref()),
         )
         .await
         .map_err(|_| Error::Timeout)?
@@ -57,7 +57,7 @@ pub(super) async fn connect(
         // Native timeout applies to each receive, not the whole handshake.
         // The owner deadline still bounds every attempt, including infinity.
         // A failed attempt drops its socket before the next retry's backoff.
-        Connection::handshake_with_receive_timeout(
+        Connection::handshake_owned(
             socket,
             noise::Role::Initiator,
             prologue,

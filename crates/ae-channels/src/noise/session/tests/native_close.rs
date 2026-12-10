@@ -9,7 +9,7 @@ impl Drop for Retained {
     }
 }
 
-fn enqueue(sender: &Sender, end: Instant) -> (Vec<Ticket>, Vec<Vec<u8>>) {
+pub(super) fn enqueue(sender: &Sender, end: Instant) -> (Vec<Ticket>, Vec<Vec<u8>>) {
     let mut tickets = Vec::new();
     let mut expected = Vec::new();
     for index in 0..16 {
@@ -22,7 +22,7 @@ fn enqueue(sender: &Sender, end: Instant) -> (Vec<Ticket>, Vec<Vec<u8>>) {
     (tickets, expected)
 }
 
-async fn read_prefix(peer: Connection, expected: &[Vec<u8>], end: Instant) -> usize {
+pub(super) async fn read_prefix(peer: Connection, expected: &[Vec<u8>], end: Instant) -> usize {
     let (mut socket, mut crypto, _) = peer.into_parts().unwrap();
     timeout_at(end, async {
         let mut count = 0;
@@ -45,7 +45,7 @@ async fn read_prefix(peer: Connection, expected: &[Vec<u8>], end: Instant) -> us
     .unwrap()
 }
 
-async fn receipts(tickets: Vec<Ticket>, written: usize) {
+pub(super) async fn receipts(tickets: Vec<Ticket>, written: usize) {
     for (index, ticket) in tickets.into_iter().enumerate() {
         assert_eq!(
             ticket.wait().await,

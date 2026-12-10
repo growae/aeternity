@@ -38,7 +38,7 @@ fn cases() -> Vec<(Options, Vec<u8>, Vec<u8>)> {
     cases
         .iter()
         .chain(tcp_cases)
-        .filter(|row| row["case_name"] != "linger_enabled")
+        .filter(|row| cfg!(unix) || row["case_name"] != "linger_enabled")
         .map(|row| {
             assert_eq!(row["roundtrip"], true);
             let options = Options {
@@ -72,8 +72,9 @@ fn resources(prologue: Vec<u8>) -> (admission::Admission, routing::Router, Manag
     .unwrap();
     (admission, router, manager, budget)
 }
-fn local_config() -> Config {
+fn local_config(cleanup: &crate::noise::cleanup::Owner) -> Config {
     Config {
+        socket_cleanup: Some(cleanup.handle()),
         // connect_to must use saved native properties instead of this value.
         prologue: b"local setting is not the saved connection".to_vec(),
         ..Default::default()
@@ -115,12 +116,13 @@ async fn exchange(client: &mut Accepted, server: &mut Accepted, expected_wire: &
 
 #[tokio::test]
 async fn new_channels_consume_native_prologue_properties_and_preserve_original_options() {
+    let cleanup = crate::noise::cleanup::Owner::new(8, 2).unwrap();
     for (options, prologue, wire) in cases() {
         let (a, r, m, b) = resources(prologue);
         let server = listen(&a, &r, &m, setup(), routing::Initiator::Exact(key(1)));
         let addr = server.local_addr();
         let connecting = async {
-            let mut pending = Connecting::new(setup(), &a, local_config())
+            let mut pending = Connecting::new(setup(), &a, local_config(&cleanup))
                 .unwrap()
                 .connect_to(addr, options.clone(), b.clone(), deadline())
                 .await
@@ -149,10 +151,13 @@ async fn new_channels_consume_native_prologue_properties_and_preserve_original_o
         assert_eq!(a.admitted().unwrap(), 0);
         eventually(|| b.available() == (MEMORY, MEMORY)).await;
     }
+    cleanup.finish().await;
+    assert!(cleanup.handle().status().joined);
 }
 
 #[tokio::test]
 async fn returning_channels_consume_cached_native_prologue_properties_before_reestablish() {
+    let cleanup = crate::noise::cleanup::Owner::new(8, 2).unwrap();
     for (options, prologue, wire) in cases() {
         let (a, r, m, b) = resources(prologue);
         let (binding, state, raw) = reconnect::restored();
@@ -160,7 +165,7 @@ async fn returning_channels_consume_cached_native_prologue_properties_before_ree
             super::super::reconnect::Listener::listen(address(), binding, &a, &m.handle(), &r)
                 .unwrap();
         let restored_options = Options::normalize(&Default::default(), &options.terms()).unwrap();
-        let client = super::super::reconnect::Connecting::new(binding, &a, local_config())
+        let client = super::super::reconnect::Connecting::new(binding, &a, local_config(&cleanup))
             .unwrap()
             .connect_to(server.local_addr(), restored_options, b.clone(), deadline())
             .await
@@ -207,10 +212,13 @@ async fn returning_channels_consume_cached_native_prologue_properties_before_ree
         assert_eq!(a.admitted().unwrap(), 0);
         eventually(|| b.available() == (MEMORY, MEMORY)).await;
     }
+    cleanup.finish().await;
+    assert!(cleanup.handle().status().joined);
 }
 
 #[tokio::test]
 async fn missing_outgoing_prologue_and_forwarded_responder_options_keep_native_defaults() {
+    let cleanup = crate::noise::cleanup::Owner::new(8, 2).unwrap();
     let (a, r, m, b) = resources(Vec::new());
     let saved = Options::for_socket(
         address(),
@@ -220,7 +228,7 @@ async fn missing_outgoing_prologue_and_forwarded_responder_options_keep_native_d
     let server = listen(&a, &r, &m, setup(), routing::Initiator::Exact(key(1)))
         .with_connection_options(saved.clone())
         .unwrap();
-    let client = Connecting::new(setup(), &a, local_config())
+    let client = Connecting::new(setup(), &a, local_config(&cleanup))
         .unwrap()
         .connect_to(
             server.local_addr(),
@@ -237,4 +245,6 @@ async fn missing_outgoing_prologue_and_forwarded_responder_options_keep_native_d
     m.shutdown().await;
     assert_eq!(a.admitted().unwrap(), 0);
     eventually(|| b.available() == (MEMORY, MEMORY)).await;
+    cleanup.finish().await;
+    assert!(cleanup.handle().status().joined);
 }

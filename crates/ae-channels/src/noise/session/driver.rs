@@ -51,8 +51,8 @@ impl Drop for Terminal {
 }
 
 pub(super) struct Driver {
-    socket: TcpStream,
-    crypto: Transport,
+    socket: super::super::socket::Socket,
+    crypto: Option<Transport>,
     input: Input,
     output: Output,
     commands_done: bool,
@@ -72,12 +72,12 @@ pub(super) struct Driver {
     _retained: Option<Box<dyn Send>>,
     // Publish terminal status only after dropping socket, crypto and worker-owned
     // queues/credits, including abort before run() is ever polled.
-    terminal: Terminal,
+    terminal: Option<Terminal>,
 }
 impl Driver {
     #[allow(clippy::too_many_arguments)]
     pub(super) fn new(
-        socket: TcpStream,
+        socket: super::super::socket::Socket,
         crypto: Transport,
         commands: mpsc::Receiver<Command>,
         events: mpsc::Sender<Received>,
@@ -89,16 +89,17 @@ impl Driver {
         retained: Option<Box<dyn Send>>,
         watermarks: crate::noise::watermarks::Watermarks,
     ) -> Self {
+        let lifecycle = Lifecycle::new(socket.close);
         Self {
             socket,
-            crypto,
+            crypto: Some(crypto),
             input: Input::default(),
             output: Output::new(watermarks),
             commands_done: false,
             failure: None,
             commands: Some(commands),
             events: Some(events),
-            lifecycle: Lifecycle::default(),
+            lifecycle,
             requested: false,
             stopping,
             drain_deadline: None,
@@ -108,10 +109,10 @@ impl Driver {
             config,
             limits,
             _retained: retained,
-            terminal: Terminal {
+            terminal: Some(Terminal {
                 shared,
                 reason: Error::Aborted,
-            },
+            }),
         }
     }
     pub(super) async fn run(mut self) -> Error {
@@ -135,7 +136,7 @@ impl Driver {
         }
         self.shared.live.store(false, Ordering::Release);
         self.commands = None;
-        self.terminal.reason = reason;
+        self.terminal.as_mut().expect("terminal owner").reason = reason;
         reason
     }
     async fn run_inner(&mut self) -> Error {
@@ -190,6 +191,12 @@ impl Driver {
                 // credits, socket, worker and intake custody until final join.
                 self.shared.logical.send_replace(Some(reason));
                 self.events = None;
+                if self.socket.close.discard {
+                    // inet_drv's requested-zero flag discards its remaining
+                    // output on port closure, including forced logical exit.
+                    self.output = Output::new(Default::default());
+                    return Error::Requested;
+                }
                 let end = now + Duration::from_secs(180);
                 self.drain_deadline = Some(self.drain_deadline.map_or(end, |d| d.min(end)));
             }
@@ -318,7 +325,11 @@ impl Driver {
             return Err(Error::Timeout);
         }
         let started = Instant::now();
-        let bytes = self.crypto.seal(&command.bytes?)?;
+        let bytes = self
+            .crypto
+            .as_mut()
+            .expect("owned crypto")
+            .seal(&command.bytes?)?;
         self.output.push(
             &self.socket,
             bytes,
@@ -378,7 +389,7 @@ impl Driver {
         } else {
             i.used += n;
             if i.used == i.expected {
-                let bytes = self.crypto.open(&i.body)?;
+                let bytes = self.crypto.as_mut().expect("owned crypto").open(&i.body)?;
                 let frame = Frame::from_bytes(bytes, self.limits)?;
                 // Skip the display decode/allocation when diagnostics are disabled.
                 if let Some(output) = &self.shared.diagnostics
@@ -396,5 +407,36 @@ impl Driver {
             }
         }
         Ok(())
+    }
+}
+impl Drop for Driver {
+    fn drop(&mut self) {
+        if !self.socket.managed() {
+            return;
+        }
+        let reason = self.terminal.as_ref().expect("terminal owner").reason;
+        self.shared.live.store(false, Ordering::Release);
+        self.shared.logical.send_if_modified(|state| {
+            if state.is_none() {
+                *state = Some(LogicalExit::from_error(reason));
+                true
+            } else {
+                false
+            }
+        });
+        self.commands = None;
+        if self.socket.close.discard {
+            self.output = Output::new(Default::default());
+        }
+        // A cancelled driver cannot publish final cleanup or release retained
+        // intake/output allocations merely because its async task has stopped.
+        // The pool drops this capsule only after the final descriptor closes.
+        self.socket.retain(Box::new((
+            self.crypto.take(),
+            std::mem::take(&mut self.input),
+            std::mem::replace(&mut self.output, Output::new(Default::default())),
+            self._retained.take(),
+            self.terminal.take(),
+        )));
     }
 }

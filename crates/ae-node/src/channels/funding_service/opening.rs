@@ -359,6 +359,8 @@ impl Driver {
                     connecting,
                     budget,
                 } = *connect;
+                let connecting = connecting
+                    .with_socket_cleanup(self.parent.information.channel_services.socket_cleanup());
                 self.inbox.events.limit(connecting.postponed_messages());
                 self.opening_ledger = Some(connecting.ledger());
                 let deadline = self.deadline();
@@ -489,6 +491,8 @@ impl Driver {
             connecting,
             budget,
         } = connect;
+        let connecting = connecting
+            .with_socket_cleanup(self.parent.information.channel_services.socket_cleanup());
         self.inbox.events.limit(connecting.postponed_messages());
         self.opening_ledger = Some(connecting.ledger());
         owned.connecting = Some(Box::pin(connecting.connect(

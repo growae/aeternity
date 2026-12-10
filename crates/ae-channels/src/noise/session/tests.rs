@@ -13,6 +13,8 @@ use tokio::{
     time::{timeout, timeout_at},
 };
 mod closing;
+#[cfg(unix)]
+mod linger;
 mod native_close;
 mod output;
 

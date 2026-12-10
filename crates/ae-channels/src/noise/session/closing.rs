@@ -23,12 +23,14 @@ impl LogicalExit {
 pub struct Closing {
     session: Session,
     result: Option<Error>,
+    driver_result: Option<Error>,
 }
 impl Closing {
     pub(super) fn new(session: Session) -> Self {
         Self {
             session,
             result: None,
+            driver_result: None,
         }
     }
     /// Wait for complete retirement without transferring ownership. None means
@@ -70,14 +72,25 @@ impl Closing {
         if let Some(result) = self.result {
             return result;
         }
-        let result = self
-            .session
-            .task
-            .as_mut()
-            .expect("owned session task")
-            .await
-            .unwrap_or(Error::Aborted);
-        drop(self.session.task.take());
+        let result = if let Some(result) = self.driver_result {
+            result
+        } else {
+            let result = self
+                .session
+                .task
+                .as_mut()
+                .expect("owned session task")
+                .await
+                .unwrap_or(Error::Aborted);
+            drop(self.session.task.take());
+            self.driver_result = Some(result);
+            result
+        };
+        if let Some(cleanup) = &mut self.session.cleanup {
+            while !*cleanup.borrow_and_update() {
+                cleanup.changed().await.expect("owned socket completion");
+            }
+        }
         // Buffered incoming events belong to this retired receiver. Keeping a
         // completed Closing value must not keep their allocation credits alive.
         self.session.events.close();

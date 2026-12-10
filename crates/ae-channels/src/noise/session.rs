@@ -300,6 +300,7 @@ pub struct Session {
     events: mpsc::Receiver<Received>,
     status: watch::Receiver<Option<Error>>,
     task: Option<JoinHandle<Error>>,
+    cleanup: Option<watch::Receiver<bool>>,
 }
 impl Session {
     pub fn spawn(connection: Connection, budget: Budget, config: Config) -> Result<Self, Error> {
@@ -316,6 +317,7 @@ impl Session {
         let diagnostics = connection.diagnostics.take();
         let watermarks = connection.watermarks;
         let (socket, crypto, limits) = connection.into_parts()?;
+        let cleanup = socket.completion();
         let (queue, commands) = mpsc::channel(config.queued_messages);
         let (publish, events) = mpsc::channel(config.incoming_messages);
         let (stop, stopping) = watch::channel(Stop::Running);
@@ -347,6 +349,7 @@ impl Session {
             events,
             status,
             task: Some(task),
+            cleanup,
         })
     }
     pub fn sender(&self) -> Sender {

@@ -1,0 +1,447 @@
+{
+  "initial": [
+    {
+      "name": "off_zero",
+      "options": [
+        [
+          false,
+          "0"
+        ]
+      ],
+      "effective": [
+        false,
+        0
+      ]
+    },
+    {
+      "name": "on_zero",
+      "options": [
+        [
+          true,
+          "0"
+        ]
+      ],
+      "effective": [
+        true,
+        0
+      ]
+    },
+    {
+      "name": "on_one",
+      "options": [
+        [
+          true,
+          "1"
+        ]
+      ],
+      "effective": [
+        true,
+        1
+      ]
+    },
+    {
+      "name": "on_65535",
+      "options": [
+        [
+          true,
+          "65535"
+        ]
+      ],
+      "effective": [
+        false,
+        0
+      ]
+    },
+    {
+      "name": "on_65536",
+      "options": [
+        [
+          true,
+          "65536"
+        ]
+      ],
+      "effective": [
+        false,
+        0
+      ]
+    },
+    {
+      "name": "on_max31",
+      "options": [
+        [
+          true,
+          "2147483647"
+        ]
+      ],
+      "effective": [
+        false,
+        0
+      ]
+    },
+    {
+      "name": "on_high31",
+      "options": [
+        [
+          true,
+          "2147483648"
+        ]
+      ],
+      "effective": [
+        false,
+        0
+      ]
+    },
+    {
+      "name": "on_max32",
+      "options": [
+        [
+          true,
+          "4294967295"
+        ]
+      ],
+      "effective": [
+        false,
+        0
+      ]
+    },
+    {
+      "name": "on_wrap32",
+      "options": [
+        [
+          true,
+          "4294967296"
+        ]
+      ],
+      "effective": [
+        true,
+        0
+      ]
+    },
+    {
+      "name": "on_wrap32_one",
+      "options": [
+        [
+          true,
+          "4294967297"
+        ]
+      ],
+      "effective": [
+        true,
+        1
+      ]
+    },
+    {
+      "name": "on_negative_one",
+      "options": [
+        [
+          true,
+          "-1"
+        ]
+      ],
+      "effective": [
+        false,
+        0
+      ]
+    },
+    {
+      "name": "on_negative_two",
+      "options": [
+        [
+          true,
+          "-2"
+        ]
+      ],
+      "effective": [
+        false,
+        0
+      ]
+    },
+    {
+      "name": "off_negative_one",
+      "options": [
+        [
+          false,
+          "-1"
+        ]
+      ],
+      "effective": [
+        false,
+        -1
+      ]
+    },
+    {
+      "name": "off_wrap64",
+      "options": [
+        [
+          false,
+          "18446744073709551616"
+        ]
+      ],
+      "effective": [
+        false,
+        0
+      ]
+    },
+    {
+      "name": "on_wrap64",
+      "options": [
+        [
+          true,
+          "18446744073709551616"
+        ]
+      ],
+      "effective": [
+        true,
+        0
+      ]
+    },
+    {
+      "name": "on_wrap64_six",
+      "options": [
+        [
+          true,
+          "18446744073709551622"
+        ]
+      ],
+      "effective": [
+        true,
+        6
+      ]
+    },
+    {
+      "name": "on_then_off",
+      "options": [
+        [
+          true,
+          "1"
+        ],
+        [
+          false,
+          "0"
+        ]
+      ],
+      "effective": [
+        false,
+        0
+      ]
+    },
+    {
+      "name": "off_then_on",
+      "options": [
+        [
+          false,
+          "0"
+        ],
+        [
+          true,
+          "1"
+        ]
+      ],
+      "effective": [
+        true,
+        1
+      ]
+    },
+    {
+      "name": "negative_then_off",
+      "options": [
+        [
+          true,
+          "-1"
+        ],
+        [
+          false,
+          "0"
+        ]
+      ],
+      "effective": [
+        false,
+        0
+      ]
+    },
+    {
+      "name": "off_then_negative",
+      "options": [
+        [
+          false,
+          "0"
+        ],
+        [
+          true,
+          "-1"
+        ]
+      ],
+      "effective": [
+        false,
+        0
+      ]
+    },
+    {
+      "name": "atom_seconds",
+      "options": [
+        [
+          true,
+          "infinity"
+        ]
+      ],
+      "effective": null
+    },
+    {
+      "name": "on_255",
+      "options": [
+        [
+          true,
+          "255"
+        ]
+      ],
+      "effective": [
+        true,
+        255
+      ]
+    },
+    {
+      "name": "on_256",
+      "options": [
+        [
+          true,
+          "256"
+        ]
+      ],
+      "effective": [
+        true,
+        256
+      ]
+    },
+    {
+      "name": "on_327",
+      "options": [
+        [
+          true,
+          "327"
+        ]
+      ],
+      "effective": [
+        true,
+        327
+      ]
+    },
+    {
+      "name": "on_328",
+      "options": [
+        [
+          true,
+          "328"
+        ]
+      ],
+      "effective": [
+        true,
+        328
+      ]
+    },
+    {
+      "name": "on_1000",
+      "options": [
+        [
+          true,
+          "1000"
+        ]
+      ],
+      "effective": [
+        true,
+        1000
+      ]
+    },
+    {
+      "name": "on_32766",
+      "options": [
+        [
+          true,
+          "32766"
+        ]
+      ],
+      "effective": [
+        true,
+        32766
+      ]
+    },
+    {
+      "name": "on_32767",
+      "options": [
+        [
+          true,
+          "32767"
+        ]
+      ],
+      "effective": [
+        true,
+        32767
+      ]
+    },
+    {
+      "name": "on_32768",
+      "options": [
+        [
+          true,
+          "32768"
+        ]
+      ],
+      "effective": [
+        false,
+        0
+      ]
+    }
+  ],
+  "sequential": [
+    {
+      "name": "enabled_then_large",
+      "options": [
+        [
+          true,
+          "1"
+        ],
+        [
+          true,
+          "65535"
+        ]
+      ],
+      "effective": [
+        true,
+        1
+      ]
+    },
+    {
+      "name": "enabled_then_negative",
+      "options": [
+        [
+          true,
+          "1"
+        ],
+        [
+          true,
+          "-1"
+        ]
+      ],
+      "effective": [
+        true,
+        1
+      ]
+    },
+    {
+      "name": "enabled_then_disabled_negative",
+      "options": [
+        [
+          true,
+          "1"
+        ],
+        [
+          false,
+          "-1"
+        ]
+      ],
+      "effective": [
+        false,
+        -1
+      ]
+    }
+  ]
+}

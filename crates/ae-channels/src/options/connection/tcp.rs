@@ -1,4 +1,5 @@
 use super::{Connection, Error, Value};
+use crate::noise::socket::Linger;
 use crate::noise::watermarks::Watermarks;
 use num_traits::ToPrimitive;
 mod binding;
@@ -13,6 +14,7 @@ pub(crate) struct TcpOptions {
     pub receive_buffer: Option<u32>,
     pub binding: Binding,
     pub watermarks: Watermarks,
+    pub linger: Option<Linger>,
 }
 impl Default for TcpOptions {
     fn default() -> Self {
@@ -24,6 +26,7 @@ impl Default for TcpOptions {
             receive_buffer: None,
             binding: Binding::default(),
             watermarks: Watermarks::default(),
+            linger: None,
         }
     }
 }
@@ -53,7 +56,6 @@ impl Connection {
             return Err(Error::Malformed);
         };
         let mut binding = binding::Builder::new(options.binding);
-        let mut linger_enabled = false;
         let mut high = None;
         let mut low = None;
         for (index, value) in values.iter().enumerate() {
@@ -87,8 +89,10 @@ impl Connection {
                     let [enabled, seconds] = fields.as_slice() else {
                         return Err(Error::Malformed);
                     };
-                    number(seconds)?;
-                    linger_enabled = boolean(enabled)?;
+                    options.linger = Some(Linger {
+                        enabled: boolean(enabled)?,
+                        value: signed_number(seconds)?,
+                    });
                 }
                 // These are the framing/delivery modes enoise accepts. Tokio
                 // supplies raw binary reads without Erlang mailbox delivery.
@@ -101,12 +105,6 @@ impl Connection {
                 // retaining a cached term is not equivalent to applying it.
                 _ => return Err(Error::Malformed),
             }
-        }
-        // Positive linger needs an owned close implementation: setting it on
-        // Tokio's stream can block the executor when a connection is dropped.
-        // A newly created socket already has linger disabled.
-        if linger_enabled {
-            return Err(Error::Malformed);
         }
         // Each final driver option is applied in reverse order of its last
         // occurrence. High and low can adjust one another, so order matters.
@@ -128,6 +126,9 @@ impl Connection {
     }
 }
 fn watermark(value: &Value) -> Result<u32, Error> {
+    Ok(signed_number(value)?.max(0) as u32)
+}
+fn signed_number(value: &Value) -> Result<i32, Error> {
     let Value::Integer(value) = value else {
         return Err(Error::Malformed);
     };
@@ -137,7 +138,7 @@ fn watermark(value: &Value) -> Result<u32, Error> {
     let bits = (value & num_bigint::BigInt::from(u32::MAX))
         .to_u32()
         .ok_or(Error::Malformed)?;
-    Ok((bits as i32).max(0) as u32)
+    Ok(bits as i32)
 }
 fn boolean(value: &Value) -> Result<bool, Error> {
     super::super::boolean(value).ok_or(Error::Malformed)

@@ -64,10 +64,13 @@ struct PortWait {
 }
 impl PortWait {
     fn new(now: Instant, pending: usize) -> Self {
+        Self::with_duration(now, pending, PORT_WAIT)
+    }
+    fn with_duration(now: Instant, pending: usize, duration: Duration) -> Self {
         Self {
             initial: pending,
             poll: now + CALL,
-            end: now + PORT_WAIT,
+            end: now + duration,
         }
     }
     fn complete(&mut self, now: Instant, pending: usize) -> bool {
@@ -93,6 +96,7 @@ pub(super) struct Lifecycle {
     call: Option<(Callback, Instant)>,
     port: Option<PortWait>,
     done: bool,
+    close: crate::noise::socket::CloseOptions,
 }
 
 #[derive(Default)]
@@ -102,6 +106,12 @@ pub(super) struct Step {
 }
 
 impl Lifecycle {
+    pub fn new(close: crate::noise::socket::CloseOptions) -> Self {
+        Self {
+            close,
+            ..Default::default()
+        }
+    }
     pub fn request(&mut self, kind: CloseKind, started: Instant) {
         if self.done {
             return;
@@ -174,7 +184,20 @@ impl Lifecycle {
         if self.call.is_some() && !busy && self.port.is_none() {
             // Linger/port waiting begins only when enoise reaches close,
             // never when the earlier application close request is queued.
-            self.port = Some(PortWait::new(now, pending));
+            let linger = self.close.effective;
+            self.port = Some(if linger.enabled {
+                let Ok(seconds) = u64::try_from(linger.value) else {
+                    // A negative effective timer is invalid, not a zero or
+                    // an unsigned duration. Do not silently change its sign.
+                    self.fail(Error::Configuration, now);
+                    step.failure = Some(Error::Configuration);
+                    step.exit = Some(self.finish());
+                    return step;
+                };
+                PortWait::with_duration(now, pending, Duration::from_secs(seconds))
+            } else {
+                PortWait::new(now, pending)
+            });
         }
         if self
             .port

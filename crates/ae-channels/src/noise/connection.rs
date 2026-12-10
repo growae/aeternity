@@ -1,3 +1,4 @@
+use super::socket::Socket;
 use super::{Error as NoiseError, Handshake, MAX_PLAINTEXT, MAX_RECORD, Role, Transport};
 use crate::codec::{self, Limits, Message};
 use std::{io, time::Duration};
@@ -63,7 +64,7 @@ impl Frame {
 }
 
 struct Inner {
-    socket: TcpStream,
+    socket: Socket,
     transport: Transport,
 }
 pub struct Connection {
@@ -82,7 +83,7 @@ impl Connection {
     ) {
         self.diagnostics = output;
     }
-    pub(crate) fn into_parts(mut self) -> Result<(TcpStream, Transport, Limits), NoiseError> {
+    pub(crate) fn into_parts(mut self) -> Result<(Socket, Transport, Limits), NoiseError> {
         let inner = self.inner.take().ok_or(NoiseError::Closed)?;
         Ok((inner.socket, inner.transport, self.limits))
     }
@@ -97,6 +98,24 @@ impl Connection {
     }
     pub async fn handshake_with_receive_timeout(
         socket: TcpStream,
+        role: Role,
+        prologue: &[u8],
+        limits: Limits,
+        receive_timeout: Option<Duration>,
+        deadline: Instant,
+    ) -> Result<Self, Error> {
+        Self::handshake_owned(
+            Socket::plain(socket),
+            role,
+            prologue,
+            limits,
+            receive_timeout,
+            deadline,
+        )
+        .await
+    }
+    pub(crate) async fn handshake_owned(
+        socket: Socket,
         role: Role,
         prologue: &[u8],
         limits: Limits,

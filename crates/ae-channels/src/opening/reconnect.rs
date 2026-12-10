@@ -128,6 +128,10 @@ pub struct Connecting {
     config: Config,
 }
 impl Connecting {
+    pub fn with_socket_cleanup(mut self, cleanup: noise::cleanup::Handle) -> Self {
+        self.config.socket_cleanup = Some(cleanup);
+        self
+    }
     pub fn new(
         binding: Binding,
         admission: &admission::Admission,
