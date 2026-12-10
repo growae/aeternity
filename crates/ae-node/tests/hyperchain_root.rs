@@ -1,5 +1,7 @@
 #[path = "../../ae-sync/tests/common/mod.rs"]
 mod common;
+#[path = "hyperchain_root/consensus.rs"]
+mod consensus;
 use ae_crypto::Ed25519SecretKey;
 use ae_hyperchain::{eoe::local_host, parent_cache, parent_connector::runtime as connector};
 use ae_node::hyperchain as root;

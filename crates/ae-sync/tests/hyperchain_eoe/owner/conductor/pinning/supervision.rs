@@ -1,6 +1,9 @@
 use super::*;
 use conductor::supervision::Notice;
 
+#[path = "supervision/all_children.rs"]
+mod all_children;
+
 fn native(kind: &str) -> serde_json::Value {
     let fixture: serde_json::Value = serde_json::from_str(include_str!(
         "../../../../fixtures/erlang_consensus_supervision.json"
