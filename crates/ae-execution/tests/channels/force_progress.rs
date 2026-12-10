@@ -4,6 +4,8 @@ use ae_execution::contracts::fate;
 use ae_tx::CanonicalTransaction;
 use ae_vm_fate::maps::listing::Overrides;
 use std::sync::Arc;
+#[path = "force_progress/ga.rs"]
+mod ga;
 static FORCE: LazyLock<J> = LazyLock::new(|| {
     unpack(include_str!(
         "../fixtures/erlang_channel_force_progress.json"

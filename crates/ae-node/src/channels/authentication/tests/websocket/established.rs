@@ -6,6 +6,7 @@ use ae_types::AccountPublicKey;
 mod contracts;
 mod dual;
 mod faults;
+mod force_progress;
 mod mixed;
 mod operations;
 mod recovery;

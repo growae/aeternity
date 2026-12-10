@@ -113,6 +113,74 @@ fn channel_id() -> [u8; 32] {
 }
 
 #[test]
+fn committed_channel_events_report_the_new_microblock_in_both_hash_orders() {
+    use crate::channel::{events::Event, history::index::Index, report::replay};
+    let channel = channel_id();
+    let latest_tx = hash(&fixture()["transactions"][11]["hash"]);
+    let mut older_wins = 0;
+    let mut newer_wins = 0;
+    for seed in 0..16 {
+        let (mut db, tip, older_block) = prepared_at(channel, 6, seed);
+        let view = View::load(db.clone()).unwrap();
+        let old_location = view.location(latest_tx).unwrap().unwrap();
+        let record = view.require_record(tip).unwrap();
+        let Block::Micro(mut micro) = view.require_block(old_location).unwrap() else {
+            panic!("microblock")
+        };
+        micro.header.common.state_hash = record.roots.state.hash().0;
+        let signed = micro.transactions.last().unwrap().clone();
+        assert_eq!(signed.hash(), latest_tx);
+        let block = Block::Micro(micro);
+        let current = block.hash().unwrap();
+        db.put(repo::key(repo::BLOCKS, current.0), block.encode().unwrap());
+        db.put(repo::key(repo::RECORDS, current.0), record.encode());
+        db.put(repo::key(repo::CANONICAL, current.0), vec![]);
+        db.put(repo::key(repo::LOCATIONS, latest_tx.0), current.0.to_vec());
+        db.put(
+            repo::STATUS.to_vec(),
+            Status {
+                revision: 6,
+                tip: Some(current),
+            }
+            .encode(),
+        );
+        let view = View::load(db).unwrap();
+        let top = replay::metadata(&view, current).unwrap();
+        assert_eq!(
+            top.height,
+            view.require_header(older_block).unwrap().common().height
+        );
+        let audit = replay::query(&view, 6, top, channel, Index::default(), vec![]).unwrap();
+        let native = audit.status.unwrap().latest.unwrap();
+        if older_block > current {
+            older_wins += 1;
+            assert_eq!(native.block, older_block);
+        } else {
+            newer_wins += 1;
+            assert_eq!(native.block, current);
+        }
+        // The runtime has an actual committed event. Its report must describe
+        // that block, even when the reference audit selects an older hash.
+        let event = Event {
+            channel,
+            transaction: latest_tx,
+            kind: signed.transaction().leaf().kind(),
+        };
+        let result = replay::query(&view, 6, top, channel, audit.index, vec![event]).unwrap();
+        let selected = result.status.unwrap().latest.unwrap();
+        assert_eq!(selected.block, current);
+        assert_eq!(selected.transaction.as_ref(), &signed);
+        assert_eq!(result.notifications.len(), 1);
+        let replay::Notification::Change(change) = &result.notifications[0].0 else {
+            panic!("channel change")
+        };
+        assert_eq!(change.latest.block, current);
+        assert_eq!(change.transaction_hash(), latest_tx);
+    }
+    assert!(older_wins > 0 && newer_wins > 0);
+}
+
+#[test]
 fn report_audits_read_latest_matching_signed_history_under_one_total_budget() {
     let channel = channel_id();
     let (db, tip, latest_block) = prepared(channel);

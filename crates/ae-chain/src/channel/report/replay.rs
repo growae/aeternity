@@ -136,13 +136,23 @@ pub fn query<S: Read>(
                 )
                 .map_err(Error::Index)?;
         }
-        let entry = index
-            .latest(channel)
-            .map_err(Error::Index)?
-            .ok_or(Error::MissingLatest)?
-            .entry;
-        // Native cached history can select a retained, detached equal-height
-        // entry. Authenticity is required; current canonical location is not.
+        // A committed block's events are chronological. Prefer its last
+        // channel transaction over the native index's same-height hash order,
+        // which can select an older microblock and suppress this notification.
+        // Audits without events retain the reference index fallback. Bind to
+        // the observed block, even when a later publication changed the tip.
+        let entry = if let Some(event) = events.last() {
+            history::Entry {
+                block: top.hash,
+                transaction: event.transaction,
+            }
+        } else {
+            index
+                .latest(channel)
+                .map_err(Error::Index)?
+                .ok_or(Error::MissingLatest)?
+                .entry
+        };
         let transaction = Arc::new(
             view.transaction(entry.transaction)?
                 .ok_or(Error::MissingLatest)?,
