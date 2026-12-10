@@ -1,4 +1,6 @@
 use super::*;
+#[cfg(unix)]
+mod admin_console;
 mod console_filter;
 use std::{
     io::Write,

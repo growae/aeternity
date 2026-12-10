@@ -15,6 +15,9 @@ impl Listener {
     pub fn path(&self) -> &Path {
         unreachable!("unsupported listener")
     }
+    pub fn with_logging(self, _: Option<crate::operational_log::Handle>) -> Self {
+        self
+    }
     pub fn start(self, _: crate::runtime::Handle) -> Server {
         unreachable!("unsupported listener")
     }

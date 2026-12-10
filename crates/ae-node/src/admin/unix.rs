@@ -14,6 +14,7 @@ pub struct Listener {
     listener: UnixListener,
     path: SocketPath,
     cpu: blocking::Pool,
+    logging: Option<crate::operational_log::Handle>,
 }
 impl Listener {
     // Bind before opening the chain. Never remove an existing socket, file or
@@ -26,7 +27,13 @@ impl Listener {
             listener,
             path,
             cpu,
+            logging: None,
         })
+    }
+    /// Bind the application-owned logger without transferring its shutdown owner.
+    pub fn with_logging(mut self, logging: Option<crate::operational_log::Handle>) -> Self {
+        self.logging = logging;
+        self
     }
     pub fn path(&self) -> &Path {
         &self.path.path
@@ -83,7 +90,7 @@ impl Listener {
                     if !peer_uid(&socket).is_ok_and(|uid| uid == rustix::process::geteuid().as_raw()) {
                         continue;
                     }
-                    clients.spawn(serve(socket, parent.clone(), configuration.clone(), plugins.clone(), stopped.clone(), self.cpu.clone()));
+                    clients.spawn(serve(socket, parent.clone(), configuration.clone(), plugins.clone(), self.logging.clone(), stopped.clone(), self.cpu.clone()));
                 }
             }
         };
@@ -146,6 +153,7 @@ async fn serve(
     parent: runtime::Handle,
     configuration: Option<crate::configuration::updates::Client>,
     plugins: Option<crate::plugins::Handle>,
+    logging: Option<crate::operational_log::Handle>,
     mut stopped: watch::Receiver<bool>,
     cpu: blocking::Pool,
 ) {
@@ -171,7 +179,9 @@ async fn serve(
                     .map_err(io::Error::from)
                     .and_then(Request::parse)
                     .map_err(|_| Response::error("Invalid admin request"))?;
-                let unavailable = if matches!(request.operation, Operation::Configuration(_)) {
+                let unavailable = if matches!(request.operation, Operation::Console(_)) {
+                    "Console logging unavailable"
+                } else if matches!(request.operation, Operation::Configuration(_)) {
                     "Configuration cache unavailable"
                 } else if matches!(request.operation, Operation::Peer(_)) {
                     "Peer network unavailable"
@@ -193,6 +203,13 @@ async fn serve(
                 }
                 if *stopped.borrow() || !parent.status().ready || cancel.cancelled() {
                     return Err(Response::error(unavailable));
+                }
+                if let Operation::Console(filter) = request.operation {
+                    if request.timeout.is_zero() {
+                        return Err(Response::error("Admin request timed out before submission"));
+                    }
+                    return super::logging::submit(logging.as_ref(), filter)
+                        .map(|pending| (pending, request.timeout, mutates, outcome));
                 }
                 if let Operation::Plugin(operation) = request.operation {
                     if request.timeout.is_zero() {

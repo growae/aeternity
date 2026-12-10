@@ -1,6 +1,20 @@
 use super::*;
 use ae_node::operational_log::{Error, Handle, Level, Limits, Owner, Settings, Sink};
 
+pub(super) fn start_admin(
+    launch: &Launch,
+    listener: ae_node::admin::Listener,
+    running: &application::Running,
+) -> ae_node::admin::Server {
+    listener
+        .with_logging(launch.logging.get().cloned())
+        .start_with_plugins(
+            running.handle(),
+            running.storage().configuration(),
+            running.plugins(),
+        )
+}
+
 pub(super) fn prepare(
     launch: &Launch,
     owner: &mut Option<Owner>,

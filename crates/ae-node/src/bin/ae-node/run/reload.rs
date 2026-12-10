@@ -180,13 +180,8 @@ impl<F: Future<Output = ()>> Transition<'_, F> {
             result=running.start_http()=>result?,
         };
         let handle = running.handle();
-        active.admin = listener.map(|listener| {
-            listener.start_with_plugins(
-                handle.clone(),
-                running.storage().configuration(),
-                running.plugins(),
-            )
-        });
+        active.admin =
+            listener.map(|listener| logging::start_admin(self.launch, listener, running));
         if self.owner.is_stopping() {
             return Ok(None);
         }

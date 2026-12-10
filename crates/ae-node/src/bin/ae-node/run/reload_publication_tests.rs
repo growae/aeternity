@@ -8,8 +8,22 @@ use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
     net::UnixListener,
 };
+#[path = "../../../../tests/common/admin_socket.rs"]
+mod admin_socket;
 #[path = "../../../../tests/common/execution_profile.rs"]
 mod profile;
+
+async fn console_filter(path: &std::path::Path, selector: &str) -> String {
+    let arguments = ae_node::admin::Arguments::parse(
+        [OsString::from("--socket"), path.as_os_str().into()]
+            .into_iter()
+            .chain(["logging", "console", selector].map(OsString::from)),
+    )
+    .unwrap();
+    let response = within(ae_node::admin::execute(arguments)).await.unwrap();
+    assert!(response.success, "{}", response.text);
+    response.text
+}
 
 struct Fixture(PathBuf);
 impl Fixture {
@@ -221,6 +235,8 @@ async fn operational_logging_policy_is_published_after_real_reload_and_preserved
  {
     use ae_node::operational_log::{Admission, ConsoleFilter, Error as LogError, Level, Sink};
     let fixture = Fixture::new();
+    let admin_directory = admin_socket::Directory::new();
+    let admin_path = admin_directory.path();
     let (account, _) = identity(95);
     fixture.write(
         "alloc.json",
@@ -259,6 +275,8 @@ async fn operational_logging_policy_is_published_after_real_reload_and_preserved
         .chain([
             OsString::from("--dry-run-worker"),
             executable.as_os_str().into(),
+            OsString::from("--admin-socket"),
+            admin_path.as_os_str().into(),
         ]),
     )
     .unwrap() else {
@@ -280,16 +298,18 @@ async fn operational_logging_policy_is_published_after_real_reload_and_preserved
     logging::prepare(&launch, &mut logger, &plan).unwrap();
     let log = launch.logging.get().unwrap().clone();
     let root = log.settings().root;
-    assert_eq!(
-        log.set_console_log_filter(ConsoleFilter::parse("=debug").unwrap()),
-        Ok(Level::Info)
-    );
-    assert!(log.enabled(Sink::General, Level::Debug));
     assert_eq!(root, fixture.0.join("./log"));
     let mut running = plan.clone().open().unwrap().launch().unwrap();
     within(running.start_http()).await.unwrap();
     let mut active = Active::new(running);
     active.accepted(&launch);
+    active.admin = Some(logging::start_admin(
+        &launch,
+        ae_node::admin::Listener::bind(&admin_path).unwrap(),
+        active.running.as_ref().unwrap(),
+    ));
+    assert_eq!(console_filter(&admin_path, "=debug").await, "info\n");
+    assert!(log.enabled(Sink::General, Level::Debug));
     let mut owner = control::Owner::new();
     owner.ready().unwrap();
     let progress = Progress::default();
@@ -317,10 +337,7 @@ async fn operational_logging_policy_is_published_after_real_reload_and_preserved
     assert_eq!(log.settings().hwm, Some(70));
     assert_eq!(log.settings().root, root);
     assert!(!log.enabled(Sink::General, Level::Debug));
-    assert_eq!(
-        log.set_console_log_filter(ConsoleFilter::parse("!=info").unwrap()),
-        Ok(Level::Error)
-    );
+    assert_eq!(console_filter(&admin_path, "!=info").await, "error\n");
     assert!(log.enabled(Sink::General, Level::Debug));
     assert!(log.enabled(Sink::Sync, Level::Debug));
     assert!(!log.enabled(Sink::Database, Level::Debug));
@@ -346,6 +363,7 @@ async fn operational_logging_policy_is_published_after_real_reload_and_preserved
     assert_eq!(plan.logging().unwrap(), applied);
     assert!(log.enabled(Sink::General, Level::Debug));
     assert!(active.running.as_ref().unwrap().handle().status().ready);
+    assert_eq!(console_filter(&admin_path, "!=info").await, "debug\n");
     config["logging"]
         .as_object_mut()
         .unwrap()
@@ -361,6 +379,7 @@ async fn operational_logging_policy_is_published_after_real_reload_and_preserved
     assert_eq!(log.settings(), applied);
     assert!(active.running.as_ref().unwrap().handle().status().ready);
     assert!(log.enabled(Sink::General, Level::Debug));
+    assert_eq!(console_filter(&admin_path, "!=info").await, "debug\n");
     // A normal occupied HTTP endpoint fails activation after old services join.
     // Recovery uses the previous captured Plan and keeps its logging policy.
     let occupied = std::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).unwrap();
@@ -376,6 +395,7 @@ async fn operational_logging_policy_is_published_after_real_reload_and_preserved
     assert_eq!(plan.logging().unwrap(), applied);
     assert!(active.running.as_ref().unwrap().handle().status().ready);
     assert!(log.enabled(Sink::General, Level::Debug));
+    assert_eq!(console_filter(&admin_path, "!=info").await, "debug\n");
     drop(occupied);
     // Rust reload publishes one complete captured policy. Removing overrides
     // restores declared defaults instead of retaining Lager's old app env.
@@ -395,12 +415,13 @@ async fn operational_logging_policy_is_published_after_real_reload_and_preserved
     assert_eq!(log.settings().hwm, None);
     assert_eq!(log.settings().root, root);
     assert_eq!(plan.logging().unwrap(), log.settings());
-    assert_eq!(log.set_console_log_level(Level::Info), Ok(Level::Info));
+    assert_eq!(console_filter(&admin_path, "info").await, "info\n");
     assert_eq!(
         log.record(Sink::General, Level::Debug, "debug restored default"),
         Ok(Admission::Accepted)
     );
     assert!(!within(transition.stop(&mut active, false)).await.unwrap());
+    assert!(!admin_path.exists());
     owner.close();
     within(log.flush()).await.unwrap();
     let status = within(logger.take().unwrap().shutdown()).await.unwrap();

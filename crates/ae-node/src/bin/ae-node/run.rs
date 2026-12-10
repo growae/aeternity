@@ -216,13 +216,9 @@ async fn generation<F: Future<Output = ()>>(
             // Initial start_http activates the owned application publication.
             // Reload candidates instead become accepted only at true commit.
             active.accepted(launch);
-            active.admin = listener.take().map(|l| {
-                l.start_with_plugins(
-                    handle.clone(),
-                    active.running.as_ref().unwrap().storage().configuration(),
-                    active.running.as_ref().unwrap().plugins(),
-                )
-            });
+            active.admin = listener
+                .take()
+                .map(|l| logging::start_admin(launch, l, active.running.as_ref().unwrap()));
             let sync = handle
                 .connections()
                 .and_then(|c| c.current())
