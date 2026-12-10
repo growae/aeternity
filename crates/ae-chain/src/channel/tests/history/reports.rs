@@ -5,6 +5,8 @@ use crate::channel::report::{
 };
 use serde_json::json;
 
+mod recovery;
+
 fn prepared(channel: [u8; 32]) -> (Memory, Hash256, Hash256) {
     prepared_at(channel, 4, 0)
 }
@@ -56,10 +58,9 @@ fn prepared_at(channel: [u8; 32], top: usize, seed: u64) -> (Memory, Hash256, Ha
 }
 
 #[test]
-fn report_audits_select_native_same_height_hash_order_and_never_return_a_partial_candidate() {
+fn report_audits_select_latest_chain_transaction_in_both_hash_orders() {
     let channel = channel_id();
     let f = fixture();
-    let older_tx = hash(&f["transactions"][6]["hash"]);
     let newer_tx = hash(&f["transactions"][11]["hash"]);
     let mut older_wins = 0;
     let mut newer_wins = 0;
@@ -77,29 +78,31 @@ fn report_audits_select_native_same_height_hash_order_and_never_return_a_partial
             .unwrap()
             .latest
             .unwrap();
-        let (expected_block, expected_tx) = if older_block > newer_block {
+        if older_block > newer_block {
             older_wins += 1;
-            (older_block, older_tx)
         } else {
             newer_wins += 1;
-            (newer_block, newer_tx)
-        };
-        assert_eq!(selected.block, expected_block);
-        assert_eq!(selected.transaction.hash(), expected_tx);
-        // A newer matching transaction has already been encountered when this
-        // budget ends. Returning it would hide an unexamined higher-hash block.
-        assert!(matches!(
-            observation::read(
-                &view,
-                channel,
-                &Previous::Unknown,
-                ObserveLimits {
-                    blocks: 2,
-                    ..Default::default()
-                }
-            ),
-            Err(ObserveError::ResourceLimit)
-        ));
+        }
+        assert_eq!(selected.block, newer_block);
+        assert_eq!(selected.transaction.hash(), newer_tx);
+        // The first matching block on this branch is the complete answer;
+        // older blocks need not be scanned merely to compare their hashes.
+        let bounded = observation::read(
+            &view,
+            channel,
+            &Previous::Unknown,
+            ObserveLimits {
+                blocks: 2,
+                ..Default::default()
+            },
+        )
+        .unwrap()
+        .status
+        .unwrap()
+        .latest
+        .unwrap();
+        assert_eq!(bounded.block, newer_block);
+        assert_eq!(bounded.transaction.hash(), newer_tx);
     }
     assert!(older_wins > 0 && newer_wins > 0);
 }
@@ -151,7 +154,10 @@ fn committed_channel_events_report_the_new_microblock_in_both_hash_orders() {
             view.require_header(older_block).unwrap().common().height
         );
         let audit = replay::query(&view, 6, top, channel, Index::default(), vec![]).unwrap();
-        let native = audit.status.unwrap().latest.unwrap();
+        let selected = audit.status.unwrap().latest.unwrap();
+        assert_eq!(selected.block, current);
+        assert_eq!(selected.transaction.as_ref(), &signed);
+        let native = audit.index.latest(channel).unwrap().unwrap().entry;
         if older_block > current {
             older_wins += 1;
             assert_eq!(native.block, older_block);
@@ -160,7 +166,7 @@ fn committed_channel_events_report_the_new_microblock_in_both_hash_orders() {
             assert_eq!(native.block, current);
         }
         // The runtime has an actual committed event. Its report must describe
-        // that block, even when the reference audit selects an older hash.
+        // that block, even when the reference index selects an older hash.
         let event = Event {
             channel,
             transaction: latest_tx,

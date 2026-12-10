@@ -56,8 +56,8 @@ pub struct Observation {
     pub status: Option<Status>,
 }
 
-// Native history fallback for an audit without cached transaction events. It
-// deliberately shares the existing GA/paying-for classification rules. A live
+// Chronological history fallback for an audit without cached events. It
+// shares the existing GA/paying-for classification rules. A live
 // watcher must additionally retain channel-event history, including wrappers
 // not recognized by that fallback. This read does not replace event replay.
 pub fn read<S: Read>(
@@ -78,9 +78,11 @@ pub fn read<S: Read>(
         Some(state) => {
             let mut status = Status::basic(Arc::new(state), previous);
             if status.changed {
-                let selected = history::latest(
+                let selected = history::latest_at(
                     &view,
+                    observed.tip,
                     channel,
+                    None,
                     history::Limits {
                         reads: limits.state.reads,
                         blocks: limits.blocks,

@@ -116,6 +116,23 @@ impl Index {
             },
         }))
     }
+    pub fn at_block(
+        &self,
+        channel: [u8; 32],
+        height: &Unsigned,
+        block: Hash256,
+    ) -> Result<Option<Entry>, Error> {
+        self.channels
+            .get(&channel)
+            .and_then(|entries| entries.get(&(height.clone(), block)))
+            .map(|transaction| {
+                Ok(Entry {
+                    block,
+                    transaction: transaction.ok_or(Error::EmptyEntry)?,
+                })
+            })
+            .transpose()
+    }
     // Native fork adjustment removes strictly higher entries only, and only
     // for channels selected by the caller's fork audit. Equal-height entries
     // remain even if their block is not on the newly selected branch.

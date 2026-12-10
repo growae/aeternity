@@ -189,9 +189,13 @@ impl Fixture {
     async fn deposit(&self) -> BTreeMap<[u8; 32], Expected> {
         let parent = &self.node.handle;
         mine(parent).await;
+        self.deposit_round(2, 3).await
+    }
+    async fn deposit_round(&self, round: u64, first_nonce: u64) -> BTreeMap<[u8; 32], Expected> {
+        let parent = &self.node.handle;
         let mut transactions = BTreeMap::new();
         for (offset, channel) in self.channels.keys().enumerate() {
-            let nonce = offset as u64 + 3;
+            let nonce = offset as u64 + first_nonce;
             let state_hash = [nonce as u8; 32];
             let transaction = signed(
                 parent,
@@ -203,7 +207,7 @@ impl Fixture {
                     from: self.payer.public_key(),
                     amount: 1.into(),
                     state_hash,
-                    round: 2.into(),
+                    round: round.into(),
                 },
             );
             admit(parent, transaction.clone()).await;
@@ -254,6 +258,96 @@ async fn quiet(client: &mut Client) {
             .await,
         Err(Error::Timeout)
     ));
+}
+
+#[tokio::test]
+async fn same_height_rollback_reports_restored_transactions_and_accepts_fresh_registration() {
+    let fixture = Fixture::new().await;
+    let db = fixture.database();
+    let parent = &fixture.node.handle;
+    let (mut client, checkpoints) = fixture.client().await;
+    let first = fixture.deposit().await;
+    let first_block = db.view().unwrap().status().tip.unwrap();
+    for (channel, expected) in &first {
+        change(&mut client, *channel, expected, 2, first_block).await;
+    }
+    client.barrier(deadline()).await.unwrap();
+    let second = fixture.deposit_round(3, 5).await;
+    let second_block = db.view().unwrap().status().tip.unwrap();
+    let view = db.view().unwrap();
+    assert_ne!(first_block, second_block);
+    assert_eq!(
+        view.require_header(first_block).unwrap().common().height,
+        view.require_header(second_block).unwrap().common().height
+    );
+    for (channel, expected) in &second {
+        change(&mut client, *channel, expected, 3, second_block).await;
+    }
+    client.barrier(deadline()).await.unwrap();
+    db.rollback(Target::Micro(first_block), Default::default())
+        .unwrap();
+    for (channel, expected) in &first {
+        change(&mut client, *channel, expected, 2, first_block).await;
+    }
+    let status = db.view().unwrap().status();
+    assert_eq!(status.tip, Some(first_block));
+    assert_eq!(client.progress(deadline()).await.unwrap().observed, status);
+    for checkpoint in &checkpoints {
+        checkpoint.check().unwrap();
+    }
+    let channels: Vec<_> = first.keys().copied().collect();
+    inspect(parent, move |worker| {
+        for channel in channels {
+            let height = 2.into();
+            assert!(
+                worker
+                    .index
+                    .at_block(channel, &height, first_block)
+                    .unwrap()
+                    .is_some()
+            );
+            assert!(
+                worker
+                    .index
+                    .at_block(channel, &height, second_block)
+                    .unwrap()
+                    .is_some()
+            );
+        }
+    })
+    .await;
+    let mut fresh = parent.watch_channels(deadline()).await.unwrap();
+    for (channel, expected) in &first {
+        fresh.register(*channel, deadline()).await.unwrap();
+        let audit = parent
+            .channel_change_observation(
+                *channel,
+                ae_chain::channel::report::Previous::Unknown,
+                Default::default(),
+                deadline(),
+            )
+            .await
+            .unwrap()
+            .status
+            .unwrap()
+            .latest
+            .unwrap();
+        assert_eq!(audit.block, first_block);
+        assert_eq!(audit.transaction.as_ref(), expected.transaction.as_ref());
+    }
+    // A normal later deposit reaches both existing and freshly registered
+    // watchers after the detached equal-height cache entries were retained.
+    mine(parent).await;
+    let third = fixture.deposit_round(3, 5).await;
+    let third_block = db.view().unwrap().status().tip.unwrap();
+    for (channel, expected) in &third {
+        change(&mut client, *channel, expected, 3, third_block).await;
+        change(&mut fresh, *channel, expected, 3, third_block).await;
+    }
+    silence(&mut client).await;
+    silence(&mut fresh).await;
+    drop((client, fresh));
+    fixture.node.stop().await;
 }
 
 #[tokio::test]

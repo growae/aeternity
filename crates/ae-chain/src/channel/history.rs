@@ -45,6 +45,7 @@ pub enum Error {
     ResourceLimit,
     Repository(repo::Error),
     Channel(Box<channels::Error>),
+    Index(index::Error),
 }
 impl From<repo::Error> for Error {
     fn from(error: repo::Error) -> Self {
@@ -399,6 +400,49 @@ pub fn latest<S: Read>(
         }
         current = chunk.previous;
     }
+}
+
+// Runtime reports follow the ancestry of the observed block. The first
+// matching block is latest regardless of hash order or retained side branches.
+// Cached committed events can include wrappers omitted by native fallback
+// classification; they take precedence within their exact block.
+pub fn latest_at<S: Read>(
+    view: &View<S>,
+    tip: Hash256,
+    channel: [u8; 32],
+    index: Option<&index::Index>,
+    limits: Limits,
+) -> Result<Option<index::Latest>, Error> {
+    let view = point::view(view, limits.reads)?;
+    let mut current = tip;
+    let mut transactions = 0;
+    for _ in 0..limits.blocks {
+        let chunk = chunk(
+            &view,
+            current,
+            channel,
+            Stop::Block(None),
+            limits.transactions - transactions,
+        )?;
+        transactions += chunk.examined;
+        let height = chunk.height.into();
+        let cached = index
+            .map(|index| index.at_block(channel, &height, current))
+            .transpose()
+            .map_err(Error::Index)?
+            .flatten();
+        if let Some(entry) = cached.or_else(|| chunk.entries.last().copied()) {
+            if limits.results == 0 {
+                return Err(Error::ResourceLimit);
+            }
+            return Ok(Some(index::Latest { height, entry }));
+        }
+        if chunk.done {
+            return Ok(None);
+        }
+        current = chunk.previous;
+    }
+    Err(Error::ResourceLimit)
 }
 
 pub fn read<S: Read>(

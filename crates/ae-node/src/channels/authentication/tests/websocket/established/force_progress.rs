@@ -210,6 +210,25 @@ async fn force(world: &mut Established, step: &J) {
     let previous = world.world.fixture.top();
     included(world, &signed).await;
     check_ledger(world, &before, &signed, step);
+    let audit = world
+        .world
+        .fixture
+        .node
+        .handle
+        .channel_change_observation(
+            tx.operation().channel().unwrap(),
+            ae_chain::channel::report::Previous::Unknown,
+            Default::default(),
+            deadline(),
+        )
+        .await
+        .unwrap()
+        .status
+        .unwrap()
+        .latest
+        .unwrap();
+    assert_eq!(audit.block, world.world.fixture.top());
+    assert_eq!(audit.transaction.as_ref(), &signed);
     if step["payload_empty"] == true {
         let database = world.world.fixture.database();
         let view = database.view().unwrap();

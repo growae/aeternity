@@ -120,38 +120,49 @@ pub fn query<S: Read>(
         )
         .map_err(Error::History)?;
         let mut height = None;
-        for entry in found.entries {
+        for entry in found.entries.into_iter().rev() {
             if height.is_none_or(|(block, _)| block != entry.block) {
                 height = Some((
                     entry.block,
                     view.require_header(entry.block)?.common().height,
                 ));
             }
-            index
-                .record(
-                    channel,
-                    height.expect("entry height").1.into(),
-                    entry.block,
-                    &[entry.transaction],
-                )
-                .map_err(Error::Index)?;
+            let at = height.expect("entry height").1.into();
+            // Preserve richer committed-event history. Reverse iteration
+            // inserts only the last fallback transaction from each block.
+            if index
+                .at_block(channel, &at, entry.block)
+                .map_err(Error::Index)?
+                .is_none()
+            {
+                index
+                    .record(channel, at, entry.block, &[entry.transaction])
+                    .map_err(Error::Index)?;
+            }
         }
         // A committed block's events are chronological. Prefer its last
         // channel transaction over the native index's same-height hash order,
         // which can select an older microblock and suppress this notification.
-        // Audits without events retain the reference index fallback. Bind to
-        // the observed block, even when a later publication changed the tip.
+        // Audits also follow that branch, excluding retained detached entries.
         let entry = if let Some(event) = events.last() {
             history::Entry {
                 block: top.hash,
                 transaction: event.transaction,
             }
         } else {
-            index
-                .latest(channel)
-                .map_err(Error::Index)?
-                .ok_or(Error::MissingLatest)?
-                .entry
+            history::latest_at(
+                &view,
+                top.hash,
+                channel,
+                Some(&index),
+                history::Limits {
+                    reads: limits.reads,
+                    ..Default::default()
+                },
+            )
+            .map_err(Error::History)?
+            .ok_or(Error::MissingLatest)?
+            .entry
         };
         let transaction = Arc::new(
             view.transaction(entry.transaction)?
