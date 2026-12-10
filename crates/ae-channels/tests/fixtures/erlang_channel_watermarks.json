@@ -1,0 +1,248 @@
+{
+  "cases": [
+    {
+      "high": 8192,
+      "low": 4096,
+      "name": "default",
+      "owned_processes_retired": true,
+      "properties": [],
+      "roundtrip": true
+    },
+    {
+      "high": 2097152,
+      "low": 1048576,
+      "name": "raised",
+      "owned_processes_retired": true,
+      "properties": [
+        [
+          "high_watermark",
+          "2097152"
+        ],
+        [
+          "low_watermark",
+          "1048576"
+        ]
+      ],
+      "roundtrip": true
+    },
+    {
+      "high": 256,
+      "low": 256,
+      "name": "small_high",
+      "owned_processes_retired": true,
+      "properties": [
+        [
+          "high_watermark",
+          "256"
+        ]
+      ],
+      "roundtrip": true
+    },
+    {
+      "high": 16384,
+      "low": 16384,
+      "name": "raised_low",
+      "owned_processes_retired": true,
+      "properties": [
+        [
+          "low_watermark",
+          "16384"
+        ]
+      ],
+      "roundtrip": true
+    },
+    {
+      "high": 8,
+      "low": 8,
+      "name": "high_then_low",
+      "owned_processes_retired": true,
+      "properties": [
+        [
+          "high_watermark",
+          "8"
+        ],
+        [
+          "low_watermark",
+          "16"
+        ]
+      ],
+      "roundtrip": true
+    },
+    {
+      "high": 16,
+      "low": 16,
+      "name": "low_then_high",
+      "owned_processes_retired": true,
+      "properties": [
+        [
+          "low_watermark",
+          "16"
+        ],
+        [
+          "high_watermark",
+          "8"
+        ]
+      ],
+      "roundtrip": true
+    },
+    {
+      "high": 50,
+      "low": 30,
+      "name": "last_high",
+      "owned_processes_retired": true,
+      "properties": [
+        [
+          "high_watermark",
+          "100"
+        ],
+        [
+          "low_watermark",
+          "30"
+        ],
+        [
+          "high_watermark",
+          "50"
+        ]
+      ],
+      "roundtrip": true
+    },
+    {
+      "high": 10,
+      "low": 10,
+      "name": "last_low",
+      "owned_processes_retired": true,
+      "properties": [
+        [
+          "low_watermark",
+          "20"
+        ],
+        [
+          "high_watermark",
+          "10"
+        ],
+        [
+          "low_watermark",
+          "15"
+        ]
+      ],
+      "roundtrip": true
+    },
+    {
+      "high": 0,
+      "low": 0,
+      "name": "zero_high",
+      "owned_processes_retired": true,
+      "properties": [
+        [
+          "high_watermark",
+          "0"
+        ]
+      ],
+      "roundtrip": true
+    },
+    {
+      "high": 8192,
+      "low": 0,
+      "name": "zero_low",
+      "owned_processes_retired": true,
+      "properties": [
+        [
+          "low_watermark",
+          "0"
+        ]
+      ],
+      "roundtrip": true
+    },
+    {
+      "high": 0,
+      "low": 0,
+      "name": "negative_high",
+      "owned_processes_retired": true,
+      "properties": [
+        [
+          "high_watermark",
+          "-1"
+        ]
+      ],
+      "roundtrip": true
+    },
+    {
+      "high": 8192,
+      "low": 0,
+      "name": "negative_low",
+      "owned_processes_retired": true,
+      "properties": [
+        [
+          "low_watermark",
+          "-1"
+        ]
+      ],
+      "roundtrip": true
+    },
+    {
+      "high": 0,
+      "low": 0,
+      "name": "signed_boundary",
+      "owned_processes_retired": true,
+      "properties": [
+        [
+          "high_watermark",
+          "2147483648"
+        ]
+      ],
+      "roundtrip": true
+    },
+    {
+      "high": 42,
+      "low": 42,
+      "name": "wrapped_high",
+      "owned_processes_retired": true,
+      "properties": [
+        [
+          "high_watermark",
+          "4294967338"
+        ]
+      ],
+      "roundtrip": true
+    },
+    {
+      "high": 8192,
+      "low": 17,
+      "name": "wrapped_negative_low",
+      "owned_processes_retired": true,
+      "properties": [
+        [
+          "low_watermark",
+          "-4294967279"
+        ]
+      ],
+      "roundtrip": true
+    },
+    {
+      "high": 96,
+      "low": 96,
+      "name": "large_integer_high",
+      "owned_processes_retired": true,
+      "properties": [
+        [
+          "high_watermark",
+          "1208925819614629174706272"
+        ]
+      ],
+      "roundtrip": true
+    },
+    {
+      "high": 8192,
+      "low": 12,
+      "name": "large_negative_low",
+      "owned_processes_retired": true,
+      "properties": [
+        [
+          "low_watermark",
+          "-1208925819614629174706164"
+        ]
+      ],
+      "roundtrip": true
+    }
+  ]
+}

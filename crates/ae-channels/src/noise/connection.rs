@@ -69,9 +69,13 @@ struct Inner {
 pub struct Connection {
     inner: Option<Inner>,
     limits: Limits,
+    pub(super) watermarks: super::watermarks::Watermarks,
     pub(super) diagnostics: Option<std::sync::Arc<dyn crate::diagnostics::Output>>,
 }
 impl Connection {
+    pub(crate) fn set_watermarks(&mut self, watermarks: super::watermarks::Watermarks) {
+        self.watermarks = watermarks;
+    }
     pub fn set_diagnostics(
         &mut self,
         output: Option<std::sync::Arc<dyn crate::diagnostics::Output>>,
@@ -127,6 +131,7 @@ impl Connection {
                     transport: handshake.finish()?,
                 }),
                 limits,
+                watermarks: Default::default(),
                 diagnostics: None,
             })
         })

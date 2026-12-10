@@ -13,6 +13,7 @@ use tokio::{
     time::{timeout, timeout_at},
 };
 mod closing;
+mod output;
 
 const MEMORY: usize = 8 * 1024 * 1024;
 
@@ -74,16 +75,16 @@ async fn logical_encoding_failure_preserves_fifo_and_releases_queued_credits() {
     assert_eq!(a.shutdown().await, Error::Codec(error));
     assert_eq!(budget.available(), (MEMORY, MEMORY));
 }
-fn deadline() -> Instant {
+pub(super) fn deadline() -> Instant {
     Instant::now() + Duration::from_secs(5)
 }
-fn message<'a>(id: &'a [u8], data: &'a [u8]) -> Message<'a> {
+pub(super) fn message<'a>(id: &'a [u8], data: &'a [u8]) -> Message<'a> {
     Message::Error(Data {
         channel_id: id,
         data,
     })
 }
-async fn pair(small: bool) -> (Connection, Connection) {
+pub(super) async fn pair(small: bool) -> (Connection, Connection) {
     let listen = TcpSocket::new_v4().unwrap();
     let connect = TcpSocket::new_v4().unwrap();
     if small {
@@ -134,7 +135,7 @@ fn packet(t: &mut Transport, m: &Message<'_>) -> Vec<u8> {
     b.extend(c);
     b
 }
-async fn read_packet(socket: &mut TcpStream, crypto: &mut Transport) -> Vec<u8> {
+pub(super) async fn read_packet(socket: &mut TcpStream, crypto: &mut Transport) -> Vec<u8> {
     timeout(Duration::from_secs(5), async {
         let mut p = [0; 2];
         socket.read_exact(&mut p).await.unwrap();

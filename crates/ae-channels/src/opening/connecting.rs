@@ -68,6 +68,7 @@ pub(super) async fn connect(
         .await
         .map(|mut connection| {
             connection.set_diagnostics(config.diagnostics.clone());
+            connection.set_watermarks(tcp.watermarks);
             connection
         })
         .map_err(Error::Connection)

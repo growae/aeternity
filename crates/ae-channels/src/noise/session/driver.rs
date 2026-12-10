@@ -1,9 +1,11 @@
 use super::*;
 use std::{
     future::{Future, pending},
-    io::IoSlice,
     pin::Pin,
 };
+
+mod output;
+use output::Output;
 
 type CreditWait =
     Pin<Box<dyn Future<Output = Result<OwnedSemaphorePermit, tokio::sync::AcquireError>> + Send>>;
@@ -26,26 +28,6 @@ impl Input {
             && (self.prefix_used < 2 || (!self.body.is_empty() && self.used < self.body.len()))
     }
 }
-struct Writing {
-    header: [u8; 2],
-    bytes: Vec<u8>,
-    used: usize,
-    deadline: Instant,
-    reply: Option<oneshot::Sender<Result<(), Error>>>,
-    credits: OwnedSemaphorePermit,
-}
-impl Writing {
-    fn cancelled(&self) -> bool {
-        self.reply.as_ref().is_some_and(oneshot::Sender::is_closed)
-    }
-    async fn cancellation(&mut self) {
-        if let Some(reply) = &mut self.reply {
-            reply.closed().await;
-        } else {
-            pending::<()>().await;
-        }
-    }
-}
 
 struct Terminal {
     shared: Arc<Shared>,
@@ -62,7 +44,9 @@ pub(super) struct Driver {
     socket: TcpStream,
     crypto: Transport,
     input: Input,
-    writing: Option<Writing>,
+    output: Output,
+    commands_done: bool,
+    failure: Option<Error>,
     commands: mpsc::Receiver<Command>,
     events: mpsc::Sender<Received>,
     stopping: watch::Receiver<Stop>,
@@ -91,12 +75,15 @@ impl Driver {
         config: Config,
         limits: Limits,
         retained: Option<Box<dyn Send>>,
+        watermarks: crate::noise::watermarks::Watermarks,
     ) -> Self {
         Self {
             socket,
             crypto,
             input: Input::default(),
-            writing: None,
+            output: Output::new(watermarks),
+            commands_done: false,
+            failure: None,
             commands,
             events,
             stopping,
@@ -114,7 +101,8 @@ impl Driver {
         }
     }
     pub(super) async fn run(mut self) -> Error {
-        let mut reason = self.run_inner().await;
+        let result = self.run_inner().await;
+        let mut reason = self.failure.unwrap_or(result);
         // Native close ignores an already closed enoise connection, and native
         // casts do not turn a gen_tcp send error into a failed close call. A
         // peer completing its close therefore also completes our requested
@@ -137,6 +125,7 @@ impl Driver {
         reason
     }
     async fn run_inner(&mut self) -> Error {
+        let cancellation = self.shared.cancellation.clone();
         loop {
             let stop = *self.stopping.borrow_and_update();
             match stop {
@@ -150,10 +139,17 @@ impl Driver {
                 }
                 _ => {}
             }
+            if self.commands_done && self.output.is_empty() {
+                return if self.drain_deadline.is_some() || self.failure.is_some() {
+                    Error::Requested
+                } else {
+                    Error::Closed
+                };
+            }
             let now = Instant::now();
             let deadline = [
                 self.input.deadline,
-                self.writing.as_ref().map(|w| w.deadline),
+                self.output.deadline(),
                 self.drain_deadline,
             ]
             .into_iter()
@@ -162,27 +158,38 @@ impl Driver {
             if deadline.is_some_and(|d| d <= now) {
                 return Error::Timeout;
             }
-            if self.writing.as_ref().is_some_and(Writing::cancelled) {
-                return Error::Cancelled;
-            }
-            let readable = if self.drain_deadline.is_some() {
+            let retiring = self.drain_deadline.is_some() || self.failure.is_some();
+            let readable = if retiring {
                 !self.drain_input_closed
             } else {
                 self.input.readable()
             };
             let waiting = self.input.waiting.is_some();
             let delivering = self.input.pending.is_some();
-            let writing = self.writing.is_some();
+            let writing = !self.output.is_empty();
+            let accepting = !self.commands_done && self.output.can_accept();
             tokio::select! {
                 changed=self.stopping.changed()=>{if changed.is_err() {return Error::Requested;}}
                 _=self.events.closed()=>{return Error::Closed;}
                 _=async {if let Some(d)=deadline {tokio::time::sleep_until(d).await;}else{pending::<()>().await;}}=>{return Error::Timeout;}
-                _=async {self.writing.as_mut().expect("pending write").cancellation().await;},if writing=>{return Error::Cancelled;}
-                command=self.commands.recv(),if !writing=>{
-                    let Some(command)=command else {
-                        return if self.drain_deadline.is_some() {Error::Requested} else {Error::Closed};
-                    };
-                    if let Err(e)=self.start_write(command) {return e;}
+                _=cancellation.notified()=>{
+                    if self.output.cancelled() {return Error::Cancelled;}
+                }
+                command=self.commands.recv(),if accepting=>{
+                    match command {
+                        None => self.commands_done = true,
+                        Some(command) => if let Err(error)=self.start_write(command) {
+                            // Previously accepted driver output precedes this
+                            // application failure. Retain it while rejecting and
+                            // releasing later application commands.
+                            self.failure = Some(error);
+                            self.shared.live.store(false, Ordering::Release);
+                            self.commands.close();
+                            while self.commands.try_recv().is_ok() {}
+                            self.commands_done = true;
+                            self.input = Input::default();
+                        }
+                    }
                 }
                 credit=async {self.input.waiting.as_mut().expect("pending credit").as_mut().await},if waiting=>{
                     self.input.waiting=None;
@@ -197,7 +204,7 @@ impl Driver {
                 }
                 ready=self.socket.readable(),if readable=>{
                     if let Err(e)=ready {return Error::Io(e.kind());}
-                    let result = if self.drain_deadline.is_some() {
+                    let result = if retiring {
                         self.discard_input()
                     } else {
                         self.read()
@@ -206,7 +213,7 @@ impl Driver {
                 }
                 ready=self.socket.writable(),if writing=>{
                     if let Err(e)=ready {return Error::Io(e.kind());}
-                    if let Err(e)=self.write() {return e;}
+                    if let Err(e)=self.output.write(&self.socket) {return e;}
                 }
             }
         }
@@ -252,54 +259,13 @@ impl Driver {
             return Err(Error::Timeout);
         }
         let bytes = self.crypto.seal(&command.bytes?)?;
-        self.writing = Some(Writing {
-            header: (bytes.len() as u16).to_be_bytes(),
+        self.output.push(
+            &self.socket,
             bytes,
-            used: 0,
-            deadline: command.deadline,
-            reply: command.reply,
-            credits: command._credits,
-        });
-        Ok(())
-    }
-    fn write(&mut self) -> Result<(), Error> {
-        let w = self.writing.as_mut().expect("pending write");
-        let written = if w.used < 2 {
-            self.socket
-                .try_write_vectored(&[IoSlice::new(&w.header[w.used..]), IoSlice::new(&w.bytes)])
-        } else {
-            self.socket.try_write(&w.bytes[w.used - 2..])
-        };
-        match written {
-            Ok(0) => return Err(Error::PeerClosed),
-            Ok(n) => w.used += n,
-            Err(e)
-                if matches!(
-                    e.kind(),
-                    std::io::ErrorKind::WouldBlock | std::io::ErrorKind::Interrupted
-                ) =>
-            {
-                return Ok(());
-            }
-            Err(e) => return Err(Error::Io(e.kind())),
-        }
-        if Instant::now() >= w.deadline {
-            return Err(Error::Timeout);
-        }
-        if w.used == w.bytes.len() + 2 {
-            let Writing {
-                reply,
-                bytes,
-                credits,
-                ..
-            } = self.writing.take().expect("finished write");
-            drop(bytes);
-            drop(credits);
-            if let Some(reply) = reply {
-                let _ = reply.send(Ok(()));
-            }
-        }
-        Ok(())
+            command.deadline,
+            command.reply,
+            command._credits,
+        )
     }
     fn read(&mut self) -> Result<(), Error> {
         let i = &mut self.input;

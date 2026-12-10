@@ -12,7 +12,7 @@ use std::{
 };
 use tokio::{
     net::TcpStream,
-    sync::{OwnedSemaphorePermit, Semaphore, mpsc, oneshot, watch},
+    sync::{Notify, OwnedSemaphorePermit, Semaphore, mpsc, oneshot, watch},
     task::JoinHandle,
     time::Instant,
 };
@@ -143,6 +143,7 @@ struct Shared {
     stop: watch::Sender<Stop>,
     terminal: watch::Sender<Option<Error>>,
     diagnostics: Option<Arc<dyn crate::diagnostics::Output>>,
+    cancellation: Arc<Notify>,
 }
 struct Command {
     bytes: Result<Zeroizing<Vec<u8>>, codec::Error>,
@@ -151,10 +152,24 @@ struct Command {
     _credits: OwnedSemaphorePermit,
 }
 
-pub struct Ticket(oneshot::Receiver<Result<(), Error>>);
+pub struct Ticket(oneshot::Receiver<Result<(), Error>>, Option<Arc<Notify>>);
 impl Ticket {
-    pub async fn wait(self) -> Result<(), Error> {
-        self.0.await.unwrap_or(Err(Error::Closed))
+    pub async fn wait(mut self) -> Result<(), Error> {
+        let result = (&mut self.0).await.unwrap_or(Err(Error::Closed));
+        self.1 = None;
+        result
+    }
+}
+impl Drop for Ticket {
+    fn drop(&mut self) {
+        if let Some(cancellation) = &self.1
+            && matches!(self.0.try_recv(), Err(oneshot::error::TryRecvError::Empty))
+        {
+            // Close before notifying: another runtime worker must observe the
+            // cancelled sender when it wakes, not race with receiver Drop.
+            self.0.close();
+            cancellation.notify_one();
+        }
     }
 }
 
@@ -175,7 +190,7 @@ impl Sender {
     pub fn try_send(&self, message: &Message<'_>, deadline: Instant) -> Result<Ticket, Error> {
         let (reply, receiver) = oneshot::channel();
         self.enqueue(message, deadline, Some(reply))?;
-        Ok(Ticket(receiver))
+        Ok(Ticket(receiver, Some(self.shared.cancellation.clone())))
     }
     // Fire-and-forget posting is explicit; dropping a Ticket instead cancels it.
     pub fn post(&self, message: &Message<'_>, deadline: Instant) -> Result<(), Error> {
@@ -287,6 +302,7 @@ impl Session {
         config.validate()?;
         let runtime = tokio::runtime::Handle::try_current().map_err(|_| Error::Configuration)?;
         let diagnostics = connection.diagnostics.take();
+        let watermarks = connection.watermarks;
         let (socket, crypto, limits) = connection.into_parts()?;
         let (queue, commands) = mpsc::channel(config.queued_messages);
         let (publish, events) = mpsc::channel(config.incoming_messages);
@@ -299,6 +315,7 @@ impl Session {
             stop,
             terminal,
             diagnostics,
+            cancellation: Arc::new(Notify::new()),
         });
         let sender = Sender {
             shared: shared.clone(),
@@ -308,6 +325,7 @@ impl Session {
         };
         let driver = driver::Driver::new(
             socket, crypto, commands, publish, stopping, shared, budget, config, limits, retained,
+            watermarks,
         );
         let task = runtime.spawn(driver.run());
         Ok(Self {
@@ -377,8 +395,9 @@ impl Drop for Session {
     }
 }
 
+const OUTGOING_METADATA: usize = 512;
 fn outgoing_cost(n: usize) -> usize {
-    512 + 2 * n + 18
+    OUTGOING_METADATA + 2 * n + 18
 }
 fn incoming_cost(n: usize, limits: Limits) -> usize {
     1024 + 2 * n + limits.updates.min(n / 2) * std::mem::size_of::<&[u8]>()

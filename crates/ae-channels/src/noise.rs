@@ -5,6 +5,7 @@ use zeroize::Zeroizing;
 pub mod connection;
 mod resolver;
 pub mod session;
+pub(crate) mod watermarks;
 
 pub const PROTOCOL: &str = "Noise_NN_25519_ChaChaPoly_BLAKE2b";
 pub const MAX_RECORD: usize = u16::MAX as usize;

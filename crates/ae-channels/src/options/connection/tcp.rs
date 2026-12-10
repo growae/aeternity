@@ -1,4 +1,5 @@
 use super::{Connection, Error, Value};
+use crate::noise::watermarks::Watermarks;
 use num_traits::ToPrimitive;
 mod binding;
 pub(crate) use binding::Binding;
@@ -11,6 +12,7 @@ pub(crate) struct TcpOptions {
     pub send_buffer: Option<u32>,
     pub receive_buffer: Option<u32>,
     pub binding: Binding,
+    pub watermarks: Watermarks,
 }
 impl Default for TcpOptions {
     fn default() -> Self {
@@ -21,6 +23,7 @@ impl Default for TcpOptions {
             send_buffer: None,
             receive_buffer: None,
             binding: Binding::default(),
+            watermarks: Watermarks::default(),
         }
     }
 }
@@ -36,7 +39,8 @@ impl Connection {
             _ => return Err(Error::Malformed),
         };
         // aesc_session_noise uses lists:keyfind: the first TCP tuple wins.
-        // TCP options within that tuple are applied in their original order.
+        // Binding options retain their inet parsing order; driver options are
+        // deduplicated and prepended by inet:add_opt before being applied.
         let Some(fields) = properties.iter().find_map(|property| match property {
             Value::Tuple(fields) if matches!(fields.first(), Some(Value::Atom(key)) if key == "tcp") => {
                 Some(fields)
@@ -50,7 +54,9 @@ impl Connection {
         };
         let mut binding = binding::Builder::new(options.binding);
         let mut linger_enabled = false;
-        for value in values {
+        let mut high = None;
+        let mut low = None;
+        for (index, value) in values.iter().enumerate() {
             if binding.family_option(value)? {
                 continue;
             }
@@ -72,6 +78,8 @@ impl Connection {
                 "keepalive" => options.keepalive = boolean(value)?,
                 "sndbuf" => options.send_buffer = Some(number(value)?),
                 "recbuf" => options.receive_buffer = Some(number(value)?),
+                "high_watermark" => high = Some((index, watermark(value)?)),
+                "low_watermark" => low = Some((index, watermark(value)?)),
                 "linger" => {
                     let Value::Tuple(fields) = value else {
                         return Err(Error::Malformed);
@@ -100,9 +108,36 @@ impl Connection {
         if linger_enabled {
             return Err(Error::Malformed);
         }
+        // Each final driver option is applied in reverse order of its last
+        // occurrence. High and low can adjust one another, so order matters.
+        match (high, low) {
+            (Some((h, high)), Some((l, low))) if h > l => {
+                options.watermarks.set_high(high);
+                options.watermarks.set_low(low);
+            }
+            (Some((_, high)), Some((_, low))) => {
+                options.watermarks.set_low(low);
+                options.watermarks.set_high(high);
+            }
+            (Some((_, high)), None) => options.watermarks.set_high(high),
+            (None, Some((_, low))) => options.watermarks.set_low(low),
+            (None, None) => {}
+        }
         options.binding = binding.finish()?;
         Ok(options)
     }
+}
+fn watermark(value: &Value) -> Result<u32, Error> {
+    let Value::Integer(value) = value else {
+        return Err(Error::Malformed);
+    };
+    // prim_inet encodes integer options in 32 bits; inet_drv interprets them
+    // as signed and clamps negative watermarks to zero before adjusting the
+    // other watermark. This conversion also applies to arbitrary integers.
+    let bits = (value & num_bigint::BigInt::from(u32::MAX))
+        .to_u32()
+        .ok_or(Error::Malformed)?;
+    Ok((bits as i32).max(0) as u32)
 }
 fn boolean(value: &Value) -> Result<bool, Error> {
     super::super::boolean(value).ok_or(Error::Malformed)
