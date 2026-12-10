@@ -14,7 +14,7 @@ async fn cached_zero_linger_survives_handshake_retry_signed_update_and_node_shut
     run(0).await;
 }
 
-async fn persisted(handle: &node::Handle, channel: [u8; 32]) {
+pub(super) async fn persisted(handle: &node::Handle, channel: [u8; 32]) {
     timeout_at(deadline(), async {
         loop {
             let status = handle
@@ -32,7 +32,7 @@ async fn persisted(handle: &node::Handle, channel: [u8; 32]) {
     .unwrap();
 }
 
-async fn reconnect(world: &mut World, initiator_started: bool) {
+pub(super) async fn reconnect(world: &mut World, initiator_started: bool) {
     world.b = connect(
         world.address,
         &returning(&world.channel, "responder", &world.b_token),
@@ -59,8 +59,7 @@ async fn reconnect(world: &mut World, initiator_started: bool) {
     assert!(!status.socket_cleanup.failed);
 }
 
-async fn run(value: u64) {
-    let mut world = World::new(false).await;
+pub(super) async fn configure(world: &World, value: u64) -> Connection {
     let handle = world.running.handle();
     let channel: [u8; 32] = api::decode_as(ApiType::Channel, &world.channel)
         .unwrap()
@@ -70,7 +69,6 @@ async fn run(value: u64) {
         channel,
         account: payer().public_key(),
     };
-    world.leave().await;
     persisted(&handle, channel).await;
     until(|| handle.channels().unwrap().listeners.bindings.is_empty()).await;
 
@@ -104,10 +102,6 @@ async fn run(value: u64) {
         ]),
     ]);
     let saved: Connection = cached.connection;
-    let Some(Term::Integer(port)) = &saved.port else {
-        panic!("saved port")
-    };
-    let address = std::net::SocketAddr::from(([127, 0, 0, 1], port.to_u16().unwrap()));
     let mut options = fetched.options;
     options.insert(
         "connection".into(),
@@ -119,6 +113,26 @@ async fn run(value: u64) {
         .unwrap();
     drop(owner);
     persisted(&handle, channel).await;
+    saved
+}
+
+async fn run(value: u64) {
+    let mut world = World::new(false).await;
+    let handle = world.running.handle();
+    let channel: [u8; 32] = api::decode_as(ApiType::Channel, &world.channel)
+        .unwrap()
+        .try_into()
+        .unwrap();
+    let id = Id {
+        channel,
+        account: payer().public_key(),
+    };
+    world.leave().await;
+    let saved = configure(&world, value).await;
+    let Some(Term::Integer(port)) = &saved.port else {
+        panic!("saved port")
+    };
+    let address = std::net::SocketAddr::from(([127, 0, 0, 1], port.to_u16().unwrap()));
 
     // This first peer accepts TCP but leaves Noise unfinished. The saved
     // receive timeout must retire that descriptor while the FSM keeps retrying.

@@ -4,15 +4,20 @@ use std::{fs, path::Path, process::Command as Process};
 const ROOT_ENV: &str = "AE_CHANNEL_PROCESS_ROOT";
 const STAGE_ENV: &str = "AE_CHANNEL_PROCESS_STAGE";
 const RETIRED_ENV: &str = "AE_CHANNEL_PROCESS_RETIRED";
+const LINGER_ENV: &str = "AE_CHANNEL_PROCESS_LINGER";
+
+#[cfg(unix)]
+#[path = "process/enabled_linger.rs"]
+mod enabled_linger;
 
 #[test]
 fn live_channel_recovers_in_two_successive_new_processes() {
-    run_processes(false);
+    run_processes(false, None);
 }
 
 #[test]
 fn retired_channel_recovers_in_two_successive_new_processes() {
-    run_processes(true);
+    run_processes(true, None);
 }
 
 struct Child(std::process::Child);
@@ -25,7 +30,7 @@ impl Drop for Child {
     }
 }
 
-fn run_processes(retired: bool) {
+fn run_processes(retired: bool, linger: Option<u64>) {
     let lab = Lab::new();
     let root = lab.0.canonicalize().unwrap();
     let test = format!(
@@ -48,6 +53,7 @@ fn run_processes(retired: bool) {
                 .env(ROOT_ENV, &root)
                 .env(STAGE_ENV, stage.to_string())
                 .env(RETIRED_ENV, retired.to_string())
+                .env(LINGER_ENV, serde_json::to_string(&linger).unwrap())
                 .env("TMPDIR", &root)
                 .env("TMP", &root)
                 .env("TEMP", &root)
@@ -83,11 +89,13 @@ fn run_processes(retired: bool) {
         assert_ne!(pid, std::process::id());
         assert_eq!(saved["stage"], stage);
         assert_eq!(saved["retired"], retired);
+        assert_eq!(saved["linger"], json!(linger));
+        assert_eq!(saved["connection"].is_null(), linger.is_none());
         assert_eq!(saved["joined"], true);
         assert!(Path::new(saved["directory"].as_str().unwrap()).starts_with(&root));
         assert_eq!(round(&saved["state"]), stage + 2);
         if let Some(prior) = prior {
-            for field in ["directory", "channel", "chain_status"] {
+            for field in ["directory", "channel", "chain_status", "connection"] {
                 assert_eq!(saved[field], prior[field], "{field}");
             }
             for field in ["a_token", "b_token", "state"] {
@@ -100,7 +108,9 @@ fn run_processes(retired: bool) {
         );
         prior = Some(saved);
     }
-    println!("Channel recovery: 3 joined processes, 2 disk restorations, retired={retired}");
+    println!(
+        "Channel recovery: 3 joined processes, 2 disk restorations, retired={retired}, linger={linger:?}"
+    );
 }
 
 #[tokio::test]
@@ -109,6 +119,7 @@ async fn process_stage() {
     let root = PathBuf::from(std::env::var_os(ROOT_ENV).expect("parent-owned directory"));
     let stage: u64 = std::env::var(STAGE_ENV).unwrap().parse().unwrap();
     let retired: bool = std::env::var(RETIRED_ENV).unwrap().parse().unwrap();
+    let linger: Option<u64> = serde_json::from_str(&std::env::var(LINGER_ENV).unwrap()).unwrap();
     assert!(stage < 3);
     let mut world = if stage == 0 {
         let mut world = World::new(false).await;
@@ -121,6 +132,7 @@ async fn process_stage() {
         .unwrap();
         assert_eq!(saved["stage"], stage - 1);
         assert_eq!(saved["retired"], retired);
+        assert_eq!(saved["linger"], json!(linger));
         let mut world = restore(&root, &saved).await;
         messages::exchange(&mut world).await;
         transfer(&mut world).await;
@@ -129,10 +141,22 @@ async fn process_stage() {
     let saved = state(&mut world.a).await;
     assert_eq!(state(&mut world.b).await, saved);
     assert_eq!(round(&saved), stage + 2);
+    let connection = if let Some(value) = linger {
+        #[cfg(unix)]
+        {
+            Some(enabled_linger::checkpoint(&mut world, value, stage, &saved).await)
+        }
+        #[cfg(not(unix))]
+        panic!("enabled linger {value} requires Unix")
+    } else {
+        None::<Vec<u8>>
+    };
     if retired {
         world.leave().await;
     }
-    let checkpoint = preserve(world, saved, stage, retired).await;
+    let mut checkpoint = preserve(world, saved, stage, retired).await;
+    checkpoint["linger"] = json!(linger);
+    checkpoint["connection"] = json!(connection);
     fs::write(
         root.join(format!("stage-{stage}.json")),
         serde_json::to_vec(&checkpoint).unwrap(),
@@ -171,6 +195,13 @@ async fn restore(root: &Path, saved: &Value) -> World {
     assert!(cache.state.in_ram.is_empty());
     assert_eq!(cache.state.on_disk.len(), 2);
     assert_eq!(handle.channels().unwrap().admitted, 0);
+    #[cfg(unix)]
+    if let Some(value) = saved["linger"].as_u64() {
+        let bytes =
+            enabled_linger::connection(&handle, key, saved["a_token"].as_str().unwrap(), value)
+                .await;
+        assert_eq!(json!(bytes), saved["connection"]);
+    }
     let address = running
         .listen_configured_http(Default::default(), None)
         .await
