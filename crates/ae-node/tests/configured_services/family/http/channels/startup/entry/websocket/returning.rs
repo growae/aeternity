@@ -8,6 +8,8 @@ mod assume_depth;
 mod channel_count;
 #[path = "returning/contracts.rs"]
 mod contracts;
+#[path = "returning/database.rs"]
+mod database;
 #[path = "returning/diagnostics.rs"]
 mod diagnostics;
 #[path = "returning/force_progress.rs"]
