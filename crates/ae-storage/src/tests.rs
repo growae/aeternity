@@ -11,6 +11,7 @@ use std::path::PathBuf;
 mod ceres_ga_aevm_continuous;
 mod ceres_name_transition;
 mod checkpoint_continuation;
+mod community_startup;
 mod fate3_balances_return;
 mod fate3_chess_nested;
 mod fate3_persistent_map;
