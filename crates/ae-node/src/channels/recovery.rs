@@ -568,6 +568,14 @@ impl Session {
                 .transient_report("on_chain_tx", payload, limit.deadline())
                 .await
                 .map_err(Error::Client)?;
+            if !pending.stop {
+                // Publish the replay position with the recovered state. Keeping
+                // the old marker would replay an earlier close against a newer
+                // forced state on the next restart.
+                self.restored
+                    .reports
+                    .last_change(Some(pending.signed.hash().0));
+            }
             self.done = self.pending.take().unwrap().stop;
             self.entries.pop_front();
             self.replayed += 1;

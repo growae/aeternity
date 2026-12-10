@@ -115,6 +115,7 @@ impl World {
             participants,
             keep_responder,
             [1000, 2000],
+            ("plain", 1),
         )
         .await
     }
@@ -124,6 +125,7 @@ impl World {
         (initiator, responder): (ae_types::AccountPublicKey, ae_types::AccountPublicKey),
         keep_responder: bool,
         [initiator_amount, responder_amount]: [u64; 2],
+        (depth_strategy, depth_value): (&str, u64),
     ) -> Self {
         let address = fixture
             .node
@@ -147,7 +149,7 @@ impl World {
         let query = |role| {
             let keep = role == "responder" && keep_responder;
             format!(
-                "protocol=json-rpc&role={role}&host=127.0.0.1&port={port}&initiator_id={}&responder_id={}&initiator_amount={initiator_amount}&responder_amount={responder_amount}&channel_reserve=1&push_amount=0&lock_period=5&minimum_depth_strategy=plain&minimum_depth=1&keep_running={keep}&fee=100000000000000&log_keep=64",
+                "protocol=json-rpc&role={role}&host=127.0.0.1&port={port}&initiator_id={}&responder_id={}&initiator_amount={initiator_amount}&responder_amount={responder_amount}&channel_reserve=1&push_amount=0&lock_period=5&minimum_depth_strategy={depth_strategy}&minimum_depth={depth_value}&keep_running={keep}&fee=100000000000000&log_keep=64",
                 api::encode(ApiType::AccountPubkey, &initiator.0),
                 api::encode(ApiType::AccountPubkey, &responder.0)
             )

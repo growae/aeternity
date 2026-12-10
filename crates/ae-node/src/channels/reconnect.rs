@@ -765,7 +765,10 @@ impl Session {
                 }
                 Stage::Register => {
                     let restored = &mut self.recovered.as_mut().unwrap().restored;
-                    if self.role == Role::Responder && !restored.registered {
+                    // Restore both aliases after peer validation. Without the
+                    // initiator alias, a later client reconnect tries to start
+                    // another cached service instead of finding this live one.
+                    if !restored.registered {
                         restored
                             .reports
                             .register_channel(self.binding.channel, restored.owner.id().account.0)
@@ -802,21 +805,21 @@ impl Session {
                     };
                 }
                 Stage::Select => {
-                    self.closing = if self.role == Role::Initiator {
-                        self.parent
-                            .channel_closing_observation(
-                                self.binding.channel,
-                                Default::default(),
-                                deadline,
-                            )
-                            .await
-                            .map_err(Error::Closing)?
-                            .channel
-                            .ok_or(Error::Binding)?
-                            .is_solo_closing()
-                    } else {
-                        false
-                    };
+                    // Both participants resume the actual on-chain lifecycle.
+                    // A responder must be able to settle a restored closing
+                    // channel without waiting for another channel transaction.
+                    self.closing = self
+                        .parent
+                        .channel_closing_observation(
+                            self.binding.channel,
+                            Default::default(),
+                            deadline,
+                        )
+                        .await
+                        .map_err(Error::Closing)?
+                        .channel
+                        .ok_or(Error::Binding)?
+                        .is_solo_closing();
                     self.stage = Stage::History;
                 }
                 Stage::History => {
@@ -1190,7 +1193,10 @@ impl Session {
             reports: recovered.restored.reports,
             inbox: recovered.restored.inbox,
             continuation: None,
-            client_may_disconnect: false,
+            // Peer validation has reestablished an already funded channel.
+            // Preserve it while a returning frontend replaces the old client,
+            // just as after a completed funding handshake.
+            client_may_disconnect: true,
         }
         .updates(&self.parent, self.config.updates.clone())
         .map_err(|e| Error::Live(Box::new(e)))?;

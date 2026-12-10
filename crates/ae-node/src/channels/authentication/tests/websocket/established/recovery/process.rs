@@ -6,6 +6,7 @@ use std::{
 };
 
 mod checkpoint;
+mod closing;
 mod contracts;
 
 const ROOT_ENV: &str = "AE_GA_PROCESS_ROOT";

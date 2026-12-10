@@ -7,6 +7,37 @@ pub(super) async fn restore(
     responder_abi: u64,
     dual: bool,
 ) -> Established {
+    restore_with_history(root, saved, abi, responder_abi, dual, &[]).await
+}
+
+async fn restored_token(socket: &mut Socket, replay: &[Signed], role: &str) -> String {
+    for signed in replay {
+        let report = next(socket).await;
+        assert_eq!(report["method"], "channels.on_chain_tx", "{report}");
+        assert_eq!(
+            report["params"]["data"]["info"], "channel_changed",
+            "{report}"
+        );
+        assert_eq!(
+            report["params"]["data"]["tx"],
+            api::encode(ApiType::Transaction, &signed.encode())
+        );
+        println!(
+            "GA closing recovery history: role {role}, transaction {:?}",
+            signed.hash()
+        );
+    }
+    token(&next(socket).await)
+}
+
+pub(super) async fn restore_with_history(
+    root: &Path,
+    saved: &J,
+    abi: u64,
+    responder_abi: u64,
+    dual: bool,
+    replay: &[Signed],
+) -> Established {
     let path = PathBuf::from(saved["directory"].as_str().unwrap());
     assert!(path.starts_with(root));
     let clock = Arc::new(Clock(AtomicU64::new(saved["clock"].as_u64().unwrap())));
@@ -65,7 +96,7 @@ pub(super) async fn restore(
         saved["b_token"].as_str().unwrap(),
     )
     .await;
-    let b_token = token(&next(&mut b).await);
+    let b_token = restored_token(&mut b, replay, "responder").await;
     assert_ne!(b_token, saved["b_token"].as_str().unwrap());
     let mut a = connect_returning(
         address,
@@ -74,7 +105,7 @@ pub(super) async fn restore(
         saved["a_token"].as_str().unwrap(),
     )
     .await;
-    let a_token = token(&next(&mut a).await);
+    let a_token = restored_token(&mut a, replay, "initiator").await;
     assert_ne!(a_token, saved["a_token"].as_str().unwrap());
     let update_a = event(&mut a, "channels.update").await;
     let update_b = event(&mut b, "channels.update").await;
@@ -85,19 +116,17 @@ pub(super) async fn restore(
             saved["state"]
         );
     }
-    // The native cached initiator ACK path installs no role/account alias.
-    // Its service is still retained by the node, unlike the named responder.
-    assert!(
-        handle
-            .channel_by_role(channel_key, Role::Initiator)
-            .unwrap()
-            .is_none()
-    );
-    assert!(
+    let initiator = handle
+        .channel_by_role(channel_key, Role::Initiator)
+        .unwrap()
+        .unwrap();
+    assert_eq!(
         handle
             .channel_by_account(channel_key, account(&saved["initiator"]).0)
             .unwrap()
-            .is_none()
+            .unwrap()
+            .id,
+        initiator.id
     );
     let responder = handle
         .channel_by_role(channel_key, Role::Responder)
@@ -114,6 +143,7 @@ pub(super) async fn restore(
     });
     assert_eq!(owners.len(), 1);
     let owner = owners.pop().unwrap();
+    assert_eq!(owner.id(), initiator.id);
     assert_eq!(owner.handle().phase(), service::Phase::Updates);
     let status = owner.handle().updates().unwrap().status();
     assert!(status.connected && status.peer_connected);

@@ -382,22 +382,17 @@ async fn ga_cached_initiator_reestablishes_with_retained_responder_and_continues
                     .status()
                     .peer_connected
             );
-            // The native cached-initiator ACK path does not register role or
-            // account aliases. Track the actual returned actor, not an alias
-            // that only the original funding handshake installed.
-            assert!(
-                parent
-                    .channel_by_role(channel, Role::Initiator)
-                    .unwrap()
-                    .is_none(),
-                "GA retained recovery abi={abi} round={round}: restored initiator role alias"
-            );
-            assert!(
+            let registered = parent
+                .channel_by_role(channel, Role::Initiator)
+                .unwrap()
+                .unwrap();
+            assert_eq!(
                 parent
                     .channel_by_account(channel, world.initiator.0)
                     .unwrap()
-                    .is_none(),
-                "GA retained recovery abi={abi} round={round}: restored initiator account alias"
+                    .unwrap()
+                    .id,
+                registered.id
             );
             let residents = parent
                 .information
@@ -433,6 +428,7 @@ async fn ga_cached_initiator_reestablishes_with_retained_responder_and_continues
                 responder.id(),
             );
             let restored = returned.pop().unwrap();
+            assert_eq!(registered.id, restored.id());
             assert_ne!(restored.id(), initiator.id());
             assert!(matches!(restored.status(), registry::Status::Running));
             assert_eq!(restored.handle().phase(), service::Phase::Updates);

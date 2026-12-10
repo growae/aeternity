@@ -67,9 +67,9 @@ impl Hub {
         if state.closed {
             return Err(Error::Closed);
         }
-        // Native gproc_register adds one counter after opening/reestablishment
-        // validation. Reservations awaiting a peer, and anonymous restarted
-        // initiators, have no counter. A later on-chain alias adds no counter.
+        // Count each registered owner once after opening/reestablishment
+        // validation. Reservations awaiting a peer have no counter. A later
+        // on-chain alias adds no counter.
         Ok(state
             .entries
             .values()

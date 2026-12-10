@@ -13,8 +13,12 @@ fn locked_balance(world: &Established) -> ae_types::Unsigned {
         .unwrap_or_else(|| 0.into())
 }
 
-async fn sequence(row: &J) {
-    let mut world = Established::with_row(
+pub(super) async fn start(row: &J) -> Established {
+    start_with_depth(row, ("plain", 1)).await
+}
+
+pub(super) async fn start_with_depth(row: &J, depth: (&str, u64)) -> Established {
+    let mut world = Established::with_amounts_depth(
         Established::row_for_pair(
             row["initiator_abi"].as_u64().unwrap(),
             row["responder_abi"].as_u64().unwrap(),
@@ -22,6 +26,8 @@ async fn sequence(row: &J) {
         ),
         Duration::from_secs(10),
         false,
+        [1000, 2000],
+        depth,
     )
     .await;
     let steps = row["steps"].as_array().unwrap();
@@ -36,35 +42,46 @@ async fn sequence(row: &J) {
         info(&mut world, owner, "closing").await;
     }
     contracts::state_matches(&mut world, &row["create"]["state"]).await;
+    world
+}
+
+pub(super) async fn finish(world: &mut Established, row: &J, settle: &Signed) {
+    let steps = row["steps"].as_array().unwrap();
+    let before = accounts(world);
+    let locked_before = locked_balance(world);
+    assert!(!pooled(world, settle).await);
+    for _ in 0..4 {
+        key(world).await;
+    }
+    // Height 8 is past the original close deadline (7), but before the
+    // second forced call's extended deadline (9).
+    assert!(!pooled(world, settle).await);
+    for _ in 0..2 {
+        key(world).await;
+    }
+    force_progress::included(world, settle).await;
+    ledger(world, &before, settle, &steps[3], &row["payouts"]);
+    assert_eq!(
+        locked_balance(world),
+        locked_before.add(&row["locked_amount"].as_u64().unwrap().into())
+    );
+    reports(world, "channel_closed", settle).await;
+    key(world).await;
+    for owner in [1, 2] {
+        info(world, owner, "closed_confirmed").await;
+        closed(socket(world, owner)).await;
+    }
+}
+
+async fn sequence(row: &J) {
+    let mut world = start(row).await;
+    let steps = row["steps"].as_array().unwrap();
     for step in &steps[1..3] {
         key(&world).await;
         force_progress::force(&mut world, step, true).await;
     }
-    let before = accounts(&world);
-    let locked_before = locked_balance(&world);
     let settle = sign(&mut world, &steps[3]).await;
-    assert!(!pooled(&world, &settle).await);
-    for _ in 0..4 {
-        key(&world).await;
-    }
-    // Height 8 is past the original close deadline (7), but before the
-    // second forced call's extended deadline (9).
-    assert!(!pooled(&world, &settle).await);
-    for _ in 0..2 {
-        key(&world).await;
-    }
-    force_progress::included(&world, &settle).await;
-    ledger(&world, &before, &settle, &steps[3], &row["payouts"]);
-    assert_eq!(
-        locked_balance(&world),
-        locked_before.add(&row["locked_amount"].as_u64().unwrap().into())
-    );
-    reports(&mut world, "channel_closed", &settle).await;
-    key(&world).await;
-    for owner in [1, 2] {
-        info(&mut world, owner, "closed_confirmed").await;
-        closed(socket(&mut world, owner)).await;
-    }
+    finish(&mut world, row, &settle).await;
     world.stop().await;
 }
 

@@ -134,6 +134,22 @@ impl Established {
         keep_responder: bool,
         amounts: [u64; 2],
     ) -> Self {
+        Self::with_amounts_depth(
+            row,
+            operation_timeout,
+            keep_responder,
+            amounts,
+            ("plain", 1),
+        )
+        .await
+    }
+    async fn with_amounts_depth(
+        row: J,
+        operation_timeout: Duration,
+        keep_responder: bool,
+        amounts: [u64; 2],
+        depth: (&str, u64),
+    ) -> Self {
         let channel = ae_state::channels::Channel::deserialize(
             bytes(&row["channel_key"]).try_into().unwrap(),
             &bytes(&row["channel"]),
@@ -146,6 +162,7 @@ impl Established {
             (channel.initiator, channel.responder),
             keep_responder,
             amounts,
+            depth,
         )
         .await;
         let inner = Transaction::new(world.pending.transaction().leaf().clone());
