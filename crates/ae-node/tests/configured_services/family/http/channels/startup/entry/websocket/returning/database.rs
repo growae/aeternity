@@ -1,5 +1,8 @@
 use super::*;
 
+#[path = "database/process.rs"]
+mod process;
+
 #[tokio::test]
 async fn live_channel_survives_database_close_reopen_and_another_signed_round() {
     run(false).await;
