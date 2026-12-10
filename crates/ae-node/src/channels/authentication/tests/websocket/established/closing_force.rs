@@ -1,0 +1,100 @@
+use super::*;
+use unilateral::{accounts, info, key, ledger, pooled, reports, sign, socket};
+
+fn locked_balance(world: &Established) -> ae_types::Unsigned {
+    let database = world.world.fixture.database();
+    let view = database.view().unwrap();
+    view.trees(world.world.fixture.top(), Default::default())
+        .unwrap()
+        .accounts
+        .lookup(AccountPublicKey::ZERO)
+        .unwrap()
+        .map(|account| account.balance().clone())
+        .unwrap_or_else(|| 0.into())
+}
+
+async fn sequence(row: &J) {
+    let mut world = Established::with_row(
+        Established::row_for_pair(
+            row["initiator_abi"].as_u64().unwrap(),
+            row["responder_abi"].as_u64().unwrap(),
+            true,
+        ),
+        Duration::from_secs(10),
+        false,
+    )
+    .await;
+    let steps = row["steps"].as_array().unwrap();
+    contracts::state_matches(&mut world, &row["initial"]).await;
+    contracts::update(&mut world, &row["create"]).await;
+    let before = accounts(&world);
+    let close = sign(&mut world, &steps[0]).await;
+    force_progress::included(&world, &close).await;
+    ledger(&world, &before, &close, &steps[0], &row["payouts"]);
+    reports(&mut world, "solo_closing", &close).await;
+    for owner in [1, 2] {
+        info(&mut world, owner, "closing").await;
+    }
+    contracts::state_matches(&mut world, &row["create"]["state"]).await;
+    for step in &steps[1..3] {
+        key(&world).await;
+        force_progress::force(&mut world, step, true).await;
+    }
+    let before = accounts(&world);
+    let locked_before = locked_balance(&world);
+    let settle = sign(&mut world, &steps[3]).await;
+    assert!(!pooled(&world, &settle).await);
+    for _ in 0..4 {
+        key(&world).await;
+    }
+    // Height 8 is past the original close deadline (7), but before the
+    // second forced call's extended deadline (9).
+    assert!(!pooled(&world, &settle).await);
+    for _ in 0..2 {
+        key(&world).await;
+    }
+    force_progress::included(&world, &settle).await;
+    ledger(&world, &before, &settle, &steps[3], &row["payouts"]);
+    assert_eq!(
+        locked_balance(&world),
+        locked_before.add(&row["locked_amount"].as_u64().unwrap().into())
+    );
+    reports(&mut world, "channel_closed", &settle).await;
+    key(&world).await;
+    for owner in [1, 2] {
+        info(&mut world, owner, "closed_confirmed").await;
+        closed(socket(&mut world, owner)).await;
+    }
+    world.stop().await;
+}
+
+async fn sequences(mixed: bool) {
+    let native: J = serde_json::from_str(include_str!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../ae-execution/tests/fixtures/erlang_channel_ga_closing_force.json"
+    )))
+    .unwrap();
+    assert_eq!(native["cases"].as_array().unwrap().len(), 8);
+    let mut count = 0;
+    for row in native["cases"].as_array().unwrap() {
+        if (row["initiator_abi"] != row["responder_abi"]) == mixed {
+            eprintln!(
+                "GA closing force case: ABI {}/{}, first owner {}",
+                row["initiator_abi"], row["responder_abi"], row["first_owner"]
+            );
+            sequence(row).await;
+            count += 1;
+        }
+    }
+    assert_eq!(count, 4);
+}
+
+#[tokio::test]
+async fn dual_ga_closing_force_progress_extends_deadline_and_settles_native_payouts() {
+    sequences(false).await;
+}
+
+#[tokio::test]
+async fn mixed_ga_closing_force_progress_extends_deadline_and_settles_native_payouts() {
+    sequences(true).await;
+}

@@ -31,7 +31,13 @@ fn native_nonces(snapshot: &J, peers: [AccountPublicKey; 2]) -> [Unsigned; 2] {
     peers.map(|account| accounts.lookup(account).unwrap().unwrap().nonce().clone())
 }
 
-fn check_ledger(world: &Established, before: &[Account; 2], signed: &Signed, step: &J) {
+fn check_ledger(
+    world: &Established,
+    before: &[Account; 2],
+    signed: &Signed,
+    step: &J,
+    closing: bool,
+) {
     let database = world.world.fixture.database();
     let view = database.view().unwrap();
     let top = world.world.fixture.top();
@@ -57,9 +63,26 @@ fn check_ledger(world: &Established, before: &[Account; 2], signed: &Signed, ste
     let native_calls =
         Calls::from_root(native_tree.root_hash(), native_tree.store().clone()).unwrap();
     let mut expected_auth = native_calls.lookup(&actor.0, auth_id).unwrap().unwrap();
-    assert_eq!(expected_auth.height, 50.into());
-    // The reference ledger uses height 50; this tiny network is at its own
-    // actual header height. All other authorization-call fields match exactly.
+    assert_eq!(
+        expected_auth.height,
+        step["height"].as_u64().unwrap_or(50).into()
+    );
+    if let Some(height) = step["height"].as_u64() {
+        assert_eq!(header.common.height, height);
+        assert_eq!(
+            before,
+            &unilateral::native_accounts(&step["before"], [world.initiator, world.responder])
+        );
+        assert_eq!(
+            after,
+            unilateral::native_accounts(
+                &step["result"]["value"][1][1],
+                [world.initiator, world.responder]
+            )
+        );
+    }
+    // The older open-channel fixture uses height 50. The closing fixture
+    // matches the actual header height; its call comparison needs no adjustment.
     expected_auth.height = auth.height.clone();
     assert_eq!(auth, expected_auth);
     let call_id: [u8; 32] = hex::decode(step["call_id"].as_str().unwrap())
@@ -109,7 +132,12 @@ fn check_ledger(world: &Established, before: &[Account; 2], signed: &Signed, ste
         .unwrap();
     let expected = ae_state::channels::Channel::deserialize(
         key,
-        &hex::decode(step["channel"].as_str().unwrap()).unwrap(),
+        &hex::decode(
+            step["channel"]
+                .as_str()
+                .unwrap_or_else(|| step["channel"]["bytes"].as_str().unwrap()),
+        )
+        .unwrap(),
     )
     .unwrap();
     assert_eq!(trees.channels.lookup(key).unwrap().unwrap(), expected);
@@ -118,6 +146,7 @@ fn check_ledger(world: &Established, before: &[Account; 2], signed: &Signed, ste
         Unsigned::from(step["round"].as_u64().unwrap())
     );
     assert_eq!(expected.solo_round, 3.into());
+    assert_eq!(expected.is_solo_closing(), closing);
 }
 
 pub(super) async fn included(world: &Established, signed: &Signed) {
@@ -155,7 +184,7 @@ pub(super) async fn included(world: &Established, signed: &Signed) {
     world.world.fixture.mine(Kind::Micro).await;
 }
 
-async fn force(world: &mut Established, step: &J) {
+pub(super) async fn force(world: &mut Established, step: &J, closing: bool) {
     let owner = step["owner"].as_u64().unwrap();
     eprintln!("GA force progress: owner {owner}, round {}", step["round"]);
     let actor = if owner == 1 {
@@ -209,7 +238,7 @@ async fn force(world: &mut Established, step: &J) {
     assert_eq!(world.state().await, state);
     let previous = world.world.fixture.top();
     included(world, &signed).await;
-    check_ledger(world, &before, &signed, step);
+    check_ledger(world, &before, &signed, step, closing);
     let audit = world
         .world
         .fixture
@@ -229,7 +258,7 @@ async fn force(world: &mut Established, step: &J) {
         .unwrap();
     assert_eq!(audit.block, world.world.fixture.top());
     assert_eq!(audit.transaction.as_ref(), &signed);
-    if step["payload_empty"] == true {
+    if step["payload_empty"] == true && step["check_same_generation"] != false {
         let database = world.world.fixture.database();
         let view = database.view().unwrap();
         let top = world.world.fixture.top();
@@ -266,9 +295,13 @@ async fn force(world: &mut Established, step: &J) {
         }
     }
     contracts::state_matches(world, &step["state"]).await;
-    let mut offchain_receipt = step.clone();
-    offchain_receipt["call_client"] = step["offchain_call_client"].clone();
-    contracts::receipt_matches(world, &offchain_receipt).await;
+    // Native get_contract_call is admitted only while open. The state query
+    // above checks the complete serialized call tree in either lifecycle.
+    if !closing {
+        let mut offchain_receipt = step.clone();
+        offchain_receipt["call_client"] = step["offchain_call_client"].clone();
+        contracts::receipt_matches(world, &offchain_receipt).await;
+    }
 }
 
 pub(super) async fn cooperate(world: &mut Established, row: &J) {
@@ -328,7 +361,7 @@ async fn sequences(mixed: bool) {
         contracts::state_matches(&mut world, &row["initial"]).await;
         contracts::update(&mut world, &row["create"]).await;
         for step in row["steps"].as_array().unwrap() {
-            force(&mut world, step).await;
+            force(&mut world, step, false).await;
         }
         let record = world.world.fixture.record();
         cooperate(&mut world, &row["continuation"]).await;

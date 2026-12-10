@@ -7,6 +7,10 @@ fn ga_snapshot_close_slash_settle_match_native_state_calls_events_and_gas() {
         "../fixtures/erlang_channel_ga_unilateral.json"
     ))
     .unwrap();
+    compare_sequences(&native);
+}
+
+pub(super) fn compare_sequences(native: &J) {
     let cases = native["cases"].as_array().unwrap();
     assert_eq!(cases.len(), 8);
     let mut count = 0;
@@ -73,6 +77,34 @@ fn ga_snapshot_close_slash_settle_match_native_state_calls_events_and_gas() {
                 call.gas_used,
                 row["auth_call_client"]["gas_used"].as_u64().unwrap().into()
             );
+            if row["name"] == "force" {
+                let ae_tx::TransactionLeaf::Channel(tx) = signed.transaction().leaf() else {
+                    panic!()
+                };
+                let ae_tx::channels::Operation::ForceProgress { payload, round, .. } =
+                    tx.operation()
+                else {
+                    panic!()
+                };
+                assert!(payload.is_empty());
+                assert_eq!(round, &row["round"].as_u64().unwrap().into());
+                let call_id = hex::decode(row["call_id"].as_str().unwrap())
+                    .unwrap()
+                    .try_into()
+                    .unwrap();
+                assert_eq!(
+                    call_id,
+                    ae_state::calls::ga_call_id(meta.auth_id().0, signed.hash().0).0
+                );
+                let call = trees
+                    .calls
+                    .lookup(&signed.hash().0, call_id)
+                    .unwrap()
+                    .unwrap();
+                assert_eq!(hex::encode(call.serialize().unwrap()), row["call"]);
+                assert_eq!(call.return_type, ae_state::calls::ReturnType::Ok);
+                assert_eq!(call.gas_used, 66.into());
+            }
             count += 1;
         }
     }

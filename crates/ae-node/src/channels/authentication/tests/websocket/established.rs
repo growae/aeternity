@@ -3,6 +3,7 @@ use ae_channels::noise::Role;
 use ae_tx::Wrapper;
 use ae_types::AccountPublicKey;
 
+mod closing_force;
 mod contracts;
 mod dual;
 mod faults;

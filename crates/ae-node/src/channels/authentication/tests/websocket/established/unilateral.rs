@@ -6,14 +6,14 @@ use ae_state::{
 use ae_tx::CanonicalTransaction;
 use ae_types::Unsigned;
 
-fn socket(world: &mut Established, owner: u64) -> &mut Socket {
+pub(super) fn socket(world: &mut Established, owner: u64) -> &mut Socket {
     if owner == 1 {
         &mut world.world.a
     } else {
         &mut world.world.b
     }
 }
-fn accounts(world: &Established) -> [Account; 2] {
+pub(super) fn accounts(world: &Established) -> [Account; 2] {
     let database = world.world.fixture.database();
     let view = database.view().unwrap();
     let trees = view
@@ -21,7 +21,7 @@ fn accounts(world: &Established) -> [Account; 2] {
         .unwrap();
     [world.initiator, world.responder].map(|key| trees.accounts.lookup(key).unwrap().unwrap())
 }
-fn native_accounts(snapshot: &J, keys: [AccountPublicKey; 2]) -> [Account; 2] {
+pub(super) fn native_accounts(snapshot: &J, keys: [AccountPublicKey; 2]) -> [Account; 2] {
     let raw = tree(field(snapshot, "accounts"));
     let accounts = Accounts::from_root(raw.root_hash(), raw.store().clone()).unwrap();
     keys.map(|key| accounts.lookup(key).unwrap().unwrap())
@@ -32,7 +32,7 @@ fn candidate(row: &J, field: &str) -> Signed {
         vec![],
     )
 }
-async fn pooled(world: &Established, signed: &Signed) -> bool {
+pub(super) async fn pooled(world: &Established, signed: &Signed) -> bool {
     world
         .world
         .fixture
@@ -54,7 +54,7 @@ async fn pooled(world: &Established, signed: &Signed) -> bool {
         .iter()
         .any(|tx| tx.hash() == signed.hash())
 }
-async fn key(world: &Established) {
+pub(super) async fn key(world: &Established) {
     world
         .world
         .fixture
@@ -63,11 +63,11 @@ async fn key(world: &Established) {
         .fetch_add(10_000, Ordering::Release);
     world.world.fixture.mine(Kind::Key).await;
 }
-async fn info(world: &mut Established, owner: u64, expected: &str) {
+pub(super) async fn info(world: &mut Established, owner: u64, expected: &str) {
     let value = event(socket(world, owner), "channels.info").await;
     assert_eq!(value["params"]["data"]["event"], expected, "{value}");
 }
-async fn reports(world: &mut Established, expected: &str, signed: &Signed) {
+pub(super) async fn reports(world: &mut Established, expected: &str, signed: &Signed) {
     for owner in [1, 2] {
         loop {
             let value = next(socket(world, owner)).await;
@@ -83,7 +83,13 @@ async fn reports(world: &mut Established, expected: &str, signed: &Signed) {
         }
     }
 }
-fn ledger(world: &Established, before: &[Account; 2], signed: &Signed, row: &J, payouts: &J) {
+pub(super) fn ledger(
+    world: &Established,
+    before: &[Account; 2],
+    signed: &Signed,
+    row: &J,
+    payouts: &J,
+) {
     let database = world.world.fixture.database();
     let view = database.view().unwrap();
     let top = world.world.fixture.top();
@@ -162,7 +168,7 @@ fn ledger(world: &Established, before: &[Account; 2], signed: &Signed, row: &J, 
         assert_eq!(actual, Some(expected));
     }
 }
-async fn sign(world: &mut Established, row: &J) -> Signed {
+pub(super) async fn sign(world: &mut Established, row: &J) -> Signed {
     let owner = row["owner"].as_u64().unwrap();
     let name = row["name"].as_str().unwrap();
     let (method, report, response) = match name {
