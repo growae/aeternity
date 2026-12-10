@@ -43,6 +43,17 @@ pub(super) async fn run(
             Value::atom("port"),
             Value::integer(blocker.local_addr().unwrap().port()),
         ]),
+        Value::Tuple(vec![
+            Value::atom("ifaddr"),
+            Value::Map(std::collections::BTreeMap::from([
+                (Value::atom("family"), Value::atom("inet6")),
+                (Value::atom("port"), Value::integer(0)),
+                (Value::atom("scope_id"), Value::atom("unused")),
+            ])),
+        ]),
+        Value::Tuple(vec![Value::atom("port"), Value::integer(-1)]),
+        Value::Tuple(vec![Value::atom("ip"), Value::atom("loopback")]),
+        Value::Tuple(vec![Value::atom("ifaddr"), Value::atom("loopback")]),
     ];
     if default_address {
         expected.push(Value::Tuple(vec![

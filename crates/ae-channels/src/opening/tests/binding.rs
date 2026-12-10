@@ -20,10 +20,17 @@ fn cases() -> Vec<J> {
     .unwrap();
     let defaults = defaults["cases"].as_array().unwrap();
     assert_eq!(defaults.len(), 7);
+    let sockaddr: J = serde_json::from_str(include_str!(
+        "../../../tests/fixtures/erlang_channel_tcp_sockaddr_overrides.json"
+    ))
+    .unwrap();
+    let sockaddr = sockaddr["cases"].as_array().unwrap();
+    assert_eq!(sockaddr.len(), 18);
     cases
         .iter()
         .chain(overrides)
         .chain(defaults)
+        .chain(sockaddr)
         .cloned()
         .collect()
 }
@@ -36,10 +43,15 @@ fn ports(value: &mut Value, source: u16, peer: u16) {
                 ports(value, source, peer);
             }
         }
+        Value::Map(values) => {
+            for value in values.values_mut() {
+                ports(value, source, peer);
+            }
+        }
         _ => {}
     }
 }
-async fn configured(row: &J) -> (TcpListener, String, u16, Options) {
+async fn configured(row: &J) -> (TcpListener, String, u16, Options, Option<TcpListener>) {
     let ip: std::net::IpAddr = if row["family"] == "inet6" {
         "::1"
     } else {
@@ -61,8 +73,15 @@ async fn configured(row: &J) -> (TcpListener, String, u16, Options) {
     } else {
         address.to_string()
     };
-    drop(reserved);
-    (listener, target, source, options)
+    // Keep a discarded map port unavailable until after the roundtrip. This
+    // proves it is ignored without relying on ephemeral-port allocation order.
+    let reservation = if row["requested_port_discarded"] == true {
+        Some(reserved)
+    } else {
+        drop(reserved);
+        None
+    };
+    (listener, target, source, options, reservation)
 }
 async fn peer(listener: TcpListener, row: &J, source: u16) -> Connection {
     let (socket, observed) = timeout_at(deadline(), listener.accept())
@@ -77,6 +96,8 @@ async fn peer(listener: TcpListener, row: &J, source: u16) -> Connection {
     assert_eq!(row["peer_observed_local"], true);
     if row["requested_port_used"] == true {
         assert_eq!(observed.port(), source);
+    } else if row["requested_port_discarded"] == true {
+        assert_ne!(observed.port(), source);
     }
     Connection::handshake(
         socket,
@@ -92,7 +113,7 @@ async fn peer(listener: TcpListener, row: &J, source: u16) -> Connection {
 #[tokio::test]
 async fn new_channels_bind_native_source_endpoints_and_select_address_families() {
     for row in cases() {
-        let (listener, target, source, options) = configured(&row).await;
+        let (listener, target, source, options, _reservation) = configured(&row).await;
         let admission = admission::Admission::new(4, 4);
         let budget = Budget::new(MEMORY, MEMORY).unwrap();
         let client = async {
@@ -140,7 +161,7 @@ async fn new_channels_bind_native_source_endpoints_and_select_address_families()
 #[tokio::test]
 async fn returning_channels_restore_native_binding_terms_before_reestablishment() {
     for row in cases() {
-        let (listener, target, source, options) = configured(&row).await;
+        let (listener, target, source, options, _reservation) = configured(&row).await;
         let restored = Options::normalize(&Default::default(), &options.terms()).unwrap();
         assert_eq!(restored, options);
         let (binding, state, raw) = reconnect::restored();

@@ -12,6 +12,12 @@ pub(super) fn term(row: &J) -> Value {
         Value::List(list.iter().map(term).collect())
     } else if let Some(tuple) = row["tuple"].as_array() {
         Value::Tuple(tuple.iter().map(term).collect())
+    } else if let Some(map) = row["map"].as_array() {
+        Value::Map(
+            map.iter()
+                .map(|pair| (term(&pair[0]), term(&pair[1])))
+                .collect(),
+        )
     } else {
         panic!("unknown reference term: {row}")
     }

@@ -106,17 +106,28 @@ impl<'a> Builder<'a> {
     pub(super) fn address_option(&mut self, key: &str, value: &'a Value) -> Result<bool, Error> {
         match key {
             "ip" | "ifaddr" => {
-                // Native sockaddr maps have additional ordered merge rules;
-                // they remain unsupported, even when later replaced.
-                if matches!(value, Value::Map(_)) {
-                    return Err(Error::Malformed);
+                if key == "ifaddr" {
+                    if let Value::Map(fields) = value {
+                        internet_sockaddr(fields)?;
+                    }
+                    self.address = Some(value);
+                } else if !matches!(self.address, Some(Value::Map(_))) {
+                    self.address = Some(value);
                 }
-                self.address = Some(value);
+                // Once the address is a map, ip updates its addr field. It does
+                // not replace the map; only another ifaddr can do that.
                 // The last raw address option also replaces the family hint,
                 // even when it is the family-neutral atom any or loopback.
                 self.binding.inferred_family = Some(Family::of_term(value));
             }
-            "port" => self.port = Some(value),
+            "port" => {
+                // Native con_opt keeps a separate scalar port. A port update
+                // while the address is a map belongs only to that map and is
+                // discarded if a later ifaddr replaces it with a scalar.
+                if !matches!(self.address, Some(Value::Map(_))) {
+                    self.port = Some(value);
+                }
+            }
             _ => return Ok(false),
         }
         Ok(true)
@@ -124,6 +135,8 @@ impl<'a> Builder<'a> {
     pub(super) fn finish(mut self) -> Result<Binding, Error> {
         // con_opt retains raw scalar bindings until all overrides have been
         // applied. Only the effective address and port reach the socket.
+        // Native inet_tcp/inet6_tcp connect/4 reject a final map for a scalar
+        // destination. A later scalar ifaddr must replace it before connecting.
         self.binding.address = match self.address {
             Some(Value::Atom(name)) if name == "undefined" => None,
             value => value.map(address).transpose()?,
@@ -133,6 +146,29 @@ impl<'a> Builder<'a> {
             .map(|value| number(value)?.try_into().map_err(|_| Error::Malformed))
             .transpose()?;
         Ok(self.binding)
+    }
+}
+
+#[cfg(test)]
+mod tests;
+
+fn internet_sockaddr(fields: &std::collections::BTreeMap<Value, Value>) -> Result<(), Error> {
+    let keys: &[&str] = match fields.get(&Value::atom("family")) {
+        Some(Value::Atom(family)) if family == "inet" => &["family", "addr", "port"],
+        Some(Value::Atom(family)) if family == "inet6" => {
+            &["family", "addr", "port", "flowinfo", "scope_id"]
+        }
+        _ => return Err(Error::Malformed),
+    };
+    // ensure_sockaddr checks keys immediately, but field values are retained
+    // until the socket consumes them. Do not reject an unused field value.
+    if fields
+        .keys()
+        .all(|key| matches!(key, Value::Atom(name) if keys.contains(&name.as_str())))
+    {
+        Ok(())
+    } else {
+        Err(Error::Malformed)
     }
 }
 fn address(value: &Value) -> Result<Address, Error> {
