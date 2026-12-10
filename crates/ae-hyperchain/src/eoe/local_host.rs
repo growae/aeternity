@@ -46,6 +46,7 @@ impl Error {
             Self::Finalization(
                 finalization::Error::MissingContract(_)
                 | finalization::Error::MissingAccount(_)
+                | finalization::Error::Calldata(_)
                 | finalization::Error::Transaction(_),
             ) => false,
             Self::Pool(hc_votes::Error::Signature(e)) => e.is_operational(),

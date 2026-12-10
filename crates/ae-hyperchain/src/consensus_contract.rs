@@ -16,6 +16,7 @@ use ae_vm_fate::{
     value::Value,
 };
 use num_bigint::{BigInt, Sign};
+pub mod transaction;
 
 pub const FEE: u64 = 5_000_000_000_000_000_000;
 pub const GAS: u64 = FEE;
