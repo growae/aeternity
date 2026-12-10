@@ -409,5 +409,7 @@ fn tls_checks_parent_identity_and_uses_explicit_trust() {
     }
 }
 
+#[path = "parent_pins/generation.rs"]
+mod generation;
 #[path = "parent_pins/retry.rs"]
 mod retry;

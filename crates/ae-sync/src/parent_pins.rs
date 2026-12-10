@@ -10,6 +10,7 @@ use std::{
     thread::{self, JoinHandle},
     time::{Duration, Instant},
 };
+pub mod generation;
 mod lookup;
 pub mod posting;
 pub(crate) mod transport;
@@ -172,6 +173,7 @@ struct Lookup {
 enum Job {
     Lookup(Lookup),
     Post(posting::Job),
+    Generation(generation::Job),
 }
 struct Pending(Arc<AtomicBool>);
 impl Drop for Pending {
@@ -188,6 +190,7 @@ pub struct Client {
     has_nodes: bool,
     signing_network: Option<Arc<[u8]>>,
     durable_posts: bool,
+    generation_slots: Arc<std::sync::atomic::AtomicUsize>,
 }
 // One bounded lookup. Dropping the receipt cancels queued or active work.
 // Polling never waits for the parent service or its transport.
@@ -406,6 +409,7 @@ impl Service {
                     Some(node) => posting::run(&runtime, &transport, node, signing.as_ref(), &stop, job, journal.as_mut()),
                     None => posting::unavailable(job),
                 },
+                Job::Generation(job) => generation::run(&runtime, &transport, node.as_ref(), &stop, job),
                 }
             }
         }).map_err(|_| Error::Spawn)?;
@@ -418,6 +422,7 @@ impl Service {
                 has_nodes,
                 signing_network,
                 durable_posts,
+                generation_slots: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
             },
             worker: Some(worker),
         })
