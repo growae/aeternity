@@ -899,7 +899,10 @@ impl Session {
                             .inbox
                             .retire_peers();
                         self.close = None;
-                        self.retiring = Some(Box::pin(transport.shutdown()));
+                        self.retiring = Some(
+                            self.parent
+                                .retire_channel_transport(transport.begin_shutdown()),
+                        );
                     }
                     timeout_at(deadline, self.retiring.as_mut().unwrap())
                         .await

@@ -659,10 +659,13 @@ impl Funding {
             exchange,
             watcher,
             cache,
+            parent,
             ..
         } = self;
         drop(watcher);
         drop(cache);
-        exchange.shutdown().await;
+        parent
+            .retire_channel_transport(exchange.begin_shutdown())
+            .await;
     }
 }

@@ -17,7 +17,9 @@ use num_bigint::{BigInt, Sign};
 use std::{collections::VecDeque, future::Future, net::SocketAddr, sync::Arc, time::Duration};
 use tokio::time::{Instant, timeout_at};
 mod attachment;
+mod closing;
 mod connecting;
+pub use closing::Closing;
 pub use connecting::ConnectRetry;
 pub mod events;
 mod listen;
@@ -466,7 +468,10 @@ impl Accepted {
         }
     }
     pub async fn shutdown(self) {
-        self.session.shutdown().await;
+        self.begin_shutdown().join().await;
+    }
+    pub fn begin_shutdown(self) -> Closing {
+        Closing::new(self.session, self._admission, self._listener)
     }
 }
 

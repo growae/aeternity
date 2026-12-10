@@ -13,6 +13,7 @@ use tokio::{
 mod admitted;
 mod attachment;
 mod binding;
+mod closing;
 mod connection_options;
 mod receive_timeout;
 mod reconnect;

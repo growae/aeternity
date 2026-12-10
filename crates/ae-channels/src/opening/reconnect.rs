@@ -77,7 +77,10 @@ impl Transport {
         self.session.receive().await.ok_or(Error::Closed)
     }
     pub async fn shutdown(self) {
-        self.session.shutdown().await;
+        self.begin_shutdown().join().await;
+    }
+    pub fn begin_shutdown(self) -> Closing {
+        Closing::new(self.session, self.admission, self.listener)
     }
     // The enclosing owner supplies authenticated participant metadata and the
     // recovered ledger. Opening-only amounts and a temporary ID are absent.

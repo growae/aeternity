@@ -171,6 +171,7 @@ impl Channel {
             cache,
             watcher,
             pending,
+            parent,
             ..
         } = self;
         drop((cache, watcher, pending));
@@ -178,7 +179,9 @@ impl Channel {
             retiring.await;
         }
         if let Some(transport) = transport {
-            transport.shutdown().await;
+            parent
+                .retire_channel_transport(transport.begin_shutdown())
+                .await;
         }
     }
 }

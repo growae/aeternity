@@ -11,6 +11,7 @@ use std::{
     },
 };
 mod resident;
+pub(in crate::channels) mod retirement;
 pub use resident::{Resident, Status};
 const OWNERS: usize = 128;
 static NEXT: AtomicU64 = AtomicU64::new(1);
@@ -56,7 +57,10 @@ struct State {
     tasks: BTreeMap<Id, resident::Task>,
 }
 #[derive(Default)]
-pub(crate) struct Hub(Mutex<State>);
+pub(crate) struct Hub(
+    Mutex<State>,
+    pub(in crate::channels) Arc<retirement::Registry>,
+);
 impl Hub {
     pub(crate) fn active(&self) -> Result<usize, Error> {
         let state = self.0.lock().map_err(|_| Error::Closed)?;
@@ -166,6 +170,7 @@ impl Hub {
             }
             tokio::time::sleep(std::time::Duration::from_millis(5)).await;
         }
+        self.1.finish().await;
     }
 }
 pub(crate) struct Owner(pub Arc<Hub>);

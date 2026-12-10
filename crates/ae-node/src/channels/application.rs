@@ -43,6 +43,7 @@ pub struct Status {
     pub failure: Option<Error>,
     pub websockets: usize,
     pub admitted: usize,
+    pub retiring: usize,
     pub jobs: jobs::Status,
     pub listeners: manager::Snapshot,
     pub closed: bool,
@@ -58,10 +59,18 @@ struct Shared {
     stopping: watch::Sender<bool>,
     watcher_done: AtomicBool,
     failure: Mutex<Option<Error>>,
+    retirements: Mutex<Option<Arc<super::registry::retirement::Registry>>>,
     #[cfg(test)]
     task_control: tests::TaskControl,
 }
 impl Shared {
+    fn retiring(&self) -> usize {
+        self.retirements
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .as_ref()
+            .map_or(0, |registry| registry.count())
+    }
     fn close(&self) {
         self.closed.store(true, Ordering::Release);
         self.clients.close();
@@ -147,6 +156,7 @@ impl Owner {
                 stopping: watch::channel(false).0,
                 watcher_done: AtomicBool::new(true),
                 failure: Mutex::new(None),
+                retirements: Mutex::new(None),
                 #[cfg(test)]
                 task_control: Default::default(),
             }),
@@ -205,6 +215,8 @@ impl Owner {
             }
         }
         assert!(self.1.is_none());
+        *self.0.retirements.lock().unwrap_or_else(|e| e.into_inner()) =
+            Some(parent.information.channel_registry.1.clone());
         self.0.watcher_done.store(false, Ordering::Release);
         // This guard is captured before spawning, including when the task is
         // cancelled before its future receives a first poll.
@@ -346,6 +358,7 @@ impl Handle {
             && self.0.clients.count() == 0
             && self.0.watcher_done.load(Ordering::Acquire)
             && self.0.settings.admission.joined()
+            && self.0.retiring() == 0
             && jobs.active == 0
             && jobs.waiting == 0
             && self.0.manager.joined()
@@ -360,11 +373,13 @@ impl Handle {
             .map_err(Error::Admission)?;
         let jobs = self.0.jobs.handle().status();
         let listeners = self.0.manager.snapshot().map_err(Error::Listeners)?;
+        let retiring = self.0.retiring();
         let closed = self.0.closed.load(Ordering::Acquire);
         let joined = closed
             && websockets == 0
             && self.0.watcher_done.load(Ordering::Acquire)
             && admitted == 0
+            && retiring == 0
             && jobs.active == 0
             && jobs.waiting == 0
             && listeners.closed
@@ -374,6 +389,7 @@ impl Handle {
             failure: self.readiness().err(),
             websockets,
             admitted,
+            retiring,
             jobs,
             listeners,
             closed,

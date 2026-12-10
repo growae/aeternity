@@ -83,6 +83,7 @@ impl Session {
             .replace_transport(transport)
             .map_err(|_| Error::Binding)?;
         let retiring = self.established.channel.retiring.take();
+        let old = old.map(|old| self.parent.retire_channel_transport(old.begin_shutdown()));
         // Channel owns retirement even when this reconnect callback is paused,
         // handed off or terminated before its Retire stage can finish.
         self.established.channel.retiring = Some(Box::pin(async move {
@@ -90,7 +91,7 @@ impl Session {
                 retiring.await;
             }
             if let Some(old) = old {
-                old.shutdown().await;
+                old.await;
             }
         }));
         self.established.inbox.retire_peers();

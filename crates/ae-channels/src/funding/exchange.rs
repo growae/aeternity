@@ -469,6 +469,9 @@ impl Exchange {
     pub async fn shutdown(self) {
         self.opening.shutdown().await;
     }
+    pub fn begin_shutdown(self) -> crate::opening::Closing {
+        self.opening.begin_shutdown()
+    }
     fn temporary(&self) -> Result<[u8; 32], Failure> {
         self.opening
             .negotiation()

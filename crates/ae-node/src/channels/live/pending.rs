@@ -91,9 +91,10 @@ impl Channel {
         }
         let (listener, old) = Listener::from_disconnected(&mut self.transport)
             .map_err(|e| update_session::Error::Funding(Box::new(opening_error(e))))?;
-        self.retiring = Some(Box::pin(async move {
-            old.shutdown().await;
-        }));
+        self.retiring = Some(
+            self.parent
+                .retire_channel_transport(old.begin_shutdown().into()),
+        );
         self.pending = Some(Pending {
             connecting: None,
             listener: Some(listener),

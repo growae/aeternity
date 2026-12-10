@@ -23,7 +23,9 @@ impl Session {
         self.peer = None;
         self.frame = None;
         if let Some(transport) = self.transport.take() {
-            transport.shutdown().await;
+            self.parent
+                .retire_channel_transport(transport.begin_shutdown())
+                .await;
         }
         if let Some(retiring) = self.retiring.take() {
             retiring.await;

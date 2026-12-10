@@ -14,9 +14,12 @@ impl Pending {
         self.channel.negotiation()
     }
     pub async fn shutdown(self) {
+        self.begin_shutdown().join().await;
+    }
+    pub fn begin_shutdown(self) -> Closing {
         let Self { channel, first, .. } = self;
         drop(first);
-        channel.shutdown().await;
+        channel.begin_shutdown()
     }
     pub fn sender(&self) -> session::Sender {
         self.channel.sender()

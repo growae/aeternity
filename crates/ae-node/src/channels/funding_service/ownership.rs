@@ -20,22 +20,30 @@ pub(super) struct Owned {
     pub funding: Option<funding::Funding>,
 }
 impl Owned {
-    async fn shutdown(mut self) {
+    async fn shutdown(mut self, parent: &runtime::Handle) {
         drop(self.connecting.take());
         drop(self.attaching.take());
         drop(self.receiving.take());
         drop(self.responder.take());
         if let Some(opening::Start::Accepted(opening)) = self.start.take() {
-            opening.shutdown().await;
+            parent
+                .retire_channel_transport(opening.begin_shutdown())
+                .await;
         }
         if let Some(pending) = self.pending.take() {
-            pending.shutdown().await;
+            parent
+                .retire_channel_transport(pending.begin_shutdown())
+                .await;
         }
         if let Some(accepted) = self.accepted.take() {
-            accepted.shutdown().await;
+            parent
+                .retire_channel_transport(accepted.begin_shutdown())
+                .await;
         }
         if let Some(exchange) = self.exchange.take() {
-            exchange.shutdown().await;
+            parent
+                .retire_channel_transport(exchange.begin_shutdown())
+                .await;
         }
         if let Some(funding) = self.funding.take() {
             funding.shutdown().await;
@@ -103,7 +111,7 @@ impl Driver {
                 if self.initialization.acknowledged() {
                     let _ = self.reports.terminate(reason, deadline).await;
                 }
-                owned.shutdown().await;
+                owned.shutdown(&self.parent).await;
                 Err(error)
             }
         }
