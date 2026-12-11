@@ -123,6 +123,7 @@ impl Store {
                     values: vec![],
                 },
                 scalar: None,
+                pool_probe: None,
                 histogram: Some(Registered {
                     config: options.config,
                     policy: options.policy.clone(),

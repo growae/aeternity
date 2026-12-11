@@ -59,8 +59,17 @@ impl Store {
         for owner in &owners {
             owner.client().shutdown();
         }
+        let pool_owners: Vec<_> = s
+            .entries
+            .values_mut()
+            .filter_map(|e| e.pool_probe.as_mut()?.owner.take())
+            .collect();
+        for owner in &pool_owners {
+            owner.client().shutdown();
+        }
         drop(s);
         drop(owners);
+        drop(pool_owners);
         let mut s = self.lock();
         s.entries.clear();
         s.aliases.clear();
@@ -82,7 +91,7 @@ impl Store {
         if !entry.metric.entry.enabled {
             return Err(Error::Disabled);
         }
-        if entry.scalar.is_none() && entry.histogram.is_none() {
+        if entry.scalar.is_none() && entry.histogram.is_none() && entry.pool_probe.is_none() {
             return Err(Error::SampledEntry);
         }
         entry.read_epoch = entry.read_epoch.checked_add(1).ok_or(Error::Sequence)?;
@@ -250,9 +259,10 @@ impl Store {
                 continue;
             }
             let entry_bytes = self.cache_bytes(name, &point, &value)?;
-            if inserts.insert(point, (value, entry_bytes)).is_none() {
-                bytes = bytes.saturating_add(entry_bytes);
-            }
+            let old = inserts
+                .insert(point, (value, entry_bytes))
+                .map_or(0, |(_, bytes)| bytes);
+            bytes = bytes.saturating_sub(old).saturating_add(entry_bytes);
         }
         if s.cache.len().saturating_add(inserts.len()) > self.limits.subscriptions
             || s.bytes.saturating_add(bytes) > self.limits.retained_bytes
@@ -298,6 +308,17 @@ impl Store {
         time: Time,
     ) -> Result<Sample, StoreError> {
         let stored = s.entries.get(name).ok_or(StoreError::NotFound)?;
+        if stored.pool_probe.is_some() {
+            let Reading::Values(values) =
+                self.pool_read(s, name, points, time).map_err(as_reporter)?
+            else {
+                return Err(StoreError::InvalidDatapoint);
+            };
+            return Ok(Sample {
+                metric: name.clone(),
+                values: values.into_iter().map(|(p, v)| (p, v.report())).collect(),
+            });
+        }
         if stored.scalar.is_none() {
             return selected(stored, points, timestamp(time), self.limits);
         }

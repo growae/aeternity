@@ -237,6 +237,7 @@ impl Store {
             name.clone(),
             Stored {
                 histogram: None,
+                pool_probe: None,
                 read_epoch: 0,
                 metric: Metric {
                     entry: Entry {
@@ -279,6 +280,12 @@ impl Store {
             drop(histogram.client()?.update(value)?);
             return Ok(());
         }
+        if stored.pool_probe.is_some() {
+            // The public native update is an asynchronous cast; the callback's
+            // not_supported reply is ignored and does not change cached data.
+            value.bytes(self.limits.report)?;
+            return Ok(());
+        }
         let scalar = stored.scalar.as_ref().ok_or(Error::SampledEntry)?;
         value.bytes(self.limits.report)?;
         let value = match (&scalar.kind, &scalar.value, value) {
@@ -310,6 +317,17 @@ impl Store {
         }
         let stored = s.entries.get(name).ok_or(Error::NotFound)?;
         if !stored.metric.entry.enabled {
+            return Ok(());
+        }
+        if let Some(probe) = &stored.pool_probe {
+            let client = probe.client()?;
+            let points = probe.points();
+            let epoch = stored.read_epoch.checked_add(1).ok_or(Error::Sequence)?;
+            client.reset().map_err(pool_probe::error)?;
+            s.entries.get_mut(name).expect("entry locked").read_epoch = epoch;
+            for point in points {
+                s.clear_cache_point(name, &point);
+            }
             return Ok(());
         }
         if let Some(histogram) = &stored.histogram {
@@ -347,6 +365,9 @@ impl Store {
             drop(s);
             return self.histogram_read(name, points, time);
         }
+        if s.entries.get(name).is_some_and(|e| e.pool_probe.is_some()) {
+            return self.pool_read(&mut s, name, points, time);
+        }
         self.scalar_read(&mut s, name, points, time)
     }
     pub fn info(&self, name: &Name) -> Result<Info, Error> {
@@ -358,6 +379,8 @@ impl Store {
             (Some(scalar.timestamp), defaults())
         } else if stored.histogram.is_some() {
             (None, histogram::datapoints())
+        } else if let Some(probe) = &stored.pool_probe {
+            (None, probe.points())
         } else {
             return Err(Error::SampledEntry);
         };
@@ -374,6 +397,13 @@ impl Store {
         let mut s = self.lock();
         s.open()?;
         let stored = s.entries.get(name).ok_or(Error::NotFound)?;
+        if stored.pool_probe.is_some() {
+            drop(s);
+            return self.pool_settings_locked(PoolProbeSettings {
+                enabled: Some(enabled),
+                ..Default::default()
+            });
+        }
         if stored.histogram.is_some() {
             drop(s);
             return self.histogram_settings_locked(

@@ -10,6 +10,7 @@ use std::sync::Arc;
 mod cache;
 pub mod histogram;
 mod native_histogram;
+mod pool_probe;
 pub mod predefined;
 pub mod queues;
 mod scalar;
@@ -17,6 +18,7 @@ mod service;
 use crate::routing::Entry;
 pub use cache::CacheInfo;
 pub use native_histogram::{HistogramOptions, HistogramSettings};
+pub use pool_probe::{PoolProbeOptions, PoolProbeSettings};
 use scalar::Scalar;
 pub use scalar::{Alias, Error, Info, Kind, Reading, Value};
 pub use service::{Client, Manager, ManagerInfo, Owner, ServiceInfo, Ticket};
@@ -34,6 +36,7 @@ struct Stored {
     metric: Metric,
     scalar: Option<Scalar>,
     histogram: Option<native_histogram::Registered>,
+    pool_probe: Option<pool_probe::Registered>,
     read_epoch: u64,
     version: u64,
     bytes: usize,
@@ -151,6 +154,14 @@ impl Store {
         self.put_frame(metrics, false)
     }
     fn put_frame(&self, metrics: Vec<Metric>, predefined: bool) -> Result<(), StoreError> {
+        self.store_frame(metrics, predefined, predefined)
+    }
+    fn store_frame(
+        &self,
+        metrics: Vec<Metric>,
+        predefined: bool,
+        snapshot: bool,
+    ) -> Result<(), StoreError> {
         let _control = self.control();
         if metrics.len() > self.limits.subscriptions {
             return Err(StoreError::Limit);
@@ -177,6 +188,15 @@ impl Store {
         let mut count = s.entries.len();
         let mut gauges = BTreeMap::new();
         for (m, bytes) in &checked {
+            if s.entries
+                .get(&m.entry.name)
+                .is_some_and(|entry| entry.pool_probe.is_some())
+            {
+                if snapshot {
+                    continue;
+                }
+                return Err(StoreError::Configuration);
+            }
             if predefined && let Some(kind) = predefined::sampled_kind(&m.entry.name) {
                 let old = s
                     .entries
@@ -230,6 +250,13 @@ impl Store {
         let next = s.revision.checked_add(1).ok_or(StoreError::Sequence)?;
         let mut changed = false;
         for (metric, bytes) in checked {
+            if snapshot
+                && s.entries
+                    .get(&metric.entry.name)
+                    .is_some_and(|entry| entry.pool_probe.is_some())
+            {
+                continue;
+            }
             if predefined && predefined::sampled_kind(&metric.entry.name).is_some() {
                 if let Some((value, bytes)) = gauges.remove(&metric.entry.name) {
                     let old = s
@@ -264,6 +291,7 @@ impl Store {
                     metric,
                     scalar: None,
                     histogram: None,
+                    pool_probe: None,
                     read_epoch: 0,
                     cache_ms: 0,
                     version,
@@ -335,7 +363,7 @@ impl Store {
                 .values
                 .push((key.datapoint, value));
         }
-        self.put_frame(entries.into_values().collect(), predefined)
+        self.store_frame(entries.into_values().collect(), predefined, true)
     }
 }
 fn selected(
@@ -386,7 +414,7 @@ impl Source for Store {
         self.limits.points(points)?;
         Ok(s.entries.get(name).is_some_and(|m| {
             m.metric.entry.enabled
-                && if m.scalar.is_some() || m.histogram.is_some() {
+                && if m.scalar.is_some() || m.histogram.is_some() || m.pool_probe.is_some() {
                     if *points == Points::default_points() {
                         true
                     } else {
@@ -394,7 +422,9 @@ impl Source for Store {
                             Points::One(p) => std::slice::from_ref(p),
                             Points::Many(v) => v,
                         };
-                        let mut available = if m.histogram.is_some() {
+                        let mut available = if let Some(probe) = &m.pool_probe {
+                            probe.points()
+                        } else if m.histogram.is_some() {
                             histogram::datapoints()
                         } else {
                             scalar::defaults()

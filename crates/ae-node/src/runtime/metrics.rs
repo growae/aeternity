@@ -103,6 +103,9 @@ impl Owner {
                 .map_err(observe::Error::Registry)?;
             let feed = registry::predefined::Feed::install(store.clone())
                 .map_err(observe::Error::Registry)?;
+            store
+                .install_pool_probe(&registry::PoolProbeOptions::default())
+                .map_err(observe::Error::Registry)?;
             crate::http::jobs::metrics::install(&store);
             let binding = instrumentation
                 .bind(feed.clone())
@@ -261,6 +264,24 @@ async fn run(
             break;
         }
         if root.ready && !activated && !closing.load(Ordering::Acquire) {
+            if let Some(registry) = &registry_client {
+                let admission = if let Some(pow) = parent.pow() {
+                    pow.workers().map(|w| w.bindings().admission)
+                } else {
+                    parent
+                        .hyperchain()
+                        .and_then(|h| h.workers())
+                        .map(|w| w.bindings().admission)
+                };
+                let result = admission
+                    .ok_or(registry::Error::NotFound)
+                    .and_then(|admission| registry.bind_pool_probe(admission));
+                if let Err(error) = result {
+                    state.send_modify(|s| s.error = Some(observe::Error::Registry(error)));
+                    closing.store(true, Ordering::Release);
+                    continue;
+                }
+            }
             if let Some(config) = &pipeline {
                 let routing = if let Some(pow) = parent.pow() {
                     pow.workers().and_then(|w| w.bindings().routing)

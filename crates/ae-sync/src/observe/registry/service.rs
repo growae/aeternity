@@ -324,6 +324,26 @@ impl Client {
         self.open()?;
         self.parent.store.set_histogram(name, settings)
     }
+    pub fn bind_pool_probe(&self, admission: crate::bindings::Admission) -> Result<(), Error> {
+        self.open()?;
+        self.parent.store.bind_pool_probe(admission)
+    }
+    pub fn sample_pool_probe(&self) -> Result<u64, Error> {
+        self.open()?;
+        self.parent.store.sample_pool_probe()
+    }
+    pub fn set_pool_probe(&self, settings: PoolProbeSettings) -> Result<(), Error> {
+        self.open()?;
+        self.parent.store.set_pool_probe(settings)
+    }
+    pub fn pool_probe_options(&self) -> Result<PoolProbeOptions, Error> {
+        self.open()?;
+        self.parent.store.pool_probe_options()
+    }
+    pub fn pool_probe_info(&self) -> Result<Option<super::super::pool::worker::Info>, Error> {
+        self.open()?;
+        self.parent.store.pool_probe_info()
+    }
     pub fn histogram_options(&self, name: &Name) -> Result<HistogramOptions, Error> {
         self.open()?;
         self.parent.store.histogram_options(name)
