@@ -7,6 +7,7 @@ use std::{collections::BTreeMap, time::Duration};
 
 pub const FIRST_UPDATE: Duration = Duration::from_secs(2);
 pub const UPDATE_INTERVAL: Duration = Duration::from_secs(5);
+pub mod worker;
 
 /// Original system-monitor arguments. These are callback contract values;
 /// this module does not install a BEAM monitor or reinterpret its thresholds.
