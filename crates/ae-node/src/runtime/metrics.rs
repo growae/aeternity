@@ -1,5 +1,5 @@
 use super::{Exit, Handle, Status};
-use ae_sync::observe::{self, registry, reporter, statsd};
+use ae_sync::observe::{self, process, registry, reporter, statsd};
 use std::{
     sync::{
         Arc,
@@ -18,6 +18,7 @@ struct State {
 #[derive(Clone)]
 pub(super) struct View {
     pub client: statsd::Client,
+    pub process: Option<process::Client>,
     reporter: Option<reporter::Client>,
     registry: Option<registry::Client>,
     closing: Arc<AtomicBool>,
@@ -27,6 +28,9 @@ pub(super) struct View {
 impl View {
     pub fn stop(&self) {
         self.closing.store(true, Ordering::Release);
+        if let Some(process) = &self.process {
+            process.shutdown();
+        }
         if let Some(registry) = &self.registry {
             registry.shutdown();
         }
@@ -47,6 +51,11 @@ impl View {
                 info.running && !info.closing && info.managers.iter().all(|m| m.running);
             status.joined &= info.joined;
         }
+        if let Some(process) = &self.process {
+            let info = process.info();
+            status.ready &= info.ready && info.running && !info.closing;
+            status.joined &= info.joined;
+        }
         status.joined &= info.joined && state.done;
         status.running |= !state.done;
         if let Some(error) = &state.error {
@@ -59,7 +68,7 @@ impl View {
         self.state.borrow().done
     }
     pub async fn changed(&mut self) {
-        tokio::select! { _ = self.client.changed() => (), _ = self.state.changed() => (), _ = async { self.reporter.as_mut().expect("configured reporter").changed().await }, if self.reporter.is_some() => (), _ = async { self.registry.as_mut().expect("configured registry").changed().await }, if self.registry.is_some() => () }
+        tokio::select! { _ = self.client.changed() => (), _ = self.state.changed() => (), _ = async { self.reporter.as_mut().expect("configured reporter").changed().await }, if self.reporter.is_some() => (), _ = async { self.registry.as_mut().expect("configured registry").changed().await }, if self.registry.is_some() => (), _ = async { self.process.as_mut().expect("configured process collector").changed().await }, if self.process.is_some() => () }
     }
     pub fn exit(&self, exit: Exit) -> Exit {
         Exit::Application {
@@ -89,7 +98,7 @@ impl Owner {
         } else {
             statsd::supervision::Owner::prepare(settings)?
         };
-        let (registry, reporter, client, binding) = if pipeline.is_some() {
+        let (registry, reporter, client, binding, process) = if pipeline.is_some() {
             let limits = reporter::Limits::default();
             // 8 predefined +16 queue +15 optional-monitor probes =39. Adding
             // twelve queue probes preserves the previous five-owner headroom.
@@ -110,6 +119,8 @@ impl Owner {
                 .install_chain_probe(database, &registry::ChainProbeOptions::default())
                 .map_err(observe::Error::Registry)?;
             crate::http::jobs::metrics::install(&store);
+            let process =
+                process::Owner::spawn(&store).map_err(|_| observe::Error::Configuration)?;
             let binding = database
                 .instrumentation()
                 .bind(feed.clone())
@@ -122,9 +133,15 @@ impl Owner {
                 .with_reporter(store, reporter.client())
                 .with_registry(registry.client())
                 .with_predefined(feed);
-            (Some(registry), Some(reporter), client, Some(binding))
+            (
+                Some(registry),
+                Some(reporter),
+                client,
+                Some(binding),
+                Some(process),
+            )
         } else {
-            (None, None, worker.client(), None)
+            (None, None, worker.client(), None, None)
         };
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_time()
@@ -136,6 +153,7 @@ impl Owner {
         let closing = Arc::new(AtomicBool::new(false));
         let stopped = closing.clone();
         let (stopping, requested) = watch::channel(false);
+        let process_client = process.as_ref().map(process::Owner::client);
         let thread = thread::Builder::new()
             .name("ae-application-metrics".into())
             .spawn(move || {
@@ -151,6 +169,7 @@ impl Owner {
                             pipeline,
                             prefix,
                             binding,
+                            process,
                         },
                         reporter,
                         registry,
@@ -169,6 +188,7 @@ impl Owner {
                 reporter: client.reporter(),
                 registry: client.registry(),
                 client,
+                process: process_client,
                 closing,
                 stopping,
                 state: view,
@@ -222,6 +242,7 @@ struct Control<'a> {
     pipeline: Option<observe::pipeline::Config>,
     prefix: String,
     binding: Option<ae_chain::instrumentation::Binding>,
+    process: Option<process::Owner>,
 }
 async fn run(
     mut worker: statsd::supervision::Owner,
@@ -238,12 +259,16 @@ async fn run(
         pipeline,
         prefix,
         binding,
+        mut process,
     } = control;
     let Ok(parent) = parent.await else {
         if let Some(reporter) = &mut reporter {
             reporter.finish().await;
         }
         worker.finish().await;
+        if let Some(process) = &mut process {
+            process.finish();
+        }
         drop(binding);
         if let Some(registry) = &mut registry {
             registry.finish().await;
@@ -262,12 +287,25 @@ async fn run(
     let mut prepared_stop = false;
     let mut report_client = reporter.as_ref().map(|r| r.client());
     let mut registry_client = registry.as_ref().map(|r| r.client());
+    let mut process_client = process.as_ref().map(process::Owner::client);
     loop {
         let root = parent.status();
         if !root.running || *abandoned.borrow() {
             break;
         }
-        if root.ready && !activated && !closing.load(Ordering::Acquire) {
+        if let Some(process) = &process_client
+            && !process.info().running
+            && !prepared_stop
+            && !closing.load(Ordering::Acquire)
+        {
+            state.send_modify(|s| s.error = Some(observe::Error::Io(std::io::ErrorKind::Other)));
+            closing.store(true, Ordering::Release);
+        }
+        if root.ready
+            && !activated
+            && !closing.load(Ordering::Acquire)
+            && process_client.as_ref().is_none_or(|p| p.info().ready)
+        {
             if let Some(registry) = &registry_client {
                 let admission = if let Some(pow) = parent.pow() {
                     pow.workers().map(|w| w.bindings().admission)
@@ -335,6 +373,9 @@ async fn run(
         }
         if closing.load(Ordering::Acquire) && !prepared_stop {
             prepared_stop = true;
+            if let Some(process) = &process_client {
+                process.shutdown();
+            }
             if let Some(registry) = &registry_client {
                 registry.shutdown();
             }
@@ -389,12 +430,15 @@ async fn run(
             // The supervision handle also exposes an exhausted parent boundary.
             state.send_modify(|s| s.error = error);
         }
-        tokio::select! { _ = async { report_client.as_mut().expect("configured reporter").changed().await }, if report_client.is_some() && !prepared_stop => (), _ = async { registry_client.as_mut().expect("configured registry").changed().await }, if registry_client.is_some() && !prepared_stop => (), _ = abandoned.changed() => break, _ = parent.changed() => (), _ = worker.changed() => (), _ = stopping.changed(), if !prepared_stop => () }
+        tokio::select! { _ = async { report_client.as_mut().expect("configured reporter").changed().await }, if report_client.is_some() && !prepared_stop => (), _ = async { registry_client.as_mut().expect("configured registry").changed().await }, if registry_client.is_some() && !prepared_stop => (), _ = async { process_client.as_mut().expect("configured process collector").changed().await }, if process_client.is_some() && !prepared_stop => (), _ = abandoned.changed() => break, _ = parent.changed() => (), _ = worker.changed() => (), _ = stopping.changed(), if !prepared_stop => () }
     }
     if let Some(owner) = &mut reporter {
         owner.finish().await;
     }
     worker.finish().await;
+    if let Some(process) = &mut process {
+        process.finish();
+    }
     drop(binding);
     if let Some(registry) = &mut registry {
         registry.finish().await;

@@ -134,6 +134,7 @@ pub(super) struct Scalar {
     pub(super) kind: Kind,
     pub(super) value: Value,
     timestamp: i128,
+    generation: u64,
 }
 pub(super) fn defaults() -> Vec<Part> {
     vec![Part::atom("value"), Part::atom("ms_since_reset")]
@@ -221,9 +222,48 @@ impl Store {
         enabled: bool,
         ensure: bool,
     ) -> Result<(), Error> {
+        self.register_value_locked(name, kind, enabled, ensure, Value::Integer(0.into()))
+    }
+    /// Publish a first physical measurement atomically with its registration.
+    /// A reporter must never see an invented initial zero for an unknown value.
+    pub(crate) fn create_measured_gauge(&self, name: &Name, value: u64) -> Result<u64, Error> {
+        let _control = self.control();
+        self.register_value_locked(name, Kind::Gauge, true, false, Value::Integer(value.into()))?;
+        Ok(self.lock().entries[name]
+            .scalar
+            .as_ref()
+            .expect("new scalar")
+            .generation)
+    }
+    pub(crate) fn update_measured_gauge(
+        &self,
+        name: &Name,
+        generation: u64,
+        value: u64,
+    ) -> Result<(), Error> {
+        let mut state = self.lock();
+        state.open()?;
+        let entry = state.entries.get(name).ok_or(Error::NotFound)?;
+        if entry
+            .scalar
+            .as_ref()
+            .is_none_or(|s| s.generation != generation)
+        {
+            return Err(Error::Stale);
+        }
+        self.update_locked(&mut state, name, &Value::Integer(value.into()))
+    }
+    fn register_value_locked(
+        &self,
+        name: &Name,
+        kind: Kind,
+        enabled: bool,
+        ensure: bool,
+        value: Value,
+    ) -> Result<(), Error> {
         let bytes = 256usize
             .saturating_add(self.scalar_name(name)?.saturating_mul(2))
-            .saturating_add(Value::Integer(0.into()).bytes(self.limits.report)?);
+            .saturating_add(value.bytes(self.limits.report)?);
         let now = self.timestamp();
         let mut s = self.lock();
         s.open()?;
@@ -259,8 +299,9 @@ impl Store {
                 },
                 scalar: Some(Scalar {
                     kind,
-                    value: Value::Integer(0.into()),
+                    value,
                     timestamp: now,
+                    generation: version,
                 }),
                 version,
                 bytes,

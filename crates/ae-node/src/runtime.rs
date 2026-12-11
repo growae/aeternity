@@ -514,6 +514,9 @@ impl Handle {
     pub fn metrics(&self) -> Option<observe::statsd::Client> {
         self.metrics.as_ref().map(|m| m.client.clone())
     }
+    pub fn process_metrics(&self) -> Option<observe::process::Client> {
+        self.metrics.as_ref().and_then(|m| m.process.clone())
+    }
     pub fn development_emitter(&self) -> Option<crate::dev_mode::Handle> {
         self.information.development.clone()
     }

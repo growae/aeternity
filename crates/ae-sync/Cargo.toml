@@ -6,6 +6,7 @@ rust-version.workspace = true
 publish.workspace = true
 
 [dependencies]
+ae-cpu-host.workspace = true
 ae-jobs.workspace = true
 ae-worker-heap.workspace = true
 ae-trie.workspace = true

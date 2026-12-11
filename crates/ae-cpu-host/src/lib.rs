@@ -13,6 +13,7 @@ mod linux;
 mod linux_os;
 
 pub const MAX_CPUS: usize = 256;
+pub mod process;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Limit(usize);

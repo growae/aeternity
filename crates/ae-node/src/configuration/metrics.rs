@@ -100,6 +100,7 @@ impl Metrics {
         for entry in observe::registry::predefined::entries()
             .into_iter()
             .chain(crate::http::jobs::metrics::entries())
+            .chain(observe::process::entries())
         {
             setup.entries.retain(|old| old.name != entry.name);
             setup.entries.push(entry);

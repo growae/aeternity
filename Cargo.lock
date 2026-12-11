@@ -318,6 +318,7 @@ dependencies = [
  "ae-chain",
  "ae-codec",
  "ae-consensus",
+ "ae-cpu-host",
  "ae-crypto",
  "ae-execution",
  "ae-hyperchain",

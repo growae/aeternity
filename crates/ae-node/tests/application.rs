@@ -645,6 +645,8 @@ mod chain_metrics;
 mod operator_metrics;
 #[path = "application/pool_metrics.rs"]
 mod pool_metrics;
+#[path = "application/process_metrics.rs"]
+mod process_metrics;
 
 #[path = "application/discovery_configuration.rs"]
 mod discovery_configuration;
