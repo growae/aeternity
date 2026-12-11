@@ -21,7 +21,7 @@ fn setup(options: PoolProbeOptions) -> Store {
 }
 fn client(store: &Store) -> pool::worker::Client {
     store.lock().entries[&predefined::name("tx_pool")]
-        .pool_probe
+        .sampled_probe
         .as_ref()
         .unwrap()
         .client()

@@ -9,6 +9,7 @@ use std::{
 };
 use tokio::{sync::watch, time::Instant};
 
+pub mod chain_probe;
 mod feed;
 mod file;
 mod gc;

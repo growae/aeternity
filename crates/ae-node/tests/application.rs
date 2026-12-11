@@ -639,6 +639,8 @@ mod cpu_selection;
 #[path = "application/sync_listener.rs"]
 mod sync_listener;
 
+#[path = "application/chain_metrics.rs"]
+mod chain_metrics;
 #[path = "application/operator_metrics.rs"]
 mod operator_metrics;
 #[path = "application/pool_metrics.rs"]

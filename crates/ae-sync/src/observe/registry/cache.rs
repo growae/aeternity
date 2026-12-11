@@ -62,7 +62,7 @@ impl Store {
         let pool_owners: Vec<_> = s
             .entries
             .values_mut()
-            .filter_map(|e| e.pool_probe.as_mut()?.owner.take())
+            .filter_map(|e| e.sampled_probe.as_mut()?.owner.take())
             .collect();
         for owner in &pool_owners {
             owner.client().shutdown();
@@ -91,7 +91,7 @@ impl Store {
         if !entry.metric.entry.enabled {
             return Err(Error::Disabled);
         }
-        if entry.scalar.is_none() && entry.histogram.is_none() && entry.pool_probe.is_none() {
+        if entry.scalar.is_none() && entry.histogram.is_none() && entry.sampled_probe.is_none() {
             return Err(Error::SampledEntry);
         }
         entry.read_epoch = entry.read_epoch.checked_add(1).ok_or(Error::Sequence)?;
@@ -308,9 +308,10 @@ impl Store {
         time: Time,
     ) -> Result<Sample, StoreError> {
         let stored = s.entries.get(name).ok_or(StoreError::NotFound)?;
-        if stored.pool_probe.is_some() {
-            let Reading::Values(values) =
-                self.pool_read(s, name, points, time).map_err(as_reporter)?
+        if stored.sampled_probe.is_some() {
+            let Reading::Values(values) = self
+                .sampled_read(s, name, points, time)
+                .map_err(as_reporter)?
             else {
                 return Err(StoreError::InvalidDatapoint);
             };

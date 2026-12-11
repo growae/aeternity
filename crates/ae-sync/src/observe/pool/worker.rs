@@ -49,7 +49,7 @@ struct State {
     queue: VecDeque<Work>,
     info: Info,
 }
-type Source = Arc<dyn Fn() -> Result<BigInt, Error> + Send + Sync>;
+pub(in crate::observe) type Source = Arc<dyn Fn() -> Result<BigInt, Error> + Send + Sync>;
 /// The metric is installed before application workers exist. Every callback
 /// resolves the current binding; activation does not replace the probe owner.
 #[derive(Clone, Default)]
@@ -191,8 +191,16 @@ impl Owner {
         options: Options,
         limits: reporter::Limits,
     ) -> Result<Self, Error> {
+        Self::with_datapoint("pending_txs", source, options, limits)
+    }
+    pub(in crate::observe) fn with_datapoint(
+        datapoint: &'static str,
+        source: Source,
+        options: Options,
+        limits: reporter::Limits,
+    ) -> Result<Self, Error> {
         limits.validate().map_err(|_| Error::Limit)?;
-        let probe = Probe::new(&options.datapoints, limits.report)?;
+        let probe = Probe::for_datapoint(datapoint, &options.datapoints, limits.report)?;
         let request = 128usize
             .saturating_add(points_bytes(&options.datapoints, limits.report)?)
             .saturating_add(limits.report.bytes);

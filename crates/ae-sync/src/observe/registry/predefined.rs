@@ -160,8 +160,24 @@ impl Feed {
         self.health.record(self.store.update(&name(suffix), &value));
     }
     fn interval(&self, mining: bool) {
-        let mut times = self.times.lock().unwrap_or_else(|e| e.into_inner());
         let now = self.clock.now().unix_microseconds;
+        let event = if mining {
+            crate::observe::chain_probe::Event::BlockCreated
+        } else {
+            crate::observe::chain_probe::Event::TopChanged
+        };
+        match self.store.chain_event(
+            event,
+            crate::observe::chain_probe::Timestamp::from_microseconds(now),
+        ) {
+            Ok(true) => return,
+            Err(error) => {
+                self.health.record(Err(error));
+                return;
+            }
+            Ok(false) => (),
+        }
+        let mut times = self.times.lock().unwrap_or_else(|e| e.into_inner());
         let previous = if mining {
             &mut times.mining
         } else {

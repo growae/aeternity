@@ -80,7 +80,7 @@ impl Owner {
     pub fn prepare(
         settings: statsd::Settings,
         prefix: String,
-        instrumentation: &ae_chain::instrumentation::Publisher,
+        database: &Arc<ae_storage::Database>,
     ) -> Result<Self, observe::Error> {
         let pipeline = settings.pipeline.clone();
         let budget = observe::supervision::Budget::default();
@@ -106,8 +106,12 @@ impl Owner {
             store
                 .install_pool_probe(&registry::PoolProbeOptions::default())
                 .map_err(observe::Error::Registry)?;
+            store
+                .install_chain_probe(database, &registry::ChainProbeOptions::default())
+                .map_err(observe::Error::Registry)?;
             crate::http::jobs::metrics::install(&store);
-            let binding = instrumentation
+            let binding = database
+                .instrumentation()
                 .bind(feed.clone())
                 .map_err(|_| observe::Error::Configuration)?;
             let reporter =

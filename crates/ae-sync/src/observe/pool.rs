@@ -52,6 +52,7 @@ pub struct Sample {
     sequence: u64,
     points: Vec<Part>,
     limits: report::Limits,
+    datapoint: &'static str,
 }
 impl Sample {
     pub fn sequence(&self) -> u64 {
@@ -66,7 +67,7 @@ impl Sample {
         // Duplicate pending_txs entries perform independent reads, then retain
         // their original datapoint order in the result.
         for point in self.points.iter().rev() {
-            if *point == Part::atom("pending_txs") {
+            if *point == Part::atom(self.datapoint) {
                 let value = source()?;
                 if value.bits() > self.limits.integer_bits {
                     return Err(Error::Limit);
@@ -92,9 +93,17 @@ pub struct Probe {
     data: Option<Data>,
     latest: Option<u64>,
     sequence: u64,
+    datapoint: &'static str,
 }
 impl Probe {
     pub fn new(datapoints: &[Part], limits: report::Limits) -> Result<Self, Error> {
+        Self::for_datapoint("pending_txs", datapoints, limits)
+    }
+    pub(in crate::observe) fn for_datapoint(
+        datapoint: &'static str,
+        datapoints: &[Part],
+        limits: report::Limits,
+    ) -> Result<Self, Error> {
         limits.validate().map_err(|_| Error::Limit)?;
         let bytes = points_bytes(datapoints, limits)?;
         if bytes.saturating_add(32) > limits.bytes {
@@ -107,6 +116,7 @@ impl Probe {
             data: Some(vec![]),
             latest: None,
             sequence: 0,
+            datapoint,
         })
     }
     pub fn default_points() -> Vec<Part> {
@@ -143,6 +153,7 @@ impl Probe {
             sequence,
             points: self.datapoints.clone(),
             limits: self.limits,
+            datapoint: self.datapoint,
         };
         self.sequence = sequence;
         self.latest = Some(sequence);
@@ -195,6 +206,7 @@ impl Probe {
                 sequence: 0,
                 points: self.datapoints.clone(),
                 limits: self.limits,
+                datapoint: self.datapoint,
             }
             .collect(source)?;
             if data_bytes(&data, self.limits)?
@@ -218,5 +230,7 @@ impl Probe {
     }
 }
 
+#[cfg(test)]
+mod chain_tests;
 #[cfg(test)]
 mod tests;

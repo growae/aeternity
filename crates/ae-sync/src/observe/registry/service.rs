@@ -328,6 +328,22 @@ impl Client {
         self.open()?;
         self.parent.store.bind_pool_probe(admission)
     }
+    pub fn sample_chain_probe(&self) -> Result<u64, Error> {
+        self.open()?;
+        self.parent.store.sample_chain_probe()
+    }
+    pub fn chain_probe_info(&self) -> Result<Option<super::super::pool::worker::Info>, Error> {
+        self.open()?;
+        self.parent.store.chain_probe_info()
+    }
+    pub fn chain_probe_options(&self) -> Result<ChainProbeOptions, Error> {
+        self.open()?;
+        self.parent.store.chain_probe_options()
+    }
+    pub fn set_chain_probe(&self, settings: ChainProbeSettings) -> Result<(), Error> {
+        self.open()?;
+        self.parent.store.set_chain_probe(settings)
+    }
     pub fn sample_pool_probe(&self) -> Result<u64, Error> {
         self.open()?;
         self.parent.store.sample_pool_probe()

@@ -131,6 +131,7 @@ fn original_probe_callbacks_match_all_captured_state_transitions() {
                             sequence: 0,
                             points: vec![],
                             limits: Default::default(),
+                            datapoint: "pending_txs",
                         };
                         assert!(
                             !probe
