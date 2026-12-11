@@ -12,6 +12,9 @@ use std::{borrow::Cow, collections::BTreeMap, sync::LazyLock};
 static FIXTURE: LazyLock<J> = LazyLock::new(|| {
     serde_json::from_str(include_str!("fixtures/erlang_sophia_json.json")).unwrap()
 });
+static RAW_MAPS: LazyLock<J> = LazyLock::new(|| {
+    serde_json::from_str(include_str!("fixtures/erlang_raw_map_terms.json")).unwrap()
+});
 fn term(v: &J, reverse_maps: bool) -> Term<'static> {
     if let Some(v) = v.get("integer") {
         return Term::Integer(Cow::Owned(v.as_str().unwrap().parse().unwrap()));
@@ -118,7 +121,10 @@ fn result(v: Result<Term<'_>, Failure<'_>>) -> J {
     }
 }
 fn profile() -> Profile {
-    let p = &FIXTURE["ordering_profile"];
+    profile_for(&FIXTURE)
+}
+fn profile_for(fixture: &J) -> Profile {
+    let p = &fixture["ordering_profile"];
     assert_eq!(p["word_size"], 64);
     let atoms: BTreeMap<_, _> = p["atoms"]
         .as_array()
@@ -142,6 +148,149 @@ fn profile() -> Profile {
         .collect();
     assert_eq!(profiles.len(), 1);
     profiles.pop().unwrap()
+}
+#[test]
+fn raw_float_bitstring_and_cons_keys_match_original_hashes_and_exact_order() {
+    let p = profile_for(&RAW_MAPS);
+    let rows = RAW_MAPS["terms"].as_array().unwrap();
+    assert_eq!(rows.len(), 45);
+    let terms: Vec<_> = rows.iter().map(|r| term(&r["term"], true)).collect();
+    for (i, a) in terms.iter().enumerate() {
+        assert_eq!(
+            u64::from(p.hash(a, Limits::default()).unwrap()),
+            rows[i]["hash"].as_u64().unwrap(),
+            "term {i}: {a:?}"
+        );
+        for (j, b) in terms.iter().enumerate() {
+            let cmp = RAW_MAPS["comparisons"][i][j].as_i64().unwrap();
+            let actual = p.indices(&[a, b], Traversal::TermSorted, Limits::default());
+            if cmp == 0 {
+                assert_eq!(
+                    actual.unwrap_err(),
+                    Error::InvalidMapKey,
+                    "equal pair {i}/{j}"
+                );
+            } else {
+                assert_eq!(
+                    actual.unwrap().0,
+                    if cmp < 0 { vec![0, 1] } else { vec![1, 0] },
+                    "pair {i}/{j}"
+                );
+            }
+        }
+    }
+    let rows = RAW_MAPS["map_observations"].as_array().unwrap();
+    assert_eq!(rows.len(), 55);
+    for row in rows {
+        let keys: Vec<_> = row["sorted"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|v| term(v, true))
+            .collect();
+        for (key, hash) in keys.iter().zip(row["hashes"].as_array().unwrap()) {
+            assert_eq!(
+                u64::from(p.hash(key, Limits::default()).unwrap()),
+                hash.as_u64().unwrap(),
+                "{} {key:?}",
+                row["id"]
+            );
+        }
+        let refs: Vec<_> = keys.iter().rev().collect();
+        for (mode, field) in [
+            (Traversal::TermSorted, "sorted"),
+            (Traversal::ToList, "to_list"),
+            (Traversal::Fold, "fold"),
+        ] {
+            let indices = p.indices(&refs, mode, Limits::default()).unwrap().0;
+            let actual: Vec<_> = indices.iter().map(|&i| encoded(refs[i])).collect();
+            let expected: Vec<_> = row[field]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|v| encoded(&term(v, false)))
+                .collect();
+            assert_eq!(actual, expected, "{} {mode:?}", row["id"]);
+        }
+    }
+}
+#[test]
+fn raw_map_keys_preserve_original_sophia_validation_errors() {
+    let p = profile_for(&RAW_MAPS);
+    let rows = RAW_MAPS["cases"].as_array().unwrap();
+    assert_eq!(rows.len(), 55);
+    for row in rows {
+        for reverse in [false, true] {
+            let t = term(&row["type"], reverse);
+            let v = term(&row["input"], reverse);
+            assert_eq!(
+                result(sophia_json::prepare_for_json(&t, &v, &p, Limits::default())),
+                expected(&row["result"]),
+                "{} reverse={reverse}",
+                row["id"]
+            );
+        }
+    }
+}
+#[test]
+fn raw_cons_normalization_and_ordering_limits_preserve_input() {
+    let p = profile_for(&RAW_MAPS);
+    let int = |n: i64| Term::Integer(Cow::Owned(n.into()));
+    let tail = Term::Atom(Cow::Borrowed("tail"));
+    let forms = [
+        (
+            Term::Improper(vec![int(1)], Box::new(Term::List(vec![int(2)]))),
+            Term::List(vec![int(1), int(2)]),
+        ),
+        (Term::Improper(vec![], Box::new(int(1))), int(1)),
+        (
+            Term::Improper(
+                vec![int(1)],
+                Box::new(Term::Improper(vec![int(2)], Box::new(tail.clone()))),
+            ),
+            Term::Improper(vec![int(1), int(2)], Box::new(tail)),
+        ),
+    ];
+    for (a, b) in &forms {
+        assert_eq!(p.hash(a, Limits::default()), p.hash(b, Limits::default()));
+        assert_eq!(
+            p.indices(&[a, b], Traversal::TermSorted, Limits::default())
+                .unwrap_err(),
+            Error::InvalidMapKey
+        );
+    }
+    let keys: Vec<_> = RAW_MAPS["terms"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|r| term(&r["term"], true))
+        .collect();
+    let before = keys.clone();
+    for key in &keys {
+        for limits in [
+            Limits {
+                max_nodes: 0,
+                ..Limits::default()
+            },
+            Limits {
+                max_bytes: 0,
+                ..Limits::default()
+            },
+        ] {
+            // Payload-free terms can fit a zero-byte logical budget; every
+            // term consumes a node. Exercise byte limits on the new variants.
+            if limits.max_nodes == 0
+                || matches!(
+                    key,
+                    Term::FloatBits(_) | Term::Bitstring { .. } | Term::Improper(..)
+                )
+            {
+                assert_eq!(p.hash(key, limits), Err(Error::ResourceLimit));
+            }
+        }
+        assert!(p.hash(key, Limits::default()).is_ok());
+    }
+    assert_eq!(keys, before);
 }
 #[test]
 fn sophia_result_terms_and_native_validation_errors_match_original() {

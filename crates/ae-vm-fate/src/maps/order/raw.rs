@@ -86,6 +86,13 @@ impl Profile {
         budget.visit(depth)?;
         Ok(match value {
             diagnostic::Term::Integer(n) => super::integer(n, budget, bytes, depth)?,
+            diagnostic::Term::FloatBits(bits) => {
+                if !f64::from_bits(*bits).is_finite() {
+                    return Err(Error::InvalidValue);
+                }
+                bytes_used(8, budget, bytes)?;
+                Term::Float(*bits)
+            }
             diagnostic::Term::Atom(name) => {
                 bytes_used(name.len(), budget, bytes)?;
                 Term::RawAtom(name, self.atoms.get(name.as_ref()).copied())
@@ -93,6 +100,46 @@ impl Profile {
             diagnostic::Term::Binary(b) => {
                 bytes_used(b.len(), budget, bytes)?;
                 Term::Binary(b)
+            }
+            diagnostic::Term::Bitstring {
+                bytes: b,
+                tail_bits,
+            } => {
+                if !(1..=7).contains(tail_bits)
+                    || b.is_empty()
+                    || b[b.len() - 1] & ((1 << (8 - tail_bits)) - 1) != 0
+                {
+                    return Err(Error::InvalidValue);
+                }
+                bytes_used(b.len(), budget, bytes)?;
+                Term::Bitstring(b, *tail_bits)
+            }
+            diagnostic::Term::Improper(v, tail) => {
+                reserve(v.len(), budget, bytes)?;
+                let mut children = v
+                    .iter()
+                    .map(|t| self.term(t, budget, bytes, depth + 1))
+                    .collect::<Result<Vec<_>, _>>()?;
+                let tail = self.term(tail, budget, bytes, depth + 1)?;
+                if children.is_empty() {
+                    return Ok(tail);
+                }
+                match tail {
+                    Term::List(v) => {
+                        reserve(v.len(), budget, bytes)?;
+                        children.extend(v);
+                        Term::List(children)
+                    }
+                    Term::Improper(v, tail) => {
+                        reserve(v.len(), budget, bytes)?;
+                        children.extend(v);
+                        Term::Improper(children, tail)
+                    }
+                    tail => {
+                        reserve(1, budget, bytes)?;
+                        Term::Improper(children, Box::new(tail))
+                    }
+                }
             }
             diagnostic::Term::Tuple(v) | diagnostic::Term::List(v) => {
                 reserve(v.len(), budget, bytes)?;
@@ -136,9 +183,6 @@ impl Profile {
                         .collect(),
                 )
             }
-            // These are not Sophia map-key values. Keep inability to order
-            // them distinct from an original contract/type rejection.
-            _ => return Err(Error::UnorderedValue),
         })
     }
 }

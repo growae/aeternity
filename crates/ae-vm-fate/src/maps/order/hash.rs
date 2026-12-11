@@ -151,6 +151,20 @@ fn walk(
             hash,
             ((index.ok_or(Error::InvalidOrderProfile)? as u64) << 6) | 11,
         ),
+        Term::Float(bits) => {
+            let bits = if f64::from_bits(*bits) == 0.0 {
+                0
+            } else {
+                *bits
+            };
+            mix(
+                profile,
+                hash,
+                bits as u32,
+                (bits >> 32) as u32,
+                constant(12),
+            );
+        }
         Term::Binary(bytes) => {
             if bytes.len() > u32::MAX as usize {
                 return Err(Error::ResourceLimit);
@@ -161,6 +175,22 @@ fn walk(
             } else {
                 binary(bytes, con)
             };
+        }
+        Term::Bitstring(bytes, bits) => {
+            let (last, full) = bytes.split_last().ok_or(Error::InvalidValue)?;
+            if full.len() > u32::MAX as usize {
+                return Err(Error::ResourceLimit);
+            }
+            // Unlike an empty binary, a partial byte hashes an empty full-byte
+            // block before the final bit count and right-aligned bit value.
+            *hash = binary(full, hash.wrapping_add(constant(13)));
+            mix(
+                profile,
+                hash,
+                u32::from(*bits),
+                u32::from(last >> (8 - bits)),
+                constant(15),
+            );
         }
         Term::Tuple(vs) => {
             mix(profile, hash, vs.len() as u32, 0, constant(9));
@@ -181,6 +211,16 @@ fn walk(
                     depth + 1,
                 )?;
             }
+        }
+        Term::Improper(vs, tail) => {
+            list(
+                profile,
+                &vs.iter().collect::<Vec<_>>(),
+                Some(tail),
+                hash,
+                budget,
+                depth + 1,
+            )?;
         }
         Term::Map(rows) => {
             mix(profile, hash, rows.len() as u32, 0, constant(16));
@@ -272,6 +312,9 @@ fn hamt(
             if let Term::List(tail) = v {
                 let cells: Vec<_> = std::iter::once(k).chain(tail).collect();
                 list(profile, &cells, None, hash, budget, depth + 1)?;
+            } else if let Term::Improper(heads, tail) = v {
+                let cells: Vec<_> = std::iter::once(k).chain(heads).collect();
+                list(profile, &cells, Some(tail), hash, budget, depth + 1)?;
             } else {
                 list(profile, &[k], Some(v), hash, budget, depth + 1)?;
             }

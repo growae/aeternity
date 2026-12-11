@@ -246,23 +246,28 @@ pub(crate) fn compare_counted(
 #[derive(Debug)]
 enum Term<'a> {
     Integer(Cow<'a, BigInt>),
+    Float(u64),
     Atom(Atom),
     RawAtom(&'a str, Option<u32>),
     Binary(&'a [u8]),
+    Bitstring(&'a [u8], u8),
     Tuple(Vec<Term<'a>>),
     List(Vec<Term<'a>>),
+    Improper(Vec<Term<'a>>, Box<Term<'a>>),
     Map(Vec<(Term<'a>, Term<'a>)>),
 }
 impl Term<'_> {
     fn rank(&self) -> u8 {
         match self {
             Self::Integer(_) => 0,
-            Self::Atom(_) | Self::RawAtom(..) => 1,
-            Self::Tuple(_) => 2,
-            Self::Map(_) => 3,
-            Self::List(v) if v.is_empty() => 4,
-            Self::List(_) => 5,
-            Self::Binary(_) => 6,
+            // Exact map-key comparison groups integers before floats.
+            Self::Float(_) => 1,
+            Self::Atom(_) | Self::RawAtom(..) => 2,
+            Self::Tuple(_) => 3,
+            Self::Map(_) => 4,
+            Self::List(v) if v.is_empty() => 5,
+            Self::List(_) | Self::Improper(..) => 6,
+            Self::Binary(_) | Self::Bitstring(..) => 7,
         }
     }
 }
@@ -279,11 +284,19 @@ fn compare_terms(
     }
     Ok(match (a, b) {
         (Term::Integer(a), Term::Integer(b)) => a.cmp(b),
+        (Term::Float(a), Term::Float(b)) => f64::from_bits(*a)
+            .partial_cmp(&f64::from_bits(*b))
+            .ok_or(Error::InvalidValue)?,
         (Term::Atom(a), Term::Atom(b)) => a.name().cmp(b.name()),
         (Term::RawAtom(a, _), Term::RawAtom(b, _)) => a.cmp(b),
         (Term::Atom(a), Term::RawAtom(b, _)) => a.name().cmp(b),
         (Term::RawAtom(a, _), Term::Atom(b)) => a.cmp(&b.name()),
         (Term::Binary(a), Term::Binary(b)) => a.cmp(b),
+        (Term::Binary(a), Term::Bitstring(b, bits)) => a.cmp(b).then(8u8.cmp(bits)),
+        (Term::Bitstring(a, bits), Term::Binary(b)) => a.cmp(b).then(bits.cmp(&8)),
+        (Term::Bitstring(a, a_bits), Term::Bitstring(b, b_bits)) => {
+            a.cmp(b).then(a_bits.cmp(b_bits))
+        }
         (Term::Tuple(a), Term::Tuple(b)) => {
             let n = a.len().cmp(&b.len());
             if n != Ordering::Equal {
@@ -293,6 +306,15 @@ fn compare_terms(
             }
         }
         (Term::List(a), Term::List(b)) => compare_slice(a, b, budget, depth + 1)?,
+        (Term::List(a), Term::Improper(b, tail)) => {
+            compare_cons(a, None, b, Some(tail), budget, depth + 1)?
+        }
+        (Term::Improper(a, tail), Term::List(b)) => {
+            compare_cons(a, Some(tail), b, None, budget, depth + 1)?
+        }
+        (Term::Improper(a, at), Term::Improper(b, bt)) => {
+            compare_cons(a, Some(at), b, Some(bt), budget, depth + 1)?
+        }
         (Term::Map(a), Term::Map(b)) => {
             let n = a.len().cmp(&b.len());
             if n != Ordering::Equal {
@@ -313,6 +335,29 @@ fn compare_terms(
             Ordering::Equal
         }
         _ => unreachable!(),
+    })
+}
+fn compare_cons(
+    a: &[Term<'_>],
+    at: Option<&Term<'_>>,
+    b: &[Term<'_>],
+    bt: Option<&Term<'_>>,
+    budget: &mut Budget,
+    depth: usize,
+) -> Result<Ordering, Error> {
+    for (a, b) in a.iter().zip(b) {
+        let c = compare_terms(a, b, budget, depth)?;
+        if c != Ordering::Equal {
+            return Ok(c);
+        }
+    }
+    // Raw cons chains are normalized on input: a terminal tail is never a
+    // nonempty list. Remaining cells therefore compare by their list rank.
+    let nil = Term::List(Vec::new());
+    Ok(match a.len().cmp(&b.len()) {
+        Ordering::Less => at.unwrap_or(&nil).rank().cmp(&6),
+        Ordering::Greater => 6.cmp(&bt.unwrap_or(&nil).rank()),
+        Ordering::Equal => compare_terms(at.unwrap_or(&nil), bt.unwrap_or(&nil), budget, depth)?,
     })
 }
 fn compare_slice(
