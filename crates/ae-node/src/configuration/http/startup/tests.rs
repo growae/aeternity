@@ -136,3 +136,81 @@ fn configured_http_service_budgets_do_not_reinterpret_native_protocol_settings()
     large.cors.max_age = num_bigint::BigInt::from(1) << 4097;
     assert!(large.configs(&Limits::default()).is_err());
 }
+
+#[test]
+fn configured_cors_preserves_257_bounded_origins_on_all_http_targets() {
+    let domains: Vec<String> = (0..257).map(|i| format!("https://d{i}.test")).collect();
+    let configured = |domains: &[String]| {
+        let configuration = Configuration::from_value(json!({"http":{"cors":{
+            "allow_domains":domains,
+            "allow_methods":["GET","POST"],
+            "allow_headers":["x-one","x-two"],
+            "max_age":-1
+        }}}))
+        .unwrap();
+        let context = Context::new(Directories {
+            home: "/release".into(),
+            data: "data".into(),
+            log: "log".into(),
+        })
+        .unwrap();
+        Startup::resolve(&configuration.resolve(&context).unwrap()).unwrap()
+    };
+    let startup = configured(&domains);
+    assert_eq!(startup.cors.domains, domains);
+    let configs = startup.configs(&Limits::default()).unwrap();
+    assert_eq!(configs.len(), 4);
+    for (config, target) in configs.iter().zip([
+        Target::External,
+        Target::Internal,
+        Target::Rosetta,
+        Target::RosettaOffline,
+    ]) {
+        assert_eq!(config.target, target);
+        assert_eq!(config.cors.domains, domains);
+        for index in [0, 128, 256] {
+            let origin = &domains[index];
+            let request = BTreeMap::from([
+                ("origin".into(), origin.clone()),
+                (
+                    "access-control-request-headers".into(),
+                    "x-requested".into(),
+                ),
+            ]);
+            let mut response = BTreeMap::new();
+            config.cors.apply(&request, &mut response);
+            assert_eq!(response["access-control-allow-origin"], *origin);
+            assert_eq!(response["access-control-allow-methods"], "GET, POST");
+            assert_eq!(response["access-control-allow-headers"], "x-onex-two");
+            assert_eq!(response["access-control-max-age"], "-1");
+            assert_eq!(response["access-control-allow-credentials"], "true");
+            assert_eq!(
+                response["access-control-expose-headers"],
+                "retry-after, x-ae-height"
+            );
+        }
+        let mut response = BTreeMap::new();
+        config.cors.apply(
+            &BTreeMap::from([("origin".into(), "https://unlisted.test".into())]),
+            &mut response,
+        );
+        assert!(response.is_empty(), "unlisted origin remains unlisted");
+        config.cors.apply(&BTreeMap::new(), &mut response);
+        assert!(response.is_empty(), "absent Origin remains unstamped");
+    }
+    let mut wildcard_domains = domains.clone();
+    wildcard_domains.extend([domains[0].clone(), "*".into()]);
+    let wildcard = configured(&wildcard_domains);
+    assert_eq!(wildcard.cors.domains, wildcard_domains);
+    for config in wildcard.configs(&Limits::default()).unwrap() {
+        let mut response = BTreeMap::new();
+        config.cors.apply(
+            &BTreeMap::from([("origin".into(), "https://unlisted.test".into())]),
+            &mut response,
+        );
+        assert_eq!(
+            response["access-control-allow-origin"],
+            "https://unlisted.test"
+        );
+    }
+}

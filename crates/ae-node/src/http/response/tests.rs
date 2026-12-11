@@ -65,3 +65,38 @@ fn original_recursive_integer_conversion_preserves_floats_booleans_and_null() {
         assert_eq!(value, row["output"]);
     }
 }
+
+#[test]
+fn cors_budget_keeps_the_byte_boundary_and_charges_empty_domain_entries() {
+    let mut cors = Cors::default();
+    let fixed = cors.methods.len() + cors.max_age.to_string().len();
+    cors.domains = vec!["x".repeat((16 << 10) - fixed)];
+    assert!(
+        cors.valid(),
+        "the existing exact byte boundary remains usable"
+    );
+    cors.domains[0].push('x');
+    assert!(
+        !cors.valid(),
+        "one additional byte still exceeds the budget"
+    );
+
+    cors.domains = vec![String::new(); 257];
+    assert!(cors.valid(), "empty origins consume bounded list work");
+    let input = Headers::from([("origin".into(), String::new())]);
+    let mut output = Headers::new();
+    cors.apply(&input, &mut output);
+    assert_eq!(output["access-control-allow-origin"], "");
+    cors.domains = vec![String::new(); 16 << 10];
+    assert!(!cors.valid(), "empty entries cannot bypass the work budget");
+
+    cors.domains = vec!["*".into()];
+    cors.headers = Some("x".repeat(16 << 10));
+    assert!(
+        !cors.valid(),
+        "configured headers share the original byte limit"
+    );
+    cors.headers = None;
+    cors.max_age = num_bigint::BigInt::from(1) << 4097;
+    assert!(!cors.valid(), "the existing integer bound is unchanged");
+}

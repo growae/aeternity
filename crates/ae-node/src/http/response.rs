@@ -35,14 +35,16 @@ impl Cors {
             .iter()
             .chain(std::iter::once(&self.methods))
             .chain(self.headers.iter());
-        let mut size = 0usize;
+        // Use the same byte budget for all configured origins. Charge empty
+        // entries too, so a list of empty values still bounds traversal work.
+        let mut size = self.max_age.to_string().len();
         for value in values {
-            if !value.bytes().all(|b| b == b'\t' || (32..127).contains(&b)) {
+            size = size.saturating_add(value.len().max(1));
+            if size > 16 << 10 || !value.bytes().all(|b| b == b'\t' || (32..127).contains(&b)) {
                 return false;
             }
-            size = size.saturating_add(value.len());
         }
-        self.domains.len() <= 256 && size + self.max_age.to_string().len() <= 16 << 10
+        true
     }
     pub(crate) fn apply(&self, request: &Headers, response: &mut Headers) {
         let Some(origin) = request.get("origin") else {
