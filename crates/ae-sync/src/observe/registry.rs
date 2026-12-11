@@ -14,6 +14,7 @@ mod native_histogram;
 mod pool_probe;
 pub mod predefined;
 pub mod queues;
+pub mod runtime_probe;
 mod sampled_probe;
 mod scalar;
 mod service;
@@ -22,6 +23,7 @@ pub use cache::CacheInfo;
 pub use chain_probe::{ChainProbeOptions, ChainProbeSettings};
 pub use native_histogram::{HistogramOptions, HistogramSettings};
 pub use pool_probe::{PoolProbeOptions, PoolProbeSettings};
+pub use runtime_probe::{RuntimeProbeOptions, RuntimeProbeSettings};
 use scalar::Scalar;
 pub use scalar::{Alias, Error, Info, Kind, Reading, Value};
 pub use service::{Client, Manager, ManagerInfo, Owner, ServiceInfo, Ticket};
@@ -40,6 +42,7 @@ struct Stored {
     scalar: Option<Scalar>,
     histogram: Option<native_histogram::Registered>,
     sampled_probe: Option<sampled_probe::Registered>,
+    runtime_probe: Option<runtime_probe::Registered>,
     read_epoch: u64,
     version: u64,
     bytes: usize,
@@ -61,6 +64,7 @@ struct State {
     closed: bool,
     chain_events_owned: bool,
     pool_probe_owned: bool,
+    runtime_probe_owned: bool,
 }
 // Stable value storage is independent of connection, logger and reporter
 // generations. Publishing a coherent observer snapshot never reports it early.
@@ -119,6 +123,7 @@ impl Store {
                 closed: false,
                 chain_events_owned: false,
                 pool_probe_owned: false,
+                runtime_probe_owned: false,
             }),
             limits,
             clock,
@@ -200,7 +205,7 @@ impl Store {
             }
             if s.entries
                 .get(&m.entry.name)
-                .is_some_and(|entry| entry.sampled_probe.is_some())
+                .is_some_and(|entry| entry.sampled_probe.is_some() || entry.runtime_probe.is_some())
             {
                 return Err(StoreError::Configuration);
             }
@@ -295,6 +300,7 @@ impl Store {
                     scalar: None,
                     histogram: None,
                     sampled_probe: None,
+                    runtime_probe: None,
                     read_epoch: 0,
                     cache_ms: 0,
                     version,
@@ -415,6 +421,33 @@ impl Source for Store {
             return Ok(true);
         };
         self.limits.points(points)?;
+        if s.entries
+            .get(name)
+            .is_some_and(|e| e.runtime_probe.is_some())
+        {
+            drop(s);
+            let info = self.runtime_info(name).map_err(as_reporter)?;
+            if !info.entry.enabled {
+                return Ok(false);
+            }
+            if *points == Points::default_points() {
+                return Ok(true);
+            }
+            let requested = match points {
+                Points::One(p) => std::slice::from_ref(p),
+                Points::Many(v) => v,
+            };
+            let mut available = info.datapoints.unwrap_or_default();
+            return Ok(!requested.is_empty()
+                && requested.iter().all(|p| {
+                    if let Some(i) = available.iter().position(|a| a == p) {
+                        available.remove(i);
+                        true
+                    } else {
+                        false
+                    }
+                }));
+        }
         Ok(s.entries.get(name).is_some_and(|m| {
             m.metric.entry.enabled
                 && if m.scalar.is_some() || m.histogram.is_some() || m.sampled_probe.is_some() {
@@ -493,7 +526,8 @@ impl Source for Store {
             if !entry.metric.entry.enabled {
                 continue;
             }
-            let sample = if entry.histogram.is_some() {
+            let runtime = entry.runtime_probe.is_some();
+            let sample = if entry.histogram.is_some() || runtime {
                 None
             } else {
                 match self.sample_locked(&mut s, &name, points, time) {
@@ -505,14 +539,18 @@ impl Source for Store {
                     Err(e) => return Err(e),
                 }
             };
-            plan.push((name, sample));
+            plan.push((name, sample, runtime));
         }
         drop(s);
         let mut result = Vec::with_capacity(plan.len());
-        for (name, sample) in plan {
+        for (name, sample, runtime) in plan {
             let sample = match sample {
                 Some(sample) => sample,
-                None => match self.histogram_read(&name, points, time) {
+                None => match if runtime {
+                    self.runtime_read(&name, points, time)
+                } else {
+                    self.histogram_read(&name, points, time)
+                } {
                     Ok(Reading::Values(values)) => {
                         let sample = Sample {
                             metric: name,

@@ -16,7 +16,7 @@ fn part(value: &Value) -> Part {
             s.as_array()
                 .unwrap()
                 .iter()
-                .map(|n| n.as_u64().unwrap() as u32)
+                .map(|n| Part::Integer(n.as_u64().unwrap().into()))
                 .collect(),
         )
     } else {
@@ -51,7 +51,10 @@ fn json_part(p: &Part) -> Value {
     match p {
         Part::Atom(a) => json!({"atom":a}),
         Part::Integer(n) => json!({"integer":n.to_string()}),
-        Part::List(s) => json!({"list":s}),
+        Part::List(s) => {
+            json!({"list":s.iter().map(|p|match p { Part::Integer(n)=>u32::try_from(n).unwrap(),_=>panic!("charlist fixture") }).collect::<Vec<_>>()})
+        }
+        Part::Tuple(s) => json!({"tuple":s.iter().map(json_part).collect::<Vec<_>>()}),
         Part::Binary(s) => json!({"binary":hex::encode(s)}),
     }
 }

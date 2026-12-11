@@ -3,28 +3,38 @@ use std::collections::{BTreeMap, BTreeSet};
 
 mod rules;
 mod state;
+mod term;
 mod worker;
 pub use worker::{Client, Info, Owner, Store, Ticket, Worker};
 pub type Destinations = Option<Vec<String>>;
 pub type Routes = Vec<Destinations>;
 pub use state::Engine;
 
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Part {
     Integer(BigInt),
     Atom(String),
-    List(Vec<u32>),
+    Tuple(Vec<Part>),
+    List(Vec<Part>),
     Binary(Vec<u8>),
 }
 impl Part {
     pub fn atom(value: impl Into<String>) -> Self {
         Self::Atom(value.into())
     }
+    pub fn text(value: &str) -> Self {
+        Self::List(
+            value
+                .chars()
+                .map(|c| Self::Integer(u32::from(c).into()))
+                .collect(),
+        )
+    }
     fn bytes(&self) -> usize {
         32 + match self {
             Self::Integer(n) => n.to_signed_bytes_be().len(),
             Self::Atom(s) => s.len(),
-            Self::List(s) => s.len().saturating_mul(4),
+            Self::List(s) | Self::Tuple(s) => s.iter().map(Self::bytes).sum(),
             Self::Binary(s) => s.len(),
         }
     }
@@ -105,19 +115,22 @@ impl Limits {
         }
         Ok(())
     }
-    fn name(self, name: &Name) -> Result<(), Error> {
-        if name.len() > self.parts
-            || name.iter().any(|p| match p {
-                Part::Atom(a) => a.chars().count() > 255,
-                Part::Integer(n) => n.bits() > self.text as u64 * 8,
-                Part::List(s) => s.len() > self.text,
-                Part::Binary(s) => s.len() > self.text,
-            })
-        {
-            Err(Error::Limit)
-        } else {
-            Ok(())
+    fn name(self, name: &[Part]) -> Result<(), Error> {
+        if name.len() > self.parts {
+            return Err(Error::Limit);
         }
+        let mut nodes = 0usize;
+        let mut bytes = 32usize;
+        for p in name {
+            bytes = bytes.saturating_add(
+                p.measure(0, &mut nodes, self.bytes, self.text as u64 * 8, self.text)
+                    .ok_or(Error::Limit)?,
+            );
+            if bytes > self.bytes {
+                return Err(Error::Limit);
+            }
+        }
+        Ok(())
     }
     fn rule(self, r: &Rule) -> Result<(), Error> {
         if [&r.name, &r.kind, &r.datapoints, &r.actions]

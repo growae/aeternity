@@ -4,7 +4,7 @@ fn atom(s: &str) -> Part {
     Part::atom(s)
 }
 fn text(s: &str) -> Part {
-    Part::List(s.chars().map(u32::from).collect())
+    Part::text(s)
 }
 fn base() -> Key {
     Key {
@@ -43,7 +43,7 @@ fn case(id: &str) -> Option<(Options, Key, Value, Extra)> {
         }
         "separator_in_part" => k.name = vec![atom("a.b"), Part::Binary(b"c:d".to_vec())],
         "unicode_binary" => k.name = vec![Part::Binary(vec![206, 187])],
-        "unicode_charlist" => k.name = vec![Part::List(vec![955])],
+        "unicode_charlist" => k.name = vec![Part::List(vec![Part::Integer(955.into())])],
         "unsupported_name" => return None,
         "large_integer" => v = Value::Integer(BigInt::from(1) << 256),
         "negative_integer" => v = Value::Integer((-42).into()),

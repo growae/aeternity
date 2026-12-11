@@ -135,7 +135,26 @@ pub struct Ticket<T> {
 }
 impl<T> Ticket<T> {
     pub fn blocking_wait(self) -> Result<T, Error> {
-        self.receiver.blocking_recv().unwrap_or(Err(Error::Closed))
+        struct WakeThread(std::thread::Thread);
+        impl std::task::Wake for WakeThread {
+            fn wake(self: Arc<Self>) {
+                self.0.unpark();
+            }
+            fn wake_by_ref(self: &Arc<Self>) {
+                self.0.unpark();
+            }
+        }
+        // Work runs on its own OS thread; registry callers may also be inside
+        // an async runtime, where oneshot::blocking_recv would panic.
+        let waker = std::task::Waker::from(Arc::new(WakeThread(std::thread::current())));
+        let mut context = Context::from_waker(&waker);
+        let mut ticket = Box::pin(self);
+        loop {
+            match ticket.as_mut().poll(&mut context) {
+                Poll::Ready(result) => return result,
+                Poll::Pending => std::thread::park(),
+            }
+        }
     }
 }
 impl<T> Future for Ticket<T> {

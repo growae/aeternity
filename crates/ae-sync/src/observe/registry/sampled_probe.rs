@@ -155,6 +155,7 @@ impl Store {
                 },
                 scalar: None,
                 histogram: None,
+                runtime_probe: None,
                 sampled_probe: Some(Registered {
                     kind,
                     intervals: Default::default(),
@@ -346,7 +347,8 @@ impl Store {
 
 impl State {
     pub(super) fn owned_probe(&self, name: &Name) -> bool {
-        (self.chain_events_owned && *name == Kind::Chain.name())
+        (self.runtime_probe_owned && *name == runtime_probe::name())
+            || (self.chain_events_owned && *name == Kind::Chain.name())
             || (self.pool_probe_owned && *name == Kind::Pool.name())
     }
 }

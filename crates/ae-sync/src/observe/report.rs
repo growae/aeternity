@@ -7,6 +7,7 @@ pub enum Error {
     Limit,
     InvalidNumber,
     InvalidIolist,
+    InvalidName,
     UnsupportedType,
     InvalidTag,
     InvalidExtra,
@@ -59,14 +60,8 @@ impl Limits {
         Ok(32 + s.len())
     }
     pub(super) fn part(self, p: &Part) -> Result<usize, Error> {
-        let n = match p {
-            Part::Integer(n) if n.bits() <= self.integer_bits => 32 + n.to_signed_bytes_le().len(),
-            Part::Integer(_) => return Err(Error::Limit),
-            Part::Atom(s) => self.atom(s)?,
-            Part::Binary(s) => 32usize.saturating_add(s.len()),
-            Part::List(s) => 32usize.saturating_add(s.len().saturating_mul(4)),
-        };
-        self.size(n)
+        p.measure(0, &mut 0, self.bytes, self.integer_bits, self.bytes)
+            .ok_or(Error::Limit)
     }
     fn size(self, n: usize) -> Result<usize, Error> {
         if n > self.bytes {
@@ -252,6 +247,11 @@ impl Options {
             name.push(self.prefix.clone());
         }
         name.extend(full_key);
+        // Native thing_to_list has no tuple clause: a tuple component fails
+        // before publishing the event. Tuples remain valid registry keys.
+        if name.iter().any(|p| matches!(p, Part::Tuple(_))) {
+            return Err(Error::InvalidName);
+        }
         let event = Event {
             key,
             name,
@@ -292,10 +292,9 @@ impl Event {
                     }
                 }
                 Part::List(s) => {
-                    for c in s {
-                        out.push(u8::try_from(*c).map_err(|_| Error::InvalidIolist)?);
-                    }
+                    append_iolist(s, &mut out)?;
                 }
+                Part::Tuple(_) => return Err(Error::InvalidIolist),
             }
             l.size(out.len())?;
         }
@@ -353,3 +352,16 @@ impl Event {
 
 #[cfg(test)]
 mod tests;
+
+// Native list-valued name components remain iolists, not flattened atom names.
+fn append_iolist(parts: &[Part], out: &mut Vec<u8>) -> Result<(), Error> {
+    for part in parts {
+        match part {
+            Part::Integer(n) => out.push(u8::try_from(n).map_err(|_| Error::InvalidIolist)?),
+            Part::Binary(b) => out.extend(b),
+            Part::List(v) => append_iolist(v, out)?,
+            _ => return Err(Error::InvalidIolist),
+        }
+    }
+    Ok(())
+}

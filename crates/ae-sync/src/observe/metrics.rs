@@ -134,7 +134,7 @@ impl Metric {
             Number::Float(n) => Value::Float(*n),
         };
         Options {
-            prefix: crate::routing::Part::List(prefix.chars().map(u32::from).collect()),
+            prefix: crate::routing::Part::text(prefix),
             ..Default::default()
         }
         .event(self.routing().1, value, Extra::Undefined, limits)

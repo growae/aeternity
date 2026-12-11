@@ -75,11 +75,8 @@ fn part(p: &Part) -> Term<'_> {
         Part::Integer(n) => Term::Integer(Cow::Borrowed(n)),
         Part::Atom(s) => Term::Atom(s),
         Part::Binary(b) => Term::Binary(b),
-        Part::List(v) => Term::List(
-            v.iter()
-                .map(|n| Term::Integer(Cow::Owned((*n).into())))
-                .collect(),
-        ),
+        Part::List(v) => Term::List(v.iter().map(part).collect()),
+        Part::Tuple(v) => Term::Tuple(v.iter().map(part).collect()),
     }
 }
 fn number(n: &report::Value) -> Result<Term<'_>, Error> {

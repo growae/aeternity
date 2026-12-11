@@ -111,7 +111,9 @@ impl Engine {
     }
     pub fn cached(&self, key: &Key) -> Result<Option<Vec<String>>, Error> {
         self.config.limits.name(&key.name)?;
-        self.config.limits.name(&vec![key.datapoint.clone()])?;
+        self.config
+            .limits
+            .name(std::slice::from_ref(&key.datapoint))?;
         Ok(self
             .cells
             .get(key)

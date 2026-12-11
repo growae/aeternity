@@ -212,6 +212,15 @@ impl Store {
     }
     fn register(&self, name: &Name, kind: Kind, enabled: bool, ensure: bool) -> Result<(), Error> {
         let _control = self.control();
+        self.register_locked(name, kind, enabled, ensure)
+    }
+    pub(super) fn register_locked(
+        &self,
+        name: &Name,
+        kind: Kind,
+        enabled: bool,
+        ensure: bool,
+    ) -> Result<(), Error> {
         let bytes = 256usize
             .saturating_add(self.scalar_name(name)?.saturating_mul(2))
             .saturating_add(Value::Integer(0.into()).bytes(self.limits.report)?);
@@ -238,6 +247,7 @@ impl Store {
             Stored {
                 histogram: None,
                 sampled_probe: None,
+                runtime_probe: None,
                 read_epoch: 0,
                 metric: Metric {
                     entry: Entry {
@@ -288,7 +298,7 @@ impl Store {
             drop(histogram.client()?.update(value)?);
             return Ok(());
         }
-        if stored.sampled_probe.is_some() {
+        if stored.sampled_probe.is_some() || stored.runtime_probe.is_some() {
             // The public native update is an asynchronous cast; the callback's
             // not_supported reply is ignored and does not change cached data.
             value.bytes(self.limits.report)?;
@@ -326,6 +336,10 @@ impl Store {
         let stored = s.entries.get(name).ok_or(Error::NotFound)?;
         if !stored.metric.entry.enabled {
             return Ok(());
+        }
+        if stored.runtime_probe.is_some() {
+            drop(s);
+            return self.runtime_reset(name);
         }
         if let Some(probe) = &stored.sampled_probe {
             let client = probe.client()?;
@@ -369,6 +383,13 @@ impl Store {
         let time = self.clock.now();
         let mut s = self.lock();
         s.open()?;
+        if s.entries
+            .get(name)
+            .is_some_and(|e| e.runtime_probe.is_some())
+        {
+            drop(s);
+            return self.runtime_read(name, points, time);
+        }
         if s.entries.get(name).is_some_and(|e| e.histogram.is_some()) {
             drop(s);
             return self.histogram_read(name, points, time);
@@ -386,6 +407,10 @@ impl Store {
         let s = self.lock();
         s.open()?;
         let stored = s.entries.get(name).ok_or(Error::NotFound)?;
+        if stored.runtime_probe.is_some() {
+            drop(s);
+            return self.runtime_info(name);
+        }
         let (timestamp_ms, datapoints) = if let Some(scalar) = &stored.scalar {
             (Some(scalar.timestamp), defaults())
         } else if stored.histogram.is_some() {
@@ -408,6 +433,13 @@ impl Store {
         let mut s = self.lock();
         s.open()?;
         let stored = s.entries.get(name).ok_or(Error::NotFound)?;
+        if stored.runtime_probe.is_some() {
+            drop(s);
+            return self.runtime_settings_locked(RuntimeProbeSettings {
+                enabled: Some(enabled),
+                ..Default::default()
+            });
+        }
         if let Some(probe) = &stored.sampled_probe {
             let kind = probe.kind;
             drop(s);

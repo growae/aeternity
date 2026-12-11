@@ -328,6 +328,28 @@ impl Client {
         self.open()?;
         self.parent.store.bind_pool_probe(admission)
     }
+    pub fn install_runtime_probe(
+        &self,
+        input: Arc<dyn super::super::runtime_probe::worker::Source>,
+        options: &RuntimeProbeOptions,
+    ) -> Result<(), Error> {
+        self.open()?;
+        self.parent.store.install_runtime_probe(input, options)
+    }
+    pub fn runtime_probe_info(
+        &self,
+    ) -> Result<Option<super::super::runtime_probe::worker::Info>, Error> {
+        self.open()?;
+        self.parent.store.runtime_probe_info()
+    }
+    pub fn runtime_probe_options(&self) -> Result<RuntimeProbeOptions, Error> {
+        self.open()?;
+        self.parent.store.runtime_probe_options()
+    }
+    pub fn set_runtime_probe(&self, settings: RuntimeProbeSettings) -> Result<(), Error> {
+        self.open()?;
+        self.parent.store.set_runtime_probe(settings)
+    }
     pub fn sample_chain_probe(&self) -> Result<u64, Error> {
         self.open()?;
         self.parent.store.sample_chain_probe()

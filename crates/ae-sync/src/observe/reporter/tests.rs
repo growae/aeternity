@@ -662,7 +662,7 @@ async fn native_ordered_set_subscription_keys_preserve_numeric_identity_and_reve
                     .as_array()
                     .unwrap()
                     .iter()
-                    .map(|n| n["integer"].as_str().unwrap().parse().unwrap())
+                    .map(|n| Part::Integer(n["integer"].as_str().unwrap().parse().unwrap()))
                     .collect(),
             )
         }

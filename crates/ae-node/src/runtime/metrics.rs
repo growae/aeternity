@@ -304,9 +304,7 @@ async fn run(
                     client
                         .add(reporter::Config {
                             options: observe::report::Options {
-                                prefix: ae_sync::routing::Part::List(
-                                    prefix.chars().map(u32::from).collect(),
-                                ),
+                                prefix: ae_sync::routing::Part::text(&prefix),
                                 ..Default::default()
                             },
                             ..Default::default()

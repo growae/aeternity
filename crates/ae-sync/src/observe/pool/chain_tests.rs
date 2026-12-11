@@ -35,7 +35,7 @@ fn point_json(p: &Part) -> Value {
         Part::Atom(a) => json!({"atom":a}),
         Part::Integer(n) => json!({"integer":n.to_string()}),
         Part::Binary(b) => json!({"binary":std::str::from_utf8(b).unwrap()}),
-        Part::List(_) => panic!("fixture has no char-list points"),
+        Part::List(_) | Part::Tuple(_) => panic!("fixture has no compound points"),
     }
 }
 fn data_json(data: &Data) -> Value {

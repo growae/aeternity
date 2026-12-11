@@ -124,6 +124,7 @@ impl Store {
                 },
                 scalar: None,
                 sampled_probe: None,
+                runtime_probe: None,
                 histogram: Some(Registered {
                     config: options.config,
                     policy: options.policy.clone(),

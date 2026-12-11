@@ -67,9 +67,18 @@ impl Store {
         for owner in &pool_owners {
             owner.client().shutdown();
         }
+        let runtime_owners: Vec<_> = s
+            .entries
+            .values_mut()
+            .filter_map(|e| e.runtime_probe.as_mut()?.owner.take())
+            .collect();
+        for owner in &runtime_owners {
+            owner.client().shutdown();
+        }
         drop(s);
         drop(owners);
         drop(pool_owners);
+        drop(runtime_owners);
         let mut s = self.lock();
         s.entries.clear();
         s.aliases.clear();
@@ -91,7 +100,11 @@ impl Store {
         if !entry.metric.entry.enabled {
             return Err(Error::Disabled);
         }
-        if entry.scalar.is_none() && entry.histogram.is_none() && entry.sampled_probe.is_none() {
+        if entry.scalar.is_none()
+            && entry.histogram.is_none()
+            && entry.sampled_probe.is_none()
+            && entry.runtime_probe.is_none()
+        {
             return Err(Error::SampledEntry);
         }
         entry.read_epoch = entry.read_epoch.checked_add(1).ok_or(Error::Sequence)?;

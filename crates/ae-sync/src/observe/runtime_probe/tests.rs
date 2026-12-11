@@ -58,7 +58,8 @@ fn part_json(part: &Part) -> Value {
         Part::Atom(a) => atom(a),
         Part::Integer(n) => integer(n),
         Part::Binary(b) => json!({"binary":std::str::from_utf8(b).unwrap()}),
-        Part::List(s) => json!({"list":s.iter().map(|n|integer(&(*n).into())).collect::<Vec<_>>()}),
+        Part::List(s) => json!({"list":s.iter().map(part_json).collect::<Vec<_>>()}),
+        Part::Tuple(s) => json!({"tuple":s.iter().map(part_json).collect::<Vec<_>>()}),
     }
 }
 fn data_json(data: &Data) -> Value {

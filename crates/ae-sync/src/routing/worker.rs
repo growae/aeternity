@@ -149,7 +149,7 @@ impl Client {
     fn key_bytes(&self, key: &Key) -> Result<usize, Error> {
         let l = self.shared.limits;
         l.name(&key.name)?;
-        l.name(&vec![key.datapoint.clone()])?;
+        l.name(std::slice::from_ref(&key.datapoint))?;
         Ok(64 + key.name.iter().map(Part::bytes).sum::<usize>() + key.datapoint.bytes())
     }
     fn entries_bytes(&self, entries: &[Entry]) -> Result<usize, Error> {
