@@ -982,3 +982,44 @@ fn final_height_read_follows_hc_context_and_preserves_staged_host_custody() {
     assert_eq!(calls.load(Ordering::SeqCst), 3);
     assert_eq!(node.db.view().unwrap().status(), before);
 }
+
+#[test]
+fn declared_previous_key_is_resolved_before_hc_state_reads() {
+    let node = fixture::Node::new(0);
+    let initial = node.db.view().unwrap().status();
+    for both_missing in [false, true] {
+        let mut block = node.blocks()[0].clone();
+        let Block::Micro(m) = &mut block else {
+            panic!()
+        };
+        m.header.common.previous_key_hash = [71; 32];
+        if both_missing {
+            m.header.common.previous_hash = [72; 32];
+        }
+        let mut state = ae_hyperchain::block::State::default();
+        let mut host = fixture::Parent::default();
+        let before = (state.clone(), host.clone());
+        let observation = ae_chain::instrumentation::Insertion::new(
+            &Default::default(),
+            ae_chain::publication::Kind::Micro,
+        );
+        let error = ledger::prepare_hyperchain_observed_with_height(
+            &node.db.view().unwrap(),
+            &block,
+            &node.config,
+            HC_NOW,
+            &mut state,
+            &mut host,
+            Some(&observation),
+            None,
+        )
+        .unwrap_err();
+        assert!(
+            matches!(error,ledger::HyperchainError::Repository(repository::Error::Missing(h)) if h==Hash256([71;32])),
+            "{error:?}"
+        );
+        assert!(observation.missing_context());
+        assert_eq!((&state, &host), (&before.0, &before.1));
+        assert_eq!(node.db.view().unwrap().status(), initial);
+    }
+}

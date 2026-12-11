@@ -1084,3 +1084,120 @@ fn captured_height_policy_reads_only_non_sync_and_keeps_errors_operational() {
         .is_ok()
     );
 }
+
+#[test]
+fn declared_previous_key_is_resolved_before_pow_parent_state() {
+    use ae_consensus::insertion;
+    let fixture: J = serde_json::from_str(include_str!(
+        "../../../ae-consensus/tests/fixtures/erlang_insertion_context.json"
+    ))
+    .unwrap();
+    for id in [
+        "ng_missing_key",
+        "ng_both_missing",
+        "od_missing_key",
+        "od_both_missing",
+    ] {
+        let row = fixture["cases"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|r| r["input"]["id"] == id)
+            .unwrap();
+        assert_eq!(row["result"]["error"], "illegal_orphan");
+        let input = &row["input"];
+        let decode = |r: &J| {
+            Header::decode(
+                &hex::decode(r["hex"].as_str().unwrap()).unwrap(),
+                ae_codec::headers::HeaderMode::ProofOfWork,
+            )
+            .unwrap()
+        };
+        let algorithm = if id.starts_with("ng") {
+            ConsensusAlgorithm::Cuckoo
+        } else {
+            ConsensusAlgorithm::OnDemand
+        };
+        let network = NetworkProfile::custom(
+            b"ae_insertion_context".to_vec(),
+            vec![ae_protocol::Activation {
+                height: 0,
+                protocol: ae_protocol::Protocol::Ceres,
+            }],
+        )
+        .unwrap();
+        let genesis = decode(&input["database"][0]).hash().unwrap();
+        let identity = Identity::for_algorithm(&network, genesis, Hash256::ZERO, algorithm);
+        let mut memory = Memory::default();
+        let kv = Arc::make_mut(&mut memory.kv);
+        kv.insert(IDENTITY.to_vec(), identity.encode());
+        let mut top = genesis;
+        for h in input["database"].as_array().unwrap() {
+            let header = decode(h);
+            let block = match header {
+                Header::Key(k) => Block::Key(k),
+                Header::Micro(m) => Block::Micro(crate::block::MicroBlock {
+                    header: m,
+                    transactions: vec![],
+                    proof: None,
+                }),
+            };
+            let hash = block.hash().unwrap();
+            if matches!(block, Block::Key(_)) {
+                top = hash;
+            }
+            kv.insert(
+                key(BLOCKS, hash.0),
+                blocks::encode(&block, &ReadConfig::default()).unwrap(),
+            );
+        }
+        kv.insert(
+            STATUS.to_vec(),
+            Status {
+                revision: 1,
+                tip: Some(top),
+            }
+            .encode(),
+        );
+        let before = memory.kv.clone();
+        let view = View::load(memory.clone()).unwrap_or_else(|e| panic!("{id}: {e:?}"));
+        let incoming = decode(&input["candidate"]);
+        let missing = Hash256(incoming.common().previous_key_hash);
+        let observation = crate::instrumentation::Insertion::new(
+            &Default::default(),
+            crate::publication::Kind::Key,
+        );
+        assert!(
+            matches!(insertion_context(&view,&incoming,18,Some(&observation)),Err(insertion::Error::Read(Error::Missing(h))) if h==missing)
+        );
+        assert!(observation.missing_context());
+        let rules = key_execution::Rules::new(
+            crate::admission::PowRules {
+                edge_bits: Default::default(),
+                now_ms: 10_000_000,
+                micro_cycle_ms: 3000,
+                configured_gas_limit: 6_000_000.into(),
+                body_limits: Default::default(),
+            },
+            genesis,
+        );
+        let config = transactions::Config::primitives(&network);
+        let Header::Key(incoming) = incoming else {
+            panic!()
+        };
+        let error = prepare_observed(
+            &view,
+            &Block::Key(incoming),
+            &config,
+            &rules,
+            Limits::default(),
+            Some(&observation),
+        )
+        .unwrap_err();
+        assert!(
+            matches!(error,InsertError::Repository(Error::Missing(h)) if h==missing),
+            "{id}: {error:?}"
+        );
+        assert_eq!(memory.kv, before);
+    }
+}

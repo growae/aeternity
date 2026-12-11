@@ -328,9 +328,7 @@ impl<O: MapOrder> Context<O> {
                     height,
                     self.config.ledger.history,
                 )?;
-                let previous = view
-                    .block(Hash256(block.header().common().previous_hash))?
-                    .map(|b| b.header());
+                let previous = view.header(Hash256(block.header().common().previous_hash))?;
                 // add_synced_block validates before the conductor's duplicate
                 // check. In particular, a known header is not permission to
                 // accept a malformed replacement micro body.

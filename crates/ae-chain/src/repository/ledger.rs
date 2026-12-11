@@ -758,6 +758,20 @@ fn check_policy_with_height<S>(
     check_policy(height, top, policy, state, finalized)
         .map_err(|(height, top)| InsertError::Policy { height, top })
 }
+fn insertion_context<S: Read>(
+    view: &View<S>,
+    header: &Header,
+    history_limit: usize,
+    observation: Option<&crate::instrumentation::Insertion>,
+) -> Result<ae_consensus::insertion::Context, ae_consensus::insertion::Error<Error>> {
+    ae_consensus::insertion::build(
+        header,
+        view.identity.algorithm_at(header.common().height),
+        history_limit,
+        |hash| crate::instrumentation::context(observation, view.require_header(hash)),
+    )
+}
+
 pub fn prepare<S: Read, O: MapOrder>(
     view: &View<S>,
     block: &Block,
@@ -829,36 +843,28 @@ pub fn prepare_observed_with_height<S: Read, O: MapOrder>(
         view.insert_signal(k, fork, limits.history, &mut writes)?;
     }
     let parent_hash = Hash256(header.common().previous_hash);
-    let previous =
-        crate::instrumentation::context(observation, view.require_block(parent_hash))?.header();
-    let previous_key_hash = match &previous {
-        Header::Key(_) => parent_hash,
-        Header::Micro(m) => Hash256(m.common.previous_key_hash),
-    };
-    let previous_key =
-        crate::instrumentation::context(observation, require_key(view, previous_key_hash))?;
+    let context = insertion_context(view, &header, limits.history, observation).map_err(|e| {
+        use ae_consensus::insertion::Error as ContextError;
+        match e {
+            ContextError::Read(e) => InsertError::Repository(e),
+            ContextError::ResourceLimit => InsertError::Repository(Error::ResourceLimit),
+            ContextError::InvalidStoredKey(_) => {
+                InsertError::Repository(Error::Corrupt("insertion key header"))
+            }
+            ContextError::Linkage(e) => match block {
+                Block::Key(_) => InsertError::Key(Box::new(key_execution::Error::Header(e))),
+                Block::Micro(_) => InsertError::Micro(Box::new(execution::Error::Header(e))),
+            },
+        }
+    })?;
+    let ae_consensus::insertion::Context {
+        previous,
+        previous_key,
+        recent_keys: recent,
+    } = context;
+    let previous_key_hash = Hash256(header.common().previous_key_hash);
     let input_record = view.require_record(parent_hash)?;
     let parent_is_key = matches!(previous, Header::Key(_));
-    let mut recent = vec![];
-    let needed = if on_demand || matches!(block, Block::Micro(_)) {
-        0
-    } else if header.common().height > 18 {
-        18
-    } else if header.common().height > 11 {
-        11
-    } else {
-        0
-    };
-    let mut h = previous_key_hash;
-    for _ in 0..needed {
-        if recent.len() >= limits.history {
-            return Err(Error::ResourceLimit.into());
-        }
-        let k = crate::instrumentation::context(observation, require_key(view, h))?;
-        h = Hash256(k.common.previous_key_hash);
-        recent.push(k);
-    }
-    recent.reverse();
     let older = if !on_demand
         && matches!(block,Block::Micro(m) if m.proof.is_some())
         && parent_is_key

@@ -473,7 +473,7 @@ async fn final_height_read_waits_for_pow_context_and_skips_known_and_sync() {
             })
             .err()
             .unwrap();
-        if index == 0 {
+        if index <= 1 {
             assert!(matches!(error, ledger::InsertError::Repository(_)));
         } else {
             assert!(matches!(error, ledger::InsertError::Micro(e)

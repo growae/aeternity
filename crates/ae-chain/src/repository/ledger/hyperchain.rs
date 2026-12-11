@@ -173,13 +173,24 @@ pub fn prepare_hyperchain_observed_with_height<S: Read, O: MapOrder + Clone, H: 
     profile.network = network;
     let reader = config.reader(view.clone(), Arc::new(profile))?;
     let parent_hash = Hash256(header.common().previous_hash);
-    let previous =
-        crate::instrumentation::context(observation, view.require_block(parent_hash))?.header();
-    let key_hash = match &previous {
-        Header::Key(_) => parent_hash,
-        Header::Micro(m) => Hash256(m.common.previous_key_hash),
-    };
-    let previous_key = crate::instrumentation::context(observation, require_key(view, key_hash))?;
+    let context = insertion_context(view, &header, limits.history, observation).map_err(|e| {
+        use ae_consensus::{headers::Error as HeaderError, insertion::Error as ContextError};
+        match e {
+            ContextError::Read(e) => HyperchainError::Repository(e),
+            ContextError::ResourceLimit => HyperchainError::Repository(Error::ResourceLimit),
+            ContextError::InvalidStoredKey(_) => {
+                HyperchainError::Repository(Error::Corrupt("insertion key header"))
+            }
+            ContextError::Linkage(e) => HyperchainError::Execution(Box::new(match e {
+                HeaderError::PreviousKeyHash => hc::Error::PreviousKeyHash,
+                HeaderError::Height => hc::Error::Height,
+                _ => hc::Error::Configuration,
+            })),
+        }
+    })?;
+    let previous = context.previous;
+    let previous_key = context.previous_key;
+    let key_hash = Hash256(header.common().previous_key_hash);
     let input = view.require_record(parent_hash)?;
     let parent_view = reader
         .view(&chain::RunEnv::Hash(parent_hash.0.to_vec()))
