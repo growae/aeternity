@@ -1201,3 +1201,243 @@ fn declared_previous_key_is_resolved_before_pow_parent_state() {
         assert_eq!(memory.kv, before);
     }
 }
+
+fn context_without_state(headers: &[Header]) -> (View<Memory>, NetworkProfile, Hash256) {
+    let network = NetworkProfile::custom(
+        b"ae_context_order".to_vec(),
+        vec![ae_protocol::Activation {
+            height: 0,
+            protocol: ae_protocol::Protocol::Ceres,
+        }],
+    )
+    .unwrap();
+    let genesis = headers[0].hash().unwrap();
+    let mut memory = Memory::default();
+    let kv = Arc::make_mut(&mut memory.kv);
+    kv.insert(
+        IDENTITY.to_vec(),
+        Identity::new(&network, genesis, Hash256::ZERO).encode(),
+    );
+    let mut top = genesis;
+    for h in headers {
+        let block = match h {
+            Header::Key(k) => Block::Key(k.clone()),
+            Header::Micro(m) => Block::Micro(crate::block::MicroBlock {
+                header: m.clone(),
+                transactions: vec![],
+                proof: None,
+            }),
+        };
+        let hash = block.hash().unwrap();
+        if matches!(block, Block::Key(_)) {
+            top = hash;
+        }
+        kv.insert(
+            key(BLOCKS, hash.0),
+            blocks::encode(&block, &ReadConfig::default()).unwrap(),
+        );
+    }
+    kv.insert(
+        STATUS.to_vec(),
+        Status {
+            revision: 1,
+            tip: Some(top),
+        }
+        .encode(),
+    );
+    (View::load(memory).unwrap(), network, genesis)
+}
+fn context_rules(genesis: Hash256, now_ms: u64) -> key_execution::Rules {
+    key_execution::Rules::new(
+        crate::admission::PowRules {
+            edge_bits: Default::default(),
+            now_ms,
+            micro_cycle_ms: 3000,
+            configured_gas_limit: 6_000_000.into(),
+            body_limits: Default::default(),
+        },
+        genesis,
+    )
+}
+#[test]
+fn original_micro_callback_errors_precede_parent_state_for_every_origin() {
+    use crate::gossip::height::{Binding, Numeric, ReadError};
+    let fixture: J = serde_json::from_str(include_str!(
+        "../../../ae-consensus/tests/fixtures/erlang_context_callbacks.json"
+    ))
+    .unwrap();
+    let decode = |r: &J| {
+        Header::decode(
+            &hex::decode(r["hex"].as_str().unwrap()).unwrap(),
+            ae_codec::headers::HeaderMode::ProofOfWork,
+        )
+        .unwrap()
+    };
+    let source = Binding::new(Arc::new(|| -> Result<Numeric, ReadError> {
+        panic!("height source must follow contextual rejection")
+    }));
+    let mut tested = 0;
+    for row in
+        fixture["cases"].as_array().unwrap().iter().filter(|r| {
+            r["input"]["algorithm"] == "ng" && r["input"]["candidate"]["type"] == "micro"
+        })
+    {
+        let input = &row["input"];
+        let headers: Vec<_> = input["database"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(decode)
+            .collect();
+        let (view, network, genesis) = context_without_state(&headers);
+        let before = view.source().kv.clone();
+        let Header::Micro(header) = decode(&input["candidate"]) else {
+            panic!()
+        };
+        let block = Block::Micro(crate::block::MicroBlock {
+            header,
+            transactions: vec![],
+            proof: None,
+        });
+        let rules = context_rules(genesis, 10_000_000);
+        let config = transactions::Config::primitives(&network);
+        for origin in [Origin::Sync, Origin::Created, Origin::Gossip] {
+            for capture in [None, Some(&source)] {
+                let observation = crate::instrumentation::Insertion::new(
+                    &Default::default(),
+                    crate::publication::Kind::Micro,
+                );
+                let limits = Limits {
+                    policy: Policy {
+                        origin,
+                        gossip_depth: 5,
+                    },
+                    ..Limits::default()
+                };
+                let error = prepare_observed_with_height(
+                    &view,
+                    &block,
+                    &config,
+                    &rules,
+                    limits,
+                    Some(&observation),
+                    capture,
+                )
+                .unwrap_err();
+                let actual = match error {
+                    InsertError::Micro(e) => match *e {
+                        execution::Error::Admission(crate::admission::PowError::Header(
+                            ae_consensus::headers::Error::MicroInterval,
+                        ))
+                        | execution::Error::Header(ae_consensus::headers::Error::MicroInterval) => {
+                            "micro_block_time_too_low"
+                        }
+                        execution::Error::Header(ae_consensus::headers::Error::MicroSignature) => {
+                            "signature_verification_failed"
+                        }
+                        e => panic!("{}: {e:?}", input["id"]),
+                    },
+                    e => panic!("{}: {e:?}", input["id"]),
+                };
+                assert_eq!(actual, row["result"]["error"]);
+                assert!(!observation.missing_context());
+                assert_eq!(view.source().kv, before);
+                tested += 1;
+            }
+        }
+    }
+    assert_eq!(tested, 48);
+}
+#[test]
+fn saved_pow_context_precedes_height_source_and_parent_accounting() {
+    use crate::gossip::height::{Binding, ReadError};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let fixture: J = serde_json::from_str(include_str!(
+        "../../../ae-consensus/tests/fixtures/mainnet_context.json"
+    ))
+    .unwrap();
+    let decode = |r: &J| {
+        Header::decode(
+            &hex::decode(r["hex"].as_str().unwrap()).unwrap(),
+            ae_codec::headers::HeaderMode::ProofOfWork,
+        )
+        .unwrap()
+    };
+    let mut headers: Vec<_> = fixture["keys"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .take(18)
+        .map(decode)
+        .collect();
+    headers.push(decode(&fixture["previous"]));
+    let Header::Key(candidate) = decode(&fixture["keys"][18]) else {
+        panic!()
+    };
+    let now = candidate.time;
+    let parent = Hash256(candidate.common.previous_hash);
+    let block = Block::Key(candidate);
+    let (view, network, genesis) = context_without_state(&headers);
+    let before = view.source().kv.clone();
+    let config = transactions::Config::primitives(&network);
+    let mut tested = 0;
+    for origin in [Origin::Sync, Origin::Created, Origin::Gossip] {
+        for captured in [false, true] {
+            for mode in 0..3 {
+                let calls = Arc::new(AtomicUsize::new(0));
+                let count = calls.clone();
+                let source = Binding::new(Arc::new(move || {
+                    count.fetch_add(1, Ordering::SeqCst);
+                    Err(ReadError::Unavailable)
+                }));
+                let mut rules = context_rules(genesis, now);
+                if mode == 0 {
+                    rules
+                        .checkpoints
+                        .insert(block.header().common().height, Hash256::ZERO);
+                } else if mode == 1 {
+                    rules.expected_mine_rate = ae_consensus::target::MineRate::NonInteger;
+                }
+                let limits = Limits {
+                    policy: Policy {
+                        origin,
+                        gossip_depth: 5,
+                    },
+                    ..Limits::default()
+                };
+                let result = prepare_observed_with_height(
+                    &view,
+                    &block,
+                    &config,
+                    &rules,
+                    limits,
+                    None,
+                    captured.then_some(&source),
+                );
+                let error = result.unwrap_err();
+                let expects_source = mode == 2 && captured && !matches!(origin, Origin::Sync);
+                match (mode, &error) {
+                    (0, InsertError::Key(e)) => assert!(matches!(
+                        **e,
+                        key_execution::Error::Header(ae_consensus::headers::Error::Checkpoint)
+                    )),
+                    (1, InsertError::Key(e)) => assert!(matches!(
+                        **e,
+                        key_execution::Error::Header(ae_consensus::headers::Error::Target(
+                            ae_consensus::target::TargetError::InvalidRate
+                        ))
+                    )),
+                    (2, InsertError::GossipHeight(ReadError::Unavailable)) if expects_source => {}
+                    (2, InsertError::Repository(Error::Missing(h))) if !expects_source => {
+                        assert_eq!(*h, parent)
+                    }
+                    _ => panic!("mode {mode}: {error:?}"),
+                }
+                assert_eq!(calls.load(Ordering::SeqCst), usize::from(expects_source));
+                assert_eq!(view.source().kv, before);
+                tested += 1;
+            }
+        }
+    }
+    assert_eq!(tested, 18);
+}

@@ -415,13 +415,13 @@ pub fn on_demand_key<A: NodeWriter + Clone, C: NodeWriter + Clone, O: MapOrder>(
 }
 pub(crate) struct KeyContext<'a, 'p> {
     header: &'a KeyHeader,
-    parent: &'a Parent<'p>,
+    headers: headers::Context<'p>,
     block: Block,
     on_demand: bool,
 }
 pub(crate) fn key_context<'a, 'p, A, C>(
     header: &'a KeyHeader,
-    parent: &'a Parent<'p>,
+    headers: headers::Context<'p>,
     network: &ae_protocol::NetworkProfile,
     consensus: ConsensusType,
     rules: &Rules,
@@ -436,19 +436,14 @@ pub(crate) fn key_context<'a, 'p, A, C>(
     } else {
         admission::validate_pow
     };
-    validate(
-        &block,
-        network,
-        Some(parent.headers.previous),
-        &rules.admission,
-    )
-    .map_err(Error::Admission)?;
+    validate(&block, network, Some(headers.previous), &rules.admission)
+        .map_err(Error::Admission)?;
     if on_demand {
-        headers::validate_linkage(&block.header(), &parent.headers).map_err(Error::Header)?;
+        headers::validate_linkage(&block.header(), &headers).map_err(Error::Header)?;
     } else {
         headers::validate_context_with_rate(
             &block.header(),
-            &parent.headers,
+            &headers,
             &rules.checkpoints,
             &rules.expected_mine_rate,
         )
@@ -456,7 +451,7 @@ pub(crate) fn key_context<'a, 'p, A, C>(
     }
     Ok(KeyContext {
         header,
-        parent,
+        headers,
         block,
         on_demand,
     })
@@ -472,27 +467,41 @@ fn execute_key<A: NodeWriter + Clone, C: NodeWriter + Clone, O: MapOrder>(
 ) -> Result<Executed, Error<A, C>> {
     let checked = key_context::<A, C>(
         header,
-        parent,
+        parent.headers,
         execution.network,
         execution.consensus,
         rules,
         on_demand,
     )?;
-    key_validated(checked, trees, history, execution, rules)
+    key_validated(
+        checked,
+        trees,
+        history,
+        &crate::execution::Accounting::from_parent(parent),
+        execution,
+        rules,
+    )
 }
 pub(crate) fn key_validated<A: NodeWriter + Clone, C: NodeWriter + Clone, O: MapOrder>(
     checked: KeyContext<'_, '_>,
     trees: &mut Trees<A, C>,
     history: &rewards::History,
+    accounting: &crate::execution::Accounting,
     execution: &transactions::Config<'_, O>,
     rules: &Rules,
 ) -> Result<Executed, Error<A, C>> {
     let KeyContext {
         header,
-        parent,
+        headers,
         block,
         on_demand,
     } = checked;
+    let parent = Parent {
+        headers,
+        previous_generation: crate::execution::PreviousGeneration::Missing,
+        fees: accounting.fees.clone(),
+        reported_fraud: accounting.reported_fraud,
+    };
     if trees.roots().hash().0 != parent.headers.previous.common().state_hash {
         return Err(Error::ParentState);
     }
@@ -501,7 +510,7 @@ pub(crate) fn key_validated<A: NodeWriter + Clone, C: NodeWriter + Clone, O: Map
     } else {
         prepare
     };
-    let prepared = prepare(trees, header, parent, history, execution, rules)?;
+    let prepared = prepare(trees, header, &parent, history, execution, rules)?;
     let actual = prepared.trees.roots().hash();
     let expected = Hash256(header.common.state_hash);
     if actual != expected {

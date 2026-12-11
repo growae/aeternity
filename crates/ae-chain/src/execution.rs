@@ -29,6 +29,18 @@ pub struct Parent<'a> {
     pub fees: BigInt,
     pub reported_fraud: bool,
 }
+pub(crate) struct Accounting {
+    pub fees: BigInt,
+    pub reported_fraud: bool,
+}
+impl Accounting {
+    pub(crate) fn from_parent(parent: &Parent<'_>) -> Self {
+        Self {
+            fees: parent.fees.clone(),
+            reported_fraud: parent.reported_fraud,
+        }
+    }
+}
 pub use crate::admission::PowRules as Rules;
 #[derive(Debug)]
 pub enum Error<A = MemoryStore, C = MemoryStore> {
@@ -114,20 +126,21 @@ pub fn on_demand_micro<A: NodeWriter + Clone, C: NodeWriter + Clone, O: MapOrder
 ) -> Result<ExecutedMicro, Error<A, C>> {
     micro(block, trees, parent, config, rules, true, None)
 }
-pub(crate) struct MicroContext<'a, 'p> {
+pub(crate) struct MicroHeaderContext<'a, 'p> {
     block: &'a MicroBlock,
-    parent: &'a Parent<'p>,
+    headers: headers::Context<'p>,
     header: Header,
     on_demand: bool,
 }
-pub(crate) fn micro_context<'a, 'p, A, C>(
+pub(crate) struct MicroContext<'a, 'p>(MicroHeaderContext<'a, 'p>);
+pub(crate) fn micro_header_context<'a, 'p, A, C>(
     block: &'a MicroBlock,
-    parent: &'a Parent<'p>,
+    headers: headers::Context<'p>,
     network: &ae_protocol::NetworkProfile,
     consensus: ConsensusType,
     rules: &Rules,
     on_demand: bool,
-) -> Result<MicroContext<'a, 'p>, Error<A, C>> {
+) -> Result<MicroHeaderContext<'a, 'p>, Error<A, C>> {
     if consensus != ConsensusType::Pow {
         return Err(Error::WrongConsensus);
     }
@@ -137,30 +150,41 @@ pub(crate) fn micro_context<'a, 'p, A, C>(
     } else {
         admission::validate_pow_micro
     };
-    validate(block, network, Some(parent.headers.previous), rules).map_err(Error::Admission)?;
+    validate(block, network, Some(headers.previous), rules).map_err(Error::Admission)?;
     if on_demand {
-        headers::validate_linkage(&header, &parent.headers).map_err(Error::Header)?;
+        headers::validate_linkage(&header, &headers).map_err(Error::Header)?;
     } else {
         headers::validate_context_with_cycle(
             &header,
-            &parent.headers,
+            &headers,
             &Default::default(),
             rules.micro_cycle_ms,
         )
         .map_err(Error::Header)?;
     }
-    if let Some(proof) = &block.proof
-        && !on_demand
+    Ok(MicroHeaderContext {
+        block,
+        headers,
+        header,
+        on_demand,
+    })
+}
+pub(crate) fn micro_proof_context<'a, 'p, A, C>(
+    checked: MicroHeaderContext<'a, 'p>,
+    previous_generation: PreviousGeneration<'_>,
+) -> Result<MicroContext<'a, 'p>, Error<A, C>> {
+    if let Some(proof) = &checked.block.proof
+        && !checked.on_demand
     {
-        let key = if matches!(parent.headers.previous, Header::Micro(_)) {
-            parent.headers.previous_key.miner
+        let key = if matches!(checked.headers.previous, Header::Micro(_)) {
+            checked.headers.previous_key.miner
         } else {
-            match parent.previous_generation {
+            match previous_generation {
                 PreviousGeneration::Unavailable => return Err(Error::MissingHistory),
                 PreviousGeneration::Missing => return Err(Error::WrongProofKey),
                 PreviousGeneration::Found(k) => {
                     if Header::Key(k.clone()).hash().map_err(Error::Encoding)?.0
-                        != parent.headers.previous_key.common.previous_key_hash
+                        != checked.headers.previous_key.common.previous_key_hash
                     {
                         return Err(Error::InvalidHistory);
                     }
@@ -172,12 +196,7 @@ pub(crate) fn micro_context<'a, 'p, A, C>(
             return Err(Error::WrongProofKey);
         }
     }
-    Ok(MicroContext {
-        block,
-        parent,
-        header,
-        on_demand,
-    })
+    Ok(MicroContext(checked))
 }
 pub(crate) fn micro<A: NodeWriter + Clone, C: NodeWriter + Clone, O: MapOrder>(
     block: &MicroBlock,
@@ -188,15 +207,23 @@ pub(crate) fn micro<A: NodeWriter + Clone, C: NodeWriter + Clone, O: MapOrder>(
     on_demand: bool,
     observation: Option<&crate::instrumentation::Insertion>,
 ) -> Result<ExecutedMicro, Error<A, C>> {
-    let checked = micro_context::<A, C>(
+    let checked = micro_header_context::<A, C>(
         block,
-        parent,
+        parent.headers,
         config.network,
         config.consensus,
         rules,
         on_demand,
     )?;
-    micro_validated(checked, trees, config, rules, observation)
+    let checked = micro_proof_context(checked, parent.previous_generation)?;
+    micro_validated(
+        checked,
+        trees,
+        &Accounting::from_parent(parent),
+        config,
+        rules,
+        observation,
+    )
 }
 // A checked context retains the exact block/parent and is consumed once. The
 // ledger may read its captured admission setting after the prefix and before
@@ -204,20 +231,21 @@ pub(crate) fn micro<A: NodeWriter + Clone, C: NodeWriter + Clone, O: MapOrder>(
 pub(crate) fn micro_validated<A: NodeWriter + Clone, C: NodeWriter + Clone, O: MapOrder>(
     checked: MicroContext<'_, '_>,
     trees: &mut Trees<A, C>,
+    accounting: &Accounting,
     config: &transactions::Config<'_, O>,
     rules: &Rules,
     observation: Option<&crate::instrumentation::Insertion>,
 ) -> Result<ExecutedMicro, Error<A, C>> {
-    let MicroContext {
+    let MicroHeaderContext {
         block,
-        parent,
+        headers,
         header,
         on_demand,
-    } = checked;
-    if trees.roots().hash().0 != parent.headers.previous.common().state_hash {
+    } = checked.0;
+    if trees.roots().hash().0 != headers.previous.common().state_hash {
         return Err(Error::ParentState);
     }
-    let key = parent.headers.previous_key;
+    let key = headers.previous_key;
     let protocol = Protocol::try_from(key.common.version).map_err(|e| Error::Header(e.into()))?;
     let context = Context::transaction(block.header.common.height, protocol);
     let gas_limit = config
@@ -233,7 +261,7 @@ pub(crate) fn micro_validated<A: NodeWriter + Clone, C: NodeWriter + Clone, O: M
             &context,
             config,
             gas_limit.clone(),
-            parent.fees.clone(),
+            accounting.fees.clone(),
             |result| observed.completed(result),
         );
         observed.finish(result)
@@ -265,14 +293,14 @@ pub(crate) fn micro_validated<A: NodeWriter + Clone, C: NodeWriter + Clone, O: M
     if actual != expected {
         return Err(Error::StateHash { actual, expected });
     }
-    if block.proof.is_some() && parent.reported_fraud {
+    if block.proof.is_some() && accounting.reported_fraud {
         return Err(Error::DoubleReportedFraud);
     }
     let result = ExecutedMicro {
         hash: header.hash().map_err(Error::Encoding)?,
         state_hash: actual,
         fees: result.fees,
-        reported_fraud: parent.reported_fraud || block.proof.is_some(),
+        reported_fraud: accounting.reported_fraud || block.proof.is_some(),
         events: result.transactions.events,
     };
     *trees = next;

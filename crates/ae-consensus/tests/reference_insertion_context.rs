@@ -155,3 +155,62 @@ fn context_history_limits_and_read_failures_are_retryable() {
         assert_eq!(db, before);
     }
 }
+
+#[test]
+fn original_consensus_callbacks_preserve_checkpoint_time_target_and_signature_order() {
+    let fixture: J =
+        serde_json::from_str(include_str!("fixtures/erlang_context_callbacks.json")).unwrap();
+    let mut outcomes = BTreeMap::new();
+    for row in fixture["cases"].as_array().unwrap() {
+        let input = &row["input"];
+        let db = database(input);
+        let candidate = header(&input["candidate"]);
+        let alg = algorithm(input);
+        let context =
+            insertion::build(&candidate, alg, 18, |h| db.get(&h).cloned().ok_or(h)).unwrap();
+        let checkpoints = match input["checkpoint"].as_str().unwrap() {
+            "none" => BTreeMap::new(),
+            "match" => BTreeMap::from([(candidate.common().height, candidate.hash().unwrap())]),
+            "wrong" => {
+                let mut hash = [0; 32];
+                hash[31] = 255;
+                BTreeMap::from([(candidate.common().height, Hash256(hash))])
+            }
+            _ => panic!(),
+        };
+        let result = if alg == ConsensusAlgorithm::OnDemand {
+            headers::validate_linkage(&candidate, &context.headers())
+        } else {
+            headers::validate_context(&candidate, &context.headers(), &checkpoints)
+        };
+        let actual = match result {
+            Ok(()) => output(Ok(context), &candidate, alg),
+            Err(headers::Error::Checkpoint) => json!({"error":"blocked_by_whitelist"}),
+            Err(headers::Error::KeyFromPast) => json!({"error":"key_block_from_the_past"}),
+            Err(headers::Error::MicroInterval) => json!({"error":"micro_block_time_too_low"}),
+            Err(headers::Error::MicroSignature) => json!({"error":"signature_verification_failed"}),
+            Err(headers::Error::WrongTarget { actual, expected }) => {
+                json!({"error":"target_not_equal_to_parent","actual":actual.0,"expected":expected.0})
+            }
+            Err(e) => panic!("{}: {e:?}", input["id"]),
+        };
+        assert_eq!(actual, row["result"], "{}", input["id"]);
+        let name = actual["error"].as_str().unwrap_or("ok").to_owned();
+        *outcomes.entry(name).or_insert(0) += 1;
+        assert_eq!(
+            row["signature_calls"].as_u64().unwrap(),
+            u64::from(actual["error"] == "signature_verification_failed")
+        );
+    }
+    assert_eq!(outcomes.values().sum::<usize>(), 46);
+    assert_eq!(outcomes["ok"], 23);
+    assert_eq!(outcomes["micro_block_time_too_low"], 4);
+    assert_eq!(outcomes["signature_verification_failed"], 4);
+    for name in [
+        "blocked_by_whitelist",
+        "key_block_from_the_past",
+        "target_not_equal_to_parent",
+    ] {
+        assert_eq!(outcomes[name], 5);
+    }
+}

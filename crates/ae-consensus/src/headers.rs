@@ -58,6 +58,7 @@ pub type Checkpoints = BTreeMap<u64, Hash256>;
 // key history, oldest first. Missing history is local unavailability, not a
 // judgment that the peer's block is invalid. Genesis is installed separately by
 // the network's trusted genesis hash and reconstructed state root.
+#[derive(Clone, Copy)]
 pub struct Context<'a> {
     pub previous: &'a Header,
     pub previous_key: &'a KeyHeader,

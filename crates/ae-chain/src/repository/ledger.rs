@@ -863,67 +863,64 @@ pub fn prepare_observed_with_height<S: Read, O: MapOrder>(
         recent_keys: recent,
     } = context;
     let previous_key_hash = Hash256(header.common().previous_key_hash);
-    let input_record = view.require_record(parent_hash)?;
-    let parent_is_key = matches!(previous, Header::Key(_));
-    let older = if !on_demand
-        && matches!(block,Block::Micro(m) if m.proof.is_some())
-        && parent_is_key
-        && previous_key.common.height > 0
-    {
-        Some(require_key(
-            view,
-            Hash256(previous_key.common.previous_key_hash),
-        )?)
-    } else {
-        None
+    let headers = ae_consensus::headers::Context {
+        previous: &previous,
+        previous_key: &previous_key,
+        recent_keys: &recent,
     };
-    let (incoming_fees, incoming_fraud) = incoming(&previous, &input_record);
-    let parent = execution::Parent {
-        headers: ae_consensus::headers::Context {
-            previous: &previous,
-            previous_key: &previous_key,
-            recent_keys: &recent,
-        },
-        previous_generation: older.as_ref().map_or(
-            execution::PreviousGeneration::Missing,
-            execution::PreviousGeneration::Found,
+    // Consensus callbacks precede parent state and fee reads in native insertion.
+    // Keep the exact checked headers in a token for the execution suffix.
+    let (checked_micro, checked_key) = match block {
+        Block::Micro(m) => {
+            let checked = execution::micro_header_context::<Overlay<S>, Overlay<S>>(
+                m,
+                headers,
+                &network,
+                config.consensus,
+                &rules.admission,
+                on_demand,
+            )
+            .map_err(|e| InsertError::Micro(Box::new(e)))?;
+            // The original checks timing/signature before the optional previous
+            // generation lookup used to validate a fraud proof's public key.
+            let older = if !on_demand
+                && m.proof.is_some()
+                && matches!(previous, Header::Key(_))
+                && previous_key.common.height > 0
+            {
+                Some(require_key(
+                    view,
+                    Hash256(previous_key.common.previous_key_hash),
+                )?)
+            } else {
+                None
+            };
+            let checked = execution::micro_proof_context::<Overlay<S>, Overlay<S>>(
+                checked,
+                older.as_ref().map_or(
+                    execution::PreviousGeneration::Missing,
+                    execution::PreviousGeneration::Found,
+                ),
+            )
+            .map_err(|e| InsertError::Micro(Box::new(e)))?;
+            (Some(checked), None)
+        }
+        Block::Key(k) => (
+            None,
+            Some(
+                key_execution::key_context::<Overlay<S>, Overlay<S>>(
+                    k,
+                    headers,
+                    &network,
+                    config.consensus,
+                    rules,
+                    on_demand,
+                )
+                .map_err(|e| InsertError::Key(Box::new(e)))?,
+            ),
         ),
-        fees: incoming_fees,
-        reported_fraud: incoming_fraud,
     };
-    // Native insertion builds/validates predecessor and consensus context before
-    // the non-sync getter. The token makes the execution suffix reuse that work.
-    let (checked_micro, checked_key) = if let Some(source) = captured {
-        let checked = match block {
-            Block::Micro(m) => (
-                Some(
-                    execution::micro_context::<Overlay<S>, Overlay<S>>(
-                        m,
-                        &parent,
-                        &network,
-                        config.consensus,
-                        &rules.admission,
-                        on_demand,
-                    )
-                    .map_err(|e| InsertError::Micro(Box::new(e)))?,
-                ),
-                None,
-            ),
-            Block::Key(k) => (
-                None,
-                Some(
-                    key_execution::key_context::<Overlay<S>, Overlay<S>>(
-                        k,
-                        &parent,
-                        &network,
-                        config.consensus,
-                        rules,
-                        on_demand,
-                    )
-                    .map_err(|e| InsertError::Key(Box::new(e)))?,
-                ),
-            ),
-        };
+    if let Some(source) = captured {
         check_policy_with_height(
             header.common().height,
             top_height,
@@ -932,9 +929,12 @@ pub fn prepare_observed_with_height<S: Read, O: MapOrder>(
             None,
             Some(source),
         )?;
-        checked
-    } else {
-        (None, None)
+    }
+    let input_record = view.require_record(parent_hash)?;
+    let (incoming_fees, incoming_fraud) = incoming(&previous, &input_record);
+    let accounting = execution::Accounting {
+        fees: incoming_fees,
+        reported_fraud: incoming_fraud,
     };
     let mut state =
         view.insertion_trees(parent_hash, matches!(block, Block::Key(_)), limits.overlay)?;
@@ -953,25 +953,15 @@ pub fn prepare_observed_with_height<S: Read, O: MapOrder>(
         &network,
         |config| -> Result<_, InsertError<S>> {
             Ok(match block {
-                Block::Micro(m) => {
-                    let r = match checked_micro {
-                        Some(checked) => execution::micro_validated(
-                            checked,
-                            &mut state,
-                            config,
-                            &rules.admission,
-                            observation,
-                        ),
-                        None => execution::micro(
-                            m,
-                            &mut state,
-                            &parent,
-                            config,
-                            &rules.admission,
-                            on_demand,
-                            observation,
-                        ),
-                    }
+                Block::Micro(_) => {
+                    let r = execution::micro_validated(
+                        checked_micro.expect("micro context for micro block"),
+                        &mut state,
+                        &accounting,
+                        config,
+                        &rules.admission,
+                        observation,
+                    )
                     .map_err(|e| InsertError::Micro(Box::new(e)))?;
                     (
                         rewards::unsigned(r.fees().clone()),
@@ -987,21 +977,18 @@ pub fn prepare_observed_with_height<S: Read, O: MapOrder>(
                         rules.reward_delay,
                         limits.history,
                     )?;
-                    let execute = if on_demand {
-                        key_execution::on_demand_key
-                    } else {
-                        key_execution::pow_key
-                    };
-                    let r = match checked_key {
-                        Some(checked) => key_execution::key_validated(
-                            checked, &mut state, &history, config, rules,
-                        ),
-                        None => execute(k, &mut state, &parent, &history, config, rules),
-                    }
+                    let r = key_execution::key_validated(
+                        checked_key.expect("key context for key block"),
+                        &mut state,
+                        &history,
+                        &accounting,
+                        config,
+                        rules,
+                    )
                     .map_err(|e| InsertError::Key(Box::new(e)))?;
                     (
                         r.closed_generation_fees().clone(),
-                        parent.reported_fraud,
+                        accounting.reported_fraud,
                         vec![],
                     )
                 }
