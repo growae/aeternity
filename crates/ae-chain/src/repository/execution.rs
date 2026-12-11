@@ -89,6 +89,17 @@ fn backend(error: Error) -> LookupError {
         error => LookupError::Backend(Arc::new(error)),
     }
 }
+fn selection_error(error: crate::dry_run::Error<LookupError>) -> LookupError {
+    use crate::dry_run::Error as E;
+    match error {
+        E::InvalidHash => LookupError::InvalidHash,
+        E::StateGarbageCollected => LookupError::StateGarbageCollected,
+        E::Source(e) => e,
+        E::MissingLeader(hash) => backend(Error::Missing(hash)),
+        E::ExpectedKey => backend(Error::Corrupt("micro leader type")),
+        _ => backend(Error::Corrupt("hash execution selection")),
+    }
+}
 impl<S: Read> View<S> {
     pub fn hyperchain_key_hash(&self, height: &BigInt) -> Result<Option<Hash256>, Error> {
         let Ok(height) = u64::try_from(height) else {
@@ -114,16 +125,8 @@ impl<S: Read> Snapshot<S> {
         &self.config
     }
     pub fn contract_view(&self, hash: Hash256) -> Result<Arc<ContractView<S>>, LookupError> {
-        use crate::dry_run::Error as E;
         self.dry_run_view(&crate::dry_run::Selector::Hash(hash))
-            .map_err(|e| match e {
-                E::InvalidHash => LookupError::InvalidHash,
-                E::StateGarbageCollected => LookupError::StateGarbageCollected,
-                E::Source(e) => e,
-                E::MissingLeader(hash) => backend(Error::Missing(hash)),
-                E::ExpectedKey => backend(Error::Corrupt("micro leader type")),
-                _ => backend(Error::Corrupt("hash execution selection")),
-            })
+            .map_err(selection_error)
     }
     fn selected_view(
         &self,

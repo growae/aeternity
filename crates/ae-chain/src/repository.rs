@@ -10,6 +10,9 @@ use ae_state::{
 use ae_trie::{NodeReader, Overlay, OverlayLimits, Value};
 use ae_types::{Hash256, Unsigned};
 use std::collections::BTreeMap;
+
+type OverlayTrees<S> = Trees<Overlay<S>, Overlay<S>>;
+
 mod blocks;
 mod channel_events;
 mod codec;
@@ -774,15 +777,35 @@ impl<S: Read> View<S> {
         h: Hash256,
         limits: OverlayLimits,
     ) -> Result<Trees<Overlay<S>, Overlay<S>>, Error> {
+        self.trees_if_present(h, limits)?.ok_or(Error::Missing(h))
+    }
+    // EOE context validation distinguishes an absent state row from a pruned
+    // state. Keep that distinction private; ordinary trees() retains Missing.
+    fn trees_if_present(
+        &self,
+        h: Hash256,
+        limits: OverlayLimits,
+    ) -> Result<Option<OverlayTrees<S>>, Error> {
         self.require_retained(self.require_block(h)?.header().common().height)?;
-        self.load_trees(h, limits)
+        let Some(record) = self.record(h)? else {
+            return Ok(None);
+        };
+        self.load_record_trees(h, record, limits).map(Some)
     }
     fn load_trees(
         &self,
         h: Hash256,
         limits: OverlayLimits,
     ) -> Result<Trees<Overlay<S>, Overlay<S>>, Error> {
-        let r = self.require_record(h)?;
+        let record = self.require_record(h)?;
+        self.load_record_trees(h, record, limits)
+    }
+    fn load_record_trees(
+        &self,
+        h: Hash256,
+        r: Record,
+        limits: OverlayLimits,
+    ) -> Result<Trees<Overlay<S>, Overlay<S>>, Error> {
         let b = self.require_block(h)?;
         if r.roots.state.hash().0 != b.header().common().state_hash {
             return Err(Error::Corrupt("state binding"));

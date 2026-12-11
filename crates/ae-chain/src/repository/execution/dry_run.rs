@@ -1,9 +1,14 @@
 use super::*;
 use crate::dry_run::{self, Selector, StateError};
 
+enum StateSelection {
+    Ordinary,
+    Repair(bool),
+    EndOfEpoch { missing_record: bool },
+}
 struct Captured<'a, S> {
     snapshot: &'a Snapshot<S>,
-    key_child: Option<bool>,
+    selection: StateSelection,
 }
 impl<S: Read> dry_run::Source for Captured<'_, S> {
     type State = ae_state::Trees<Overlay<S>, Overlay<S>>;
@@ -36,9 +41,21 @@ impl<S: Read> dry_run::Source for Captured<'_, S> {
     }
     fn state(&mut self, hash: Hash256) -> Result<Self::State, StateError<Self::Error>> {
         let view = &self.snapshot.repository;
-        let trees = match self.key_child {
-            Some(key_child) => view.insertion_trees(hash, key_child, self.snapshot.config.overlays),
-            None => view.trees(hash, self.snapshot.config.overlays),
+        let trees = match &mut self.selection {
+            StateSelection::Repair(key_child) => {
+                view.insertion_trees(hash, *key_child, self.snapshot.config.overlays)
+            }
+            StateSelection::Ordinary => view.trees(hash, self.snapshot.config.overlays),
+            StateSelection::EndOfEpoch { missing_record } => {
+                match view.trees_if_present(hash, self.snapshot.config.overlays) {
+                    Ok(Some(trees)) => Ok(trees),
+                    Ok(None) => {
+                        *missing_record = true;
+                        return Err(StateError::GarbageCollected);
+                    }
+                    Err(error) => Err(error),
+                }
+            }
         };
         match trees {
             Ok(trees) => Ok(trees),
@@ -58,11 +75,40 @@ impl<S: Read> Snapshot<S> {
         let selected = dry_run::select(
             &mut Captured {
                 snapshot: self,
-                key_child: None,
+                selection: StateSelection::Ordinary,
             },
             selector,
         )?;
         self.selected_view(selected).map_err(dry_run::Error::Source)
+    }
+    // Only an actual absent state record becomes None. Header selection,
+    // retained-floor checks, tree decoding and history keep their errors.
+    pub(crate) fn eoe_view(
+        &self,
+        hash: Hash256,
+    ) -> Result<Option<Arc<ContractView<S>>>, LookupError> {
+        let mut captured = Captured {
+            snapshot: self,
+            selection: StateSelection::EndOfEpoch {
+                missing_record: false,
+            },
+        };
+        let selected = dry_run::select(&mut captured, &Selector::Hash(hash));
+        match selected {
+            Err(dry_run::Error::StateGarbageCollected)
+                if matches!(
+                    captured.selection,
+                    StateSelection::EndOfEpoch {
+                        missing_record: true
+                    }
+                ) =>
+            {
+                Ok(None)
+            }
+            result => self
+                .selected_view(result.map_err(selection_error)?)
+                .map(Some),
+        }
     }
     // Maintenance may consume the retained predecessor immediately below the
     // public read floor when reconstructing its key child, as insertion does.
@@ -74,7 +120,7 @@ impl<S: Read> Snapshot<S> {
         let selected = dry_run::select(
             &mut Captured {
                 snapshot: self,
-                key_child: Some(key_child),
+                selection: StateSelection::Repair(key_child),
             },
             &Selector::Hash(hash),
         )?;

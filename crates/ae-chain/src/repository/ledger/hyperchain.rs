@@ -211,8 +211,14 @@ pub fn prepare_hyperchain_observed_with_height<S: Read, O: MapOrder + Clone, H: 
     let mut execution_history = None;
     let finalize = if checked_headers.needs_finalization() {
         let selected = reader
-            .view(&chain::RunEnv::Hash(parent_hash.0.to_vec()))
-            .map_err(HyperchainError::Query)?;
+            .selected
+            .eoe_view(parent_hash)
+            .map_err(|error| HyperchainError::Query(error.into()))?
+            .ok_or_else(|| {
+                // aec_consensus_hc:check_eoe rejects a missing predecessor
+                // state row; raised state/lookup failures remain operational.
+                HyperchainError::Execution(Box::new(hc::Error::InvalidEndOfEpoch))
+            })?;
         let history = Arc::new(super::super::vm_history(view, branch, limits.history)?);
         let frame =
             hc::context_frame::<H::Error, _, _>(&checked_headers, &selected, history.clone())

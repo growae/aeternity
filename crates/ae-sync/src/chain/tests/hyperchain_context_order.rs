@@ -673,3 +673,6 @@ fn off_tip_eoe_uses_its_parent_finalization_state_instead_of_selected_tip() {
         }
     }
 }
+
+#[path = "hyperchain_eoe_missing_state.rs"]
+mod missing_state;
