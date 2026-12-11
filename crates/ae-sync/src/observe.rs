@@ -20,6 +20,7 @@ pub mod pool;
 pub mod registry;
 pub mod report;
 pub mod reporter;
+pub mod runtime_probe;
 mod sink;
 pub mod statsd;
 pub mod supervision;
