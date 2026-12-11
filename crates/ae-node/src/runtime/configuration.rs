@@ -434,6 +434,7 @@ impl Prepared {
         let output = metrics.apply(routing, observer)?;
         self.1 = Some(super::metrics::Settings {
             output,
+            process: metrics.process.enabled(&metrics.probes),
             probes: metrics.probes,
             provider: self
                 .1

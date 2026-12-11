@@ -1,4 +1,5 @@
 use super::*;
+pub use crate::gc::repair_proof::Limits as GcProofLimits;
 use repo::repair::Plan;
 
 // A maintenance acknowledgment, deliberately separate from a block receipt.
@@ -17,6 +18,15 @@ impl Database {
     // first. A previously managed policy requires a clean reopen. This does not
     // provide an online conductor operation or bypass normal open validation.
     pub fn commit_repair(&mut self, plan: Plan) -> Result<Receipt, Error> {
+        self.commit_repair_with_proof_limits(plan, GcProofLimits::default())
+    }
+    // These limits bound only the transient pending-frontier proof. Existing
+    // preparation and combined commit-byte limits remain independent.
+    pub fn commit_repair_with_proof_limits(
+        &mut self,
+        plan: Plan,
+        limits: GcProofLimits,
+    ) -> Result<Receipt, Error> {
         let mut writer = self.writer.lock().map_err(|_| backend_lock())?;
         self.ensure_policy_recovered()?;
         self.authorize_policy(None)?;
@@ -64,13 +74,17 @@ impl Database {
         if plan.writes().get(&record_key) != Some(&Some(encoded)) {
             return Err(Error::Corrupt("repair target record"));
         }
-        let (next_gc, gc_writes) = self.repair_gc(
+        let (next_gc, gc_writes) = self.repair_gc_with_proof(
             &retention,
             plan.target(),
             &repo::Record::decode(&before)?.roots,
             &expected_record.roots,
             plan.writes(),
-            plan.commit_bytes_limit(),
+            crate::gc::repair_proof::Context {
+                source: &view.source().snapshot,
+                byte_limit: plan.commit_bytes_limit(),
+                limits,
+            },
         )?;
         let mut batch = WriteBatch::default();
         let mut bytes = 0usize;

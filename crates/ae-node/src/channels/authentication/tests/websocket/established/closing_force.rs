@@ -18,6 +18,12 @@ pub(super) async fn start(row: &J) -> Established {
 }
 
 pub(super) async fn start_with_depth(row: &J, depth: (&str, u64)) -> Established {
+    let mut world = prepare_with_depth(row, depth).await;
+    close_prepared(&mut world, row).await;
+    world
+}
+
+pub(super) async fn prepare_with_depth(row: &J, depth: (&str, u64)) -> Established {
     let mut world = Established::with_amounts_depth(
         Established::row_for_pair(
             row["initiator_abi"].as_u64().unwrap(),
@@ -30,19 +36,22 @@ pub(super) async fn start_with_depth(row: &J, depth: (&str, u64)) -> Established
         depth,
     )
     .await;
-    let steps = row["steps"].as_array().unwrap();
     contracts::state_matches(&mut world, &row["initial"]).await;
     contracts::update(&mut world, &row["create"]).await;
-    let before = accounts(&world);
-    let close = sign(&mut world, &steps[0]).await;
-    force_progress::included(&world, &close).await;
-    ledger(&world, &before, &close, &steps[0], &row["payouts"]);
-    reports(&mut world, "solo_closing", &close).await;
-    for owner in [1, 2] {
-        info(&mut world, owner, "closing").await;
-    }
-    contracts::state_matches(&mut world, &row["create"]["state"]).await;
     world
+}
+
+pub(super) async fn close_prepared(world: &mut Established, row: &J) {
+    let steps = row["steps"].as_array().unwrap();
+    let before = accounts(world);
+    let close = sign(world, &steps[0]).await;
+    force_progress::included(world, &close).await;
+    ledger(world, &before, &close, &steps[0], &row["payouts"]);
+    reports(world, "solo_closing", &close).await;
+    for owner in [1, 2] {
+        info(world, owner, "closing").await;
+    }
+    contracts::state_matches(world, &row["create"]["state"]).await;
 }
 
 pub(super) async fn finish(world: &mut Established, row: &J, settle: &Signed) {

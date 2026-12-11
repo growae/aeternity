@@ -144,3 +144,6 @@ mod operator;
 
 #[path = "metrics_configuration/probes.rs"]
 mod probes;
+
+#[path = "metrics_configuration/process_selection.rs"]
+mod process_selection;

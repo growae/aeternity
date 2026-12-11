@@ -472,6 +472,19 @@ impl Resolved<'_> {
         }
         typed::application_term(self.context, "aecore", &["metrics_probes"])
     }
+    pub(crate) fn rust_process_metrics(
+        &self,
+    ) -> Result<Option<super::application_input::Term>, Error> {
+        if self
+            .raw_application("aecore", "rust_process_metrics")
+            .is_some()
+        {
+            return Err(Error::Setup(
+                "rust_process_metrics requires typed application input",
+            ));
+        }
+        typed::application_term(self.context, "aecore", &["rust_process_metrics"])
+    }
     pub fn operator_environment(&self) -> Option<&super::application_input::Environment> {
         self.context.operator_environment()
     }

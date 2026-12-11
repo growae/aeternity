@@ -648,6 +648,9 @@ mod pool_metrics;
 #[path = "application/process_metrics.rs"]
 mod process_metrics;
 
+#[path = "application/process_selection.rs"]
+mod process_selection;
+
 #[path = "application/discovery_configuration.rs"]
 mod discovery_configuration;
 

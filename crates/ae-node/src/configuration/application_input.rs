@@ -167,6 +167,7 @@ impl Snapshot {
                             | "metrics_port"
                             | "metrics_reconnect_interval"
                             | "metrics_probes"
+                            | "rust_process_metrics"
                             | "mempool_tx_ttl"
                             | "mempool_invalid_tx_ttl"
                             | "mempool_future_nonce_tx_ttl"

@@ -8,7 +8,7 @@ use std::sync::Arc;
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub enum Selection {
     /// Preserve this Rust release's pool and chain registrations. The distinct
-    /// OS-process collector is also included only for these implicit defaults.
+    /// OS-process collector follows these defaults when its selection is Auto.
     #[default]
     RustDefault,
     Explicit(Term),

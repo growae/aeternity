@@ -3,6 +3,7 @@ use repo::retention::{Config, Phase, Selection, State};
 use std::collections::BTreeMap;
 pub mod events;
 mod logical;
+pub(super) mod repair_proof;
 pub mod worker;
 
 #[derive(Debug, Clone, Copy)]

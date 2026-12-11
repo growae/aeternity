@@ -34,6 +34,13 @@ impl Maintenance {
     pub fn commit_repair(&mut self, plan: repo::repair::Plan) -> Result<repair::Receipt, Error> {
         self.database.commit_repair(plan)
     }
+    pub fn commit_repair_with_proof_limits(
+        &mut self,
+        plan: repo::repair::Plan,
+        limits: repair::GcProofLimits,
+    ) -> Result<repair::Receipt, Error> {
+        self.database.commit_repair_with_proof_limits(plan, limits)
+    }
     // Validate and close; normal opening remains a separate operation with its
     // original migration/recovery behavior. The scan covers all eight selected
     // roots, including descendants and the two expiry caches. Historical repair

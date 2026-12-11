@@ -22,6 +22,31 @@ impl From<resolution::Error> for Error {
         Self::Resolution(e)
     }
 }
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum ProcessSelection {
+    #[default]
+    Auto,
+    Enabled,
+    Disabled,
+}
+impl ProcessSelection {
+    fn resolve(r: &Resolved<'_>) -> Result<Self, Error> {
+        use super::application_input::Term;
+        match r.rust_process_metrics()? {
+            None => Ok(Self::Auto),
+            Some(Term::Atom(value)) if value == "true" => Ok(Self::Enabled),
+            Some(Term::Atom(value)) if value == "false" => Ok(Self::Disabled),
+            _ => Err(Error::Field("rust_process_metrics")),
+        }
+    }
+    pub fn enabled(self, probes: &probes::Selection) -> bool {
+        match self {
+            Self::Auto => matches!(probes, probes::Selection::RustDefault),
+            Self::Enabled => true,
+            Self::Disabled => false,
+        }
+    }
+}
 #[derive(Debug, Clone)]
 pub struct Metrics {
     pub host: statsd::Host,
@@ -29,6 +54,7 @@ pub struct Metrics {
     pub reconnect_ms: u64,
     pub rules: Vec<routing::Rule>,
     pub probes: probes::Selection,
+    pub process: ProcessSelection,
 }
 impl Metrics {
     pub fn resolve(r: &Resolved<'_>) -> Result<Self, Error> {
@@ -83,6 +109,7 @@ impl Metrics {
             port: number("port", "metrics_port", 8125)?,
             reconnect_ms: number("reconnect_interval", "metrics_reconnect_interval", 10000)?,
             rules,
+            process: ProcessSelection::resolve(r)?,
         })
     }
     pub fn apply(

@@ -13,6 +13,7 @@ use tokio::sync::{oneshot, watch};
 pub(super) struct Settings {
     pub output: statsd::Settings,
     pub probes: crate::configuration::metrics::probes::Selection,
+    pub process: bool,
     pub provider: Arc<dyn crate::configuration::metrics::probes::Provider>,
 }
 pub(super) enum PrepareError {
@@ -110,6 +111,7 @@ impl Owner {
             output: settings,
             probes,
             provider,
+            process,
         } = settings;
         let pipeline = settings.pipeline.clone();
         let budget = observe::supervision::Budget::default();
@@ -139,13 +141,10 @@ impl Owner {
                 .install(&store, database, provider.as_ref())
                 .map_err(PrepareError::Probes)?;
             crate::http::jobs::metrics::install(&store);
-            let process = matches!(
-                &probes,
-                crate::configuration::metrics::probes::Selection::RustDefault
-            )
-            .then(|| process::Owner::spawn(&store))
-            .transpose()
-            .map_err(|_| observe::Error::Configuration)?;
+            let process = process
+                .then(|| process::Owner::spawn(&store))
+                .transpose()
+                .map_err(|_| observe::Error::Configuration)?;
             let binding = database
                 .instrumentation()
                 .bind(feed.clone())

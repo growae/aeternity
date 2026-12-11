@@ -524,6 +524,10 @@ fn changed_marked_root_with_unresolved_physical_work_is_refused_without_cancelli
     start(&db, &[(target, before.clone())], accounts());
     let state = db.gc_state().unwrap();
     assert!(state.active() && state.pending > 0);
+    let old_root = before.state.accounts.unwrap();
+    let old_key = repo::key(repo::NODES, old_root.0);
+    let old_bytes = db.db.get(&old_key).unwrap().unwrap();
+    db.db.delete(&old_key).unwrap();
     let baseline = all(&db);
     assert!(matches!(
         db.repair_gc(
@@ -538,6 +542,7 @@ fn changed_marked_root_with_unresolved_physical_work_is_refused_without_cancelli
     ));
     assert_eq!(all(&db), baseline);
     assert_eq!(db.gc_state().unwrap(), state);
+    db.db.put(old_key, old_bytes).unwrap();
     // Keeping the old roots in the validated replacement closure needs no
     // ownership transfer; ordinary node restoration remains supported.
     let (same, writes) = db

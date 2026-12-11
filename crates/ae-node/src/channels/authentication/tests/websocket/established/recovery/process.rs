@@ -8,6 +8,7 @@ use std::{
 mod checkpoint;
 mod closing;
 mod contracts;
+mod enabled_linger;
 
 const ROOT_ENV: &str = "AE_GA_PROCESS_ROOT";
 const STAGE_ENV: &str = "AE_GA_PROCESS_STAGE";

@@ -5,6 +5,7 @@ impl Database {
     // target descriptors, their pending indices and the one bounded cursor,
     // plus the cursor owner/first pending descriptor for consistency.
     // Retired/cancelled rows are cleanup-only captures, never reactivated.
+    #[cfg(test)]
     pub(crate) fn repair_gc(
         &self,
         prior: &State,
@@ -14,6 +15,29 @@ impl Database {
         contents: &repo::Writes,
         byte_limit: usize,
     ) -> Result<(State, repo::Writes), Error> {
+        self.repair_gc_with_proof(
+            prior,
+            target,
+            before,
+            after,
+            contents,
+            super::super::repair_proof::Context {
+                source: &self.db.snapshot(),
+                byte_limit,
+                limits: Default::default(),
+            },
+        )
+    }
+    pub(crate) fn repair_gc_with_proof(
+        &self,
+        prior: &State,
+        target: Hash256,
+        before: &repo::Roots,
+        after: &repo::Roots,
+        contents: &repo::Writes,
+        proof: super::super::repair_proof::Context<'_, '_>,
+    ) -> Result<(State, repo::Writes), Error> {
+        let byte_limit = proof.byte_limit;
         State::decode(&prior.encode())?;
         let raw_cursor = bounded(
             &self.db,
@@ -35,6 +59,7 @@ impl Database {
         if prior.phase != Phase::Cancelled {
             load_work(&self.db, prior)?;
         }
+        let mut requires_proof = false;
         if prior.active() && prior.pending != 0 {
             let retained = after.array();
             for (old, new) in before.array().into_iter().zip(retained) {
@@ -46,16 +71,13 @@ impl Database {
                 let mark =
                     super::super::marker(bounded(&self.db, &repo::key(repo::GC_MARKS, old.0), 1)?)?;
                 if mark.is_some() {
-                    // A previously visited root can still own queued descendants.
-                    // The physical queue has no ancestry/refcounts: removing it
-                    // could discard another retained tree's work, while keeping
-                    // an obsolete damaged root could leave collection unusable.
-                    // Require that marking has drained, or that the old root is
-                    // also in the validated replacement closure. Never cancel GC.
-                    return Err(Error::GcActive);
+                    // Preserve all queued ancestry. Acceptance requires a full
+                    // bounded postimage frontier proof, never deletion authority.
+                    requires_proof = true;
                 }
-                if bounded(&self.db, &repo::key(repo::GC_PENDING, old.0), 0)?.is_some() {
-                    return Err(Error::Corrupt("GC repair pending root without mark"));
+                let queued = bounded(&self.db, &repo::key(repo::GC_PENDING, old.0), 0)?.is_some();
+                if !matches!((mark, queued), (None | Some(1), false) | (Some(0), true)) {
+                    return Err(Error::Corrupt("GC repair obsolete root queue"));
                 }
             }
         }
@@ -136,6 +158,9 @@ impl Database {
                     .filter(|n| *n <= byte_limit)
                     .ok_or(Error::ResourceLimit)
             })?;
+        if requires_proof {
+            proof.verify(prior, &next, contents, &writes)?;
+        }
         Ok((next, writes))
     }
 }

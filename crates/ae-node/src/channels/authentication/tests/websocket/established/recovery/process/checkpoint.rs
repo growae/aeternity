@@ -10,7 +10,7 @@ pub(super) async fn restore(
     restore_with_history(root, saved, abi, responder_abi, dual, &[]).await
 }
 
-async fn restored_token(socket: &mut Socket, replay: &[Signed], role: &str) -> String {
+pub(super) async fn restored_token(socket: &mut Socket, replay: &[Signed], role: &str) -> String {
     for signed in replay {
         let report = next(socket).await;
         assert_eq!(report["method"], "channels.on_chain_tx", "{report}");
@@ -37,6 +37,18 @@ pub(super) async fn restore_with_history(
     responder_abi: u64,
     dual: bool,
     replay: &[Signed],
+) -> Established {
+    restore_with_history_checked(root, saved, abi, responder_abi, dual, replay, None).await
+}
+
+pub(super) async fn restore_with_history_checked(
+    root: &Path,
+    saved: &J,
+    abi: u64,
+    responder_abi: u64,
+    dual: bool,
+    replay: &[Signed],
+    linger: Option<(u64, bool)>,
 ) -> Established {
     let path = PathBuf::from(saved["directory"].as_str().unwrap());
     assert!(path.starts_with(root));
@@ -74,6 +86,11 @@ pub(super) async fn restore_with_history(
     assert!(cache.state.in_ram.is_empty());
     assert_eq!(cache.state.on_disk.len(), 2);
     assert_eq!(handle.channels().unwrap().admitted, 0);
+    let saved_port = if let Some((value, _)) = linger {
+        Some(enabled_linger::inspect(&handle, saved, value).await)
+    } else {
+        None
+    };
     let address = node
         .running
         .as_mut()
@@ -89,24 +106,41 @@ pub(super) async fn restore_with_history(
         .unwrap()[4]
         .status()
         .address;
-    let mut b = connect_returning(
-        address,
-        &channel,
-        "responder",
-        saved["b_token"].as_str().unwrap(),
-    )
-    .await;
-    let b_token = restored_token(&mut b, replay, "responder").await;
-    assert_ne!(b_token, saved["b_token"].as_str().unwrap());
-    let mut a = connect_returning(
-        address,
-        &channel,
-        "initiator",
-        saved["a_token"].as_str().unwrap(),
-    )
-    .await;
-    let a_token = restored_token(&mut a, replay, "initiator").await;
-    assert_ne!(a_token, saved["a_token"].as_str().unwrap());
+    let (mut a, a_token, mut b, b_token) = if linger.is_some_and(|(_, delayed)| delayed) {
+        let (a, a_token) =
+            enabled_linger::delayed_initiator(&handle, address, saved, replay, saved_port.unwrap())
+                .await;
+        let mut b = connect_returning(
+            address,
+            &channel,
+            "responder",
+            saved["b_token"].as_str().unwrap(),
+        )
+        .await;
+        let b_token = restored_token(&mut b, replay, "responder").await;
+        assert_ne!(b_token, saved["b_token"].as_str().unwrap());
+        (a, a_token, b, b_token)
+    } else {
+        let mut b = connect_returning(
+            address,
+            &channel,
+            "responder",
+            saved["b_token"].as_str().unwrap(),
+        )
+        .await;
+        let b_token = restored_token(&mut b, replay, "responder").await;
+        assert_ne!(b_token, saved["b_token"].as_str().unwrap());
+        let mut a = connect_returning(
+            address,
+            &channel,
+            "initiator",
+            saved["a_token"].as_str().unwrap(),
+        )
+        .await;
+        let a_token = restored_token(&mut a, replay, "initiator").await;
+        assert_ne!(a_token, saved["a_token"].as_str().unwrap());
+        (a, a_token, b, b_token)
+    };
     let update_a = event(&mut a, "channels.update").await;
     let update_b = event(&mut b, "channels.update").await;
     assert_eq!(update_a["params"]["data"], update_b["params"]["data"]);

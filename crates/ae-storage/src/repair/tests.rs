@@ -17,6 +17,7 @@ use ae_state::{
 use ae_trie::scan::PageLimits;
 use std::collections::{BTreeMap, BTreeSet};
 mod gc;
+mod gc_frontier;
 mod key;
 
 fn identity() -> Identity {

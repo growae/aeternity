@@ -4,6 +4,7 @@ use super::super::super::{
 use super::*;
 
 const FIRST_ENV: &str = "AE_GA_CLOSING_FIRST";
+const LINGER_ENV: &str = "AE_GA_CLOSING_LINGER";
 
 fn row(abi: u64, responder_abi: u64, first: u64) -> J {
     let native: J = serde_json::from_str(include_str!(concat!(
@@ -25,6 +26,12 @@ fn row(abi: u64, responder_abi: u64, first: u64) -> J {
 }
 
 fn run(abi: u64, responder_abi: u64, first: u64) {
+    run_with_linger(abi, responder_abi, first, None);
+}
+
+pub(super) fn run_with_linger(abi: u64, responder_abi: u64, first: u64, linger: Option<u64>) {
+    assert!(linger.is_none_or(|value| value <= 1));
+    let child_linger = linger.map_or_else(|| "none".to_owned(), |value| value.to_string());
     static NEXT: AtomicU64 = AtomicU64::new(0);
     let root = Root(std::env::temp_dir().join(format!(
         "ae-ga-closing-process-{}-{}",
@@ -56,6 +63,7 @@ fn run(abi: u64, responder_abi: u64, first: u64) {
                 .env(ABI_ENV, abi.to_string())
                 .env(RESPONDER_ABI_ENV, responder_abi.to_string())
                 .env(FIRST_ENV, first.to_string())
+                .env(LINGER_ENV, &child_linger)
                 .env("TMPDIR", &path)
                 .env("TMP", &path)
                 .env("TEMP", &path)
@@ -94,6 +102,19 @@ fn run(abi: u64, responder_abi: u64, first: u64) {
         assert_eq!(saved["abi"], abi);
         assert_eq!(saved["responder_abi"], responder_abi);
         assert_eq!(saved["first"], first);
+        assert_eq!(saved["linger"], json!(linger));
+        if linger.is_some() {
+            assert_eq!(
+                saved["expected_cached_state"],
+                expected_cached_state(&native, stage)
+            );
+            assert_eq!(saved["delayed_peer"], stage == 1);
+            assert!(saved["connections"]["port"].as_u64().unwrap() > 0);
+            assert_eq!(saved["connections"]["raw"].as_array().unwrap().len(), 2);
+            assert_eq!(saved["socket_cleanup_joined"], true);
+            assert_eq!(saved["socket_cleanup_closed"], true);
+            assert_eq!(saved["socket_cleanup_failed"], false);
+        }
         assert_eq!(saved["joined"], true);
         assert_eq!(saved["settled"], stage == 2);
         assert_eq!(saved["height"], [3, 4, 11][stage as usize]);
@@ -120,6 +141,7 @@ fn run(abi: u64, responder_abi: u64, first: u64) {
                 "pending",
                 "initiator",
                 "responder",
+                "connections",
             ] {
                 assert_eq!(saved[field], previous[field], "{field}");
             }
@@ -182,6 +204,18 @@ async fn replace_clients(world: &mut Established, settle: &Signed) {
     }
 }
 
+fn expected_cached_state(native: &J, stage: u64) -> J {
+    // Consumed force progress advances the live state without another cache
+    // publication. Reestablishment replays it and publishes that recovered
+    // state before the next force progress; the final stage removes the cache.
+    match stage {
+        0 => native["create"]["state"]["client"].clone(),
+        1 => native["steps"][1]["state"]["client"].clone(),
+        2 => J::Null,
+        _ => panic!("unexpected closing checkpoint stage: {stage}"),
+    }
+}
+
 #[tokio::test]
 #[ignore = "child stage invoked only by bounded GA closing recovery tests"]
 async fn closing_stage() {
@@ -190,6 +224,12 @@ async fn closing_stage() {
     let abi: u64 = std::env::var(ABI_ENV).unwrap().parse().unwrap();
     let responder_abi: u64 = std::env::var(RESPONDER_ABI_ENV).unwrap().parse().unwrap();
     let first: u64 = std::env::var(FIRST_ENV).unwrap().parse().unwrap();
+    let linger = match std::env::var(LINGER_ENV).unwrap().as_str() {
+        "none" => None,
+        "0" => Some(0),
+        "1" => Some(1),
+        value => panic!("unexpected parent-selected linger: {value}"),
+    };
     assert!(
         stage < 3
             && [1, 3].contains(&abi)
@@ -197,10 +237,19 @@ async fn closing_stage() {
             && [1, 2].contains(&first)
     );
     let native = row(abi, responder_abi, first);
+    let mut connections = J::Null;
     let mut world = if stage == 0 {
         // Cached options retain the factor, but omit the depth strategy. Use
         // native txfee factor zero: one confirmation before and after restart.
-        lifecycle::start_with_depth(&native, ("txfee", 0)).await
+        if let Some(value) = linger {
+            let mut world = lifecycle::prepare_with_depth(&native, ("txfee", 0)).await;
+            connections = enabled_linger::install(&mut world, value).await;
+            operations::state_matches(&mut world, &native["create"]["state"]).await;
+            lifecycle::close_prepared(&mut world, &native).await;
+            world
+        } else {
+            lifecycle::start_with_depth(&native, ("txfee", 0)).await
+        }
     } else {
         let saved: J = serde_json::from_slice(
             &fs::read(root.join(format!("stage-{}.json", stage - 1))).unwrap(),
@@ -208,6 +257,8 @@ async fn closing_stage() {
         .unwrap();
         assert_eq!(saved["stage"], stage - 1);
         assert_eq!(saved["first"], first);
+        assert_eq!(saved["linger"], json!(linger));
+        connections = saved["connections"].clone();
         let steps = native["steps"].as_array().unwrap();
         let replay = if stage == 1 {
             &steps[..2]
@@ -217,8 +268,20 @@ async fn closing_stage() {
         .iter()
         .map(|step| Signed::decode(&bytes(&step["signed"])).unwrap())
         .collect::<Vec<_>>();
-        checkpoint::restore_with_history(&root, &saved, abi, responder_abi, true, &replay).await
+        checkpoint::restore_with_history_checked(
+            &root,
+            &saved,
+            abi,
+            responder_abi,
+            true,
+            &replay,
+            linger.map(|value| (value, stage == 1)),
+        )
+        .await
     };
+    if linger.is_some() {
+        enabled_linger::ready(&mut world).await;
+    }
     if stage > 0 {
         operations::state_matches(&mut world, &native["steps"][stage as usize]["state"]).await;
         for owner in [world.world.owner.clone(), world.owner(Role::Responder)] {
@@ -266,12 +329,44 @@ async fn closing_stage() {
             channel.map(|c| c.locked_until.to_u64().unwrap()),
         )
     };
+    // Retain only socket cleanup observation. A full runtime Handle would keep
+    // the importer/database owner alive across preserve's release assertion.
+    let handle = linger.map(|_| {
+        world
+            .world
+            .fixture
+            .node
+            .handle
+            .information
+            .channel_services
+            .socket_cleanup()
+    });
     let mut saved = checkpoint::preserve(world, state, abi, stage, stage == 2).await;
+    if let Some(handle) = handle {
+        let cleanup = handle.status();
+        assert!(
+            cleanup.joined && cleanup.closed && !cleanup.failed,
+            "{cleanup:?}"
+        );
+        assert_eq!(
+            (cleanup.active, cleanup.retiring, cleanup.workers),
+            (0, 0, 0)
+        );
+        saved["socket_cleanup_joined"] = json!(cleanup.joined);
+        saved["socket_cleanup_closed"] = json!(cleanup.closed);
+        saved["socket_cleanup_failed"] = json!(cleanup.failed);
+    }
     saved["responder_abi"] = json!(responder_abi);
     saved["first"] = json!(first);
     saved["height"] = json!(height);
     saved["lock"] = json!(lock);
     saved["settled"] = json!(stage == 2);
+    saved["linger"] = json!(linger);
+    if linger.is_some() {
+        saved["expected_cached_state"] = expected_cached_state(&native, stage);
+    }
+    saved["connections"] = connections;
+    saved["delayed_peer"] = json!(linger.is_some() && stage == 1);
     fs::write(
         root.join(format!("stage-{stage}.json")),
         serde_json::to_vec(&saved).unwrap(),
