@@ -16,6 +16,7 @@ mod roma_5714;
 mod roma_6114;
 mod roma_6614;
 mod roma_6998;
+mod roma_7013;
 mod seed;
 
 const ANCHOR_HEIGHT: u64 = 4051;
