@@ -147,7 +147,7 @@ pub fn prepare_hyperchain_observed_with_height<S: Read, O: MapOrder + Clone, H: 
             },
         ));
     }
-    let top_height = view.require_block(top)?.header().common().height;
+    let top_height = view.require_header(top)?.common().height;
     view.require_retained(header.common().height)?;
     let captured = source.filter(|_| !matches!(limits.policy.origin, Origin::Sync));
     if captured.is_none() {
@@ -191,15 +191,78 @@ pub fn prepare_hyperchain_observed_with_height<S: Read, O: MapOrder + Clone, H: 
     let previous = context.previous;
     let previous_key = context.previous_key;
     let key_hash = Hash256(header.common().previous_key_hash);
-    let input = view.require_record(parent_hash)?;
-    let parent_view = reader
-        .view(&chain::RunEnv::Hash(parent_hash.0.to_vec()))
-        .map_err(HyperchainError::Query)?;
+    let mut rules = config.rules.clone();
+    rules.now_ms = now_ms;
+    let checked_headers = hc::prepare_context::<H::Error, Overlay<S>, Overlay<S>, O>(
+        block,
+        &previous,
+        &previous_key,
+        &reader.profile,
+        &rules,
+    )
+    .map_err(|e| HyperchainError::Execution(Box::new(e)))?;
+    // Only EOE finalization needs an incoming frame during context validation.
+    // Ordinary keys and a cached micro leader must not read accounting/trees.
     let branch = match block {
         Block::Key(k) => k,
         Block::Micro(_) => &previous_key,
     };
-    let execution_history = Arc::new(super::super::vm_history(view, branch, limits.history)?);
+    let mut parent_view = None;
+    let mut execution_history = None;
+    let finalize = if checked_headers.needs_finalization() {
+        let selected = reader
+            .view(&chain::RunEnv::Hash(parent_hash.0.to_vec()))
+            .map_err(HyperchainError::Query)?;
+        let history = Arc::new(super::super::vm_history(view, branch, limits.history)?);
+        let frame =
+            hc::context_frame::<H::Error, _, _>(&checked_headers, &selected, history.clone())
+                .map_err(|e| HyperchainError::Execution(Box::new(e)))?;
+        parent_view = Some(selected);
+        execution_history = Some(history);
+        Some(frame)
+    } else {
+        None
+    };
+    let (mut next, mut staged) = (state.clone(), host.clone());
+    let checked = match hc::validate_context(
+        checked_headers,
+        finalize,
+        &reader,
+        &mut next,
+        &mut staged,
+        &rules,
+    ) {
+        Ok(checked) => checked,
+        Err(error) => {
+            if !error.is_operational::<H>() {
+                *state = next;
+                *host = staged;
+            }
+            return Err(HyperchainError::Execution(Box::new(error)));
+        }
+    };
+    if let Some(source) = captured {
+        check_policy_with_height(
+            header.common().height,
+            top_height,
+            limits.policy,
+            view.resilience().state,
+            None,
+            Some(source),
+        )
+        .map_err(HyperchainError::Common)?;
+    }
+    let input = view.require_record(parent_hash)?;
+    let parent_view = match parent_view {
+        Some(view) => view,
+        None => reader
+            .view(&chain::RunEnv::Hash(parent_hash.0.to_vec()))
+            .map_err(HyperchainError::Query)?,
+    };
+    let execution_history = match execution_history {
+        Some(history) => history,
+        None => Arc::new(super::super::vm_history(view, branch, limits.history)?),
+    };
     let history = if let Block::Key(k) = block {
         super::super::hyperchain::candidate::reward_history(
             view,
@@ -211,61 +274,27 @@ pub fn prepare_hyperchain_observed_with_height<S: Read, O: MapOrder + Clone, H: 
     } else {
         rewards::History::new()
     };
-    let parent = hc::Parent {
-        header: &previous,
-        key: &previous_key,
-        view: &parent_view,
-        fees: &input.fees,
-        execution_history,
-    };
-    let mut rules = config.rules.clone();
-    rules.now_ms = now_ms;
-    let (mut next, mut staged) = (state.clone(), host.clone());
-    let result = if let Some(source) = captured {
-        match hc::validate_context(block, &parent, &reader, &mut next, &mut staged, &rules) {
-            Err(error) => Err(error),
-            Ok(checked) => {
-                // Both local policy refusal and source failure are operational:
-                // drop this staged context without installing cache/host changes.
-                check_policy_with_height(
-                    header.common().height,
-                    top_height,
-                    limits.policy,
-                    view.resilience().state,
-                    None,
-                    Some(source),
-                )
-                .map_err(HyperchainError::Common)?;
-                hc::execute_validated(
-                    checked,
-                    &history,
-                    &mut next,
-                    &mut staged,
-                    &rules,
-                    observation,
-                )
-            }
-        }
-    } else {
-        hc::execute_observed(
-            block,
-            &parent,
-            &history,
-            &reader,
-            &mut next,
-            &mut staged,
-            &rules,
-            observation,
-        )
-    };
+    let result = hc::execute_validated(
+        checked,
+        hc::ExecutionInput {
+            view: &parent_view,
+            fees: &input.fees,
+            execution_history,
+        },
+        &history,
+        &mut next,
+        &mut staged,
+        &rules,
+        observation,
+    );
     let out = match result {
         Ok(out) => out,
-        Err(e) => {
-            if !e.is_operational::<H>() {
+        Err(error) => {
+            if !error.is_operational::<H>() {
                 *state = next;
                 *host = staged;
             }
-            return Err(HyperchainError::Execution(Box::new(e)));
+            return Err(HyperchainError::Execution(Box::new(error)));
         }
     };
     let fork = if parent_hash != top && !view.children(parent_hash, limits.siblings)?.is_empty() {

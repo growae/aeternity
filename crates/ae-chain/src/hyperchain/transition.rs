@@ -21,12 +21,31 @@ pub(super) fn frame<E, A: Clone, C: Clone>(
     hash: Hash256,
     gas: &Unsigned,
 ) -> Result<chain::View<A, C>, Error<E, A, C>> {
-    let mut v = parent.view.clone();
+    make_frame(
+        parent.view,
+        parent.execution_history.clone(),
+        key,
+        height,
+        time,
+        hash,
+        gas,
+    )
+}
+fn make_frame<E, A: Clone, C: Clone>(
+    view: &chain::View<A, C>,
+    history: Arc<ae_execution::chain_history::Snapshot>,
+    key: &KeyHeader,
+    height: u64,
+    time: u64,
+    hash: Hash256,
+    gas: &Unsigned,
+) -> Result<chain::View<A, C>, Error<E, A, C>> {
+    let mut v = view.clone();
     v.context = ExecutionContext::transaction(
         height,
         Protocol::try_from(key.common.version).map_err(Error::Protocol)?,
     );
-    v.history = parent.execution_history.clone();
+    v.history = history;
     v.environment.auth_tx_hash = None;
     v.environment.origin = [0; 32];
     v.environment.gas_price = 0.into();
@@ -155,48 +174,180 @@ pub(crate) fn execute_observed<
     rules: &Rules,
     observation: Option<&crate::instrumentation::Insertion>,
 ) -> Result<Outcome<A, C>, Error<H::Error, A, C>> {
-    let checked = validate_context(block, parent, reader, state, host, rules)?;
-    execute_validated(checked, history, state, host, rules, observation)
+    validate_parent(parent.view, reader)?;
+    let headers = prepare_context(block, parent.header, parent.key, &reader.profile, rules)?;
+    let finalize = if headers.needs_finalization() {
+        Some(context_frame(
+            &headers,
+            parent.view,
+            parent.execution_history.clone(),
+        )?)
+    } else {
+        None
+    };
+    let checked = validate_context(headers, finalize, reader, state, host, rules)?;
+    execute_validated(
+        checked,
+        ExecutionInput::from(parent),
+        history,
+        state,
+        host,
+        rules,
+        observation,
+    )
 }
 
-struct Context<'a, 'p, A, C, O, S> {
+// Only header data is needed for this prefix. State-dependent finalization and
+// leader lookup follow it, before execution accounting/history is loaded.
+pub(crate) struct HeaderContext<'a> {
     block: &'a Block,
-    parent: &'a Parent<'p, A, C>,
-    reader: Reader<A, C, O, S>,
-    current: chain::View<A, C>,
+    previous: &'a Header,
+    previous_key: &'a KeyHeader,
     header: Header,
     gas: Unsigned,
 }
-// This token owns the exact staged cache/host pair used by contextual
-// validation. The execution suffix cannot be supplied a different pair.
-pub(crate) struct ValidatedContext<'a, 'p, A, C, O, S, H> {
-    context: Context<'a, 'p, A, C, O, S>,
+impl HeaderContext<'_> {
+    pub(crate) fn needs_finalization(&self) -> bool {
+        matches!(self.block, Block::Key(k) if k.end_of_epoch)
+    }
+}
+pub(crate) fn prepare_context<'a, E, A, C, O>(
+    block: &'a Block,
+    previous: &'a Header,
+    previous_key: &'a KeyHeader,
+    profile: &chain::Profile<O>,
+    rules: &Rules,
+) -> Result<HeaderContext<'a>, Error<E, A, C>> {
+    if rules.reward_delay < coinbase::FRAUD_REPORT_DELAY
+        || profile.context.in_auth
+        || !profile.context.on_chain
+        || profile.context.reserved_gas != 0.into()
+    {
+        return Err(Error::Configuration);
+    }
+    if block.header().common().height == 0 {
+        return Err(Error::Genesis);
+    }
+    validation::standalone(block, Some(previous), &profile.network, rules)?;
+    validation::context(block, previous, previous_key)?;
+    match block {
+        Block::Key(k) => validation::key_target_count(k, previous_key)?,
+        Block::Micro(m) if m.header.time <= ae_consensus::headers::timestamp(previous) => {
+            return Err(Error::Micro(signing::MicroError::TimeTooLow));
+        }
+        Block::Micro(_) => {}
+    }
+    Ok(HeaderContext {
+        block,
+        previous,
+        previous_key,
+        header: block.header(),
+        gas: profile.network.block_gas_limit(&rules.configured_gas_limit),
+    })
+}
+pub(crate) fn context_frame<E, A: Clone, C: Clone>(
+    headers: &HeaderContext<'_>,
+    view: &chain::View<A, C>,
+    history: Arc<ae_execution::chain_history::Snapshot>,
+) -> Result<chain::View<A, C>, Error<E, A, C>> {
+    let key = match headers.block {
+        Block::Key(k) => k,
+        Block::Micro(_) => headers.previous_key,
+    };
+    let hash = match headers.block {
+        Block::Key(_) => headers.header.hash().map_err(Error::Encoding)?,
+        Block::Micro(m) => Hash256(m.header.common.previous_key_hash),
+    };
+    make_frame(
+        view,
+        history,
+        key,
+        headers.header.common().height,
+        ae_consensus::headers::timestamp(&headers.header),
+        hash,
+        &headers.gas,
+    )
+}
+fn validate_parent<E, A, C, O, S>(
+    view: &chain::View<A, C>,
+    reader: &Reader<A, C, O, S>,
+) -> Result<(), Error<E, A, C>> {
+    if view.environment.consensus != Consensus::Pos
+        || view.environment.network_id != reader.profile.network.network_id()
+    {
+        Err(Error::Configuration)
+    } else {
+        Ok(())
+    }
+}
+pub(crate) struct ExecutionInput<'a, A, C> {
+    pub view: &'a chain::View<A, C>,
+    pub fees: &'a Unsigned,
+    pub execution_history: Arc<ae_execution::chain_history::Snapshot>,
+}
+impl<'a, A, C> From<&Parent<'a, A, C>> for ExecutionInput<'a, A, C> {
+    fn from(parent: &Parent<'a, A, C>) -> Self {
+        Self {
+            view: parent.view,
+            fees: parent.fees,
+            execution_history: parent.execution_history.clone(),
+        }
+    }
+}
+struct Context<'a, A, C, O, S> {
+    headers: HeaderContext<'a>,
+    reader: Reader<A, C, O, S>,
+}
+// The token owns the exact staged cache/host pair used by contextual validation.
+// Execution receives accounting and trees separately, after admission finishes.
+pub(crate) struct ValidatedContext<'a, A, C, O, S, H> {
+    context: Context<'a, A, C, O, S>,
     state: hc::State,
     host: H,
 }
 #[allow(clippy::type_complexity)]
 pub(crate) fn validate_context<
     'a,
-    'p,
     A: NodeWriter + Clone,
     C: NodeWriter + Clone,
     O: MapOrder,
     S: chain::Source<A, C>,
     H: hc::Host,
 >(
-    block: &'a Block,
-    parent: &'a Parent<'p, A, C>,
+    headers: HeaderContext<'a>,
+    finalize: Option<chain::View<A, C>>,
     reader: &Reader<A, C, O, S>,
     state: &mut hc::State,
     host: &mut H,
     rules: &Rules,
 ) -> Result<
-    ValidatedContext<'a, 'p, A, C, O, chain::source::Pinned<S::Snapshot>, H>,
+    ValidatedContext<'a, A, C, O, chain::source::Pinned<S::Snapshot>, H>,
     Error<H::Error, A, C>,
 > {
     let mut next = state.clone();
     let mut staged = host.clone();
-    match context_inner(block, parent, reader, &mut next, &mut staged, rules) {
+    let run = || -> Result<_, Error<H::Error, A, C>> {
+        let reader = reader.pin().map_err(Error::Chain)?;
+        match headers.block {
+            Block::Key(k) if k.end_of_epoch => {
+                let frame = finalize.ok_or(Error::Configuration)?;
+                validate_parent(&frame, &reader)?;
+                validation::finalization(k, &reader, frame)?;
+            }
+            Block::Key(_) => {}
+            Block::Micro(m) => signing::validate_micro(
+                &mut next,
+                &reader,
+                &m.header,
+                ae_consensus::headers::timestamp(headers.previous),
+                &mut staged,
+                rules.consensus.cache_limits,
+            )
+            .map_err(Error::Micro)?,
+        }
+        Ok(Context { headers, reader })
+    };
+    match run() {
         Ok(context) => Ok(ValidatedContext {
             context,
             state: next,
@@ -211,81 +362,6 @@ pub(crate) fn validate_context<
         }
     }
 }
-#[allow(clippy::too_many_arguments, clippy::type_complexity)]
-fn context_inner<
-    'a,
-    'p,
-    A: NodeWriter + Clone,
-    C: NodeWriter + Clone,
-    O: MapOrder,
-    S: chain::Source<A, C>,
-    H: hc::Host,
->(
-    block: &'a Block,
-    parent: &'a Parent<'p, A, C>,
-    reader: &Reader<A, C, O, S>,
-    state: &mut hc::State,
-    host: &mut H,
-    rules: &Rules,
-) -> Result<Context<'a, 'p, A, C, O, chain::source::Pinned<S::Snapshot>>, Error<H::Error, A, C>> {
-    if parent.view.environment.consensus != Consensus::Pos
-        || parent.view.environment.network_id != reader.profile.network.network_id()
-        || rules.reward_delay < coinbase::FRAUD_REPORT_DELAY
-        || reader.profile.context.in_auth
-        || !reader.profile.context.on_chain
-        || reader.profile.context.reserved_gas != 0.into()
-    {
-        return Err(Error::Configuration);
-    }
-    if block.header().common().height == 0 {
-        return Err(Error::Genesis);
-    }
-    validation::standalone(block, Some(parent.header), &reader.profile.network, rules)?;
-    validation::context(block, parent)?;
-    let reader = reader.pin().map_err(Error::Chain)?;
-    let h = block.header();
-    let hash = h.hash().map_err(Error::Encoding)?;
-    let gas = reader
-        .profile
-        .network
-        .block_gas_limit(&rules.configured_gas_limit);
-    let key = match block {
-        Block::Key(k) => k,
-        Block::Micro(_) => parent.key,
-    };
-    let key_hash = match block {
-        Block::Key(_) => hash,
-        Block::Micro(m) => Hash256(m.header.common.previous_key_hash),
-    };
-    let current = frame(
-        parent,
-        key,
-        h.common().height,
-        ae_consensus::headers::timestamp(&h),
-        key_hash,
-        &gas,
-    )?;
-    match block {
-        Block::Key(k) => validation::key_target(k, parent, &reader, current.clone())?,
-        Block::Micro(m) => signing::validate_micro(
-            state,
-            &reader,
-            &m.header,
-            ae_consensus::headers::timestamp(parent.header),
-            host,
-            rules.consensus.cache_limits,
-        )
-        .map_err(Error::Micro)?,
-    }
-    Ok(Context {
-        block,
-        parent,
-        reader,
-        current,
-        header: h,
-        gas,
-    })
-}
 // Consume the context and its owned pair after the captured admission read.
 // Operational errors discard the complete prefix/suffix; native errors retain
 // the same staged cache/host prefix as the original execute_observed path.
@@ -296,7 +372,8 @@ pub(crate) fn execute_validated<
     S: chain::Source<A, C>,
     H: hc::Host,
 >(
-    checked: ValidatedContext<'_, '_, A, C, O, S, H>,
+    checked: ValidatedContext<'_, A, C, O, S, H>,
+    input: ExecutionInput<'_, A, C>,
     history: &rewards::History,
     state: &mut hc::State,
     host: &mut H,
@@ -308,7 +385,15 @@ pub(crate) fn execute_validated<
         state: mut next,
         host: mut staged,
     } = checked;
-    let result = execute_context(context, history, &mut next, &mut staged, rules, observation);
+    let result = execute_context(
+        context,
+        input,
+        history,
+        &mut next,
+        &mut staged,
+        rules,
+        observation,
+    );
     if !result.as_ref().is_err_and(|e| e.is_operational::<H>()) {
         *state = next;
         *host = staged;
@@ -322,26 +407,36 @@ fn execute_context<
     S: chain::Source<A, C>,
     H: hc::Host,
 >(
-    checked: Context<'_, '_, A, C, O, S>,
+    checked: Context<'_, A, C, O, S>,
+    input: ExecutionInput<'_, A, C>,
     history: &rewards::History,
     state: &mut hc::State,
     host: &mut H,
     rules: &Rules,
     observation: Option<&crate::instrumentation::Insertion>,
 ) -> Result<Outcome<A, C>, Error<H::Error, A, C>> {
-    let Context {
+    let Context { headers, reader } = checked;
+    validate_parent(input.view, &reader)?;
+    let mut current = context_frame(&headers, input.view, input.execution_history.clone())?;
+    let HeaderContext {
         block,
-        parent,
-        reader,
-        mut current,
+        previous,
+        previous_key,
         header: h,
         gas,
-    } = checked;
+    } = headers;
+    let parent = Parent {
+        header: previous,
+        key: previous_key,
+        view: input.view,
+        fees: input.fees,
+        execution_history: input.execution_history,
+    };
     if parent.view.trees.roots().hash().0 != parent.header.common().state_hash {
         return Err(Error::ParentState);
     }
     let out = match block {
-        Block::Key(k) => key_state(k, parent, history, &reader, state, host, rules, current)?,
+        Block::Key(k) => key_state(k, &parent, history, &reader, state, host, rules, current)?,
         Block::Micro(m) => {
             let incoming = if matches!(parent.header, Header::Key(_)) {
                 0.into()

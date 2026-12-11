@@ -1023,3 +1023,6 @@ fn declared_previous_key_is_resolved_before_hc_state_reads() {
         assert_eq!(node.db.view().unwrap().status(), initial);
     }
 }
+
+#[path = "hyperchain_context_order.rs"]
+mod context_order;

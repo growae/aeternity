@@ -1,4 +1,4 @@
-use super::{Error, Parent, Rules};
+use super::{Error, Rules};
 use crate::{admission, block::Block};
 use ae_codec::headers::Header;
 use ae_hyperchain::{
@@ -9,6 +9,10 @@ use ae_trie::NodeWriter;
 use ae_types::{Hash256, Unsigned};
 use ae_vm_fate::{maps::MapOrder, value::ObjectPayload};
 use num_bigint::BigInt;
+
+#[cfg(test)]
+#[path = "validation_tests.rs"]
+mod tests;
 
 pub fn score(block: &Block) -> Unsigned {
     match block {
@@ -58,37 +62,53 @@ pub fn standalone(
 }
 pub(super) fn context<E, A, C>(
     block: &Block,
-    parent: &Parent<'_, A, C>,
+    previous: &Header,
+    previous_key: &ae_codec::headers::KeyHeader,
 ) -> Result<(), Error<E, A, C>> {
     let h = block.header();
-    if h.common().previous_hash != parent.header.hash().map_err(Error::Encoding)?.0 {
+    if h.common().previous_hash != previous.hash().map_err(Error::Encoding)?.0 {
         return Err(Error::PreviousHash);
     }
-    let key = Header::Key(parent.key.clone())
+    let key = Header::Key(previous_key.clone())
         .hash()
         .map_err(Error::Encoding)?;
     if h.common().previous_key_hash != key.0 {
         return Err(Error::PreviousKeyHash);
     }
-    match parent.header {
+    match previous {
         Header::Key(_) if h.common().previous_hash != key.0 => return Err(Error::PreviousKeyHash),
         Header::Micro(m) if m.common.previous_key_hash != key.0 => {
             return Err(Error::PreviousKeyHash);
         }
         _ => {}
     }
-    let expected = parent
-        .header
+    let expected = previous
         .common()
         .height
-        .checked_add(u64::from(matches!(parent.header, Header::Key(_))))
+        .checked_add(u64::from(matches!(previous, Header::Key(_))))
         .ok_or(Error::Height)?;
     if h.common().height != expected {
         return Err(Error::Height);
     }
     Ok(())
 }
-pub(super) fn key_target<
+pub(super) fn key_target_count<E, A, C>(
+    header: &ae_codec::headers::KeyHeader,
+    previous_key: &ae_codec::headers::KeyHeader,
+) -> Result<(), Error<E, A, C>> {
+    if header.end_of_epoch {
+        if u64::from(header.target) == header.common.height {
+            Ok(())
+        } else {
+            Err(Error::InvalidEndOfEpoch)
+        }
+    } else if u64::from(header.target) == u64::from(previous_key.target) + u64::from(!header.hole) {
+        Ok(())
+    } else {
+        Err(Error::WrongTarget)
+    }
+}
+pub(super) fn finalization<
     A: NodeWriter + Clone,
     C: NodeWriter + Clone,
     O: MapOrder,
@@ -96,21 +116,9 @@ pub(super) fn key_target<
     E,
 >(
     header: &ae_codec::headers::KeyHeader,
-    parent: &Parent<'_, A, C>,
     reader: &Reader<A, C, O, S>,
     frame: chain::View<A, C>,
 ) -> Result<(), Error<E, A, C>> {
-    if !header.end_of_epoch {
-        let expected = u64::from(parent.key.target) + u64::from(!header.hole);
-        return if u64::from(header.target) == expected {
-            Ok(())
-        } else {
-            Err(Error::WrongTarget)
-        };
-    }
-    if u64::from(header.target) != header.common.height {
-        return Err(Error::InvalidEndOfEpoch);
-    }
     let info = reader
         .finalize_info(&RunEnv::View(std::sync::Arc::new(frame)))
         .map_err(Error::Chain)?;
