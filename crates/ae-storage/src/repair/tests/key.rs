@@ -123,17 +123,19 @@ fn key_reward_state_repair_restores_nodes_at_retention_floor_with_parent_below_f
             .find(|(hash, _)| !parent_nodes.contains(*hash))
             .unwrap();
         assert!(db.begin_gc(Default::default()).unwrap());
-        assert!(matches!(
-            repair::prepare(
-                &db.view().unwrap(),
-                target,
-                &transactions::Config::primitives(&network),
-                &rules,
-                Default::default(),
-            ),
-            Err(repair::Failure::Repository(Error::GcActive))
-        ));
+        let active_plan = repair::prepare(
+            &db.view().unwrap(),
+            target,
+            &transactions::Config::primitives(&network),
+            &rules,
+            Default::default(),
+        )
+        .unwrap();
         db.cancel_gc().unwrap();
+        assert!(matches!(
+            db.commit_repair(active_plan),
+            Err(Error::Conflict)
+        ));
         assert!(matches!(
             db.view().unwrap().trees(parent, Default::default()),
             Err(Error::Pruned {
@@ -169,5 +171,102 @@ fn key_reward_state_repair_restores_nodes_at_retention_floor_with_parent_below_f
         let reopened = Database::open(&directory.0, id).unwrap();
         assert_eq!(all(&reopened), baseline);
         assert_eq!(nodes(&reopened, target), target_nodes);
+    }
+}
+
+#[test]
+fn key_repair_preserves_active_roots_and_sweep_and_completed_protective_marks() {
+    use repo::retention::Phase;
+    for phase in [Phase::Roots, Phase::Sweep] {
+        let directory = Temp::new();
+        let (mut db, network, rules, target) = setup(&directory);
+        let parent = Hash256(
+            db.view()
+                .unwrap()
+                .require_header(target)
+                .unwrap()
+                .common()
+                .previous_hash,
+        );
+        let parent_nodes: BTreeSet<_> = nodes(&db, parent).into_keys().collect();
+        let target_nodes = nodes(&db, target);
+        let (lost, content) = target_nodes
+            .iter()
+            .find(|(hash, _)| !parent_nodes.contains(*hash))
+            .unwrap();
+        assert!(db.begin_gc(Default::default()).unwrap());
+        for _ in 0..128 {
+            if db.gc_state().unwrap().phase == phase {
+                break;
+            }
+            db.gc_step(crate::gc::Limits {
+                rows: 1,
+                ..Default::default()
+            })
+            .unwrap();
+        }
+        let prior = db.gc_state().unwrap();
+        assert_eq!(prior.phase, phase);
+        let old_mark = db.db.get(repo::key(repo::GC_MARKS, lost.0)).unwrap();
+        if phase == Phase::Sweep {
+            assert_eq!(old_mark, Some(vec![1]));
+        }
+        db.db.delete(repo::key(repo::NODES, lost.0)).unwrap();
+        let reader = db.gc_events();
+        let cursor = reader.cursor();
+        let status = db.view().unwrap().status();
+        let plan = repair::prepare(
+            &db.view().unwrap(),
+            target,
+            &transactions::Config::primitives(&network),
+            &rules,
+            Default::default(),
+        )
+        .unwrap();
+        db.commit_repair(plan).unwrap();
+        assert_eq!(
+            db.db.get(repo::key(repo::NODES, lost.0)).unwrap().as_ref(),
+            Some(content)
+        );
+        let repaired = db.gc_state().unwrap();
+        assert_eq!(repaired.phase, prior.phase);
+        assert_eq!(repaired.cursor, prior.cursor);
+        assert_eq!(repaired.floors, prior.floors);
+        assert_eq!(
+            (
+                repaired.records,
+                repaired.nodes,
+                repaired.removed,
+                repaired.bytes
+            ),
+            (prior.records, prior.nodes, prior.removed, prior.bytes)
+        );
+        if phase == Phase::Sweep {
+            assert_eq!(
+                db.db.get(repo::key(repo::GC_MARKS, lost.0)).unwrap(),
+                old_mark
+            );
+            assert_eq!(
+                repaired.pending, 0,
+                "completed marks do not become pending again"
+            );
+        } else {
+            assert!(repaired.pending > 0);
+        }
+        assert!(reader.after(&cursor, 4).unwrap().records.is_empty());
+        assert_eq!(db.view().unwrap().status(), status);
+        for _ in 0..128 {
+            if !db.gc_state().unwrap().active() {
+                break;
+            }
+            db.gc_step(crate::gc::Limits {
+                rows: 1,
+                ..Default::default()
+            })
+            .unwrap();
+        }
+        assert_eq!(db.gc_state().unwrap().phase, Phase::Complete);
+        assert_eq!(nodes(&db, target), target_nodes);
+        db.validate_gc().unwrap();
     }
 }

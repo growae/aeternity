@@ -64,6 +64,48 @@ pub struct Open {
     dry_run_gas_limit:
         Result<std::sync::Arc<serde_json::Value>, crate::configuration::resolution::Error>,
 }
+// Borrowed pure recipe shared by runtime and offline maintenance assembly.
+pub(super) struct Recipe<'a> {
+    settings: &'a Settings,
+    identity: ae_chain::repository::Identity,
+    execution: &'a execution::Bound,
+    auxiliary: &'a auxiliary::Loaded,
+    forks: &'a forks::Loaded,
+}
+impl Prepared {
+    pub(crate) fn persistent(&self) -> bool {
+        self.persistence == Persistence::Disk
+    }
+    pub fn identity(&self) -> Result<ae_chain::repository::Identity, Error> {
+        self.genesis
+            .settings()
+            .identity(
+                self.genesis.trees().roots().hash(),
+                self.execution.fingerprint(),
+            )
+            .map_err(Error::Chain)
+    }
+    fn recipe(&self) -> Result<Recipe<'_>, Error> {
+        Ok(Recipe {
+            settings: self.genesis.settings(),
+            identity: self.identity()?,
+            execution: &self.execution,
+            auxiliary: &self.auxiliary,
+            forks: &self.forks,
+        })
+    }
+}
+impl Open {
+    fn recipe(&self) -> Recipe<'_> {
+        Recipe {
+            settings: self.chain.settings(),
+            identity: self.chain.identity().clone(),
+            execution: &self.execution,
+            auxiliary: &self.auxiliary,
+            forks: &self.forks,
+        }
+    }
+}
 impl Prepared {
     #[allow(clippy::too_many_arguments)]
     pub fn load(

@@ -67,6 +67,38 @@ fn enqueue(
     }
     Ok(())
 }
+// Pure staging shared by ordinary insertion and exclusive state repair. A
+// completed mark stays completed; only unvisited hashes acquire pending work.
+pub(super) fn protect_writes(
+    db: &DB,
+    state: &mut State,
+    writes: &mut repo::Writes,
+    contents: &repo::Writes,
+) -> Result<(), Error> {
+    for (key, value) in contents {
+        if !state.active() {
+            break;
+        }
+        let Some(value) = value else {
+            continue;
+        };
+        if key.first() == Some(&repo::NODES) {
+            let hash =
+                Hash256::try_from(&key[1..]).map_err(|_| Error::Corrupt("GC inserted node key"))?;
+            enqueue(db, writes, state, hash)?;
+        } else if key.first() == Some(&repo::RECORDS) {
+            for hash in repo::Record::decode(value)?
+                .roots
+                .array()
+                .into_iter()
+                .flatten()
+            {
+                enqueue(db, writes, state, hash)?;
+            }
+        }
+    }
+    Ok(())
+}
 fn batch(writes: repo::Writes) -> WriteBatch {
     let mut batch = WriteBatch::default();
     for (key, value) in writes {
@@ -534,28 +566,7 @@ impl Database {
         }
         let prior = state.clone();
         let mut writes = BTreeMap::new();
-        for (key, value) in update.writes() {
-            if !state.active() {
-                break;
-            }
-            let Some(value) = value else {
-                continue;
-            };
-            if key.first() == Some(&repo::NODES) {
-                let hash = Hash256::try_from(&key[1..])
-                    .map_err(|_| Error::Corrupt("GC inserted node key"))?;
-                enqueue(&self.db, &mut writes, &mut state, hash)?;
-            } else if key.first() == Some(&repo::RECORDS) {
-                for hash in repo::Record::decode(value)?
-                    .roots
-                    .array()
-                    .into_iter()
-                    .flatten()
-                {
-                    enqueue(&self.db, &mut writes, &mut state, hash)?;
-                }
-            }
-        }
+        protect_writes(&self.db, &mut state, &mut writes, update.writes())?;
         logical::insertion(self, update, &mut state, &mut writes)?;
         if state == prior && writes.is_empty() {
             return Ok(None);

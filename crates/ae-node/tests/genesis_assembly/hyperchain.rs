@@ -1121,3 +1121,6 @@ async fn configured_supervision_initial_factory_failure_retains_opened_chain() {
         &identity
     );
 }
+
+#[path = "hyperchain/repair.rs"]
+mod repair;

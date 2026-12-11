@@ -17,6 +17,7 @@ pub mod channel_cache;
 pub mod events;
 pub mod gc;
 pub mod hyperchain;
+pub mod maintenance;
 pub mod parent_posts;
 pub mod peers;
 pub mod pinning_agent;
@@ -33,6 +34,13 @@ pub mod stratum;
 pub struct Notifications {
     pub chain: events::Config,
     pub gc: gc::events::Config,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum OpenDisposition {
+    Ordinary,
+    Import,
+    Maintenance,
 }
 
 pub struct Database {
@@ -213,6 +221,29 @@ impl Database {
         importing: bool,
         notifications: Notifications,
     ) -> Result<Self, Error> {
+        Self::open_disposition(
+            path,
+            identity,
+            config,
+            recovery,
+            if importing {
+                OpenDisposition::Import
+            } else {
+                OpenDisposition::Ordinary
+            },
+            notifications,
+        )
+    }
+    fn open_disposition(
+        path: Option<&Path>,
+        identity: Identity,
+        config: ReadConfig,
+        recovery: repo::rollback::Limits,
+        disposition: OpenDisposition,
+        notifications: Notifications,
+    ) -> Result<Self, Error> {
+        let importing = disposition == OpenDisposition::Import;
+        let maintenance = disposition == OpenDisposition::Maintenance;
         notifications.chain.validate()?;
         notifications.gc.validate()?;
         if Identity::decode(&identity.encode())? != identity
@@ -220,8 +251,19 @@ impl Database {
         {
             return Err(Error::Identity);
         }
+        if maintenance {
+            let path = path.ok_or(Error::Uninitialized)?;
+            // The Rust RocksDB wrapper calls create_dir_all before opening.
+            // Maintenance never creates an absent database directory.
+            if !std::fs::metadata(path)
+                .map_err(|error| Error::Backend(error.to_string()))?
+                .is_dir()
+            {
+                return Err(Error::Corrupt("maintenance database directory"));
+            }
+        }
         let mut o = Options::default();
-        o.create_if_missing(true);
+        o.create_if_missing(!maintenance);
         o.set_paranoid_checks(true);
         o.set_max_open_files(64);
         o.set_write_buffer_size(16 * 1024 * 1024);
@@ -272,6 +314,9 @@ impl Database {
                 upgrade = b != identity.encode();
             }
             None => {
+                if maintenance {
+                    return Err(Error::Corrupt("missing identity"));
+                }
                 if db
                     .iterator(IteratorMode::Start)
                     .next()
@@ -295,6 +340,9 @@ impl Database {
                 .map_err(backend)?
                 .ok_or(Error::Corrupt("missing status"))?,
         )?;
+        if maintenance && event_status.tip.is_none() {
+            return Err(Error::Uninitialized);
+        }
         let gc_state = db
             .get(repo::GC_STATE)
             .map_err(backend)?
@@ -336,7 +384,11 @@ impl Database {
             #[cfg(test)]
             event_write_failure: std::sync::atomic::AtomicU8::new(0),
         };
-        result.view()?.verify_tip()?;
+        if maintenance {
+            result.view()?.verify_tip_metadata()?;
+        } else {
+            result.view()?.verify_tip()?;
+        }
         result.validate_gc()?;
         result.validate_replay(importing)?;
         result.validate_pool()?;
@@ -345,6 +397,15 @@ impl Database {
         result.validate_stratum()?;
         result.validate_pinning_children()?;
         result.validate_pinning_agent()?;
+        if maintenance {
+            if repo::rollback::community_fork_target(&result.view()?)?.is_some() {
+                return Err(Error::Corrupt("pending community recovery"));
+            }
+            // Repair writes compatible nodes and Record roots only. Keep raw
+            // legacy capabilities and all automatic startup recovery intact
+            // until the caller closes this handle and opens normally.
+            return Ok(result);
+        }
         if upgrade {
             // Current readers retain legacy block and transaction formats.
             // Mark the new writer capability atomically only after validation;

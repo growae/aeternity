@@ -860,16 +860,28 @@ impl<S: Read> View<S> {
         Ok(ends)
     }
     pub fn verify_tip(&self) -> Result<(), Error> {
+        self.verify_tip_inner(true)
+    }
+    // Structural opening checks for an exclusively owned repair handle. This
+    // does not validate selected state or make a database ready for services.
+    pub fn verify_tip_metadata(&self) -> Result<(), Error> {
+        self.verify_tip_inner(false)
+    }
+    fn verify_tip_inner(&self, state: bool) -> Result<(), Error> {
         self.finalized_height()?;
         let retention = self.retention()?;
         if let Some(h) = self.status.tip {
             let b = self.require_block(h)?;
             self.require_retained(b.header().common().height)?;
             let r = self.require_record(h)?;
-            if r.roots.state.hash().0 != b.header().common().state_hash || !self.is_canonical(h)? {
+            if (state && r.roots.state.hash().0 != b.header().common().state_hash)
+                || !self.is_canonical(h)?
+            {
                 return Err(Error::Corrupt("tip state"));
             }
-            r.roots.load(self.source.clone())?;
+            if state {
+                r.roots.load(self.source.clone())?;
+            }
             let ev = self
                 .event(self.status.revision)?
                 .ok_or(Error::Corrupt("missing last event"))?;

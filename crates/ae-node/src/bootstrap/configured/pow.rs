@@ -101,30 +101,45 @@ impl std::fmt::Debug for PreparationError {
             .finish_non_exhaustive()
     }
 }
-impl Open {
+impl super::Recipe<'_> {
     // Public-network fork/reward behavior stays in the existing chain engine.
     // Custom allocations share the captured startup/database binding.
     pub fn pow_rules(&self, micro_cycle_ms: u64, body_limits: admission::Limits) -> Rules {
         let mut rules = Rules::new(
             admission::PowRules {
-                edge_bits: self.chain().settings().cuckoo_edge_bits(),
+                edge_bits: self.settings.cuckoo_edge_bits(),
                 now_ms: 0,
                 micro_cycle_ms,
                 configured_gas_limit: num_bigint::BigInt::from_bytes_be(
                     num_bigint::Sign::Plus,
-                    self.execution().effective_gas_limit().as_bytes(),
+                    self.execution.effective_gas_limit().as_bytes(),
                 ),
                 body_limits,
             },
-            self.chain().identity().genesis,
+            self.identity.genesis,
         );
-        rules.checkpoints = self.checkpoints();
-        rules.custom_forks = self.custom_forks().clone();
-        rules.preset_forks = self.preset_forks().clone();
-        rules.expected_mine_rate = self.chain().settings().retarget_rate();
+        rules.checkpoints = self.auxiliary.whitelist().checkpoints();
+        rules.custom_forks = self.forks.allocations().clone();
+        rules.preset_forks = self.forks.presets().clone();
+        rules.expected_mine_rate = self.settings.retarget_rate();
         rules
     }
 }
+impl Open {
+    pub fn pow_rules(&self, micro_cycle_ms: u64, body_limits: admission::Limits) -> Rules {
+        self.recipe().pow_rules(micro_cycle_ms, body_limits)
+    }
+}
+impl super::Prepared {
+    pub fn pow_rules(
+        &self,
+        micro_cycle_ms: u64,
+        body_limits: admission::Limits,
+    ) -> Result<Rules, super::Error> {
+        Ok(self.recipe()?.pow_rules(micro_cycle_ms, body_limits))
+    }
+}
+
 impl Prepared {
     pub fn new(
         open: Open,

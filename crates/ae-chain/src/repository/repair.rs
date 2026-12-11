@@ -114,9 +114,6 @@ impl Plan {
         {
             return Err(Error::Conflict);
         }
-        if self.retention.has_work() || self.retention.scans.is_some() {
-            return Err(Error::GcActive);
-        }
         if view.require_header(self.target)?.common().state_hash
             != self.record_after.roots.state.hash().0
         {
@@ -146,11 +143,8 @@ fn capture<S: Read>(
         return Err(Failure::NotCanonical);
     }
     let retention = view.retention()?;
-    // Logical scopes bind roots even after the worker completes. Their rebinding
-    // needs a separate maintenance protocol; this slice refuses that domain.
-    if retention.has_work() || retention.scans.is_some() {
-        return Err(Error::GcActive.into());
-    }
+    // The exclusive storage repair augments this exact retention preimage with
+    // scope rebinding and protective marking. Preparation never mutates GC.
     view.require_retained(block.header().common().height)?;
     let record_before = view
         .source()

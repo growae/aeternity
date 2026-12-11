@@ -28,10 +28,8 @@ impl Database {
         let view = self.view_locked(&writer)?;
         plan.validate_against(&view)?;
         let retention = view.retention()?;
-        if retention.has_work() || retention.scans.is_some() {
-            // Logical scopes bind each block to exact roots. Rebinding those
-            // scopes and repairing during a sweep need a separate GC protocol.
-            return Err(Error::GcActive);
+        if gc.state != retention {
+            return Err(Error::Conflict);
         }
         if plan.source_id() != self.source_id || plan.identity() != &self.identity {
             return Err(Error::Identity);
@@ -66,6 +64,14 @@ impl Database {
         if plan.writes().get(&record_key) != Some(&Some(encoded)) {
             return Err(Error::Corrupt("repair target record"));
         }
+        let (next_gc, gc_writes) = self.repair_gc(
+            &retention,
+            plan.target(),
+            &repo::Record::decode(&before)?.roots,
+            &expected_record.roots,
+            plan.writes(),
+            plan.commit_bytes_limit(),
+        )?;
         let mut batch = WriteBatch::default();
         let mut bytes = 0usize;
         let mut nodes = 0usize;
@@ -93,6 +99,17 @@ impl Database {
             }
             batch.put(key, value);
         }
+        for (key, value) in &gc_writes {
+            bytes = bytes
+                .checked_add(key.len())
+                .and_then(|n| n.checked_add(value.as_ref().map_or(0, Vec::len)))
+                .filter(|n| *n <= plan.commit_bytes_limit())
+                .ok_or(Error::ResourceLimit)?;
+            match value {
+                Some(value) => batch.put(key, value),
+                None => batch.delete(key),
+            }
+        }
         let generation = writer
             .generation
             .checked_add(1)
@@ -112,6 +129,10 @@ impl Database {
         if let Err(error) = self.write_commit(batch) {
             self.fail_policy();
             return Err(error);
+        }
+        if !gc_writes.is_empty() {
+            self.gc_events.advance(&retention, &next_gc, receipt.status);
+            self.wake_gc();
         }
         Ok(receipt)
     }

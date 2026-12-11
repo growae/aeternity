@@ -2,7 +2,7 @@ use super::*;
 use configuration::{Discovery, resolution::Directories};
 use std::{collections::BTreeMap, ffi::OsString, path::Path};
 
-pub const USAGE: &str = "Usage: ae-node --execution-profile PROFILE.json [--config FILE] [-config APPLICATION.config ...] [--database DIR] [--resource-dir DIR] [--release-home DIR] [--network-id ID] [--dry-run-worker FILE] [--stratum-contract ADDRESS] [--admin-socket PATH] [--control-socket PATH]\n       ae-node import --archive DIR --execution-profile PROFILE.json [--config FILE] [-config APPLICATION.config ...] [--database DIR] [--resource-dir DIR] [--release-home DIR] [--network-id ID]\n       ae-node foreground <runtime options above>\n       ae-node check_config FILE.json|FILE.yaml [SCHEMA.json]\n       ae-node version\n       ae-node messages_hash [ignored arguments]\n       ae-node keys_gen PASSWORD\nRun the Rust node in the foreground, or replay a verified archive into a separate persistent database without starting network services. Repeating import resumes durable progress. SIGINT or SIGTERM requests joined shutdown or interrupts import between committed blocks.\n--stratum-contract selects an already-deployed ABI-1 payout contract when Stratum is enabled; reward and confirmation delays remain 180 key blocks. Otherwise the network's default payout contract is used.\nOrdered -config files supply static Erlang application settings; --config remains JSON/YAML. Without -config, RELX_CONFIG_PATH or an existing release-home/sys.config supplies the raw file. Unix .src/.orig preprocessing supports bounded literal environment substitutions and output-directory/multinode names; automatic native release-version discovery, general awk templates and per-application VM flags are not supported. Jobs sampler selection/timing, aecore.config and aehttp listener settings are applied from the typed startup snapshot. Listener settings preserve typed setup expansion and JSON/embedding precedence; dynamic Erlang setup callbacks and large non-binary map ordering require an explicit runtime extension. Other application settings remain available in the snapshot.\nThe execution profile and release resources are explicit inputs; mainnet compatibility validation remains incomplete.";
+pub const USAGE: &str = "Usage: ae-node --execution-profile PROFILE.json [--config FILE] [-config APPLICATION.config ...] [--database DIR] [--resource-dir DIR] [--release-home DIR] [--network-id ID] [--dry-run-worker FILE] [--stratum-contract ADDRESS] [--admin-socket PATH] [--control-socket PATH]\n       ae-node import --archive DIR --execution-profile PROFILE.json [--config FILE] [-config APPLICATION.config ...] [--database DIR] [--resource-dir DIR] [--release-home DIR] [--network-id ID]\n       ae-node repair-state --block-hash kh_HASH|mh_HASH --execution-profile PROFILE.json [--database DIR] [--config FILE] [-config APPLICATION.config ...] [--resource-dir DIR] [--release-home DIR] [--network-id ID] [--parent-facts FILE]\n       ae-node foreground <runtime options above>\n       ae-node check_config FILE.json|FILE.yaml [SCHEMA.json]\n       ae-node version\n       ae-node messages_hash [ignored arguments]\n       ae-node keys_gen PASSWORD\nRun the Rust node in the foreground, or replay a verified archive into a separate persistent database without starting network services. Repeating import resumes durable progress. SIGINT or SIGTERM requests joined shutdown or interrupts import between committed blocks.\nrepair-state requires an exclusively available persistent database after joined node shutdown. It executes the stored canonical non-genesis block, verifies all eight tree roots, and never starts services, retries a commit, or restarts the node. HC requires bounded local parent facts: JSON array [1,child_identity_hex,typed_block_hash,[chain,network_hex,start,epoch_length,finality,cache_size,retry_ms],entropy_rows,pin_rows]. Integers are canonical decimal strings; binary fields are hex. Entropy rows are [height,null|[hash,height,previous_hash_or_null,time]]; pin rows are [transaction_hash,null|[epoch,child_height,child_hash,parent_height]]. Missing rows are errors; null is an explicitly supplied negative lookup, not an unavailable source. Inputs are operator-supplied historical facts, not independently verified parent history. Failures identify preflight, uncertain commit, or post-commit verification; never automatically retry an uncertain outcome.\n--stratum-contract selects an already-deployed ABI-1 payout contract when Stratum is enabled; reward and confirmation delays remain 180 key blocks. Otherwise the network's default payout contract is used.\nOrdered -config files supply static Erlang application settings; --config remains JSON/YAML. Without -config, RELX_CONFIG_PATH or an existing release-home/sys.config supplies the raw file. Unix .src/.orig preprocessing supports bounded literal environment substitutions and output-directory/multinode names; automatic native release-version discovery, general awk templates and per-application VM flags are not supported. Jobs sampler selection/timing, aecore.config and aehttp listener settings are applied from the typed startup snapshot. Listener settings preserve typed setup expansion and JSON/embedding precedence; dynamic Erlang setup callbacks and large non-binary map ordering require an explicit runtime extension. Other application settings remain available in the snapshot.\nThe execution profile and release resources are explicit inputs; mainnet compatibility validation remains incomplete.";
 
 // Parsing is pure; --help and invalid arguments cannot open a database.
 #[derive(Debug)]
@@ -25,6 +25,7 @@ pub enum Command {
     Admin(Box<crate::admin::Arguments>),
     Run(Box<Arguments>),
     Import(Box<ImportArguments>),
+    Repair(Box<RepairArguments>),
 }
 #[derive(Debug, Clone)]
 pub struct Arguments {
@@ -43,6 +44,12 @@ pub struct Arguments {
 #[derive(Debug)]
 pub struct ImportArguments {
     pub archive: PathBuf,
+    pub arguments: Arguments,
+}
+#[derive(Debug)]
+pub struct RepairArguments {
+    pub target: super::repair::Target,
+    pub parent_facts: Option<PathBuf>,
     pub arguments: Arguments,
 }
 struct Loaded {
@@ -150,7 +157,8 @@ impl Command {
             args.remove(0);
         }
         let import = !foreground && args.first().is_some_and(|s| s == "import");
-        if import {
+        let repair = !foreground && args.first().is_some_and(|s| s == "repair-state");
+        if import || repair {
             args.remove(0);
         }
         if args.len() == 1 && matches!(args[0].to_str(), Some("--help" | "-h")) {
@@ -164,7 +172,10 @@ impl Command {
                 .to_str()
                 .filter(|k| {
                     (import && *k == "--archive")
+                        || (repair && matches!(*k, "--block-hash" | "--parent-facts"))
+                        || (!repair && *k == "--dry-run-worker")
                         || (!import
+                            && !repair
                             && matches!(
                                 *k,
                                 "--stratum-contract" | "--admin-socket" | "--control-socket"
@@ -178,7 +189,6 @@ impl Command {
                                 | "--resource-dir"
                                 | "--release-home"
                                 | "--network-id"
-                                | "--dry-run-worker"
                         )
                 })
                 .ok_or_else(|| Error::at("arguments", "unknown option"))?
@@ -239,7 +249,21 @@ impl Command {
                 })
                 .transpose()?,
         };
-        if import {
+        if repair {
+            let value = values
+                .remove("--block-hash")
+                .ok_or_else(|| Error::at("arguments", "repair block hash required"))?;
+            let value = value
+                .into_string()
+                .map_err(|_| Error::at("arguments", "block hash UTF-8 required"))?;
+            let target =
+                super::repair::Target::parse(&value).map_err(|e| Error::at("repair target", e))?;
+            Ok(Self::Repair(Box::new(RepairArguments {
+                target,
+                parent_facts: values.remove("--parent-facts").map(Into::into),
+                arguments,
+            })))
+        } else if import {
             let archive = values
                 .remove("--archive")
                 .ok_or_else(|| Error::at("arguments", "import archive required"))?
@@ -427,6 +451,30 @@ impl ImportArguments {
             &loaded.specification,
             loaded.options,
             self.archive,
+            limits,
+        )
+    }
+}
+
+impl RepairArguments {
+    pub fn prepare(
+        self,
+        cwd: &Path,
+        environment: &BTreeMap<OsString, OsString>,
+        executable: &Path,
+        limits: super::repair::Limits,
+    ) -> Result<super::repair::Prepared, super::repair::Failure> {
+        let loaded = self
+            .arguments
+            .load(cwd, environment, executable)
+            .map_err(super::repair::preflight)?;
+        super::repair::Prepared::load(
+            &loaded.configuration,
+            loaded.context,
+            &loaded.specification,
+            loaded.options,
+            self.target,
+            self.parent_facts,
             limits,
         )
     }

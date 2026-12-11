@@ -1,6 +1,7 @@
 use super::*;
 use ae_chain::repository::retention::{Retiring, Scans};
 use ae_trie::scan::{Cursor, Limits as CursorLimits, PageLimits};
+mod repair;
 
 const KEY_BYTES: usize = 42;
 const MAX_DESCRIPTOR: usize = 160;

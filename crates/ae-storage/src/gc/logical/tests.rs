@@ -6,6 +6,7 @@ use std::{
     sync::Condvar,
     time::{Duration, Instant},
 };
+mod repair;
 
 fn accounts() -> Selection {
     Selection::new(&[Tree::Accounts]).unwrap()

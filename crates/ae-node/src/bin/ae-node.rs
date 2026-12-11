@@ -42,6 +42,7 @@ fn main() -> ExitCode {
                 ae_node::configuration::checker::Interface::Release,
             );
         }
+        Ok(Command::Repair(arguments)) => return repair::run(*arguments),
         Ok(Command::Help) => {
             println!(
                 "{USAGE}\n\n{}\n\n{}\n\n{}\n\n{}",
@@ -140,7 +141,8 @@ fn main() -> ExitCode {
         | Command::Version
         | Command::MessagesHash
         | Command::KeysGen(_)
-        | Command::CheckConfig(_) => {
+        | Command::CheckConfig(_)
+        | Command::Repair(_) => {
             unreachable!("handled before runtime startup")
         }
     };
@@ -241,3 +243,6 @@ async fn import(
 
 #[path = "ae-node/run.rs"]
 mod run;
+
+#[path = "ae-node/repair.rs"]
+mod repair;

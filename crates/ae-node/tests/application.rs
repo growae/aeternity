@@ -667,3 +667,8 @@ mod mine_rate;
 
 #[path = "application/probe_selection.rs"]
 mod probe_selection;
+
+#[path = "application/repair.rs"]
+mod repair;
+#[path = "application/repair_vm.rs"]
+mod repair_vm;

@@ -15,6 +15,7 @@ pub mod command;
 pub mod import;
 mod plan;
 mod production;
+pub mod repair;
 mod storage;
 pub use plan::{Plan, Rebind};
 pub use storage::Storage;

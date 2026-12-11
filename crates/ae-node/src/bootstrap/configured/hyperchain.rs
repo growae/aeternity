@@ -57,91 +57,100 @@ pub struct Active {
     pub open: Open,
     pub conductor: conductor::Conductor<Otp26>,
 }
+fn build(
+    recipe: super::Recipe<'_>,
+    limits: &Limits,
+) -> Result<(repo::HyperchainConfig<Otp26>, configuration::Configuration), Error> {
+    let micro_cycle_ms = limits
+        .micro_cycle_ms
+        .unwrap_or(recipe.settings.micro_cycle_ms());
+    let identity = &recipe.identity;
+    if identity.algorithm != ConsensusAlgorithm::Hyperchain
+        || identity.execution_profile != recipe.execution.fingerprint()
+        || recipe.execution.execution().consensus() != ConsensusType::Pos
+        || limits.ledger.history == 0
+        || micro_cycle_ms > 86_400_000
+    {
+        return Err(Error::Binding);
+    }
+    let specification = recipe.settings.consensus().genesis();
+    let plugin = specification.hyperchain().map_err(Error::Consensus)?;
+    let presets =
+        presets::hyperchain::Settings::from_value(specification.config(), Default::default())
+            .map_err(Error::Presets)?;
+    let mut rules = Rules::new(
+        identity.genesis,
+        block::Config {
+            parent_epoch_length: plugin
+                .parent_epoch_length
+                .clone()
+                .ok_or(Error::Field("parent_epoch_length"))?,
+            parent_start: plugin.cache.child_start_height.clone(),
+            parent_finality: plugin.cache.finality.clone(),
+            pin_sync_margin: plugin.pin_sync_margin.clone(),
+            child_block_time: plugin.child_block_time.clone(),
+            cache_limits: limits.leader,
+        },
+    );
+    rules.custom_forks = recipe.forks.allocations().clone();
+    rules.preset_forks = recipe.forks.presets().clone();
+    rules.micro_cycle_ms = micro_cycle_ms;
+    rules.configured_gas_limit = recipe.execution.effective_gas_limit().clone();
+    rules.body_limits = limits.body;
+    rules.reward_delay = limits.reward_delay;
+    if let Some(value) = specification.config().get("fixed_coinbase") {
+        rules.fixed_coinbase = presets::balance(value).map_err(Error::Presets)?;
+    }
+    if let Some(value) = specification.config().get("fee_distribution") {
+        let values = value.as_array().ok_or(Error::Field("fee_distribution"))?;
+        if values.len() != 3 {
+            return Err(Error::Field("fee_distribution"));
+        }
+        for (out, value) in rules.fee_distribution.iter_mut().zip(values) {
+            *out = presets::balance(value).map_err(Error::Presets)?;
+        }
+    }
+    let owned = Arc::new(recipe.execution.execution().clone());
+    let (profile, aevm) = owned.with_config(|base| {
+        let fate = base.fate.expect("configured execution retains FATE");
+        (
+            Arc::new(Profile {
+                contracts: presets.contracts,
+                network: base.network.clone(),
+                context: fate.context.clone(),
+                order: fate.order.clone(),
+                overrides: fate.overrides.clone(),
+                diagnostic: fate.diagnostic_profile,
+                limits: base.fate_limits,
+                maximum_steps: base.maximum_fate_steps,
+                maximum_history_reads: limits.ledger.history,
+            }),
+            base.aevm.cloned(),
+        )
+    });
+    Ok((
+        repo::HyperchainConfig {
+            identity: identity.clone(),
+            profile,
+            rules,
+            aevm,
+            owned: Some(owned),
+            limits: limits.ledger,
+        },
+        plugin,
+    ))
+}
+impl super::Prepared {
+    pub fn hyperchain_config(
+        &self,
+        limits: Limits,
+    ) -> Result<repo::HyperchainConfig<Otp26>, Error> {
+        build(self.recipe().map_err(|_| Error::Binding)?, &limits).map(|(config, _)| config)
+    }
+}
 impl Prepared {
     pub fn new(open: Open, limits: Limits) -> Result<Self, Box<Failure>> {
-        let build = || {
-            let micro_cycle_ms = limits
-                .micro_cycle_ms
-                .unwrap_or(open.chain().settings().micro_cycle_ms());
-            let identity = open.chain().identity();
-            if identity.algorithm != ConsensusAlgorithm::Hyperchain
-                || identity.execution_profile != open.execution().fingerprint()
-                || open.execution().execution().consensus() != ConsensusType::Pos
-                || limits.ledger.history == 0
-                || micro_cycle_ms > 86_400_000
-            {
-                return Err(Error::Binding);
-            }
-            let specification = open.chain().settings().consensus().genesis();
-            let plugin = specification.hyperchain().map_err(Error::Consensus)?;
-            let presets = presets::hyperchain::Settings::from_value(
-                specification.config(),
-                Default::default(),
-            )
-            .map_err(Error::Presets)?;
-            let mut rules = Rules::new(
-                identity.genesis,
-                block::Config {
-                    parent_epoch_length: plugin
-                        .parent_epoch_length
-                        .clone()
-                        .ok_or(Error::Field("parent_epoch_length"))?,
-                    parent_start: plugin.cache.child_start_height.clone(),
-                    parent_finality: plugin.cache.finality.clone(),
-                    pin_sync_margin: plugin.pin_sync_margin.clone(),
-                    child_block_time: plugin.child_block_time.clone(),
-                    cache_limits: limits.leader,
-                },
-            );
-            rules.custom_forks = open.custom_forks().clone();
-            rules.preset_forks = open.preset_forks().clone();
-            rules.micro_cycle_ms = micro_cycle_ms;
-            rules.configured_gas_limit = open.execution().effective_gas_limit().clone();
-            rules.body_limits = limits.body;
-            rules.reward_delay = limits.reward_delay;
-            if let Some(value) = specification.config().get("fixed_coinbase") {
-                rules.fixed_coinbase = presets::balance(value).map_err(Error::Presets)?;
-            }
-            if let Some(value) = specification.config().get("fee_distribution") {
-                let values = value.as_array().ok_or(Error::Field("fee_distribution"))?;
-                if values.len() != 3 {
-                    return Err(Error::Field("fee_distribution"));
-                }
-                for (out, value) in rules.fee_distribution.iter_mut().zip(values) {
-                    *out = presets::balance(value).map_err(Error::Presets)?;
-                }
-            }
-            let owned = Arc::new(open.execution().execution().clone());
-            let (profile, aevm) = owned.with_config(|base| {
-                let fate = base.fate.expect("configured execution retains FATE");
-                (
-                    Arc::new(Profile {
-                        contracts: presets.contracts,
-                        network: base.network.clone(),
-                        context: fate.context.clone(),
-                        order: fate.order.clone(),
-                        overrides: fate.overrides.clone(),
-                        diagnostic: fate.diagnostic_profile,
-                        limits: base.fate_limits,
-                        maximum_steps: base.maximum_fate_steps,
-                        maximum_history_reads: limits.ledger.history,
-                    }),
-                    base.aevm.cloned(),
-                )
-            });
-            Ok((
-                repo::HyperchainConfig {
-                    identity: identity.clone(),
-                    profile,
-                    rules,
-                    aevm,
-                    owned: Some(owned),
-                    limits: limits.ledger,
-                },
-                plugin,
-            ))
-        };
-        match build() {
+        match build(open.recipe(), &limits) {
             Ok((execution, plugin)) => Ok(Self {
                 open,
                 execution,
