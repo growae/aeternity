@@ -41,7 +41,8 @@ pub(super) fn is_read(operation: &Operation) -> bool {
         | Operation::Status { .. }
         | Operation::Blocks { .. }
         | Operation::Transactions { .. } => true,
-        Operation::TokenSupply { .. }
+        Operation::Specification
+        | Operation::TokenSupply { .. }
         | Operation::PostKeyBlock { .. }
         | Operation::DeleteTransaction(_)
         | Operation::CheckTransaction { .. }

@@ -42,6 +42,7 @@ mod post;
 mod response;
 mod rosetta;
 mod settings;
+pub(crate) mod specification;
 mod status;
 mod supply;
 mod sync;

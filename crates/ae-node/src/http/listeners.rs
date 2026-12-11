@@ -15,6 +15,21 @@ impl Running {
         configs: Vec<Config>,
         dry_run: Option<DryRunConfig>,
     ) -> Result<Self, Error> {
+        Self::start_group_with_prepare(parent, configs, dry_run, |information| {
+            information
+                .http_specification
+                .prepare(&information.build.version)
+                .map(|_| ())
+                .map_err(|_| Error::Configuration)
+        })
+        .await
+    }
+    async fn start_group_with_prepare(
+        parent: runtime::Handle,
+        configs: Vec<Config>,
+        dry_run: Option<DryRunConfig>,
+        prepare: impl FnOnce(&runtime::Information) -> Result<(), Error>,
+    ) -> Result<Self, Error> {
         let parent = parent.without_http();
         if !parent.status().running {
             return Err(Error::Closed);
@@ -31,6 +46,12 @@ impl Running {
                 return Err(Error::Configuration);
             }
             config.validate()?;
+        }
+        if configs
+            .iter()
+            .any(|config| config.target != Target::Channel)
+        {
+            prepare(&parent.information)?;
         }
         // One captured application policy and one owner for every HTTP target.
         // This is separate from importer credits and channel startup jobs.
@@ -275,3 +296,6 @@ mod tests {
         assert_eq!(client.available().0, 1);
     }
 }
+
+#[cfg(test)]
+mod specification_tests;

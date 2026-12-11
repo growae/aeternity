@@ -211,6 +211,7 @@ dependencies = [
  "rustix",
  "rustls",
  "serde_json",
+ "sha1 0.10.6",
  "sha2",
  "time",
  "tokio",

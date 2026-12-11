@@ -15,7 +15,8 @@ pub(in crate::http) fn in_transport(operation: &Operation) -> bool {
     !super::is_read(operation)
         && !matches!(
             operation,
-            Operation::Rosetta(_)
+            Operation::Specification
+                | Operation::Rosetta(_)
                 | Operation::PostTransaction { .. }
                 | Operation::PostKeyBlock { .. }
                 | Operation::Construction { .. }

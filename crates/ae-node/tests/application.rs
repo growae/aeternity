@@ -603,6 +603,8 @@ mod configuration_cache;
 mod configuration_updates;
 #[path = "application/http_cache.rs"]
 mod http_cache;
+#[path = "application/http_specification.rs"]
+mod http_specification;
 #[path = "application/policy_reload.rs"]
 mod policy_reload;
 #[path = "application/pool_configuration.rs"]

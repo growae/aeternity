@@ -141,6 +141,12 @@ impl Response {
         }
         config.cors.apply(request, &mut self.headers);
     }
+    pub(super) fn stamp_standard(&mut self) -> std::io::Result<()> {
+        if self.application_headers {
+            super::cache::stamp(&mut self.headers)?;
+        }
+        Ok(())
+    }
 }
 pub(super) fn integers_as_strings(value: &mut Value) {
     match value {
@@ -162,6 +168,7 @@ pub(super) fn integers_as_strings(value: &mut Value) {
 }
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum Operation {
+    Specification,
     Rosetta(super::rosetta::Operation),
     TokenSupply {
         height: Vec<u8>,
@@ -243,6 +250,9 @@ pub(super) enum Operation {
 pub(super) fn route(path: &str, config: &Config) -> Option<(bool, Operation)> {
     let enabled = |group: &str| config.groups.contains(group) || config.groups.contains("external");
     let segments = super::transport::path_segments(path)?;
+    if config.target != Target::Channel && segments.len() == 1 && segments[0] == b"api" {
+        return Some((false, Operation::Specification));
+    }
     if matches!(config.target, Target::Rosetta | Target::RosettaOffline) {
         return super::rosetta::Operation::ALL
             .into_iter()

@@ -51,6 +51,8 @@ mod read_jobs;
 mod rosetta;
 #[path = "http/settings.rs"]
 mod settings;
+#[path = "http/specification.rs"]
+mod specification;
 #[path = "http/startup.rs"]
 mod startup;
 #[path = "http/supply.rs"]

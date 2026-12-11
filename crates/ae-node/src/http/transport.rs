@@ -32,6 +32,16 @@ async fn read(
 ) -> Result<Option<Read>, u16> {
     let deadline = tokio::time::Instant::now() + config.protocol.request_timeout;
     loop {
+        // Cowboy rejects these methods in its request-line parser, before
+        // routing, CORS, height reads, or handler initialization.
+        let line = bytes
+            .split_inclusive(|byte| *byte == b'\n')
+            .find(|line| *line != b"\r\n");
+        if line.is_some_and(|line| {
+            line.ends_with(b"\n") && (line.starts_with(b"CONNECT ") || line.starts_with(b"TRACE "))
+        }) {
+            return Err(501);
+        }
         let mut headers = [httparse::EMPTY_HEADER; 64];
         let mut request = httparse::Request::new(&mut headers);
         match request.parse(&bytes) {
@@ -40,6 +50,9 @@ async fn read(
                     return Err(431);
                 }
                 let method = request.method.ok_or(400u16)?.to_owned();
+                if matches!(method.as_str(), "CONNECT" | "TRACE") {
+                    return Err(501);
+                }
                 let uri = request.path.ok_or(400u16)?;
                 if !uri.starts_with('/') || uri.contains('#') {
                     return Err(400);
@@ -328,7 +341,9 @@ fn route_checked(
     let Some((v3, operation)) = response::route(&request.path, config) else {
         return Err(Response::empty(404));
     };
-    negotiate(request, &operation, authorize_internal)?;
+    if !matches!(operation, Operation::Specification) {
+        negotiate(request, &operation, authorize_internal)?;
+    }
     Ok((operation, v3))
 }
 #[cfg(test)]
@@ -562,9 +577,15 @@ pub(super) fn dispatch(
             }
             Response::json(200, body)
         }
-        (Ok((Operation::DryRun { .. } | Operation::Construction { .. }, _)), Ok(_)) => {
-            Response::internal()
-        }
+        (
+            Ok((
+                Operation::Specification
+                | Operation::DryRun { .. }
+                | Operation::Construction { .. },
+                _,
+            )),
+            Ok(_),
+        ) => Response::internal(),
     }
 }
 pub(super) async fn exchange(
@@ -611,7 +632,14 @@ async fn connection(stream: TcpStream, config: &Config, handler: &impl Handler) 
         let mut request = match read(&mut stream, config, pending).await {
             Ok(Some(request)) => Ok(request),
             Ok(None) => break,
-            Err(status) => Err(status),
+            Err(status) => {
+                let _ = tokio::time::timeout(
+                    config.timeout,
+                    write(&mut stream, Response::stream_error(status), true, false),
+                )
+                .await;
+                break;
+            }
         };
         let close = number == config.protocol.max_keepalive
             || request.as_ref().map_or(true, |r| {
@@ -654,6 +682,12 @@ struct Services<'a> {
     posts: &'a super::post::Service,
     dry_service: Option<&'a super::dry_run::service::Service>,
     read_jobs: &'a super::jobs::Handle,
+}
+fn specification_response(cache: &super::specification::Cache, request: &Request) -> Response {
+    cache
+        .snapshot()
+        .map(|snapshot| snapshot.respond(&request.method, &request.headers))
+        .unwrap_or_else(|_| Response::stream_error(500))
 }
 async fn respond(
     stream: &mut Socket,
@@ -705,6 +739,10 @@ async fn respond(
     let mut cache_credits = None;
     let mut cache_headers = Headers::new();
     let mut plan = match preplan {
+        Ok((Operation::Specification, _)) => Err(specification_response(
+            &parent.information.http_specification,
+            &request,
+        )),
         Ok((operation, v3)) => {
             let outcome = tokio::select! {
                 result = super::cache::evaluate(parent, config, captured.as_ref(), &operation, &request.method, &request.headers) => result,
@@ -1137,6 +1175,7 @@ async fn respond(
         Ok((Operation::Blocks { operation, v3 }, _)) => {
             super::blocks::query(parent, config, captured.as_ref(), operation, *v3).await
         }
+        Ok((Operation::Specification, _)) => Err(Response::internal()),
         Err(_) => Err(Response::unavailable(false)),
     };
     // The native job ends with the dispatcher callback, not the HTTP writer.
@@ -1374,7 +1413,7 @@ async fn write(
             .headers
             .insert("connection".into(), "keep-alive".into());
     }
-    super::cache::stamp(&mut response.headers)?;
+    response.stamp_standard()?;
     if response.status == 304 {
         response.headers.remove("content-length");
         response.body.clear();
@@ -1398,3 +1437,6 @@ mod tests;
 
 #[cfg(test)]
 mod persistence;
+
+#[cfg(test)]
+mod specification_tests;
