@@ -53,6 +53,7 @@ pub struct Status {
     pub joined: bool,
 }
 struct Shared {
+    recording: super::recording::Control,
     restarts: super::supervision::Restarts,
     clients: websocket::clients::Registry,
     manager: manager::Manager,
@@ -77,6 +78,7 @@ impl Shared {
     }
     fn close(&self) {
         self.closed.store(true, Ordering::Release);
+        self.recording.close();
         self.clients.close();
         self.stopping.send_replace(true);
         self.settings.admission.close();
@@ -109,6 +111,8 @@ impl Owner {
         diagnostics: Option<Arc<dyn ae_channels::diagnostics::Output>>,
     ) -> Result<Self, Error> {
         let plan = channels::Plan::resolve(resolved).map_err(|_| Error::Configuration)?;
+        let recording = super::recording::Control::new(diagnostics);
+        let diagnostics = Some(recording.output());
         let jobs = jobs::Owner::new(
             jobs::Policy::resolve(resolved).map_err(Error::Jobs)?,
             Default::default(),
@@ -155,6 +159,7 @@ impl Owner {
         });
         Ok(Self(
             Arc::new(Shared {
+                recording,
                 restarts: Default::default(),
                 clients: Default::default(),
                 manager,
@@ -299,6 +304,9 @@ impl Drop for Owner {
     }
 }
 impl Handle {
+    pub(crate) fn recording(&self) -> &super::recording::Control {
+        &self.0.recording
+    }
     pub(super) fn socket_cleanup(&self) -> cleanup::Handle {
         self.0.socket_cleanup.handle()
     }

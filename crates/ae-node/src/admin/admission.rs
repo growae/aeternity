@@ -17,7 +17,8 @@ pub(super) enum Decoded {
 }
 pub(super) fn decode(operation: Operation) -> Result<Decoded, Response> {
     Ok(match operation {
-        Operation::Console(_)
+        Operation::Recording(_)
+        | Operation::Console(_)
         | Operation::Plugin(_)
         | Operation::Peer(_)
         | Operation::Configuration(_)

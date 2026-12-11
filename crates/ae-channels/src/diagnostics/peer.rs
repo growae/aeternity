@@ -39,6 +39,12 @@ fn signed(value: &Signed<'_>, key: &str) -> Value {
 /// Native logical fields for diagnostic display only. Callers supplying
 /// arbitrary local messages must bound them before allocating this owned value.
 pub fn peer_message(value: &Message<'_>) -> Value {
+    message(logical_message(value))
+}
+
+/// Preserve all logical fields for structured recording. The caller must bound
+/// the message before allocating this value, just as for `peer_message`.
+pub fn logical_message(value: &Message<'_>) -> Value {
     let fields = match value {
         Message::ChannelOpen(v) => map([
             ("chain_hash", binary(v.chain_hash)),
@@ -140,5 +146,5 @@ pub fn peer_message(value: &Message<'_>) -> Value {
             ("data", binary(v.data)),
         ]),
     };
-    message(Value::Tuple(vec![Value::atom(value.name()), fields]))
+    Value::Tuple(vec![Value::atom(value.name()), fields])
 }

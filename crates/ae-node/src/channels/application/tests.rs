@@ -5,6 +5,8 @@ use tokio::time::timeout_at;
 #[cfg(feature = "test-support")]
 mod listener_faults;
 #[cfg(unix)]
+mod recording;
+#[cfg(unix)]
 mod socket_cleanup;
 mod task_loss;
 

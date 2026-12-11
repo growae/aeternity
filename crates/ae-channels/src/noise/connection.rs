@@ -81,7 +81,7 @@ impl Connection {
         &mut self,
         output: Option<std::sync::Arc<dyn crate::diagnostics::Output>>,
     ) {
-        self.diagnostics = output;
+        self.diagnostics = output.map(|output| output.for_connection().unwrap_or(output));
     }
     pub(crate) fn into_parts(mut self) -> Result<(Socket, Transport, Limits), NoiseError> {
         let inner = self.inner.take().ok_or(NoiseError::Closed)?;

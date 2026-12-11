@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use std::{fmt, sync::Arc};
 
 mod peer;
-pub use peer::peer_message;
+pub use peer::{logical_message, peer_message};
 pub mod recording;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -26,6 +26,11 @@ impl Direction {
 /// output I/O. Outgoing events describe accepted local sends, not peer receipts;
 /// incoming events describe decoded frames, before their owner consumes them.
 pub trait Output: fmt::Debug + Send + Sync {
+    /// Optionally bind a distinct observer to a newly attached connection.
+    /// Returning `None` keeps this output, including its existing identity.
+    fn for_connection(&self) -> Option<Arc<dyn Output>> {
+        None
+    }
     fn enabled(&self) -> bool;
     fn record(&self, direction: Direction, message: &crate::codec::Message<'_>);
 }

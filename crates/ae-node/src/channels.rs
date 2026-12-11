@@ -28,6 +28,7 @@ pub mod watcher;
 mod inbox;
 mod initialization;
 mod message;
+pub(crate) mod recording;
 mod run_limit;
 mod supervision;
 

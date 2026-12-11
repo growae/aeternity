@@ -147,6 +147,9 @@ impl Capture {
             Ok((Event::Marker(text.to_owned()), text.len()))
         })
     }
+    pub fn record(&self, source: u64, direction: Direction, message: &Message<'_>) -> bool {
+        self.0.message(source, direction, message)
+    }
     pub fn stop(&self) {
         self.0
             .state
@@ -176,6 +179,26 @@ impl Drop for Capture {
     }
 }
 impl Shared {
+    fn message(&self, source: u64, direction: Direction, message: &Message<'_>) -> bool {
+        self.capture(source, |budget| {
+            let message = OwnedMessage::capture(
+                message,
+                codec::Limits {
+                    message_bytes: usize::MAX,
+                    updates: usize::MAX,
+                },
+                budget,
+            )?;
+            let bytes = message.retained_bytes();
+            Ok((
+                Event::Message {
+                    direction,
+                    message: Box::new(message),
+                },
+                bytes,
+            ))
+        })
+    }
     fn enabled(&self) -> bool {
         self.state
             .lock()
@@ -246,24 +269,7 @@ impl Output for Tap {
     }
     fn record(&self, direction: Direction, message: &Message<'_>) {
         if let Some(shared) = self.capture.upgrade() {
-            shared.capture(self.source, |budget| {
-                let message = OwnedMessage::capture(
-                    message,
-                    codec::Limits {
-                        message_bytes: usize::MAX,
-                        updates: usize::MAX,
-                    },
-                    budget,
-                )?;
-                let bytes = message.retained_bytes();
-                Ok((
-                    Event::Message {
-                        direction,
-                        message: Box::new(message),
-                    },
-                    bytes,
-                ))
-            });
+            shared.message(self.source, direction, message);
         }
         if let Some(output) = &self.downstream
             && output.enabled()

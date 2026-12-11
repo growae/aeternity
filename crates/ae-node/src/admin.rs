@@ -10,6 +10,7 @@ mod interactive;
 mod logging;
 mod peers;
 mod plugins;
+mod recording;
 mod status;
 use ae_types::{Hash256, Unsigned};
 use std::{ffi::OsString, io, path::PathBuf, time::Duration};
@@ -24,6 +25,7 @@ mod unsupported;
 pub use unsupported::{Listener, Server, execute};
 
 pub const USAGE: &str = concat!(
+    "ae-node admin --socket PATH channels trace start [--records N] [--bytes N] [--event-bytes N] [-t MILLISECONDS]\n       ae-node admin --socket PATH channels trace status | stop | clear [-t MILLISECONDS]\n       ae-node admin --socket PATH channels trace marker TEXT | save PATH [-t MILLISECONDS]\nRecord peer events on existing and new channel connections. Defaults: 4096 records, 8 MiB logical retained bytes, 256 KiB per event. Limits stop capture while retaining its prefix. Stop before saving, and clear before starting another capture. Save creates a new file on the node host, never overwrites, and retains the recording on success or failure. Versioned NDJSON preserves logical fields, decimal integers, hexadecimal binaries, connection identities and monotonic elapsed time; a final complete record marks the full export. Export is limited to 64 MiB. A failed export may leave a partial new file. Node shutdown stops capture; cold restart does not retain it. A lost command response does not authorize automatic retries.\n       ",
     "ae-node admin --socket PATH logging console SELECTOR [-t MILLISECONDS]\nSet the running node's General and Sync console filters and print the previous lowest enabled level. SELECTOR accepts a level, =LEVEL, <LEVEL, >LEVEL, <=LEVEL, >=LEVEL (also =< and =>), and leading ! complements. Quote shell operators. The selector is limited to 8192 UTF-8 bytes. File and Database output policies are unchanged. A committed configuration reload resets this temporary override. The timeout defaults to 10000 ms and is limited to 60000 ms. A lost response may follow a completed change; do not retry automatically.\n       ",
     "ae-node admin --socket PATH plugins list | status NAME | call NAME METHOD JSON [-t MILLISECONDS]\nCalls retain their accepted identity through caller timeout; do not automatically repeat a lost response.\n       ",
     "ae-node admin --socket PATH config status [-t MILLISECONDS]\n       ae-node admin --socket PATH config update JSON [--notify true|false] [--revision UINT64] [-t MILLISECONDS]\nConfiguration patches are limited to 1 MiB and stored in the application-lifetime cache. The default is to publish the patch notification. Live consumers include resilience depth notifications and transaction-pool TTL, nonce, reentry, miner gas-price and authentication-gas policy reads. Other cached settings may require service reload. Status reports cache/source revisions and effective resilience state without exposing configuration secrets. --revision rejects a stale cache revision. Reload replaces service inputs after readiness, applying changed file-policy fields while preserving overrides for unchanged fields; a cold restart rereads files. Lost responses never authorize automatic retries.\n       ",
@@ -49,6 +51,7 @@ enum Selection {
 }
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Operation {
+    Recording(recording::Operation),
     Console(crate::operational_log::ConsoleFilter),
     Configuration(configuration::Operation),
     Interactive(crate::cli::Plan),
@@ -70,13 +73,16 @@ impl Operation {
             self,
             Self::Console(_) | Self::Delete(_) | Self::Push { .. } | Self::SetMinerGasPrice(_)
         ) || matches!(self, Self::Peer(operation) if operation.mutates())
+            || matches!(self, Self::Recording(operation) if operation.mutates())
             || matches!(self, Self::Interactive(plan) if plan.mutates())
             || matches!(self, Self::Configuration(operation) if operation.mutates())
             || matches!(self, Self::Plugin(operation) if operation.mutates())
     }
     #[cfg(unix)]
     fn outcome(&self) -> &'static str {
-        if matches!(self, Self::Console(_)) {
+        if matches!(self, Self::Recording(_)) {
+            "channel trace command"
+        } else if matches!(self, Self::Console(_)) {
             "console filter change"
         } else if matches!(self, Self::Plugin(_)) {
             "plugin call"
@@ -147,6 +153,9 @@ impl Arguments {
 }
 impl Request {
     fn parse(arguments: Vec<String>) -> io::Result<Self> {
+        if arguments.first().map(String::as_str) == Some("channels") {
+            return recording::parse(arguments);
+        }
         if arguments.first().map(String::as_str) == Some("logging") {
             return logging::parse(arguments);
         }

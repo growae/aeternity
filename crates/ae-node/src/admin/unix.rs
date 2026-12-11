@@ -179,7 +179,9 @@ async fn serve(
                     .map_err(io::Error::from)
                     .and_then(Request::parse)
                     .map_err(|_| Response::error("Invalid admin request"))?;
-                let unavailable = if matches!(request.operation, Operation::Console(_)) {
+                let unavailable = if matches!(request.operation, Operation::Recording(_)) {
+                    "Channel tracing unavailable"
+                } else if matches!(request.operation, Operation::Console(_)) {
                     "Console logging unavailable"
                 } else if matches!(request.operation, Operation::Configuration(_)) {
                     "Configuration cache unavailable"
@@ -199,6 +201,22 @@ async fn serve(
                         return Err(Response::error("Admin service stopped before submission"));
                     }
                     return interactive::submit(parent, plan, request.timeout)
+                        .map(|pending| (pending, request.timeout, mutates, outcome));
+                }
+                if let Operation::Recording(operation) = request.operation {
+                    // A stopped/unready runtime can still retain a completed
+                    // trace. The channel owner itself fences new captures.
+                    if *stopped.borrow() || cancel.cancelled() {
+                        return Err(Response::error("Admin service stopped before submission"));
+                    }
+                    if request.timeout.is_zero() {
+                        return Err(Response::error(if mutates {
+                            "Admin request timed out before submission"
+                        } else {
+                            "Admin request timed out"
+                        }));
+                    }
+                    return super::recording::submit(&parent, operation)
                         .map(|pending| (pending, request.timeout, mutates, outcome));
                 }
                 if *stopped.borrow() || !parent.status().ready || cancel.cancelled() {
