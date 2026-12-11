@@ -50,13 +50,18 @@ pub(super) fn write(
     };
     line(
         &mut output,
-        json!({"format":"ae-channel-recording","version":1,"generation":generation,
+        json!({"format":"ae-channel-recording","version":2,"generation":generation,
         "records":recording.records.len(),"retained_bytes":recording.retained_bytes,
         "stop":stop_name(recording.stop),"clock":"monotonic_elapsed_ns",
-        "source_scope":"connection_within_runtime","marker_source":0}),
+        "source_scope":"observer_within_runtime","marker_source":0}),
     )?;
     for record in &recording.records {
         let event = match &record.event {
+            Event::Observation {
+                component,
+                event,
+                fields,
+            } => json!({"component":component,"name":event,"fields":fields}),
             Event::Marker(text) => json!({"marker":text}),
             Event::Message { direction, message } => json!({"direction":direction.name(),
                 "message":term(logical_message(&message.message()))}),

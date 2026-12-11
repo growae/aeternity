@@ -11,6 +11,65 @@ impl Output for Counter {
     fn record(&self, _: Direction, _: &Message<'_>) {
         self.0.fetch_add(1, Ordering::SeqCst);
     }
+    fn observe(&self, _: &'static str, _: &'static str, _: &Value) {
+        self.0.fetch_add(1, Ordering::SeqCst);
+    }
+}
+
+#[test]
+fn component_observers_use_distinct_sources_and_export_exact_fields_across_generations() {
+    let downstream = Arc::new(Counter::default());
+    let control = Control::new(Some(downstream.clone()));
+    let connection = control.output().for_connection().unwrap();
+    let listener = control.output().for_component("listener").unwrap();
+    let service = control.observer("service");
+    let frontend = control.observer("websocket");
+    control.start(Limits::default()).unwrap();
+    connection.record(
+        Direction::Incoming,
+        &Message::Leave {
+            channel_id: &[1; 32],
+        },
+    );
+    listener.observe("listener", "started", &json!({"port":3014}));
+    service.event("phase", || json!({"to":"funding"}));
+    frontend.text("receive", "{\"round\":1267650600228229401496703205377}");
+    control.stop().unwrap();
+    let snapshot = control.export().unwrap();
+    let mut bytes = vec![];
+    export::write(&snapshot.recording, snapshot.generation, &mut bytes).unwrap();
+    let rows = lines(&bytes);
+    assert_eq!(rows[0]["version"], 2);
+    assert_eq!(rows[0]["source_scope"], "observer_within_runtime");
+    for (i, row) in rows[1..5].iter().enumerate() {
+        assert_eq!(row["source"], i + 1);
+    }
+    assert_eq!(
+        rows[2]["event"],
+        json!({"component":"listener","name":"started","fields":{"port":3014}})
+    );
+    assert_eq!(
+        rows[4]["event"]["fields"],
+        "{\"round\":1267650600228229401496703205377}"
+    );
+    drop(snapshot);
+    control.clear().unwrap();
+    control
+        .start(Limits {
+            records: 1,
+            ..Default::default()
+        })
+        .unwrap();
+    service.event("phase", || json!({"to":"updates"}));
+    listener.observe("listener", "finished", &json!({}));
+    assert_eq!(control.status()["stop"], "record_limit");
+    control.stop().unwrap();
+    assert_eq!(control.export().unwrap().recording.records[0].source, 3);
+    assert_eq!(downstream.0.load(Ordering::SeqCst), 3);
+    drop(control);
+    service.event("phase", || panic!("dropped owner must not build metadata"));
+    frontend.text("receive", "after owner drop");
+    assert!(!listener.enabled());
 }
 fn lines(bytes: &[u8]) -> Vec<Value> {
     std::str::from_utf8(bytes)
@@ -48,7 +107,7 @@ fn bound_outputs_follow_capture_generations_without_losing_logical_fields_or_log
     let count = export::write(&export.recording, export.generation, &mut bytes).unwrap();
     assert_eq!(count, bytes.len());
     let rows = lines(&bytes);
-    assert_eq!(rows[0]["version"], 1);
+    assert_eq!(rows[0]["version"], 2);
     assert_eq!(rows[0]["records"], 3);
     assert_eq!(rows[1]["event"]["marker"], "begin\nα");
     assert_eq!(rows[2]["source"], 1);

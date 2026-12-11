@@ -19,6 +19,7 @@ pub(crate) mod clients;
 mod commands;
 mod handshake;
 pub mod jobs;
+mod observation;
 mod reports;
 mod returning;
 
@@ -147,143 +148,160 @@ where
     L: Send + 'static,
     E: Send,
 {
-    config.validate()?;
-    let (mut socket, query) = handshake::accept(stream, &config).await?;
-    let params = core::Params::parse(
-        &query,
-        core::Limits {
-            query_bytes: config.header_bytes,
-            pairs: 128,
-        },
-    )
-    .map_err(Error::NativeStartup)?;
-    let deadline = Instant::now() + config.operation_timeout;
-    let mut prepared = match parent.prepare_channel_startup(&params, ask, deadline).await {
-        Ok(prepared) => prepared,
-        Err(core::PrepareError::Native(core::Failure::Rejected(error))) => {
-            // Only these parser errors are rendered by native init. Other
-            // failures terminate the upgraded connection without a response.
-            if matches!(&error, jsonrpc::Error::Atom(a) if a == "invalid_fsm_id")
-                || matches!(&error, jsonrpc::Error::Field { name, reason }
-                    if name == "existing_fsm_id" && reason == "missing")
-            {
-                startup_error(&mut socket, error.clone(), &config).await?;
-            }
-            return Err(Error::NativeStartup(core::Failure::Rejected(error)));
-        }
-        Err(core::PrepareError::Native(error)) => return Err(Error::NativeStartup(error)),
-        Err(_) => return Err(Error::Startup),
-    };
-    if !returning && !matches!(prepared.target(), startup::Target::Fresh) {
-        return Err(Error::ReturningChannel);
-    }
-    prepared
-        .refresh_returning()
-        .map_err(|e| Error::StartupUse(Box::new(e)))?;
-    let clients = parent.information.channel_services.clients();
-    let (started, lease) = if !matches!(prepared.target(), startup::Target::Fresh) {
-        match returning::start(prepared, &settings, &clients, deadline).await {
-            Ok(started) => started,
-            Err(error) => {
-                if let Some(response) = returning::response(&error) {
-                    startup_error(&mut socket, response, &config).await?;
+    let mut observation = observation::Scope::new(&parent);
+    let observer = &observation.observer;
+    let result = async {
+        config.validate()?;
+        let (mut socket, query) = handshake::accept(stream, &config).await?;
+        observer.event("upgraded", || serde_json::json!({"query_bytes":query.len()}));
+        let params = core::Params::parse(
+            &query,
+            core::Limits {
+                query_bytes: config.header_bytes,
+                pairs: 128,
+            },
+        )
+        .map_err(Error::NativeStartup)?;
+        let deadline = Instant::now() + config.operation_timeout;
+        let mut prepared = match parent.prepare_channel_startup(&params, ask, deadline).await {
+            Ok(prepared) => prepared,
+            Err(core::PrepareError::Native(core::Failure::Rejected(error))) => {
+                // Only these parser errors are rendered by native init. Other
+                // failures terminate the upgraded connection without a response.
+                if matches!(&error, jsonrpc::Error::Atom(a) if a == "invalid_fsm_id")
+                    || matches!(&error, jsonrpc::Error::Field { name, reason }
+                        if name == "existing_fsm_id" && reason == "missing")
+                {
+                    startup_error(&mut socket, error.clone(), &config, observer).await?;
                 }
-                return Err(error);
+                return Err(Error::NativeStartup(core::Failure::Rejected(error)));
             }
+            Err(core::PrepareError::Native(error)) => return Err(Error::NativeStartup(error)),
+            Err(_) => return Err(Error::Startup),
+        };
+        if !returning && !matches!(prepared.target(), startup::Target::Fresh) {
+            return Err(Error::ReturningChannel);
         }
-    } else {
-        let started = match prepared.start_fresh(&settings, deadline).await {
-            Ok(started) => started,
-            Err(error) => {
-                if let Some(error) = commands::startup_error(&error) {
-                    startup_error(&mut socket, error, &config).await?;
+        prepared
+            .refresh_returning()
+            .map_err(|e| Error::StartupUse(Box::new(e)))?;
+        let clients = parent.information.channel_services.clients();
+        let (started, lease) = if !matches!(prepared.target(), startup::Target::Fresh) {
+            match returning::start(prepared, &settings, &clients, deadline).await {
+                Ok(started) => started,
+                Err(error) => {
+                    if let Some(response) = returning::response(&error) {
+                        startup_error(&mut socket, response, &config, observer).await?;
+                    }
+                    return Err(error);
                 }
-                return Err(Error::Fresh(Box::new(error)));
+            }
+        } else {
+            let started = match prepared.start_fresh(&settings, deadline).await {
+                Ok(started) => started,
+                Err(error) => {
+                    if let Some(error) = commands::startup_error(&error) {
+                        startup_error(&mut socket, error, &config, observer).await?;
+                    }
+                    return Err(Error::Fresh(Box::new(error)));
+                }
+            };
+            (started, None)
+        };
+        let registration = clients.register(started.client.id())?;
+        observer.event("attached", || serde_json::json!({"owner":started.actor.id().trace_id()}));
+        // Fields retire in declaration order: close the client receiver and release
+        // the job before publishing frontend completion to an authenticated takeover.
+        struct Active {
+            session: commands::Session,
+            _lease: Option<Box<dyn Send>>,
+            registration: clients::Registration,
+        }
+        let mut active = Active {
+            session: commands::Session::new(started, config.output_bytes, config.query_bytes),
+            _lease: lease,
+            registration,
+        };
+        let session = &mut active.session;
+        let registration = &active.registration;
+        let mut idle = Instant::now() + config.idle_timeout;
+        let run = async {
+            loop {
+                tokio::select! {
+                    incoming = socket.next() => {
+                        idle = Instant::now() + config.idle_timeout;
+                        match incoming {
+                            None => return Ok(()),
+                            Some(Err(tungstenite::Error::ConnectionClosed)) => return Ok(()),
+                            Some(Err(error)) => return Err(error.into()),
+                            Some(Ok(Message::Text(text))) => {
+                                registration.dispatched();
+                                observer.text("receive", text.as_str());
+                                let reply = session.frame(text.as_bytes(), &config).await?;
+                                if let Some(value) = reply { send(&mut socket, value, &config, observer).await?; }
+                            }
+                            Some(Ok(Message::Close(_))) => {
+                                flush(&mut socket, &config).await?;
+                                return Ok(());
+                            }
+                            Some(Ok(Message::Ping(_))) => {
+                                registration.dispatched();
+                                flush(&mut socket, &config).await?;
+                            }
+                            Some(Ok(Message::Binary(_) | Message::Pong(_))) => registration.dispatched(),
+                            // Cowboy forwards ping/pong and binary frames to the
+                            // handler, which records dispatch before ignoring them.
+                            Some(Ok(_)) => (),
+                        }
+                    }
+                    report = session.client.recv(Instant::now() + config.idle_timeout) => {
+                        match report {
+                            Ok(report) => {
+                                if let Some(value) = session.report(&report.message)? {
+                                    send(&mut socket, value, &config, observer).await?;
+                                }
+                            }
+                            Err(client::Error::Timeout) => (),
+                            Err(_) => { let _ = timeout_at(Instant::now()+config.operation_timeout, socket.close(None)).await; return Ok(()); }
+                        }
+                    }
+                    _ = tokio::time::sleep_until(idle) => {
+                        // Cowboy resets on incoming TCP bytes, including partial
+                        // frames; outbound reports do not extend the idle deadline.
+                        idle = socket.get_ref().last_read() + config.idle_timeout;
+                        if idle <= Instant::now() { return Err(Error::Timeout); }
+                    },
+                }
             }
         };
-        (started, None)
-    };
-    let registration = clients.register(started.client.id())?;
-    // Fields retire in declaration order: close the client receiver and release
-    // the job before publishing frontend completion to an authenticated takeover.
-    struct Active {
-        session: commands::Session,
-        _lease: Option<Box<dyn Send>>,
-        registration: clients::Registration,
-    }
-    let mut active = Active {
-        session: commands::Session::new(started, config.output_bytes, config.query_bytes),
-        _lease: lease,
-        registration,
-    };
-    let session = &mut active.session;
-    let registration = &active.registration;
-    let mut idle = Instant::now() + config.idle_timeout;
-    let run = async {
-        loop {
-            tokio::select! {
-                incoming = socket.next() => {
-                    idle = Instant::now() + config.idle_timeout;
-                    match incoming {
-                        None => return Ok(()),
-                        Some(Err(tungstenite::Error::ConnectionClosed)) => return Ok(()),
-                        Some(Err(error)) => return Err(error.into()),
-                        Some(Ok(Message::Text(text))) => {
-                            registration.dispatched();
-                            let reply = session.frame(text.as_bytes(), &config).await?;
-                            if let Some(value) = reply { send(&mut socket, value, &config).await?; }
-                        }
-                        Some(Ok(Message::Close(_))) => {
-                            flush(&mut socket, &config).await?;
-                            return Ok(());
-                        }
-                        Some(Ok(Message::Ping(_))) => {
-                            registration.dispatched();
-                            flush(&mut socket, &config).await?;
-                        }
-                        Some(Ok(Message::Binary(_) | Message::Pong(_))) => registration.dispatched(),
-                        // Cowboy forwards ping/pong and binary frames to the
-                        // handler, which records dispatch before ignoring them.
-                        Some(Ok(_)) => (),
-                    }
-                }
-                report = session.client.recv(Instant::now() + config.idle_timeout) => {
-                    match report {
-                        Ok(report) => {
-                            if let Some(value) = session.report(&report.message)? {
-                                send(&mut socket, value, &config).await?;
-                            }
-                        }
-                        Err(client::Error::Timeout) => (),
-                        Err(_) => { let _ = timeout_at(Instant::now()+config.operation_timeout, socket.close(None)).await; return Ok(()); }
-                    }
-                }
-                _ = tokio::time::sleep_until(idle) => {
-                    // Cowboy resets on incoming TCP bytes, including partial
-                    // frames; outbound reports do not extend the idle deadline.
-                    idle = socket.get_ref().last_read() + config.idle_timeout;
-                    if idle <= Instant::now() { return Err(Error::Timeout); }
-                },
-            }
-        }
-    };
-    tokio::select! { biased; _ = registration.stopped() => Ok(()), result = run => result }
+        tokio::select! { biased; _ = registration.stopped() => Ok(()), result = run => result }
+    }.await;
+    observation.returned(&result);
+    result
 }
 async fn startup_error(
     socket: &mut Socket,
     error: jsonrpc::Error,
     config: &Config,
+    observer: &super::recording::Observer,
 ) -> Result<(), Error> {
     if let Some(value) = jsonrpc::error_response(&error, Some(&Default::default()), None) {
-        send(socket, value, config).await?;
+        send(socket, value, config, observer).await?;
     }
     Ok(())
 }
-async fn send(socket: &mut Socket, value: Value, config: &Config) -> Result<(), Error> {
+async fn send(
+    socket: &mut Socket,
+    value: Value,
+    config: &Config,
+    observer: &super::recording::Observer,
+) -> Result<(), Error> {
     let text = serde_json::to_string(&value).map_err(|_| Error::Report)?;
     if text.len() > config.output_bytes {
         return Err(Error::Capacity);
     }
+    // Admission to the local send attempt, not a remote delivery receipt.
+    observer.text("send_admitted", &text);
     timeout_at(
         Instant::now() + config.operation_timeout,
         socket.send(Message::text(text)),

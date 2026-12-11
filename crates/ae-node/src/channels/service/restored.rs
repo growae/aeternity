@@ -66,10 +66,7 @@ impl runtime::Handle {
                 return Err(Error::Recovery(Box::new(error)));
             }
         };
-        let (publish, state) = watch::channel(State {
-            phase: Phase::Recovery,
-            updates: None,
-        });
+        let (publish, state) = Publisher::new(self, id, Phase::Recovery);
         let (stop, stopped) = watch::channel(false);
         let handle = Handle {
             id,
@@ -140,7 +137,7 @@ async fn drive(
     token: cache::Token,
     config: Config,
     mut stopped: watch::Receiver<bool>,
-    publish: &watch::Sender<State>,
+    publish: &Publisher,
 ) -> Result<updates::Outcome, Error> {
     let duration = config.updates.operation_timeout;
     let recovered = loop {

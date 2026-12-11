@@ -127,7 +127,7 @@ async fn admin_records_existing_and_new_configured_transports_exports_and_closes
     send(&a, &mut b, 31).await;
     send(&c, &mut d, 32).await;
     let stopped = ok(&socket, &["stop"]).await;
-    assert_eq!(stopped["records"], 9);
+    assert!(stopped["records"].as_u64().unwrap() > 9);
     assert_eq!(ok(&socket, &["stop"]).await, stopped);
     send(&a, &mut b, 33).await;
     let file = dir.join("first.ndjson");
@@ -143,12 +143,30 @@ async fn admin_records_existing_and_new_configured_transports_exports_and_closes
     assert_eq!(std::fs::read(&file).unwrap(), bytes);
     assert_eq!(ok(&socket, &["status"]).await, stopped);
     let rows = read(&file);
-    assert_eq!(rows.len(), 11);
-    assert_eq!(rows[0]["records"], 9);
-    assert_eq!(rows.last().unwrap(), &json!({"complete":true,"records":9}));
+    assert_eq!(rows.len() as u64, stopped["records"].as_u64().unwrap() + 2);
+    assert_eq!(rows[0]["records"], stopped["records"]);
+    assert_eq!(
+        rows.last().unwrap(),
+        &json!({"complete":true,"records":stopped["records"]})
+    );
     let events = &rows[1..rows.len() - 1];
+    assert_eq!(
+        events
+            .iter()
+            .filter(|r| !r["event"]["message"].is_null())
+            .count(),
+        8
+    );
+    assert_eq!(
+        events
+            .iter()
+            .filter(|r| !r["event"]["marker"].is_null())
+            .count(),
+        1
+    );
     let sources: std::collections::BTreeSet<_> = events
         .iter()
+        .filter(|r| !r["event"]["message"].is_null())
         .filter_map(|r| r["source"].as_u64().filter(|n| *n > 0))
         .collect();
     assert_eq!(sources.len(), 4);

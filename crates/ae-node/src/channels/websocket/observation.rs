@@ -1,0 +1,55 @@
+use super::*;
+use serde_json::json;
+
+pub(super) struct Scope {
+    pub observer: crate::channels::recording::Observer,
+    returned: bool,
+}
+impl Scope {
+    pub fn new(parent: &runtime::Handle) -> Self {
+        let observer = parent
+            .information
+            .channel_services
+            .recording()
+            .observer("websocket");
+        observer.event("started", || json!({}));
+        Self {
+            observer,
+            returned: false,
+        }
+    }
+    pub fn returned(&mut self, result: &Result<(), Error>) {
+        self.returned = true;
+        self.observer.event(
+            "returned",
+            || json!({"error":result.as_ref().err().map(category)}),
+        );
+    }
+}
+impl Drop for Scope {
+    fn drop(&mut self) {
+        if !self.returned {
+            // The frontend future was dropped; this is not a join receipt for
+            // the separate channel owner or its retained runtime resources.
+            self.observer.event("cancelled", || json!({}));
+        }
+    }
+}
+fn category(error: &Error) -> &'static str {
+    match error {
+        Error::Configuration => "configuration",
+        Error::Transport(_) => "transport",
+        Error::Timeout => "timeout",
+        Error::Capacity => "capacity",
+        Error::Startup => "startup",
+        Error::NativeStartup(_) => "native_startup",
+        Error::Fresh(_) => "fresh",
+        Error::Returning(_) => "returning",
+        Error::Reconnect(_) => "reconnect",
+        Error::StartupUse(_) => "startup_use",
+        Error::ReturningChannel => "returning_channel",
+        Error::Unsupported(_) => "unsupported",
+        Error::ChannelChanged => "channel_changed",
+        Error::Report => "report",
+    }
+}

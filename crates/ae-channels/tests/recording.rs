@@ -113,7 +113,7 @@ async fn exercise(record_limit: Option<usize>) {
                 assert_eq!(owned.message(), message);
                 Some((record.source, *direction))
             }
-            Event::Marker(_) => None,
+            Event::Marker(_) | Event::Observation { .. } => None,
         })
         .collect();
     let expected = [

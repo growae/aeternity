@@ -17,6 +17,11 @@ const OWNERS: usize = 128;
 static NEXT: AtomicU64 = AtomicU64::new(1);
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Id(u64);
+impl Id {
+    pub(super) fn trace_id(self) -> u64 {
+        self.0
+    }
+}
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Error {
     Closed,

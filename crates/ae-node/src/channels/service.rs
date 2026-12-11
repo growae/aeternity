@@ -3,6 +3,8 @@
 // parsing and the remaining client methods are separate from this owner.
 use super::{client, funding_service as funding, update_service as updates};
 use crate::runtime;
+mod publisher;
+use publisher::Publisher;
 use std::time::Duration;
 use tokio::{
     sync::watch,
@@ -86,7 +88,7 @@ impl Handle {
 }
 pub struct Running {
     pub(super) initialization: Option<super::initialization::Receipt>,
-    publish: Option<watch::Sender<State>>,
+    publish: Option<Publisher>,
     operation_timeout: Duration,
     pub handle: Handle,
     task: Option<JoinHandle<Result<updates::Outcome, Error>>>,
@@ -191,10 +193,7 @@ impl runtime::Handle {
             )
             .map_err(Error::Funding)?;
         let initialization = Some(funding.initialization.clone());
-        let (publish, state) = watch::channel(State {
-            phase: Phase::Funding,
-            updates: None,
-        });
+        let (publish, state) = Publisher::new(self, funding.id, Phase::Funding);
         let (stop, stopped) = watch::channel(false);
         let handle = Handle {
             id: funding.id,
@@ -243,7 +242,7 @@ async fn drive(
     mut funding: funding::Running,
     config: updates::Config,
     mut stopped: watch::Receiver<bool>,
-    publish: &watch::Sender<State>,
+    publish: &Publisher,
 ) -> Result<updates::Outcome, Error> {
     let established = tokio::select! {
         biased;
@@ -284,7 +283,7 @@ async fn drive_updates(
     mut session: Option<super::update_session::Session>,
     config: updates::Config,
     mut stopped: watch::Receiver<bool>,
-    publish: &watch::Sender<State>,
+    publish: &Publisher,
 ) -> Result<updates::Outcome, Error> {
     let mut running = match parent.start_update_session_retained(&mut session, config.clone()) {
         Ok(running) => running,

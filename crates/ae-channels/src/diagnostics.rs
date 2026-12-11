@@ -26,6 +26,11 @@ impl Direction {
 /// output I/O. Outgoing events describe accepted local sends, not peer receipts;
 /// incoming events describe decoded frames, before their owner consumes them.
 pub trait Output: fmt::Debug + Send + Sync {
+    /// Bind an independent component observer. Callbacks must not reenter the
+    /// source owner or perform I/O, including when its lifecycle lock is held.
+    fn for_component(&self, _component: &'static str) -> Option<Arc<dyn Output>> {
+        None
+    }
     /// Optionally bind a distinct observer to a newly attached connection.
     /// Returning `None` keeps this output, including its existing identity.
     fn for_connection(&self) -> Option<Arc<dyn Output>> {
@@ -33,6 +38,21 @@ pub trait Output: fmt::Debug + Send + Sync {
     }
     fn enabled(&self) -> bool;
     fn record(&self, direction: Direction, message: &crate::codec::Message<'_>);
+    fn observe(&self, _component: &'static str, _event: &'static str, _fields: &serde_json::Value) {
+    }
+}
+
+pub(crate) fn observe(
+    output: &Option<Arc<dyn Output>>,
+    component: &'static str,
+    event: &'static str,
+    fields: impl FnOnce() -> serde_json::Value,
+) {
+    if let Some(output) = output
+        && output.enabled()
+    {
+        output.observe(component, event, &fields());
+    }
 }
 
 pub(crate) fn record(

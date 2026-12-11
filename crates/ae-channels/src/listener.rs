@@ -124,6 +124,8 @@ struct Lifecycle {
     worker_finished: Option<Error>,
 }
 struct Shared {
+    address: SocketAddr,
+    diagnostics: Option<Arc<dyn crate::diagnostics::Output>>,
     live: AtomicBool,
     stop: watch::Sender<bool>,
     terminal: watch::Sender<Option<Error>>,
@@ -131,10 +133,21 @@ struct Shared {
     changes: Option<watch::Sender<()>>,
 }
 impl Shared {
+    fn observe(&self, event: &'static str, fields: impl FnOnce() -> serde_json::Value) {
+        crate::diagnostics::observe(&self.diagnostics, "listener", event, fields);
+    }
     fn finish(&self, state: &Lifecycle) {
         if state.stats.pending == 0
             && let Some(reason) = state.worker_finished
         {
+            self.observe("finished", || {
+                serde_json::json!({
+                    "address":self.address.to_string(),"reason":format!("{reason:?}"),
+                    "accepted":state.stats.accepted,"handed_off":state.stats.handed_off,
+                    "rejected":state.stats.rejected,"pending":state.stats.pending,
+                    "accept_errors":state.stats.accept_errors,"panics":state.stats.panics
+                })
+            });
             self.terminal.send_replace(Some(reason));
             self.changed();
         }
@@ -149,6 +162,7 @@ impl Shared {
 // This lease is shared with the session driver. Cancelling a routing future
 // cannot return an intake slot while its aborted driver still owns resources.
 struct Lease {
+    accepted: u64,
     permit: Option<OwnedSemaphorePermit>,
     shared: Arc<Shared>,
     handed_off: bool,
@@ -167,6 +181,11 @@ impl Drop for Lease {
         } else {
             state.stats.rejected = state.stats.rejected.saturating_add(1);
         }
+        self.shared.observe("connection_released", || {
+            serde_json::json!({
+                "accepted":self.accepted,"handed_off":self.handed_off,"pending":state.stats.pending
+            })
+        });
         self.shared.finish(&state);
     }
 }
@@ -208,6 +227,10 @@ impl Prepared {
             shared,
             runtime,
         } = self;
+        shared.observe(
+            "started",
+            || serde_json::json!({"address":address.to_string()}),
+        );
         let task = runtime.spawn(worker.run());
         Listener {
             address,
@@ -262,6 +285,12 @@ impl Listener {
         let address = listener.local_addr()?;
         let (stop, stopping) = watch::channel(false);
         let shared = Arc::new(Shared {
+            address,
+            diagnostics: config.diagnostics.as_ref().map(|output| {
+                output
+                    .for_component("listener")
+                    .unwrap_or_else(|| output.clone())
+            }),
             live: AtomicBool::new(true),
             stop,
             terminal: watch::channel(None).0,
@@ -271,6 +300,10 @@ impl Listener {
             }),
             changes,
         });
+        shared.observe(
+            "bound",
+            || serde_json::json!({"address":address.to_string()}),
+        );
         let listener = Arc::new(listener);
         let accepting = acceptors::Acceptors::new(config.acceptors, &listener);
         let worker = Worker {
@@ -316,7 +349,18 @@ impl Listener {
         Completion(self.shared.terminal.subscribe())
     }
     pub fn close(&self) {
-        self.shared.live.store(false, Ordering::Release);
+        let lifecycle = self
+            .shared
+            .lifecycle
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if self.shared.live.swap(false, Ordering::AcqRel) {
+            self.shared.observe(
+                "stop_requested",
+                || serde_json::json!({"address":self.address.to_string()}),
+            );
+        }
+        drop(lifecycle);
         self.shared.stop.send_replace(true);
         self.shared.changed();
     }
@@ -387,7 +431,7 @@ impl Worker {
                     }
                 },
                 accepted = poll_fn(|cx| self.accepting.poll(&self.listener,cx)), if !self.accepting.is_empty() => {
-                    let (socket,_) = match accepted {
+                    let (socket,peer) = match accepted {
                         Ok(v)=>v,
                         Err(error)=> {
                             let mut state = self.shared.lifecycle.lock().unwrap_or_else(|e|e.into_inner());
@@ -404,14 +448,17 @@ impl Worker {
                     if !self.shared.live.load(Ordering::Acquire) { return Error::Requested; }
                     let mut state = self.shared.lifecycle.lock().unwrap_or_else(|e|e.into_inner());
                     state.stats.accepted = state.stats.accepted.saturating_add(1);
+                    let accepted = state.stats.accepted;
                     let permit = self.intake.0.clone().try_acquire_owned();
                     if state.stats.pending >= self.config.pending_connections || permit.is_err() {
                         state.stats.rejected = state.stats.rejected.saturating_add(1);
+                        self.shared.observe("connection_accepted", || serde_json::json!({"accepted":accepted,"peer":peer.to_string(),"admitted":false,"pending":state.stats.pending}));
                         continue;
                     }
                     state.stats.pending += 1;
+                    self.shared.observe("connection_accepted", || serde_json::json!({"accepted":accepted,"peer":peer.to_string(),"admitted":true,"pending":state.stats.pending}));
                     drop(state);
-                    let gate = Arc::new(Mutex::new(Some(Lease { permit:Some(permit.expect("reserved intake")),shared:self.shared.clone(),handed_off:false })));
+                    let gate = Arc::new(Mutex::new(Some(Lease { accepted,permit:Some(permit.expect("reserved intake")),shared:self.shared.clone(),handed_off:false })));
                     self.pending.push(Box::pin(incoming(socket,self.router.clone(),self.budget.clone(),self.config.clone(),self.port,gate)));
                 }
             }

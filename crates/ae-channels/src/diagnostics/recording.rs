@@ -1,7 +1,8 @@
-//! An opt-in, bounded trace of admitted peer events and caller markers.
+//! An opt-in, bounded trace of peer events, lifecycle observations and markers.
 //! This records Rust diagnostic boundaries, not BEAM function calls or receipts.
 use super::{Direction, Output};
 use crate::codec::{self, Message, OwnedMessage};
+mod observation;
 use std::{
     fmt,
     mem::{self, size_of},
@@ -42,6 +43,11 @@ pub enum Stop {
 }
 #[derive(Debug)]
 pub enum Event {
+    Observation {
+        component: &'static str,
+        event: &'static str,
+        fields: Box<serde_json::Value>,
+    },
     Message {
         direction: Direction,
         message: Box<OwnedMessage>,
@@ -150,6 +156,35 @@ impl Capture {
     pub fn record(&self, source: u64, direction: Direction, message: &Message<'_>) -> bool {
         self.0.message(source, direction, message)
     }
+    pub fn observe(
+        &self,
+        source: u64,
+        component: &'static str,
+        event: &'static str,
+        fields: &serde_json::Value,
+    ) -> bool {
+        self.0.observation(source, component, event, fields)
+    }
+    /// Retain raw frontend text after checking its size, without an early copy.
+    pub fn observe_text(
+        &self,
+        source: u64,
+        component: &'static str,
+        event: &'static str,
+        text: &str,
+    ) -> bool {
+        self.0.capture(source, |budget| {
+            let bytes = observation::text_bytes(component, event, text, budget)?;
+            Ok((
+                Event::Observation {
+                    component,
+                    event,
+                    fields: Box::new(serde_json::Value::String(text.into())),
+                },
+                bytes,
+            ))
+        })
+    }
     pub fn stop(&self) {
         self.0
             .state
@@ -179,6 +214,25 @@ impl Drop for Capture {
     }
 }
 impl Shared {
+    fn observation(
+        &self,
+        source: u64,
+        component: &'static str,
+        event: &'static str,
+        fields: &serde_json::Value,
+    ) -> bool {
+        self.capture(source, |budget| {
+            let bytes = observation::bytes(component, event, fields, budget)?;
+            Ok((
+                Event::Observation {
+                    component,
+                    event,
+                    fields: Box::new(fields.clone()),
+                },
+                bytes,
+            ))
+        })
+    }
     fn message(&self, source: u64, direction: Direction, message: &Message<'_>) -> bool {
         self.capture(source, |budget| {
             let message = OwnedMessage::capture(
@@ -263,6 +317,16 @@ impl fmt::Debug for Tap {
     }
 }
 impl Output for Tap {
+    fn observe(&self, component: &'static str, event: &'static str, fields: &serde_json::Value) {
+        if let Some(shared) = self.capture.upgrade() {
+            shared.observation(self.source, component, event, fields);
+        }
+        if let Some(output) = &self.downstream
+            && output.enabled()
+        {
+            output.observe(component, event, fields);
+        }
+    }
     fn enabled(&self) -> bool {
         self.capture.upgrade().is_some_and(|s| s.enabled())
             || self.downstream.as_ref().is_some_and(|s| s.enabled())

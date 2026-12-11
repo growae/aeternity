@@ -63,8 +63,52 @@ struct Shared {
     next_source: AtomicU64,
     downstream: Option<Arc<dyn Output>>,
 }
+impl Shared {
+    fn source(&self) -> Option<u64> {
+        self.next_source
+            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |n| n.checked_add(1))
+            .ok()
+    }
+}
+#[derive(Clone)]
+pub(super) struct Observer {
+    shared: Weak<Shared>,
+    source: Option<u64>,
+    component: &'static str,
+}
+impl Observer {
+    pub fn event(&self, event: &'static str, fields: impl FnOnce() -> Value) {
+        let Some((shared, source)) = self.shared.upgrade().zip(self.source) else {
+            return;
+        };
+        let state = shared.state.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(capture) = &state.capture
+            && capture.status().stop.is_none()
+        {
+            // Callers construct fixed, small metadata here. Raw frontend text
+            // uses text(), which checks its size before copying it.
+            capture.observe(source, self.component, event, &fields());
+        }
+    }
+    pub fn text(&self, event: &'static str, text: &str) {
+        let Some((shared, source)) = self.shared.upgrade().zip(self.source) else {
+            return;
+        };
+        let state = shared.state.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(capture) = &state.capture {
+            capture.observe_text(source, self.component, event, text);
+        }
+    }
+}
 pub(crate) struct Control(Arc<Shared>);
 impl Control {
+    pub(super) fn observer(&self, component: &'static str) -> Observer {
+        Observer {
+            shared: Arc::downgrade(&self.0),
+            source: self.0.source(),
+            component,
+        }
+    }
     pub fn new(downstream: Option<Arc<dyn Output>>) -> Self {
         Self(Arc::new(Shared {
             state: Default::default(),
@@ -201,15 +245,19 @@ impl fmt::Debug for Tap {
     }
 }
 impl Output for Tap {
+    fn for_component(&self, _: &'static str) -> Option<Arc<dyn Output>> {
+        let shared = self.shared.upgrade()?;
+        Some(Arc::new(Tap {
+            shared: self.shared.clone(),
+            source: shared.source(),
+        }))
+    }
     fn for_connection(&self) -> Option<Arc<dyn Output>> {
         if self.source.is_some() {
             return None;
         }
         let shared = self.shared.upgrade()?;
-        let source = shared
-            .next_source
-            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |n| n.checked_add(1))
-            .ok();
+        let source = shared.source();
         Some(Arc::new(Tap {
             shared: self.shared.clone(),
             source,
@@ -243,6 +291,22 @@ impl Output for Tap {
             && output.enabled()
         {
             output.record(direction, message);
+        }
+    }
+    fn observe(&self, component: &'static str, event: &'static str, fields: &Value) {
+        let Some(shared) = self.shared.upgrade() else {
+            return;
+        };
+        if let Some(source) = self.source {
+            let state = shared.state.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(capture) = &state.capture {
+                capture.observe(source, component, event, fields);
+            }
+        }
+        if let Some(output) = &shared.downstream
+            && output.enabled()
+        {
+            output.observe(component, event, fields);
         }
     }
 }

@@ -13,6 +13,63 @@ fn limits(records: usize, fields: usize, event: usize) -> Limits {
 }
 
 #[test]
+fn observations_keep_exact_fields_and_share_order_with_peer_messages_and_markers() {
+    let capture = Capture::new(limits(8, 8192, 4096)).unwrap();
+    let fields: serde_json::Value = serde_json::from_str(
+        r#"{"phase":"updates","round":-1267650600228229401496703205377,"flags":[null,true,"α"]}"#,
+    )
+    .unwrap();
+    assert!(capture.marker(0, "begin"));
+    capture.output(8).observe("service", "phase", &fields);
+    capture.output(3).record(
+        Direction::Incoming,
+        &Message::Leave {
+            channel_id: &[1; 32],
+        },
+    );
+    assert!(capture.observe_text(9, "websocket", "receive", "{\"id\":1}\nα"));
+    let recording = capture.finish();
+    assert_eq!(recording.records.len(), 4);
+    assert!(
+        matches!(&recording.records[1].event, Event::Observation {component:"service",event:"phase",fields:f} if **f==fields)
+    );
+    assert!(
+        matches!(&recording.records[3].event, Event::Observation {fields,..} if **fields==serde_json::json!("{\"id\":1}\nα"))
+    );
+    for (i, record) in recording.records.iter().enumerate() {
+        assert_eq!(record.sequence, i as u64);
+    }
+    assert!(
+        recording
+            .records
+            .windows(2)
+            .all(|r| r[0].elapsed <= r[1].elapsed)
+    );
+}
+
+#[test]
+fn observation_limits_preserve_the_prefix_without_copying_partial_fields() {
+    for (fields, event, expected) in [(2048, 384, Stop::EventLimit), (400, 1024, Stop::ByteLimit)] {
+        let capture = Capture::new(limits(4, fields, event)).unwrap();
+        assert!(capture.marker(0, "a"));
+        let before = capture.status().retained_bytes;
+        assert!(!capture.observe_text(1, "websocket", "receive", &"x".repeat(50)));
+        assert_eq!(capture.status().retained_bytes, before);
+        let recording = capture.finish();
+        assert_eq!(recording.stop, expected);
+        assert_eq!(recording.records.len(), 1);
+    }
+    let capture = Capture::new(limits(4, 16384, 16384)).unwrap();
+    let mut nested = serde_json::Value::Null;
+    for _ in 0..65 {
+        nested = serde_json::json!([nested]);
+    }
+    assert!(!capture.observe(1, "service", "phase", &nested));
+    assert_eq!(capture.status().stop, Some(Stop::EventLimit));
+    assert_eq!(capture.status().records, 0);
+}
+
+#[test]
 fn capture_preserves_logical_values_markers_and_the_stopped_prefix() {
     let capture = Capture::new(limits(8, 4096, 2048)).unwrap();
     let output = capture.output(7);

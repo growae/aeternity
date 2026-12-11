@@ -10,6 +10,7 @@ mod faults;
 mod force_progress;
 mod mixed;
 mod operations;
+mod recording;
 mod recovery;
 mod unilateral;
 
@@ -150,12 +151,30 @@ impl Established {
         amounts: [u64; 2],
         depth: (&str, u64),
     ) -> Self {
+        let fixture = Fixture::from_row(&row, false).await;
+        Self::with_fixture(
+            row,
+            fixture,
+            operation_timeout,
+            keep_responder,
+            amounts,
+            depth,
+        )
+        .await
+    }
+    async fn with_fixture(
+        row: J,
+        fixture: Fixture,
+        operation_timeout: Duration,
+        keep_responder: bool,
+        amounts: [u64; 2],
+        depth: (&str, u64),
+    ) -> Self {
         let channel = ae_state::channels::Channel::deserialize(
             bytes(&row["channel_key"]).try_into().unwrap(),
             &bytes(&row["channel"]),
         )
         .unwrap();
-        let fixture = Fixture::from_row(&row, false).await;
         let mut world = World::with_fixture_amounts(
             fixture,
             operation_timeout,
