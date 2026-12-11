@@ -57,6 +57,15 @@ pub struct Config {
     pub producing: bool,
     pub block_producer: bool,
 }
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Options {
+    pub strictly_follow_top: Option<bool>,
+}
+impl Options {
+    pub fn strict(self) -> bool {
+        self.strictly_follow_top.unwrap_or(false)
+    }
+}
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Error {
     Configuration,
@@ -167,6 +176,7 @@ pub struct Status {
     pub votes: owner::vote_pool::Status,
     pub pool: pool_supervision::Status,
     pub producing: bool,
+    pub strictly_follow_top: bool,
     pub stopping: bool,
     pub stops: u64,
     pub block_producer: bool,
@@ -606,6 +616,7 @@ impl<O: MapOrder + Clone + Send + Sync + 'static> Conductor<O> {
         let session_config = session::Config {
             producing: config.producing,
             block_producer: config.block_producer,
+            strictly_follow_top: config.production.strictly_follow_top,
         };
         importer
             .database()
@@ -656,6 +667,7 @@ impl<O: MapOrder + Clone + Send + Sync + 'static> Conductor<O> {
             session_generation: self.session.status.generation,
             session_replacing: self.session_retirement.is_some(),
             producing: self.session.status.producing,
+            strictly_follow_top: self.production.strictly_follow_top,
             stopping: self.session.status.stopping,
             stops: self.session.status.stops,
             block_producer: self.session.status.block_producer,
@@ -786,6 +798,9 @@ impl<O: MapOrder + Clone + Send + Sync + 'static> Conductor<O> {
         self.pending.take()
     }
     pub fn start_production(&mut self) -> Result<(), Error> {
+        self.start_production_with_options(Options::default())
+    }
+    pub fn start_production_with_options(&mut self, options: Options) -> Result<(), Error> {
         if self.session_retirement.is_some() {
             return Err(Error::Backpressured);
         }
@@ -796,6 +811,9 @@ impl<O: MapOrder + Clone + Send + Sync + 'static> Conductor<O> {
             return Err(e.clone());
         }
         if !self.session.status.producing {
+            // Native start_mining replaces the options only when stopped.
+            // An already-running start leaves both work and options intact.
+            self.production.strictly_follow_top = options.strict();
             self.session.status.producing = true;
             self.session.restart = true;
         }
@@ -1460,7 +1478,7 @@ fn native_rejection(error: &production::Error) -> bool {
                     chain::Error::Validation {
                         operational: false,
                         ..
-                    }
+                    } | chain::Error::Stale
                 )
         }
         _ => false,

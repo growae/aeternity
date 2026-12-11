@@ -12,7 +12,7 @@ impl super::super::hyperchain::Engine for BeforeInsert {
         &self,
         block: &Block,
         now: u64,
-        origin: ledger::Origin,
+        admission: super::super::hyperchain::Admission,
         scope: &ae_storage::policy::Scope,
         check: &mut dyn FnMut() -> Result<(), Error>,
         observation: &ae_chain::instrumentation::Insertion,
@@ -22,7 +22,7 @@ impl super::super::hyperchain::Engine for BeforeInsert {
             action();
         }
         self.inner
-            .insert(block, now, origin, scope, check, observation)
+            .insert(block, now, admission, scope, check, observation)
     }
 }
 fn importer(node: &fixture::Node, inputs: fixture::Inputs, config: Config) -> Importer {
@@ -664,7 +664,7 @@ impl super::super::hyperchain::Engine for Empty {
         &self,
         _: &Block,
         _: u64,
-        _: ledger::Origin,
+        _: super::super::hyperchain::Admission,
         _: &ae_storage::policy::Scope,
         _: &mut dyn FnMut() -> Result<(), Error>,
         _: &ae_chain::instrumentation::Insertion,
@@ -1026,3 +1026,6 @@ fn declared_previous_key_is_resolved_before_hc_state_reads() {
 
 #[path = "hyperchain_context_order.rs"]
 mod context_order;
+
+#[path = "hyperchain_strict_parent.rs"]
+mod strict_parent;

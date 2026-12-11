@@ -38,6 +38,8 @@ mod producer_eligibility;
 #[cfg(unix)]
 #[path = "family/status.rs"]
 mod status;
+#[path = "family/strict_top.rs"]
+mod strict_top;
 #[path = "family/supply.rs"]
 mod supply;
 

@@ -416,7 +416,10 @@ impl<O: MapOrder> Context<O> {
                     strategy::Strategy::Hyperchain(hc) => hc.engine.insert(
                         block,
                         now_ms,
-                        origin,
+                        hyperchain::Admission {
+                            origin,
+                            parent: expected.parent,
+                        },
                         &self.policy_scope,
                         &mut || self.check(cancel, client),
                         observation,

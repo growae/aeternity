@@ -214,6 +214,7 @@ impl Plan {
                 let mut runtime = node.hyperchain().expect("checked family").runtime();
                 runtime.gossip = gossip;
                 runtime.producing = self.autostart;
+                runtime.production.strictly_follow_top = self.strict;
                 runtime::Settings::Hyperchain(Box::new(runtime::Hyperchain {
                     config: Default::default(),
                     runtime,

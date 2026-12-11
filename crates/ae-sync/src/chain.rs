@@ -588,9 +588,9 @@ impl<O: MapOrder + Send + Sync + 'static> Importer<O> {
             })
             .map_err(Into::into)
     }
-    // PoW strictly-follow-top production still uses ordinary validation and
-    // execution. The selected parent is checked on every conflict retry; the
-    // repository's expected revision makes that check atomic with commit.
+    // Strictly-follow-top production uses ordinary validation and execution.
+    // Both consensus owners check the selected parent on their commit-bound
+    // snapshot and on every conflict retry.
     pub fn import_created_block_at(
         &self,
         bytes: Vec<u8>,
@@ -598,9 +598,6 @@ impl<O: MapOrder + Send + Sync + 'static> Importer<O> {
         parent: Hash256,
     ) -> Result<Ticket, Error> {
         self.check_open()?;
-        if self.consensus() != ConsensusType::Pow {
-            return Err(Error::WrongConsensus);
-        }
         if bytes.len() > self.context.config.messages.body_bytes {
             return Err(Error::Busy);
         }

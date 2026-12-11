@@ -18,6 +18,8 @@ mod pins;
 mod pool_supervision;
 #[path = "conductor/session.rs"]
 mod session;
+#[path = "conductor/strict_top.rs"]
+mod strict_top;
 #[path = "conductor/targets.rs"]
 mod targets;
 #[path = "conductor/vote_supervision.rs"]

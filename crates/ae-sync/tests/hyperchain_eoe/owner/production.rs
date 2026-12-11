@@ -814,3 +814,6 @@ async fn cancelled_attempt_transfers_unread_admission_for_reconciliation_without
     importer.stop();
     importer.join().await;
 }
+
+#[path = "production/strict.rs"]
+mod strict;

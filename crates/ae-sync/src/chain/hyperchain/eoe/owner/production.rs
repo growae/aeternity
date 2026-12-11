@@ -41,6 +41,7 @@ pub struct Config {
     pub parent_pins: Option<crate::parent_pins::Client>,
     pub timeout: core::Timeout,
     pub release_info: u32,
+    pub strictly_follow_top: bool,
 }
 impl Default for Config {
     fn default() -> Self {
@@ -52,6 +53,7 @@ impl Default for Config {
             parent_pins: None,
             timeout: core::Timeout::Disabled,
             release_info: 0,
+            strictly_follow_top: false,
         }
     }
 }
@@ -768,16 +770,16 @@ impl<O: MapOrder + Clone + Send + Sync + 'static> Attempt<O> {
                 Ok(Progress::Signed(Kind::Key))
             }
             Phase::Submit(kind) => {
-                let bytes = self
-                    .block
-                    .as_ref()
-                    .expect("signed block")
-                    .encode()
-                    .map_err(Error::Encoding)?;
+                let block = self.block.as_ref().expect("signed block");
+                let parent = Hash256(block.header().common().previous_hash);
+                let bytes = block.encode().map_err(Error::Encoding)?;
                 self.receipt = Some(
-                    importer
-                        .import_created_block(bytes, wall_ms)
-                        .map_err(Error::Source)?,
+                    if self.config.strictly_follow_top {
+                        importer.import_created_block_at(bytes, wall_ms, parent)
+                    } else {
+                        importer.import_created_block(bytes, wall_ms)
+                    }
+                    .map_err(Error::Source)?,
                 );
                 self.phase = Phase::Receipt(kind);
                 Ok(Progress::Submitted(kind))

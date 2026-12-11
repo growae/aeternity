@@ -49,7 +49,10 @@ fn input_error(error: impl std::fmt::Debug) -> Error {
         reason: format!("Hyperchain parent snapshot: {error:?}"),
     }
 }
-struct Capture<'p, P>(&'p P);
+struct Capture<'p, P> {
+    parents: &'p P,
+    admission: Admission,
+}
 impl<P: ParentInputs> storage::Inputs<P::State, Error> for Capture<'_, P> {
     type Error = P::HostError;
     type Host<'db> = P::Host<'db>;
@@ -59,7 +62,10 @@ impl<P: ParentInputs> storage::Inputs<P::State, Error> for Capture<'_, P> {
         block: &Block,
         previous: &P::State,
     ) -> Result<Self::Host<'db>, Error> {
-        self.0.capture(child, block, previous).map_err(input_error)
+        self.admission.check(child, block)?;
+        self.parents
+            .capture(child, block, previous)
+            .map_err(input_error)
     }
     fn detach(host: Self::Host<'_>) -> P::State {
         P::detach(host)
@@ -70,7 +76,7 @@ impl<P: ParentInputs> storage::Inputs<P::State, Error> for Capture<'_, P> {
         error: &repository::HyperchainError<Self::Error, Snapshot<'db>>,
         check: &mut dyn FnMut() -> Result<(), Error>,
     ) -> Result<bool, Error> {
-        self.0.acquire(host, error, check)
+        self.parents.acquire(host, error, check)
     }
 }
 struct ScopedExecution<O, P: ParentInputs> {
@@ -86,14 +92,14 @@ where
         &self,
         block: &Block,
         now_ms: u64,
-        origin: ledger::Origin,
+        admission: Admission,
         scope: &ae_storage::policy::Scope,
         check: &mut dyn FnMut() -> Result<(), Error>,
         observation: &ae_chain::instrumentation::Insertion,
     ) -> Result<Committed, Error> {
         let bound = self.parents.bind().map_err(input_error)?;
         let parents = bound.as_ref().unwrap_or(&self.parents);
-        self.owner.insert_scoped_observed(block, now_ms, origin, scope, Capture(parents), || {
+        self.owner.insert_scoped_observed(block, now_ms, admission.origin, scope, Capture { parents, admission }, || {
             check()?;
             parents.check().map_err(input_error)
         }, observation).map_err(|error| match error {

@@ -63,7 +63,7 @@ impl Settings {
 }
 #[derive(Clone, Copy)]
 enum Command {
-    Start,
+    Start(Options),
     Stop,
     Restart,
     Advance(u64, Instant),
@@ -160,7 +160,10 @@ impl Handle {
         }
     }
     pub fn start_production(&self) -> Result<(), Error> {
-        self.legacy(Command::Start)
+        self.start_production_with_options(Options::default())
+    }
+    pub fn start_production_with_options(&self, options: Options) -> Result<(), Error> {
+        self.legacy(Command::Start(options))
     }
     pub fn stop_production(&self) -> Result<(), Error> {
         self.legacy(Command::Stop)
@@ -216,7 +219,10 @@ impl SessionClient {
         self.generation
     }
     pub fn start_production(&self) -> Result<Ticket, RequestError> {
-        self.submit(Command::Start)
+        self.start_production_with_options(Options::default())
+    }
+    pub fn start_production_with_options(&self, options: Options) -> Result<Ticket, RequestError> {
+        self.submit(Command::Start(options))
     }
     pub fn stop_production(&self) -> Result<Ticket, RequestError> {
         self.submit(Command::Stop)
@@ -277,7 +283,7 @@ fn check(status: &Status, generation: u64, command: Command) -> Result<(), Reque
     if status.failure.is_some() && !matches!(command, Command::Stop) {
         return Err(RequestError::Terminal);
     }
-    if matches!(command, Command::Start) && !status.block_producer {
+    if matches!(command, Command::Start(_)) && !status.block_producer {
         return Err(RequestError::NotBlockProducer);
     }
     Ok(())
@@ -288,7 +294,9 @@ fn execute<O: MapOrder + Clone + Send + Sync + 'static>(
 ) -> Result<Reply, RequestError> {
     check(&c.status(), job.generation, job.command)?;
     match job.command {
-        Command::Start => c.start_production().map(|()| Reply::Applied),
+        Command::Start(options) => c
+            .start_production_with_options(options)
+            .map(|()| Reply::Applied),
         Command::Stop => c.stop_production().map(|()| Reply::Applied),
         Command::Restart => c
             .restart_production_session(job.generation)

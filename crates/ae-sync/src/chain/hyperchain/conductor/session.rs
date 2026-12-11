@@ -20,6 +20,7 @@ pub struct Status {
 pub(super) struct Config {
     pub producing: bool,
     pub block_producer: bool,
+    pub strictly_follow_top: bool,
 }
 pub(super) struct Live<O> {
     pub status: Status,
@@ -88,6 +89,7 @@ impl<O: MapOrder + Clone + Send + Sync + 'static> Conductor<O> {
         // Native init(Options) restores configured autostart. A previous
         // interactive start/stop command must not change those options.
         self.session = Live::new(self.session_config, generation);
+        self.production.strictly_follow_top = self.session_config.strictly_follow_top;
         self.production_tick = None;
         self.pending = Some(Output::SessionReplaced {
             retired,

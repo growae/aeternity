@@ -2,6 +2,8 @@ use super::*;
 use crate::test_support::hyperchain::{Node, conductor::start};
 use std::sync::atomic::{AtomicBool, Ordering};
 
+mod strict_top;
+
 fn until(mut f: impl FnMut() -> bool) {
     let end = Instant::now() + Duration::from_secs(10);
     while !f() {

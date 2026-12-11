@@ -215,7 +215,7 @@ impl<O> Handle<O> {
             .unwrap_or_else(|e| e.into_inner())
             .pop_front()
     }
-    fn control(&self, start: bool) -> Result<(), Error> {
+    fn control(&self, start: Option<conductor::Options>) -> Result<(), Error> {
         if *self.0.stop.borrow() || !self.status().running {
             return Err(Error::Closed);
         }
@@ -228,18 +228,21 @@ impl<O> Handle<O> {
         }
         let control = self.0.controls.lock().unwrap_or_else(|e| e.into_inner());
         let p = control.producer.as_ref().ok_or(Error::NotReady)?;
-        if start {
-            p.start_production()
+        if let Some(options) = start {
+            p.start_production_with_options(options)
         } else {
             p.stop_production()
         }
         .map_err(Error::Producer)
     }
     pub fn start_production(&self) -> Result<(), Error> {
-        self.control(true)
+        self.start_production_with_options(conductor::Options::default())
+    }
+    pub fn start_production_with_options(&self, options: conductor::Options) -> Result<(), Error> {
+        self.control(Some(options))
     }
     pub fn stop_production(&self) -> Result<(), Error> {
-        self.control(false)
+        self.control(None)
     }
 }
 pub struct Running<O> {

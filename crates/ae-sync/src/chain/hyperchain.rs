@@ -26,12 +26,29 @@ pub(super) struct Strategy {
     pub checkpoints: BTreeMap<u64, Hash256>,
     pub engine: Box<dyn Engine>,
 }
+#[derive(Clone, Copy)]
+pub(super) struct Admission {
+    pub origin: ledger::Origin,
+    pub parent: Option<Hash256>,
+}
+impl Admission {
+    fn check(&self, view: &repository::View<Snapshot<'_>>, block: &Block) -> Result<(), Error> {
+        if let Some(parent) = self.parent
+            && (view.status().tip != Some(parent)
+                || block.header().common().previous_hash != parent.0)
+        {
+            return Err(Error::Stale);
+        }
+        Ok(())
+    }
+}
+
 pub(super) trait Engine: Send + Sync {
     fn insert(
         &self,
         block: &Block,
         now_ms: u64,
-        origin: ledger::Origin,
+        admission: Admission,
         scope: &ae_storage::policy::Scope,
         check: &mut dyn FnMut() -> Result<(), Error>,
         observation: &ae_chain::instrumentation::Insertion,
@@ -51,7 +68,7 @@ where
         &self,
         block: &Block,
         now_ms: u64,
-        origin: ledger::Origin,
+        admission: Admission,
         scope: &ae_storage::policy::Scope,
         check: &mut dyn FnMut() -> Result<(), Error>,
         observation: &ae_chain::instrumentation::Insertion,
@@ -60,9 +77,12 @@ where
             .insert_guarded_observed(
                 block,
                 now_ms,
-                origin,
+                admission.origin,
                 scope,
                 |view, _| {
+                    // The owner prepares from this exact view. Commit checks
+                    // its revision; a changed tip must retry this check.
+                    admission.check(view, block)?;
                     self.parents.capture(view).map_err(|e| Error::Validation {
                         operational: true,
                         reason: format!("Hyperchain parent snapshot: {e:?}"),
