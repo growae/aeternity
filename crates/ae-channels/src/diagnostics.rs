@@ -6,6 +6,7 @@ use std::{fmt, sync::Arc};
 
 mod peer;
 pub use peer::peer_message;
+pub mod recording;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Direction {
