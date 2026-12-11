@@ -10,6 +10,8 @@ mod admin;
 mod channel_watch;
 #[path = "family/core.rs"]
 mod core;
+#[path = "family/custom_forks.rs"]
+mod custom_forks;
 #[path = "family/discovery.rs"]
 mod discovery;
 #[path = "family/http.rs"]

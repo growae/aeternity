@@ -93,6 +93,7 @@ impl Prepared {
                     cache_limits: limits.leader,
                 },
             );
+            rules.custom_forks = open.custom_forks().clone();
             rules.micro_cycle_ms = micro_cycle_ms;
             rules.configured_gas_limit = open.execution().effective_gas_limit().clone();
             rules.body_limits = limits.body;

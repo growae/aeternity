@@ -54,3 +54,48 @@ fn original_on_demand_expiry_rewards_and_custom_fork_transitions() {
     );
     println!("On-demand execution: 152 original state transitions across protocols 1–8");
 }
+
+#[test]
+fn explicit_custom_allocations_override_public_migrations_including_empty_lima() {
+    let data = unpack_fixture(include_str!(
+        "../../fixtures/erlang_on_demand_transition.json"
+    ));
+    let row = data["custom"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["protocol"] == 4)
+        .unwrap();
+    let trees = trees(&row["before"]);
+    for empty in [false, true] {
+        let execute = |row: &J| {
+            with_context(row, |parent, config| {
+                let mut rules = settings(row);
+                rules.reward_delay = u64::MAX;
+                if empty {
+                    rules
+                        .custom_forks
+                        .insert(Protocol::Lima, Default::default());
+                }
+                assert!(rules.custom_forks.contains_key(&Protocol::Lima));
+                transition::prepare_on_demand(
+                    &trees,
+                    &key_header(&row["header"]),
+                    parent,
+                    &history(row),
+                    config,
+                    &rules,
+                )
+                .unwrap()
+                .trees()
+                .roots()
+            })
+        };
+        let expected = execute(row);
+        for network in ["ae_mainnet", "ae_uat"] {
+            let mut public = row.clone();
+            public["network"] = json!(network);
+            assert_eq!(execute(&public), expected, "{network}, empty={empty}");
+        }
+    }
+}

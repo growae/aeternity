@@ -76,17 +76,22 @@ async fn full_blocks_replay_distinct_microstates_and_bound_custom_rewards_and_fo
 {
     for persist in [false, true] {
         let lab = Lab::new();
+        let fork_account = AccountPublicKey([202; 32]);
+        lab.write(
+            "data/aecore/rosetta-fork.json",
+            serde_json::to_vec(&json!({api::encode(ApiType::AccountPubkey, &fork_account.0):99}))
+                .unwrap(),
+        );
         let prepared = construction::prepared_with_forks(
             &lab,
             persist,
             false,
             &construction::initial(),
-            json!({"1":0,"6":1,"7":2}),
+            json!({"1":0,"6":1,"7":{"height":2,"accounts_file":"rosetta-fork.json"}}),
         );
         let mut rules = prepared.pow().unwrap().rules().clone();
         rules.reward_delay = 2;
         let beneficiary = AccountPublicKey([201; 32]);
-        let fork_account = AccountPublicKey([202; 32]);
         rules.reward_policy = Some(
             ae_chain::rewards::Policy::custom(
                 true,
@@ -99,12 +104,9 @@ async fn full_blocks_replay_distinct_microstates_and_bound_custom_rewards_and_fo
             )
             .unwrap(),
         );
-        rules.custom_forks.insert(
-            ae_protocol::Protocol::try_from(7).unwrap(),
-            ae_chain::forks::Allocations {
-                accounts: vec![(fork_account, 99.into())],
-                extra: vec![],
-            },
+        assert_eq!(
+            rules.custom_forks[&ae_protocol::Protocol::Arcus].accounts,
+            vec![(fork_account, 99.into())]
         );
         let prepared = node::Prepared::new(
             prepared.into_open(),

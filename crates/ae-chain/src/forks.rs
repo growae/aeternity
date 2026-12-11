@@ -17,7 +17,7 @@ use ae_vm_fate::maps::MapOrder;
 use num_bigint::BigInt;
 use std::collections::BTreeMap;
 
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Allocations {
     pub accounts: Vec<(AccountPublicKey, Unsigned)>,
     pub extra: Vec<(AccountPublicKey, Unsigned)>,

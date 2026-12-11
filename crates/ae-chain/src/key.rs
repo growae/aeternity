@@ -354,17 +354,13 @@ fn pre_transform_with<A: NodeWriter + Clone, C: NodeWriter + Clone, O: MapOrder>
     ae_execution::names::prune(&mut next.accounts, &mut next.names, context.height, current)
         .map_err(Error::Expiry)?;
     if header.common.version > previous {
-        let migration = if execution.network.fixed_block_gas_limit().is_some() {
-            forks::public(execution.network, current).map_err(|_| Error::ForkAsset)?
-        } else {
+        let migration = if let Some(allocations) = rules.custom_forks.get(&current) {
             forks::Migration {
-                allocations: rules
-                    .custom_forks
-                    .get(&current)
-                    .cloned()
-                    .unwrap_or_default(),
+                allocations: allocations.clone(),
                 contracts: vec![],
             }
+        } else {
+            forks::public(execution.network, current).map_err(|_| Error::ForkAsset)?
         };
         migrate(&mut next, &migration, &context)?;
     }

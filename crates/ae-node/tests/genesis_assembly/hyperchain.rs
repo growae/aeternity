@@ -270,11 +270,32 @@ fn transaction(p: &startup::Prepared) -> Arc<ae_tx::SignedTransaction<ae_tx::Tra
 fn configured_hyperchain_preserves_genesis_binding_rules_and_explicit_execution() {
     let parent = Parent::start();
     for protocol in [6, 7, 8] {
-        let lab = Hc::new(protocol, json!({"dev_mode":true}), &parent);
+        let mut lab = Hc::new(protocol, json!({"dev_mode":true}), &parent);
+        if protocol < 8 {
+            let file = lab.temp.write(
+                "fork-accounts.json",
+                serde_json::to_vec(&json!({ak(77):31})).unwrap(),
+            );
+            let mut value = lab.config.user_map().clone();
+            value["chain"]["hard_forks"][(protocol + 1).to_string()] =
+                json!({"height":10,"accounts_file":file});
+            lab.config = Configuration::from_value(value).unwrap();
+        }
         let mut resources = Resources::default();
         resources.signatures.max_encoded_bytes = 0;
         let p = lab.prepared(resources, "chain");
         let e = p.execution();
+        if protocol < 8 {
+            assert_eq!(
+                e.rules.custom_forks
+                    [&ae_protocol::Protocol::try_from((protocol + 1) as u32).unwrap()]
+                    .accounts,
+                vec![(AccountPublicKey([77; 32]), 31.into())]
+            );
+        } else {
+            assert!(e.rules.custom_forks.is_empty());
+        }
+        assert_eq!(e.rules.custom_forks, *p.configured().custom_forks());
         assert_eq!(e.rules.fixed_coinbase, 37.into());
         assert_eq!(e.rules.fee_distribution, [30.into(), 50.into(), 20.into()]);
         assert_eq!(e.rules.configured_gas_limit, 6_000_000.into());

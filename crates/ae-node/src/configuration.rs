@@ -16,6 +16,7 @@ pub mod discovery;
 pub mod dry_run;
 pub mod execution;
 mod files;
+pub mod forks;
 pub mod http;
 pub mod logging;
 pub mod metrics;

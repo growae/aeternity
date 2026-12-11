@@ -103,7 +103,7 @@ impl std::fmt::Debug for PreparationError {
 }
 impl Open {
     // Public-network fork/reward behavior stays in the existing chain engine.
-    // Any explicit custom reward/fork policy remains the enclosing caller's input.
+    // Custom allocations share the captured startup/database binding.
     pub fn pow_rules(&self, micro_cycle_ms: u64, body_limits: admission::Limits) -> Rules {
         let mut rules = Rules::new(
             admission::PowRules {
@@ -119,6 +119,7 @@ impl Open {
             self.chain().identity().genesis,
         );
         rules.checkpoints = self.checkpoints();
+        rules.custom_forks = self.custom_forks().clone();
         rules.expected_mine_rate = self.chain().settings().retarget_rate();
         rules
     }
@@ -145,6 +146,7 @@ impl Prepared {
         ) || open.chain().identity().execution_profile != open.execution().fingerprint()
             || rules.genesis_hash != expected.genesis_hash
             || rules.checkpoints != expected.checkpoints
+            || rules.custom_forks != expected.custom_forks
             || rules.expected_mine_rate != expected.expected_mine_rate
             || rules.admission.configured_gas_limit != expected.admission.configured_gas_limit
         {

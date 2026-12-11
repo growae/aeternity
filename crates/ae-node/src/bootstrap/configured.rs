@@ -5,7 +5,7 @@ use crate::configuration::{
     auxiliary,
     chain::Settings,
     consensus::Kind,
-    currency, execution, presets,
+    currency, execution, forks, presets,
     resolution::{Mode, Resolved},
 };
 use ae_state::Trees;
@@ -24,6 +24,7 @@ pub enum Error {
     Resolution(crate::configuration::resolution::Error),
     Chain(crate::configuration::chain::Error),
     Auxiliary(auxiliary::Error),
+    Forks(presets::Error),
     Execution(execution::Error),
     Genesis(genesis::Error),
 }
@@ -36,6 +37,7 @@ pub struct Prepared {
     genesis: genesis::Prepared,
     execution: execution::Bound,
     auxiliary: auxiliary::Loaded,
+    forks: forks::Loaded,
     currency: Result<std::sync::Arc<currency::Plan>, currency::Error>,
     gas_reporting: Result<
         std::sync::Arc<crate::configuration::http::GasReporting>,
@@ -52,6 +54,7 @@ pub struct Open {
     chain: Opened,
     execution: execution::Bound,
     auxiliary: auxiliary::Loaded,
+    forks: forks::Loaded,
     currency: Result<std::sync::Arc<currency::Plan>, currency::Error>,
     gas_reporting: Result<
         std::sync::Arc<crate::configuration::http::GasReporting>,
@@ -92,6 +95,8 @@ impl Prepared {
         } else {
             ae_protocol::ConsensusType::Pow
         };
+        let forks =
+            forks::Loaded::load(resolved, &settings, cwd, preset_limits).map_err(Error::Forks)?;
         let execution = execution::Bound::build_with_name_auction_timeout(
             specification,
             &auxiliary,
@@ -101,7 +106,8 @@ impl Prepared {
             resources,
             execution::name_claim_bid_timeout(resolved).map_err(Error::Execution)?,
         )
-        .map_err(Error::Execution)?;
+        .map_err(Error::Execution)?
+        .with_custom_forks(&forks);
         let genesis = genesis::Prepared::load_at(
             resolved,
             network,
@@ -127,6 +133,7 @@ impl Prepared {
             genesis,
             execution,
             auxiliary,
+            forks,
             currency,
             gas_reporting,
             http_cache: std::sync::Arc::new(crate::configuration::http::cache::Policy::resolve(
@@ -140,6 +147,9 @@ impl Prepared {
     }
     pub fn execution(&self) -> &execution::Bound {
         &self.execution
+    }
+    pub fn custom_forks(&self) -> &ae_chain::forks::CustomForks {
+        self.forks.allocations()
     }
     pub fn auxiliary(&self) -> &auxiliary::Loaded {
         &self.auxiliary
@@ -189,6 +199,7 @@ impl Prepared {
             chain,
             execution: self.execution,
             auxiliary: self.auxiliary,
+            forks: self.forks,
             currency: self.currency,
             gas_reporting: self.gas_reporting,
             http_cache: self.http_cache,
@@ -243,6 +254,9 @@ impl Open {
     }
     pub fn execution(&self) -> &execution::Bound {
         &self.execution
+    }
+    pub fn custom_forks(&self) -> &ae_chain::forks::CustomForks {
+        self.forks.allocations()
     }
     pub fn auxiliary(&self) -> &auxiliary::Loaded {
         &self.auxiliary
