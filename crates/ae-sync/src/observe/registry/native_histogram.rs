@@ -72,6 +72,14 @@ impl Store {
         ensure: bool,
     ) -> Result<(), Error> {
         let _control = self.control();
+        self.register_histogram_locked(name, options, ensure)
+    }
+    pub(super) fn register_histogram_locked(
+        &self,
+        name: &Name,
+        options: &HistogramOptions,
+        ensure: bool,
+    ) -> Result<(), Error> {
         let name_bytes = self.scalar_name(name)?;
         let s = self.lock();
         s.open()?;

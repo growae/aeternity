@@ -664,3 +664,6 @@ mod micro_cycle;
 
 #[path = "application/mine_rate.rs"]
 mod mine_rate;
+
+#[path = "application/probe_selection.rs"]
+mod probe_selection;

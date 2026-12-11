@@ -6,9 +6,9 @@ use std::{
     sync::atomic::{AtomicU64, Ordering},
 };
 
-struct Input(PathBuf);
+pub(super) struct Input(PathBuf);
 impl Input {
-    fn new(text: &str) -> Self {
+    pub(super) fn new(text: &str) -> Self {
         static NEXT: AtomicU64 = AtomicU64::new(0);
         let path = std::env::temp_dir().join(format!(
             "ae-metrics-input-{}-{}",
@@ -20,10 +20,10 @@ impl Input {
         result.write(text);
         result
     }
-    fn write(&self, text: &str) {
+    pub(super) fn write(&self, text: &str) {
         std::fs::write(self.0.join("metrics.config"), text).unwrap();
     }
-    fn capture(&self) -> Snapshot {
+    pub(super) fn capture(&self) -> Snapshot {
         Snapshot::capture(
             &["metrics.config".into()],
             &self.0,
@@ -38,7 +38,7 @@ impl Drop for Input {
         let _ = std::fs::remove_dir_all(&self.0);
     }
 }
-fn resolved(snapshot: &Snapshot, user: Value) -> Result<Metrics, Error> {
+pub(super) fn resolved(snapshot: &Snapshot, user: Value) -> Result<Metrics, Error> {
     let mut ctx = context(&json!({}));
     snapshot.apply(&mut ctx).unwrap();
     Metrics::resolve(

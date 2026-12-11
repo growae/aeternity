@@ -9,6 +9,21 @@ use std::{
 };
 use tokio::sync::{oneshot, watch};
 
+#[derive(Clone)]
+pub(super) struct Settings {
+    pub output: statsd::Settings,
+    pub probes: crate::configuration::metrics::probes::Selection,
+    pub provider: Arc<dyn crate::configuration::metrics::probes::Provider>,
+}
+pub(super) enum PrepareError {
+    Output(observe::Error),
+    Probes(crate::configuration::metrics::probes::Failure),
+}
+impl From<observe::Error> for PrepareError {
+    fn from(error: observe::Error) -> Self {
+        Self::Output(error)
+    }
+}
 #[derive(Clone, Default)]
 struct State {
     ready: bool,
@@ -87,10 +102,15 @@ pub(super) struct Owner {
 }
 impl Owner {
     pub fn prepare(
-        settings: statsd::Settings,
+        settings: Settings,
         prefix: String,
         database: &Arc<ae_storage::Database>,
-    ) -> Result<Self, observe::Error> {
+    ) -> Result<Self, PrepareError> {
+        let Settings {
+            output: settings,
+            probes,
+            provider,
+        } = settings;
         let pipeline = settings.pipeline.clone();
         let budget = observe::supervision::Budget::default();
         let worker = if pipeline.is_some() {
@@ -113,14 +133,19 @@ impl Owner {
             let feed = registry::predefined::Feed::install(store.clone())
                 .map_err(observe::Error::Registry)?;
             store
-                .install_pool_probe(&registry::PoolProbeOptions::default())
+                .configure_probe_catalog()
                 .map_err(observe::Error::Registry)?;
-            store
-                .install_chain_probe(database, &registry::ChainProbeOptions::default())
-                .map_err(observe::Error::Registry)?;
+            probes
+                .install(&store, database, provider.as_ref())
+                .map_err(PrepareError::Probes)?;
             crate::http::jobs::metrics::install(&store);
-            let process =
-                process::Owner::spawn(&store).map_err(|_| observe::Error::Configuration)?;
+            let process = matches!(
+                &probes,
+                crate::configuration::metrics::probes::Selection::RustDefault
+            )
+            .then(|| process::Owner::spawn(&store))
+            .transpose()
+            .map_err(|_| observe::Error::Configuration)?;
             let binding = database
                 .instrumentation()
                 .bind(feed.clone())
@@ -138,7 +163,7 @@ impl Owner {
                 Some(reporter),
                 client,
                 Some(binding),
-                Some(process),
+                process,
             )
         } else {
             (None, None, worker.client(), None, None)
@@ -317,7 +342,7 @@ async fn run(
                 };
                 let result = admission
                     .ok_or(registry::Error::NotFound)
-                    .and_then(|admission| registry.bind_pool_probe(admission));
+                    .and_then(|admission| registry.bind_pool_probes(admission));
                 if let Err(error) = result {
                     state.send_modify(|s| s.error = Some(observe::Error::Registry(error)));
                     closing.store(true, Ordering::Release);

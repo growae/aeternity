@@ -60,6 +60,8 @@ pub struct Options {
     /// declaration samples local unavailability; packaged mempool defaults stay
     /// unchanged. Planning never invokes a factory or acquires host CPU state.
     pub cpu_sampler: Option<ae_sync::tx_pool_feedback::CpuConfig>,
+    /// Explicit Rust ad_hoc providers for captured metrics_probes modules.
+    pub metric_probes: Arc<dyn configuration::metrics::probes::Provider>,
 }
 impl Options {
     pub fn new(cwd: PathBuf, database: PathBuf, dry_run: http::DryRunConfig) -> Self {
@@ -77,6 +79,7 @@ impl Options {
             plugin_environment: Default::default(),
             plugin_limits: Default::default(),
             cpu_sampler: None,
+            metric_probes: Arc::new(configuration::metrics::probes::Builtin::default()),
         }
     }
 }
@@ -188,6 +191,14 @@ impl Prepared {
     }
     pub fn configure_plugin_logging(&mut self, logging: Option<crate::operational_log::Handle>) {
         self.plugin_logging = logging;
+    }
+    pub fn configure_metric_probe_provider(
+        &mut self,
+        provider: Arc<dyn configuration::metrics::probes::Provider>,
+    ) -> Result<(), Error> {
+        self.node
+            .configure_metric_probe_provider(provider)
+            .map_err(|e| Error::at("metrics provider configuration", e))
     }
     pub fn configure_metrics_output(
         &mut self,

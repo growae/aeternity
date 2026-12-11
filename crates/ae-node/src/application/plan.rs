@@ -434,6 +434,8 @@ impl Assembly {
         );
         node.configure_metrics(&resolved, &mut settings)
             .map_err(|e| Error::at("metrics configuration", e))?;
+        node.configure_metric_probe_provider(options.metric_probes.clone())
+            .map_err(|e| Error::at("metrics provider configuration", e))?;
         Ok(Prepared {
             publication: PublicationBinding::Immediate(
                 configuration::updates::publication::Permit::immediate(),

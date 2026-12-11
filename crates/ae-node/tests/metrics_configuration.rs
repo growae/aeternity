@@ -141,3 +141,6 @@ fn metrics_resolution_preserves_caller_resources_and_applies_atomically() {
 
 #[path = "metrics_configuration/operator.rs"]
 mod operator;
+
+#[path = "metrics_configuration/probes.rs"]
+mod probes;

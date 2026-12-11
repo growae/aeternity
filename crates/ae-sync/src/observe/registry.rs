@@ -7,6 +7,7 @@ use super::{
 use crate::routing::{Name, Part};
 use reporter::Error as StoreError;
 use std::sync::Arc;
+pub mod ad_hoc;
 mod cache;
 mod chain_probe;
 pub mod histogram;

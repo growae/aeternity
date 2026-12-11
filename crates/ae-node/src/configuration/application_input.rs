@@ -166,6 +166,7 @@ impl Snapshot {
                             | "metrics_host"
                             | "metrics_port"
                             | "metrics_reconnect_interval"
+                            | "metrics_probes"
                             | "mempool_tx_ttl"
                             | "mempool_invalid_tx_ttl"
                             | "mempool_future_nonce_tx_ttl"

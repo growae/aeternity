@@ -223,7 +223,10 @@ impl Prepared {
             Ok(owner) => owner,
             Err(error) => {
                 return Err(Box::new(StartError {
-                    error: Error::Metrics(error),
+                    error: match error {
+                        metrics::PrepareError::Output(error) => Error::Metrics(error),
+                        metrics::PrepareError::Probes(error) => Error::MetricProbes(error),
+                    },
                     prepared: self,
                     settings,
                 }));

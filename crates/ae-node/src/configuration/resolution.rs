@@ -462,6 +462,16 @@ impl Configuration {
     }
 }
 impl Resolved<'_> {
+    pub(crate) fn metric_probe_selection(
+        &self,
+    ) -> Result<Option<super::application_input::Term>, Error> {
+        if self.raw_application("aecore", "metrics_probes").is_some() {
+            return Err(Error::Setup(
+                "metrics_probes requires typed application input",
+            ));
+        }
+        typed::application_term(self.context, "aecore", &["metrics_probes"])
+    }
     pub fn operator_environment(&self) -> Option<&super::application_input::Environment> {
         self.context.operator_environment()
     }

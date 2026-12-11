@@ -113,7 +113,7 @@ enum PreparedInner {
 }
 pub struct Prepared(
     PreparedInner,
-    Option<observe::statsd::Settings>,
+    Option<metrics::Settings>,
     Option<crate::configuration::updates::Client>,
     Option<crate::dev_mode::Config>,
     Option<crate::operational_log::Handle>,
@@ -270,6 +270,7 @@ pub enum Error {
     },
     UnsupportedControl,
     Metrics(observe::Error),
+    MetricProbes(crate::configuration::metrics::probes::Failure),
     Monitoring(crate::monitor::Error),
     Development(crate::dev_mode::Error),
     MonitoringConfiguration(crate::configuration::resolution::Error),

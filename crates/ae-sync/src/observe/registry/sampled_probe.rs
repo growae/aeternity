@@ -104,6 +104,15 @@ impl Store {
         options: &PoolProbeOptions,
     ) -> Result<(), Error> {
         let _control = self.control();
+        self.install_sampled_probe_locked(name, kind, input, options)
+    }
+    pub(super) fn install_sampled_probe_locked(
+        &self,
+        name: &Name,
+        kind: Kind,
+        input: Input,
+        options: &PoolProbeOptions,
+    ) -> Result<(), Error> {
         self.sampled_options_valid(kind, &options.sampling)?;
         cache::ttl(options.cache_ms)?;
         // Reserve all bounded callback requests plus saved/live options and

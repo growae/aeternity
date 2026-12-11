@@ -5,6 +5,7 @@ use ae_sync::{
 };
 use serde_json::{Value, json};
 use std::time::Duration;
+pub mod probes;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Error {
@@ -27,6 +28,7 @@ pub struct Metrics {
     pub port: u64,
     pub reconnect_ms: u64,
     pub rules: Vec<routing::Rule>,
+    pub probes: probes::Selection,
 }
 impl Metrics {
     pub fn resolve(r: &Resolved<'_>) -> Result<Self, Error> {
@@ -73,6 +75,10 @@ impl Metrics {
                 .collect::<Result<_, Error>>()?,
         };
         Ok(Self {
+            probes: r
+                .metric_probe_selection()?
+                .map(probes::Selection::Explicit)
+                .unwrap_or_default(),
             host,
             port: number("port", "metrics_port", 8125)?,
             reconnect_ms: number("reconnect_interval", "metrics_reconnect_interval", 10000)?,

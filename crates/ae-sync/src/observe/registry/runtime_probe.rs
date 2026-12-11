@@ -129,6 +129,14 @@ impl Store {
         options: &RuntimeProbeOptions,
     ) -> Result<(), Error> {
         let _control = self.control();
+        self.install_runtime_probe_locked(name, input, options)
+    }
+    pub(super) fn install_runtime_probe_locked(
+        self: &Arc<Self>,
+        name: &Name,
+        input: Arc<dyn worker::Source>,
+        options: &RuntimeProbeOptions,
+    ) -> Result<(), Error> {
         self.runtime_options_valid(options.datapoints.as_deref(), options.cache_ms)?;
         let bytes = 1024usize
             .saturating_add(self.scalar_name(name)?.saturating_mul(2))

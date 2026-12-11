@@ -89,6 +89,7 @@ pub enum Error {
     Busy,
     Stale,
     Spawn,
+    SourceUnavailable,
     Panicked,
     AlreadyRunning,
     RestartLimit,
@@ -222,13 +223,38 @@ impl Store {
         enabled: bool,
         ensure: bool,
     ) -> Result<(), Error> {
-        self.register_value_locked(name, kind, enabled, ensure, Value::Integer(0.into()))
+        self.register_cached_locked(name, kind, enabled, ensure, 0)
+    }
+    pub(super) fn register_cached_locked(
+        &self,
+        name: &Name,
+        kind: Kind,
+        enabled: bool,
+        ensure: bool,
+        cache_ms: u64,
+    ) -> Result<(), Error> {
+        cache::ttl(cache_ms)?;
+        self.register_value_locked(
+            name,
+            kind,
+            enabled,
+            ensure,
+            Value::Integer(0.into()),
+            cache_ms,
+        )
     }
     /// Publish a first physical measurement atomically with its registration.
     /// A reporter must never see an invented initial zero for an unknown value.
     pub(crate) fn create_measured_gauge(&self, name: &Name, value: u64) -> Result<u64, Error> {
         let _control = self.control();
-        self.register_value_locked(name, Kind::Gauge, true, false, Value::Integer(value.into()))?;
+        self.register_value_locked(
+            name,
+            Kind::Gauge,
+            true,
+            false,
+            Value::Integer(value.into()),
+            0,
+        )?;
         Ok(self.lock().entries[name]
             .scalar
             .as_ref()
@@ -260,6 +286,7 @@ impl Store {
         enabled: bool,
         ensure: bool,
         value: Value,
+        cache_ms: u64,
     ) -> Result<(), Error> {
         let bytes = 256usize
             .saturating_add(self.scalar_name(name)?.saturating_mul(2))
@@ -305,7 +332,7 @@ impl Store {
                 }),
                 version,
                 bytes,
-                cache_ms: 0,
+                cache_ms,
             },
         );
         s.bytes += bytes;

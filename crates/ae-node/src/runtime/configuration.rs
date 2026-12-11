@@ -1,3 +1,4 @@
+use std::sync::Arc;
 mod sync_ping;
 mod tx_pool_push;
 
@@ -378,7 +379,7 @@ impl Prepared {
         let pipeline = self
             .1
             .as_ref()
-            .and_then(|s| s.pipeline.as_ref())
+            .and_then(|s| s.output.pipeline.as_ref())
             .ok_or(crate::configuration::metrics::Error::NotConfigured)?;
         pipeline.set_log(writer);
         Ok(())
@@ -390,9 +391,20 @@ impl Prepared {
         let pipeline = self
             .1
             .as_ref()
-            .and_then(|settings| settings.pipeline.as_ref())
+            .and_then(|settings| settings.output.pipeline.as_ref())
             .ok_or(crate::configuration::metrics::Error::NotConfigured)?;
         pipeline.set_log_output(output);
+        Ok(())
+    }
+    pub fn configure_metric_probe_provider(
+        &mut self,
+        provider: Arc<dyn crate::configuration::metrics::probes::Provider>,
+    ) -> Result<(), crate::configuration::metrics::Error> {
+        let settings = self
+            .1
+            .as_mut()
+            .ok_or(crate::configuration::metrics::Error::NotConfigured)?;
+        settings.provider = provider;
         Ok(())
     }
     pub fn configure_metrics(
@@ -419,7 +431,18 @@ impl Prepared {
                 &mut s.config.connections.observer,
             ),
         };
-        self.1 = Some(metrics.apply(routing, observer)?);
+        let output = metrics.apply(routing, observer)?;
+        self.1 = Some(super::metrics::Settings {
+            output,
+            probes: metrics.probes,
+            provider: self
+                .1
+                .as_ref()
+                .map(|s| s.provider.clone())
+                .unwrap_or_else(|| {
+                    Arc::new(crate::configuration::metrics::probes::Builtin::default())
+                }),
+        });
         Ok(())
     }
 
