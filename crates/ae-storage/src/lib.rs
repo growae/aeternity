@@ -24,6 +24,7 @@ pub mod pinning_children;
 pub mod policy;
 pub mod pool;
 pub mod pow;
+pub mod repair;
 pub mod replay;
 pub mod snapshots;
 pub mod stratum;

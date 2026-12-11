@@ -880,3 +880,6 @@ fn community_fork_resolutions_apply_original_transition_states() {
     }
     assert_eq!(checked, 24);
 }
+
+#[path = "key/repair.rs"]
+mod repair;

@@ -3,6 +3,7 @@ use crate::dry_run::{self, Selector, StateError};
 
 struct Captured<'a, S> {
     snapshot: &'a Snapshot<S>,
+    key_child: Option<bool>,
 }
 impl<S: Read> dry_run::Source for Captured<'_, S> {
     type State = ae_state::Trees<Overlay<S>, Overlay<S>>;
@@ -34,11 +35,12 @@ impl<S: Read> dry_run::Source for Captured<'_, S> {
         self.snapshot.repository.header(hash).map_err(backend)
     }
     fn state(&mut self, hash: Hash256) -> Result<Self::State, StateError<Self::Error>> {
-        match self
-            .snapshot
-            .repository
-            .trees(hash, self.snapshot.config.overlays)
-        {
+        let view = &self.snapshot.repository;
+        let trees = match self.key_child {
+            Some(key_child) => view.insertion_trees(hash, key_child, self.snapshot.config.overlays),
+            None => view.trees(hash, self.snapshot.config.overlays),
+        };
+        match trees {
             Ok(trees) => Ok(trees),
             Err(Error::Pruned { .. }) => Err(StateError::GarbageCollected),
             Err(Error::Missing(h)) if h == hash => Err(StateError::GarbageCollected),
@@ -53,7 +55,29 @@ impl<S: Read> Snapshot<S> {
         &self,
         selector: &Selector,
     ) -> Result<Arc<ContractView<S>>, dry_run::Error<LookupError>> {
-        let selected = dry_run::select(&mut Captured { snapshot: self }, selector)?;
+        let selected = dry_run::select(
+            &mut Captured {
+                snapshot: self,
+                key_child: None,
+            },
+            selector,
+        )?;
+        self.selected_view(selected).map_err(dry_run::Error::Source)
+    }
+    // Maintenance may consume the retained predecessor immediately below the
+    // public read floor when reconstructing its key child, as insertion does.
+    pub(crate) fn repair_view(
+        &self,
+        hash: Hash256,
+        key_child: bool,
+    ) -> Result<Arc<ContractView<S>>, dry_run::Error<LookupError>> {
+        let selected = dry_run::select(
+            &mut Captured {
+                snapshot: self,
+                key_child: Some(key_child),
+            },
+            &Selector::Hash(hash),
+        )?;
         self.selected_view(selected).map_err(dry_run::Error::Source)
     }
 }

@@ -1029,3 +1029,6 @@ mod context_order;
 
 #[path = "hyperchain_strict_parent.rs"]
 mod strict_parent;
+
+#[path = "hyperchain_repair.rs"]
+mod repair;

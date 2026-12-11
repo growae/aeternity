@@ -417,7 +417,7 @@ fn execute_context<
 ) -> Result<Outcome<A, C>, Error<H::Error, A, C>> {
     let Context { headers, reader } = checked;
     validate_parent(input.view, &reader)?;
-    let mut current = context_frame(&headers, input.view, input.execution_history.clone())?;
+    let current = context_frame(&headers, input.view, input.execution_history.clone())?;
     let HeaderContext {
         block,
         previous,
@@ -432,11 +432,105 @@ fn execute_context<
         fees: input.fees,
         execution_history: input.execution_history,
     };
+    state_suffix(
+        block,
+        &parent,
+        history,
+        &reader,
+        state,
+        host,
+        rules,
+        current,
+        gas,
+        h,
+        observation,
+    )
+}
+
+// Stored-block maintenance shares only the historical state suffix. It cannot
+// manufacture an admission token, update the live consensus cache or emit host
+// effects. The repository owner supplies an immutable captured host and checks
+// canonical membership before entering this path.
+pub(crate) fn repair_state<
+    A: NodeWriter + Clone,
+    C: NodeWriter + Clone,
+    O: MapOrder,
+    S: chain::Source<A, C>,
+    H: hc::Host,
+>(
+    block: &Block,
+    parent: &Parent<'_, A, C>,
+    history: &rewards::History,
+    reader: &Reader<A, C, O, S>,
+    host: &H,
+    rules: &Rules,
+) -> Result<Outcome<A, C>, Error<H::Error, A, C>> {
+    if rules.reward_delay < coinbase::FRAUD_REPORT_DELAY
+        || reader.profile.context.in_auth
+        || !reader.profile.context.on_chain
+        || reader.profile.context.reserved_gas != 0.into()
+    {
+        return Err(Error::Configuration);
+    }
+    let header = block.header();
+    let gas = reader
+        .profile
+        .network
+        .block_gas_limit(&rules.configured_gas_limit);
+    let (key, hash) = match block {
+        Block::Key(key) => (key, header.hash().map_err(Error::Encoding)?),
+        Block::Micro(micro) => (parent.key, Hash256(micro.header.common.previous_key_hash)),
+    };
+    let current = frame(
+        parent,
+        key,
+        header.common().height,
+        ae_consensus::headers::timestamp(&header),
+        hash,
+        &gas,
+    )?;
+    let reader = reader.pin().map_err(Error::Chain)?;
+    state_suffix(
+        block,
+        parent,
+        history,
+        &reader,
+        &mut hc::State::default(),
+        &mut host.clone(),
+        rules,
+        current,
+        gas,
+        header,
+        None,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn state_suffix<
+    A: NodeWriter + Clone,
+    C: NodeWriter + Clone,
+    O: MapOrder,
+    S: chain::Source<A, C>,
+    H: hc::Host,
+>(
+    block: &Block,
+    parent: &Parent<'_, A, C>,
+    history: &rewards::History,
+    reader: &Reader<A, C, O, S>,
+    state: &mut hc::State,
+    host: &mut H,
+    rules: &Rules,
+    mut current: chain::View<A, C>,
+    gas: Unsigned,
+    header: Header,
+    observation: Option<&crate::instrumentation::Insertion>,
+) -> Result<Outcome<A, C>, Error<H::Error, A, C>> {
+    validate_parent(parent.view, reader)?;
     if parent.view.trees.roots().hash().0 != parent.header.common().state_hash {
         return Err(Error::ParentState);
     }
     let out = match block {
-        Block::Key(k) => key_state(k, &parent, history, &reader, state, host, rules, current)?,
+        Block::Key(k) => key_state(k, parent, history, reader, state, host, rules, current)?,
         Block::Micro(m) => {
             let incoming = if matches!(parent.header, Header::Key(_)) {
                 0.into()
@@ -445,12 +539,12 @@ fn execute_context<
             };
             let transformed = state
                 .pre_transform(
-                    &reader,
+                    reader,
                     parent.view,
                     &parent.view.trees,
                     host,
                     hc::Kind::Micro,
-                    h.common().height,
+                    header.common().height,
                     &rules.consensus,
                 )
                 .map_err(Error::Consensus)?;
@@ -481,7 +575,7 @@ fn execute_context<
             }
         }
     };
-    validation::root(&out.trees, &h)?;
+    validation::root(&out.trees, &header)?;
     Ok(out)
 }
 

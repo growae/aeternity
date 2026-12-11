@@ -21,6 +21,7 @@ mod history;
 pub mod hyperchain;
 pub mod point;
 pub mod pow;
+pub mod repair;
 pub mod retention;
 pub mod rollback;
 pub mod rosetta;

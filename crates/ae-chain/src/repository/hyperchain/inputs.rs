@@ -285,6 +285,12 @@ impl<S: Read> Captured<S> {
     pub fn revision(&self) -> u64 {
         self.child.status().revision
     }
+    pub(crate) fn matches(&self, view: &View<S>) -> bool {
+        self.child.identity() == view.identity()
+            && self.child.source().source_id() == view.source().source_id()
+            && self.child.status() == view.status()
+            && self.child.resilience().generation == view.resilience().generation
+    }
     pub fn capture_pin(&mut self, hash: Vec<u8>, pin: Option<Pin>) -> Result<(), InputError> {
         if self.pins.entries.contains_key(&hash) {
             return Err(InputError::PinAlreadyCaptured);

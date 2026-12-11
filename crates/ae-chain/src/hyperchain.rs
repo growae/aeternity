@@ -12,10 +12,10 @@ pub mod candidate;
 mod transition;
 mod validation;
 pub use transition::execute;
-pub(crate) use transition::input_trees;
 pub(crate) use transition::{
     ExecutionInput, context_frame, execute_validated, prepare_context, validate_context,
 };
+pub(crate) use transition::{input_trees, repair_state};
 pub use validation::{keep_tip, score, standalone};
 
 #[derive(Debug)]

@@ -242,10 +242,52 @@ pub(crate) fn micro_validated<A: NodeWriter + Clone, C: NodeWriter + Clone, O: M
         header,
         on_demand,
     } = checked.0;
-    if trees.roots().hash().0 != headers.previous.common().state_hash {
+    let parent = Parent {
+        headers,
+        previous_generation: PreviousGeneration::Unavailable,
+        fees: accounting.fees.clone(),
+        reported_fraud: accounting.reported_fraud,
+    };
+    let executed = micro_state(block, trees, &parent, config, rules, on_demand, observation)?;
+    if block.proof.is_some() && accounting.reported_fraud {
+        return Err(Error::DoubleReportedFraud);
+    }
+    let result = ExecutedMicro {
+        hash: header.hash().map_err(Error::Encoding)?,
+        state_hash: executed.state_hash,
+        fees: executed.fees,
+        reported_fraud: accounting.reported_fraud || block.proof.is_some(),
+        events: executed.events,
+    };
+    *trees = executed.trees;
+    Ok(result)
+}
+
+pub(crate) struct MicroState<A, C> {
+    pub trees: Trees<A, C>,
+    state_hash: Hash256,
+    fees: BigInt,
+    events: Vec<batch::Event>,
+}
+// Historical strict execution shared with stored-block repair. This cannot
+// admit or publish a block; ordinary insertion retains its checked context and
+// fraud-accounting guard in micro_validated.
+pub(crate) fn micro_state<A: NodeWriter + Clone, C: NodeWriter + Clone, O: MapOrder>(
+    block: &MicroBlock,
+    trees: &Trees<A, C>,
+    parent: &Parent<'_>,
+    config: &transactions::Config<'_, O>,
+    rules: &Rules,
+    on_demand: bool,
+    observation: Option<&crate::instrumentation::Insertion>,
+) -> Result<MicroState<A, C>, Error<A, C>> {
+    if config.consensus != ConsensusType::Pow {
+        return Err(Error::WrongConsensus);
+    }
+    if trees.roots().hash().0 != parent.headers.previous.common().state_hash {
         return Err(Error::ParentState);
     }
-    let key = headers.previous_key;
+    let key = parent.headers.previous_key;
     let protocol = Protocol::try_from(key.common.version).map_err(|e| Error::Header(e.into()))?;
     let context = Context::transaction(block.header.common.height, protocol);
     let gas_limit = config
@@ -261,7 +303,7 @@ pub(crate) fn micro_validated<A: NodeWriter + Clone, C: NodeWriter + Clone, O: M
             &context,
             config,
             gas_limit.clone(),
-            accounting.fees.clone(),
+            parent.fees.clone(),
             |result| observed.completed(result),
         );
         observed.finish(result)
@@ -293,18 +335,12 @@ pub(crate) fn micro_validated<A: NodeWriter + Clone, C: NodeWriter + Clone, O: M
     if actual != expected {
         return Err(Error::StateHash { actual, expected });
     }
-    if block.proof.is_some() && accounting.reported_fraud {
-        return Err(Error::DoubleReportedFraud);
-    }
-    let result = ExecutedMicro {
-        hash: header.hash().map_err(Error::Encoding)?,
+    Ok(MicroState {
+        trees: next,
         state_hash: actual,
         fees: result.fees,
-        reported_fraud: accounting.reported_fraud || block.proof.is_some(),
         events: result.transactions.events,
-    };
-    *trees = next;
-    Ok(result)
+    })
 }
 
 pub(crate) fn with_block_environment<O: MapOrder, R>(
