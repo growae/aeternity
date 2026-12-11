@@ -380,7 +380,7 @@ impl Checked {
             }
             .encode(),
         );
-        let entry_limit = if matches!(layout.height, 4188 | 4214 | 4714 | 5714) {
+        let entry_limit = if matches!(layout.height, 4188 | 4214 | 4714 | 5714 | 6114) {
             // At most six metadata/index entries per declared block, two per
             // signed transaction, and three Patricia nodes per raw leaf plus
             // fixed tree/status/event overhead. This is input-derived, not
@@ -390,6 +390,7 @@ impl Checked {
                 4214 => 3100,
                 4714 => 2127,
                 5714 => 25,
+                6114 => 2505,
                 _ => unreachable!(),
             };
             6 * (259 + layout.microblocks)
@@ -813,6 +814,10 @@ impl Checked {
         Self::fixture_post_aevm(5714)
     }
 
+    pub(super) fn fixture_6114() -> Self {
+        Self::fixture_post_aevm(6114)
+    }
+
     // Only these fixed proof-backed test anchors are accepted.
     fn fixture_post_aevm(height: u64) -> Self {
         let (microblocks, transactions, anchor_fee, counts, anchor_hash) = match height {
@@ -851,9 +856,21 @@ impl Checked {
                 [962, 0, 1, 4, 5, 3, 10, 6],
                 "c40babbf43abe2a9a08a612d35d38cd3ea594b55bd37fb52b957bc2f6ad78957",
             ),
+            6114 => (
+                754,
+                2505,
+                0u64,
+                [965, 0, 1, 4, 8, 2, 17, 3],
+                "d7e6dc699dde33ea341add3917510f734d6a7d1efc611c767b0f5558c8d78c45",
+            ),
             _ => panic!("unsupported fixed checkpoint"),
         };
-        let captured = if height == 5714 {
+        let captured = if height == 6114 {
+            checked_json(
+                include_str!("../../../tests/fixtures/mainnet_checkpoint_6114_anchor.json"),
+                "8d41f8e0fef1458eacee33d9cfcbb8706c321995e3bce868e64b276f9e67a879",
+            )
+        } else if height == 5714 {
             checked_json(
                 include_str!("../../../tests/fixtures/mainnet_checkpoint_5714_anchor.json"),
                 "da4c040b1a5736f0c6e0e4e6e21d290253d22091f74bcb8e670fb398996f4136",
@@ -909,8 +926,16 @@ impl Checked {
         // and does not parse or execute the whole genesis prefix again.
         let prior = if height >= 4714 {
             // Compose only the immediately preceding proof. Including genesis,
-            // the 4714, 5214 and 5714 anchors parse 664, 510 and 529 records.
-            let (mut prior, expected_snapshots) = if height == 5714 {
+            // the 4714, 5214, 5714 and 6114 anchors parse 664, 510, 529 and 1161 records.
+            let (mut prior, expected_snapshots) = if height == 6114 {
+                (
+                    checked_json(
+                        include_str!("../../../tests/fixtures/mainnet_checkpoint_6114.json"),
+                        "a8b2ff3d8048348e436414837ad0fd73dd2f45690de74e5c46dd4d4ec8339bb7",
+                    ),
+                    10,
+                )
+            } else if height == 5714 {
                 (
                     checked_json(
                         include_str!("../../../tests/fixtures/mainnet_checkpoint_5714.json"),
@@ -971,6 +996,7 @@ impl Checked {
                 4714 => 662,
                 5214 => 508,
                 5714 => 527,
+                6114 => 1159,
                 _ => 619,
             }
         );
@@ -982,6 +1008,7 @@ impl Checked {
                 4714 => 662,
                 5214 => 508,
                 5714 => 527,
+                6114 => 1159,
                 _ => 619,
             }
         );
@@ -1033,6 +1060,7 @@ impl Checked {
                 4714 => 663,
                 5214 => 509,
                 5714 => 528,
+                6114 => 1160,
                 _ => 620,
             }
         );
@@ -1181,6 +1209,14 @@ impl Checked {
         if height == 5714 {
             expected_kinds = BTreeMap::from([("spend", 25)]);
         }
+        if height == 6114 {
+            expected_kinds = BTreeMap::from([
+                ("spend", 2498),
+                ("preclaim", 3),
+                ("claim", 2),
+                ("update", 2),
+            ]);
+        }
         assert_eq!(kinds, expected_kinds);
         let row = &context["genesis_reference"];
         let Block::Key(key) = block(row) else {
@@ -1214,6 +1250,7 @@ impl Checked {
                 prior["counts"]["continuation_transactions"],
                 match height {
                     5714 => 27,
+                    6114 => 2517,
                     5214 => 8,
                     _ => 2129,
                 }

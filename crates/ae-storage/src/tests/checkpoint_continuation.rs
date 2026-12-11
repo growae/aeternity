@@ -14,6 +14,7 @@ mod oracle;
 mod roma_4714;
 mod roma_5714;
 mod roma_6114;
+mod roma_6614;
 mod seed;
 
 const ANCHOR_HEIGHT: u64 = 4051;
