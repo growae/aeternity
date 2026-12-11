@@ -703,6 +703,14 @@ impl Handle {
             Some(m) => m.exit(exit),
             None => exit,
         };
+        // Internal handles can deliberately omit the HTTP ownership slot.
+        // Only a full runtime handle has observed every frontend join here.
+        if self.http.is_some() {
+            self.information
+                .channel_services
+                .recording()
+                .finish_close(crate::channels::recording::Completion::Joined);
+        }
         Some(
             (match &http {
                 Some(http) => Exit::Http {
@@ -860,7 +868,9 @@ impl Running {
             Some(http) => Some(http.finish().await),
             None => None,
         };
-        channel_services_owner.finish().await;
+        channel_services_owner
+            .finish(http.as_ref().is_none_or(|status| status.joined))
+            .await;
         cache.map_err(Error::ChannelCache)?;
         monitoring.map_err(Error::Monitoring)?;
         development.map_err(Error::Development)?;

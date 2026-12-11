@@ -32,9 +32,26 @@ pub(crate) enum Error {
     Capture(ae_channels::diagnostics::recording::Error),
     Io(io::ErrorKind),
 }
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Completion {
+    Joined,
+    Incomplete,
+    OwnerDropped,
+}
+impl Completion {
+    fn name(self) -> &'static str {
+        match self {
+            Self::Joined => "joined",
+            Self::Incomplete => "incomplete",
+            Self::OwnerDropped => "owner_dropped",
+        }
+    }
+}
 #[derive(Default)]
 struct State {
     closed: bool,
+    completion: Option<Completion>,
+    lifecycle_source: Option<u64>,
     generation: u64,
     capture: Option<Capture>,
     recording: Option<Arc<Recording>>,
@@ -54,7 +71,8 @@ impl State {
             _ => (0, 0, None),
         };
         json!({"generation":self.generation,"closed":self.closed,
-            "state":if stop.is_some() {"stopped"} else if self.capture.is_some() {"recording"} else {"idle"},
+            "completion":self.completion.map(Completion::name),
+            "state":if stop.is_some() {"stopped"} else if self.capture.is_some() {if self.closed {"draining"} else {"recording"}} else {"idle"},
             "records":records,"retained_bytes":bytes,"stop":stop.map(stop_name),"exporting":self.exporting})
     }
 }
@@ -179,8 +197,46 @@ impl Control {
         Ok(state.status())
     }
     pub fn close(&self) {
+        self.finish_close(Completion::OwnerDropped);
+    }
+    fn lifecycle(&self, state: &mut State, event: &'static str, fields: Value) {
+        let Some(capture) = &state.capture else {
+            return;
+        };
+        if capture.status().stop.is_some() {
+            return;
+        }
+        if state.lifecycle_source.is_none() {
+            state.lifecycle_source = self.0.source();
+        }
+        if let Some(source) = state.lifecycle_source {
+            capture.observe(source, "application", event, &fields);
+        }
+    }
+    fn begin_close_locked(&self, state: &mut State) {
+        if !state.closed {
+            state.closed = true;
+            self.lifecycle(state, "closing", json!({}));
+        }
+    }
+    // Fence operator writes immediately, but retain bounded observations from
+    // already-owned components while the existing runtime joins them.
+    pub fn begin_close(&self) {
         let mut state = self.0.state.lock().unwrap_or_else(|e| e.into_inner());
-        state.closed = true;
+        self.begin_close_locked(&mut state);
+    }
+    pub fn finish_close(&self, completion: Completion) {
+        let mut state = self.0.state.lock().unwrap_or_else(|e| e.into_inner());
+        self.begin_close_locked(&mut state);
+        if state.completion.is_some() {
+            return;
+        }
+        state.completion = Some(completion);
+        self.lifecycle(
+            &mut state,
+            "completion",
+            json!({"result":completion.name()}),
+        );
         state.finish();
     }
     fn export(&self) -> Result<Export, Error> {

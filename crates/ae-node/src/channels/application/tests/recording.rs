@@ -218,7 +218,8 @@ async fn admin_records_existing_and_new_configured_transports_exports_and_closes
     node.stop().await;
     let final_status = application.recording().status();
     assert_eq!(final_status["closed"], true);
-    assert_eq!(final_status["records"], 1);
+    assert_eq!(final_status["records"], 3);
+    assert_eq!(final_status["completion"], "joined");
     assert_eq!(final_status["state"], "stopped");
     assert!(!command(&socket, &["start"]).await.success);
     assert_eq!(ok(&socket, &["status"]).await, final_status);
@@ -226,12 +227,126 @@ async fn admin_records_existing_and_new_configured_transports_exports_and_closes
     let final_file = dir.join("shutdown.ndjson");
     ok(&socket, &["save", final_file.to_str().unwrap()]).await;
     let final_rows = read(&final_file);
-    assert_eq!(final_rows.len(), 3);
+    assert_eq!(final_rows.len(), 5);
     assert_eq!(final_rows[1]["event"]["marker"], "before node shutdown");
-    assert_eq!(final_rows[2], json!({"complete":true,"records":1}));
+    assert_eq!(final_rows[2]["event"]["name"], "closing");
+    assert_eq!(final_rows[3]["event"]["fields"]["result"], "joined");
+    assert_eq!(final_rows[4], json!({"complete":true,"records":3}));
     timeout_at(deadline(), server.join())
         .await
         .unwrap()
         .unwrap();
     std::fs::remove_dir_all(dir).unwrap();
+}
+
+fn saved(control: &crate::channels::recording::Control, suffix: &str) -> Vec<Value> {
+    let path = std::env::temp_dir().join(format!(
+        "channel-completion-{}-{suffix}.ndjson",
+        std::process::id()
+    ));
+    control.save(&path).unwrap();
+    let rows = read(&path);
+    std::fs::remove_file(path).unwrap();
+    rows
+}
+
+#[tokio::test]
+async fn shutdown_records_pending_frontend_cancellation_before_joined_completion() {
+    let mut node = Node::start().await;
+    let application = node.handle.information.channel_services.clone();
+    let listeners = node
+        .running
+        .as_mut()
+        .unwrap()
+        .listen_configured_http(Default::default(), None)
+        .await
+        .unwrap();
+    let frontend = &listeners[4];
+    application.recording().start(Default::default()).unwrap();
+    // A connected client has not sent its HTTP handshake yet. Shutdown must
+    // cancel this owned frontend without waiting for the handshake timeout.
+    let stream = TcpStream::connect(frontend.status().address).await.unwrap();
+    timeout_at(deadline(), async {
+        while application.recording().status()["records"] != 1 {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+    node.stop().await;
+    assert!(frontend.status().joined);
+    assert_eq!(frontend.status().active, 0);
+    assert!(application.joined());
+    assert_eq!(application.recording().status()["completion"], "joined");
+    let rows = saved(application.recording(), "frontend");
+    let events: Vec<_> = rows[1..rows.len() - 1]
+        .iter()
+        .filter(|r| r["event"]["component"] == "websocket")
+        .collect();
+    assert_eq!(events.len(), 2);
+    assert_eq!(events[0]["event"]["name"], "started");
+    assert_eq!(events[1]["event"]["name"], "cancelled");
+    assert_eq!(events[0]["source"], events[1]["source"]);
+    let closing = rows
+        .iter()
+        .find(|r| r["event"]["component"] == "application" && r["event"]["name"] == "closing")
+        .unwrap();
+    assert!(closing["sequence"].as_u64().unwrap() < events[1]["sequence"].as_u64().unwrap());
+    assert_eq!(rows[rows.len() - 2]["event"]["fields"]["result"], "joined");
+    assert_eq!(rows[rows.len() - 2]["event"]["component"], "application");
+    drop(stream);
+}
+
+#[tokio::test]
+async fn retained_job_keeps_capture_draining_until_take_exit_proves_the_join() {
+    let mut node = Node::start().await;
+    let application = node.handle.information.channel_services.clone();
+    application.recording().start(Default::default()).unwrap();
+    application
+        .0
+        .manager
+        .pin("127.0.0.1:0".parse().unwrap())
+        .unwrap();
+    let job = application.0.jobs.handle().ask().await.unwrap();
+    node.handle.request_shutdown();
+    timeout_at(deadline(), async {
+        while node.handle.runtime_running() {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(application.recording().status()["state"], "draining");
+    assert_eq!(application.recording().status()["completion"], Value::Null);
+    assert_eq!(application.status().unwrap().jobs.active, 1);
+    assert!(!application.joined());
+    assert!(node.handle.take_exit().is_none());
+    assert_eq!(
+        application.recording().marker("after close"),
+        Err(crate::channels::recording::Error::Closed)
+    );
+    drop(job);
+    let exit = timeout_at(deadline(), async {
+        loop {
+            if let Some(exit) = node.handle.take_exit() {
+                break exit;
+            }
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+    assert!(exit.status().joined);
+    assert!(application.joined());
+    assert_eq!(application.recording().status()["completion"], "joined");
+    let before = application.recording().status();
+    drop(node.running.take());
+    assert_eq!(application.recording().status(), before);
+    let rows = saved(application.recording(), "held-job");
+    assert!(
+        rows.iter()
+            .any(|r| r["event"]["component"] == "listener" && r["event"]["name"] == "finished")
+    );
+    assert_eq!(rows[rows.len() - 2]["event"]["fields"]["result"], "joined");
+    drop(exit);
 }

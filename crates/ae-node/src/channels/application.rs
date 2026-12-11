@@ -78,7 +78,7 @@ impl Shared {
     }
     fn close(&self) {
         self.closed.store(true, Ordering::Release);
-        self.recording.close();
+        self.recording.begin_close();
         self.clients.close();
         self.stopping.send_replace(true);
         self.settings.admission.close();
@@ -285,7 +285,7 @@ impl Owner {
         let task = tests::observe_task(self.0.clone(), task);
         self.1 = Some(tokio::spawn(task));
     }
-    pub async fn finish(mut self) {
+    pub async fn finish(mut self, frontends_joined: bool) {
         self.0.close();
         if let Some(task) = self.1.take() {
             let _ = task.await;
@@ -293,6 +293,13 @@ impl Owner {
         self.0.manager.finish().await;
         self.0.jobs.finish().await;
         self.0.socket_cleanup.finish().await;
+        self.0
+            .recording
+            .finish_close(if frontends_joined && Handle(self.0.clone()).joined() {
+                super::recording::Completion::Joined
+            } else {
+                super::recording::Completion::Incomplete
+            });
     }
 }
 impl Drop for Owner {
@@ -301,6 +308,7 @@ impl Drop for Owner {
         if let Some(task) = self.1.take() {
             task.abort();
         }
+        self.0.recording.close();
     }
 }
 impl Handle {

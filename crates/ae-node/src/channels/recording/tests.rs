@@ -185,10 +185,83 @@ fn owner_close_finalizes_capture_and_observers_cannot_keep_it_alive() {
     assert!(!output.enabled());
     assert_eq!(control.status()["closed"], true);
     assert_eq!(control.status()["stop"], "requested");
-    assert_eq!(control.status()["records"], 1);
+    assert_eq!(control.status()["records"], 3);
+    assert_eq!(control.status()["completion"], "owner_dropped");
+    control.finish_close(Completion::Joined);
+    assert_eq!(control.status()["completion"], "owner_dropped");
     assert_eq!(control.start(Default::default()), Err(Error::Closed));
     assert_eq!(control.marker("after shutdown"), Err(Error::Closed));
     control.clear().unwrap();
     drop(control);
     assert!(!output.enabled());
+}
+
+#[test]
+fn shutdown_fences_new_commands_but_keeps_observations_until_the_recorded_outcome() {
+    for completion in [Completion::Joined, Completion::Incomplete] {
+        let control = Control::new(None);
+        let observer = control.observer("websocket");
+        control.start(Default::default()).unwrap();
+        observer.event("started", || json!({}));
+        control.begin_close();
+        control.begin_close();
+        assert_eq!(control.status()["state"], "draining");
+        assert_eq!(control.status()["completion"], Value::Null);
+        assert_eq!(control.start(Default::default()), Err(Error::Closed));
+        assert_eq!(control.marker("late marker"), Err(Error::Closed));
+        assert_eq!(control.clear(), Err(Error::Active));
+        assert!(matches!(control.export(), Err(Error::Active)));
+        observer.event("cancelled", || json!({}));
+        control.finish_close(completion);
+        control.close();
+        observer.event("late", || panic!("finished capture must skip fields"));
+        assert_eq!(control.status()["state"], "stopped");
+        assert_eq!(control.status()["completion"], completion.name());
+        let snapshot = control.export().unwrap();
+        let records = &snapshot.recording.records;
+        assert_eq!(records.len(), 4);
+        assert_eq!(records[0].source, records[2].source);
+        assert_eq!(records[1].source, records[3].source);
+        assert_ne!(records[0].source, records[1].source);
+        assert!(matches!(
+            &records[1].event,
+            Event::Observation {
+                component: "application",
+                event: "closing",
+                ..
+            }
+        ));
+        assert!(
+            matches!(&records[3].event,Event::Observation{component:"application",event:"completion",fields} if fields["result"]==completion.name())
+        );
+    }
+    for manual in [true, false] {
+        let control = Control::new(None);
+        control
+            .start(Limits {
+                records: if manual { 8 } else { 1 },
+                ..Default::default()
+            })
+            .unwrap();
+        control.marker("retained prefix").unwrap();
+        if manual {
+            control.stop().unwrap();
+        }
+        control.begin_close();
+        control.finish_close(Completion::Joined);
+        assert_eq!(control.status()["records"], 1);
+        assert_eq!(
+            control.status()["stop"],
+            if manual { "requested" } else { "record_limit" }
+        );
+        assert_eq!(control.status()["completion"], "joined");
+    }
+    let control = Control::new(None);
+    control.start(Default::default()).unwrap();
+    control.marker("before drain").unwrap();
+    control.begin_close();
+    assert_eq!(control.stop().unwrap()["records"], 2);
+    assert!(control.export().is_ok());
+    control.finish_close(Completion::Joined);
+    assert_eq!(control.status()["records"], 2);
 }

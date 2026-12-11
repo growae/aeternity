@@ -185,9 +185,21 @@ async fn cancellation_during_failure_cleanup_keeps_the_original_admission_cause(
 async fn dropping_the_runtime_owner_before_first_poll_is_an_intentional_stop() {
     let mut node = Node::launch();
     let application = node.handle.information.channel_services.clone();
+    application.recording().start(Default::default()).unwrap();
     assert_eq!(application.0.task_control.0.lock().unwrap().polls, 0);
     drop(node.running.take());
+    assert_eq!(
+        application.recording().status()["completion"],
+        "owner_dropped"
+    );
+    assert_eq!(application.recording().status()["state"], "stopped");
     until(|| application.joined()).await;
     assert_eq!(application.0.task_control.0.lock().unwrap().polls, 0);
     assert!(application.failure().is_none());
+    // A later observed drain does not turn the earlier unjoined owner drop
+    // into a join receipt in the retained recording.
+    assert_eq!(
+        application.recording().status()["completion"],
+        "owner_dropped"
+    );
 }
