@@ -91,6 +91,8 @@ impl Session {
         }
         let restored = &mut self.recovered.as_mut().unwrap().restored;
         let result = match &command.kind {
+            #[cfg(test)]
+            Kind::Inspection(_) => Err(CommandError::NotReady),
             Kind::Abort { .. } => Err(CommandError::NotAllowedNow),
             Kind::Signature { .. } | Kind::Rejection { .. } => {
                 restored

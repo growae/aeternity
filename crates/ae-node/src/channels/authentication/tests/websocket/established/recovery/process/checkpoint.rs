@@ -50,6 +50,63 @@ pub(super) async fn restore_with_history_checked(
     replay: &[Signed],
     linger: Option<(u64, bool)>,
 ) -> Established {
+    restore_checked(
+        root,
+        saved,
+        [abi, responder_abi],
+        dual,
+        replay,
+        Checks {
+            linger,
+            inspect: None,
+        },
+    )
+    .await
+}
+
+pub(super) type Inspect =
+    for<'a> fn(
+        &'a crate::runtime::Handle,
+        &'a J,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + 'a>>;
+
+pub(super) async fn restore_with_inspection(
+    root: &Path,
+    saved: &J,
+    abis: [u64; 2],
+    dual: bool,
+    replay: &[Signed],
+    inspect: Inspect,
+) -> Established {
+    restore_checked(
+        root,
+        saved,
+        abis,
+        dual,
+        replay,
+        Checks {
+            linger: None,
+            inspect: Some(inspect),
+        },
+    )
+    .await
+}
+
+struct Checks {
+    linger: Option<(u64, bool)>,
+    inspect: Option<Inspect>,
+}
+
+async fn restore_checked(
+    root: &Path,
+    saved: &J,
+    abis: [u64; 2],
+    dual: bool,
+    replay: &[Signed],
+    checks: Checks,
+) -> Established {
+    let [abi, responder_abi] = abis;
+    let linger = checks.linger;
     let path = PathBuf::from(saved["directory"].as_str().unwrap());
     assert!(path.starts_with(root));
     let clock = Arc::new(Clock(AtomicU64::new(saved["clock"].as_u64().unwrap())));
@@ -86,6 +143,9 @@ pub(super) async fn restore_with_history_checked(
     assert!(cache.state.in_ram.is_empty());
     assert_eq!(cache.state.on_disk.len(), 2);
     assert_eq!(handle.channels().unwrap().admitted, 0);
+    if let Some(inspect) = checks.inspect {
+        inspect(&handle, saved).await;
+    }
     let saved_port = if let Some((value, _)) = linger {
         Some(enabled_linger::inspect(&handle, saved, value).await)
     } else {

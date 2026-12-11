@@ -1,7 +1,7 @@
 use super::*;
 use unilateral::{accounts, info, key, ledger, pooled, reports, sign, socket};
 
-fn locked_balance(world: &Established) -> ae_types::Unsigned {
+pub(super) fn locked_balance(world: &Established) -> ae_types::Unsigned {
     let database = world.world.fixture.database();
     let view = database.view().unwrap();
     view.trees(world.world.fixture.top(), Default::default())
@@ -55,7 +55,6 @@ pub(super) async fn close_prepared(world: &mut Established, row: &J) {
 }
 
 pub(super) async fn finish(world: &mut Established, row: &J, settle: &Signed) {
-    let steps = row["steps"].as_array().unwrap();
     let before = accounts(world);
     let locked_before = locked_balance(world);
     assert!(!pooled(world, settle).await);
@@ -68,8 +67,19 @@ pub(super) async fn finish(world: &mut Established, row: &J, settle: &Signed) {
     for _ in 0..2 {
         key(world).await;
     }
+    finish_unlocked(world, row, settle, &before, locked_before).await;
+}
+
+pub(super) async fn finish_unlocked(
+    world: &mut Established,
+    row: &J,
+    settle: &Signed,
+    before: &[ae_state::accounts::Account; 2],
+    locked_before: ae_types::Unsigned,
+) {
+    let steps = row["steps"].as_array().unwrap();
     force_progress::included(world, settle).await;
-    ledger(world, &before, settle, &steps[3], &row["payouts"]);
+    ledger(world, before, settle, &steps[3], &row["payouts"]);
     assert_eq!(
         locked_balance(world),
         locked_before.add(&row["locked_amount"].as_u64().unwrap().into())

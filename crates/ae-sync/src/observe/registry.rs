@@ -14,6 +14,7 @@ pub mod histogram;
 mod native_histogram;
 mod pool_probe;
 pub mod predefined;
+pub mod query;
 pub mod queues;
 pub mod runtime_probe;
 mod sampled_probe;

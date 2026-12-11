@@ -9,6 +9,7 @@ mod checkpoint;
 mod closing;
 mod contracts;
 mod enabled_linger;
+mod pending_settle;
 
 const ROOT_ENV: &str = "AE_GA_PROCESS_ROOT";
 const STAGE_ENV: &str = "AE_GA_PROCESS_STAGE";

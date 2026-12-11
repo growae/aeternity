@@ -67,6 +67,76 @@ fn rejected(error: &authentication::Error) -> bool {
     )
 }
 impl Session {
+    #[cfg(test)]
+    pub(in crate::channels) async fn inspect_pending(
+        &mut self,
+        deadline: Instant,
+    ) -> Result<crate::channels::update_service::inspection::Snapshot, Error> {
+        use crate::channels::update_service::inspection::{Snapshot, Solo};
+        self.check(deadline)?;
+        let progress = self
+            .established
+            .channel
+            .watcher()
+            .ok_or(Error::Binding)?
+            .progress(deadline)
+            .await
+            .map_err(watch_error)?;
+        if let Some(interruption) = progress.interruption {
+            return Err(watch_error(watcher::Error::Interrupted(interruption)));
+        }
+        let cached = self
+            .established
+            .channel
+            .cache()
+            .fetch(deadline)
+            .await
+            .map_err(Error::Cache)?;
+        let cached_state = cached
+            .state
+            .serialize_for_client(Default::default())
+            .map_err(|_| Error::Configuration)?;
+        self.check(deadline)?;
+        let channel = &self.established.channel;
+        Ok(Snapshot {
+            phase: self.phase(),
+            observed: progress.observed,
+            depth: channel.negotiation().depth().cloned(),
+            watcher_inputs: channel
+                .watcher
+                .as_ref()
+                .ok_or(Error::Binding)?
+                .pending_notifications(),
+            retained_chain: channel.pending_chain.is_some(),
+            frames: channel.frames.len(),
+            early_frames: channel.early_frames.len(),
+            established_inputs: self.established.pending_inputs(),
+            driver_events: 0,
+            driver_commands: 0,
+            driver_rejection: false,
+            other_operations: [
+                self.pending.is_some(),
+                self.mutual.is_some(),
+                self.adjustment.is_some(),
+                self.leave.is_some(),
+                self.reconnect.is_some(),
+                self.recovery.is_some(),
+                self.abort.is_some(),
+                self.chain_pending.is_some(),
+                self.inband.is_some(),
+            ],
+            solo: self.solo.as_ref().map(|pending| Solo {
+                signed: pending.signed.as_ref().map(|signed| signed.encode()),
+                waiting_unlock: pending.stage == Stage::WaitingUnlock,
+                active: pending.active,
+                push: pending.push.is_some(),
+                pushed: pending.pushed.is_some(),
+                watched: pending.watched.as_ref().is_some_and(Result::is_ok),
+            }),
+            cached_state,
+            cached_options: cached.options,
+        })
+    }
     pub async fn prepare_force_progress(
         &mut self,
         update: ae_tx::channels::Update,

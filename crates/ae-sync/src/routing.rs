@@ -1,6 +1,7 @@
 use num_bigint::BigInt;
 use std::collections::{BTreeMap, BTreeSet};
 
+pub(crate) mod query;
 mod rules;
 mod state;
 mod term;

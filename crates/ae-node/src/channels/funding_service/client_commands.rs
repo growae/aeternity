@@ -279,6 +279,12 @@ impl Driver {
             return Ok(());
         }
         let request = match &command.kind {
+            #[cfg(test)]
+            Kind::Inspection(_) => {
+                // The observation requires an established update owner.
+                command.answer(Err(ClientError::NotReady));
+                return Ok(());
+            }
             Kind::History(_) => early::Call::History,
             Kind::Contract { .. }
             | Kind::AssumeDepth(_)

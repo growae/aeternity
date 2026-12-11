@@ -549,6 +549,10 @@ impl Client {
             None => Ok(progress.observed.revision),
         }
     }
+    #[cfg(test)]
+    pub(super) fn pending_notifications(&self) -> usize {
+        self.receiver.len()
+    }
     // Inspect the consumed source position together with any callback gap.
     // This does not acknowledge, clear or repair an earlier interruption.
     pub async fn progress(&self, deadline: Instant) -> Result<Progress, Error> {

@@ -6,7 +6,7 @@ use super::*;
 const FIRST_ENV: &str = "AE_GA_CLOSING_FIRST";
 const LINGER_ENV: &str = "AE_GA_CLOSING_LINGER";
 
-fn row(abi: u64, responder_abi: u64, first: u64) -> J {
+pub(super) fn row(abi: u64, responder_abi: u64, first: u64) -> J {
     let native: J = serde_json::from_str(include_str!(concat!(
         env!("CARGO_MANIFEST_DIR"),
         "/../ae-execution/tests/fixtures/erlang_channel_ga_closing_force.json"

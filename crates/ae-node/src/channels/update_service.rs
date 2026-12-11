@@ -25,6 +25,9 @@ use tokio::{
 };
 
 #[cfg(test)]
+pub(in crate::channels) mod inspection;
+
+#[cfg(test)]
 const MAILBOX: usize = 32;
 #[cfg(test)]
 const BYTES: usize = 16 << 20;
@@ -100,6 +103,8 @@ impl Ticket {
     }
 }
 pub(super) enum Kind {
+    #[cfg(test)]
+    Inspection(Option<oneshot::Sender<Result<inspection::Snapshot, CommandError>>>),
     AssumeDepth(ae_types::Hash256),
     Reattach {
         attachment: client::Attachment,
@@ -1099,13 +1104,23 @@ impl Driver {
             };
             // Handoff is out-of-band ownership transfer, not a native FSM
             // event. Preserve its absolute event timer through the pause.
-            if !matches!(
+            let resets_clock = !matches!(
                 &input,
                 Input::Command(Command {
                     kind: Kind::Handoff,
                     ..
                 })
-            ) {
+            );
+            #[cfg(test)]
+            let resets_clock = resets_clock
+                && !matches!(
+                    &input,
+                    Input::Command(Command {
+                        kind: Kind::Inspection(_),
+                        ..
+                    })
+                );
+            if resets_clock {
                 self.clock.on_event();
             }
             match input {
@@ -1177,6 +1192,13 @@ impl Driver {
                         continue;
                     }
                     let deadline = command.deadline.min(self.deadline());
+                    #[cfg(test)]
+                    if let Kind::Inspection(reply) = &mut command.kind {
+                        let reply = reply.take().expect("inspection reply");
+                        let _ = reply.send(self.inspect_pending(deadline).await);
+                        Self::answer(command, Ok(Reply::Done));
+                        continue;
+                    }
                     if let Kind::Reattach { attachment, token } = &command.kind {
                         let result = self
                             .session
@@ -1544,6 +1566,8 @@ impl Driver {
                             Self::answer(command, Ok(Reply::Done));
                             return Ok(Exit::Handoff(Reason::Requested));
                         }
+                        #[cfg(test)]
+                        Kind::Inspection(_) => unreachable!("inspection handled before commands"),
                         Kind::Reattach { .. }
                         | Kind::Query { .. }
                         | Kind::PruneCalls

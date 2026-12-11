@@ -210,18 +210,43 @@ fn matches_part(expected: &Part, actual: &Part, variables: &mut BTreeMap<i32, Pa
     }
     expected == actual
 }
-pub(super) fn select(
+pub(super) struct Compiled {
+    patterns: Vec<Pattern>,
+    kind: Option<Part>,
+    enabled: Option<bool>,
+    pub(super) datapoints: Option<Vec<Part>>,
+}
+impl Compiled {
+    pub(super) fn matches(&self, entry: &Entry) -> bool {
+        if self.enabled.is_some_and(|s| s != entry.enabled) {
+            return false;
+        }
+        let Some(kind) = &self.kind else { return false };
+        self.patterns.iter().any(|p| {
+            if entry.name.len() < p.head.len() || (!p.tail && entry.name.len() != p.head.len()) {
+                return false;
+            }
+            let mut vars = BTreeMap::new();
+            p.head
+                .iter()
+                .zip(&entry.name)
+                .all(|(a, b)| matches_part(a, b, &mut vars))
+                && matches_part(kind, &Part::Atom(entry.kind.clone()), &mut vars)
+        })
+    }
+}
+pub(super) fn compile(
     command: &[u8],
-    entries: &[Entry],
     atoms: &mut BTreeSet<String>,
     limits: Limits,
-) -> Result<Selection, Error> {
+    status: query::Status,
+) -> Result<Compiled, Error> {
     if command.len() > limits.text.saturating_mul(4) + 32 {
         return Err(Error::Limit);
     }
     let mut name: &[u8] = b"";
     let mut kind = Some(Part::atom("_"));
-    let mut enabled = Some(true);
+    let mut enabled = status.enabled();
     let mut datapoints: Option<Vec<Part>> = None;
     for part in command.split(|b| *b == b'/') {
         if let Some(t) = part.strip_prefix(b"type=") {
@@ -258,32 +283,30 @@ pub(super) fn select(
             }
         }
     }
-    let patterns = patterns(name, atoms, limits)?;
-    let mut selected = Vec::new();
-    for entry in entries {
-        if enabled.is_some_and(|s| s != entry.enabled) {
-            continue;
-        }
-        let Some(kind) = &kind else { continue };
-        if patterns.iter().any(|p| {
-            if entry.name.len() < p.head.len() || (!p.tail && entry.name.len() != p.head.len()) {
-                return false;
-            }
-            let mut vars = BTreeMap::new();
-            p.head
-                .iter()
-                .zip(&entry.name)
-                .all(|(a, b)| matches_part(a, b, &mut vars))
-                && matches_part(kind, &Part::Atom(entry.kind.clone()), &mut vars)
-        }) {
-            selected.push(entry.clone())
-        }
-    }
-    Ok(Selection {
-        entries: selected,
+    Ok(Compiled {
+        patterns: patterns(name, atoms, limits)?,
+        kind,
+        enabled,
         datapoints,
     })
 }
+pub(super) fn select(
+    command: &[u8],
+    entries: &[Entry],
+    atoms: &mut BTreeSet<String>,
+    limits: Limits,
+) -> Result<Selection, Error> {
+    let compiled = compile(command, atoms, limits, query::Status::Enabled)?;
+    Ok(Selection {
+        entries: entries
+            .iter()
+            .filter(|entry| compiled.matches(entry))
+            .cloned()
+            .collect(),
+        datapoints: compiled.datapoints,
+    })
+}
+
 pub(super) fn apply(
     rule: &Rule,
     entries: &[Entry],
