@@ -36,8 +36,11 @@ pub enum Term<'a> {
     FloatBits(u64),
     Atom(Cow<'a, str>),
     Binary(Cow<'a, [u8]>),
+    // The last byte is left-aligned and contains 1..=7 significant bits.
+    Bitstring { bytes: Cow<'a, [u8]>, tail_bits: u8 },
     Tuple(Vec<Term<'a>>),
     List(Vec<Term<'a>>),
+    Improper(Vec<Term<'a>>, Box<Term<'a>>),
     Map(Vec<(Term<'a>, Term<'a>)>),
 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -125,6 +128,16 @@ impl Work {
             Term::FloatBits(_) => self.bytes(8)?,
             Term::Atom(a) => self.bytes(a.len())?,
             Term::Binary(b) => self.bytes(b.len())?,
+            Term::Bitstring { bytes, tail_bits } => {
+                check_bits(bytes, *tail_bits)?;
+                self.bytes(bytes.len())?;
+            }
+            Term::Improper(v, tail) => {
+                for t in v {
+                    self.input(t, d + 1)?;
+                }
+                self.input(tail, d + 1)?;
+            }
             Term::Tuple(v) | Term::List(v) => {
                 for t in v {
                     self.input(t, d + 1)?;
@@ -280,6 +293,41 @@ fn write(t: &Term<'_>, d: i32, w: &mut Work, out: &mut Vec<u8>, level: usize) ->
             }
             w.push(out, b">>")
         }
+        Term::Bitstring { bytes, tail_bits } => {
+            let chunks = bit_chunks(bytes, *tail_bits, d, w)?;
+            w.push(out, b"<<")?;
+            for (i, chunk) in chunks.iter().enumerate() {
+                if i > 0 {
+                    w.push(out, b",")?;
+                }
+                w.push(out, chunk)?;
+            }
+            w.push(out, b">>")
+        }
+        Term::Improper(v, tail) => {
+            let (v, tail) = cons_parts(v, tail, w)?;
+            w.push(out, b"[")?;
+            let mut depth = d;
+            for (i, t) in v.iter().enumerate() {
+                if depth == 1 {
+                    if i > 0 {
+                        w.push(out, b"|")?;
+                    }
+                    w.push(out, b"...]")?;
+                    return Ok(());
+                }
+                if i > 0 {
+                    w.push(out, b",")?;
+                }
+                depth = dec(depth);
+                write(t, depth, w, out, level + 1)?;
+            }
+            if let Some(tail) = tail {
+                w.push(out, b"|")?;
+                write(tail, dec(depth), w, out, level + 1)?;
+            }
+            w.push(out, b"]")
+        }
         Term::Tuple(v) | Term::List(v) => {
             let list = matches!(t, Term::List(_));
             w.push(out, if list { b"[" } else { b"{" })?;
@@ -346,6 +394,73 @@ fn binary_chunks(b: &[u8], mut d: i32, w: &mut Work) -> Result<Vec<Vec<u8>>, Err
     }
     Ok(chunks)
 }
+fn check_bits(bytes: &[u8], tail_bits: u8) -> Result<(), Error> {
+    if !(1..=7).contains(&tail_bits)
+        || bytes.is_empty()
+        || bytes[bytes.len() - 1] & ((1 << (8 - tail_bits)) - 1) != 0
+    {
+        return Err(Error::InvalidValue);
+    }
+    Ok(())
+}
+fn cons_parts<'a, 't>(
+    mut head: &'a [Term<'t>],
+    mut tail: &'a Term<'t>,
+    work: &mut Work,
+) -> Result<(Vec<&'a Term<'t>>, Option<&'a Term<'t>>), Error> {
+    let mut heads = Vec::new();
+    loop {
+        work.visit(0)?;
+        work.bytes(
+            head.len()
+                .checked_mul(std::mem::size_of::<&Term<'_>>())
+                .ok_or(Error::ResourceLimit)?,
+        )?;
+        heads.extend(head);
+        match tail {
+            Term::Improper(next, rest) => {
+                head = next;
+                tail = rest;
+            }
+            Term::List(last) => {
+                work.bytes(
+                    last.len()
+                        .checked_mul(std::mem::size_of::<&Term<'_>>())
+                        .ok_or(Error::ResourceLimit)?,
+                )?;
+                heads.extend(last);
+                return Ok((heads, None));
+            }
+            _ => return Ok((heads, Some(tail))),
+        }
+    }
+}
+fn bit_chunks(
+    bytes: &[u8],
+    tail_bits: u8,
+    mut d: i32,
+    w: &mut Work,
+) -> Result<Vec<Vec<u8>>, Error> {
+    check_bits(bytes, tail_bits)?;
+    let mut chunks = Vec::new();
+    for (i, byte) in bytes.iter().enumerate() {
+        w.visit(0)?;
+        if d == 1 {
+            w.bytes(3)?;
+            chunks.push(b"...".to_vec());
+            break;
+        }
+        let value = if i + 1 == bytes.len() {
+            format!("{}:{tail_bits}", byte >> (8 - tail_bits))
+        } else {
+            byte.to_string()
+        };
+        w.bytes(value.len())?;
+        chunks.push(value.into_bytes());
+        d = dec(d);
+    }
+    Ok(chunks)
+}
 
 #[derive(Debug)]
 struct Node {
@@ -366,6 +481,7 @@ enum Kind {
         dots: bool,
     },
     Pair(Box<Node>, Box<Node>),
+    Tail(Box<Node>),
     Binary(Vec<Vec<u8>>),
 }
 impl Node {
@@ -380,7 +496,11 @@ impl Node {
         }
     }
     fn atomic(&self) -> bool {
-        matches!(self.kind, Kind::Atom(_))
+        match &self.kind {
+            Kind::Atom(_) => true,
+            Kind::Tail(n) => n.atomic(),
+            _ => false,
+        }
     }
     fn atomic_pair(&self) -> bool {
         matches!(&self.kind,Kind::Pair(k,v) if k.atomic() && v.atomic())
@@ -429,6 +549,61 @@ fn node(t: &Term<'_>, d: i32, w: &mut Work, level: usize) -> Result<Node, Error>
                     len,
                     kind: Kind::Binary(chunks),
                 }
+            }
+        }
+        Term::Bitstring { bytes, tail_bits } => {
+            let chunks = bit_chunks(bytes, *tail_bits, d, w)?;
+            Node {
+                len: 4
+                    + chunks.iter().map(Vec::len).sum::<usize>()
+                    + chunks.len().saturating_sub(1),
+                kind: Kind::Binary(chunks),
+            }
+        }
+        Term::Improper(v, tail) => {
+            let (v, tail) = cons_parts(v, tail, w)?;
+            if tail.is_none() && d != 1 {
+                let mut chars = Vec::new();
+                for t in &v {
+                    w.visit(level + 1)?;
+                    match t {
+                        Term::Integer(n) if n.to_u32().is_some_and(printable) => {
+                            w.bytes(4)?;
+                            chars.push(n.to_u32().unwrap());
+                        }
+                        _ => break,
+                    }
+                }
+                if chars.len() == v.len() {
+                    return Ok(Node::owned(quoted(chars.into_iter(), b'"', w)?));
+                }
+            }
+            let mut depth = d;
+            let mut children = Vec::new();
+            let mut dots = false;
+            for t in v {
+                if depth == 1 {
+                    dots = true;
+                    break;
+                }
+                depth = dec(depth);
+                children.push(node(t, depth, w, level + 1)?);
+            }
+            if !dots && let Some(tail) = tail {
+                let tail = node(tail, dec(depth), w, level + 1)?;
+                children.push(Node {
+                    len: tail.len,
+                    kind: Kind::Tail(Box::new(tail)),
+                });
+            }
+            Node {
+                len: 2 + sequence_len(&children, dots),
+                kind: Kind::Seq {
+                    list: true,
+                    tagged: false,
+                    children,
+                    dots,
+                },
             }
         }
         Term::List(v) | Term::Tuple(v) if v.is_empty() => Node::atom(

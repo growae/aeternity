@@ -106,6 +106,7 @@ impl Layout<'_> {
         self.work.visit(depth)?;
         match &n.kind {
             Kind::Atom(s) => self.emit(s),
+            Kind::Tail(n) => self.flat(n, depth),
             Kind::Binary(v) => {
                 self.emit(b"<<")?;
                 for (i, s) in v.iter().enumerate() {
@@ -147,7 +148,11 @@ impl Layout<'_> {
     ) -> Result<()> {
         for (i, n) in v.iter().enumerate() {
             if i > 0 {
-                self.emit(b",")?;
+                self.emit(if matches!(n.kind, Kind::Tail(_)) {
+                    b"|"
+                } else {
+                    b","
+                })?;
             }
             self.flat(n, depth)?;
         }
@@ -170,6 +175,7 @@ impl Layout<'_> {
         }
         match &n.kind {
             Kind::Atom(s) => self.emit(s),
+            Kind::Tail(n) => self.pp(n, p, depth),
             Kind::Pair(..) => {
                 self.pair(n, p, depth)?;
                 Ok(())
@@ -381,7 +387,11 @@ impl Layout<'_> {
                 len < self.line - col - ld && used + len + ld <= self.max
             };
             let atomic = if map { n.atomic_pair() } else { n.atomic() };
-            self.emit(b",")?;
+            self.emit(if matches!(n.kind, Kind::Tail(_)) {
+                b"|"
+            } else {
+                b","
+            })?;
             if fits && atomic {
                 self.flat(n, depth)?;
                 col += len;

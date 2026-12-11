@@ -29,6 +29,7 @@ pub use attach::process_attach;
 pub use create::{execute_signed_create, execute_signed_create_observed, process_create};
 pub mod aevm;
 pub mod fate;
+pub mod sophia_json;
 
 #[derive(Debug)]
 pub enum Error {

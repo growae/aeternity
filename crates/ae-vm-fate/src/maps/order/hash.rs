@@ -146,6 +146,11 @@ fn walk(
             hash,
             ((*profile.atoms.get(atom).ok_or(Error::InvalidOrderProfile)? as u64) << 6) | 11,
         ),
+        Term::RawAtom(_, index) => immediate(
+            profile,
+            hash,
+            ((index.ok_or(Error::InvalidOrderProfile)? as u64) << 6) | 11,
+        ),
         Term::Binary(bytes) => {
             if bytes.len() > u32::MAX as usize {
                 return Err(Error::ResourceLimit);

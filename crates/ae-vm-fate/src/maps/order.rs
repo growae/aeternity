@@ -16,6 +16,7 @@ use std::{
     collections::{BTreeMap, BTreeSet},
 };
 mod hash;
+pub mod raw;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Atom {
@@ -246,6 +247,7 @@ pub(crate) fn compare_counted(
 enum Term<'a> {
     Integer(Cow<'a, BigInt>),
     Atom(Atom),
+    RawAtom(&'a str, Option<u32>),
     Binary(&'a [u8]),
     Tuple(Vec<Term<'a>>),
     List(Vec<Term<'a>>),
@@ -255,7 +257,7 @@ impl Term<'_> {
     fn rank(&self) -> u8 {
         match self {
             Self::Integer(_) => 0,
-            Self::Atom(_) => 1,
+            Self::Atom(_) | Self::RawAtom(..) => 1,
             Self::Tuple(_) => 2,
             Self::Map(_) => 3,
             Self::List(v) if v.is_empty() => 4,
@@ -278,6 +280,9 @@ fn compare_terms(
     Ok(match (a, b) {
         (Term::Integer(a), Term::Integer(b)) => a.cmp(b),
         (Term::Atom(a), Term::Atom(b)) => a.name().cmp(b.name()),
+        (Term::RawAtom(a, _), Term::RawAtom(b, _)) => a.cmp(b),
+        (Term::Atom(a), Term::RawAtom(b, _)) => a.name().cmp(b),
+        (Term::RawAtom(a, _), Term::Atom(b)) => a.cmp(&b.name()),
         (Term::Binary(a), Term::Binary(b)) => a.cmp(b),
         (Term::Tuple(a), Term::Tuple(b)) => {
             let n = a.len().cmp(&b.len());
