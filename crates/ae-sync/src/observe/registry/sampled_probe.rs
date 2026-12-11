@@ -98,18 +98,18 @@ impl Store {
     }
     pub(super) fn install_sampled_probe(
         &self,
+        name: &Name,
         kind: Kind,
         input: Input,
         options: &PoolProbeOptions,
     ) -> Result<(), Error> {
         let _control = self.control();
-        let name = kind.name();
         self.sampled_options_valid(kind, &options.sampling)?;
         cache::ttl(options.cache_ms)?;
         // Reserve all bounded callback requests plus saved/live options and
-        // cached probe data. There is one registration per native probe kind.
+        // cached probe data. Each name owns an independent callback worker.
         let bytes = 512usize
-            .saturating_add(self.scalar_name(&name)?.saturating_mul(2))
+            .saturating_add(self.scalar_name(name)?.saturating_mul(2))
             .saturating_add(self.limits.pending_bytes)
             .saturating_add(
                 self.limits
@@ -122,7 +122,7 @@ impl Store {
         if !s.owned {
             return Err(Error::Closed);
         }
-        if s.entries.contains_key(&name) {
+        if s.entries.contains_key(name) {
             return Err(Error::Exists);
         }
         if s.entries.len() >= self.limits.subscriptions
@@ -147,7 +147,7 @@ impl Store {
             Stored {
                 metric: Metric {
                     entry: Entry {
-                        name,
+                        name: name.clone(),
                         kind: "probe".into(),
                         enabled: options.enabled,
                     },
@@ -178,41 +178,52 @@ impl Store {
         }
         Ok(())
     }
-    pub(super) fn sample_probe(&self, kind: Kind) -> Result<u64, Error> {
+    pub(super) fn sample_probe(&self, name: &Name, kind: Kind) -> Result<u64, Error> {
         let s = self.lock();
         s.open()?;
-        let entry = s.entries.get(&kind.name()).ok_or(Error::NotFound)?;
+        let entry = s.entries.get(name).ok_or(Error::NotFound)?;
         if !entry.metric.entry.enabled {
             return Err(Error::Disabled);
         }
         entry
             .sampled_probe
             .as_ref()
+            .filter(|probe| probe.kind == kind)
             .ok_or(Error::TypeMismatch)?
             .client()?
             .sample()
             .map_err(error)
     }
-    pub(super) fn sampled_info(&self, kind: Kind) -> Result<Option<pool::worker::Info>, Error> {
+    pub(super) fn sampled_info(
+        &self,
+        name: &Name,
+        kind: Kind,
+    ) -> Result<Option<pool::worker::Info>, Error> {
         let s = self.lock();
         s.open()?;
         let probe = s
             .entries
-            .get(&kind.name())
+            .get(name)
             .ok_or(Error::NotFound)?
             .sampled_probe
             .as_ref()
+            .filter(|probe| probe.kind == kind)
             .ok_or(Error::TypeMismatch)?;
         Ok(probe.owner.as_ref().map(|owner| owner.client().info()))
     }
-    pub(super) fn sampled_options(&self, kind: Kind) -> Result<PoolProbeOptions, Error> {
+    pub(super) fn sampled_options(
+        &self,
+        name: &Name,
+        kind: Kind,
+    ) -> Result<PoolProbeOptions, Error> {
         let s = self.lock();
         s.open()?;
-        let entry = s.entries.get(&kind.name()).ok_or(Error::NotFound)?;
+        let entry = s.entries.get(name).ok_or(Error::NotFound)?;
         Ok(PoolProbeOptions {
             sampling: entry
                 .sampled_probe
                 .as_ref()
+                .filter(|probe| probe.kind == kind)
                 .ok_or(Error::TypeMismatch)?
                 .sampling
                 .clone(),
@@ -222,6 +233,7 @@ impl Store {
     }
     pub(super) fn sampled_settings_locked(
         &self,
+        name: &Name,
         kind: Kind,
         settings: PoolProbeSettings,
     ) -> Result<(), Error> {
@@ -231,11 +243,14 @@ impl Store {
         if let Some(ttl) = settings.cache_ms {
             cache::ttl(ttl)?;
         }
-        let name = kind.name();
         let s = self.lock();
         s.open()?;
-        let entry = s.entries.get(&name).ok_or(Error::NotFound)?;
-        let probe = entry.sampled_probe.as_ref().ok_or(Error::TypeMismatch)?;
+        let entry = s.entries.get(name).ok_or(Error::NotFound)?;
+        let probe = entry
+            .sampled_probe
+            .as_ref()
+            .filter(|probe| probe.kind == kind)
+            .ok_or(Error::TypeMismatch)?;
         let was_enabled = entry.metric.entry.enabled;
         let enabled = settings.enabled.unwrap_or(was_enabled);
         if !was_enabled && !enabled {
@@ -258,7 +273,7 @@ impl Store {
             None
         };
         let mut s = self.lock();
-        let entry = s.entries.get_mut(&name).expect("serialized registration");
+        let entry = s.entries.get_mut(name).expect("serialized registration");
         let epoch = entry.read_epoch.checked_add(1).ok_or(Error::Sequence)?;
         let probe = entry.sampled_probe.as_mut().expect("pool probe checked");
         let retired = if !enabled { probe.owner.take() } else { None };
@@ -282,7 +297,7 @@ impl Store {
             }
         }
         if !enabled {
-            s.clear_cache_name(&name);
+            s.clear_cache_name(name);
         }
         drop(s);
         drop(retired);

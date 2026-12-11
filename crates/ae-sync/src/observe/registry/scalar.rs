@@ -476,15 +476,19 @@ impl Store {
         let stored = s.entries.get(name).ok_or(Error::NotFound)?;
         if stored.runtime_probe.is_some() {
             drop(s);
-            return self.runtime_settings_locked(RuntimeProbeSettings {
-                enabled: Some(enabled),
-                ..Default::default()
-            });
+            return self.runtime_settings_locked(
+                name,
+                RuntimeProbeSettings {
+                    enabled: Some(enabled),
+                    ..Default::default()
+                },
+            );
         }
         if let Some(probe) = &stored.sampled_probe {
             let kind = probe.kind;
             drop(s);
             return self.sampled_settings_locked(
+                name,
                 kind,
                 PoolProbeSettings {
                     enabled: Some(enabled),

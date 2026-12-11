@@ -43,24 +43,49 @@ impl Store {
         database: &Arc<Database>,
         options: &ChainProbeOptions,
     ) -> Result<(), Error> {
+        self.install_chain_probe_at(&ProbeKind::Chain.name(), database, options)
+    }
+    pub fn install_chain_probe_at(
+        &self,
+        name: &Name,
+        database: &Arc<Database>,
+        options: &ChainProbeOptions,
+    ) -> Result<(), Error> {
         self.install_sampled_probe(
+            name,
             ProbeKind::Chain,
             Input::Chain(chain::Input::new(database)),
             &options.into(),
         )
     }
     pub fn sample_chain_probe(&self) -> Result<u64, Error> {
-        self.sample_probe(ProbeKind::Chain)
+        self.sample_chain_probe_at(&ProbeKind::Chain.name())
+    }
+    pub fn sample_chain_probe_at(&self, name: &Name) -> Result<u64, Error> {
+        self.sample_probe(name, ProbeKind::Chain)
     }
     pub fn chain_probe_info(&self) -> Result<Option<pool::worker::Info>, Error> {
-        self.sampled_info(ProbeKind::Chain)
+        self.chain_probe_info_at(&ProbeKind::Chain.name())
+    }
+    pub fn chain_probe_info_at(&self, name: &Name) -> Result<Option<pool::worker::Info>, Error> {
+        self.sampled_info(name, ProbeKind::Chain)
     }
     pub fn chain_probe_options(&self) -> Result<ChainProbeOptions, Error> {
-        self.sampled_options(ProbeKind::Chain).map(Into::into)
+        self.chain_probe_options_at(&ProbeKind::Chain.name())
+    }
+    pub fn chain_probe_options_at(&self, name: &Name) -> Result<ChainProbeOptions, Error> {
+        self.sampled_options(name, ProbeKind::Chain).map(Into::into)
     }
     pub fn set_chain_probe(&self, settings: ChainProbeSettings) -> Result<(), Error> {
+        self.set_chain_probe_at(&ProbeKind::Chain.name(), settings)
+    }
+    pub fn set_chain_probe_at(
+        &self,
+        name: &Name,
+        settings: ChainProbeSettings,
+    ) -> Result<(), Error> {
         let _control = self.control();
-        self.sampled_settings_locked(ProbeKind::Chain, settings)
+        self.sampled_settings_locked(name, ProbeKind::Chain, settings)
     }
     pub(super) fn chain_event(
         &self,
@@ -74,31 +99,40 @@ impl Store {
         if s.closed {
             return Ok(true);
         }
-        let Some(entry) = s.entries.get_mut(&ProbeKind::Chain.name()) else {
-            return Ok(true);
-        };
-        if !entry.metric.entry.enabled {
-            return Ok(true);
-        }
-        let Some(probe) = entry.sampled_probe.as_mut() else {
-            return Ok(true);
-        };
-        if probe.owner.is_none() {
-            return Ok(true);
-        }
-        let elapsed = probe
-            .intervals
-            .event(event, time, self.limits.report)
-            .map_err(sampled_probe::error)?;
-        // Clock advancement and bounded histogram admission share the registry
-        // lock. Disable/delete cannot return before an accepted event delivers
-        // its interval, and an old event cannot leak into a fresh probe owner.
-        if let Some(elapsed) = elapsed {
-            self.update_locked(
-                &mut s,
-                &predefined::name(event.suffix()),
-                &Value::Integer(elapsed),
-            )?;
+        // Each registered callback has its own event clock and writes to the
+        // original fixed histogram names, regardless of its registration name.
+        // This deterministic traversal does not prescribe native actor order.
+        let names: Vec<_> = s
+            .entries
+            .iter()
+            .filter_map(|(name, entry)| {
+                entry
+                    .sampled_probe
+                    .as_ref()
+                    .filter(|probe| {
+                        probe.kind == ProbeKind::Chain
+                            && probe.owner.is_some()
+                            && entry.metric.entry.enabled
+                    })
+                    .map(|_| name.clone())
+            })
+            .collect();
+        for name in names {
+            let entry = s.entries.get_mut(&name).expect("locked chain entry");
+            let probe = entry.sampled_probe.as_mut().expect("chain callback");
+            let elapsed = probe
+                .intervals
+                .event(event, time.clone(), self.limits.report)
+                .map_err(sampled_probe::error)?;
+            // Clock advancement and histogram admission share the registry
+            // lock, so an event cannot leak into a replacement callback owner.
+            if let Some(elapsed) = elapsed {
+                self.update_locked(
+                    &mut s,
+                    &predefined::name(event.suffix()),
+                    &Value::Integer(elapsed),
+                )?;
+            }
         }
         Ok(true)
     }

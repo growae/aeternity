@@ -471,3 +471,199 @@ fn deletion_dormant_install_and_failed_worker_keep_owner_lifetimes_separate() {
     assert!(third.info().joined);
     assert_eq!(input.released.load(Ordering::SeqCst), 3);
 }
+
+#[test]
+fn named_runtime_probes_preserve_independent_callbacks_cache_and_retirement() {
+    let store = Arc::new(Store::new(Default::default()).unwrap());
+    store.claim().unwrap();
+    let names = [vec![Part::atom("runtime_a")], vec![Part::atom("runtime_b")]];
+    let inputs = [Arc::new(Input::default()), Arc::new(Input::default())];
+    inputs[1].seed.store(100, Ordering::SeqCst);
+    for (name, input) in names.iter().zip(&inputs) {
+        store
+            .install_runtime_probe_at(name, input.clone(), &Default::default())
+            .unwrap();
+    }
+    assert_eq!(store.runtime_probe_info(), Err(Error::NotFound));
+    let clients: Vec<_> = inputs.iter().map(|i| i.client()).collect();
+    let point = Part::List(runtime::name(&["procs"]));
+    let query = Points::One(point.clone());
+    let value = |n: u64| {
+        Ok(Reading::Values(vec![(
+            point.clone(),
+            Value::Integer(n.into()),
+        )]))
+    };
+    assert_eq!(store.get_value(&names[0], &query), value(1));
+    assert_eq!(store.get_value(&names[1], &query), value(101));
+    store
+        .set_runtime_probe_at(
+            &names[0],
+            RuntimeProbeSettings {
+                cache_ms: Some(60_000),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    assert_eq!(
+        store.runtime_probe_options_at(&names[0]).unwrap().cache_ms,
+        60_000
+    );
+    assert_eq!(
+        store.runtime_probe_options_at(&names[1]).unwrap().cache_ms,
+        0
+    );
+    assert_eq!(store.get_value(&names[0], &query), value(1));
+    inputs[0].seed.store(10, Ordering::SeqCst);
+    clients[0].refresh().unwrap().blocking_wait().unwrap();
+    assert_eq!(store.get_value(&names[0], &query), value(1));
+    store.set_enabled(&names[0], false).unwrap();
+    assert!(clients[0].info().joined && !clients[1].info().joined);
+    assert_eq!(store.cache_read(&names[0], &point).unwrap(), None);
+    store.set_enabled(&names[0], true).unwrap();
+    assert_eq!(store.get_value(&names[0], &query), value(11));
+    assert!(
+        store
+            .runtime_probe_info_at(&names[0])
+            .unwrap()
+            .unwrap()
+            .ready
+    );
+    assert_eq!(store.get_value(&names[1], &query), value(101));
+    let fresh = inputs[0].client();
+    store.remove(&names[1]).unwrap();
+    assert!(clients[1].info().joined && !fresh.info().joined);
+    store.close();
+    assert!(fresh.info().joined);
+    assert_eq!(store.retained_bytes(), 0);
+    assert_eq!(inputs[0].released.load(Ordering::SeqCst), 2);
+    assert_eq!(inputs[1].released.load(Ordering::SeqCst), 1);
+}
+
+#[test]
+fn named_runtime_registration_accounts_for_names_and_preserves_callback_created_gauge() {
+    let store = Arc::new(Store::new(Default::default()).unwrap());
+    store.claim().unwrap();
+    let input = Arc::new(Input::default());
+    let oversized = vec![Part::Binary(vec![0; store.limits.report.bytes + 1])];
+    assert_eq!(
+        store.install_runtime_probe_at(&oversized, input.clone(), &Default::default()),
+        Err(Error::Limit)
+    );
+    assert!(input.clients.lock().unwrap().is_empty());
+    let name = runtime::name(&["procs"]);
+    assert_eq!(
+        store.install_runtime_probe_at(&name, input.clone(), &Default::default()),
+        Err(Error::Exists)
+    );
+    assert_eq!(store.info(&name).unwrap().entry.kind, "gauge");
+    assert!(input.client().info().joined);
+    assert_eq!(input.released.load(Ordering::SeqCst), 1);
+    let short = vec![];
+    let long = vec![Part::Binary(vec![b'x'; 500])];
+    let disabled = RuntimeProbeOptions {
+        enabled: false,
+        ..Default::default()
+    };
+    let before = store.retained_bytes();
+    store
+        .install_runtime_probe_at(&short, input.clone(), &disabled)
+        .unwrap();
+    let short_bytes = store.retained_bytes() - before;
+    let before = store.retained_bytes();
+    store
+        .install_runtime_probe_at(&long, input, &disabled)
+        .unwrap();
+    assert!(store.retained_bytes() - before > short_bytes + 500);
+    store.close();
+    assert_eq!(store.retained_bytes(), 0);
+}
+
+#[tokio::test]
+async fn named_builtin_registrations_match_native_startup_name_and_type_vectors() {
+    fn part(v: &Json) -> Part {
+        if let Some(v) = v.get("atom") {
+            Part::atom(v.as_str().unwrap())
+        } else if let Some(v) = v.get("integer") {
+            Part::Integer(v.as_str().unwrap().parse().unwrap())
+        } else if let Some(v) = v.get("binary") {
+            Part::Binary(hex::decode(v.as_str().unwrap()).unwrap())
+        } else if let Some(v) = v.get("list") {
+            Part::List(v.as_array().unwrap().iter().map(part).collect())
+        } else {
+            Part::Tuple(v["tuple"].as_array().unwrap().iter().map(part).collect())
+        }
+    }
+    fn name(v: &Json) -> Name {
+        v["list"].as_array().unwrap().iter().map(part).collect()
+    }
+    let vectors: Json = serde_json::from_str(include_str!(
+        "../../../../tests/fixtures/erlang_metric_probe_names.json"
+    ))
+    .unwrap();
+    assert_eq!(vectors["cases"].as_array().unwrap().len(), 5);
+    let node = crate::test_support::Node::new();
+    for row in vectors["cases"].as_array().unwrap() {
+        let store = Arc::new(Store::new(Default::default()).unwrap());
+        let mut owner = super::super::Owner::spawn(store.clone()).unwrap();
+        let service = owner.client();
+        let input = Arc::new(Input::default());
+        for item in row["input"]["list"].as_array().unwrap() {
+            let pair = item["tuple"].as_array().unwrap();
+            let name = name(&pair[0]);
+            match pair[1]["atom"].as_str().unwrap() {
+                "aec_tx_pool_metrics_probe" => service
+                    .install_pool_probe_at(&name, &Default::default())
+                    .unwrap(),
+                "aec_chain_metrics_probe" => service
+                    .install_chain_probe_at(&name, &node.db, &Default::default())
+                    .unwrap(),
+                "aec_monitor_metrics_probe" => service
+                    .install_runtime_probe_at(&name, input.clone(), &Default::default())
+                    .unwrap(),
+                module => panic!("unexpected native fixture provider {module}"),
+            }
+        }
+        let actual: Vec<_> = store
+            .find_entries(&vec![])
+            .unwrap()
+            .into_iter()
+            .filter(|e| e.kind == "probe")
+            .map(|e| {
+                let entry = store.lock();
+                let entry = &entry.entries[&e.name];
+                let module = if entry.runtime_probe.is_some() {
+                    "aec_monitor_metrics_probe"
+                } else {
+                    match entry.sampled_probe.as_ref().unwrap().kind {
+                        super::super::sampled_probe::Kind::Pool => "aec_tx_pool_metrics_probe",
+                        super::super::sampled_probe::Kind::Chain => "aec_chain_metrics_probe",
+                    }
+                };
+                tuple(vec![
+                    list(e.name.iter().map(term).collect()),
+                    atom(&e.kind),
+                    atom(module),
+                ])
+            })
+            .collect();
+        let expected: Vec<_> = row["entries"]["list"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|e| tuple(e["tuple"].as_array().unwrap()[..3].to_vec()))
+            .collect();
+        assert_eq!(actual, expected, "{}", row["id"]);
+        owner.finish().await;
+        assert!(service.info().joined);
+        assert_eq!(store.retained_bytes(), 0);
+        assert!(
+            input
+                .clients
+                .lock()
+                .unwrap()
+                .iter()
+                .all(|c| c.info().joined)
+        );
+    }
+}

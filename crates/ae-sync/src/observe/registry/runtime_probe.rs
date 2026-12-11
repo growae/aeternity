@@ -120,9 +120,18 @@ impl Store {
         input: Arc<dyn worker::Source>,
         options: &RuntimeProbeOptions,
     ) -> Result<(), Error> {
+        self.install_runtime_probe_at(&name(), input, options)
+    }
+    pub fn install_runtime_probe_at(
+        self: &Arc<Self>,
+        name: &Name,
+        input: Arc<dyn worker::Source>,
+        options: &RuntimeProbeOptions,
+    ) -> Result<(), Error> {
         let _control = self.control();
         self.runtime_options_valid(options.datapoints.as_deref(), options.cache_ms)?;
         let bytes = 1024usize
+            .saturating_add(self.scalar_name(name)?.saturating_mul(2))
             .saturating_add(self.limits.pending_bytes)
             .saturating_add(self.limits.report.bytes.saturating_mul(4))
             .saturating_add(self.limits.intervals.saturating_mul(64));
@@ -131,7 +140,7 @@ impl Store {
         if !s.owned {
             return Err(Error::Closed);
         }
-        if s.entries.contains_key(&name()) {
+        if s.entries.contains_key(name) {
             return Err(Error::Exists);
         }
         if s.entries.len() >= self.limits.subscriptions
@@ -156,6 +165,11 @@ impl Store {
         };
         let mut s = self.lock();
         s.open()?;
+        if s.entries.contains_key(name) {
+            drop(s);
+            drop(owner);
+            return Err(Error::Exists);
+        }
         if s.entries.len() >= self.limits.subscriptions
             || s.bytes.saturating_add(bytes) > self.limits.retained_bytes
         {
@@ -165,11 +179,11 @@ impl Store {
         }
         let version = s.revision.checked_add(1).ok_or(Error::Sequence)?;
         s.entries.insert(
-            name(),
+            name.clone(),
             Stored {
                 metric: Metric {
                     entry: Entry {
-                        name: name(),
+                        name: name.clone(),
                         kind: "probe".into(),
                         enabled: options.enabled,
                     },
@@ -199,16 +213,22 @@ impl Store {
         Ok(())
     }
     pub fn runtime_probe_info(&self) -> Result<Option<worker::Info>, Error> {
+        self.runtime_probe_info_at(&name())
+    }
+    pub fn runtime_probe_info_at(&self, name: &Name) -> Result<Option<worker::Info>, Error> {
         let s = self.lock();
         s.open()?;
-        let entry = s.entries.get(&name()).ok_or(Error::NotFound)?;
+        let entry = s.entries.get(name).ok_or(Error::NotFound)?;
         let probe = entry.runtime_probe.as_ref().ok_or(Error::TypeMismatch)?;
         Ok(probe.owner.as_ref().map(|o| o.client().info()))
     }
     pub fn runtime_probe_options(&self) -> Result<RuntimeProbeOptions, Error> {
+        self.runtime_probe_options_at(&name())
+    }
+    pub fn runtime_probe_options_at(&self, name: &Name) -> Result<RuntimeProbeOptions, Error> {
         let s = self.lock();
         s.open()?;
-        let entry = s.entries.get(&name()).ok_or(Error::NotFound)?;
+        let entry = s.entries.get(name).ok_or(Error::NotFound)?;
         let probe = entry.runtime_probe.as_ref().ok_or(Error::TypeMismatch)?;
         Ok(RuntimeProbeOptions {
             enabled: entry.metric.entry.enabled,
@@ -217,11 +237,19 @@ impl Store {
         })
     }
     pub fn set_runtime_probe(&self, settings: RuntimeProbeSettings) -> Result<(), Error> {
+        self.set_runtime_probe_at(&name(), settings)
+    }
+    pub fn set_runtime_probe_at(
+        &self,
+        name: &Name,
+        settings: RuntimeProbeSettings,
+    ) -> Result<(), Error> {
         let _control = self.control();
-        self.runtime_settings_locked(settings)
+        self.runtime_settings_locked(name, settings)
     }
     pub(super) fn runtime_settings_locked(
         &self,
+        name: &Name,
         settings: RuntimeProbeSettings,
     ) -> Result<(), Error> {
         self.runtime_options_valid(
@@ -230,7 +258,7 @@ impl Store {
         )?;
         let s = self.lock();
         s.open()?;
-        let entry = s.entries.get(&name()).ok_or(Error::NotFound)?;
+        let entry = s.entries.get(name).ok_or(Error::NotFound)?;
         let probe = entry.runtime_probe.as_ref().ok_or(Error::TypeMismatch)?;
         let was = entry.metric.entry.enabled;
         let enabled = settings.enabled.unwrap_or(was);
@@ -262,10 +290,7 @@ impl Store {
                 return Err(Error::Sequence);
             }
         };
-        let entry = s
-            .entries
-            .get_mut(&name())
-            .expect("serialized runtime probe");
+        let entry = s.entries.get_mut(name).expect("serialized runtime probe");
         let epoch = match entry.read_epoch.checked_add(1) {
             Some(epoch) => epoch,
             None => {
@@ -295,7 +320,7 @@ impl Store {
             }
         }
         if !enabled {
-            s.clear_cache_name(&name());
+            s.clear_cache_name(name);
         }
         drop(s);
         drop(retired);

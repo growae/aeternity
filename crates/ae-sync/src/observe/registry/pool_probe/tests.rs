@@ -331,3 +331,104 @@ fn registration_and_cache_budget_failures_are_atomic() {
     );
     store.close();
 }
+
+#[tokio::test]
+async fn named_pool_probes_bind_independently_and_generic_controls_target_the_name() {
+    use crate::test_support::{Node, transaction, within};
+    let node = Node::new();
+    let store = Store::new(Default::default()).unwrap();
+    store.claim().unwrap();
+    let names = [
+        vec![],
+        vec![Part::atom("custom"), Part::List(vec![Part::atom("pool")])],
+    ];
+    for name in &names {
+        store.install_pool_probe_at(name, &manual()).unwrap();
+    }
+    assert_eq!(store.pool_probe_info(), Err(Error::NotFound));
+    let clients: Vec<_> = names
+        .iter()
+        .map(|name| {
+            store.lock().entries[name]
+                .sampled_probe
+                .as_ref()
+                .unwrap()
+                .client()
+                .unwrap()
+        })
+        .collect();
+    let sample_at = |index: usize| {
+        let target = clients[index].info().accepted + 1;
+        store.sample_pool_probe_at(&names[index]).unwrap();
+        let until = Instant::now() + Duration::from_secs(3);
+        while clients[index].info().completed < target {
+            assert!(Instant::now() < until);
+            thread::sleep(Duration::from_millis(1));
+        }
+    };
+    let (binding_owner, binding) = bindings::Owner::new(&node.db);
+    assert_eq!(store.bind_pool_probes(binding), Ok(2));
+    binding_owner.install(bindings::Pool::new(node.client()), 1);
+    within(node.client().force_push(transaction()).unwrap())
+        .await
+        .unwrap();
+    sample_at(0);
+    assert_eq!(
+        store.get_value(&names[0], &Points::default_points()),
+        Ok(values(1, 1))
+    );
+    assert_eq!(
+        store.get_value(&names[1], &Points::default_points()),
+        Ok(values(0, 0))
+    );
+    sample_at(1);
+    assert_eq!(
+        store.get_value(&names[1], &Points::default_points()),
+        Ok(values(1, 1))
+    );
+    assert_eq!(
+        store.chain_probe_options_at(&names[0]),
+        Err(Error::TypeMismatch)
+    );
+    assert_eq!(
+        store.set_chain_probe_at(&names[0], Default::default()),
+        Err(Error::TypeMismatch)
+    );
+    assert_eq!(
+        store.install_pool_probe_at(&names[0], &manual()),
+        Err(Error::Exists)
+    );
+    store.set_enabled(&names[0], false).unwrap();
+    assert!(clients[0].info().joined && !clients[1].info().joined);
+    store
+        .set_pool_probe_at(
+            &names[0],
+            PoolProbeSettings {
+                enabled: Some(true),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    assert!(store.pool_probe_options_at(&names[0]).unwrap().enabled);
+    let fresh = store.lock().entries[&names[0]]
+        .sampled_probe
+        .as_ref()
+        .unwrap()
+        .client()
+        .unwrap();
+    store.sample_pool_probe_at(&names[0]).unwrap();
+    let until = Instant::now() + Duration::from_secs(3);
+    while fresh.info().completed < 1 {
+        assert!(Instant::now() < until);
+        thread::sleep(Duration::from_millis(1));
+    }
+    assert_eq!(
+        store.get_value(&names[0], &Points::default_points()),
+        Ok(values(1, 1))
+    );
+    store.remove(&names[1]).unwrap();
+    assert!(clients[1].info().joined && !fresh.info().joined);
+    store.close();
+    assert!(fresh.info().joined);
+    assert_eq!(store.retained_bytes(), 0);
+}

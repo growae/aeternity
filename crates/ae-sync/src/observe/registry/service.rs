@@ -324,6 +324,40 @@ impl Client {
         self.open()?;
         self.parent.store.set_histogram(name, settings)
     }
+    pub fn bind_pool_probes(&self, admission: crate::bindings::Admission) -> Result<usize, Error> {
+        self.open()?;
+        self.parent.store.bind_pool_probes(admission)
+    }
+    pub fn install_pool_probe_at(
+        &self,
+        name: &Name,
+        options: &PoolProbeOptions,
+    ) -> Result<(), Error> {
+        self.open()?;
+        self.parent.store.install_pool_probe_at(name, options)
+    }
+    pub fn install_chain_probe_at(
+        &self,
+        name: &Name,
+        database: &Arc<ae_storage::Database>,
+        options: &ChainProbeOptions,
+    ) -> Result<(), Error> {
+        self.open()?;
+        self.parent
+            .store
+            .install_chain_probe_at(name, database, options)
+    }
+    pub fn install_runtime_probe_at(
+        &self,
+        name: &Name,
+        input: Arc<dyn super::super::runtime_probe::worker::Source>,
+        options: &RuntimeProbeOptions,
+    ) -> Result<(), Error> {
+        self.open()?;
+        self.parent
+            .store
+            .install_runtime_probe_at(name, input, options)
+    }
     pub fn bind_pool_probe(&self, admission: crate::bindings::Admission) -> Result<(), Error> {
         self.open()?;
         self.parent.store.bind_pool_probe(admission)

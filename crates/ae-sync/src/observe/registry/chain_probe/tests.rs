@@ -247,3 +247,109 @@ fn periodic_frames_do_not_recreate_deleted_chain_or_pool_probes() {
     }
     store.close();
 }
+
+#[test]
+fn named_chain_probes_keep_separate_clocks_and_each_delivers_fixed_histogram_updates() {
+    let node = crate::test_support::Node::new();
+    let store = Store::new(Default::default()).unwrap();
+    store.claim().unwrap();
+    let names = [vec![Part::atom("first")], vec![Part::atom("second")]];
+    let mut options = ChainProbeOptions::default();
+    options.sampling.interval_ms = None;
+    for name in &names {
+        store
+            .install_chain_probe_at(name, &node.db, &options)
+            .unwrap();
+    }
+    let clients: Vec<_> = names
+        .iter()
+        .map(|name| {
+            store.lock().entries[name]
+                .sampled_probe
+                .as_ref()
+                .unwrap()
+                .client()
+                .unwrap()
+        })
+        .collect();
+    let target = predefined::name("mining.interval");
+    store.create(&target, Kind::Counter, true).unwrap();
+    let event = |time| {
+        assert_eq!(
+            store.chain_event(Event::BlockCreated, Timestamp::from_microseconds(time)),
+            Ok(true)
+        )
+    };
+    let sum = |n: u64| {
+        assert_eq!(
+            store.get_value(&target, &Points::One(Part::atom("value"))),
+            Ok(Reading::Values(vec![(
+                Part::atom("value"),
+                Value::Integer(n.into())
+            )]))
+        )
+    };
+    event(0);
+    event(1000);
+    sum(2);
+    store.set_enabled(&names[0], false).unwrap();
+    assert!(clients[0].info().joined && !clients[1].info().joined);
+    event(4000);
+    sum(5);
+    store
+        .set_chain_probe_at(
+            &names[0],
+            ChainProbeSettings {
+                enabled: Some(true),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    let fresh = store.lock().entries[&names[0]]
+        .sampled_probe
+        .as_ref()
+        .unwrap()
+        .client()
+        .unwrap();
+    event(8000);
+    sum(9);
+    event(12000);
+    sum(17);
+    store.remove(&names[1]).unwrap();
+    assert!(clients[1].info().joined && !fresh.info().joined);
+    event(15000);
+    sum(20);
+    assert_eq!(
+        store.pool_probe_options_at(&names[0]),
+        Err(Error::TypeMismatch)
+    );
+    assert_eq!(
+        store.sample_pool_probe_at(&names[0]),
+        Err(Error::TypeMismatch)
+    );
+    assert_eq!(
+        store.set_pool_probe_at(&names[0], Default::default()),
+        Err(Error::TypeMismatch)
+    );
+    store.sample_chain_probe_at(&names[0]).unwrap();
+    let until = Instant::now() + Duration::from_secs(3);
+    while store
+        .chain_probe_info_at(&names[0])
+        .unwrap()
+        .unwrap()
+        .completed
+        < 1
+    {
+        assert!(Instant::now() < until);
+        thread::sleep(Duration::from_millis(1));
+    }
+    assert_eq!(
+        store.get_value(&names[0], &Points::default_points()),
+        Ok(value(chain::Input::new(&node.db).sample().unwrap()))
+    );
+    assert_eq!(store.chain_probe_options_at(&names[0]), Ok(options));
+    assert_eq!(store.chain_probe_info(), Err(Error::NotFound));
+    store.close();
+    assert!(fresh.info().joined);
+    assert_eq!(store.retained_bytes(), 0);
+}
