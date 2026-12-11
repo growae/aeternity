@@ -22,6 +22,7 @@ mod iris_transition;
 mod memory;
 mod name_auction_lifecycle;
 mod oracle_expiry_refund;
+mod roma_minerva_transition;
 pub(crate) struct Temp(pub(crate) PathBuf);
 impl Temp {
     pub(crate) fn new() -> Self {

@@ -427,7 +427,7 @@ fn repair_preserves_discovery_retirement_and_cancelled_cleanup_dispositions() {
         old_rows
     );
     assert!(
-        matches!(db.gc_step(Limits::default()), Ok(_)),
+        db.gc_step(Limits::default()).is_ok(),
         "retirement cleanup can progress first"
     );
     assert!(matches!(
