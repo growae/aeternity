@@ -804,6 +804,10 @@ impl Checked {
         Self::fixture_post_aevm(4714)
     }
 
+    pub(super) fn fixture_5214() -> Self {
+        Self::fixture_post_aevm(5214)
+    }
+
     // Only these fixed proof-backed test anchors are accepted.
     fn fixture_post_aevm(height: u64) -> Self {
         let (microblocks, transactions, anchor_fee, counts, anchor_hash) = match height {
@@ -828,9 +832,21 @@ impl Checked {
                 [935, 0, 1, 4, 5, 6, 11, 12],
                 "602b7dd985d703d993ce82488d556adc6ade6784f8e5801ab78d100886612dd2",
             ),
+            5214 => (
+                6,
+                6,
+                0u64,
+                [950, 0, 1, 4, 5, 5, 10, 10],
+                "5061188afc01c5d801efd07f8c20f66bc2a87bca2f96b0cc565b1bf6555d8185",
+            ),
             _ => panic!("unsupported fixed checkpoint"),
         };
-        let captured = if height == 4714 {
+        let captured = if height == 5214 {
+            checked_json(
+                include_str!("../../../tests/fixtures/mainnet_checkpoint_5214_anchor.json"),
+                "6e4bc579d444ff7d5ed01182bcdddc8649548e38a6f99791a6ad2f448e2a60d2",
+            )
+        } else if height == 4714 {
             checked_json(
                 include_str!("../../../tests/fixtures/mainnet_checkpoint_4714_anchor.json"),
                 "e7c33ffde6db88d103de0d4f116210e9bace52570fa8d9efcf0630762b6a5bc0",
@@ -854,7 +870,7 @@ impl Checked {
         let raw = &captured["raw"];
         assert_eq!(context["network"], "ae_mainnet");
         assert_eq!(raw["network"], "ae_mainnet");
-        if height == 4714 {
+        if height >= 4714 {
             // The original exporter calls this anchor_hash. The required test
             // wrapper adds hash/header from the exact authenticated context.
             assert_eq!(raw["anchor_hash"], raw["hash"]);
@@ -874,15 +890,28 @@ impl Checked {
         // This fixed golden proof composes the independently tested earlier
         // continuation. It is not a general checkpoint-authentication scheme,
         // and does not parse or execute the whole genesis prefix again.
-        let prior = if height == 4714 {
-            // Compose only the previous 663-row proof, never recursively parse
-            // its older fixtures. Together with genesis this declares 664 blocks.
-            let mut prior = checked_json(
-                include_str!("../../../tests/fixtures/mainnet_checkpoint_4714.json"),
-                "4ac85a5af68c932373188153da69acbe1064ea39cc002f1337fd56eb520e7795",
-            );
+        let prior = if height >= 4714 {
+            // Compose only the immediately preceding proof. Including genesis,
+            // the 4714 and 5214 anchors parse 664 and 510 unique records.
+            let (mut prior, expected_snapshots) = if height == 5214 {
+                (
+                    checked_json(
+                        include_str!("../../../tests/fixtures/mainnet_checkpoint_5214.json"),
+                        "f5003bfee0d16ec0e3dc48546b1aa58a5b405acc7126e11441c1e1a81741fb2d",
+                    ),
+                    4,
+                )
+            } else {
+                (
+                    checked_json(
+                        include_str!("../../../tests/fixtures/mainnet_checkpoint_4714.json"),
+                        "4ac85a5af68c932373188153da69acbe1064ea39cc002f1337fd56eb520e7795",
+                    ),
+                    15,
+                )
+            };
             let snapshots = prior["tree_snapshots"].as_array().unwrap().clone();
-            assert_eq!(snapshots.len(), 15);
+            assert_eq!(snapshots.len(), expected_snapshots);
             for row in prior["rows"].as_array_mut().unwrap() {
                 let object = row.as_object_mut().unwrap();
                 let index = object.remove("tree_snapshot").unwrap().as_u64().unwrap() as usize;
@@ -913,7 +942,11 @@ impl Checked {
         assert_eq!(raw["trees"], anchor_proof["final_trees"]);
         assert_eq!(
             prior["rows"].as_array().unwrap().len(),
-            if height == 4714 { 662 } else { 619 }
+            match height {
+                4714 => 662,
+                5214 => 508,
+                _ => 619,
+            }
         );
         let anchor_rows = anchor_proof["rows"].as_array().unwrap();
         assert_eq!(
@@ -921,6 +954,7 @@ impl Checked {
             match height {
                 4214 => 31,
                 4714 => 662,
+                5214 => 508,
                 _ => 619,
             }
         );
@@ -970,6 +1004,7 @@ impl Checked {
             match height {
                 4214 => 651,
                 4714 => 663,
+                5214 => 509,
                 _ => 620,
             }
         );
@@ -1079,11 +1114,11 @@ impl Checked {
             previous = Some(block);
         }
         assert_eq!((micro_count, tx_count), (microblocks, transactions));
-        // The 4714 window has no calls. The earlier 193 constructor gas is
+        // The later windows have no calls. The earlier 193 constructor gas is
         // already settled in its authenticated prior anchor, not added again.
         assert_eq!(
             total_context_gas,
-            if height == 4714 { 0.into() } else { 193.into() }
+            if height >= 4714 { 0.into() } else { 193.into() }
         );
         assert_eq!(fees, anchor_fee.into());
         let mut expected_kinds = BTreeMap::from([
@@ -1112,6 +1147,9 @@ impl Checked {
                 ("response", 2),
             ]);
         }
+        if height == 5214 {
+            expected_kinds = BTreeMap::from([("spend", 6)]);
+        }
         assert_eq!(kinds, expected_kinds);
         let row = &context["genesis_reference"];
         let Block::Key(key) = block(row) else {
@@ -1135,13 +1173,16 @@ impl Checked {
                 .is_none()
         );
         assert_eq!(original.len(), 259 + microblocks);
-        // Earlier anchors contain every prior proof row. For 4714 the
-        // direction reverses: all 418 non-genesis context records are a subset
-        // of the 663-row previous proof. Count that full proof plus genesis;
+        // Earlier anchors contain every prior proof row. For later anchors,
+        // all non-genesis context records are a subset of the previous proof.
+        // Count that full proof plus genesis;
         // no unsupported old state is materialized from those commitments.
-        let comparisons: Vec<(&J, &J)> = if height == 4714 {
-            assert_eq!(original.len(), 419);
-            assert_eq!(prior["counts"]["continuation_transactions"], 2129);
+        let comparisons: Vec<(&J, &J)> = if height >= 4714 {
+            assert_eq!(original.len(), 259 + microblocks);
+            assert_eq!(
+                prior["counts"]["continuation_transactions"],
+                if height == 5214 { 8 } else { 2129 }
+            );
             original
                 .iter()
                 .filter(|(h, _)| **h != genesis_hash)
