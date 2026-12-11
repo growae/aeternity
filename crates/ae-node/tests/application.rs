@@ -12,6 +12,8 @@ use std::{
     thread,
     time::{Duration, Instant},
 };
+#[path = "common/fork_presets.rs"]
+mod fork_presets;
 #[path = "common/execution_profile.rs"]
 mod profile;
 
@@ -26,6 +28,9 @@ impl Lab {
         ));
         std::fs::create_dir_all(path.join("resources/aecore")).unwrap();
         let lab = Self(path);
+        for network in [b"ae_mainnet".as_slice(), b"ae_uat", b"private"] {
+            fork_presets::write(&lab.0.join("resources"), network);
+        }
         lab.write("profile.json", &profile::default_value());
         lab.write("alloc.json", &json!({}));
         lab.write("node.json", &json!({
@@ -280,12 +285,16 @@ fn foreground_cuckoo_node_starts_network_and_joins_failed_http_startup() {
         config["http"][target]["port"] = json!(socket.local_addr().unwrap().port());
         reservations.push(socket);
     }
-    let ports: Vec<_> = reservations
+    let channel = TcpListener::bind("127.0.0.1:0").unwrap();
+    config["websocket"]["channel"]["port"] = json!(channel.local_addr().unwrap().port());
+    let mut ports: Vec<_> = reservations
         .iter()
         .map(|s| s.local_addr().unwrap())
         .collect();
+    ports.push(channel.local_addr().unwrap());
     let occupied = reservations.pop().unwrap();
     drop(reservations);
+    drop(channel);
     lab.write("node.json", &config);
     let mut process = Process::spawn(&lab, lab.command(), "bind-failure");
     assert_eq!(
@@ -316,6 +325,9 @@ fn foreground_cuckoo_node_starts_network_and_joins_failed_http_startup() {
     assert_eq!(process.event("stopped")["joined"], true);
     process.wait(true);
     drop(pending_peer);
+    for address in ports {
+        drop(TcpListener::bind(address).unwrap());
+    }
     drop(TcpListener::bind(sync).unwrap());
 }
 

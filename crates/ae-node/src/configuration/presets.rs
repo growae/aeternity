@@ -388,7 +388,17 @@ pub fn merge_accounts(
 // JSX's default object decoding is an ordered proplist. Decode every entry,
 // including overwritten duplicate keys, before the native final map merge.
 pub fn parse_accounts(bytes: &[u8], limits: Limits) -> Result<Vec<Account>, Error> {
-    if bytes.len() > limits.bytes {
+    let pairs = ordered_object(bytes, limits.bytes, limits.accounts)?;
+    let mut out = decode_pairs(pairs.iter().map(|(k, v)| (k.as_str(), v)), limits)?;
+    out.sort_by_key(|a| a.public_key);
+    Ok(out)
+}
+pub(crate) fn ordered_object(
+    bytes: &[u8],
+    max_bytes: usize,
+    max_entries: usize,
+) -> Result<Vec<(String, Value)>, Error> {
+    if bytes.len() > max_bytes {
         return Err(Error::Limit);
     }
     let mut at = 0;
@@ -439,7 +449,7 @@ pub fn parse_accounts(bytes: &[u8], limits: Limits) -> Result<Vec<Account>, Erro
             }
             at += 1;
             let amount = value(bytes, &mut at)?;
-            if out.len() >= limits.accounts {
+            if out.len() >= max_entries {
                 return Err(Error::Limit);
             }
             out.push((key.to_owned(), amount));
@@ -459,7 +469,5 @@ pub fn parse_accounts(bytes: &[u8], limits: Limits) -> Result<Vec<Account>, Erro
     if at != bytes.len() {
         return Err(Error::Json);
     }
-    let mut out = decode_pairs(out.iter().map(|(k, v)| (k.as_str(), v)), limits)?;
-    out.sort_by_key(|a| a.public_key);
     Ok(out)
 }

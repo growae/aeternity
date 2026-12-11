@@ -7,7 +7,9 @@ use super::{
     protocols,
     resolution::{Resolved, Strategy},
 };
-use ae_chain::forks::{Allocations, CustomForks};
+use ae_chain::forks::{Allocations, CustomForks, Migration, PresetForks};
+use ae_protocol::Protocol;
+pub mod contracts;
 use ae_codec::rlp::{self, Rlp};
 use ae_types::{AccountPublicKey, Unsigned};
 use serde_json::Value;
@@ -37,10 +39,12 @@ pub fn is_custom(
 pub struct Loaded {
     allocations: CustomForks,
     canonical: Vec<u8>,
+    presets: PresetForks,
+    preset_canonical: Vec<u8>,
 }
 impl Loaded {
-    // Capture all future scheduled custom allocations before opening storage.
-    // Limits cover the total bytes and entries across both files and all forks.
+    // Capture future custom allocations and noncustom presets before opening storage.
+    // Limits cover total bytes, accounts and contracts across all forks.
     pub fn load(
         resolved: &Resolved<'_>,
         settings: &Settings,
@@ -73,12 +77,30 @@ impl Loaded {
             accounts: limits
                 .accounts
                 .min(ae_chain::forks::Limits::default().max_accounts),
+            contracts: limits
+                .contracts
+                .min(ae_chain::forks::Limits::default().max_contracts),
             ..limits
         };
         let mut allocations = CustomForks::new();
-        for activation in profile.activations().iter().skip(1) {
-            let protocol = activation.protocol;
-            if !is_custom(forks.as_ref(), protocol as u32, community)? {
+        let mut presets = PresetForks::new();
+        let mut future: std::collections::BTreeSet<_> = profile
+            .activations()
+            .iter()
+            .skip(1)
+            .map(|a| a.protocol)
+            .collect();
+        if let Some(protocol) = community.and_then(|v| Protocol::try_from(v).ok()) {
+            future.insert(protocol);
+        }
+        for protocol in future {
+            let custom_fork = is_custom(forks.as_ref(), protocol as u32, community)?;
+            if !custom_fork
+                && !matches!(
+                    protocol,
+                    Protocol::Minerva | Protocol::Fortuna | Protocol::Lima
+                )
+            {
                 continue;
             }
             let mut read = |asset| -> Result<Vec<(AccountPublicKey, Unsigned)>, Error> {
@@ -104,58 +126,106 @@ impl Loaded {
                 entries.sort_by_key(|(key, _)| *key);
                 Ok(entries)
             };
-            allocations.insert(
-                protocol,
-                Allocations {
-                    accounts: read(Asset::Accounts)?,
-                    extra: read(Asset::ExtraAccounts)?,
-                },
-            );
-        }
-        // Empty custom forks must remain present: they suppress built-in public
-        // migrations, including Lima contracts. Paths and whitespace do not
-        // affect the execution binding; ordered account entries do.
-        let canonical = if allocations.is_empty() {
-            vec![]
-        } else {
-            let versions: Vec<_> = allocations.keys().map(|p| [*p as u8]).collect();
-            let entries = |accounts: &[(AccountPublicKey, Unsigned)]| {
-                rlp::encode(&Rlp::List(
-                    accounts
-                        .iter()
-                        .map(|(key, amount)| {
-                            Rlp::List(vec![Rlp::Bytes(&key.0), Rlp::Bytes(amount.as_bytes())])
-                        })
-                        .collect(),
-                ))
+            let primary = read(Asset::Accounts)?;
+            let extra = if custom_fork || protocol == Protocol::Lima {
+                read(Asset::ExtraAccounts)?
+            } else {
+                vec![]
             };
-            let encoded: Vec<_> = allocations
-                .values()
-                .map(|a| (entries(&a.accounts), entries(&a.extra)))
-                .collect();
-            rlp::encode(&Rlp::List(
-                versions
-                    .iter()
-                    .zip(&encoded)
-                    .map(|(version, (accounts, extra))| {
-                        Rlp::List(vec![
-                            Rlp::Bytes(version),
-                            Rlp::Bytes(accounts),
-                            Rlp::Bytes(extra),
-                        ])
-                    })
-                    .collect(),
-            ))
-        };
+            let account_sets = Allocations {
+                accounts: primary,
+                extra,
+            };
+            if custom_fork {
+                allocations.insert(protocol, account_sets);
+            } else {
+                let contracts = if protocol == Protocol::Lima {
+                    // lima_contracts/0 always reads its hardcoded filename;
+                    // generic contracts_file configuration is not consulted.
+                    let source = presets::source(
+                        &data,
+                        profile.network_id(),
+                        pos,
+                        protocol as u32,
+                        Asset::Contracts,
+                        None,
+                        None,
+                    )?;
+                    let bytes = source.read_at(cwd, remaining.bytes)?;
+                    let contracts = contracts::decode(&bytes, remaining)?;
+                    remaining.bytes -= bytes.len();
+                    remaining.contracts -= contracts.len();
+                    contracts
+                } else {
+                    vec![]
+                };
+                let migration = Migration {
+                    allocations: account_sets,
+                    contracts,
+                };
+                let bundled = ae_chain::forks::public(profile, protocol)
+                    .map_err(|_| Error::Configuration("bundled fork"))?;
+                // Identical packaged public data and empty private defaults
+                // retain established identities and the bundled execution path.
+                if migration != bundled {
+                    presets.insert(protocol, migration);
+                }
+            }
+        }
+        let canonical = canonical_allocations(&allocations);
+        let preset_canonical = contracts::canonical(&presets);
         Ok(Self {
             allocations,
             canonical,
+            presets,
+            preset_canonical,
         })
     }
     pub fn allocations(&self) -> &CustomForks {
         &self.allocations
     }
+    pub fn presets(&self) -> &PresetForks {
+        &self.presets
+    }
+    pub(crate) fn preset_canonical(&self) -> &[u8] {
+        &self.preset_canonical
+    }
     pub(crate) fn canonical(&self) -> &[u8] {
         &self.canonical
+    }
+}
+
+fn canonical_allocations(allocations: &CustomForks) -> Vec<u8> {
+    if allocations.is_empty() {
+        vec![]
+    } else {
+        let versions: Vec<_> = allocations.keys().map(|p| [*p as u8]).collect();
+        let entries = |accounts: &[(AccountPublicKey, Unsigned)]| {
+            rlp::encode(&Rlp::List(
+                accounts
+                    .iter()
+                    .map(|(key, amount)| {
+                        Rlp::List(vec![Rlp::Bytes(&key.0), Rlp::Bytes(amount.as_bytes())])
+                    })
+                    .collect(),
+            ))
+        };
+        let encoded: Vec<_> = allocations
+            .values()
+            .map(|a| (entries(&a.accounts), entries(&a.extra)))
+            .collect();
+        rlp::encode(&Rlp::List(
+            versions
+                .iter()
+                .zip(&encoded)
+                .map(|(version, (accounts, extra))| {
+                    Rlp::List(vec![
+                        Rlp::Bytes(version),
+                        Rlp::Bytes(accounts),
+                        Rlp::Bytes(extra),
+                    ])
+                })
+                .collect(),
+        ))
     }
 }

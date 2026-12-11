@@ -10,6 +10,7 @@ pub(in crate::http) struct Rules {
     delay: u64,
     reward: rewards::Policy,
     forks: forks::CustomForks,
+    presets: forks::PresetForks,
     history: usize,
 }
 impl Rules {
@@ -20,12 +21,13 @@ impl Rules {
     }
     pub fn capture(prepared: &crate::runtime::Prepared) -> Self {
         let network = prepared.configured().chain().settings().profile().clone();
-        let (delay, reward, forks, history) = if let Some(pow) = prepared.pow() {
+        let (delay, reward, forks, presets, history) = if let Some(pow) = prepared.pow() {
             let rules = pow.rules();
             (
                 rules.reward_delay,
                 rules.reward_policy.clone(),
                 rules.custom_forks.clone(),
+                rules.preset_forks.clone(),
                 rules.max_reward_history,
             )
         } else {
@@ -38,6 +40,7 @@ impl Rules {
                 rules.reward_delay,
                 None,
                 rules.custom_forks.clone(),
+                rules.preset_forks.clone(),
                 rules.max_reward_history,
             )
         };
@@ -47,6 +50,7 @@ impl Rules {
             delay,
             reward,
             forks,
+            presets,
             history,
         }
     }
@@ -193,6 +197,7 @@ pub(in crate::http) fn finish(
                 reward_delay: rules.delay,
                 reward_policy: &rules.reward,
                 custom_forks: &rules.forks,
+                preset_forks: &rules.presets,
             },
             repo::rosetta::Limits {
                 points: limits(budget),

@@ -386,12 +386,20 @@ impl Bound {
             name_claim_bid_timeout,
         })
     }
-    pub(crate) fn with_custom_forks(mut self, forks: &super::forks::Loaded) -> Self {
+    pub(crate) fn with_forks(mut self, forks: &super::forks::Loaded) -> Self {
         if !forks.canonical().is_empty() {
             self.canonical = rlp::encode(&Rlp::List(vec![
                 Rlp::Bytes(b"ae-rust-execution-custom-forks-v1"),
                 Rlp::Bytes(&self.canonical),
                 Rlp::Bytes(forks.canonical()),
+            ]));
+            self.fingerprint = ae_crypto::blake2b_256(&self.canonical);
+        }
+        if !forks.preset_canonical().is_empty() {
+            self.canonical = rlp::encode(&Rlp::List(vec![
+                Rlp::Bytes(b"ae-rust-execution-preset-forks-v1"),
+                Rlp::Bytes(&self.canonical),
+                Rlp::Bytes(forks.preset_canonical()),
             ]));
             self.fingerprint = ae_crypto::blake2b_256(&self.canonical);
         }

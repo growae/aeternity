@@ -120,6 +120,7 @@ impl Open {
         );
         rules.checkpoints = self.checkpoints();
         rules.custom_forks = self.custom_forks().clone();
+        rules.preset_forks = self.preset_forks().clone();
         rules.expected_mine_rate = self.chain().settings().retarget_rate();
         rules
     }
@@ -147,6 +148,7 @@ impl Prepared {
             || rules.genesis_hash != expected.genesis_hash
             || rules.checkpoints != expected.checkpoints
             || rules.custom_forks != expected.custom_forks
+            || rules.preset_forks != expected.preset_forks
             || rules.expected_mine_rate != expected.expected_mine_rate
             || rules.admission.configured_gas_limit != expected.admission.configured_gas_limit
         {

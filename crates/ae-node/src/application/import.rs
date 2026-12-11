@@ -142,6 +142,7 @@ impl Prepared {
         );
         rules.checkpoints = configured.auxiliary().whitelist().checkpoints();
         rules.custom_forks = configured.custom_forks().clone();
+        rules.preset_forks = configured.preset_forks().clone();
         rules.expected_mine_rate = settings.retarget_rate();
         let mut storage = options.storage;
         storage.persistence = bootstrap::Persistence::Disk;

@@ -186,6 +186,7 @@ fn run(
             reward_delay: delay,
             reward_policy: &rewards::Policy::for_network(net, None),
             custom_forks: &Default::default(),
+            preset_forks: &Default::default(),
         },
         limits,
     )
@@ -207,6 +208,7 @@ fn repository_collects_native_rewards_then_expiry_without_rewriting_any_source()
                 reward_delay: row["delay"].as_u64().unwrap(),
                 reward_policy: &policy,
                 custom_forks: &custom,
+                preset_forks: &Default::default(),
             },
             Default::default(),
         )
@@ -505,11 +507,13 @@ fn custom_fork_events_follow_expiry_and_share_its_output_budget() {
     .into_iter()
     .collect();
     let policy = rewards::Policy::for_network(&net, None);
+    let presets = Default::default();
     let config = || Config {
         network: &net,
         reward_delay: 2,
         reward_policy: &policy,
         custom_forks: &custom,
+        preset_forks: &presets,
     };
     let events = collect(&view, &key, config(), Default::default()).unwrap();
     assert_eq!(fixture::events(&events[..2]), row["expiry"]["events"]);

@@ -502,6 +502,7 @@ fn input_trees_in_environment<
             key::TransformRules {
                 gas: &gas,
                 custom_forks: &rules.custom_forks,
+                preset_forks: &rules.preset_forks,
                 fork_limits: rules.fork_limits,
                 max_calls: rules.max_calls,
             },

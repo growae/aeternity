@@ -21,6 +21,8 @@ use std::{
 };
 #[path = "../../ae-sync/tests/common/ledger_fixtures.rs"]
 mod execution_fixture;
+#[path = "common/fork_presets.rs"]
+mod fork_presets;
 #[path = "common/execution_profile.rs"]
 mod profile;
 struct Temp(PathBuf);
@@ -425,6 +427,7 @@ fn owned_execution_receives_historical_overrides_and_explicit_resource_limits() 
 #[tokio::test]
 async fn configured_public_genesis_whitelist_admission_and_profile_bound_reopen() {
     let tmp = Temp::new();
+    fork_presets::write(&tmp.0, b"ae_mainnet");
     tmp.write(
         "aecore/.genesis/accounts.json",
         include_str!("../../ae-state/data/mainnet_accounts.json"),
@@ -452,8 +455,20 @@ async fn configured_public_genesis_whitelist_admission_and_profile_bound_reopen(
         )
         .unwrap()
     };
+    let prepared = prepare(&spec);
+    let baseline = Bound::build(
+        &spec,
+        prepared.auxiliary(),
+        prepared.genesis().settings().profile(),
+        ConsensusType::Pow,
+        &6_000_000.into(),
+        Default::default(),
+    )
+    .unwrap();
+    assert!(prepared.preset_forks().is_empty());
+    assert_eq!(prepared.execution().fingerprint(), baseline.fingerprint());
     let path = tmp.0.join("db");
-    let opened = prepare(&spec).open(&path, Default::default()).unwrap();
+    let opened = prepared.open(&path, Default::default()).unwrap();
     let identity = opened.chain().identity().clone();
     let fingerprint = opened.execution().fingerprint();
     assert_eq!(identity.execution_profile, fingerprint);

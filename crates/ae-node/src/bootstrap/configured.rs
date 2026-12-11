@@ -107,7 +107,7 @@ impl Prepared {
             execution::name_claim_bid_timeout(resolved).map_err(Error::Execution)?,
         )
         .map_err(Error::Execution)?
-        .with_custom_forks(&forks);
+        .with_forks(&forks);
         let genesis = genesis::Prepared::load_at(
             resolved,
             network,
@@ -147,6 +147,9 @@ impl Prepared {
     }
     pub fn execution(&self) -> &execution::Bound {
         &self.execution
+    }
+    pub fn preset_forks(&self) -> &ae_chain::forks::PresetForks {
+        self.forks.presets()
     }
     pub fn custom_forks(&self) -> &ae_chain::forks::CustomForks {
         self.forks.allocations()
@@ -254,6 +257,9 @@ impl Open {
     }
     pub fn execution(&self) -> &execution::Bound {
         &self.execution
+    }
+    pub fn preset_forks(&self) -> &ae_chain::forks::PresetForks {
+        self.forks.presets()
     }
     pub fn custom_forks(&self) -> &ae_chain::forks::CustomForks {
         self.forks.allocations()

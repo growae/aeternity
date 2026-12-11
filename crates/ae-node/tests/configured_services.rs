@@ -30,6 +30,8 @@ use std::{
 };
 #[path = "../../ae-sync/tests/common/ledger_fixtures.rs"]
 mod fixtures;
+#[path = "common/fork_presets.rs"]
+mod fork_presets;
 #[path = "common/execution_profile.rs"]
 mod profile;
 
@@ -108,6 +110,7 @@ impl Lab {
         Prepared::new(open, rules, Default::default(), Default::default()).unwrap()
     }
     fn public(&self) -> Prepared {
+        fork_presets::write(&self.0.join("data"), b"ae_mainnet");
         self.write(
             "data/aecore/.genesis/accounts.json",
             include_str!("../../ae-state/data/mainnet_accounts.json"),

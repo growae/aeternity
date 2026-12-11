@@ -16,6 +16,7 @@ pub struct Config<'a> {
     pub reward_delay: u64,
     pub reward_policy: &'a rewards::Policy,
     pub custom_forks: &'a forks::CustomForks,
+    pub preset_forks: &'a forks::PresetForks,
 }
 #[derive(Debug, Clone, Copy)]
 pub struct Limits {
@@ -131,7 +132,13 @@ pub fn collect<S: Read>(
     }
     budget.extend(
         &mut out,
-        rosetta::fork_events(config.network, config.custom_forks, height, limits.events)?,
+        rosetta::fork_events_with_presets(
+            config.network,
+            config.custom_forks,
+            config.preset_forks,
+            height,
+            limits.events,
+        )?,
     )?;
     Ok(out)
 }

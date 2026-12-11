@@ -30,6 +30,7 @@ pub struct Rules {
     pub genesis_hash: Hash256,
     pub reward_policy: Option<rewards::Policy>,
     pub custom_forks: forks::CustomForks,
+    pub preset_forks: forks::PresetForks,
     pub fork_limits: forks::Limits,
     pub max_calls: usize,
     pub max_reward_history: usize,
@@ -44,6 +45,7 @@ impl Rules {
             reward_delay: coinbase::REWARD_DELAY,
             reward_policy: None,
             custom_forks: Default::default(),
+            preset_forks: Default::default(),
             fork_limits: Default::default(),
             max_calls: 100_000,
             max_reward_history: 100_000,
@@ -216,6 +218,7 @@ fn prepare_inner<A: NodeWriter + Clone, C: NodeWriter + Clone, O: MapOrder>(
         TransformRules {
             gas: &gas,
             custom_forks: &rules.custom_forks,
+            preset_forks: &rules.preset_forks,
             fork_limits: rules.fork_limits,
             max_calls: rules.max_calls,
         },
@@ -245,6 +248,7 @@ fn prepare_inner<A: NodeWriter + Clone, C: NodeWriter + Clone, O: MapOrder>(
 pub(crate) struct TransformRules<'a> {
     pub gas: &'a Unsigned,
     pub custom_forks: &'a forks::CustomForks,
+    pub preset_forks: &'a forks::PresetForks,
     pub fork_limits: forks::Limits,
     pub max_calls: usize,
 }
@@ -359,6 +363,8 @@ fn pre_transform_with<A: NodeWriter + Clone, C: NodeWriter + Clone, O: MapOrder>
                 allocations: allocations.clone(),
                 contracts: vec![],
             }
+        } else if let Some(preset) = rules.preset_forks.get(&current) {
+            preset.clone()
         } else {
             forks::public(execution.network, current).map_err(|_| Error::ForkAsset)?
         };

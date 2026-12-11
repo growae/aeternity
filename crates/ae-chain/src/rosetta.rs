@@ -165,6 +165,15 @@ pub fn fork_events(
     height: u64,
     limits: Limits,
 ) -> Result<Vec<BlockEvent>, Error> {
+    fork_events_with_presets(network, custom, &Default::default(), height, limits)
+}
+pub fn fork_events_with_presets(
+    network: &NetworkProfile,
+    custom: &forks::CustomForks,
+    presets: &forks::PresetForks,
+    height: u64,
+    limits: Limits,
+) -> Result<Vec<BlockEvent>, Error> {
     let next = height.checked_add(1).ok_or(Error::Capacity)?;
     let Some(activation) = network
         .activations()
@@ -189,7 +198,10 @@ pub fn fork_events(
         }
         return Ok(out);
     }
-    let migration = forks::public(network, activation.protocol).map_err(Error::Fork)?;
+    let migration = match presets.get(&activation.protocol) {
+        Some(migration) => migration.clone(),
+        None => forks::public(network, activation.protocol).map_err(Error::Fork)?,
+    };
     budget.extend(
         &mut out,
         migration

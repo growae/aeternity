@@ -22,7 +22,7 @@ pub struct Allocations {
     pub accounts: Vec<(AccountPublicKey, Unsigned)>,
     pub extra: Vec<(AccountPublicKey, Unsigned)>,
 }
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Deployment {
     pub key: [u8; 32],
     pub nonce: Unsigned,
@@ -31,12 +31,13 @@ pub struct Deployment {
     pub code: Vec<u8>,
     pub calldata: Vec<u8>,
 }
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Migration {
     pub allocations: Allocations,
     pub contracts: Vec<Deployment>,
 }
 pub type CustomForks = BTreeMap<Protocol, Allocations>;
+pub type PresetForks = BTreeMap<Protocol, Migration>;
 #[derive(Debug)]
 pub enum Error<A = MemoryStore, C = MemoryStore> {
     Profile(ae_protocol::ProfileError),

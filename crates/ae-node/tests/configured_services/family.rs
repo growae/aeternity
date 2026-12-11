@@ -24,6 +24,8 @@ mod http_checks;
 mod monitoring;
 #[path = "../common/network_settings.rs"]
 mod network_settings;
+#[path = "family/noncustom_forks.rs"]
+mod noncustom_forks;
 #[path = "family/pending.rs"]
 mod pending;
 #[path = "family/schedule.rs"]

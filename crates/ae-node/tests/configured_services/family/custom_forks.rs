@@ -10,7 +10,7 @@ fn configuration() -> Value {
         }},"consensus":{"0":{"type":"on_demand"}}}
     })
 }
-fn prepared(lab: &Lab, value: Value) -> Result<configured::Prepared, configured::Error> {
+pub(super) fn prepared(lab: &Lab, value: Value) -> Result<configured::Prepared, configured::Error> {
     let cfg = Configuration::from_value(value).unwrap();
     let ctx = Context::new(Directories {
         home: "release".into(),
@@ -44,7 +44,7 @@ fn inputs(lab: &Lab) {
         format!("{{\"{b}\":17,\"{a}\":5,\"{z}\":0}}"),
     );
 }
-async fn key(handle: &node::Handle) {
+pub(super) async fn key(handle: &node::Handle) {
     within(async {
         loop {
             while handle.try_output().is_some() {}
@@ -77,7 +77,9 @@ async fn key(handle: &node::Handle) {
     })
     .await;
 }
-fn balances(database: &ae_storage::Database) -> (u64, Vec<Option<ae_types::Unsigned>>, Hash256) {
+pub(super) fn balances(
+    database: &ae_storage::Database,
+) -> (u64, Vec<Option<ae_types::Unsigned>>, Hash256) {
     let view = database.view().unwrap();
     let tip = view.status().tip.unwrap();
     let trees = view.trees(tip, Default::default()).unwrap();
@@ -174,7 +176,7 @@ fn custom_fork_selection_matches_original_erlang() {
     assert_eq!(count, 648);
 }
 
-fn captured(
+pub(super) fn captured(
     lab: &Lab,
     value: Value,
     limits: ae_node::configuration::presets::Limits,
@@ -339,7 +341,10 @@ async fn custom_fork_binding_preserves_relocation_and_rejects_changed_allocation
 
 // A five-key Rust-produced archive verifies startup/import composition. It is
 // deliberately separate from independently captured native mainnet fixtures.
-fn archive(lab: &Lab, database: &ae_storage::Database) -> ae_chain::interchange::Manifest {
+pub(super) fn archive(
+    lab: &Lab,
+    database: &ae_storage::Database,
+) -> ae_chain::interchange::Manifest {
     use ae_chain::{block::Block, interchange};
     let view = database.view().unwrap();
     let blocks: Vec<_> = (0..=4)
@@ -381,8 +386,11 @@ fn archive(lab: &Lab, database: &ae_storage::Database) -> ae_chain::interchange:
 }
 
 fn replay(lab: &Lab, manifest: &ae_chain::interchange::Manifest) {
+    replay_with(lab, manifest, configuration());
+}
+pub(super) fn replay_with(lab: &Lab, manifest: &ae_chain::interchange::Manifest, value: Value) {
     use ae_node::application::{self, import};
-    let configuration = Configuration::from_value(configuration()).unwrap();
+    let configuration = Configuration::from_value(value).unwrap();
     let context = Arc::new(
         Context::new(Directories {
             home: "release".into(),

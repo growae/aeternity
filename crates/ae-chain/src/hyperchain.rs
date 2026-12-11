@@ -48,6 +48,7 @@ pub struct Rules {
     pub max_reward_history: usize,
     pub max_calls: usize,
     pub custom_forks: forks::CustomForks,
+    pub preset_forks: forks::PresetForks,
     pub fork_limits: forks::Limits,
 }
 impl Rules {
@@ -65,6 +66,7 @@ impl Rules {
             max_reward_history: 100_000,
             max_calls: 100_000,
             custom_forks: Default::default(),
+            preset_forks: Default::default(),
             fork_limits: Default::default(),
         }
     }
