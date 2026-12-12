@@ -28,6 +28,8 @@ use std::{
 };
 #[path = "fork_presets.rs"]
 mod fork_presets;
+#[path = "canonical_names.rs"]
+mod naming;
 #[path = "execution_profile.rs"]
 mod profile;
 use ae_chain::{
@@ -40,7 +42,7 @@ use ae_mempool::pool::{Location, PushOutcome};
 use ae_protocol::Protocol;
 use ae_state::calls::{ReturnType, call_id};
 use ae_trie::{NodeReader, Overlay, OverlayLimits, Trie, Value as Leaf};
-use ae_tx::{CanonicalTransaction, SignedTransaction, Transaction};
+use ae_tx::{CanonicalTransaction, SignedTransaction, Transaction, TransactionKind};
 use ae_types::Unsigned;
 use futures_util::FutureExt;
 use num_bigint::{BigInt, Sign};
@@ -123,8 +125,29 @@ fn receipts<S: NodeReader>(trees: &Trees<S, S>, row: &J) {
         return;
     };
     let expected = row["receipts"].as_array().unwrap();
-    assert_eq!(micro.transactions.len(), expected.len());
-    for (transaction, expected) in micro.transactions.iter().zip(expected) {
+    let contract_transactions: Vec<_> = micro
+        .transactions
+        .iter()
+        .filter(|tx| {
+            matches!(
+                tx.transaction().leaf().kind(),
+                TransactionKind::ContractCreate | TransactionKind::ContractCall
+            )
+        })
+        .collect();
+    assert_eq!(contract_transactions.len(), expected.len());
+    if let Some(observations) = row.get("transaction_observations") {
+        let observations = observations.as_array().unwrap();
+        assert_eq!(micro.transactions.len(), observations.len());
+        for (tx, expected) in micro.transactions.iter().zip(observations) {
+            assert_eq!(tx.encode(), bytes(&expected["signed"]));
+            assert_eq!(tx.transaction().encode(), bytes(&expected["unsigned"]));
+            assert_eq!(tx.hash(), hash(&expected["transaction_hash"]));
+        }
+    } else {
+        assert_eq!(micro.transactions.len(), expected.len());
+    }
+    for (transaction, expected) in contract_transactions.into_iter().zip(expected) {
         assert_eq!(transaction.encode(), bytes(&expected["signed"]));
         assert_eq!(transaction.hash(), hash(&expected["transaction_hash"]));
         assert_eq!(
@@ -146,8 +169,20 @@ fn receipts<S: NodeReader>(trees: &Trees<S, S>, row: &J) {
         .unwrap()
         .try_into()
         .unwrap();
-        let id = call_id(caller, &number(&public["caller_nonce"]), contract);
-        let call = trees.calls.lookup(&contract, id.0).unwrap().unwrap();
+        let target = expected
+            .get("call_target")
+            .map(hash)
+            .map(|v| v.0)
+            .unwrap_or(contract);
+        let id = call_id(caller, &number(&public["caller_nonce"]), target);
+        let call = trees.calls.lookup(&target, id.0).unwrap().unwrap();
+        assert_eq!(call.target(), target);
+        if target != contract {
+            assert!(trees.calls.lookup(&contract, id.0).unwrap().is_none());
+            assert_eq!(call.call_target.as_deref(), Some(target.as_slice()));
+        } else {
+            assert!(call.call_target.is_none());
+        }
         assert_eq!(call.serialize().unwrap(), bytes(&expected["encoded"]));
         assert_eq!(call.caller.value, caller);
         assert_eq!(call.contract, contract);
@@ -395,7 +430,7 @@ fn refused(db: &ae_storage::Database, execution: &transactions::owned::Owned, ne
         &number(&negative["nonce_before_and_after"]).add(&1.into())
     );
     let Block::Micro(previous) = view.require_block(tip).unwrap() else {
-        panic!("micro before rejected creation")
+        panic!("micro before direct refused transaction")
     };
     let ae_codec::headers::Header::Key(key) = view
         .require_header(Hash256(previous.header.common.previous_key_hash))
@@ -422,7 +457,7 @@ fn refused(db: &ae_storage::Database, execution: &transactions::owned::Owned, ne
             transactions::execute_signed(&signed, &mut trees, &context, &config).unwrap_err();
         let reason = transactions::reasons::transaction(&error).unwrap();
         assert!(!reason.tuple);
-        assert_eq!(reason.tag, "illegal_vm_version");
+        assert_eq!(negative["outcome"]["tuple"][1]["atom"], reason.tag);
         assert_eq!(
             negative["outcome"],
             json!({"tuple":[{"atom":"error"},{"atom":reason.tag}]})
@@ -520,6 +555,46 @@ pub async fn replay_profile(fixture_text: &str, digest: &str, end: Protocol, pro
         digest
     );
     let fixture: J = serde_json::from_str(fixture_text).unwrap();
+    replay_value(fixture, end, profile_index).await;
+}
+pub async fn replay_naming(
+    base_text: &str,
+    base_digest: &str,
+    tail_text: &str,
+    tail_digest: &str,
+    profile_index: usize,
+) {
+    assert_eq!(
+        hex::encode(ae_crypto::blake2b_256(base_text.as_bytes()).0),
+        base_digest
+    );
+    assert_eq!(
+        hex::encode(ae_crypto::blake2b_256(tail_text.as_bytes()).0),
+        tail_digest
+    );
+    let mut fixture: J = serde_json::from_str(base_text).unwrap();
+    let tail: J = serde_json::from_str(tail_text).unwrap();
+    assert_eq!(tail["schema"], 1);
+    assert_eq!(tail["base_digest"], base_digest);
+    let rows = fixture["blocks"].as_array_mut().unwrap();
+    assert_eq!(rows.len(), 249);
+    assert_eq!(tail["base_last_hash"], rows.last().unwrap()["hash"]);
+    assert_eq!(tail["blocks"].as_array().unwrap().len(), 17);
+    rows.extend(tail["blocks"].as_array().unwrap().iter().cloned());
+    let metadata = tail["metadata"].as_object().unwrap();
+    assert_eq!(metadata.len(), 4);
+    for name in [
+        "closing_height",
+        "naming",
+        "name_negatives",
+        "fate_profiles",
+    ] {
+        fixture[name] = metadata.get(name).unwrap().clone();
+    }
+    replay_value(fixture, Protocol::Ceres, profile_index).await;
+}
+async fn replay_value(fixture: J, end: Protocol, profile_index: usize) {
+    let has_naming = fixture.get("naming").is_some();
     let specification = if end >= Protocol::Lima {
         let profiles = fixture["fate_profiles"].as_array().unwrap();
         assert_eq!(profiles.len(), 2);
@@ -536,7 +611,12 @@ pub async fn replay_profile(fixture_text: &str, digest: &str, end: Protocol, pro
             Protocol::Minerva => 190,
             Protocol::Fortuna => 200,
             Protocol::Lima => 215,
-            Protocol::Ceres => 249,
+            Protocol::Ceres =>
+                if has_naming {
+                    266
+                } else {
+                    249
+                },
             _ => unreachable!(),
         }
     );
@@ -604,6 +684,11 @@ pub async fn replay_profile(fixture_text: &str, digest: &str, end: Protocol, pro
         );
         negatives.extend(extra);
     }
+    if has_naming {
+        let extra = fixture["name_negatives"].as_array().unwrap();
+        assert_eq!(extra.len(), 2);
+        negatives.extend(extra);
+    }
     let boundary = |height: u64, kind: &str, nonce: u64| {
         rows.iter()
             .position(|r| {
@@ -627,6 +712,21 @@ pub async fn replay_profile(fixture_text: &str, digest: &str, end: Protocol, pro
             boundary(196, "micro", 36),
             boundary(197, "micro", 44),
         ]);
+    }
+    if has_naming {
+        ends.push(boundary(199, "key", 49));
+        let steps = fixture["naming"]["steps"].as_array().unwrap();
+        for label in [
+            "preclaim",
+            "named_first",
+            "retarget",
+            "transfer",
+            "new_owner_update",
+            "revoke",
+        ] {
+            let step = steps.iter().find(|s| s["label"] == label).unwrap();
+            ends.push(rows.iter().position(|r| r["hash"] == step["hash"]).unwrap());
+        }
     }
     ends.push(rows.len() - 1);
     let mut start = 1;
@@ -782,7 +882,12 @@ pub async fn replay_profile(fixture_text: &str, digest: &str, end: Protocol, pro
                 .unwrap_or_else(|| 0.into()),
             number(&migrated["owner_balance_before"])
         );
-        for row in [&rows[boundary(189, "key", 13)], rows.last().unwrap()] {
+        let before_name_fees = if has_naming {
+            &rows[boundary(199, "key", 49)]
+        } else {
+            rows.last().unwrap()
+        };
+        for row in [&rows[boundary(189, "key", 13)], before_name_fees] {
             let trees = view.trees(hash(&row["hash"]), Default::default()).unwrap();
             verify_contract(&trees, key, &migrated["contract"]);
             for (account, expected) in [
@@ -864,6 +969,9 @@ pub async fn replay_profile(fixture_text: &str, digest: &str, end: Protocol, pro
                 .return_value,
             bytes(&fixture["migration_return"])
         );
+    }
+    if has_naming {
+        naming::verify(db, &fixture);
     }
     let before = &rows[boundary(181, "micro", 4)];
     let after = &rows[boundary(182, "key", 4)];
