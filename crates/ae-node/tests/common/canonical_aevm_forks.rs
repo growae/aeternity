@@ -302,8 +302,12 @@ fn prepared(
     if end >= Protocol::Fortuna {
         config["chain"]["hard_forks"]["3"] = json!(185);
     }
-    if end == Protocol::Lima {
+    if end >= Protocol::Lima {
         config["chain"]["hard_forks"]["4"] = json!(189);
+    }
+    if end == Protocol::Ceres {
+        config["chain"]["hard_forks"]["5"] = json!(193);
+        config["chain"]["hard_forks"]["6"] = json!(197);
     }
     let config = Configuration::from_value(config).unwrap();
     let context = Context::new(Directories {
@@ -331,7 +335,7 @@ fn prepared(
         match end {
             Protocol::Minerva => 1,
             Protocol::Fortuna => 2,
-            Protocol::Lima => 3,
+            Protocol::Lima | Protocol::Ceres => 3,
             _ => unreachable!(),
         }
     );
@@ -351,7 +355,7 @@ fn prepared(
             .len(),
         325
     );
-    if end == Protocol::Lima {
+    if end >= Protocol::Lima {
         let lima = &prepared.preset_forks()[&Protocol::Lima];
         assert_eq!(lima.allocations.accounts.len(), 702);
         assert_eq!(lima.allocations.extra.len(), 1);
@@ -509,14 +513,14 @@ pub async fn replay(fixture_text: &str, digest: &str, end: Protocol) {
 pub async fn replay_profile(fixture_text: &str, digest: &str, end: Protocol, profile_index: usize) {
     assert!(matches!(
         end,
-        Protocol::Minerva | Protocol::Fortuna | Protocol::Lima
+        Protocol::Minerva | Protocol::Fortuna | Protocol::Lima | Protocol::Ceres
     ));
     assert_eq!(
         hex::encode(ae_crypto::blake2b_256(fixture_text.as_bytes()).0),
         digest
     );
     let fixture: J = serde_json::from_str(fixture_text).unwrap();
-    let specification = if end == Protocol::Lima {
+    let specification = if end >= Protocol::Lima {
         let profiles = fixture["fate_profiles"].as_array().unwrap();
         assert_eq!(profiles.len(), 2);
         assert_ne!(profiles[0], profiles[1]);
@@ -532,6 +536,7 @@ pub async fn replay_profile(fixture_text: &str, digest: &str, end: Protocol, pro
             Protocol::Minerva => 190,
             Protocol::Fortuna => 200,
             Protocol::Lima => 215,
+            Protocol::Ceres => 249,
             _ => unreachable!(),
         }
     );
@@ -558,7 +563,7 @@ pub async fn replay_profile(fixture_text: &str, digest: &str, end: Protocol, pro
         );
         lab.write("data/aecore/.fortuna/accounts_test.json", allocations);
     }
-    if end == Protocol::Lima {
+    if end >= Protocol::Lima {
         assert_eq!(fixture["lima_height"], 189);
         for (name, contents, count) in [
             (
@@ -589,7 +594,14 @@ pub async fn replay_profile(fixture_text: &str, digest: &str, end: Protocol, pro
     let mut negatives = vec![&fixture["negative"]];
     if end >= Protocol::Fortuna {
         let extra = fixture["additional_negatives"].as_array().unwrap();
-        assert_eq!(extra.len(), if end == Protocol::Lima { 6 } else { 2 });
+        assert_eq!(
+            extra.len(),
+            match end {
+                Protocol::Ceres => 11,
+                Protocol::Lima => 6,
+                _ => 2,
+            }
+        );
         negatives.extend(extra);
     }
     let boundary = |height: u64, kind: &str, nonce: u64| {
@@ -603,8 +615,18 @@ pub async fn replay_profile(fixture_text: &str, digest: &str, end: Protocol, pro
     if end >= Protocol::Fortuna {
         ends.extend([boundary(184, "micro", 6), boundary(185, "micro", 10)]);
     }
-    if end == Protocol::Lima {
+    if end >= Protocol::Lima {
         ends.extend([boundary(188, "micro", 13), boundary(189, "micro", 19)]);
+    }
+    if end == Protocol::Ceres {
+        assert_eq!(fixture["iris_height"], 193);
+        assert_eq!(fixture["ceres_height"], 197);
+        ends.extend([
+            boundary(192, "micro", 25),
+            boundary(193, "micro", 32),
+            boundary(196, "micro", 36),
+            boundary(197, "micro", 44),
+        ]);
     }
     ends.push(rows.len() - 1);
     let mut start = 1;
@@ -731,7 +753,7 @@ pub async fn replay_profile(fixture_text: &str, digest: &str, end: Protocol, pro
             before.add(&number(&fixture["assets"]["fortuna_allocation"]))
         );
         assert_eq!(
-            balance(if end == Protocol::Lima {
+            balance(if end >= Protocol::Lima {
                 &rows[boundary(187, "key", 12)]
             } else {
                 rows.last().unwrap()
@@ -740,7 +762,7 @@ pub async fn replay_profile(fixture_text: &str, digest: &str, end: Protocol, pro
             "Fortuna allocation applies once"
         );
     }
-    if end == Protocol::Lima {
+    if end >= Protocol::Lima {
         let view = db.view().unwrap();
         let migrated = &fixture["migration"];
         let key = hash(&migrated["contract"]["pubkey"]).0;
@@ -798,6 +820,41 @@ pub async fn replay_profile(fixture_text: &str, digest: &str, end: Protocol, pro
             )
             .unwrap();
         let id = call_id(caller, &23.into(), key);
+        assert_eq!(
+            trees
+                .calls
+                .lookup(&key, id.0)
+                .unwrap()
+                .unwrap()
+                .return_value,
+            bytes(&fixture["migration_return"])
+        );
+    }
+    if end == Protocol::Ceres {
+        let view = db.view().unwrap();
+        let caller = hash(&fixture["owner"]).0;
+        let values = fixture["carried_fate_values"].as_array().unwrap();
+        assert_eq!(values.len(), 14);
+        for expected in values {
+            let nonce = expected["nonce"].as_u64().unwrap();
+            let row = &rows[boundary(expected["height"].as_u64().unwrap(), "micro", nonce)];
+            let trees = view.trees(hash(&row["hash"]), Default::default()).unwrap();
+            let contract = hash(&expected["contract"]).0;
+            let id = call_id(caller, &nonce.into(), contract);
+            let call = trees.calls.lookup(&contract, id.0).unwrap().unwrap();
+            assert_eq!(
+                ae_vm_fate::encoding::decode(&call.return_value, Default::default()).unwrap(),
+                ae_vm_fate::value::Value::Integer(expected["value"].as_i64().unwrap().into())
+            );
+        }
+        let key = hash(&fixture["migration"]["contract"]["pubkey"]).0;
+        let trees = view
+            .trees(
+                hash(&rows[boundary(198, "micro", 49)]["hash"]),
+                Default::default(),
+            )
+            .unwrap();
+        let id = call_id(caller, &49.into(), key);
         assert_eq!(
             trees
                 .calls

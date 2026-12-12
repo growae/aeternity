@@ -43,3 +43,25 @@ async fn original_canonical_lima_migration_fate_writes_and_reopens_profile_1() {
     )
     .await;
 }
+
+#[tokio::test]
+async fn original_canonical_iris_ceres_carries_all_vm_versions_and_reopens_profile_0() {
+    canonical::replay_profile(
+        include_str!("fixtures/lima_iris_ceres_canonical.json"),
+        "2c5e573c474ce948eface0f96ef143874230dae7f69b8df8f6100a3e7eeb088a",
+        ae_protocol::Protocol::Ceres,
+        0,
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn original_canonical_iris_ceres_carries_all_vm_versions_and_reopens_profile_1() {
+    canonical::replay_profile(
+        include_str!("fixtures/lima_iris_ceres_canonical.json"),
+        "2c5e573c474ce948eface0f96ef143874230dae7f69b8df8f6100a3e7eeb088a",
+        ae_protocol::Protocol::Ceres,
+        1,
+    )
+    .await;
+}
