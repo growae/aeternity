@@ -10,6 +10,8 @@ use std::{fs, path::PathBuf};
 mod finalization;
 #[path = "native_parent/recovery.rs"]
 mod recovery;
+#[path = "native_parent/reorganization.rs"]
+mod reorganization;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Scenario {
@@ -17,6 +19,7 @@ enum Scenario {
     Accepted,
     Late,
     ParentRecovery,
+    ParentReorg,
 }
 
 struct Control {
@@ -315,6 +318,12 @@ fn live_native_ae_parent_reopen_preserves_pending_and_included_pins() {
     exercise(Scenario::ParentRecovery);
 }
 
+#[test]
+#[ignore = "requires the pinned original AE parent owners and bounded localhost coordinator"]
+fn live_native_ae_parent_reorganization_updates_pin_location_without_duplicate_children() {
+    exercise(Scenario::ParentReorg);
+}
+
 fn exercise(scenario: Scenario) {
     let root = PathBuf::from(std::env::var("AE_NATIVE_PARENT_CONTROL").unwrap());
     assert!(root.is_absolute() && root.is_dir());
@@ -328,7 +337,10 @@ fn exercise(scenario: Scenario) {
     assert_eq!(ready["network"], "parent_network");
     assert_eq!(ready["signer"], hex::encode(signer(99).public_key().0));
     assert_eq!(ready["top"]["status"], 200);
-    let parent_height = if matches!(scenario, Scenario::Accepted | Scenario::ParentRecovery) {
+    let parent_height = if matches!(
+        scenario,
+        Scenario::Accepted | Scenario::ParentRecovery | Scenario::ParentReorg
+    ) {
         8
     } else {
         23
@@ -420,8 +432,8 @@ fn exercise(scenario: Scenario) {
         eoe + 1 < proof_height,
         "fixture leaves a real restart boundary before proof"
     );
-    let accepted = control.command("include", post["hash"].as_str());
-    let actual_parent_height = accepted["included"]["top"]["height"].as_u64().unwrap();
+    let mut accepted = control.command("include", post["hash"].as_str());
+    let mut actual_parent_height = accepted["included"]["top"]["height"].as_u64().unwrap();
     assert!(actual_parent_height > 0);
     assert_eq!(
         accepted["included"]["lookup"]["body"]["block_height"],
@@ -473,6 +485,14 @@ fn exercise(scenario: Scenario) {
         Location::Pool
     );
     observations.push(observation(&node, "note-admitted"));
+    let parent_reorganization = if scenario == Scenario::ParentReorg {
+        let report = reorganization::exercise(&node, owner.live(), &mut control, &parent_hash);
+        accepted = report["reincluded"].clone();
+        actual_parent_height = accepted["included"]["top"]["height"].as_u64().unwrap();
+        report
+    } else {
+        Value::Null
+    };
     let weak = Arc::downgrade(&node.db);
     owner.join();
     node = node.reopen();
@@ -591,7 +611,7 @@ fn exercise(scenario: Scenario) {
         "proof_call":hex::encode(executed_call.serialize().unwrap()),
         "proof_return_type":"ok","observations":observations,
         "selected_tip":hex::encode(final_status.tip.unwrap().0),"posts":1,"reopens":2,
-        "parent_restarts":parent_restarts});
+        "parent_restarts":parent_restarts,"parent_reorganization":parent_reorganization});
     let result = if scenario == Scenario::Proof {
         result
     } else {

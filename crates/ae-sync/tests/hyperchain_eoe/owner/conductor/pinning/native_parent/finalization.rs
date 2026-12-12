@@ -42,7 +42,10 @@ pub(super) fn finish(
     custody: &[durable::Record],
     mut result: Value,
 ) -> Value {
-    let accepted = matches!(scenario, Scenario::Accepted | Scenario::ParentRecovery);
+    let accepted = matches!(
+        scenario,
+        Scenario::Accepted | Scenario::ParentRecovery | Scenario::ParentReorg
+    );
     let before = epoch_state(&node, 2, 14, 7);
     let pin = ae_hyperchain::pin::decode_parent(
         SignedTransaction::<Spend>::decode(
