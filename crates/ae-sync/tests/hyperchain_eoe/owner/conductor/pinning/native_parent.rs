@@ -6,6 +6,16 @@ use ae_types::Hash256;
 use serde_json::Value;
 use std::{fs, path::PathBuf};
 
+#[path = "native_parent/finalization.rs"]
+mod finalization;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Scenario {
+    Proof,
+    Accepted,
+    Late,
+}
+
 struct Control {
     root: PathBuf,
     sequence: u64,
@@ -281,6 +291,22 @@ fn proof_call(node: &Node, proof: &durable::Record, block: Hash256) -> ae_state:
 #[test]
 #[ignore = "requires the pinned original AE parent owners and bounded localhost coordinator"]
 fn live_native_ae_parent_inclusion_preserves_child_note_and_proof_across_reopen() {
+    exercise(Scenario::Proof);
+}
+
+#[test]
+#[ignore = "requires the pinned original AE parent owners and bounded localhost coordinator"]
+fn live_native_ae_parent_pin_credits_second_epoch_reward_and_survives_reopen() {
+    exercise(Scenario::Accepted);
+}
+
+#[test]
+#[ignore = "requires the pinned original AE parent owners and bounded localhost coordinator"]
+fn live_native_ae_parent_late_pin_carries_reward_into_next_epoch() {
+    exercise(Scenario::Late);
+}
+
+fn exercise(scenario: Scenario) {
     let root = PathBuf::from(std::env::var("AE_NATIVE_PARENT_CONTROL").unwrap());
     assert!(root.is_absolute() && root.is_dir());
     let deadline = Instant::now() + Duration::from_secs(80);
@@ -293,8 +319,12 @@ fn live_native_ae_parent_inclusion_preserves_child_note_and_proof_across_reopen(
     assert_eq!(ready["network"], "parent_network");
     assert_eq!(ready["signer"], hex::encode(signer(99).public_key().0));
     assert_eq!(ready["top"]["status"], 200);
-    // This height is checked against the actual original 23-key seed receipt.
-    assert_eq!(ready["top"]["body"]["height"], 23);
+    let parent_height = if scenario == Scenario::Accepted {
+        8
+    } else {
+        23
+    };
+    assert_eq!(ready["top"]["body"]["height"], parent_height);
     let port = ready["port"]
         .as_u64()
         .filter(|p| *p > 0 && *p <= 65535)
@@ -307,6 +337,9 @@ fn live_native_ae_parent_inclusion_preserves_child_note_and_proof_across_reopen(
     .unwrap();
     let mut node = Node::at_path(control.root.join("rust-child"), 1);
     let mut owner = start_live(&node, &endpoint);
+    if scenario != Scenario::Proof {
+        finalization::poll_top(owner.live());
+    }
     let mut drive = Drive {
         wall: 1000,
         clock: Instant::now(),
@@ -420,6 +453,9 @@ fn live_native_ae_parent_inclusion_preserves_child_note_and_proof_across_reopen(
     assert_eq!(records(&node), note);
     observations.push(observation(&node, "first-reopen"));
     owner = start_live(&node, &endpoint);
+    if scenario != Scenario::Proof {
+        finalization::poll_top(owner.live());
+    }
     assert_eq!(owner.live().pinning().unwrap().status().state, saved.state);
     drive.settle(&node, owner.live());
     let restored = control.command("snapshot", None);
@@ -454,7 +490,7 @@ fn live_native_ae_parent_inclusion_preserves_child_note_and_proof_across_reopen(
     assert!(!checkpoint(&node).state.enabled);
     observations.push(observation(&node, "note-included-proof-admitted"));
     // Admit the proof through the ordinary next micro candidate, then retire
-    // before its key/next epoch. No second pin is posted and no EOE success is claimed.
+    // before its key/next epoch. Finalization scenarios resume after reopen.
     owner.live().start_production().unwrap();
     loop {
         let (progress, completed) = drive.step(owner.live());
@@ -519,16 +555,27 @@ fn live_native_ae_parent_inclusion_preserves_child_note_and_proof_across_reopen(
     assert_eq!(final_parent["posts"], 1);
     assert_eq!(final_parent["posted"], pending["posted"]);
     assert_eq!(final_parent["snapshot"], restored["snapshot"]);
-    control.write(
-        "child-result.json",
-        &json!({"ok":true,"parent_transaction":parent_hash,
+    let result = json!({"ok":true,"parent_transaction":parent_hash,
         "parent_wire":hex::encode(raw),"parent_fee":fee.to_u64().unwrap().to_string(),
         "parent_inclusion_height":actual_parent_height,"first_eoe":eoe,"proof_height":proof_height,
         "note":hex::encode(&note[0].transaction),"proof":hex::encode(&proof.transaction),
         "note_block":hex::encode(note_block.0),"proof_block":hex::encode(proof_block.0),
         "proof_call":hex::encode(executed_call.serialize().unwrap()),
         "proof_return_type":"ok","observations":observations,
-        "selected_tip":hex::encode(final_status.tip.unwrap().0),"posts":1,"reopens":2}),
-    );
-    assert_eq!(control.command("shutdown", None)["posts"], 1);
+        "selected_tip":hex::encode(final_status.tip.unwrap().0),"posts":1,"reopens":2});
+    let result = if scenario == Scenario::Proof {
+        result
+    } else {
+        finalization::finish(
+            node,
+            &mut control,
+            &endpoint,
+            &mut drive,
+            scenario,
+            &both,
+            result,
+        )
+    };
+    control.write("child-result.json", &result);
+    assert_eq!(control.command("shutdown", None)["posts"], result["posts"]);
 }

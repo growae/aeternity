@@ -405,14 +405,8 @@ impl<O: MapOrder + Clone + Send + Sync + 'static> Conductor<O> {
         let (child, child_revision) = {
             let view = database.view().map_err(|e| Error::Importer(e.into()))?;
             let hash = view.status().tip.ok_or(Error::Configuration)?;
-            let block = view
-                .require_block(hash)
-                .map_err(|e| Error::Importer(e.into()))?;
             (
-                parent_cache::ChildTop {
-                    hash,
-                    height: block.header().common().height.into(),
-                },
+                super::targets::cache_top(&view, hash).map_err(|e| Error::Importer(e.into()))?,
                 view.status().revision,
             )
         };

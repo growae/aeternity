@@ -9,6 +9,32 @@ use ae_vm_fate::maps::MapOrder;
 use num_bigint::BigInt;
 use std::sync::{Arc, Weak};
 
+pub(crate) fn cache_top<S: repo::Read>(
+    view: &repo::View<S>,
+    tip: ae_types::Hash256,
+) -> Result<ae_hyperchain::parent_cache::ChildTop, repo::Error> {
+    use ae_codec::headers::Header;
+    let (hash, key) = match view.require_header(tip)? {
+        Header::Key(key) => (tip, key),
+        Header::Micro(micro) => {
+            let hash = ae_types::Hash256(micro.common.previous_key_hash);
+            let Header::Key(key) = view.require_header(hash)? else {
+                return Err(repo::Error::Corrupt("parent cache generation type"));
+            };
+            (hash, key)
+        }
+    };
+    if view.canonical_key(key.common.height)? != Some(hash) {
+        return Err(repo::Error::Corrupt("parent cache generation index"));
+    }
+    // Live delivery advances this cache on key blocks only. Reconstruct the
+    // same anchor on restart: an HC micro can precede the key at its height.
+    Ok(ae_hyperchain::parent_cache::ChildTop {
+        hash,
+        height: key.common.height.into(),
+    })
+}
+
 // A callback captures the then-current canonical chain. Retaining this provider
 // never pins the startup tip or keeps a retired selected-state owner alive.
 #[derive(Clone)]

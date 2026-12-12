@@ -47,13 +47,8 @@ impl CacheFactory {
                 .map_err(|e| Error::Importer(e.into()))?;
             let status = view.status();
             let hash = status.tip.ok_or(Error::Configuration)?;
-            let block = view
-                .require_block(hash)
+            let top = crate::chain::hyperchain::targets::cache_top(&view, hash)
                 .map_err(|e| Error::Importer(e.into()))?;
-            let top = parent_cache::ChildTop {
-                hash,
-                height: block.header().common().height.into(),
-            };
             let revision = status.revision;
             drop(view);
             let mailbox = cache::Mailbox::new(

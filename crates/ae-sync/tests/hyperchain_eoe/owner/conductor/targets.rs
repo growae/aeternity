@@ -44,6 +44,62 @@ fn cached(c: &Conductor<Otp26>, height: u64) -> bool {
     )
 }
 
+#[tokio::test]
+async fn micro_tip_rebuilds_the_key_anchor_on_cache_replacement_and_database_reopen() {
+    for index in [1, 3, 5] {
+        let mut node = Node::new(index);
+        let mut c = automatic(&node, false);
+        wait(|| cached(&c, 16));
+        let blocks = node.blocks();
+        let Block::Micro(micro) = &blocks[0] else {
+            panic!("initial micro before key one")
+        };
+        assert_eq!(micro.header.common.height, 1);
+        c.importer()
+            .import_block(blocks[0].encode().unwrap(), 1_000_000)
+            .unwrap()
+            .wait()
+            .await
+            .unwrap();
+        node.check(0);
+        let status = node.db.view().unwrap().status();
+        assert_eq!(node.db.view().unwrap().canonical_key(1).unwrap(), None);
+        let generation = ae_hyperchain::parent_cache::ChildTop {
+            hash: ae_types::Hash256(micro.header.common.previous_key_hash),
+            height: 0.into(),
+        };
+        let old = c.parent();
+        old.request_stop();
+        let end = Instant::now() + Duration::from_secs(10);
+        while c.status().consensus.cache_generation < 2 || !cached(&c, 16) {
+            assert!(Instant::now() < end, "{:?}", c.status());
+            c.step(1_000_000, Instant::now()).unwrap();
+            c.take_output();
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        assert!(old.is_closed());
+        assert!(!old.same_runtime(&c.parent()));
+        assert_eq!(c.parent().snapshot().cache.child_top(), &generation);
+        assert_eq!(node.db.view().unwrap().status(), status);
+        drop(shutdown(c));
+        let weak = Arc::downgrade(&node.db);
+        node = node.reopen();
+        assert!(weak.upgrade().is_none());
+        assert_eq!(node.db.view().unwrap().status(), status);
+        let c = automatic(&node, false);
+        wait(|| cached(&c, 16));
+        assert_eq!(c.parent().snapshot().cache.child_top(), &generation);
+        c.importer()
+            .import_block(blocks[1].encode().unwrap(), 1_000_000)
+            .unwrap()
+            .wait()
+            .await
+            .unwrap();
+        node.check(1);
+        drop(shutdown(c));
+    }
+}
+
 #[test]
 fn ordinary_startup_fetches_contract_targets_and_produces_across_epoch_changes() {
     for index in [1, 3, 5] {
