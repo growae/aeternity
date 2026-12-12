@@ -34,6 +34,8 @@ mod fork_presets;
 mod naming;
 #[path = "execution_profile.rs"]
 mod profile;
+#[path = "canonical_shared_maps.rs"]
+mod shared_maps;
 use ae_chain::{
     block::Block,
     publication::{Effect, Origin, Propagation},
@@ -575,6 +577,14 @@ pub async fn replay_naming(
     )
     .await;
 }
+pub async fn replay_shared_maps(fixtures: [(&str, &str); 2], profile_index: usize) {
+    replay_value(
+        shared_maps::fixture(fixtures),
+        Protocol::Ceres,
+        profile_index,
+    )
+    .await;
+}
 fn naming_fixture(base_text: &str, base_digest: &str, tail_text: &str, tail_digest: &str) -> J {
     assert_eq!(
         hex::encode(ae_crypto::blake2b_256(base_text.as_bytes()).0),
@@ -640,6 +650,7 @@ pub async fn replay_auction(fixtures: [(&str, &str); 3], profile_index: usize) {
 async fn replay_value(fixture: J, end: Protocol, profile_index: usize) {
     let has_naming = fixture.get("naming").is_some();
     let has_auction = fixture.get("auction").is_some();
+    let has_shared_maps = fixture.get("shared_map").is_some();
     let specification = if end >= Protocol::Lima {
         let profiles = fixture["fate_profiles"].as_array().unwrap();
         assert_eq!(profiles.len(), 2);
@@ -657,7 +668,9 @@ async fn replay_value(fixture: J, end: Protocol, profile_index: usize) {
             Protocol::Fortuna => 200,
             Protocol::Lima => 215,
             Protocol::Ceres =>
-                if has_auction {
+                if has_shared_maps {
+                    439
+                } else if has_auction {
                     2931
                 } else if has_naming {
                     266
@@ -797,6 +810,18 @@ async fn replay_value(fixture: J, end: Protocol, profile_index: usize) {
             let step = steps.iter().find(|s| s["label"] == label).unwrap();
             ends.push(rows.iter().position(|r| r["hash"] == step["hash"]).unwrap());
         }
+    }
+    if has_shared_maps {
+        ends.push(boundary(199, "key", 49));
+        for nonce in 50..=54 {
+            ends.push(boundary(200, "micro", nonce));
+        }
+        ends.extend([
+            boundary(201, "key", 54),
+            boundary(202, "micro", 55),
+            boundary(380, "key", 55),
+            boundary(381, "key", 55),
+        ]);
     }
     ends.push(rows.len() - 1);
     let mut start = 1;
@@ -1045,6 +1070,9 @@ async fn replay_value(fixture: J, end: Protocol, profile_index: usize) {
     }
     if has_auction {
         auctions::verify(db, &fixture);
+    }
+    if has_shared_maps {
+        shared_maps::verify(db, &fixture);
     }
     let before = &rows[boundary(181, "micro", 4)];
     let after = &rows[boundary(182, "key", 4)];

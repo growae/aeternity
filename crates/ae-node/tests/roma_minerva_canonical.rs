@@ -133,3 +133,39 @@ async fn original_canonical_ceres_auction_refunds_expiry_and_reopens_profile_1()
     )
     .await;
 }
+
+#[tokio::test]
+async fn original_canonical_ceres_shared_maps_settle_and_reopen_profile_0() {
+    canonical::replay_shared_maps(
+        [
+            (
+                include_str!("fixtures/lima_iris_ceres_canonical.json"),
+                "2c5e573c474ce948eface0f96ef143874230dae7f69b8df8f6100a3e7eeb088a",
+            ),
+            (
+                include_str!("fixtures/ceres_shared_maps_canonical_tail.json"),
+                "54202a1ef3cb25b94782847e1c6a020bc6cfeb7a2a2787b16f6cc7ae575114cf",
+            ),
+        ],
+        0,
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn original_canonical_ceres_shared_maps_settle_and_reopen_profile_1() {
+    canonical::replay_shared_maps(
+        [
+            (
+                include_str!("fixtures/lima_iris_ceres_canonical.json"),
+                "2c5e573c474ce948eface0f96ef143874230dae7f69b8df8f6100a3e7eeb088a",
+            ),
+            (
+                include_str!("fixtures/ceres_shared_maps_canonical_tail.json"),
+                "54202a1ef3cb25b94782847e1c6a020bc6cfeb7a2a2787b16f6cc7ae575114cf",
+            ),
+        ],
+        1,
+    )
+    .await;
+}
