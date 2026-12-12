@@ -30,6 +30,8 @@ use std::{
 mod auctions;
 #[path = "fork_presets.rs"]
 mod fork_presets;
+#[path = "canonical_ga_forks.rs"]
+mod ga_forks;
 #[path = "canonical_ga.rs"]
 mod generalized;
 #[path = "canonical_names.rs"]
@@ -432,10 +434,11 @@ fn refused(db: &ae_storage::Database, execution: &transactions::owned::Owned, ne
         .unwrap();
     snapshot(&trees, &negative["unchanged_state"]);
     let signed = SignedTransaction::<Transaction>::decode(&bytes(&negative["signed"])).unwrap();
-    assert_eq!(
-        signed.transaction().leaf().nonce(),
-        &number(&negative["nonce_before_and_after"]).add(&1.into())
-    );
+    let leaf_nonce = negative
+        .get("leaf_nonce")
+        .map(number)
+        .unwrap_or_else(|| number(&negative["nonce_before_and_after"]).add(&1.into()));
+    assert_eq!(signed.transaction().leaf().nonce(), &leaf_nonce);
     let previous = view.require_block(tip).unwrap();
     let (key_hash, timestamp) = match &previous {
         Block::Key(header) => (tip.0, header.time),
@@ -596,6 +599,9 @@ pub async fn replay_generalized(fixtures: [(&str, &str); 3], profile_index: usiz
     )
     .await;
 }
+pub async fn replay_ga_forks(fixtures: [(&str, &str); 2], profile_index: usize) {
+    replay_value(ga_forks::fixture(fixtures), Protocol::Ceres, profile_index).await;
+}
 fn naming_fixture(base_text: &str, base_digest: &str, tail_text: &str, tail_digest: &str) -> J {
     assert_eq!(
         hex::encode(ae_crypto::blake2b_256(base_text.as_bytes()).0),
@@ -663,6 +669,7 @@ async fn replay_value(fixture: J, end: Protocol, profile_index: usize) {
     let has_auction = fixture.get("auction").is_some();
     let has_shared_maps = fixture.get("shared_map").is_some();
     let has_generalized = fixture.get("generalized").is_some();
+    let has_ga_forks = fixture.get("ga_forks").is_some();
     let specification = if end >= Protocol::Lima {
         let profiles = fixture["fate_profiles"].as_array().unwrap();
         assert_eq!(profiles.len(), 2);
@@ -680,7 +687,9 @@ async fn replay_value(fixture: J, end: Protocol, profile_index: usize) {
             Protocol::Fortuna => 200,
             Protocol::Lima => 215,
             Protocol::Ceres =>
-                if has_generalized {
+                if has_ga_forks {
+                    417
+                } else if has_generalized {
                     632
                 } else if has_shared_maps {
                     439
@@ -751,12 +760,16 @@ async fn replay_value(fixture: J, end: Protocol, profile_index: usize) {
         assert_eq!(
             extra.len(),
             match end {
-                Protocol::Ceres => 11,
+                Protocol::Ceres if !has_ga_forks => 11,
+                Protocol::Ceres => 6,
                 Protocol::Lima => 6,
                 _ => 2,
             }
         );
         negatives.extend(extra);
+    }
+    if has_ga_forks {
+        negatives.push(&fixture["ga_forks"]["refusal"]);
     }
     if has_naming {
         let extra = fixture["name_negatives"].as_array().unwrap();
@@ -785,12 +798,16 @@ async fn replay_value(fixture: J, end: Protocol, profile_index: usize) {
     if end == Protocol::Ceres {
         assert_eq!(fixture["iris_height"], 193);
         assert_eq!(fixture["ceres_height"], 197);
-        ends.extend([
-            boundary(192, "micro", 25),
-            boundary(193, "micro", 32),
-            boundary(196, "micro", 36),
-            boundary(197, "micro", 44),
-        ]);
+        if has_ga_forks {
+            ends.extend(ga_forks::boundaries(&fixture));
+        } else {
+            ends.extend([
+                boundary(192, "micro", 25),
+                boundary(193, "micro", 32),
+                boundary(196, "micro", 36),
+                boundary(197, "micro", 44),
+            ]);
+        }
     }
     if has_naming {
         ends.push(boundary(199, "key", 49));
@@ -849,6 +866,10 @@ async fn replay_value(fixture: J, end: Protocol, profile_index: usize) {
         ends.extend([boundary(564, "key", 57), boundary(565, "key", 57)]);
     }
     ends.push(rows.len() - 1);
+    ends.dedup();
+    if has_ga_forks {
+        assert_eq!(ends.len(), 34);
+    }
     let mut start = 1;
     let mut status = None;
     let mut identity = None;
@@ -1055,7 +1076,7 @@ async fn replay_value(fixture: J, end: Protocol, profile_index: usize) {
             bytes(&fixture["migration_return"])
         );
     }
-    if end == Protocol::Ceres {
+    if end == Protocol::Ceres && !has_ga_forks {
         let view = db.view().unwrap();
         let caller = hash(&fixture["owner"]).0;
         let values = fixture["carried_fate_values"].as_array().unwrap();
@@ -1101,6 +1122,9 @@ async fn replay_value(fixture: J, end: Protocol, profile_index: usize) {
     }
     if has_generalized {
         generalized::verify(db, &fixture);
+    }
+    if has_ga_forks {
+        ga_forks::verify(db, &fixture);
     }
     let before = &rows[boundary(181, "micro", 4)];
     let after = &rows[boundary(182, "key", 4)];

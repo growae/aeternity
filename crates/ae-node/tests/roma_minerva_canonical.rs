@@ -213,3 +213,39 @@ async fn original_canonical_ceres_ga_sponsor_receipts_fees_and_reopens_profile_1
     )
     .await;
 }
+
+#[tokio::test]
+async fn original_canonical_ga_fate_crosses_iris_ceres_and_reopens_profile_0() {
+    canonical::replay_ga_forks(
+        [
+            (
+                include_str!("fixtures/fortuna_lima_canonical.json"),
+                "0f05d91317110163a0ff56439f8f75a75b3180597840f0a04db2dc7af8266204",
+            ),
+            (
+                include_str!("fixtures/ga_fate_forks_canonical_tail.json"),
+                "fff50820d7a1361d05f68681601bf989a6d42af7310f72e84076441bfe3ebde1",
+            ),
+        ],
+        0,
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn original_canonical_ga_fate_crosses_iris_ceres_and_reopens_profile_1() {
+    canonical::replay_ga_forks(
+        [
+            (
+                include_str!("fixtures/fortuna_lima_canonical.json"),
+                "0f05d91317110163a0ff56439f8f75a75b3180597840f0a04db2dc7af8266204",
+            ),
+            (
+                include_str!("fixtures/ga_fate_forks_canonical_tail.json"),
+                "fff50820d7a1361d05f68681601bf989a6d42af7310f72e84076441bfe3ebde1",
+            ),
+        ],
+        1,
+    )
+    .await;
+}
