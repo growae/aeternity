@@ -601,6 +601,8 @@ mod channel_websocket;
 mod configuration_cache;
 #[path = "application/configuration_updates.rs"]
 mod configuration_updates;
+#[path = "application/cors_reload.rs"]
+mod cors_reload;
 #[path = "application/http_cache.rs"]
 mod http_cache;
 #[path = "application/http_specification.rs"]
