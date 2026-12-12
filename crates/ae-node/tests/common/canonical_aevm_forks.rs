@@ -26,6 +26,8 @@ use std::{
     },
     time::Duration,
 };
+#[path = "canonical_auctions.rs"]
+mod auctions;
 #[path = "fork_presets.rs"]
 mod fork_presets;
 #[path = "canonical_names.rs"]
@@ -429,29 +431,31 @@ fn refused(db: &ae_storage::Database, execution: &transactions::owned::Owned, ne
         signed.transaction().leaf().nonce(),
         &number(&negative["nonce_before_and_after"]).add(&1.into())
     );
-    let Block::Micro(previous) = view.require_block(tip).unwrap() else {
-        panic!("micro before direct refused transaction")
+    let previous = view.require_block(tip).unwrap();
+    let (key_hash, timestamp) = match &previous {
+        Block::Key(header) => (tip.0, header.time),
+        Block::Micro(micro) => (micro.header.common.previous_key_hash, micro.header.time),
     };
-    let ae_codec::headers::Header::Key(key) = view
-        .require_header(Hash256(previous.header.common.previous_key_hash))
-        .unwrap()
+    let header = previous.header();
+    let common = header.common();
+    let ae_codec::headers::Header::Key(key) = view.require_header(Hash256(key_hash)).unwrap()
     else {
         panic!("selected key")
     };
     execution.with_config(|base| {
         let mut vm = base.aevm.unwrap().clone();
-        vm.environment.key_hash = previous.header.common.previous_key_hash;
+        vm.environment.key_hash = key_hash;
         vm.environment.beneficiary = AccountPublicKey(key.beneficiary);
         vm.environment.difficulty =
             BigInt::from_bytes_be(Sign::Plus, &ae_consensus::on_demand::TAG.to_be_bytes());
-        vm.environment.timestamp_ms = (previous.header.time + 3000).into();
+        vm.environment.timestamp_ms = (timestamp + 3000).into();
         let config = transactions::Config {
             aevm: Some(&vm),
             ..*base
         };
         let context = ae_execution::Context::transaction(
-            previous.header.common.height,
-            Protocol::try_from(previous.header.common.version).unwrap(),
+            common.height,
+            Protocol::try_from(common.version).unwrap(),
         );
         let error =
             transactions::execute_signed(&signed, &mut trees, &context, &config).unwrap_err();
@@ -564,6 +568,14 @@ pub async fn replay_naming(
     tail_digest: &str,
     profile_index: usize,
 ) {
+    replay_value(
+        naming_fixture(base_text, base_digest, tail_text, tail_digest),
+        Protocol::Ceres,
+        profile_index,
+    )
+    .await;
+}
+fn naming_fixture(base_text: &str, base_digest: &str, tail_text: &str, tail_digest: &str) -> J {
     assert_eq!(
         hex::encode(ae_crypto::blake2b_256(base_text.as_bytes()).0),
         base_digest
@@ -591,10 +603,43 @@ pub async fn replay_naming(
     ] {
         fixture[name] = metadata.get(name).unwrap().clone();
     }
+    fixture
+}
+pub async fn replay_auction(fixtures: [(&str, &str); 3], profile_index: usize) {
+    let [
+        (base_text, base_digest),
+        (name_text, name_digest),
+        (auction_text, auction_digest),
+    ] = fixtures;
+    let mut fixture = naming_fixture(base_text, base_digest, name_text, name_digest);
+    assert_eq!(
+        hex::encode(ae_crypto::blake2b_256(auction_text.as_bytes()).0),
+        auction_digest
+    );
+    let tail: J = serde_json::from_str(auction_text).unwrap();
+    assert_eq!(tail["schema"], 1);
+    assert_eq!(tail["ancestor_digest"], base_digest);
+    assert_eq!(tail["base_digest"], name_digest);
+    let rows = fixture["blocks"].as_array_mut().unwrap();
+    assert_eq!(rows.len(), 266);
+    assert_eq!(tail["base_last_hash"], rows.last().unwrap()["hash"]);
+    assert_eq!(tail["blocks"].as_array().unwrap().len(), 2665);
+    rows.extend(tail["blocks"].as_array().unwrap().iter().cloned());
+    let metadata = tail["metadata"].as_object().unwrap();
+    assert_eq!(metadata.len(), 4);
+    for name in [
+        "closing_height",
+        "auction",
+        "auction_negatives",
+        "fate_profiles",
+    ] {
+        fixture[name] = metadata.get(name).unwrap().clone();
+    }
     replay_value(fixture, Protocol::Ceres, profile_index).await;
 }
 async fn replay_value(fixture: J, end: Protocol, profile_index: usize) {
     let has_naming = fixture.get("naming").is_some();
+    let has_auction = fixture.get("auction").is_some();
     let specification = if end >= Protocol::Lima {
         let profiles = fixture["fate_profiles"].as_array().unwrap();
         assert_eq!(profiles.len(), 2);
@@ -612,7 +657,9 @@ async fn replay_value(fixture: J, end: Protocol, profile_index: usize) {
             Protocol::Fortuna => 200,
             Protocol::Lima => 215,
             Protocol::Ceres =>
-                if has_naming {
+                if has_auction {
+                    2931
+                } else if has_naming {
                     266
                 } else {
                     249
@@ -689,6 +736,11 @@ async fn replay_value(fixture: J, end: Protocol, profile_index: usize) {
         assert_eq!(extra.len(), 2);
         negatives.extend(extra);
     }
+    if has_auction {
+        let extra = fixture["auction_negatives"].as_array().unwrap();
+        assert_eq!(extra.len(), 3);
+        negatives.extend(extra);
+    }
     let boundary = |height: u64, kind: &str, nonce: u64| {
         rows.iter()
             .position(|r| {
@@ -723,6 +775,24 @@ async fn replay_value(fixture: J, end: Protocol, profile_index: usize) {
             "transfer",
             "new_owner_update",
             "revoke",
+        ] {
+            let step = steps.iter().find(|s| s["label"] == label).unwrap();
+            ends.push(rows.iter().position(|r| r["hash"] == step["hash"]).unwrap());
+        }
+    }
+    if has_auction {
+        ends.push(boundary(203, "key", 60));
+        let steps = fixture["auction"]["steps"].as_array().unwrap();
+        for label in [
+            "early_bid",
+            "late_bid",
+            "before_settle",
+            "settled",
+            "named_call",
+            "expired",
+            "old_deleted",
+            "protected",
+            "deleted",
         ] {
             let step = steps.iter().find(|s| s["label"] == label).unwrap();
             ends.push(rows.iter().position(|r| r["hash"] == step["hash"]).unwrap());
@@ -972,6 +1042,9 @@ async fn replay_value(fixture: J, end: Protocol, profile_index: usize) {
     }
     if has_naming {
         naming::verify(db, &fixture);
+    }
+    if has_auction {
+        auctions::verify(db, &fixture);
     }
     let before = &rows[boundary(181, "micro", 4)];
     let after = &rows[boundary(182, "key", 4)];

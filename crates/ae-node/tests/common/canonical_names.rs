@@ -63,7 +63,13 @@ pub(super) fn verify(db: &ae_storage::Database, fixture: &J) {
             );
         }
     }
-    let last = rows.last().unwrap();
+    let last = if fixture.get("auction").is_some() {
+        rows.iter()
+            .find(|r| r["height"] == 203 && r["kind"] == "key")
+            .unwrap()
+    } else {
+        rows.last().unwrap()
+    };
     let trees = view.trees(hash(&last["hash"]), Default::default()).unwrap();
     let name = trees.names.name(name_hash).unwrap().unwrap();
     assert_eq!(
