@@ -10,6 +10,8 @@ use std::{fs, path::PathBuf};
 mod finalization;
 #[path = "native_parent/history.rs"]
 mod history;
+#[path = "native_parent/process_recovery.rs"]
+mod process_recovery;
 #[path = "native_parent/recovery.rs"]
 mod recovery;
 #[path = "native_parent/reorganization.rs"]
@@ -25,6 +27,7 @@ enum Scenario {
     ParentRecovery,
     ParentReorg,
     SecondPin,
+    ProcessRecovery,
 }
 
 struct Control {
@@ -335,6 +338,12 @@ fn live_native_ae_parent_second_pin_pays_next_epoch_and_preserves_staking_reward
     exercise(Scenario::SecondPin);
 }
 
+#[test]
+#[ignore = "requires the pinned original AE parent owners and bounded localhost coordinator"]
+fn live_native_ae_parent_process_restart_preserves_pin_custody_and_reward() {
+    process_recovery::exercise();
+}
+
 fn exercise(scenario: Scenario) {
     let root = PathBuf::from(std::env::var("AE_NATIVE_PARENT_CONTROL").unwrap());
     assert!(root.is_absolute() && root.is_dir());
@@ -350,7 +359,11 @@ fn exercise(scenario: Scenario) {
     assert_eq!(ready["top"]["status"], 200);
     let parent_height = if matches!(
         scenario,
-        Scenario::Accepted | Scenario::ParentRecovery | Scenario::ParentReorg | Scenario::SecondPin
+        Scenario::Accepted
+            | Scenario::ParentRecovery
+            | Scenario::ParentReorg
+            | Scenario::SecondPin
+            | Scenario::ProcessRecovery
     ) {
         8
     } else {
@@ -623,6 +636,10 @@ fn exercise(scenario: Scenario) {
         "proof_return_type":"ok","observations":observations,
         "selected_tip":hex::encode(final_status.tip.unwrap().0),"posts":1,"reopens":2,
         "parent_restarts":parent_restarts,"parent_reorganization":parent_reorganization});
+    if scenario == Scenario::ProcessRecovery {
+        process_recovery::save(node, &control, &drive, result);
+        return;
+    }
     let result = if scenario == Scenario::Proof {
         let mut result = result;
         result["history"] = history::write(&node, &control);

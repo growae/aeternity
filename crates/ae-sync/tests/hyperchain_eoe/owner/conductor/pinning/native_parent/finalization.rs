@@ -44,7 +44,11 @@ pub(super) fn finish(
 ) -> Value {
     let accepted = matches!(
         scenario,
-        Scenario::Accepted | Scenario::ParentRecovery | Scenario::ParentReorg | Scenario::SecondPin
+        Scenario::Accepted
+            | Scenario::ParentRecovery
+            | Scenario::ParentReorg
+            | Scenario::SecondPin
+            | Scenario::ProcessRecovery
     );
     let before = epoch_state(&node, 2, 14, 7);
     let pin = ae_hyperchain::pin::decode_parent(

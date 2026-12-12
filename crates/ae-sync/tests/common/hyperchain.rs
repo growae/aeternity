@@ -345,6 +345,20 @@ impl Node {
             temporary,
         }
     }
+    pub fn close_for_process_restart(self) -> std::path::PathBuf {
+        let Self {
+            db,
+            config,
+            mut temporary,
+            ..
+        } = self;
+        let weak = Arc::downgrade(&db);
+        drop(config);
+        drop(db);
+        assert!(weak.upgrade().is_none());
+        // Transfer cleanup responsibility to the controller and next worker.
+        std::mem::take(&mut temporary.0)
+    }
     pub fn blocks(&self) -> Vec<Block> {
         self.corpus["rows"][self.index]["rows"]
             .as_array()
