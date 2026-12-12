@@ -8,6 +8,8 @@ use std::{fs, path::PathBuf};
 
 #[path = "native_parent/finalization.rs"]
 mod finalization;
+#[path = "native_parent/history.rs"]
+mod history;
 #[path = "native_parent/recovery.rs"]
 mod recovery;
 #[path = "native_parent/reorganization.rs"]
@@ -613,6 +615,8 @@ fn exercise(scenario: Scenario) {
         "selected_tip":hex::encode(final_status.tip.unwrap().0),"posts":1,"reopens":2,
         "parent_restarts":parent_restarts,"parent_reorganization":parent_reorganization});
     let result = if scenario == Scenario::Proof {
+        let mut result = result;
+        result["history"] = history::write(&node, &control);
         result
     } else {
         finalization::finish(

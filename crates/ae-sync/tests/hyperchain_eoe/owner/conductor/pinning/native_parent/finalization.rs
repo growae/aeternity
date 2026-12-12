@@ -208,6 +208,7 @@ pub(super) fn finish(
     let last = node.db.view().unwrap().status();
     let weak = Arc::downgrade(&node.db);
     owner.join();
+    result["history"] = history::write(&node, control);
     drop(node);
     assert!(weak.upgrade().is_none());
     result["observations"]
