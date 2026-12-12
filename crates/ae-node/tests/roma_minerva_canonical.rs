@@ -21,3 +21,25 @@ async fn original_canonical_fortuna_carries_aevm_versions_allocations_and_joined
     )
     .await;
 }
+
+#[tokio::test]
+async fn original_canonical_lima_migration_fate_writes_and_reopens_profile_0() {
+    canonical::replay_profile(
+        include_str!("fixtures/fortuna_lima_canonical.json"),
+        "0f05d91317110163a0ff56439f8f75a75b3180597840f0a04db2dc7af8266204",
+        ae_protocol::Protocol::Lima,
+        0,
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn original_canonical_lima_migration_fate_writes_and_reopens_profile_1() {
+    canonical::replay_profile(
+        include_str!("fixtures/fortuna_lima_canonical.json"),
+        "0f05d91317110163a0ff56439f8f75a75b3180597840f0a04db2dc7af8266204",
+        ae_protocol::Protocol::Lima,
+        1,
+    )
+    .await;
+}

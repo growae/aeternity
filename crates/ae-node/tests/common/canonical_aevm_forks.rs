@@ -197,36 +197,38 @@ fn receipts<S: NodeReader>(trees: &Trees<S, S>, row: &J) {
                 assert_eq!(actual, &word);
             }
         }
-        let (loaded, code) = trees
-            .contracts
-            .lookup_with_code(contract, Default::default())
-            .unwrap()
-            .unwrap();
-        let expected = &expected["contract"];
-        assert_eq!(
-            loaded.contract.serialize().unwrap(),
-            bytes(&expected["encoded"])
-        );
-        assert_eq!(code, bytes(&expected["code"]));
-        assert_eq!(
-            u64::from(loaded.contract.version.vm),
-            expected["vm_version"].as_u64().unwrap()
-        );
-        assert_eq!(
-            u64::from(loaded.contract.version.abi),
-            expected["abi_version"].as_u64().unwrap()
-        );
-        assert_eq!(
-            loaded
-                .store
-                .unwrap()
-                .contents()
-                .unwrap()
-                .into_iter()
-                .collect::<Vec<_>>(),
-            pairs(&expected["store"])
-        );
+        verify_contract(trees, contract, &expected["contract"]);
     }
+}
+fn verify_contract<S: NodeReader>(trees: &Trees<S, S>, contract: [u8; 32], expected: &J) {
+    let (loaded, code) = trees
+        .contracts
+        .lookup_with_code(contract, Default::default())
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        loaded.contract.serialize().unwrap(),
+        bytes(&expected["encoded"])
+    );
+    assert_eq!(code, bytes(&expected["code"]));
+    assert_eq!(
+        u64::from(loaded.contract.version.vm),
+        expected["vm_version"].as_u64().unwrap()
+    );
+    assert_eq!(
+        u64::from(loaded.contract.version.abi),
+        expected["abi_version"].as_u64().unwrap()
+    );
+    assert_eq!(
+        loaded
+            .store
+            .unwrap()
+            .contents()
+            .unwrap()
+            .into_iter()
+            .collect::<Vec<_>>(),
+        pairs(&expected["store"])
+    );
 }
 
 fn snapshot<S: NodeReader>(trees: &Trees<S, S>, expected: &J) {
@@ -284,7 +286,11 @@ fn verify(db: &ae_storage::Database, row: &J) {
         }
     }
 }
-fn prepared(lab: &Lab, end: Protocol) -> (node::Prepared, node::Settings) {
+fn prepared(
+    lab: &Lab,
+    end: Protocol,
+    specification: &Specification,
+) -> (node::Prepared, node::Settings) {
     let mut config = json!({
         "fork_management":{"network_id":"ae_rust_minerva"},
         "system":{"offline_mode":true},
@@ -293,8 +299,11 @@ fn prepared(lab: &Lab, end: Protocol) -> (node::Prepared, node::Settings) {
         "chain":{"persist":true,"hard_forks":{"1":0,"2":181},
                  "consensus":{"0":{"type":"on_demand"}}}
     });
-    if end == Protocol::Fortuna {
+    if end >= Protocol::Fortuna {
         config["chain"]["hard_forks"]["3"] = json!(185);
+    }
+    if end == Protocol::Lima {
+        config["chain"]["hard_forks"]["4"] = json!(189);
     }
     let config = Configuration::from_value(config).unwrap();
     let context = Context::new(Directories {
@@ -309,7 +318,7 @@ fn prepared(lab: &Lab, end: Protocol) -> (node::Prepared, node::Settings) {
         None,
         &lab.0,
         &empty(),
-        &Specification::from_value(&profile::default_value()).unwrap(),
+        specification,
         Default::default(),
         &6_000_000.into(),
         Default::default(),
@@ -319,9 +328,14 @@ fn prepared(lab: &Lab, end: Protocol) -> (node::Prepared, node::Settings) {
     assert!(prepared.custom_forks().is_empty());
     assert_eq!(
         prepared.preset_forks().len(),
-        if end == Protocol::Fortuna { 2 } else { 1 }
+        match end {
+            Protocol::Minerva => 1,
+            Protocol::Fortuna => 2,
+            Protocol::Lima => 3,
+            _ => unreachable!(),
+        }
     );
-    if end == Protocol::Fortuna {
+    if end >= Protocol::Fortuna {
         assert_eq!(
             prepared.preset_forks()[&Protocol::Fortuna]
                 .allocations
@@ -337,6 +351,14 @@ fn prepared(lab: &Lab, end: Protocol) -> (node::Prepared, node::Settings) {
             .len(),
         325
     );
+    if end == Protocol::Lima {
+        let lima = &prepared.preset_forks()[&Protocol::Lima];
+        assert_eq!(lima.allocations.accounts.len(), 702);
+        assert_eq!(lima.allocations.extra.len(), 1);
+        assert_eq!(lima.contracts.len(), 1);
+        assert_eq!(lima.contracts[0].version.vm, 5);
+        assert_eq!(lima.contracts[0].version.abi, 3);
+    }
     let open = prepared.open("chain", Default::default()).unwrap();
     assert_eq!(open.chain().settings().reward_delay(), 180);
     let prepared = node::Prepared::new(open, Default::default()).unwrap();
@@ -482,14 +504,37 @@ async fn import(handle: &node::Handle, db: &ae_storage::Database, row: &J) -> re
     event.change().clone()
 }
 pub async fn replay(fixture_text: &str, digest: &str, end: Protocol) {
-    assert!(matches!(end, Protocol::Minerva | Protocol::Fortuna));
+    replay_profile(fixture_text, digest, end, 0).await;
+}
+pub async fn replay_profile(fixture_text: &str, digest: &str, end: Protocol, profile_index: usize) {
+    assert!(matches!(
+        end,
+        Protocol::Minerva | Protocol::Fortuna | Protocol::Lima
+    ));
     assert_eq!(
         hex::encode(ae_crypto::blake2b_256(fixture_text.as_bytes()).0),
         digest
     );
     let fixture: J = serde_json::from_str(fixture_text).unwrap();
+    let specification = if end == Protocol::Lima {
+        let profiles = fixture["fate_profiles"].as_array().unwrap();
+        assert_eq!(profiles.len(), 2);
+        assert_ne!(profiles[0], profiles[1]);
+        profile::specification(&profiles[profile_index])
+    } else {
+        assert_eq!(profile_index, 0);
+        Specification::from_value(&profile::default_value()).unwrap()
+    };
     let rows = fixture["blocks"].as_array().unwrap();
-    assert_eq!(rows.len(), if end == Protocol::Fortuna { 200 } else { 190 });
+    assert_eq!(
+        rows.len(),
+        match end {
+            Protocol::Minerva => 190,
+            Protocol::Fortuna => 200,
+            Protocol::Lima => 215,
+            _ => unreachable!(),
+        }
+    );
     assert_eq!(fixture["assets"]["count"], 325);
     let lab = Lab::new();
     fork_presets::write(&lab.0.join("data"), b"ae_rust_minerva");
@@ -503,7 +548,7 @@ pub async fn replay(fixture_text: &str, digest: &str, end: Protocol) {
         fixture["assets"]["minerva_sha256"]
     );
     lab.write("data/aecore/.minerva/accounts_test.json", allocations);
-    if end == Protocol::Fortuna {
+    if end >= Protocol::Fortuna {
         assert_eq!(fixture["fortuna_height"], 185);
         assert_eq!(fixture["assets"]["fortuna_count"], 304);
         let allocations = include_bytes!("../../../ae-chain/data/mainnet_fortuna_accounts.json");
@@ -513,10 +558,38 @@ pub async fn replay(fixture_text: &str, digest: &str, end: Protocol) {
         );
         lab.write("data/aecore/.fortuna/accounts_test.json", allocations);
     }
+    if end == Protocol::Lima {
+        assert_eq!(fixture["lima_height"], 189);
+        for (name, contents, count) in [
+            (
+                "accounts",
+                include_bytes!("../../../ae-chain/data/mainnet_lima_accounts.json").as_slice(),
+                702,
+            ),
+            (
+                "extra_accounts",
+                include_bytes!("../../../ae-chain/data/mainnet_lima_extra_accounts.json")
+                    .as_slice(),
+                1,
+            ),
+            (
+                "contracts",
+                include_bytes!("../../../ae-chain/data/mainnet_lima_contracts.json").as_slice(),
+                1,
+            ),
+        ] {
+            assert_eq!(fixture["assets"]["lima"][name]["count"], count);
+            assert_eq!(
+                fixture["assets"]["lima"][name]["sha256"],
+                hex::encode(ae_crypto::sha256(contents).0)
+            );
+            lab.write(&format!("data/aecore/.lima/{name}_test.json"), contents);
+        }
+    }
     let mut negatives = vec![&fixture["negative"]];
-    if end == Protocol::Fortuna {
+    if end >= Protocol::Fortuna {
         let extra = fixture["additional_negatives"].as_array().unwrap();
-        assert_eq!(extra.len(), 2);
+        assert_eq!(extra.len(), if end == Protocol::Lima { 6 } else { 2 });
         negatives.extend(extra);
     }
     let boundary = |height: u64, kind: &str, nonce: u64| {
@@ -527,8 +600,11 @@ pub async fn replay(fixture_text: &str, digest: &str, end: Protocol) {
             .unwrap()
     };
     let mut ends = vec![boundary(180, "micro", 2), boundary(181, "micro", 4)];
-    if end == Protocol::Fortuna {
+    if end >= Protocol::Fortuna {
         ends.extend([boundary(184, "micro", 6), boundary(185, "micro", 10)]);
+    }
+    if end == Protocol::Lima {
+        ends.extend([boundary(188, "micro", 13), boundary(189, "micro", 19)]);
     }
     ends.push(rows.len() - 1);
     let mut start = 1;
@@ -538,7 +614,7 @@ pub async fn replay(fixture_text: &str, digest: &str, end: Protocol) {
     let mut rejections_checked = 0;
     let mut old_events: Option<(ae_storage::events::Reader, ae_storage::events::Cursor)> = None;
     for phase_end in ends {
-        let (prepared, settings) = prepared(&lab, end);
+        let (prepared, settings) = prepared(&lab, end, &specification);
         let db = prepared.configured().chain().database().clone();
         let weak = Arc::downgrade(&db);
         let execution = prepared.configured().execution().execution().clone();
@@ -623,7 +699,7 @@ pub async fn replay(fixture_text: &str, digest: &str, end: Protocol) {
         start = phase_end + 1;
     }
     assert_eq!(rejections_checked, negatives.len());
-    let (final_open, _) = prepared(&lab, end);
+    let (final_open, _) = prepared(&lab, end, &specification);
     let db = final_open.configured().chain().database();
     assert_eq!(db.view().unwrap().status(), status.unwrap());
     assert_eq!(db.events().info().records, 0);
@@ -634,7 +710,7 @@ pub async fn replay(fixture_text: &str, digest: &str, end: Protocol) {
         assert_eq!(db.view().unwrap().event(revision).unwrap(), Some(change));
     }
     assert!(db.pool_view().unwrap().members(32).unwrap().is_empty());
-    if end == Protocol::Fortuna {
+    if end >= Protocol::Fortuna {
         let account = AccountPublicKey(hash(&fixture["assets"]["fortuna_recipient"]).0);
         let balance = |row: &J| {
             db.view()
@@ -655,9 +731,81 @@ pub async fn replay(fixture_text: &str, digest: &str, end: Protocol) {
             before.add(&number(&fixture["assets"]["fortuna_allocation"]))
         );
         assert_eq!(
-            balance(rows.last().unwrap()),
+            balance(if end == Protocol::Lima {
+                &rows[boundary(187, "key", 12)]
+            } else {
+                rows.last().unwrap()
+            }),
             after,
             "Fortuna allocation applies once"
+        );
+    }
+    if end == Protocol::Lima {
+        let view = db.view().unwrap();
+        let migrated = &fixture["migration"];
+        let key = hash(&migrated["contract"]["pubkey"]).0;
+        let lock = AccountPublicKey(hash(&migrated["owner"]["public"]).0);
+        let before = view
+            .trees(
+                hash(&rows[boundary(188, "micro", 13)]["hash"]),
+                Default::default(),
+            )
+            .unwrap();
+        assert_eq!(
+            before
+                .accounts
+                .lookup(lock)
+                .unwrap()
+                .map(|a| a.balance().clone())
+                .unwrap_or_else(|| 0.into()),
+            number(&migrated["owner_balance_before"])
+        );
+        for row in [&rows[boundary(189, "key", 13)], rows.last().unwrap()] {
+            let trees = view.trees(hash(&row["hash"]), Default::default()).unwrap();
+            verify_contract(&trees, key, &migrated["contract"]);
+            for (account, expected) in [
+                (AccountPublicKey(key), &migrated["account"]),
+                (lock, &migrated["owner"]),
+            ] {
+                assert_eq!(
+                    trees
+                        .accounts
+                        .lookup(account)
+                        .unwrap()
+                        .unwrap()
+                        .serialize()
+                        .unwrap(),
+                    bytes(&expected["encoded"])
+                );
+            }
+        }
+        let caller = hash(&fixture["owner"]).0;
+        let fate = hash(&fixture["fate_contract"]).0;
+        for (height, nonce, value) in [(189, 19, 43), (190, 21, 43), (190, 22, 44)] {
+            let row = &rows[boundary(height, "micro", nonce)];
+            let trees = view.trees(hash(&row["hash"]), Default::default()).unwrap();
+            let id = call_id(caller, &nonce.into(), fate);
+            let call = trees.calls.lookup(&fate, id.0).unwrap().unwrap();
+            assert_eq!(
+                ae_vm_fate::encoding::decode(&call.return_value, Default::default()).unwrap(),
+                ae_vm_fate::value::Value::Integer(value.into())
+            );
+        }
+        let trees = view
+            .trees(
+                hash(&rows[boundary(190, "micro", 23)]["hash"]),
+                Default::default(),
+            )
+            .unwrap();
+        let id = call_id(caller, &23.into(), key);
+        assert_eq!(
+            trees
+                .calls
+                .lookup(&key, id.0)
+                .unwrap()
+                .unwrap()
+                .return_value,
+            bytes(&fixture["migration_return"])
         );
     }
     let before = &rows[boundary(181, "micro", 4)];
