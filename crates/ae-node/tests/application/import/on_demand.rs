@@ -4,6 +4,9 @@ use ae_codec::api::{self, ApiType};
 use ae_tx::CanonicalTransaction;
 use ae_types::Hash256;
 
+#[path = "native.rs"]
+mod native;
+
 fn get(address: SocketAddr, path: &str) -> Value {
     let (code, value) = request(
         address,
@@ -24,6 +27,13 @@ fn transaction(
     payer: &ae_crypto::Ed25519SecretKey,
     nonce: u64,
 ) -> ae_tx::SignedTransaction<ae_tx::Transaction> {
+    transaction_for_network(payer, nonce, b"ae_application_tests")
+}
+fn transaction_for_network(
+    payer: &ae_crypto::Ed25519SecretKey,
+    nonce: u64,
+    network: &[u8],
+) -> ae_tx::SignedTransaction<ae_tx::Transaction> {
     let mut spend = ae_tx::Spend::new(
         payer.public_key(),
         ae_types::Id::new(ae_types::IdTag::Account, [43; 32]),
@@ -32,7 +42,7 @@ fn transaction(
     spend.set_nonce(nonce.into());
     spend.set_amount(7.into());
     spend.set_fee(100_000_000_000_000u64.into());
-    let mut bytes = b"ae_application_tests".to_vec();
+    let mut bytes = network.to_vec();
     bytes.extend(spend.encode());
     ae_tx::SignedTransaction::new(
         ae_tx::Transaction::new(ae_tx::TransactionLeaf::Spend(spend)),
