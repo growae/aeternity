@@ -42,7 +42,7 @@ pub(super) fn finish(
     custody: &[durable::Record],
     mut result: Value,
 ) -> Value {
-    let accepted = scenario == Scenario::Accepted;
+    let accepted = matches!(scenario, Scenario::Accepted | Scenario::ParentRecovery);
     let before = epoch_state(&node, 2, 14, 7);
     let pin = ae_hyperchain::pin::decode_parent(
         SignedTransaction::<Spend>::decode(
@@ -152,6 +152,14 @@ pub(super) fn finish(
     assert_eq!(parent["snapshot"]["lookup"]["body"]["block_height"], -1);
     assert_eq!(parent["snapshot"]["account"]["nonce"], 1);
     assert_eq!(parent["snapshot"]["members"], json!([posts[1]["hash"]]));
+    if scenario == Scenario::ParentRecovery {
+        let restarted =
+            recovery::restart(&node, control, &parent["snapshot"], &parent["posted"], 3);
+        result["parent_restarts"]
+            .as_array_mut()
+            .unwrap()
+            .push(restarted);
+    }
     let observed = observation(&node, "second-epoch-finalized");
     let weak = Arc::downgrade(&node.db);
     owner.join();

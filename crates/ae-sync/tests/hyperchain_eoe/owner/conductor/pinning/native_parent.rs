@@ -8,12 +8,15 @@ use std::{fs, path::PathBuf};
 
 #[path = "native_parent/finalization.rs"]
 mod finalization;
+#[path = "native_parent/recovery.rs"]
+mod recovery;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Scenario {
     Proof,
     Accepted,
     Late,
+    ParentRecovery,
 }
 
 struct Control {
@@ -306,6 +309,12 @@ fn live_native_ae_parent_late_pin_carries_reward_into_next_epoch() {
     exercise(Scenario::Late);
 }
 
+#[test]
+#[ignore = "requires the pinned original AE parent owners and bounded localhost coordinator"]
+fn live_native_ae_parent_reopen_preserves_pending_and_included_pins() {
+    exercise(Scenario::ParentRecovery);
+}
+
 fn exercise(scenario: Scenario) {
     let root = PathBuf::from(std::env::var("AE_NATIVE_PARENT_CONTROL").unwrap());
     assert!(root.is_absolute() && root.is_dir());
@@ -319,7 +328,7 @@ fn exercise(scenario: Scenario) {
     assert_eq!(ready["network"], "parent_network");
     assert_eq!(ready["signer"], hex::encode(signer(99).public_key().0));
     assert_eq!(ready["top"]["status"], 200);
-    let parent_height = if scenario == Scenario::Accepted {
+    let parent_height = if matches!(scenario, Scenario::Accepted | Scenario::ParentRecovery) {
         8
     } else {
         23
@@ -396,6 +405,16 @@ fn exercise(scenario: Scenario) {
     assert!(records(&node).is_empty());
     assert!(children(&drive.reports).is_empty());
     let mut observations = vec![observation(&node, "parent-pending")];
+    let mut parent_restarts = vec![];
+    if scenario == Scenario::ParentRecovery {
+        parent_restarts.push(recovery::restart(
+            &node,
+            &mut control,
+            &pending["snapshot"],
+            &pending["posted"],
+            1,
+        ));
+    }
     let proof_height = u64::try_from(active.next_last.clone()).unwrap();
     assert!(
         eoe + 1 < proof_height,
@@ -422,6 +441,15 @@ fn exercise(scenario: Scenario) {
     assert_eq!(before_balance - after_balance, fee.to_u64().unwrap());
     assert_eq!(accepted["included"]["account"]["nonce"], 1);
     assert_ne!(accepted["included"]["state"], ready["before"]["state"]);
+    if scenario == Scenario::ParentRecovery {
+        parent_restarts.push(recovery::restart(
+            &node,
+            &mut control,
+            &accepted["closed"],
+            &pending["posted"],
+            2,
+        ));
+    }
     let (note_height, is_eoe) = drive.key(&node, owner.live());
     assert_eq!(note_height, eoe + 1);
     assert!(!is_eoe);
@@ -562,7 +590,8 @@ fn exercise(scenario: Scenario) {
         "note_block":hex::encode(note_block.0),"proof_block":hex::encode(proof_block.0),
         "proof_call":hex::encode(executed_call.serialize().unwrap()),
         "proof_return_type":"ok","observations":observations,
-        "selected_tip":hex::encode(final_status.tip.unwrap().0),"posts":1,"reopens":2});
+        "selected_tip":hex::encode(final_status.tip.unwrap().0),"posts":1,"reopens":2,
+        "parent_restarts":parent_restarts});
     let result = if scenario == Scenario::Proof {
         result
     } else {
