@@ -32,6 +32,8 @@ mod auctions;
 mod fork_presets;
 #[path = "canonical_ga_forks.rs"]
 mod ga_forks;
+#[path = "canonical_ga_reorg.rs"]
+mod ga_reorg;
 #[path = "canonical_ga.rs"]
 mod generalized;
 #[path = "canonical_names.rs"]
@@ -292,11 +294,25 @@ fn snapshot<S: NodeReader>(trees: &Trees<S, S>, expected: &J) {
     }
 }
 fn verify(db: &ae_storage::Database, row: &J) {
+    verify_record(db, row);
+    let view = db.view().unwrap();
+    let id = hash(&row["hash"]);
+    assert!(view.is_canonical(id).unwrap());
+    if let Block::Micro(micro) = block(row) {
+        for tx in &micro.transactions {
+            assert_eq!(view.location(tx.hash()).unwrap(), Some(id));
+            assert_eq!(
+                db.pool_view().unwrap().location(tx.hash()).unwrap(),
+                Location::Block(id)
+            );
+        }
+    }
+}
+fn verify_record(db: &ae_storage::Database, row: &J) {
     let view = db.view().unwrap();
     let id = hash(&row["hash"]);
     let actual = view.require_block(id).unwrap();
     assert_eq!(actual.encode().unwrap(), bytes(&row["block"]));
-    assert!(view.is_canonical(id).unwrap());
     let record = view.require_record(id).unwrap();
     assert_eq!(record.fees, number(&row["fees"]));
     assert_eq!(record.difficulty, number(&row["cumulative_work"]));
@@ -319,15 +335,6 @@ fn verify(db: &ae_storage::Database, row: &J) {
             assert_eq!(account.balance(), &number(&expected["balance"]));
         }
         receipts(&trees, row);
-    }
-    if let Block::Micro(micro) = &actual {
-        for tx in &micro.transactions {
-            assert_eq!(view.location(tx.hash()).unwrap(), Some(id));
-            assert_eq!(
-                db.pool_view().unwrap().location(tx.hash()).unwrap(),
-                Location::Block(id)
-            );
-        }
     }
 }
 fn prepared(
@@ -521,7 +528,8 @@ async fn import(handle: &node::Handle, db: &ae_storage::Database, row: &J) -> re
     let ae_sync::chain::Outcome::Committed { revision } = report.accepted[0].outcome else {
         panic!("{report:?}")
     };
-    assert_eq!(db.view().unwrap().status().tip, Some(id));
+    let expected_top = row.get("observed_top").map(hash).unwrap_or(id);
+    assert_eq!(db.view().unwrap().status().tip, Some(expected_top));
     assert_eq!(db.view().unwrap().status().revision, revision);
     let batch = reader.after(&cursor, 8).unwrap();
     assert_eq!(batch.records.len(), 1);
@@ -530,13 +538,13 @@ async fn import(handle: &node::Handle, db: &ae_storage::Database, row: &J) -> re
     let info = event.context().block.unwrap();
     assert_eq!(info.hash, id);
     assert_eq!(event.change().old_tip, old_tip);
-    assert_eq!(event.change().new_tip, id);
+    assert_eq!(event.change().new_tip, expected_top);
     assert_eq!(
         event
             .effects()
             .filter(|e| matches!(e,Effect::TopChanged(v)if *v==info))
             .count(),
-        1
+        usize::from(old_tip != Some(expected_top))
     );
     assert_eq!(
         event
@@ -551,7 +559,15 @@ async fn import(handle: &node::Handle, db: &ae_storage::Database, row: &J) -> re
         db.view().unwrap().event(revision).unwrap().as_ref(),
         Some(event.change())
     );
-    verify(db, row);
+    if row.get("observed_top").is_some() {
+        verify_record(db, row);
+        assert_eq!(
+            db.view().unwrap().is_canonical(id).unwrap(),
+            row["canonical"].as_bool().unwrap()
+        );
+    } else {
+        verify(db, row);
+    }
     event.change().clone()
 }
 pub async fn replay(fixture_text: &str, digest: &str, end: Protocol) {
@@ -601,6 +617,9 @@ pub async fn replay_generalized(fixtures: [(&str, &str); 3], profile_index: usiz
 }
 pub async fn replay_ga_forks(fixtures: [(&str, &str); 2], profile_index: usize) {
     replay_value(ga_forks::fixture(fixtures), Protocol::Ceres, profile_index).await;
+}
+pub async fn replay_ga_reorg(fixtures: [(&str, &str); 3], profile_index: usize) {
+    replay_value(ga_reorg::fixture(fixtures), Protocol::Ceres, profile_index).await;
 }
 fn naming_fixture(base_text: &str, base_digest: &str, tail_text: &str, tail_digest: &str) -> J {
     assert_eq!(
@@ -962,195 +981,200 @@ async fn replay_value(fixture: J, end: Protocol, profile_index: usize) {
         start = phase_end + 1;
     }
     assert_eq!(rejections_checked, negatives.len());
-    let (final_open, _) = prepared(&lab, end, &specification);
-    let db = final_open.configured().chain().database();
-    assert_eq!(db.view().unwrap().status(), status.unwrap());
-    assert_eq!(db.events().info().records, 0);
-    for row in rows {
-        verify(db, row);
-    }
-    for (revision, change) in changes {
-        assert_eq!(db.view().unwrap().event(revision).unwrap(), Some(change));
-    }
-    assert!(db.pool_view().unwrap().members(32).unwrap().is_empty());
-    if end >= Protocol::Fortuna {
-        let account = AccountPublicKey(hash(&fixture["assets"]["fortuna_recipient"]).0);
-        let balance = |row: &J| {
-            db.view()
-                .unwrap()
-                .trees(hash(&row["hash"]), Default::default())
-                .unwrap()
-                .accounts
-                .lookup(account)
-                .unwrap()
-                .unwrap()
-                .balance()
-                .clone()
-        };
-        let before = balance(&rows[boundary(184, "micro", 6)]);
-        let after = balance(&rows[boundary(185, "key", 6)]);
-        assert_eq!(
-            after,
-            before.add(&number(&fixture["assets"]["fortuna_allocation"]))
-        );
-        assert_eq!(
-            balance(if end >= Protocol::Lima {
-                &rows[boundary(187, "key", 12)]
+    {
+        let (final_open, _) = prepared(&lab, end, &specification);
+        let db = final_open.configured().chain().database();
+        assert_eq!(db.view().unwrap().status(), status.unwrap());
+        assert_eq!(db.events().info().records, 0);
+        for row in rows {
+            verify(db, row);
+        }
+        for (revision, change) in changes {
+            assert_eq!(db.view().unwrap().event(revision).unwrap(), Some(change));
+        }
+        assert!(db.pool_view().unwrap().members(32).unwrap().is_empty());
+        if end >= Protocol::Fortuna {
+            let account = AccountPublicKey(hash(&fixture["assets"]["fortuna_recipient"]).0);
+            let balance = |row: &J| {
+                db.view()
+                    .unwrap()
+                    .trees(hash(&row["hash"]), Default::default())
+                    .unwrap()
+                    .accounts
+                    .lookup(account)
+                    .unwrap()
+                    .unwrap()
+                    .balance()
+                    .clone()
+            };
+            let before = balance(&rows[boundary(184, "micro", 6)]);
+            let after = balance(&rows[boundary(185, "key", 6)]);
+            assert_eq!(
+                after,
+                before.add(&number(&fixture["assets"]["fortuna_allocation"]))
+            );
+            assert_eq!(
+                balance(if end >= Protocol::Lima {
+                    &rows[boundary(187, "key", 12)]
+                } else {
+                    rows.last().unwrap()
+                }),
+                after,
+                "Fortuna allocation applies once"
+            );
+        }
+        if end >= Protocol::Lima {
+            let view = db.view().unwrap();
+            let migrated = &fixture["migration"];
+            let key = hash(&migrated["contract"]["pubkey"]).0;
+            let lock = AccountPublicKey(hash(&migrated["owner"]["public"]).0);
+            let before = view
+                .trees(
+                    hash(&rows[boundary(188, "micro", 13)]["hash"]),
+                    Default::default(),
+                )
+                .unwrap();
+            assert_eq!(
+                before
+                    .accounts
+                    .lookup(lock)
+                    .unwrap()
+                    .map(|a| a.balance().clone())
+                    .unwrap_or_else(|| 0.into()),
+                number(&migrated["owner_balance_before"])
+            );
+            let before_name_fees = if has_naming {
+                &rows[boundary(199, "key", 49)]
             } else {
                 rows.last().unwrap()
-            }),
-            after,
-            "Fortuna allocation applies once"
-        );
-    }
-    if end >= Protocol::Lima {
-        let view = db.view().unwrap();
-        let migrated = &fixture["migration"];
-        let key = hash(&migrated["contract"]["pubkey"]).0;
-        let lock = AccountPublicKey(hash(&migrated["owner"]["public"]).0);
-        let before = view
-            .trees(
-                hash(&rows[boundary(188, "micro", 13)]["hash"]),
-                Default::default(),
-            )
-            .unwrap();
-        assert_eq!(
-            before
-                .accounts
-                .lookup(lock)
-                .unwrap()
-                .map(|a| a.balance().clone())
-                .unwrap_or_else(|| 0.into()),
-            number(&migrated["owner_balance_before"])
-        );
-        let before_name_fees = if has_naming {
-            &rows[boundary(199, "key", 49)]
-        } else {
-            rows.last().unwrap()
-        };
-        for row in [&rows[boundary(189, "key", 13)], before_name_fees] {
-            let trees = view.trees(hash(&row["hash"]), Default::default()).unwrap();
-            verify_contract(&trees, key, &migrated["contract"]);
-            for (account, expected) in [
-                (AccountPublicKey(key), &migrated["account"]),
-                (lock, &migrated["owner"]),
-            ] {
+            };
+            for row in [&rows[boundary(189, "key", 13)], before_name_fees] {
+                let trees = view.trees(hash(&row["hash"]), Default::default()).unwrap();
+                verify_contract(&trees, key, &migrated["contract"]);
+                for (account, expected) in [
+                    (AccountPublicKey(key), &migrated["account"]),
+                    (lock, &migrated["owner"]),
+                ] {
+                    assert_eq!(
+                        trees
+                            .accounts
+                            .lookup(account)
+                            .unwrap()
+                            .unwrap()
+                            .serialize()
+                            .unwrap(),
+                        bytes(&expected["encoded"])
+                    );
+                }
+            }
+            let caller = hash(&fixture["owner"]).0;
+            let fate = hash(&fixture["fate_contract"]).0;
+            for (height, nonce, value) in [(189, 19, 43), (190, 21, 43), (190, 22, 44)] {
+                let row = &rows[boundary(height, "micro", nonce)];
+                let trees = view.trees(hash(&row["hash"]), Default::default()).unwrap();
+                let id = call_id(caller, &nonce.into(), fate);
+                let call = trees.calls.lookup(&fate, id.0).unwrap().unwrap();
                 assert_eq!(
-                    trees
-                        .accounts
-                        .lookup(account)
-                        .unwrap()
-                        .unwrap()
-                        .serialize()
-                        .unwrap(),
-                    bytes(&expected["encoded"])
+                    ae_vm_fate::encoding::decode(&call.return_value, Default::default()).unwrap(),
+                    ae_vm_fate::value::Value::Integer(value.into())
                 );
             }
-        }
-        let caller = hash(&fixture["owner"]).0;
-        let fate = hash(&fixture["fate_contract"]).0;
-        for (height, nonce, value) in [(189, 19, 43), (190, 21, 43), (190, 22, 44)] {
-            let row = &rows[boundary(height, "micro", nonce)];
-            let trees = view.trees(hash(&row["hash"]), Default::default()).unwrap();
-            let id = call_id(caller, &nonce.into(), fate);
-            let call = trees.calls.lookup(&fate, id.0).unwrap().unwrap();
+            let trees = view
+                .trees(
+                    hash(&rows[boundary(190, "micro", 23)]["hash"]),
+                    Default::default(),
+                )
+                .unwrap();
+            let id = call_id(caller, &23.into(), key);
             assert_eq!(
-                ae_vm_fate::encoding::decode(&call.return_value, Default::default()).unwrap(),
-                ae_vm_fate::value::Value::Integer(value.into())
+                trees
+                    .calls
+                    .lookup(&key, id.0)
+                    .unwrap()
+                    .unwrap()
+                    .return_value,
+                bytes(&fixture["migration_return"])
             );
         }
-        let trees = view
-            .trees(
-                hash(&rows[boundary(190, "micro", 23)]["hash"]),
-                Default::default(),
-            )
-            .unwrap();
-        let id = call_id(caller, &23.into(), key);
-        assert_eq!(
-            trees
-                .calls
-                .lookup(&key, id.0)
-                .unwrap()
-                .unwrap()
-                .return_value,
-            bytes(&fixture["migration_return"])
-        );
-    }
-    if end == Protocol::Ceres && !has_ga_forks {
+        if end == Protocol::Ceres && !has_ga_forks {
+            let view = db.view().unwrap();
+            let caller = hash(&fixture["owner"]).0;
+            let values = fixture["carried_fate_values"].as_array().unwrap();
+            assert_eq!(values.len(), 14);
+            for expected in values {
+                let nonce = expected["nonce"].as_u64().unwrap();
+                let row = &rows[boundary(expected["height"].as_u64().unwrap(), "micro", nonce)];
+                let trees = view.trees(hash(&row["hash"]), Default::default()).unwrap();
+                let contract = hash(&expected["contract"]).0;
+                let id = call_id(caller, &nonce.into(), contract);
+                let call = trees.calls.lookup(&contract, id.0).unwrap().unwrap();
+                assert_eq!(
+                    ae_vm_fate::encoding::decode(&call.return_value, Default::default()).unwrap(),
+                    ae_vm_fate::value::Value::Integer(expected["value"].as_i64().unwrap().into())
+                );
+            }
+            let key = hash(&fixture["migration"]["contract"]["pubkey"]).0;
+            let trees = view
+                .trees(
+                    hash(&rows[boundary(198, "micro", 49)]["hash"]),
+                    Default::default(),
+                )
+                .unwrap();
+            let id = call_id(caller, &49.into(), key);
+            assert_eq!(
+                trees
+                    .calls
+                    .lookup(&key, id.0)
+                    .unwrap()
+                    .unwrap()
+                    .return_value,
+                bytes(&fixture["migration_return"])
+            );
+        }
+        if has_naming {
+            naming::verify(db, &fixture);
+        }
+        if has_auction {
+            auctions::verify(db, &fixture);
+        }
+        if has_shared_maps {
+            shared_maps::verify(db, &fixture);
+        }
+        if has_generalized {
+            generalized::verify(db, &fixture);
+        }
+        if has_ga_forks {
+            ga_forks::verify(db, &fixture);
+        }
+        let before = &rows[boundary(181, "micro", 4)];
+        let after = &rows[boundary(182, "key", 4)];
         let view = db.view().unwrap();
-        let caller = hash(&fixture["owner"]).0;
-        let values = fixture["carried_fate_values"].as_array().unwrap();
-        assert_eq!(values.len(), 14);
-        for expected in values {
-            let nonce = expected["nonce"].as_u64().unwrap();
-            let row = &rows[boundary(expected["height"].as_u64().unwrap(), "micro", nonce)];
-            let trees = view.trees(hash(&row["hash"]), Default::default()).unwrap();
-            let contract = hash(&expected["contract"]).0;
-            let id = call_id(caller, &nonce.into(), contract);
-            let call = trees.calls.lookup(&contract, id.0).unwrap().unwrap();
+        let a = view
+            .trees(hash(&before["hash"]), Default::default())
+            .unwrap();
+        let b = view
+            .trees(hash(&after["hash"]), Default::default())
+            .unwrap();
+        for (account, amount) in [
+            ("first_beneficiary", "first"),
+            ("second_beneficiary", "second"),
+        ] {
+            let key = AccountPublicKey(hash(&fixture["reward"][account]).0);
+            let initial = a
+                .accounts
+                .lookup(key)
+                .unwrap()
+                .map(|a| a.balance().clone())
+                .unwrap_or_else(|| 0.into());
+            let final_balance = b.accounts.lookup(key).unwrap().unwrap().balance().clone();
             assert_eq!(
-                ae_vm_fate::encoding::decode(&call.return_value, Default::default()).unwrap(),
-                ae_vm_fate::value::Value::Integer(expected["value"].as_i64().unwrap().into())
+                final_balance,
+                initial.add(&number(&fixture["reward"][amount]))
             );
         }
-        let key = hash(&fixture["migration"]["contract"]["pubkey"]).0;
-        let trees = view
-            .trees(
-                hash(&rows[boundary(198, "micro", 49)]["hash"]),
-                Default::default(),
-            )
-            .unwrap();
-        let id = call_id(caller, &49.into(), key);
-        assert_eq!(
-            trees
-                .calls
-                .lookup(&key, id.0)
-                .unwrap()
-                .unwrap()
-                .return_value,
-            bytes(&fixture["migration_return"])
-        );
     }
-    if has_naming {
-        naming::verify(db, &fixture);
-    }
-    if has_auction {
-        auctions::verify(db, &fixture);
-    }
-    if has_shared_maps {
-        shared_maps::verify(db, &fixture);
-    }
-    if has_generalized {
-        generalized::verify(db, &fixture);
-    }
-    if has_ga_forks {
-        ga_forks::verify(db, &fixture);
-    }
-    let before = &rows[boundary(181, "micro", 4)];
-    let after = &rows[boundary(182, "key", 4)];
-    let view = db.view().unwrap();
-    let a = view
-        .trees(hash(&before["hash"]), Default::default())
-        .unwrap();
-    let b = view
-        .trees(hash(&after["hash"]), Default::default())
-        .unwrap();
-    for (account, amount) in [
-        ("first_beneficiary", "first"),
-        ("second_beneficiary", "second"),
-    ] {
-        let key = AccountPublicKey(hash(&fixture["reward"][account]).0);
-        let initial = a
-            .accounts
-            .lookup(key)
-            .unwrap()
-            .map(|a| a.balance().clone())
-            .unwrap_or_else(|| 0.into());
-        let final_balance = b.accounts.lookup(key).unwrap().unwrap().balance().clone();
-        assert_eq!(
-            final_balance,
-            initial.add(&number(&fixture["reward"][amount]))
-        );
+    if fixture.get("ga_reorg").is_some() {
+        ga_reorg::replay(&lab, &specification, &fixture).await;
     }
 }
 
