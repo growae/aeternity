@@ -337,3 +337,39 @@ async fn original_canonical_ga_oracles_resolve_respond_expire_refund_and_reopen_
     )
     .await;
 }
+
+#[tokio::test]
+async fn original_canonical_ga_aevm_crosses_iris_ceres_and_reopens_profile_0() {
+    canonical::replay_ga_aevm(
+        [
+            (
+                include_str!("fixtures/fortuna_lima_canonical.json"),
+                "0f05d91317110163a0ff56439f8f75a75b3180597840f0a04db2dc7af8266204",
+            ),
+            (
+                include_str!("fixtures/ga_aevm_forks_canonical_tail.json"),
+                "ea404b2d7c7c27eab538c84023b35d4ebe10964a7181c65f67d3838b58f04ac3",
+            ),
+        ],
+        0,
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn original_canonical_ga_aevm_crosses_iris_ceres_and_reopens_profile_1() {
+    canonical::replay_ga_aevm(
+        [
+            (
+                include_str!("fixtures/fortuna_lima_canonical.json"),
+                "0f05d91317110163a0ff56439f8f75a75b3180597840f0a04db2dc7af8266204",
+            ),
+            (
+                include_str!("fixtures/ga_aevm_forks_canonical_tail.json"),
+                "ea404b2d7c7c27eab538c84023b35d4ebe10964a7181c65f67d3838b58f04ac3",
+            ),
+        ],
+        1,
+    )
+    .await;
+}

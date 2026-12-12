@@ -30,6 +30,8 @@ use std::{
 mod auctions;
 #[path = "fork_presets.rs"]
 mod fork_presets;
+#[path = "canonical_ga_aevm.rs"]
+mod ga_aevm;
 #[path = "canonical_ga_forks.rs"]
 mod ga_forks;
 #[path = "canonical_ga_oracles.rs"]
@@ -617,6 +619,9 @@ pub async fn replay_generalized(fixtures: [(&str, &str); 3], profile_index: usiz
     )
     .await;
 }
+pub async fn replay_ga_aevm(fixtures: [(&str, &str); 2], profile_index: usize) {
+    replay_value(ga_aevm::fixture(fixtures), Protocol::Ceres, profile_index).await;
+}
 pub async fn replay_ga_forks(fixtures: [(&str, &str); 2], profile_index: usize) {
     replay_value(ga_forks::fixture(fixtures), Protocol::Ceres, profile_index).await;
 }
@@ -698,7 +703,9 @@ async fn replay_value(fixture: J, end: Protocol, profile_index: usize) {
     let has_auction = fixture.get("auction").is_some();
     let has_shared_maps = fixture.get("shared_map").is_some();
     let has_generalized = fixture.get("generalized").is_some();
-    let has_ga_forks = fixture.get("ga_forks").is_some();
+    let has_ga_aevm = fixture.get("ga_aevm").is_some();
+    let ga_key = if has_ga_aevm { "ga_aevm" } else { "ga_forks" };
+    let has_ga_history = fixture.get(ga_key).is_some();
     let specification = if end >= Protocol::Lima {
         let profiles = fixture["fate_profiles"].as_array().unwrap();
         assert_eq!(profiles.len(), 2);
@@ -716,7 +723,7 @@ async fn replay_value(fixture: J, end: Protocol, profile_index: usize) {
             Protocol::Fortuna => 200,
             Protocol::Lima => 215,
             Protocol::Ceres =>
-                if has_ga_forks {
+                if has_ga_history {
                     417
                 } else if has_generalized {
                     632
@@ -789,7 +796,7 @@ async fn replay_value(fixture: J, end: Protocol, profile_index: usize) {
         assert_eq!(
             extra.len(),
             match end {
-                Protocol::Ceres if !has_ga_forks => 11,
+                Protocol::Ceres if !has_ga_history => 11,
                 Protocol::Ceres => 6,
                 Protocol::Lima => 6,
                 _ => 2,
@@ -797,8 +804,8 @@ async fn replay_value(fixture: J, end: Protocol, profile_index: usize) {
         );
         negatives.extend(extra);
     }
-    if has_ga_forks {
-        negatives.push(&fixture["ga_forks"]["refusal"]);
+    if has_ga_history {
+        negatives.push(&fixture[ga_key]["refusal"]);
     }
     if has_naming {
         let extra = fixture["name_negatives"].as_array().unwrap();
@@ -827,8 +834,12 @@ async fn replay_value(fixture: J, end: Protocol, profile_index: usize) {
     if end == Protocol::Ceres {
         assert_eq!(fixture["iris_height"], 193);
         assert_eq!(fixture["ceres_height"], 197);
-        if has_ga_forks {
-            ends.extend(ga_forks::boundaries(&fixture));
+        if has_ga_history {
+            ends.extend(if has_ga_aevm {
+                ga_aevm::boundaries(&fixture)
+            } else {
+                ga_forks::boundaries(&fixture)
+            });
         } else {
             ends.extend([
                 boundary(192, "micro", 25),
@@ -896,7 +907,7 @@ async fn replay_value(fixture: J, end: Protocol, profile_index: usize) {
     }
     ends.push(rows.len() - 1);
     ends.dedup();
-    if has_ga_forks {
+    if has_ga_history {
         assert_eq!(ends.len(), 34);
     }
     let mut start = 1;
@@ -1106,7 +1117,7 @@ async fn replay_value(fixture: J, end: Protocol, profile_index: usize) {
                 bytes(&fixture["migration_return"])
             );
         }
-        if end == Protocol::Ceres && !has_ga_forks {
+        if end == Protocol::Ceres && !has_ga_history {
             let view = db.view().unwrap();
             let caller = hash(&fixture["owner"]).0;
             let values = fixture["carried_fate_values"].as_array().unwrap();
@@ -1153,7 +1164,9 @@ async fn replay_value(fixture: J, end: Protocol, profile_index: usize) {
         if has_generalized {
             generalized::verify(db, &fixture);
         }
-        if has_ga_forks {
+        if has_ga_aevm {
+            ga_aevm::verify(db, &fixture);
+        } else if has_ga_history {
             ga_forks::verify(db, &fixture);
         }
         let before = &rows[boundary(181, "micro", 4)];
