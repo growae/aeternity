@@ -444,7 +444,9 @@ pub fn bootstrap<S: Read>(
             {
                 return Err(InsertError::WrongGenesis);
             }
-            0.into()
+            // Original genesis insertion adds genesis_difficulty(0) to the
+            // on-demand header difficulty, which is TAG even at height zero.
+            u64::from(ae_consensus::on_demand::TAG).into()
         }
     };
     let record = Record {
