@@ -30,6 +30,8 @@ use std::{
 mod auctions;
 #[path = "fork_presets.rs"]
 mod fork_presets;
+#[path = "canonical_ga.rs"]
+mod generalized;
 #[path = "canonical_names.rs"]
 mod naming;
 #[path = "execution_profile.rs"]
@@ -133,10 +135,11 @@ fn receipts<S: NodeReader>(trees: &Trees<S, S>, row: &J) {
         .transactions
         .iter()
         .filter(|tx| {
-            matches!(
-                tx.transaction().leaf().kind(),
-                TransactionKind::ContractCreate | TransactionKind::ContractCall
-            )
+            tx.transaction().layers().is_empty()
+                && matches!(
+                    tx.transaction().leaf().kind(),
+                    TransactionKind::ContractCreate | TransactionKind::ContractCall
+                )
         })
         .collect();
     assert_eq!(contract_transactions.len(), expected.len());
@@ -585,6 +588,14 @@ pub async fn replay_shared_maps(fixtures: [(&str, &str); 2], profile_index: usiz
     )
     .await;
 }
+pub async fn replay_generalized(fixtures: [(&str, &str); 3], profile_index: usize) {
+    replay_value(
+        generalized::fixture(fixtures),
+        Protocol::Ceres,
+        profile_index,
+    )
+    .await;
+}
 fn naming_fixture(base_text: &str, base_digest: &str, tail_text: &str, tail_digest: &str) -> J {
     assert_eq!(
         hex::encode(ae_crypto::blake2b_256(base_text.as_bytes()).0),
@@ -651,6 +662,7 @@ async fn replay_value(fixture: J, end: Protocol, profile_index: usize) {
     let has_naming = fixture.get("naming").is_some();
     let has_auction = fixture.get("auction").is_some();
     let has_shared_maps = fixture.get("shared_map").is_some();
+    let has_generalized = fixture.get("generalized").is_some();
     let specification = if end >= Protocol::Lima {
         let profiles = fixture["fate_profiles"].as_array().unwrap();
         assert_eq!(profiles.len(), 2);
@@ -668,7 +680,9 @@ async fn replay_value(fixture: J, end: Protocol, profile_index: usize) {
             Protocol::Fortuna => 200,
             Protocol::Lima => 215,
             Protocol::Ceres =>
-                if has_shared_maps {
+                if has_generalized {
+                    632
+                } else if has_shared_maps {
                     439
                 } else if has_auction {
                     2931
@@ -822,6 +836,17 @@ async fn replay_value(fixture: J, end: Protocol, profile_index: usize) {
             boundary(380, "key", 55),
             boundary(381, "key", 55),
         ]);
+    }
+    if has_generalized {
+        ends.push(boundary(383, "key", 55));
+        let steps = fixture["generalized"]["steps"].as_array().unwrap();
+        for (index, step) in steps.iter().enumerate() {
+            if index == 5 {
+                ends.push(boundary(385, "key", 57));
+            }
+            ends.push(rows.iter().position(|r| r["hash"] == step["hash"]).unwrap());
+        }
+        ends.extend([boundary(564, "key", 57), boundary(565, "key", 57)]);
     }
     ends.push(rows.len() - 1);
     let mut start = 1;
@@ -1073,6 +1098,9 @@ async fn replay_value(fixture: J, end: Protocol, profile_index: usize) {
     }
     if has_shared_maps {
         shared_maps::verify(db, &fixture);
+    }
+    if has_generalized {
+        generalized::verify(db, &fixture);
     }
     let before = &rows[boundary(181, "micro", 4)];
     let after = &rows[boundary(182, "key", 4)];
