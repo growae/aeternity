@@ -21,5 +21,6 @@ pub mod repository;
 pub mod resilience;
 pub mod rewards;
 pub mod rosetta;
+pub mod split_check;
 pub mod supply;
 pub mod transaction_info;

@@ -12,6 +12,8 @@ mod mutations;
 mod peers;
 #[path = "../common/admin_socket.rs"]
 pub(super) mod socket;
+#[path = "admin/split_check.rs"]
+mod split_check;
 #[path = "admin/status.rs"]
 mod status;
 

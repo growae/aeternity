@@ -190,6 +190,7 @@ impl Snapshot {
                             | "gossip_allowed_height_from_top"
                             | "mempool_sync_interval"
                             | "micro_block_cycle"
+                            | "beneficiary_reward_delay"
                             | "expected_mine_rate"
                             | "blocked_peers"
                             | "mainnet_peers"

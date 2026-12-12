@@ -1,0 +1,4020 @@
+{
+  "schema": "split-check-observations-v1",
+  "cases": [
+    {
+      "id": "export_balance_mainnet",
+      "operation": "balance_mainnet",
+      "inputs": {
+        "accounts": {
+          "mainnet": "0",
+          "testnet": "1"
+        },
+        "delay": 2,
+        "fortuna": 0,
+        "height": 2,
+        "selected_next": {
+          "3": "key2"
+        }
+      },
+      "observed_consensus_type": {
+        "atom": "not_consulted"
+      },
+      "outcome": {
+        "value": {
+          "integer": "0"
+        },
+        "kind": "returned"
+      },
+      "trace": [
+        {
+          "operation": "selected_header",
+          "arguments": {
+            "list": [
+              {
+                "integer": "3"
+              }
+            ]
+          }
+        },
+        {
+          "operation": "state",
+          "arguments": {
+            "list": [
+              {
+                "binary": "0000000000000000000000000000000000000000000000000000000000000002"
+              }
+            ]
+          }
+        }
+      ],
+      "rust_domain": "represented"
+    },
+    {
+      "id": "export_balance_testnet",
+      "operation": "balance_testnet",
+      "inputs": {
+        "accounts": {
+          "mainnet": "0",
+          "testnet": "1"
+        },
+        "delay": 2,
+        "fortuna": 0,
+        "height": 2,
+        "selected_next": {
+          "3": "key2"
+        }
+      },
+      "observed_consensus_type": {
+        "atom": "not_consulted"
+      },
+      "outcome": {
+        "value": {
+          "integer": "1"
+        },
+        "kind": "returned"
+      },
+      "trace": [
+        {
+          "operation": "selected_header",
+          "arguments": {
+            "list": [
+              {
+                "integer": "3"
+              }
+            ]
+          }
+        },
+        {
+          "operation": "state",
+          "arguments": {
+            "list": [
+              {
+                "binary": "0000000000000000000000000000000000000000000000000000000000000002"
+              }
+            ]
+          }
+        }
+      ],
+      "rust_domain": "represented"
+    },
+    {
+      "id": "export_balance",
+      "operation": "balance",
+      "inputs": {
+        "account": "mainnet",
+        "accounts": {
+          "mainnet": "0",
+          "testnet": "1"
+        },
+        "delay": 2,
+        "fortuna": 0,
+        "height": 2,
+        "selected_next": {
+          "3": "key2"
+        }
+      },
+      "observed_consensus_type": {
+        "atom": "not_consulted"
+      },
+      "outcome": {
+        "value": {
+          "integer": "0"
+        },
+        "kind": "returned"
+      },
+      "trace": [
+        {
+          "operation": "selected_header",
+          "arguments": {
+            "list": [
+              {
+                "integer": "3"
+              }
+            ]
+          }
+        },
+        {
+          "operation": "state",
+          "arguments": {
+            "list": [
+              {
+                "binary": "0000000000000000000000000000000000000000000000000000000000000002"
+              }
+            ]
+          }
+        }
+      ],
+      "account_hex": "616b5f324b416341325070316e725238576b74334674436b5265477a416938764a39536e78613450636d7274685678384168506538",
+      "rust_domain": "represented"
+    },
+    {
+      "id": "export_run_for_mainnet",
+      "operation": "run_for_mainnet",
+      "inputs": {
+        "accounts": {
+          "mainnet": "0",
+          "testnet": "1"
+        },
+        "delay": 2,
+        "fortuna": 0,
+        "height": 2,
+        "selected_next": {
+          "3": "key2"
+        }
+      },
+      "observed_consensus_type": {
+        "atom": "not_consulted"
+      },
+      "outcome": {
+        "value": {
+          "atom": "true"
+        },
+        "kind": "returned"
+      },
+      "trace": [
+        {
+          "operation": "selected_header",
+          "arguments": {
+            "list": [
+              {
+                "integer": "3"
+              }
+            ]
+          }
+        },
+        {
+          "operation": "state",
+          "arguments": {
+            "list": [
+              {
+                "binary": "0000000000000000000000000000000000000000000000000000000000000002"
+              }
+            ]
+          }
+        },
+        {
+          "operation": "protocols",
+          "arguments": {
+            "list": []
+          }
+        },
+        {
+          "operation": "delay_selection",
+          "arguments": {
+            "list": [
+              {
+                "list": [
+                  {
+                    "binary": "6d696e696e67"
+                  },
+                  {
+                    "binary": "62656e65666963696172795f7265776172645f64656c6179"
+                  }
+                ]
+              },
+              {
+                "atom": "aecore"
+              },
+              {
+                "atom": "beneficiary_reward_delay"
+              },
+              {
+                "integer": "180"
+              }
+            ]
+          }
+        }
+      ],
+      "rust_domain": "represented"
+    },
+    {
+      "id": "export_run_for_testnet",
+      "operation": "run_for_testnet",
+      "inputs": {
+        "accounts": {
+          "mainnet": "0",
+          "testnet": "1"
+        },
+        "delay": 2,
+        "fortuna": 0,
+        "height": 2,
+        "selected_next": {
+          "3": "key2"
+        }
+      },
+      "observed_consensus_type": {
+        "atom": "not_consulted"
+      },
+      "outcome": {
+        "value": {
+          "atom": "false"
+        },
+        "kind": "returned"
+      },
+      "trace": [
+        {
+          "operation": "selected_header",
+          "arguments": {
+            "list": [
+              {
+                "integer": "3"
+              }
+            ]
+          }
+        },
+        {
+          "operation": "state",
+          "arguments": {
+            "list": [
+              {
+                "binary": "0000000000000000000000000000000000000000000000000000000000000002"
+              }
+            ]
+          }
+        },
+        {
+          "operation": "protocols",
+          "arguments": {
+            "list": []
+          }
+        },
+        {
+          "operation": "delay_selection",
+          "arguments": {
+            "list": [
+              {
+                "list": [
+                  {
+                    "binary": "6d696e696e67"
+                  },
+                  {
+                    "binary": "62656e65666963696172795f7265776172645f64656c6179"
+                  }
+                ]
+              },
+              {
+                "atom": "aecore"
+              },
+              {
+                "atom": "beneficiary_reward_delay"
+              },
+              {
+                "integer": "180"
+              }
+            ]
+          }
+        }
+      ],
+      "rust_domain": "represented"
+    },
+    {
+      "id": "export_rewards",
+      "operation": "rewards",
+      "inputs": {
+        "accounts": {
+          "mainnet": "0",
+          "testnet": "1"
+        },
+        "delay": 2,
+        "fortuna": 0,
+        "height": 2,
+        "selected_next": {
+          "3": "key2"
+        }
+      },
+      "observed_consensus_type": {
+        "atom": "not_consulted"
+      },
+      "outcome": {
+        "value": {
+          "integer": "0"
+        },
+        "kind": "returned"
+      },
+      "trace": [
+        {
+          "operation": "protocols",
+          "arguments": {
+            "list": []
+          }
+        },
+        {
+          "operation": "delay_selection",
+          "arguments": {
+            "list": [
+              {
+                "list": [
+                  {
+                    "binary": "6d696e696e67"
+                  },
+                  {
+                    "binary": "62656e65666963696172795f7265776172645f64656c6179"
+                  }
+                ]
+              },
+              {
+                "atom": "aecore"
+              },
+              {
+                "atom": "beneficiary_reward_delay"
+              },
+              {
+                "integer": "180"
+              }
+            ]
+          }
+        }
+      ],
+      "rust_domain": "represented"
+    },
+    {
+      "id": "run_for_mainnet_opposite",
+      "operation": "run_for_mainnet",
+      "inputs": {
+        "accounts": {
+          "mainnet": "1",
+          "testnet": "0"
+        },
+        "delay": 2,
+        "fortuna": 0,
+        "height": 2,
+        "selected_next": {
+          "3": "key2"
+        }
+      },
+      "observed_consensus_type": {
+        "atom": "not_consulted"
+      },
+      "outcome": {
+        "value": {
+          "atom": "false"
+        },
+        "kind": "returned"
+      },
+      "trace": [
+        {
+          "operation": "selected_header",
+          "arguments": {
+            "list": [
+              {
+                "integer": "3"
+              }
+            ]
+          }
+        },
+        {
+          "operation": "state",
+          "arguments": {
+            "list": [
+              {
+                "binary": "0000000000000000000000000000000000000000000000000000000000000002"
+              }
+            ]
+          }
+        },
+        {
+          "operation": "protocols",
+          "arguments": {
+            "list": []
+          }
+        },
+        {
+          "operation": "delay_selection",
+          "arguments": {
+            "list": [
+              {
+                "list": [
+                  {
+                    "binary": "6d696e696e67"
+                  },
+                  {
+                    "binary": "62656e65666963696172795f7265776172645f64656c6179"
+                  }
+                ]
+              },
+              {
+                "atom": "aecore"
+              },
+              {
+                "atom": "beneficiary_reward_delay"
+              },
+              {
+                "integer": "180"
+              }
+            ]
+          }
+        }
+      ],
+      "rust_domain": "represented"
+    },
+    {
+      "id": "run_for_testnet_opposite",
+      "operation": "run_for_testnet",
+      "inputs": {
+        "accounts": {
+          "mainnet": "1",
+          "testnet": "0"
+        },
+        "delay": 2,
+        "fortuna": 0,
+        "height": 2,
+        "selected_next": {
+          "3": "key2"
+        }
+      },
+      "observed_consensus_type": {
+        "atom": "not_consulted"
+      },
+      "outcome": {
+        "value": {
+          "atom": "true"
+        },
+        "kind": "returned"
+      },
+      "trace": [
+        {
+          "operation": "selected_header",
+          "arguments": {
+            "list": [
+              {
+                "integer": "3"
+              }
+            ]
+          }
+        },
+        {
+          "operation": "state",
+          "arguments": {
+            "list": [
+              {
+                "binary": "0000000000000000000000000000000000000000000000000000000000000002"
+              }
+            ]
+          }
+        },
+        {
+          "operation": "protocols",
+          "arguments": {
+            "list": []
+          }
+        },
+        {
+          "operation": "delay_selection",
+          "arguments": {
+            "list": [
+              {
+                "list": [
+                  {
+                    "binary": "6d696e696e67"
+                  },
+                  {
+                    "binary": "62656e65666963696172795f7265776172645f64656c6179"
+                  }
+                ]
+              },
+              {
+                "atom": "aecore"
+              },
+              {
+                "atom": "beneficiary_reward_delay"
+              },
+              {
+                "integer": "180"
+              }
+            ]
+          }
+        }
+      ],
+      "rust_domain": "represented"
+    },
+    {
+      "id": "range_empty",
+      "operation": "rewards",
+      "inputs": {
+        "delay": 2,
+        "fees": [
+          "20",
+          "25",
+          "49"
+        ],
+        "fortuna": 0,
+        "fraud": false,
+        "height": 2
+      },
+      "observed_consensus_type": {
+        "atom": "not_consulted"
+      },
+      "outcome": {
+        "value": {
+          "integer": "0"
+        },
+        "kind": "returned"
+      },
+      "trace": [
+        {
+          "operation": "protocols",
+          "arguments": {
+            "list": []
+          }
+        },
+        {
+          "operation": "delay_selection",
+          "arguments": {
+            "list": [
+              {
+                "list": [
+                  {
+                    "binary": "6d696e696e67"
+                  },
+                  {
+                    "binary": "62656e65666963696172795f7265776172645f64656c6179"
+                  }
+                ]
+              },
+              {
+                "atom": "aecore"
+              },
+              {
+                "atom": "beneficiary_reward_delay"
+              },
+              {
+                "integer": "180"
+              }
+            ]
+          }
+        }
+      ],
+      "rust_domain": "represented"
+    },
+    {
+      "id": "range_below_empty",
+      "operation": "rewards",
+      "inputs": {
+        "delay": 2,
+        "fees": [
+          "20",
+          "25",
+          "49"
+        ],
+        "fortuna": 0,
+        "fraud": false,
+        "height": 1
+      },
+      "observed_consensus_type": {
+        "atom": "not_consulted"
+      },
+      "outcome": {
+        "reason": {
+          "atom": "function_clause"
+        },
+        "kind": "exception",
+        "class": "error"
+      },
+      "trace": [
+        {
+          "operation": "protocols",
+          "arguments": {
+            "list": []
+          }
+        },
+        {
+          "operation": "delay_selection",
+          "arguments": {
+            "list": [
+              {
+                "list": [
+                  {
+                    "binary": "6d696e696e67"
+                  },
+                  {
+                    "binary": "62656e65666963696172795f7265776172645f64656c6179"
+                  }
+                ]
+              },
+              {
+                "atom": "aecore"
+              },
+              {
+                "atom": "beneficiary_reward_delay"
+              },
+              {
+                "integer": "180"
+              }
+            ]
+          }
+        }
+      ],
+      "rust_domain": "represented"
+    },
+    {
+      "id": "range_one_row",
+      "operation": "rewards",
+      "inputs": {
+        "delay": 2,
+        "fees": [
+          "20",
+          "25",
+          "49"
+        ],
+        "fortuna": 0,
+        "fraud": false,
+        "height": 3
+      },
+      "observed_consensus_type": {
+        "atom": "pow"
+      },
+      "outcome": {
+        "value": {
+          "integer": "109000000000000001"
+        },
+        "kind": "returned"
+      },
+      "trace": [
+        {
+          "operation": "protocols",
+          "arguments": {
+            "list": []
+          }
+        },
+        {
+          "operation": "delay_selection",
+          "arguments": {
+            "list": [
+              {
+                "list": [
+                  {
+                    "binary": "6d696e696e67"
+                  },
+                  {
+                    "binary": "62656e65666963696172795f7265776172645f64656c6179"
+                  }
+                ]
+              },
+              {
+                "atom": "aecore"
+              },
+              {
+                "atom": "beneficiary_reward_delay"
+              },
+              {
+                "integer": "180"
+              }
+            ]
+          }
+        },
+        {
+          "operation": "selected_header",
+          "arguments": {
+            "list": [
+              {
+                "integer": "2"
+              }
+            ]
+          }
+        },
+        {
+          "operation": "fees",
+          "arguments": {
+            "list": [
+              {
+                "binary": "0000000000000000000000000000000000000000000000000000000000000001"
+              }
+            ]
+          }
+        },
+        {
+          "operation": "fraud",
+          "arguments": {
+            "list": [
+              {
+                "binary": "0000000000000000000000000000000000000000000000000000000000000001"
+              }
+            ]
+          }
+        },
+        {
+          "operation": "previous_header",
+          "arguments": {
+            "list": [
+              {
+                "binary": "0000000000000000000000000000000000000000000000000000000000000001"
+              }
+            ]
+          }
+        },
+        {
+          "operation": "fraud",
+          "arguments": {
+            "list": [
+              {
+                "binary": "0000000000000000000000000000000000000000000000000000000000000000"
+              }
+            ]
+          }
+        }
+      ],
+      "rust_domain": "represented"
+    },
+    {
+      "id": "range_two_rows",
+      "operation": "rewards",
+      "inputs": {
+        "delay": 2,
+        "fees": [
+          "20",
+          "25",
+          "49"
+        ],
+        "fortuna": 0,
+        "fraud": false,
+        "height": 4
+      },
+      "observed_consensus_type": {
+        "atom": "pow"
+      },
+      "outcome": {
+        "value": {
+          "integer": "218000000000000003"
+        },
+        "kind": "returned"
+      },
+      "trace": [
+        {
+          "operation": "protocols",
+          "arguments": {
+            "list": []
+          }
+        },
+        {
+          "operation": "delay_selection",
+          "arguments": {
+            "list": [
+              {
+                "list": [
+                  {
+                    "binary": "6d696e696e67"
+                  },
+                  {
+                    "binary": "62656e65666963696172795f7265776172645f64656c6179"
+                  }
+                ]
+              },
+              {
+                "atom": "aecore"
+              },
+              {
+                "atom": "beneficiary_reward_delay"
+              },
+              {
+                "integer": "180"
+              }
+            ]
+          }
+        },
+        {
+          "operation": "selected_header",
+          "arguments": {
+            "list": [
+              {
+                "integer": "2"
+              }
+            ]
+          }
+        },
+        {
+          "operation": "fees",
+          "arguments": {
+            "list": [
+              {
+                "binary": "0000000000000000000000000000000000000000000000000000000000000001"
+              }
+            ]
+          }
+        },
+        {
+          "operation": "fraud",
+          "arguments": {
+            "list": [
+              {
+                "binary": "0000000000000000000000000000000000000000000000000000000000000001"
+              }
+            ]
+          }
+        },
+        {
+          "operation": "previous_header",
+          "arguments": {
+            "list": [
+              {
+                "binary": "0000000000000000000000000000000000000000000000000000000000000001"
+              }
+            ]
+          }
+        },
+        {
+          "operation": "fraud",
+          "arguments": {
+            "list": [
+              {
+                "binary": "0000000000000000000000000000000000000000000000000000000000000000"
+              }
+            ]
+          }
+        },
+        {
+          "operation": "selected_header",
+          "arguments": {
+            "list": [
+              {
+                "integer": "3"
+              }
+            ]
+          }
+        },
+        {
+          "operation": "fees",
+          "arguments": {
+            "list": [
+              {
+                "binary": "0000000000000000000000000000000000000000000000000000000000000002"
+              }
+            ]
+          }
+        },
+        {
+          "operation": "fraud",
+          "arguments": {
+            "list": [
+              {
+                "binary": "0000000000000000000000000000000000000000000000000000000000000002"
+              }
+            ]
+          }
+        },
+        {
+          "operation": "previous_header",
+          "arguments": {
+            "list": [
+              {
+                "binary": "0000000000000000000000000000000000000000000000000000000000000002"
+              }
+            ]
+          }
+        },
+        {
+          "operation": "fraud",
+          "arguments": {
+            "list": [
+              {
+                "binary": "0000000000000000000000000000000000000000000000000000000000000001"
+              }
+            ]
+          }
+        }
+      ],
+      "rust_domain": "represented"
+    },
+    {
+      "id": "range_three_rows",
+      "operation": "rewards",
+      "inputs": {
+        "delay": 2,
+        "fees": [
+          "20",
+          "25",
+          "49"
+        ],
+        "fortuna": 0,
+        "fraud": false,
+        "height": 5
+      },
+      "observed_consensus_type": {
+        "atom": "pow"
+      },
+      "outcome": {
+        "value": {
+          "integer": "327000000000000008"
+        },
+        "kind": "returned"
+      },
+      "trace": [
+        {
+          "operation": "protocols",
+          "arguments": {
+            "list": []
+          }
+        },
+        {
+          "operation": "delay_selection",
+          "arguments": {
+            "list": [
+              {
+                "list": [
+                  {
+                    "binary": "6d696e696e67"
+                  },
+                  {
+                    "binary": "62656e65666963696172795f7265776172645f64656c6179"
+                  }
+                ]
+              },
+              {
+                "atom": "aecore"
+              },
+              {
+                "atom": "beneficiary_reward_delay"
+              },
+              {
+                "integer": "180"
+              }
+            ]
+          }
+        },
+        {
+          "operation": "selected_header",
+          "arguments": {
+            "list": [
+              {
+                "integer": "2"
+              }
+            ]
+          }
+        },
+        {
+          "operation": "fees",
+          "arguments": {
+            "list": [
+              {
+                "binary": "0000000000000000000000000000000000000000000000000000000000000001"
+              }
+            ]
+          }
+        },
+        {
+          "operation": "fraud",
+          "arguments": {
+            "list": [
+              {
+                "binary": "0000000000000000000000000000000000000000000000000000000000000001"
+              }
+            ]
+          }
+        },
+        {
+          "operation": "previous_header",
+          "arguments": {
+            "list": [
+              {
+                "binary": "0000000000000000000000000000000000000000000000000000000000000001"
+              }
+            ]
+          }
+        },
+        {
+          "operation": "fraud",
+          "arguments": {
+            "list": [
+              {
+                "binary": "0000000000000000000000000000000000000000000000000000000000000000"
+              }
+            ]
+          }
+        },
+        {
+          "operation": "selected_header",
+          "arguments": {
+            "list": [
+              {
+                "integer": "3"
+              }
+            ]
+          }
+        },
+        {
+          "operation": "fees",
+          "arguments": {
+            "list": [
+              {
+                "binary": "0000000000000000000000000000000000000000000000000000000000000002"
+              }
+            ]
+          }
+        },
+        {
+          "operation": "fraud",
+          "arguments": {
+            "list": [
+              {
+                "binary": "0000000000000000000000000000000000000000000000000000000000000002"
+              }
+            ]
+          }
+        },
+        {
+          "operation": "previous_header",
+          "arguments": {
+            "list": [
+              {
+                "binary": "0000000000000000000000000000000000000000000000000000000000000002"
+              }
+            ]
+          }
+        },
+        {
+          "operation": "fraud",
+          "arguments": {
+            "list": [
+              {
+                "binary": "0000000000000000000000000000000000000000000000000000000000000001"
+              }
+            ]
+          }
+        },
+        {
+          "operation": "selected_header",
+          "arguments": {
+            "list": [
+              {
+                "integer": "4"
+              }
+            ]
+          }
+        },
+        {
+          "operation": "fees",
+          "arguments": {
+            "list": [
+              {
+                "binary": "0000000000000000000000000000000000000000000000000000000000000003"
+              }
+            ]
+          }
+        },
+        {
+          "operation": "fraud",
+          "arguments": {
+            "list": [
+              {
+                "binary": "0000000000000000000000000000000000000000000000000000000000000003"
+              }
+            ]
+          }
+        },
+        {
+          "operation": "previous_header",
+          "arguments": {
+            "list": [
+              {
+                "binary": "0000000000000000000000000000000000000000000000000000000000000003"
+              }
+            ]
+          }
+        },
+        {
+          "operation": "fraud",
+          "arguments": {
+            "list": [
+              {
+                "binary": "0000000000000000000000000000000000000000000000000000000000000002"
+              }
+            ]
+          }
+        }
+      ],
+      "rust_domain": "represented"
+    },
+    {
+      "id": "selected_next_not_direct_height",
+      "operation": "balance",
+      "inputs": {
+        "account": "mainnet",
+        "accounts": {
+          "mainnet": "0",
+          "testnet": "1"
+        },
+        "delay": 2,
+        "fortuna": 0,
+        "height": 2,
+        "selected_height_h": "decoy_state_balance999",
+        "selected_next": {
+          "3": "key2"
+        }
+      },
+      "observed_consensus_type": {
+        "atom": "not_consulted"
+      },
+      "outcome": {
+        "value": {
+          "integer": "0"
+        },
+        "kind": "returned"
+      },
+      "trace": [
+        {
+          "operation": "selected_header",
+          "arguments": {
+            "list": [
+              {
+                "integer": "3"
+              }
+            ]
+          }
+        },
+        {
+          "operation": "state",
+          "arguments": {
+            "list": [
+              {
+                "binary": "0000000000000000000000000000000000000000000000000000000000000002"
+              }
+            ]
+          }
+        }
+      ],
+      "account_hex": "616b5f324b416341325070316e725238576b74334674436b5265477a416938764a39536e78613450636d7274685678384168506538",
+      "rust_domain": "represented"
+    },
+    {
+      "id": "fees_9",
+      "operation": "rewards",
+      "inputs": {
+        "delay": 2,
+        "fees": [
+          "9"
+        ],
+        "fortuna": 0,
+        "fraud": false,
+        "height": 3
+      },
+      "observed_consensus_type": {
+        "atom": "pow"
+      },
+      "outcome": {
+        "value": {
+          "integer": "109000000000000000"
+        },
+        "kind": "returned"
+      },
+      "trace": [
+        {
+          "operation": "protocols",
+          "arguments": {
+            "list": []
+          }
+        },
+        {
+          "operation": "delay_selection",
+          "arguments": {
+            "list": [
+              {
+                "list": [
+                  {
+                    "binary": "6d696e696e67"
+                  },
+                  {
+                    "binary": "62656e65666963696172795f7265776172645f64656c6179"
+                  }
+                ]
+              },
+              {
+                "atom": "aecore"
+              },
+              {
+                "atom": "beneficiary_reward_delay"
+              },
+              {
+                "integer": "180"
+              }
+            ]
+          }
+        },
+        {
+          "operation": "selected_header",
+          "arguments": {
+            "list": [
+              {
+                "integer": "2"
+              }
+            ]
+          }
+        },
+        {
+          "operation": "fees",
+          "arguments": {
+            "list": [
+              {
+                "binary": "0000000000000000000000000000000000000000000000000000000000000001"
+              }
+            ]
+          }
+        },
+        {
+          "operation": "fraud",
+          "arguments": {
+            "list": [
+              {
+                "binary": "0000000000000000000000000000000000000000000000000000000000000001"
+              }
+            ]
+          }
+        },
+        {
+          "operation": "previous_header",
+          "arguments": {
+            "list": [
+              {
+                "binary": "0000000000000000000000000000000000000000000000000000000000000001"
+              }
+            ]
+          }
+        },
+        {
+          "operation": "fraud",
+          "arguments": {
+            "list": [
+              {
+                "binary": "0000000000000000000000000000000000000000000000000000000000000000"
+              }
+            ]
+          }
+        }
+      ],
+      "rust_domain": "represented"
+    },
+    {
+      "id": "fees_20",
+      "operation": "rewards",
+      "inputs": {
+        "delay": 2,
+        "fees": [
+          "20"
+        ],
+        "fortuna": 0,
+        "fraud": false,
+        "height": 3
+      },
+      "observed_consensus_type": {
+        "atom": "pow"
+      },
+      "outcome": {
+        "value": {
+          "integer": "109000000000000001"
+        },
+        "kind": "returned"
+      },
+      "trace": [
+        {
+          "operation": "protocols",
+          "arguments": {
+            "list": []
+          }
+        },
+        {
+          "operation": "delay_selection",
+          "arguments": {
+            "list": [
+              {
+                "list": [
+                  {
+                    "binary": "6d696e696e67"
+                  },
+                  {
+                    "binary": "62656e65666963696172795f7265776172645f64656c6179"
+                  }
+                ]
+              },
+              {
+                "atom": "aecore"
+              },
+              {
+                "atom": "beneficiary_reward_delay"
+              },
+              {
+                "integer": "180"
+              }
+            ]
+          }
+        },
+        {
+          "operation": "selected_header",
+          "arguments": {
+            "list": [
+              {
+                "integer": "2"
+              }
+            ]
+          }
+        },
+        {
+          "operation": "fees",
+          "arguments": {
+            "list": [
+              {
+                "binary": "0000000000000000000000000000000000000000000000000000000000000001"
+              }
+            ]
+          }
+        },
+        {
+          "operation": "fraud",
+          "arguments": {
+            "list": [
+              {
+                "binary": "0000000000000000000000000000000000000000000000000000000000000001"
+              }
+            ]
+          }
+        },
+        {
+          "operation": "previous_header",
+          "arguments": {
+            "list": [
+              {
+                "binary": "0000000000000000000000000000000000000000000000000000000000000001"
+              }
+            ]
+          }
+        },
+        {
+          "operation": "fraud",
+          "arguments": {
+            "list": [
+              {
+                "binary": "0000000000000000000000000000000000000000000000000000000000000000"
+              }
+            ]
+          }
+        }
+      ],
+      "rust_domain": "represented"
+    },
+    {
+      "id": "fees_25",
+      "operation": "rewards",
+      "inputs": {
+        "delay": 2,
+        "fees": [
+          "25"
+        ],
+        "fortuna": 0,
+        "fraud": false,
+        "height": 3
+      },
+      "observed_consensus_type": {
+        "atom": "pow"
+      },
+      "outcome": {
+        "value": {
+          "integer": "109000000000000002"
+        },
+        "kind": "returned"
+      },
+      "trace": [
+        {
+          "operation": "protocols",
+          "arguments": {
+            "list": []
+          }
+        },
+        {
+          "operation": "delay_selection",
+          "arguments": {
+            "list": [
+              {
+                "list": [
+                  {
+                    "binary": "6d696e696e67"
+                  },
+                  {
+                    "binary": "62656e65666963696172795f7265776172645f64656c6179"
+                  }
+                ]
+              },
+              {
+                "atom": "aecore"
+              },
+              {
+                "atom": "beneficiary_reward_delay"
+              },
+              {
+                "integer": "180"
+              }
+            ]
+          }
+        },
+        {
+          "operation": "selected_header",
+          "arguments": {
+            "list": [
+              {
+                "integer": "2"
+              }
+            ]
+          }
+        },
+        {
+          "operation": "fees",
+          "arguments": {
+            "list": [
+              {
+                "binary": "0000000000000000000000000000000000000000000000000000000000000001"
+              }
+            ]
+          }
+        },
+        {
+          "operation": "fraud",
+          "arguments": {
+            "list": [
+              {
+                "binary": "0000000000000000000000000000000000000000000000000000000000000001"
+              }
+            ]
+          }
+        },
+        {
+          "operation": "previous_header",
+          "arguments": {
+            "list": [
+              {
+                "binary": "0000000000000000000000000000000000000000000000000000000000000001"
+              }
+            ]
+          }
+        },
+        {
+          "operation": "fraud",
+          "arguments": {
+            "list": [
+              {
+                "binary": "0000000000000000000000000000000000000000000000000000000000000000"
+              }
+            ]
+          }
+        }
+      ],
+      "rust_domain": "represented"
+    },
+    {
+      "id": "fees_49",
+      "operation": "rewards",
+      "inputs": {
+        "delay": 2,
+        "fees": [
+          "49"
+        ],
+        "fortuna": 0,
+        "fraud": false,
+        "height": 3
+      },
+      "observed_consensus_type": {
+        "atom": "pow"
+      },
+      "outcome": {
+        "value": {
+          "integer": "109000000000000005"
+        },
+        "kind": "returned"
+      },
+      "trace": [
+        {
+          "operation": "protocols",
+          "arguments": {
+            "list": []
+          }
+        },
+        {
+          "operation": "delay_selection",
+          "arguments": {
+            "list": [
+              {
+                "list": [
+                  {
+                    "binary": "6d696e696e67"
+                  },
+                  {
+                    "binary": "62656e65666963696172795f7265776172645f64656c6179"
+                  }
+                ]
+              },
+              {
+                "atom": "aecore"
+              },
+              {
+                "atom": "beneficiary_reward_delay"
+              },
+              {
+                "integer": "180"
+              }
+            ]
+          }
+        },
+        {
+          "operation": "selected_header",
+          "arguments": {
+            "list": [
+              {
+                "integer": "2"
+              }
+            ]
+          }
+        },
+        {
+          "operation": "fees",
+          "arguments": {
+            "list": [
+              {
+                "binary": "0000000000000000000000000000000000000000000000000000000000000001"
+              }
+            ]
+          }
+        },
+        {
+          "operation": "fraud",
+          "arguments": {
+            "list": [
+              {
+                "binary": "0000000000000000000000000000000000000000000000000000000000000001"
+              }
+            ]
+          }
+        },
+        {
+          "operation": "previous_header",
+          "arguments": {
+            "list": [
+              {
+                "binary": "0000000000000000000000000000000000000000000000000000000000000001"
+              }
+            ]
+          }
+        },
+        {
+          "operation": "fraud",
+          "arguments": {
+            "list": [
+              {
+                "binary": "0000000000000000000000000000000000000000000000000000000000000000"
+              }
+            ]
+          }
+        }
+      ],
+      "rust_domain": "represented"
+    },
+    {
+      "id": "fees_wide",
+      "operation": "rewards",
+      "inputs": {
+        "delay": 2,
+        "fees": [
+          "115792089237316195423570985008687907853269984665640564039457584007913129639953"
+        ],
+        "fortuna": 0,
+        "fraud": false,
+        "height": 3
+      },
+      "observed_consensus_type": {
+        "atom": "pow"
+      },
+      "outcome": {
+        "value": {
+          "integer": "12621337726867465301169237365946981956006428328554821480300985656862531130753"
+        },
+        "kind": "returned"
+      },
+      "trace": [
+        {
+          "operation": "protocols",
+          "arguments": {
+            "list": []
+          }
+        },
+        {
+          "operation": "delay_selection",
+          "arguments": {
+            "list": [
+              {
+                "list": [
+                  {
+                    "binary": "6d696e696e67"
+                  },
+                  {
+                    "binary": "62656e65666963696172795f7265776172645f64656c6179"
+                  }
+                ]
+              },
+              {
+                "atom": "aecore"
+              },
+              {
+                "atom": "beneficiary_reward_delay"
+              },
+              {
+                "integer": "180"
+              }
+            ]
+          }
+        },
+        {
+          "operation": "selected_header",
+          "arguments": {
+            "list": [
+              {
+                "integer": "2"
+              }
+            ]
+          }
+        },
+        {
+          "operation": "fees",
+          "arguments": {
+            "list": [
+              {
+                "binary": "0000000000000000000000000000000000000000000000000000000000000001"
+              }
+            ]
+          }
+        },
+        {
+          "operation": "fraud",
+          "arguments": {
+            "list": [
+              {
+                "binary": "0000000000000000000000000000000000000000000000000000000000000001"
+              }
+            ]
+          }
+        },
+        {
+          "operation": "previous_header",
+          "arguments": {
+            "list": [
+              {
+                "binary": "0000000000000000000000000000000000000000000000000000000000000001"
+              }
+            ]
+          }
+        },
+        {
+          "operation": "fraud",
+          "arguments": {
+            "list": [
+              {
+                "binary": "0000000000000000000000000000000000000000000000000000000000000000"
+              }
+            ]
+          }
+        }
+      ],
+      "rust_domain": "represented"
+    },
+    {
+      "id": "missing_selected",
+      "operation": "balance",
+      "inputs": {
+        "accounts": {
+          "mainnet": "0",
+          "testnet": "1"
+        },
+        "delay": 2,
+        "fortuna": 0,
+        "height": 2,
+        "selected_next": "missing"
+      },
+      "observed_consensus_type": {
+        "atom": "not_consulted"
+      },
+      "outcome": {
+        "reason": {
+          "tuple": [
+            {
+              "atom": "badmatch"
+            },
+            {
+              "tuple": [
+                {
+                  "atom": "error"
+                },
+                {
+                  "atom": "chain_too_short"
+                }
+              ]
+            }
+          ]
+        },
+        "kind": "exception",
+        "class": "error"
+      },
+      "trace": [
+        {
+          "operation": "selected_header",
+          "arguments": {
+            "list": [
+              {
+                "integer": "3"
+              }
+            ]
+          }
+        }
+      ],
+      "account_hex": "616b5f324b416341325070316e725238576b74334674436b5265477a416938764a39536e78613450636d7274685678384168506538",
+      "rust_domain": "represented"
+    },
+    {
+      "id": "missing_state",
+      "operation": "balance",
+      "inputs": {
+        "accounts": {
+          "mainnet": "0",
+          "testnet": "1"
+        },
+        "delay": 2,
+        "fortuna": 0,
+        "height": 2,
+        "selected_next": {
+          "3": "key2"
+        },
+        "state": "missing"
+      },
+      "observed_consensus_type": {
+        "atom": "not_consulted"
+      },
+      "outcome": {
+        "reason": {
+          "tuple": [
+            {
+              "atom": "badmatch"
+            },
+            {
+              "atom": "error"
+            }
+          ]
+        },
+        "kind": "exception",
+        "class": "error"
+      },
+      "trace": [
+        {
+          "operation": "selected_header",
+          "arguments": {
+            "list": [
+              {
+                "integer": "3"
+              }
+            ]
+          }
+        },
+        {
+          "operation": "state",
+          "arguments": {
+            "list": [
+              {
+                "binary": "0000000000000000000000000000000000000000000000000000000000000002"
+              }
+            ]
+          }
+        }
+      ],
+      "account_hex": "616b5f324b416341325070316e725238576b74334674436b5265477a416938764a39536e78613450636d7274685678384168506538",
+      "rust_domain": "represented"
+    },
+    {
+      "id": "missing_state_bad_identifier",
+      "operation": "balance",
+      "inputs": {
+        "account": "bad",
+        "accounts": {
+          "mainnet": "0",
+          "testnet": "1"
+        },
+        "delay": 2,
+        "fortuna": 0,
+        "height": 2,
+        "selected_next": {
+          "3": "key2"
+        },
+        "state": "missing"
+      },
+      "observed_consensus_type": {
+        "atom": "not_consulted"
+      },
+      "outcome": {
+        "reason": {
+          "tuple": [
+            {
+              "atom": "badmatch"
+            },
+            {
+              "atom": "error"
+            }
+          ]
+        },
+        "kind": "exception",
+        "class": "error"
+      },
+      "trace": [
+        {
+          "operation": "selected_header",
+          "arguments": {
+            "list": [
+              {
+                "integer": "3"
+              }
+            ]
+          }
+        },
+        {
+          "operation": "state",
+          "arguments": {
+            "list": [
+              {
+                "binary": "0000000000000000000000000000000000000000000000000000000000000002"
+              }
+            ]
+          }
+        }
+      ],
+      "account_hex": "626164",
+      "rust_domain": "represented"
+    },
+    {
+      "id": "bad_identifier",
+      "operation": "balance",
+      "inputs": {
+        "account": "bad",
+        "accounts": {
+          "mainnet": "0",
+          "testnet": "1"
+        },
+        "delay": 2,
+        "fortuna": 0,
+        "height": 2,
+        "selected_next": {
+          "3": "key2"
+        }
+      },
+      "observed_consensus_type": {
+        "atom": "not_consulted"
+      },
+      "outcome": {
+        "reason": {
+          "atom": "missing_prefix"
+        },
+        "kind": "exception",
+        "class": "error"
+      },
+      "trace": [
+        {
+          "operation": "selected_header",
+          "arguments": {
+            "list": [
+              {
+                "integer": "3"
+              }
+            ]
+          }
+        },
+        {
+          "operation": "state",
+          "arguments": {
+            "list": [
+              {
+                "binary": "0000000000000000000000000000000000000000000000000000000000000002"
+              }
+            ]
+          }
+        }
+      ],
+      "account_hex": "626164",
+      "rust_domain": "represented"
+    },
+    {
+      "id": "bad_checksum",
+      "operation": "balance",
+      "inputs": {
+        "account": "mainnet_with_bad_checksum",
+        "accounts": {
+          "mainnet": "0",
+          "testnet": "1"
+        },
+        "delay": 2,
+        "fortuna": 0,
+        "height": 2,
+        "selected_next": {
+          "3": "key2"
+        }
+      },
+      "observed_consensus_type": {
+        "atom": "not_consulted"
+      },
+      "outcome": {
+        "reason": {
+          "tuple": [
+            {
+              "atom": "badmatch"
+            },
+            {
+              "binary": "5ca19471"
+            }
+          ]
+        },
+        "kind": "exception",
+        "class": "error"
+      },
+      "trace": [
+        {
+          "operation": "selected_header",
+          "arguments": {
+            "list": [
+              {
+                "integer": "3"
+              }
+            ]
+          }
+        },
+        {
+          "operation": "state",
+          "arguments": {
+            "list": [
+              {
+                "binary": "0000000000000000000000000000000000000000000000000000000000000002"
+              }
+            ]
+          }
+        }
+      ],
+      "account_hex": "616b5f324b416341325070316e725238576b74334674436b5265477a416938764a39536e78613450636d7274685678384168506531",
+      "rust_domain": "represented"
+    },
+    {
+      "id": "missing_account",
+      "operation": "balance",
+      "inputs": {
+        "accounts": {},
+        "delay": 2,
+        "fortuna": 0,
+        "height": 2,
+        "selected_next": {
+          "3": "key2"
+        }
+      },
+      "observed_consensus_type": {
+        "atom": "not_consulted"
+      },
+      "outcome": {
+        "reason": {
+          "tuple": [
+            {
+              "atom": "not_present"
+            },
+            {
+              "binary": "acf180557468778fc56904c0e0cfc88ae6546f265921ef15c9b7b9d1133c6d88"
+            }
+          ]
+        },
+        "kind": "exception",
+        "class": "error"
+      },
+      "trace": [
+        {
+          "operation": "selected_header",
+          "arguments": {
+            "list": [
+              {
+                "integer": "3"
+              }
+            ]
+          }
+        },
+        {
+          "operation": "state",
+          "arguments": {
+            "list": [
+              {
+                "binary": "0000000000000000000000000000000000000000000000000000000000000002"
+              }
+            ]
+          }
+        }
+      ],
+      "account_hex": "616b5f324b416341325070316e725238576b74334674436b5265477a416938764a39536e78613450636d7274685678384168506538",
+      "rust_domain": "represented"
+    },
+    {
+      "id": "foreign_key_hash_tag",
+      "operation": "balance",
+      "inputs": {
+        "account": "encode_key_block_hash_mainnet_payload",
+        "accounts": {
+          "mainnet": "0",
+          "testnet": "1"
+        },
+        "delay": 2,
+        "fortuna": 0,
+        "height": 2,
+        "selected_next": {
+          "3": "key2"
+        }
+      },
+      "observed_consensus_type": {
+        "atom": "not_consulted"
+      },
+      "outcome": {
+        "value": {
+          "integer": "0"
+        },
+        "kind": "returned"
+      },
+      "trace": [
+        {
+          "operation": "selected_header",
+          "arguments": {
+            "list": [
+              {
+                "integer": "3"
+              }
+            ]
+          }
+        },
+        {
+          "operation": "state",
+          "arguments": {
+            "list": [
+              {
+                "binary": "0000000000000000000000000000000000000000000000000000000000000002"
+              }
+            ]
+          }
+        }
+      ],
+      "account_hex": "6b685f324b416341325070316e725238576b74334674436b5265477a416938764a39536e78613450636d7274685678384168506538",
+      "rust_domain": "represented"
+    },
+    {
+      "id": "foreign_contract_tag",
+      "operation": "balance",
+      "inputs": {
+        "account": "encode_contract_pubkey_mainnet_payload",
+        "accounts": {
+          "mainnet": "0",
+          "testnet": "1"
+        },
+        "delay": 2,
+        "fortuna": 0,
+        "height": 2,
+        "selected_next": {
+          "3": "key2"
+        }
+      },
+      "observed_consensus_type": {
+        "atom": "not_consulted"
+      },
+      "outcome": {
+        "value": {
+          "integer": "0"
+        },
+        "kind": "returned"
+      },
+      "trace": [
+        {
+          "operation": "selected_header",
+          "arguments": {
+            "list": [
+              {
+                "integer": "3"
+              }
+            ]
+          }
+        },
+        {
+          "operation": "state",
+          "arguments": {
+            "list": [
+              {
+                "binary": "0000000000000000000000000000000000000000000000000000000000000002"
+              }
+            ]
+          }
+        }
+      ],
+      "account_hex": "63745f324b416341325070316e725238576b74334674436b5265477a416938764a39536e78613450636d7274685678384168506538",
+      "rust_domain": "represented"
+    },
+    {
+      "id": "variable_binary_payload",
+      "operation": "balance",
+      "inputs": {
+        "account": "encode_bytearray_short_payload",
+        "accounts": {
+          "mainnet": "0",
+          "testnet": "1"
+        },
+        "delay": 2,
+        "fortuna": 0,
+        "height": 2,
+        "selected_next": {
+          "3": "key2"
+        }
+      },
+      "observed_consensus_type": {
+        "atom": "not_consulted"
+      },
+      "outcome": {
+        "reason": {
+          "tuple": [
+            {
+              "atom": "not_present"
+            },
+            {
+              "binary": "010203"
+            }
+          ]
+        },
+        "kind": "exception",
+        "class": "error"
+      },
+      "trace": [
+        {
+          "operation": "selected_header",
+          "arguments": {
+            "list": [
+              {
+                "integer": "3"
+              }
+            ]
+          }
+        },
+        {
+          "operation": "state",
+          "arguments": {
+            "list": [
+              {
+                "binary": "0000000000000000000000000000000000000000000000000000000000000002"
+              }
+            ]
+          }
+        }
+      ],
+      "account_hex": "62615f415149444763595a66673d3d",
+      "rust_domain": "native-only payload/error shape where not represented"
+    },
+    {
+      "id": "raised_state",
+      "operation": "balance",
+      "inputs": {
+        "accounts": {
+          "mainnet": "0",
+          "testnet": "1"
+        },
+        "delay": 2,
+        "fortuna": 0,
+        "height": 2,
+        "selected_next": {
+          "3": "key2"
+        },
+        "state_exception": {
+          "class": "error",
+          "reason": "captured_state_failure"
+        }
+      },
+      "observed_consensus_type": {
+        "atom": "not_consulted"
+      },
+      "outcome": {
+        "reason": {
+          "atom": "captured_state_failure"
+        },
+        "kind": "exception",
+        "class": "error"
+      },
+      "trace": [
+        {
+          "operation": "selected_header",
+          "arguments": {
+            "list": [
+              {
+                "integer": "3"
+              }
+            ]
+          }
+        },
+        {
+          "operation": "state",
+          "arguments": {
+            "list": [
+              {
+                "binary": "0000000000000000000000000000000000000000000000000000000000000002"
+              }
+            ]
+          }
+        }
+      ],
+      "account_hex": "616b5f324b416341325070316e725238576b74334674436b5265477a416938764a39536e78613450636d7274685678384168506538",
+      "rust_domain": "represented"
+    },
+    {
+      "id": "missing_fees",
+      "operation": "rewards",
+      "inputs": {
+        "delay": 2,
+        "fees": "missing",
+        "fortuna": 0,
+        "height": 3
+      },
+      "observed_consensus_type": {
+        "atom": "not_consulted"
+      },
+      "outcome": {
+        "reason": {
+          "tuple": [
+            {
+              "atom": "badmatch"
+            },
+            {
+              "atom": "none"
+            }
+          ]
+        },
+        "kind": "exception",
+        "class": "error"
+      },
+      "trace": [
+        {
+          "operation": "protocols",
+          "arguments": {
+            "list": []
+          }
+        },
+        {
+          "operation": "delay_selection",
+          "arguments": {
+            "list": [
+              {
+                "list": [
+                  {
+                    "binary": "6d696e696e67"
+                  },
+                  {
+                    "binary": "62656e65666963696172795f7265776172645f64656c6179"
+                  }
+                ]
+              },
+              {
+                "atom": "aecore"
+              },
+              {
+                "atom": "beneficiary_reward_delay"
+              },
+              {
+                "integer": "180"
+              }
+            ]
+          }
+        },
+        {
+          "operation": "selected_header",
+          "arguments": {
+            "list": [
+              {
+                "integer": "2"
+              }
+            ]
+          }
+        },
+        {
+          "operation": "fees",
+          "arguments": {
+            "list": [
+              {
+                "binary": "0000000000000000000000000000000000000000000000000000000000000001"
+              }
+            ]
+          }
+        }
+      ],
+      "rust_domain": "represented"
+    },
+    {
+      "id": "current_fraud_true",
+      "operation": "rewards",
+      "inputs": {
+        "current_fraud": true,
+        "delay": 2,
+        "fortuna": 0,
+        "height": 3
+      },
+      "observed_consensus_type": {
+        "atom": "pow"
+      },
+      "outcome": {
+        "reason": {
+          "tuple": [
+            {
+              "atom": "badmatch"
+            },
+            {
+              "tuple": [
+                {
+                  "atom": "value"
+                },
+                {
+                  "atom": "true"
+                }
+              ]
+            }
+          ]
+        },
+        "kind": "exception",
+        "class": "error"
+      },
+      "trace": [
+        {
+          "operation": "protocols",
+          "arguments": {
+            "list": []
+          }
+        },
+        {
+          "operation": "delay_selection",
+          "arguments": {
+            "list": [
+              {
+                "list": [
+                  {
+                    "binary": "6d696e696e67"
+                  },
+                  {
+                    "binary": "62656e65666963696172795f7265776172645f64656c6179"
+                  }
+                ]
+              },
+              {
+                "atom": "aecore"
+              },
+              {
+                "atom": "beneficiary_reward_delay"
+              },
+              {
+                "integer": "180"
+              }
+            ]
+          }
+        },
+        {
+          "operation": "selected_header",
+          "arguments": {
+            "list": [
+              {
+                "integer": "2"
+              }
+            ]
+          }
+        },
+        {
+          "operation": "fees",
+          "arguments": {
+            "list": [
+              {
+                "binary": "0000000000000000000000000000000000000000000000000000000000000001"
+              }
+            ]
+          }
+        },
+        {
+          "operation": "fraud",
+          "arguments": {
+            "list": [
+              {
+                "binary": "0000000000000000000000000000000000000000000000000000000000000001"
+              }
+            ]
+          }
+        }
+      ],
+      "rust_domain": "represented"
+    },
+    {
+      "id": "current_fraud_missing",
+      "operation": "rewards",
+      "inputs": {
+        "current_fraud": "missing",
+        "delay": 2,
+        "fortuna": 0,
+        "height": 3
+      },
+      "observed_consensus_type": {
+        "atom": "pow"
+      },
+      "outcome": {
+        "reason": {
+          "tuple": [
+            {
+              "atom": "badmatch"
+            },
+            {
+              "atom": "none"
+            }
+          ]
+        },
+        "kind": "exception",
+        "class": "error"
+      },
+      "trace": [
+        {
+          "operation": "protocols",
+          "arguments": {
+            "list": []
+          }
+        },
+        {
+          "operation": "delay_selection",
+          "arguments": {
+            "list": [
+              {
+                "list": [
+                  {
+                    "binary": "6d696e696e67"
+                  },
+                  {
+                    "binary": "62656e65666963696172795f7265776172645f64656c6179"
+                  }
+                ]
+              },
+              {
+                "atom": "aecore"
+              },
+              {
+                "atom": "beneficiary_reward_delay"
+              },
+              {
+                "integer": "180"
+              }
+            ]
+          }
+        },
+        {
+          "operation": "selected_header",
+          "arguments": {
+            "list": [
+              {
+                "integer": "2"
+              }
+            ]
+          }
+        },
+        {
+          "operation": "fees",
+          "arguments": {
+            "list": [
+              {
+                "binary": "0000000000000000000000000000000000000000000000000000000000000001"
+              }
+            ]
+          }
+        },
+        {
+          "operation": "fraud",
+          "arguments": {
+            "list": [
+              {
+                "binary": "0000000000000000000000000000000000000000000000000000000000000001"
+              }
+            ]
+          }
+        }
+      ],
+      "rust_domain": "represented"
+    },
+    {
+      "id": "previous_header_missing",
+      "operation": "rewards",
+      "inputs": {
+        "delay": 2,
+        "fortuna": 0,
+        "height": 3,
+        "previous_header": "missing"
+      },
+      "observed_consensus_type": {
+        "atom": "pow"
+      },
+      "outcome": {
+        "reason": {
+          "tuple": [
+            {
+              "atom": "badmatch"
+            },
+            {
+              "atom": "error"
+            }
+          ]
+        },
+        "kind": "exception",
+        "class": "error"
+      },
+      "trace": [
+        {
+          "operation": "protocols",
+          "arguments": {
+            "list": []
+          }
+        },
+        {
+          "operation": "delay_selection",
+          "arguments": {
+            "list": [
+              {
+                "list": [
+                  {
+                    "binary": "6d696e696e67"
+                  },
+                  {
+                    "binary": "62656e65666963696172795f7265776172645f64656c6179"
+                  }
+                ]
+              },
+              {
+                "atom": "aecore"
+              },
+              {
+                "atom": "beneficiary_reward_delay"
+              },
+              {
+                "integer": "180"
+              }
+            ]
+          }
+        },
+        {
+          "operation": "selected_header",
+          "arguments": {
+            "list": [
+              {
+                "integer": "2"
+              }
+            ]
+          }
+        },
+        {
+          "operation": "fees",
+          "arguments": {
+            "list": [
+              {
+                "binary": "0000000000000000000000000000000000000000000000000000000000000001"
+              }
+            ]
+          }
+        },
+        {
+          "operation": "fraud",
+          "arguments": {
+            "list": [
+              {
+                "binary": "0000000000000000000000000000000000000000000000000000000000000001"
+              }
+            ]
+          }
+        },
+        {
+          "operation": "previous_header",
+          "arguments": {
+            "list": [
+              {
+                "binary": "0000000000000000000000000000000000000000000000000000000000000001"
+              }
+            ]
+          }
+        }
+      ],
+      "rust_domain": "represented"
+    },
+    {
+      "id": "previous_fraud_true",
+      "operation": "rewards",
+      "inputs": {
+        "delay": 2,
+        "fortuna": 0,
+        "height": 3,
+        "previous_fraud": true
+      },
+      "observed_consensus_type": {
+        "atom": "pow"
+      },
+      "outcome": {
+        "reason": {
+          "tuple": [
+            {
+              "atom": "badmatch"
+            },
+            {
+              "tuple": [
+                {
+                  "atom": "value"
+                },
+                {
+                  "atom": "true"
+                }
+              ]
+            }
+          ]
+        },
+        "kind": "exception",
+        "class": "error"
+      },
+      "trace": [
+        {
+          "operation": "protocols",
+          "arguments": {
+            "list": []
+          }
+        },
+        {
+          "operation": "delay_selection",
+          "arguments": {
+            "list": [
+              {
+                "list": [
+                  {
+                    "binary": "6d696e696e67"
+                  },
+                  {
+                    "binary": "62656e65666963696172795f7265776172645f64656c6179"
+                  }
+                ]
+              },
+              {
+                "atom": "aecore"
+              },
+              {
+                "atom": "beneficiary_reward_delay"
+              },
+              {
+                "integer": "180"
+              }
+            ]
+          }
+        },
+        {
+          "operation": "selected_header",
+          "arguments": {
+            "list": [
+              {
+                "integer": "2"
+              }
+            ]
+          }
+        },
+        {
+          "operation": "fees",
+          "arguments": {
+            "list": [
+              {
+                "binary": "0000000000000000000000000000000000000000000000000000000000000001"
+              }
+            ]
+          }
+        },
+        {
+          "operation": "fraud",
+          "arguments": {
+            "list": [
+              {
+                "binary": "0000000000000000000000000000000000000000000000000000000000000001"
+              }
+            ]
+          }
+        },
+        {
+          "operation": "previous_header",
+          "arguments": {
+            "list": [
+              {
+                "binary": "0000000000000000000000000000000000000000000000000000000000000001"
+              }
+            ]
+          }
+        },
+        {
+          "operation": "fraud",
+          "arguments": {
+            "list": [
+              {
+                "binary": "0000000000000000000000000000000000000000000000000000000000000000"
+              }
+            ]
+          }
+        }
+      ],
+      "rust_domain": "represented"
+    },
+    {
+      "id": "previous_fraud_missing",
+      "operation": "rewards",
+      "inputs": {
+        "delay": 2,
+        "fortuna": 0,
+        "height": 3,
+        "previous_fraud": "missing"
+      },
+      "observed_consensus_type": {
+        "atom": "pow"
+      },
+      "outcome": {
+        "reason": {
+          "tuple": [
+            {
+              "atom": "badmatch"
+            },
+            {
+              "atom": "none"
+            }
+          ]
+        },
+        "kind": "exception",
+        "class": "error"
+      },
+      "trace": [
+        {
+          "operation": "protocols",
+          "arguments": {
+            "list": []
+          }
+        },
+        {
+          "operation": "delay_selection",
+          "arguments": {
+            "list": [
+              {
+                "list": [
+                  {
+                    "binary": "6d696e696e67"
+                  },
+                  {
+                    "binary": "62656e65666963696172795f7265776172645f64656c6179"
+                  }
+                ]
+              },
+              {
+                "atom": "aecore"
+              },
+              {
+                "atom": "beneficiary_reward_delay"
+              },
+              {
+                "integer": "180"
+              }
+            ]
+          }
+        },
+        {
+          "operation": "selected_header",
+          "arguments": {
+            "list": [
+              {
+                "integer": "2"
+              }
+            ]
+          }
+        },
+        {
+          "operation": "fees",
+          "arguments": {
+            "list": [
+              {
+                "binary": "0000000000000000000000000000000000000000000000000000000000000001"
+              }
+            ]
+          }
+        },
+        {
+          "operation": "fraud",
+          "arguments": {
+            "list": [
+              {
+                "binary": "0000000000000000000000000000000000000000000000000000000000000001"
+              }
+            ]
+          }
+        },
+        {
+          "operation": "previous_header",
+          "arguments": {
+            "list": [
+              {
+                "binary": "0000000000000000000000000000000000000000000000000000000000000001"
+              }
+            ]
+          }
+        },
+        {
+          "operation": "fraud",
+          "arguments": {
+            "list": [
+              {
+                "binary": "0000000000000000000000000000000000000000000000000000000000000000"
+              }
+            ]
+          }
+        }
+      ],
+      "rust_domain": "represented"
+    },
+    {
+      "id": "raised_fees",
+      "operation": "rewards",
+      "inputs": {
+        "delay": 2,
+        "fees_exception": {
+          "class": "exit",
+          "reason": "captured_fees_failure"
+        },
+        "fortuna": 0,
+        "height": 3
+      },
+      "observed_consensus_type": {
+        "atom": "not_consulted"
+      },
+      "outcome": {
+        "reason": {
+          "atom": "captured_fees_failure"
+        },
+        "kind": "exception",
+        "class": "exit"
+      },
+      "trace": [
+        {
+          "operation": "protocols",
+          "arguments": {
+            "list": []
+          }
+        },
+        {
+          "operation": "delay_selection",
+          "arguments": {
+            "list": [
+              {
+                "list": [
+                  {
+                    "binary": "6d696e696e67"
+                  },
+                  {
+                    "binary": "62656e65666963696172795f7265776172645f64656c6179"
+                  }
+                ]
+              },
+              {
+                "atom": "aecore"
+              },
+              {
+                "atom": "beneficiary_reward_delay"
+              },
+              {
+                "integer": "180"
+              }
+            ]
+          }
+        },
+        {
+          "operation": "selected_header",
+          "arguments": {
+            "list": [
+              {
+                "integer": "2"
+              }
+            ]
+          }
+        },
+        {
+          "operation": "fees",
+          "arguments": {
+            "list": [
+              {
+                "binary": "0000000000000000000000000000000000000000000000000000000000000001"
+              }
+            ]
+          }
+        }
+      ],
+      "rust_domain": "represented"
+    },
+    {
+      "id": "run_balance_failure_before_missing_fortuna",
+      "operation": "run_for_mainnet",
+      "inputs": {
+        "accounts": {
+          "mainnet": "0",
+          "testnet": "1"
+        },
+        "delay": 2,
+        "fortuna": "missing",
+        "height": 2,
+        "selected_next": {
+          "3": "key2"
+        },
+        "state": "missing"
+      },
+      "observed_consensus_type": {
+        "atom": "not_consulted"
+      },
+      "outcome": {
+        "reason": {
+          "tuple": [
+            {
+              "atom": "badmatch"
+            },
+            {
+              "atom": "error"
+            }
+          ]
+        },
+        "kind": "exception",
+        "class": "error"
+      },
+      "trace": [
+        {
+          "operation": "selected_header",
+          "arguments": {
+            "list": [
+              {
+                "integer": "3"
+              }
+            ]
+          }
+        },
+        {
+          "operation": "state",
+          "arguments": {
+            "list": [
+              {
+                "binary": "0000000000000000000000000000000000000000000000000000000000000002"
+              }
+            ]
+          }
+        }
+      ],
+      "rust_domain": "represented"
+    },
+    {
+      "id": "missing_fortuna_before_delay",
+      "operation": "rewards",
+      "inputs": {
+        "accounts": {
+          "mainnet": "0",
+          "testnet": "1"
+        },
+        "delay": 2,
+        "delay_exception": "captured_delay_failure",
+        "fortuna": "missing",
+        "height": 2,
+        "selected_next": {
+          "3": "key2"
+        }
+      },
+      "observed_consensus_type": {
+        "atom": "not_consulted"
+      },
+      "outcome": {
+        "reason": {
+          "tuple": [
+            {
+              "atom": "badmatch"
+            },
+            {
+              "map": [
+                [
+                  {
+                    "integer": "1"
+                  },
+                  {
+                    "integer": "0"
+                  }
+                ]
+              ]
+            }
+          ]
+        },
+        "kind": "exception",
+        "class": "error"
+      },
+      "trace": [
+        {
+          "operation": "protocols",
+          "arguments": {
+            "list": []
+          }
+        }
+      ],
+      "rust_domain": "represented"
+    },
+    {
+      "id": "governance_fallback",
+      "operation": "beneficiary_reward_delay",
+      "inputs": {},
+      "observed_consensus_type": {
+        "atom": "not_consulted"
+      },
+      "outcome": {
+        "value": {
+          "integer": "180"
+        },
+        "kind": "returned"
+      },
+      "trace": [
+        {
+          "operation": "delay_selection",
+          "arguments": {
+            "list": [
+              {
+                "list": [
+                  {
+                    "binary": "6d696e696e67"
+                  },
+                  {
+                    "binary": "62656e65666963696172795f7265776172645f64656c6179"
+                  }
+                ]
+              },
+              {
+                "atom": "aecore"
+              },
+              {
+                "atom": "beneficiary_reward_delay"
+              },
+              {
+                "integer": "180"
+              }
+            ]
+          }
+        }
+      ],
+      "rust_domain": "represented integral configuration"
+    },
+    {
+      "id": "governance_application2",
+      "operation": "beneficiary_reward_delay",
+      "inputs": {
+        "application": 2
+      },
+      "observed_consensus_type": {
+        "atom": "not_consulted"
+      },
+      "outcome": {
+        "value": {
+          "integer": "2"
+        },
+        "kind": "returned"
+      },
+      "trace": [
+        {
+          "operation": "delay_selection",
+          "arguments": {
+            "list": [
+              {
+                "list": [
+                  {
+                    "binary": "6d696e696e67"
+                  },
+                  {
+                    "binary": "62656e65666963696172795f7265776172645f64656c6179"
+                  }
+                ]
+              },
+              {
+                "atom": "aecore"
+              },
+              {
+                "atom": "beneficiary_reward_delay"
+              },
+              {
+                "integer": "180"
+              }
+            ]
+          }
+        }
+      ],
+      "rust_domain": "represented integral configuration"
+    },
+    {
+      "id": "governance_user3_over_app2",
+      "operation": "beneficiary_reward_delay",
+      "inputs": {
+        "application": 2,
+        "user": 3
+      },
+      "observed_consensus_type": {
+        "atom": "not_consulted"
+      },
+      "outcome": {
+        "value": {
+          "integer": "3"
+        },
+        "kind": "returned"
+      },
+      "trace": [
+        {
+          "operation": "delay_selection",
+          "arguments": {
+            "list": [
+              {
+                "list": [
+                  {
+                    "binary": "6d696e696e67"
+                  },
+                  {
+                    "binary": "62656e65666963696172795f7265776172645f64656c6179"
+                  }
+                ]
+              },
+              {
+                "atom": "aecore"
+              },
+              {
+                "atom": "beneficiary_reward_delay"
+              },
+              {
+                "integer": "180"
+              }
+            ]
+          }
+        }
+      ],
+      "rust_domain": "represented integral configuration"
+    },
+    {
+      "id": "governance_user2_over_bad_app",
+      "operation": "beneficiary_reward_delay",
+      "inputs": {
+        "application": 1,
+        "user": 2
+      },
+      "observed_consensus_type": {
+        "atom": "not_consulted"
+      },
+      "outcome": {
+        "value": {
+          "integer": "2"
+        },
+        "kind": "returned"
+      },
+      "trace": [
+        {
+          "operation": "delay_selection",
+          "arguments": {
+            "list": [
+              {
+                "list": [
+                  {
+                    "binary": "6d696e696e67"
+                  },
+                  {
+                    "binary": "62656e65666963696172795f7265776172645f64656c6179"
+                  }
+                ]
+              },
+              {
+                "atom": "aecore"
+              },
+              {
+                "atom": "beneficiary_reward_delay"
+              },
+              {
+                "integer": "180"
+              }
+            ]
+          }
+        }
+      ],
+      "rust_domain": "represented integral configuration"
+    },
+    {
+      "id": "governance_delay1",
+      "operation": "beneficiary_reward_delay",
+      "inputs": {
+        "application": 1
+      },
+      "observed_consensus_type": {
+        "atom": "not_consulted"
+      },
+      "outcome": {
+        "reason": {
+          "tuple": [
+            {
+              "atom": "beneficiary_reward_delay_too_low"
+            },
+            {
+              "integer": "1"
+            }
+          ]
+        },
+        "kind": "exception",
+        "class": "error"
+      },
+      "trace": [
+        {
+          "operation": "delay_selection",
+          "arguments": {
+            "list": [
+              {
+                "list": [
+                  {
+                    "binary": "6d696e696e67"
+                  },
+                  {
+                    "binary": "62656e65666963696172795f7265776172645f64656c6179"
+                  }
+                ]
+              },
+              {
+                "atom": "aecore"
+              },
+              {
+                "atom": "beneficiary_reward_delay"
+              },
+              {
+                "integer": "180"
+              }
+            ]
+          }
+        }
+      ],
+      "rust_domain": "represented integral configuration"
+    },
+    {
+      "id": "governance_delay0",
+      "operation": "beneficiary_reward_delay",
+      "inputs": {
+        "application": 0
+      },
+      "observed_consensus_type": {
+        "atom": "not_consulted"
+      },
+      "outcome": {
+        "reason": {
+          "tuple": [
+            {
+              "atom": "beneficiary_reward_delay_too_low"
+            },
+            {
+              "integer": "0"
+            }
+          ]
+        },
+        "kind": "exception",
+        "class": "error"
+      },
+      "trace": [
+        {
+          "operation": "delay_selection",
+          "arguments": {
+            "list": [
+              {
+                "list": [
+                  {
+                    "binary": "6d696e696e67"
+                  },
+                  {
+                    "binary": "62656e65666963696172795f7265776172645f64656c6179"
+                  }
+                ]
+              },
+              {
+                "atom": "aecore"
+              },
+              {
+                "atom": "beneficiary_reward_delay"
+              },
+              {
+                "integer": "180"
+              }
+            ]
+          }
+        }
+      ],
+      "rust_domain": "represented integral configuration"
+    },
+    {
+      "id": "governance_negative",
+      "operation": "beneficiary_reward_delay",
+      "inputs": {
+        "application": -1
+      },
+      "observed_consensus_type": {
+        "atom": "not_consulted"
+      },
+      "outcome": {
+        "reason": {
+          "tuple": [
+            {
+              "atom": "beneficiary_reward_delay_too_low"
+            },
+            {
+              "integer": "-1"
+            }
+          ]
+        },
+        "kind": "exception",
+        "class": "error"
+      },
+      "trace": [
+        {
+          "operation": "delay_selection",
+          "arguments": {
+            "list": [
+              {
+                "list": [
+                  {
+                    "binary": "6d696e696e67"
+                  },
+                  {
+                    "binary": "62656e65666963696172795f7265776172645f64656c6179"
+                  }
+                ]
+              },
+              {
+                "atom": "aecore"
+              },
+              {
+                "atom": "beneficiary_reward_delay"
+              },
+              {
+                "integer": "180"
+              }
+            ]
+          }
+        }
+      ],
+      "rust_domain": "represented integral configuration"
+    },
+    {
+      "id": "governance_fractional2",
+      "operation": "beneficiary_reward_delay",
+      "inputs": {
+        "application": 2.0
+      },
+      "observed_consensus_type": {
+        "atom": "not_consulted"
+      },
+      "outcome": {
+        "value": {
+          "float": "2.0"
+        },
+        "kind": "returned"
+      },
+      "trace": [
+        {
+          "operation": "delay_selection",
+          "arguments": {
+            "list": [
+              {
+                "list": [
+                  {
+                    "binary": "6d696e696e67"
+                  },
+                  {
+                    "binary": "62656e65666963696172795f7265776172645f64656c6179"
+                  }
+                ]
+              },
+              {
+                "atom": "aecore"
+              },
+              {
+                "atom": "beneficiary_reward_delay"
+              },
+              {
+                "integer": "180"
+              }
+            ]
+          }
+        }
+      ],
+      "rust_domain": "native-only arbitrary-term getter behavior"
+    },
+    {
+      "id": "governance_binary2",
+      "operation": "beneficiary_reward_delay",
+      "inputs": {
+        "application": {
+          "binary": "32"
+        }
+      },
+      "observed_consensus_type": {
+        "atom": "not_consulted"
+      },
+      "outcome": {
+        "value": {
+          "binary": "32"
+        },
+        "kind": "returned"
+      },
+      "trace": [
+        {
+          "operation": "delay_selection",
+          "arguments": {
+            "list": [
+              {
+                "list": [
+                  {
+                    "binary": "6d696e696e67"
+                  },
+                  {
+                    "binary": "62656e65666963696172795f7265776172645f64656c6179"
+                  }
+                ]
+              },
+              {
+                "atom": "aecore"
+              },
+              {
+                "atom": "beneficiary_reward_delay"
+              },
+              {
+                "integer": "180"
+              }
+            ]
+          }
+        }
+      ],
+      "rust_domain": "native-only arbitrary-term getter behavior"
+    },
+    {
+      "id": "hc_fixed_default",
+      "operation": "rewards",
+      "inputs": {
+        "consensus": "pos",
+        "delay": 2,
+        "fees": [
+          "25"
+        ],
+        "fortuna": 0,
+        "fraud": false,
+        "height": 3
+      },
+      "observed_consensus_type": {
+        "atom": "pos"
+      },
+      "outcome": {
+        "value": {
+          "integer": "2"
+        },
+        "kind": "returned"
+      },
+      "trace": [
+        {
+          "operation": "protocols",
+          "arguments": {
+            "list": []
+          }
+        },
+        {
+          "operation": "delay_selection",
+          "arguments": {
+            "list": [
+              {
+                "list": [
+                  {
+                    "binary": "6d696e696e67"
+                  },
+                  {
+                    "binary": "62656e65666963696172795f7265776172645f64656c6179"
+                  }
+                ]
+              },
+              {
+                "atom": "aecore"
+              },
+              {
+                "atom": "beneficiary_reward_delay"
+              },
+              {
+                "integer": "180"
+              }
+            ]
+          }
+        },
+        {
+          "operation": "selected_header",
+          "arguments": {
+            "list": [
+              {
+                "integer": "2"
+              }
+            ]
+          }
+        },
+        {
+          "operation": "fees",
+          "arguments": {
+            "list": [
+              {
+                "binary": "0000000000000000000000000000000000000000000000000000000000000001"
+              }
+            ]
+          }
+        },
+        {
+          "operation": "fixed_coinbase_selection",
+          "arguments": {
+            "list": [
+              {
+                "list": [
+                  {
+                    "binary": "636861696e"
+                  },
+                  {
+                    "binary": "636f6e73656e737573"
+                  },
+                  {
+                    "binary": "30"
+                  },
+                  {
+                    "binary": "636f6e666967"
+                  },
+                  {
+                    "binary": "66697865645f636f696e62617365"
+                  }
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "operation": "fraud",
+          "arguments": {
+            "list": [
+              {
+                "binary": "0000000000000000000000000000000000000000000000000000000000000001"
+              }
+            ]
+          }
+        },
+        {
+          "operation": "previous_header",
+          "arguments": {
+            "list": [
+              {
+                "binary": "0000000000000000000000000000000000000000000000000000000000000001"
+              }
+            ]
+          }
+        },
+        {
+          "operation": "fraud",
+          "arguments": {
+            "list": [
+              {
+                "binary": "0000000000000000000000000000000000000000000000000000000000000000"
+              }
+            ]
+          }
+        }
+      ],
+      "rust_domain": "represented"
+    },
+    {
+      "id": "hc_fixed_zero",
+      "operation": "rewards",
+      "inputs": {
+        "consensus": "pos",
+        "delay": 2,
+        "fees": [
+          "25"
+        ],
+        "fixed_coinbase": "0",
+        "fortuna": 0,
+        "fraud": false,
+        "height": 3
+      },
+      "observed_consensus_type": {
+        "atom": "pos"
+      },
+      "outcome": {
+        "value": {
+          "integer": "2"
+        },
+        "kind": "returned"
+      },
+      "trace": [
+        {
+          "operation": "protocols",
+          "arguments": {
+            "list": []
+          }
+        },
+        {
+          "operation": "delay_selection",
+          "arguments": {
+            "list": [
+              {
+                "list": [
+                  {
+                    "binary": "6d696e696e67"
+                  },
+                  {
+                    "binary": "62656e65666963696172795f7265776172645f64656c6179"
+                  }
+                ]
+              },
+              {
+                "atom": "aecore"
+              },
+              {
+                "atom": "beneficiary_reward_delay"
+              },
+              {
+                "integer": "180"
+              }
+            ]
+          }
+        },
+        {
+          "operation": "selected_header",
+          "arguments": {
+            "list": [
+              {
+                "integer": "2"
+              }
+            ]
+          }
+        },
+        {
+          "operation": "fees",
+          "arguments": {
+            "list": [
+              {
+                "binary": "0000000000000000000000000000000000000000000000000000000000000001"
+              }
+            ]
+          }
+        },
+        {
+          "operation": "fixed_coinbase_selection",
+          "arguments": {
+            "list": [
+              {
+                "list": [
+                  {
+                    "binary": "636861696e"
+                  },
+                  {
+                    "binary": "636f6e73656e737573"
+                  },
+                  {
+                    "binary": "30"
+                  },
+                  {
+                    "binary": "636f6e666967"
+                  },
+                  {
+                    "binary": "66697865645f636f696e62617365"
+                  }
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "operation": "fraud",
+          "arguments": {
+            "list": [
+              {
+                "binary": "0000000000000000000000000000000000000000000000000000000000000001"
+              }
+            ]
+          }
+        },
+        {
+          "operation": "previous_header",
+          "arguments": {
+            "list": [
+              {
+                "binary": "0000000000000000000000000000000000000000000000000000000000000001"
+              }
+            ]
+          }
+        },
+        {
+          "operation": "fraud",
+          "arguments": {
+            "list": [
+              {
+                "binary": "0000000000000000000000000000000000000000000000000000000000000000"
+              }
+            ]
+          }
+        }
+      ],
+      "rust_domain": "represented"
+    },
+    {
+      "id": "hc_fixed_101",
+      "operation": "rewards",
+      "inputs": {
+        "consensus": "pos",
+        "delay": 2,
+        "fees": [
+          "25"
+        ],
+        "fixed_coinbase": "101",
+        "fortuna": 0,
+        "fraud": false,
+        "height": 3
+      },
+      "observed_consensus_type": {
+        "atom": "pos"
+      },
+      "outcome": {
+        "value": {
+          "integer": "13"
+        },
+        "kind": "returned"
+      },
+      "trace": [
+        {
+          "operation": "protocols",
+          "arguments": {
+            "list": []
+          }
+        },
+        {
+          "operation": "delay_selection",
+          "arguments": {
+            "list": [
+              {
+                "list": [
+                  {
+                    "binary": "6d696e696e67"
+                  },
+                  {
+                    "binary": "62656e65666963696172795f7265776172645f64656c6179"
+                  }
+                ]
+              },
+              {
+                "atom": "aecore"
+              },
+              {
+                "atom": "beneficiary_reward_delay"
+              },
+              {
+                "integer": "180"
+              }
+            ]
+          }
+        },
+        {
+          "operation": "selected_header",
+          "arguments": {
+            "list": [
+              {
+                "integer": "2"
+              }
+            ]
+          }
+        },
+        {
+          "operation": "fees",
+          "arguments": {
+            "list": [
+              {
+                "binary": "0000000000000000000000000000000000000000000000000000000000000001"
+              }
+            ]
+          }
+        },
+        {
+          "operation": "fixed_coinbase_selection",
+          "arguments": {
+            "list": [
+              {
+                "list": [
+                  {
+                    "binary": "636861696e"
+                  },
+                  {
+                    "binary": "636f6e73656e737573"
+                  },
+                  {
+                    "binary": "30"
+                  },
+                  {
+                    "binary": "636f6e666967"
+                  },
+                  {
+                    "binary": "66697865645f636f696e62617365"
+                  }
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "operation": "fraud",
+          "arguments": {
+            "list": [
+              {
+                "binary": "0000000000000000000000000000000000000000000000000000000000000001"
+              }
+            ]
+          }
+        },
+        {
+          "operation": "previous_header",
+          "arguments": {
+            "list": [
+              {
+                "binary": "0000000000000000000000000000000000000000000000000000000000000001"
+              }
+            ]
+          }
+        },
+        {
+          "operation": "fraud",
+          "arguments": {
+            "list": [
+              {
+                "binary": "0000000000000000000000000000000000000000000000000000000000000000"
+              }
+            ]
+          }
+        }
+      ],
+      "rust_domain": "represented"
+    },
+    {
+      "id": "hc_fixed_wide",
+      "operation": "rewards",
+      "inputs": {
+        "consensus": "pos",
+        "delay": 2,
+        "fees": [
+          "25"
+        ],
+        "fixed_coinbase": "115792089237316195423570985008687907853269984665640564039457584007913129639953",
+        "fortuna": 0,
+        "fraud": false,
+        "height": 3
+      },
+      "observed_consensus_type": {
+        "atom": "pos"
+      },
+      "outcome": {
+        "value": {
+          "integer": "12621337726867465301169237365946981956006428328554821480300876656862531130756"
+        },
+        "kind": "returned"
+      },
+      "trace": [
+        {
+          "operation": "protocols",
+          "arguments": {
+            "list": []
+          }
+        },
+        {
+          "operation": "delay_selection",
+          "arguments": {
+            "list": [
+              {
+                "list": [
+                  {
+                    "binary": "6d696e696e67"
+                  },
+                  {
+                    "binary": "62656e65666963696172795f7265776172645f64656c6179"
+                  }
+                ]
+              },
+              {
+                "atom": "aecore"
+              },
+              {
+                "atom": "beneficiary_reward_delay"
+              },
+              {
+                "integer": "180"
+              }
+            ]
+          }
+        },
+        {
+          "operation": "selected_header",
+          "arguments": {
+            "list": [
+              {
+                "integer": "2"
+              }
+            ]
+          }
+        },
+        {
+          "operation": "fees",
+          "arguments": {
+            "list": [
+              {
+                "binary": "0000000000000000000000000000000000000000000000000000000000000001"
+              }
+            ]
+          }
+        },
+        {
+          "operation": "fixed_coinbase_selection",
+          "arguments": {
+            "list": [
+              {
+                "list": [
+                  {
+                    "binary": "636861696e"
+                  },
+                  {
+                    "binary": "636f6e73656e737573"
+                  },
+                  {
+                    "binary": "30"
+                  },
+                  {
+                    "binary": "636f6e666967"
+                  },
+                  {
+                    "binary": "66697865645f636f696e62617365"
+                  }
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "operation": "fraud",
+          "arguments": {
+            "list": [
+              {
+                "binary": "0000000000000000000000000000000000000000000000000000000000000001"
+              }
+            ]
+          }
+        },
+        {
+          "operation": "previous_header",
+          "arguments": {
+            "list": [
+              {
+                "binary": "0000000000000000000000000000000000000000000000000000000000000001"
+              }
+            ]
+          }
+        },
+        {
+          "operation": "fraud",
+          "arguments": {
+            "list": [
+              {
+                "binary": "0000000000000000000000000000000000000000000000000000000000000000"
+              }
+            ]
+          }
+        }
+      ],
+      "rust_domain": "represented"
+    }
+  ]
+}

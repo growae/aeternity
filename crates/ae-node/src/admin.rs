@@ -11,6 +11,7 @@ mod logging;
 mod peers;
 mod plugins;
 mod recording;
+mod split_check;
 mod status;
 use ae_types::{Hash256, Unsigned};
 use std::{ffi::OsString, io, path::PathBuf, time::Duration};
@@ -25,6 +26,7 @@ mod unsupported;
 pub use unsupported::{Listener, Server, execute};
 
 pub const USAGE: &str = concat!(
+    "ae-node admin --socket PATH split-check rewards|balance-mainnet|balance-testnet|run-mainnet|run-testnet HEIGHT [-t MILLISECONDS]\n       ae-node admin --socket PATH split-check balance HEIGHT IDENTIFIER [-t MILLISECONDS]\nHistorical reward diagnostic: uses one selected snapshot, recorded fees and the fixed 109/1000 split, not the current developer reward policy. Named operations choose an account, not another network. The range is Fortuna+1 through HEIGHT-reward_delay; every current/previous fraud flag must be false. Limits: 2,000,000 rows, 20,000,000 point reads, 64 GiB cumulative input, 1 MiB per node/record and 4096-byte integers. Unavailable/pruned state, reported fraud, exhausted budgets or cancellation fail without a partial sum. Default timeout 10000 ms, maximum 60000 ms; no chain mutation.\n       ",
     "ae-node admin --socket PATH channels trace start [--records N] [--bytes N] [--event-bytes N] [-t MILLISECONDS]\n       ae-node admin --socket PATH channels trace status | stop | clear [-t MILLISECONDS]\n       ae-node admin --socket PATH channels trace marker TEXT | save PATH [-t MILLISECONDS]\nRecord peer events on existing and new channel connections. Defaults: 4096 records, 8 MiB logical retained bytes, 256 KiB per event. Limits stop capture while retaining its prefix. Stop before saving, and clear before starting another capture. Save creates a new file on the node host, never overwrites, and retains the recording on success or failure. Versioned NDJSON preserves logical fields, decimal integers, hexadecimal binaries, connection identities and monotonic elapsed time; a final complete record marks the full export. Export is limited to 64 MiB. A failed export may leave a partial new file. Node shutdown stops capture; cold restart does not retain it. A lost command response does not authorize automatic retries.\n       ",
     "ae-node admin --socket PATH logging console SELECTOR [-t MILLISECONDS]\nSet the running node's General and Sync console filters and print the previous lowest enabled level. SELECTOR accepts a level, =LEVEL, <LEVEL, >LEVEL, <=LEVEL, >=LEVEL (also =< and =>), and leading ! complements. Quote shell operators. The selector is limited to 8192 UTF-8 bytes. File and Database output policies are unchanged. A committed configuration reload resets this temporary override. The timeout defaults to 10000 ms and is limited to 60000 ms. A lost response may follow a completed change; do not retry automatically.\n       ",
     "ae-node admin --socket PATH plugins list | status NAME | call NAME METHOD JSON [-t MILLISECONDS]\nCalls retain their accepted identity through caller timeout; do not automatically repeat a lost response.\n       ",
@@ -57,6 +59,7 @@ enum Operation {
     Interactive(crate::cli::Plan),
     Status,
     Forks(ae_chain::repository::forks::Request),
+    SplitCheck(ae_chain::split_check::Request),
     Peer(peers::Operation),
     Plugin(plugins::Operation),
     Size(Selection),
@@ -167,6 +170,9 @@ impl Request {
         }
         if arguments.first().map(String::as_str) == Some("cli") {
             return interactive::parse(arguments);
+        }
+        if arguments.first().map(String::as_str) == Some("split-check") {
+            return split_check::parse(arguments);
         }
         if arguments.first().map(String::as_str) == Some("forks") {
             return forks::parse(arguments);
@@ -351,6 +357,7 @@ enum Pending {
     Interactive(interactive::Pending),
     Status(Box<status::Pending>),
     Forks(Box<forks::Pending>),
+    SplitCheck(Box<split_check::Pending>),
     Peer(peers::Pending),
     Plugin(crate::plugins::Ticket),
     Size(worker::Ticket<ae_storage::pool::Inspection>, Selection),
@@ -396,6 +403,7 @@ impl Pending {
             Self::Interactive(pending) => return pending.finish(cpu).await,
             Self::Status(pending) => return pending.finish(cpu).await,
             Self::Forks(pending) => return pending.finish().await,
+            Self::SplitCheck(pending) => return pending.finish().await,
             Self::Peer(pending) => return pending.finish(cpu).await,
             Self::Size(ticket, show) => ticket
                 .await

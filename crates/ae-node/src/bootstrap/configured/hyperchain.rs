@@ -18,24 +18,13 @@ pub enum Error {
     Configuration(configuration::Error),
     Conductor(conductor::Error),
 }
-#[derive(Clone)]
+#[derive(Clone, Default)]
 pub struct Limits {
     pub ledger: repo::Limits,
     pub leader: ae_hyperchain::leader::Limits,
     pub body: ae_chain::admission::Limits,
     pub micro_cycle_ms: Option<u64>,
-    pub reward_delay: u64,
-}
-impl Default for Limits {
-    fn default() -> Self {
-        Self {
-            ledger: Default::default(),
-            leader: Default::default(),
-            body: Default::default(),
-            micro_cycle_ms: None,
-            reward_delay: ae_protocol::coinbase::REWARD_DELAY,
-        }
-    }
+    pub reward_delay: Option<u64>,
 }
 pub struct Prepared {
     open: Open,
@@ -97,7 +86,12 @@ fn build(
     rules.micro_cycle_ms = micro_cycle_ms;
     rules.configured_gas_limit = recipe.execution.effective_gas_limit().clone();
     rules.body_limits = limits.body;
-    rules.reward_delay = limits.reward_delay;
+    rules.reward_delay = limits
+        .reward_delay
+        .unwrap_or(recipe.settings.reward_delay());
+    if rules.reward_delay < ae_protocol::coinbase::FRAUD_REPORT_DELAY {
+        return Err(Error::Field("beneficiary_reward_delay"));
+    }
     if let Some(value) = specification.config().get("fixed_coinbase") {
         rules.fixed_coinbase = presets::balance(value).map_err(Error::Presets)?;
     }

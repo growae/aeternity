@@ -122,6 +122,7 @@ impl super::Recipe<'_> {
         rules.custom_forks = self.forks.allocations().clone();
         rules.preset_forks = self.forks.presets().clone();
         rules.expected_mine_rate = self.settings.retarget_rate();
+        rules.reward_delay = self.settings.reward_delay();
         rules
     }
 }
@@ -165,6 +166,7 @@ impl Prepared {
             || rules.custom_forks != expected.custom_forks
             || rules.preset_forks != expected.preset_forks
             || rules.expected_mine_rate != expected.expected_mine_rate
+            || rules.reward_delay != expected.reward_delay
             || rules.admission.configured_gas_limit != expected.admission.configured_gas_limit
         {
             return Err(Box::new(PreparationError {

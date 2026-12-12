@@ -189,6 +189,8 @@ async fn serve(
                     "Peer network unavailable"
                 } else if matches!(request.operation, Operation::Status) {
                     "Status not available {error,unavailable}"
+                } else if matches!(request.operation, Operation::SplitCheck(_)) {
+                    "Split check unavailable"
                 } else if matches!(request.operation, Operation::Forks(_)) {
                     "Fork analysis unavailable"
                 } else {
@@ -257,6 +259,21 @@ async fn serve(
                             outcome,
                         )
                     });
+                }
+                if let Operation::SplitCheck(query) = request.operation {
+                    if request.timeout.is_zero() {
+                        return Err(Response::error("Admin request timed out"));
+                    }
+                    return split_check::Pending::submit(parent, query, request.timeout).map(
+                        |pending| {
+                            (
+                                Pending::SplitCheck(Box::new(pending)),
+                                request.timeout,
+                                false,
+                                outcome,
+                            )
+                        },
+                    );
                 }
                 if let Operation::Forks(query) = request.operation {
                     if request.timeout.is_zero() {

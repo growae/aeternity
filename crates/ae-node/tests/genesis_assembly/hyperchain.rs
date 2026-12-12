@@ -17,6 +17,8 @@ use std::{
 mod family;
 #[path = "hyperchain/parent.rs"]
 mod parent;
+#[path = "hyperchain/reward_delay.rs"]
+mod reward_delay;
 use parent::Parent;
 
 fn key(n: u64) -> [u8; 32] {

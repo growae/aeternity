@@ -19,6 +19,7 @@ pub enum Error {
     Protocols(protocols::Error),
     GenesisTime,
     MicroCycle,
+    RewardDelay,
     CuckooGraph,
     Genesis,
     ConsensusBinding,
@@ -37,6 +38,7 @@ pub struct Settings {
     expected_mine_rate: mine_rate::Input,
     retarget_rate: ae_consensus::target::MineRate,
     micro_cycle_ms: u64,
+    reward_delay: u64,
     cuckoo_edge_bits: ae_consensus::cuckoo::EdgeBits,
 }
 impl PartialEq for Settings {
@@ -48,6 +50,7 @@ impl PartialEq for Settings {
             && self.genesis_time == other.genesis_time
             && self.expected_mine_rate == other.expected_mine_rate
             && self.micro_cycle_ms == other.micro_cycle_ms
+            && self.reward_delay == other.reward_delay
             && self.cuckoo_edge_bits == other.cuckoo_edge_bits
     }
 }
@@ -104,6 +107,7 @@ impl Settings {
             profile,
             consensus,
             genesis_time,
+            reward_delay: beneficiary_reward_delay(resolved)?,
             micro_cycle_ms: micro_block_cycle(resolved)
                 .map_err(Error::Resolution)?
                 .as_u64()
@@ -126,6 +130,9 @@ impl Settings {
     }
     pub(crate) fn mine_rate_input(&self) -> &mine_rate::Input {
         &self.expected_mine_rate
+    }
+    pub fn reward_delay(&self) -> u64 {
+        self.reward_delay
     }
     pub fn micro_cycle_ms(&self) -> u64 {
         self.micro_cycle_ms
@@ -224,6 +231,25 @@ pub fn micro_block_cycle(
     )
 }
 
+// aec_governance:beneficiary_reward_delay: user, application, then 180.
+// Native rejects a delay below the two-generation fraud reporting window.
+// Prepared Rust execution uses bounded integral heights, captured at startup.
+pub fn beneficiary_reward_delay(resolved: &Resolved<'_>) -> Result<u64, Error> {
+    resolved
+        .user_or_application(
+            &["mining", "beneficiary_reward_delay"],
+            "aecore",
+            "beneficiary_reward_delay",
+            &serde_json::json!(ae_protocol::coinbase::REWARD_DELAY),
+        )
+        .map_err(Error::Resolution)?
+        .as_u64()
+        .filter(|delay| *delay >= ae_protocol::coinbase::FRAUD_REPORT_DELAY)
+        .ok_or(Error::RewardDelay)
+}
+
+#[cfg(test)]
+mod operator_reward_delay;
 #[cfg(test)]
 mod operator_tests;
 

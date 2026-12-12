@@ -299,7 +299,11 @@ impl Context {
                 typed::pool_policy(self, app, key)
             } else if (typed::sync_listener_key(app, key) && key != "sync_max_inbound_hard")
                 || typed::metrics_key(app, key)
-                || (app == "aecore" && matches!(key, "micro_block_cycle" | "expected_mine_rate"))
+                || (app == "aecore"
+                    && matches!(
+                        key,
+                        "micro_block_cycle" | "expected_mine_rate" | "beneficiary_reward_delay"
+                    ))
             {
                 typed::application_path(self, app, &[key])
             } else {

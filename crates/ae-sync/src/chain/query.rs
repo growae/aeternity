@@ -12,6 +12,7 @@ pub mod gas_prices;
 mod header;
 pub mod names;
 pub mod oracles;
+mod split_check;
 pub mod supply;
 pub use header::CurrentHeader;
 mod service;
