@@ -10,7 +10,7 @@ pub(super) fn poll_top(owner: &mut Conductor<Otp26>) {
     owner.parent().barrier(Duration::from_secs(5)).unwrap();
 }
 
-fn epoch_state(node: &Node, epoch: u64, current: u64, carried: u64) -> Value {
+pub(super) fn epoch_state(node: &Node, epoch: u64, current: u64, carried: u64) -> Value {
     let view = node.db.view().unwrap();
     let before = view.status();
     let tip = before.tip.unwrap();
@@ -44,7 +44,7 @@ pub(super) fn finish(
 ) -> Value {
     let accepted = matches!(
         scenario,
-        Scenario::Accepted | Scenario::ParentRecovery | Scenario::ParentReorg
+        Scenario::Accepted | Scenario::ParentRecovery | Scenario::ParentReorg | Scenario::SecondPin
     );
     let before = epoch_state(&node, 2, 14, 7);
     let pin = ae_hyperchain::pin::decode_parent(
@@ -195,6 +195,20 @@ pub(super) fn finish(
     for record in custody {
         included(&node, record);
     }
+    result["observations"]
+        .as_array_mut()
+        .unwrap()
+        .extend([observed, reopened]);
+    result["finalization"] = json!({"accepted":accepted,"height":6,"key":hex::encode(key_hash.0),
+        "events":format!("{:?}",journal.events),"before":before,"after":after,
+        "minimum_parent_height":minimum.to_string(),"maximum_parent_height":maximum.to_string(),
+        "parent_after":parent,"next_pin":posts[1],"next_height":7,
+        "key_voted_finalization_flag":key.end_of_epoch,"retained_vote_record":voted});
+    result["posts"] = json!(2);
+    result["reopens"] = json!(3);
+    if scenario == Scenario::SecondPin {
+        return second_pin::finish(node, control, endpoint, drive, custody, result);
+    }
     owner = start_live(&node, endpoint);
     poll_top(owner.live());
     drive.settle(&node, owner.live());
@@ -214,14 +228,7 @@ pub(super) fn finish(
     result["observations"]
         .as_array_mut()
         .unwrap()
-        .extend([observed, reopened, continued]);
-    result["finalization"] = json!({"accepted":accepted,"height":6,"key":hex::encode(key_hash.0),
-        "events":format!("{:?}",journal.events),"before":before,"after":after,
-        "minimum_parent_height":minimum.to_string(),"maximum_parent_height":maximum.to_string(),
-        "parent_after":parent,"next_pin":posts[1],"next_height":7,
-        "key_voted_finalization_flag":key.end_of_epoch,"retained_vote_record":voted});
-    result["posts"] = json!(2);
-    result["reopens"] = json!(3);
+        .push(continued);
     result["selected_tip"] = json!(hex::encode(last.tip.unwrap().0));
     result
 }

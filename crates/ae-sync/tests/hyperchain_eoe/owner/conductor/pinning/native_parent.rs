@@ -14,6 +14,8 @@ mod history;
 mod recovery;
 #[path = "native_parent/reorganization.rs"]
 mod reorganization;
+#[path = "native_parent/second_pin.rs"]
+mod second_pin;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Scenario {
@@ -22,6 +24,7 @@ enum Scenario {
     Late,
     ParentRecovery,
     ParentReorg,
+    SecondPin,
 }
 
 struct Control {
@@ -326,6 +329,12 @@ fn live_native_ae_parent_reorganization_updates_pin_location_without_duplicate_c
     exercise(Scenario::ParentReorg);
 }
 
+#[test]
+#[ignore = "requires the pinned original AE parent owners and bounded localhost coordinator"]
+fn live_native_ae_parent_second_pin_pays_next_epoch_and_preserves_staking_rewards() {
+    exercise(Scenario::SecondPin);
+}
+
 fn exercise(scenario: Scenario) {
     let root = PathBuf::from(std::env::var("AE_NATIVE_PARENT_CONTROL").unwrap());
     assert!(root.is_absolute() && root.is_dir());
@@ -341,7 +350,7 @@ fn exercise(scenario: Scenario) {
     assert_eq!(ready["top"]["status"], 200);
     let parent_height = if matches!(
         scenario,
-        Scenario::Accepted | Scenario::ParentRecovery | Scenario::ParentReorg
+        Scenario::Accepted | Scenario::ParentRecovery | Scenario::ParentReorg | Scenario::SecondPin
     ) {
         8
     } else {
