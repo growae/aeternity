@@ -32,6 +32,8 @@ mod auctions;
 mod fork_presets;
 #[path = "canonical_ga_forks.rs"]
 mod ga_forks;
+#[path = "canonical_ga_oracles.rs"]
+mod ga_oracles;
 #[path = "canonical_ga_reorg.rs"]
 mod ga_reorg;
 #[path = "canonical_ga.rs"]
@@ -621,6 +623,14 @@ pub async fn replay_ga_forks(fixtures: [(&str, &str); 2], profile_index: usize) 
 pub async fn replay_ga_reorg(fixtures: [(&str, &str); 3], profile_index: usize) {
     replay_value(ga_reorg::fixture(fixtures), Protocol::Ceres, profile_index).await;
 }
+pub async fn replay_ga_oracles(fixtures: [(&str, &str); 3], profile_index: usize) {
+    replay_value(
+        ga_oracles::fixture(fixtures),
+        Protocol::Ceres,
+        profile_index,
+    )
+    .await;
+}
 fn naming_fixture(base_text: &str, base_digest: &str, tail_text: &str, tail_digest: &str) -> J {
     assert_eq!(
         hex::encode(ae_crypto::blake2b_256(base_text.as_bytes()).0),
@@ -1175,6 +1185,9 @@ async fn replay_value(fixture: J, end: Protocol, profile_index: usize) {
     }
     if fixture.get("ga_reorg").is_some() {
         ga_reorg::replay(&lab, &specification, &fixture).await;
+    }
+    if fixture.get("ga_oracles").is_some() {
+        ga_oracles::replay(&lab, &specification, &fixture).await;
     }
 }
 
