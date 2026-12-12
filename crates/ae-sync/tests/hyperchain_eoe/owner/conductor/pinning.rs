@@ -679,3 +679,6 @@ mod checkpoint;
 mod pool_recovery;
 #[path = "pinning/supervision.rs"]
 mod supervision;
+
+#[path = "pinning/native_parent.rs"]
+mod native_parent;

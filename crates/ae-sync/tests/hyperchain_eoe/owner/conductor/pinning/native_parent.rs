@@ -1,0 +1,534 @@
+use super::*;
+use ae_mempool::pool::Location;
+use ae_storage::{pinning_agent as journal, pinning_children as durable};
+use ae_sync::parent_blocks::{Backend, Config as HttpConfig};
+use ae_types::Hash256;
+use serde_json::Value;
+use std::{fs, path::PathBuf};
+
+struct Control {
+    root: PathBuf,
+    sequence: u64,
+    deadline: Instant,
+}
+impl Control {
+    fn read(&self, name: &str) -> Value {
+        let path = self.root.join(name);
+        loop {
+            assert!(
+                Instant::now() < self.deadline,
+                "native bridge response {name}"
+            );
+            match fs::metadata(&path) {
+                Ok(meta) => {
+                    assert!(meta.is_file() && meta.len() <= 1 << 20);
+                    return serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => (),
+                Err(e) => panic!("{e}"),
+            }
+            thread::sleep(Duration::from_millis(2));
+        }
+    }
+    fn write(&self, name: &str, value: &Value) {
+        let raw = serde_json::to_vec(value).unwrap();
+        assert!(raw.len() <= 1 << 20);
+        let target = self.root.join(name);
+        assert!(!target.exists());
+        let temporary = target.with_extension("partial");
+        let mut file = fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&temporary)
+            .unwrap();
+        std::io::Write::write_all(&mut file, &raw).unwrap();
+        file.sync_all().unwrap();
+        drop(file);
+        fs::rename(temporary, target).unwrap();
+    }
+    fn command(&mut self, operation: &str, hash: Option<&str>) -> Value {
+        self.sequence += 1;
+        assert!(self.sequence < 16);
+        self.write(
+            &format!("command-{}.json", self.sequence),
+            &json!({"sequence":self.sequence,"operation":operation,"hash":hash}),
+        );
+        let result = self.read(&format!("reply-{}.json", self.sequence));
+        assert_eq!(result["sequence"], self.sequence);
+        result
+    }
+}
+// A failed assertion still joins the actual owner before the database is dropped.
+struct Owned(Option<Conductor<Otp26>>);
+impl Owned {
+    fn live(&mut self) -> &mut Conductor<Otp26> {
+        self.0.as_mut().unwrap()
+    }
+    fn join(&mut self) {
+        let joined = shutdown(self.0.take().unwrap());
+        assert!(joined.pinning.as_ref().is_some_and(Result::is_ok));
+    }
+}
+impl Drop for Owned {
+    fn drop(&mut self) {
+        if let Some(owner) = self.0.take() {
+            drop(owner.shutdown());
+        }
+    }
+}
+fn checkpoint(node: &Node) -> journal::Checkpoint {
+    node.db.pinning_agent(Default::default()).unwrap().unwrap()
+}
+fn records(node: &Node) -> Vec<durable::Record> {
+    node.db
+        .pinning_children()
+        .unwrap()
+        .records(Default::default())
+        .unwrap()
+}
+fn start_live(node: &Node, endpoint: &parent_pins::Node) -> Owned {
+    let backend = Arc::new(
+        Backend::new(
+            vec![endpoint.clone()],
+            HttpConfig {
+                request_timeout: Duration::from_secs(2),
+                ..Default::default()
+            },
+        )
+        .unwrap(),
+    );
+    let mut cfg = configuration_at(node, endpoint);
+    cfg.parent.hosts = backend.hosts();
+    // Ordinary constructor installs actual selected-state parent targets.
+    Owned(Some(
+        Conductor::start(
+            node.db.clone(),
+            node.config.clone(),
+            [12, 13, 14]
+                .into_iter()
+                .map(|n| {
+                    let k = signer(n);
+                    (k.public_key(), k)
+                })
+                .collect(),
+            cfg,
+            backend,
+        )
+        .unwrap(),
+    ))
+}
+struct Drive {
+    wall: u64,
+    clock: Instant,
+    deadline: Instant,
+    reports: Vec<pinning::Report>,
+}
+impl Drive {
+    fn step(&mut self, c: &mut Conductor<Otp26>) -> (Progress, Option<production::Completed>) {
+        assert!(
+            Instant::now() < self.deadline,
+            "live parent/child stalled: {:?}",
+            c.status()
+        );
+        let progress = tick(c, &mut self.wall, &mut self.clock);
+        assert!(
+            c.pinning().unwrap().status().failure.is_none(),
+            "{:?}",
+            c.pinning().unwrap().status()
+        );
+        let completed = match c.take_output() {
+            Some(Output::Pinning(report)) => {
+                assert!(report.error.is_none(), "{report:?}");
+                self.reports.push(*report);
+                None
+            }
+            Some(Output::Attempt(done)) => Some(done),
+            Some(Output::Stopped(stopped)) => {
+                assert!(stopped.admission.as_ref().is_none_or(Result::is_ok));
+                None
+            }
+            None => None,
+            Some(other) => panic!("unexpected live owner output {other:?}"),
+        };
+        (progress, completed)
+    }
+    fn settle(&mut self, node: &Node, c: &mut Conductor<Otp26>) {
+        assert!(!c.status().producing);
+        let revision = node.db.view().unwrap().status().revision;
+        loop {
+            let (_, done) = self.step(c);
+            assert!(done.is_none());
+            if !c.status().stopping
+                && c.pinning().unwrap().status().cursor.revision() >= revision
+                && checkpoint(node).pending.is_none()
+            {
+                break;
+            }
+        }
+    }
+    fn key(&mut self, node: &Node, c: &mut Conductor<Otp26>) -> (u64, bool) {
+        c.start_production().unwrap();
+        loop {
+            let (_, done) = self.step(c);
+            if let Some(done) = done {
+                if let production::Outcome::Produced { key, is_eoe, .. } = done.outcome {
+                    c.stop_production().unwrap();
+                    self.settle(node, c);
+                    let view = node.db.view().unwrap();
+                    view.verify_tip().unwrap();
+                    let block = view.require_block(key.hash).unwrap();
+                    let height = block.header().common().height;
+                    assert_eq!(view.canonical_key(height).unwrap(), Some(key.hash));
+                    return (height, is_eoe);
+                }
+            }
+        }
+    }
+}
+fn included(node: &Node, record: &durable::Record) -> Hash256 {
+    let tx = record.signed().unwrap();
+    let view = node.db.view().unwrap();
+    view.verify_tip().unwrap();
+    let hash = view
+        .location(tx.hash())
+        .unwrap()
+        .expect("child transaction is canonically included");
+    assert_eq!(
+        view.transaction(tx.hash()).unwrap().unwrap().encode(),
+        record.transaction
+    );
+    assert_eq!(
+        node.db.pool_view().unwrap().location(tx.hash()).unwrap(),
+        Location::Block(hash)
+    );
+    hash
+}
+
+fn checkpoint_observation(value: &journal::Checkpoint) -> Value {
+    assert!(value.pending.is_none());
+    json!({"version":value.version,"binding":hex::encode(value.binding.0),
+        "consumed":hex::encode(value.consumed.encode()),"completed":value.completed,
+        "enabled":value.state.enabled,"pending":null,
+        "active":value.state.active.as_ref().map(|active| json!({
+            "next_last":active.next_last.to_string(),
+            "parent_hash":active.parent_hash.as_ref().map(hex::encode),
+            "child_note":active.child_note,"leader":hex::encode(active.leader.0)}))})
+}
+fn custody_observation(record: &durable::Record) -> Value {
+    let Some(durable::Receipt::Submitted(submission)) = &record.receipt else {
+        panic!("expected the original successful submission receipt")
+    };
+    let ae_mempool::pool::PushOutcome::Accepted {
+        hash,
+        inserted,
+        event,
+    } = submission.outcome
+    else {
+        panic!("expected accepted child transaction")
+    };
+    let signed = record.signed().unwrap();
+    assert_eq!(hash, signed.hash());
+    json!({"intent_id":hex::encode(record.intent.id().unwrap().0),
+        "network":hex::encode(&record.intent.network),
+        "parent_chain":format!("{:?}",record.intent.parent_chain),
+        "parent_network":hex::encode(&record.intent.parent_network),
+        "parent_hash":hex::encode(&record.intent.parent_hash),
+        "leader":hex::encode(record.intent.leader.0),
+        "kind":match record.intent.kind {
+            durable::Kind::Note=>json!({"note":true}),
+            durable::Kind::Proof(contract)=>json!({"proof":hex::encode(contract)})},
+        "transaction":hex::encode(&record.transaction),"transaction_hash":hex::encode(hash.0),
+        "receipt":{"kind":"submitted","chain":hex::encode(submission.chain.encode()),
+            "revision":submission.revision,"inserted":inserted,"event":format!("{event:?}")}})
+}
+fn observation(node: &Node, phase: &str) -> Value {
+    let view = node.db.view().unwrap();
+    view.verify_tip().unwrap();
+    let status = view.status();
+    let tip = status.tip.unwrap();
+    let record = view.require_record(tip).unwrap();
+    json!({"phase":phase,"status":hex::encode(status.encode()),
+        "selected_block":hex::encode(view.require_block(tip).unwrap().encode().unwrap()),
+        "state_record":hex::encode(record.encode()),
+        "state_root":hex::encode(record.roots.state.hash().0),
+        "roots":record.roots.array().map(|root|root.map(|h|hex::encode(h.0))),
+        "checkpoint":checkpoint_observation(&checkpoint(node)),
+        "custody":records(node).iter().map(custody_observation).collect::<Vec<_>>()})
+}
+fn proof_call(node: &Node, proof: &durable::Record, block: Hash256) -> ae_state::calls::Call {
+    let durable::Kind::Proof(target) = proof.intent.kind else {
+        panic!("proof target")
+    };
+    let signed = proof.signed().unwrap();
+    let TransactionLeaf::Contract(tx) = signed.transaction().leaf() else {
+        panic!("proof call")
+    };
+    let id = ae_state::calls::call_id(tx.actor().value, tx.nonce(), target);
+    let view = node.db.view().unwrap();
+    let trees = view.trees(block, Default::default()).unwrap();
+    let call = trees.calls.lookup(&target, id.0).unwrap().unwrap();
+    assert_eq!(call.return_type, ae_state::calls::ReturnType::Ok);
+    assert_eq!(call.caller, tx.actor());
+    assert_eq!(&call.nonce, tx.nonce());
+    assert_eq!(call.contract, target);
+    assert_eq!(
+        call.height,
+        view.require_header(block).unwrap().common().height.into()
+    );
+    call
+}
+
+#[test]
+#[ignore = "requires the pinned original AE parent owners and bounded localhost coordinator"]
+fn live_native_ae_parent_inclusion_preserves_child_note_and_proof_across_reopen() {
+    let root = PathBuf::from(std::env::var("AE_NATIVE_PARENT_CONTROL").unwrap());
+    assert!(root.is_absolute() && root.is_dir());
+    let deadline = Instant::now() + Duration::from_secs(80);
+    let mut control = Control {
+        root,
+        sequence: 0,
+        deadline,
+    };
+    let ready = control.read("ready.json");
+    assert_eq!(ready["network"], "parent_network");
+    assert_eq!(ready["signer"], hex::encode(signer(99).public_key().0));
+    assert_eq!(ready["top"]["status"], 200);
+    // This height is checked against the actual original 23-key seed receipt.
+    assert_eq!(ready["top"]["body"]["height"], 23);
+    let port = ready["port"]
+        .as_u64()
+        .filter(|p| *p > 0 && *p <= 65535)
+        .unwrap();
+    let endpoint = parent_pins::Node::new(
+        parent_pins::Chain::Aeternity,
+        &format!("http://127.0.0.1:{port}"),
+        None,
+    )
+    .unwrap();
+    let mut node = Node::at_path(control.root.join("rust-child"), 1);
+    let mut owner = start_live(&node, &endpoint);
+    let mut drive = Drive {
+        wall: 1000,
+        clock: Instant::now(),
+        deadline,
+        reports: vec![],
+    };
+    let mut first_eoe = None;
+    for _ in 0..4 {
+        let (height, eoe) = drive.key(&node, owner.live());
+        if eoe {
+            first_eoe = Some(height);
+            break;
+        }
+    }
+    let eoe = first_eoe.expect("actual finalized first child epoch");
+    let pending = control.command("snapshot", None);
+    assert_eq!(pending["posts"], 1);
+    assert_eq!(pending["snapshot"]["lookup"]["body"]["block_height"], -1);
+    assert_eq!(pending["snapshot"]["state"], ready["before"]["state"]);
+    assert_eq!(pending["snapshot"]["account"], ready["before"]["account"]);
+    let post = &pending["posted"][0];
+    let raw = hex::decode(post["wire"].as_str().unwrap()).unwrap();
+    let parent = SignedTransaction::<Spend>::decode(&raw).unwrap();
+    let parent_hash = api::encode(ApiType::TxHash, &parent.hash().0);
+    assert_eq!(hex::encode(parent.hash().0), post["hash"]);
+    assert_eq!(parent.transaction().sender(), signer(99).public_key());
+    assert_eq!(parent.transaction().amount(), &1.into());
+    let profile = node
+        .db
+        .view()
+        .unwrap()
+        .protocol_profile(&node.config.profile.network, 1, node.config.limits.history)
+        .unwrap();
+    let fee = Unsigned::from(profile.protocol_at(1).unwrap().minimum_gas_price().max(1))
+        .mul_u64(1_000_000);
+    assert_eq!(parent.transaction().fee(), &fee);
+    assert_eq!(fee.to_u64().unwrap().to_string(), post["fee"]);
+    let pin = ae_hyperchain::pin::decode_parent(parent.transaction().payload(), 4096).unwrap();
+    assert_eq!(pin.height, BigInt::from(eoe));
+    assert_eq!(
+        pin.block_hash,
+        node.db
+            .view()
+            .unwrap()
+            .canonical_key(eoe)
+            .unwrap()
+            .unwrap()
+            .0
+    );
+    let saved = checkpoint(&node);
+    let active = saved.state.active.as_ref().unwrap();
+    assert!(saved.state.enabled && !active.child_note && saved.pending.is_none());
+    assert_eq!(active.parent_hash.as_deref(), Some(parent_hash.as_bytes()));
+    assert!(records(&node).is_empty());
+    assert!(children(&drive.reports).is_empty());
+    let mut observations = vec![observation(&node, "parent-pending")];
+    let proof_height = u64::try_from(active.next_last.clone()).unwrap();
+    assert!(
+        eoe + 1 < proof_height,
+        "fixture leaves a real restart boundary before proof"
+    );
+    let accepted = control.command("include", post["hash"].as_str());
+    let actual_parent_height = accepted["included"]["top"]["height"].as_u64().unwrap();
+    assert!(actual_parent_height > 0);
+    assert_eq!(
+        accepted["included"]["lookup"]["body"]["block_height"],
+        actual_parent_height
+    );
+    assert_eq!(accepted["included"]["members"], json!([]));
+    let before_balance = ready["before"]["account"]["balance"]
+        .as_str()
+        .unwrap()
+        .parse::<u64>()
+        .unwrap();
+    let after_balance = accepted["included"]["account"]["balance"]
+        .as_str()
+        .unwrap()
+        .parse::<u64>()
+        .unwrap();
+    assert_eq!(before_balance - after_balance, fee.to_u64().unwrap());
+    assert_eq!(accepted["included"]["account"]["nonce"], 1);
+    assert_ne!(accepted["included"]["state"], ready["before"]["state"]);
+    let (note_height, is_eoe) = drive.key(&node, owner.live());
+    assert_eq!(note_height, eoe + 1);
+    assert!(!is_eoe);
+    let saved = checkpoint(&node);
+    assert!(saved.state.active.as_ref().unwrap().child_note);
+    let note = records(&node);
+    assert_eq!(note.len(), 1);
+    assert_eq!(note[0].intent.kind, durable::Kind::Note);
+    assert_eq!(note[0].intent.parent_hash, parent_hash.as_bytes());
+    assert!(matches!(
+        note[0].receipt,
+        Some(durable::Receipt::Submitted(_))
+    ));
+    let note_signed = note[0].signed().unwrap();
+    assert_eq!(
+        node.db
+            .pool_view()
+            .unwrap()
+            .location(note_signed.hash())
+            .unwrap(),
+        Location::Pool
+    );
+    observations.push(observation(&node, "note-admitted"));
+    let weak = Arc::downgrade(&node.db);
+    owner.join();
+    node = node.reopen();
+    assert!(weak.upgrade().is_none());
+    assert_eq!(checkpoint(&node), saved);
+    assert_eq!(records(&node), note);
+    observations.push(observation(&node, "first-reopen"));
+    owner = start_live(&node, &endpoint);
+    assert_eq!(owner.live().pinning().unwrap().status().state, saved.state);
+    drive.settle(&node, owner.live());
+    let restored = control.command("snapshot", None);
+    assert_eq!(restored["posts"], 1);
+    assert_eq!(restored["posted"], pending["posted"]);
+    assert_eq!(restored["snapshot"]["lookup"], accepted["closed"]["lookup"]);
+    let (height, is_eoe) = drive.key(&node, owner.live());
+    assert_eq!(height, proof_height);
+    assert!(!is_eoe);
+    let both = records(&node);
+    assert_eq!(both.len(), 2);
+    assert!(both.contains(&note[0]));
+    let proof = both
+        .iter()
+        .find(|r| matches!(r.intent.kind, durable::Kind::Proof(_)))
+        .unwrap();
+    assert_eq!(proof.intent.parent_hash, parent_hash.as_bytes());
+    assert!(matches!(
+        proof.receipt,
+        Some(durable::Receipt::Submitted(_))
+    ));
+    let proof_signed = proof.signed().unwrap();
+    assert_eq!(
+        node.db
+            .pool_view()
+            .unwrap()
+            .location(proof_signed.hash())
+            .unwrap(),
+        Location::Pool
+    );
+    let note_block = included(&node, &note[0]);
+    assert!(!checkpoint(&node).state.enabled);
+    observations.push(observation(&node, "note-included-proof-admitted"));
+    // Admit the proof through the ordinary next micro candidate, then retire
+    // before its key/next epoch. No second pin is posted and no EOE success is claimed.
+    owner.live().start_production().unwrap();
+    loop {
+        let (progress, completed) = drive.step(owner.live());
+        if let Some(completed) = completed {
+            assert!(
+                matches!(
+                    completed.outcome,
+                    production::Outcome::Wait(_) | production::Outcome::RetryNotInCache
+                ),
+                "next key completed before proof micro acceptance: {completed:?}"
+            );
+        }
+        if progress == Progress::Production(production::Progress::Accepted(production::Kind::Micro))
+        {
+            owner.live().stop_production().unwrap();
+            break;
+        }
+    }
+    drive.settle(&node, owner.live());
+    let proof_block = included(&node, proof);
+    let executed_call = proof_call(&node, proof, proof_block);
+    assert_eq!(
+        node.db
+            .view()
+            .unwrap()
+            .canonical_key(proof_height + 1)
+            .unwrap(),
+        None
+    );
+    assert_eq!(records(&node), both);
+    let final_checkpoint = checkpoint(&node);
+    let final_status = node.db.view().unwrap().status();
+    let final_roots = node
+        .db
+        .view()
+        .unwrap()
+        .require_record(final_status.tip.unwrap())
+        .unwrap()
+        .roots;
+    observations.push(observation(&node, "proof-included"));
+    let weak = Arc::downgrade(&node.db);
+    owner.join();
+    node = node.reopen();
+    assert!(weak.upgrade().is_none());
+    assert_eq!(checkpoint(&node), final_checkpoint);
+    assert_eq!(records(&node), both);
+    assert_eq!(node.db.view().unwrap().status(), final_status);
+    assert_eq!(
+        node.db
+            .view()
+            .unwrap()
+            .require_record(final_status.tip.unwrap())
+            .unwrap()
+            .roots,
+        final_roots
+    );
+    assert_eq!(included(&node, &note[0]), note_block);
+    assert_eq!(included(&node, proof), proof_block);
+    assert_eq!(proof_call(&node, proof, proof_block), executed_call);
+    observations.push(observation(&node, "second-reopen"));
+    let final_parent = control.command("snapshot", None);
+    assert_eq!(final_parent["posts"], 1);
+    assert_eq!(final_parent["posted"], pending["posted"]);
+    assert_eq!(final_parent["snapshot"], restored["snapshot"]);
+    control.write(
+        "child-result.json",
+        &json!({"ok":true,"parent_transaction":parent_hash,
+        "parent_wire":hex::encode(raw),"parent_fee":fee.to_u64().unwrap().to_string(),
+        "parent_inclusion_height":actual_parent_height,"first_eoe":eoe,"proof_height":proof_height,
+        "note":hex::encode(&note[0].transaction),"proof":hex::encode(&proof.transaction),
+        "note_block":hex::encode(note_block.0),"proof_block":hex::encode(proof_block.0),
+        "proof_call":hex::encode(executed_call.serialize().unwrap()),
+        "proof_return_type":"ok","observations":observations,
+        "selected_tip":hex::encode(final_status.tip.unwrap().0),"posts":1,"reopens":2}),
+    );
+    assert_eq!(control.command("shutdown", None)["posts"], 1);
+}
