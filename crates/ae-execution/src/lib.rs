@@ -25,6 +25,8 @@ pub mod fate_store;
 pub mod names;
 pub mod oracles;
 pub mod transactions;
+mod ttl;
+pub use ttl::check_ttl;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Origin {
@@ -208,9 +210,7 @@ fn check_simple(
         if fee < &simple_minimum_fee(size, context) {
             return Err(Error::TooLowFee);
         }
-        if ttl != &0.into() && ttl < &context.height.into() {
-            return Err(Error::TtlExpired);
-        }
+        ttl::check_transaction(ttl, context.height)?;
         if !valid_at_protocol {
             return Err(Error::InvalidAtProtocol);
         }

@@ -62,9 +62,7 @@ fn check(tx: &GaAttachTransaction, context: &Context) -> Result<(), Error> {
         if tx.gas_price() < &context.protocol.minimum_gas_price().into() {
             return Err(Error::Rejected("too_low_gas_price"));
         }
-        if tx.ttl() != &0.into() && tx.ttl() < &context.height.into() {
-            return Err(crate::Error::TtlExpired.into());
-        }
+        crate::ttl::check_transaction(tx.ttl(), context.height)?;
         if !tx.valid_at_protocol(context.protocol) {
             return Err(crate::Error::InvalidAtProtocol.into());
         }

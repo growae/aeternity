@@ -166,9 +166,7 @@ pub fn process_with_limits<
         if tx.fee() < &min {
             return Err(Error::TooLowFee);
         }
-        if tx.ttl() != &0.into() && tx.ttl() < &context.height.into() {
-            return Err(Error::TtlExpired);
-        }
+        crate::ttl::check_transaction(tx.ttl(), context.height)?;
         if !tx.valid_at_protocol(context.protocol) {
             return Err(Error::InvalidAtProtocol);
         }

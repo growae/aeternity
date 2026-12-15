@@ -97,9 +97,7 @@ pub fn process<A: NodeWriter + Clone, C: NodeWriter + Clone, O: MapOrder>(
         {
             return Err(Error::Rejected("too_low_gas_price").into());
         }
-        if tx.ttl() != &0.into() && tx.ttl() < &context.height.into() {
-            return Err(crate::Error::TtlExpired.into());
-        }
+        crate::ttl::check_transaction(tx.ttl(), context.height)?;
         if !tx
             .valid_at_protocol_with_config(context.protocol, limits.transaction, state_config)
             .map_err(Error::Codec)?

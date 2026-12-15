@@ -243,8 +243,8 @@ fn check_wrapper<A, C>(
             "too_low_gas_price",
         ))));
     }
-    if tx.ttl().is_some_and(|ttl| ttl < &context.height.into()) {
-        return Err(crate::Error::TtlExpired.into());
+    if let Some(ttl) = tx.ttl() {
+        crate::check_ttl(ttl, &context.height.into())?;
     }
     if !tx
         .valid_at_consensus(context.protocol, consensus)
