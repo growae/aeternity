@@ -118,6 +118,7 @@ fn closure_audits_require_execution_evidence_and_share_one_read_budget() {
         journal.extend(signed.hash().0);
         journal.extend((signed.transaction().leaf().kind().tag() as u16).to_be_bytes());
         db.put(repo::key(repo::CHANNEL_EVENTS, closed_at.0), journal);
+        super::watcher_support::check_closing_event(db.clone(), channel, closed_at, top);
         let view = View::load(db.clone()).unwrap();
         db.trace.borrow_mut().clear();
         let observed =

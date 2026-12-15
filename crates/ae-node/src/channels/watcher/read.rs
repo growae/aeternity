@@ -46,9 +46,9 @@ async fn resolve_for(
     }
     let mut cursor = job(parent, expected, 64 << 20, move |view| {
         let create = if report_closed {
-            replay::Cursor::new
+            replay::Cursor::for_watcher
         } else {
-            replay::Cursor::for_status
+            replay::Cursor::for_watcher_status
         };
         create(
             view,

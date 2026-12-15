@@ -1,5 +1,17 @@
 use super::*;
 
+enum Lookup {
+    Strict,
+    Watcher,
+}
+
+fn closes(event: &Event) -> bool {
+    matches!(
+        event.kind,
+        TransactionKind::ChannelCloseMutual | TransactionKind::ChannelSettle
+    )
+}
+
 // Only the latest matching transaction is needed for a report. Keep the
 // observed state while walking its immutable ancestry in bounded pages;
 // rebuilding every older history row would impose a channel-age limit.
@@ -10,6 +22,7 @@ pub struct Cursor {
     index: Index,
     events: Arc<[Event]>,
     state: Option<Arc<ae_state::channels::Channel>>,
+    current_events_only: bool,
     search: history::LatestCursor,
     selected: Option<Option<history::index::Latest>>,
     complete: bool,
@@ -26,30 +39,76 @@ impl Cursor {
         index: Index,
         events: Vec<Event>,
     ) -> Result<Self, Error> {
-        let mut cursor = Self::new(view, revision, top, channel, index, events)?;
-        if cursor.state.is_none() {
-            cursor.selected = Some(None);
+        Self::new(view, revision, top, channel, index, events).map(Self::status_only)
+    }
+    fn status_only(mut self) -> Self {
+        if self.state.is_none() {
+            self.selected = Some(None);
         }
-        Ok(cursor)
+        self
     }
     pub fn new<S: Read>(
         view: &View<S>,
         revision: u64,
         top: BlockInfo,
         channel: [u8; 32],
-        mut index: Index,
+        index: Index,
         events: Vec<Event>,
+    ) -> Result<Self, Error> {
+        Self::start(view, revision, top, channel, index, events, Lookup::Strict)
+    }
+    // aesc_chain_watcher_support:get_channel/2 returns undefined when a
+    // known block has no state trees. Keep replay and reconnect strict.
+    pub fn for_watcher<S: Read>(
+        view: &View<S>,
+        revision: u64,
+        top: BlockInfo,
+        channel: [u8; 32],
+        index: Index,
+        events: Vec<Event>,
+    ) -> Result<Self, Error> {
+        Self::start(view, revision, top, channel, index, events, Lookup::Watcher)
+    }
+    pub fn for_watcher_status<S: Read>(
+        view: &View<S>,
+        revision: u64,
+        top: BlockInfo,
+        channel: [u8; 32],
+        index: Index,
+        events: Vec<Event>,
+    ) -> Result<Self, Error> {
+        Self::for_watcher(view, revision, top, channel, index, events).map(Self::status_only)
+    }
+    fn start<S: Read>(
+        view: &View<S>,
+        revision: u64,
+        top: BlockInfo,
+        channel: [u8; 32],
+        mut index: Index,
+        published: Vec<Event>,
+        lookup: Lookup,
     ) -> Result<Self, Error> {
         let limits = channel::Limits::default();
         let view = point::view(view, limits.reads)?;
         if view.status().revision < revision || metadata(&view, top.hash)? != top {
             return Err(repo::Error::Corrupt("watcher event state binding").into());
         }
-        let events: Arc<[Event]> = view
-            .channel_events(top.hash)?
-            .unwrap_or(events)
-            .into_iter()
+        let journal = view.channel_events(top.hash)?;
+        // Only has_tx supplies history when the live watcher cannot obtain
+        // state. A journal replayed during a fork audit must not seed its index.
+        // Strict replay keeps its original journal, index, then state ordering.
+        let read_state = || channel::Reader::new(&view, limits)?.query_at(channel, top.hash);
+        let observed = matches!(lookup, Lookup::Watcher).then(read_state);
+        let current_events_only = matches!(observed, Some(Err(channel::Error::NoStateTrees)));
+        let source = if current_events_only {
+            published.as_slice()
+        } else {
+            journal.as_deref().unwrap_or(&published)
+        };
+        let events: Arc<[Event]> = source
+            .iter()
             .filter(|event| event.channel == channel)
+            .copied()
             .collect::<Vec<_>>()
             .into();
         for event in events.iter() {
@@ -57,12 +116,10 @@ impl Cursor {
                 .record(channel, top.height.into(), top.hash, &[event.transaction])
                 .map_err(Error::Index)?;
         }
-        let state = match channel::Reader::new(&view, limits)
-            .map_err(Error::Channel)?
-            .query_at(channel, top.hash)
-        {
+        let state = match observed.unwrap_or_else(read_state) {
             Ok(state) => Some(Arc::new(state)),
             Err(channel::Error::NotPresent) => None,
+            Err(channel::Error::NoStateTrees) if current_events_only => None,
             Err(error) => return Err(Error::Channel(error)),
         };
         let state_credit = state
@@ -90,14 +147,26 @@ impl Cursor {
             .ok_or(Error::Capacity)?;
         let search = history::LatestCursor::new(&view, top.hash, channel, limits.reads)
             .map_err(Error::History)?;
+        // A live fork audit has no has_tx input. If state is missing, only
+        // consider closes observed live and consistent with the top journal.
+        let skip_close = current_events_only && {
+            let mut live = events.iter().filter(|event| closes(event)).peekable();
+            live.peek().is_none()
+                || journal.as_ref().is_some_and(|recorded| {
+                    !live.eq(recorded
+                        .iter()
+                        .filter(|event| event.channel == channel && closes(event)))
+                })
+        };
         Ok(Self {
             top,
             channel,
             index,
             events,
             state,
+            current_events_only,
             search,
-            selected: None,
+            selected: skip_close.then_some(None),
             complete: false,
         })
     }
@@ -142,10 +211,13 @@ impl Cursor {
             self.complete = true;
             return Ok(Some(resolved));
         }
-        if self.state.is_none() && !self.events.is_empty() {
+        if self.state.is_none() && (self.current_events_only || !self.events.is_empty()) {
             let mut notifications = Vec::new();
             let mut total = 0usize;
             for event in self.events.iter().copied() {
+                if self.current_events_only && !closes(&event) {
+                    continue;
+                }
                 let Some(report) =
                     closure::from_event(&view, event, self.top.hash, self.top.height.into())?
                 else {
@@ -164,7 +236,7 @@ impl Cursor {
                     bytes,
                 ));
             }
-            if !notifications.is_empty() {
+            if self.current_events_only || !notifications.is_empty() {
                 self.complete = true;
                 return Ok(Some(Resolved {
                     index: self.index.clone(),

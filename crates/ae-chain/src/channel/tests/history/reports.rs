@@ -7,6 +7,7 @@ use serde_json::json;
 
 mod paged;
 mod recovery;
+mod watcher_support;
 
 fn prepared(channel: [u8; 32]) -> (Memory, Hash256, Hash256) {
     prepared_at(channel, 4, 0)
