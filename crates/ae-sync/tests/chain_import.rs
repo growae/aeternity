@@ -270,6 +270,101 @@ async fn returned_key_is_validated_before_backward_hash_or_forward_insertion() {
     service.join().await;
 }
 
+// Original peer_get_generation on the first six mainnet key headers.
+// Protocol and checkpoint errors can preempt the absent-seal exception.
+#[tokio::test]
+async fn generation_wire_seal_errors_follow_native_dispatch_and_preserve_storage() {
+    let node = Node::new();
+    let genesis = node.db.view().unwrap().identity().genesis;
+    let network = NetworkProfile::mainnet();
+    let keys: Vec<_> = blocks(&network)
+        .into_iter()
+        .filter_map(|b| match b {
+            Block::Key(key) => Some(key),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(keys.len(), 6);
+    let initial = node.db.view().unwrap().status();
+    let mut checked = 0;
+    for kind in ["missing", "one", "wrong"] {
+        let mut cases = keys.clone();
+        for key in &mut cases {
+            key.seal = [0; 42];
+            match kind {
+                "one" => key.seal[41] = 1,
+                "wrong" => key.common.version = 2,
+                _ => (),
+            }
+        }
+        for checkpoint in ["none", "match", "conflict"] {
+            let mut settings = rules(genesis);
+            if checkpoint != "none" {
+                for key in &cases {
+                    let hash = Block::Key(key.clone()).hash().unwrap();
+                    settings.checkpoints.insert(
+                        key.common.height,
+                        if checkpoint == "match" {
+                            hash
+                        } else {
+                            Hash256::ZERO
+                        },
+                    );
+                }
+            }
+            let service = Importer::new(
+                node.db.clone(),
+                execution(&network),
+                settings,
+                Default::default(),
+            )
+            .unwrap();
+            for key in &cases {
+                let block = Block::Key(key.clone());
+                for direction in [Direction::Forward, Direction::Backward] {
+                    let failure = service
+                        .import(
+                            packet(&block, &[], direction),
+                            block.hash().unwrap(),
+                            direction,
+                            NOW,
+                        )
+                        .unwrap()
+                        .wait()
+                        .await
+                        .unwrap_err();
+                    if checkpoint == "conflict" {
+                        assert_eq!(failure.error, Error::BlockedByWhitelist);
+                    } else {
+                        let Error::Validation {
+                            operational: false,
+                            reason,
+                        } = failure.error
+                        else {
+                            panic!("unexpected failure: {:?}", failure.error)
+                        };
+                        match kind {
+                            "missing" => assert_eq!(reason, "validation_exception"),
+                            "one" => assert_eq!(reason, "Header(IncorrectProofOfWork)"),
+                            "wrong" => assert!(
+                                reason.starts_with("Header(Protocol(WrongProtocol"),
+                                "{reason}"
+                            ),
+                            _ => unreachable!(),
+                        }
+                    }
+                    assert!(failure.progress.unwrap().accepted.is_empty());
+                    assert_eq!(node.db.view().unwrap().status(), initial);
+                    checked += 1;
+                }
+            }
+            service.stop();
+            service.join().await;
+        }
+    }
+    assert_eq!(checked, 108);
+}
+
 #[tokio::test]
 async fn configuration_whitelist_refusals_and_generation_failures_preserve_storage() {
     use ae_chain::repository::ledger;
@@ -531,26 +626,48 @@ async fn missing_ancestry_policy_rejection_and_pruned_state_remain_typed() {
         .iter()
         .find(|b| matches!(b, Block::Key(k) if k.common.height == 2))
         .unwrap();
-    let failure = service
-        .import(
-            packet(second_key, &[], Direction::Backward),
-            second_key.hash().unwrap(),
-            Direction::Backward,
-            NOW,
-        )
-        .unwrap()
-        .wait()
-        .await
-        .unwrap_err();
-    assert_eq!(
-        failure.error,
-        Error::Storage(repository::Error::Missing(Hash256(
-            second_key.header().common().previous_hash
-        )))
-    );
-    assert!(failure.progress.unwrap().accepted.is_empty());
+    // aec_block_insertion:build_insertion_ctx_prev reads the previous
+    // key before looking up the last microblock of its generation.
+    let header = second_key.header();
+    let previous_key = Hash256(header.common().previous_key_hash);
+    let previous = Hash256(header.common().previous_hash);
+    assert_eq!(all[0].hash().unwrap(), previous_key);
+    assert_ne!(previous, previous_key);
+    for missing in [previous_key, previous] {
+        if missing == previous {
+            service
+                .import(
+                    packet(&all[0], &[], Direction::Backward),
+                    previous_key,
+                    Direction::Backward,
+                    NOW,
+                )
+                .unwrap()
+                .wait()
+                .await
+                .unwrap();
+        }
+        let before = node.db.view().unwrap().status();
+        let failure = service
+            .import(
+                packet(second_key, &[], Direction::Backward),
+                second_key.hash().unwrap(),
+                Direction::Backward,
+                NOW,
+            )
+            .unwrap()
+            .wait()
+            .await
+            .unwrap_err();
+        assert_eq!(
+            failure.error,
+            Error::Storage(repository::Error::Missing(missing))
+        );
+        assert!(failure.progress.unwrap().accepted.is_empty());
+        assert_eq!(node.db.view().unwrap().status(), before);
+    }
     let mut last_key = &all[0];
-    for block in &all {
+    for block in &all[1..] {
         let (key, micros, direction) = if matches!(block, Block::Key(_)) {
             last_key = block;
             (block, &[][..], Direction::Backward)

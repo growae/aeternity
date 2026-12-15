@@ -146,8 +146,12 @@ impl<O: MapOrder> Context<O> {
             .block(Hash256(block.header().common().previous_hash))?
             .map(|b| b.header());
         self.whitelist(block)?;
-        self.strategy
-            .validate(block, previous.as_ref(), &network, now_ms)
+        self.strategy.validate(
+            block,
+            strategy::Admission::Block(previous.as_ref()),
+            &network,
+            now_ms,
+        )
     }
     fn block_report(result: Result<Accepted, Error>) -> Result<Report, Failure> {
         result
@@ -247,8 +251,12 @@ impl<O: MapOrder> Context<O> {
             let network =
                 view.protocol_profile(self.strategy.network(), height, self.config.ledger.history)?;
             self.whitelist(generation.key())?;
-            self.strategy
-                .validate(generation.key(), None, &network, now_ms)?;
+            self.strategy.validate(
+                generation.key(),
+                strategy::Admission::GenerationKey,
+                &network,
+                now_ms,
+            )?;
         }
         generation
             .check(requested, view.config().mode)
@@ -333,8 +341,12 @@ impl<O: MapOrder> Context<O> {
                 // check. In particular, a known header is not permission to
                 // accept a malformed replacement micro body.
                 self.whitelist(block)?;
-                self.strategy
-                    .validate(block, previous.as_ref(), &network, now_ms)?;
+                self.strategy.validate(
+                    block,
+                    strategy::Admission::Block(previous.as_ref()),
+                    &network,
+                    now_ms,
+                )?;
                 if !matches!(origin, ledger::Origin::Created) {
                     self.consensus_gate(view.identity().algorithm_at(height))?;
                 }

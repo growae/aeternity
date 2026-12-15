@@ -2,6 +2,11 @@ use super::*;
 use ae_codec::headers::Header;
 use ae_protocol::NetworkProfile;
 
+pub(super) enum Admission<'a> {
+    Block(Option<&'a Header>),
+    GenerationKey,
+}
+
 pub(super) struct Pow<O> {
     pub identity: repository::Identity,
     pub execution: Owned<O>,
@@ -45,10 +50,14 @@ impl<O: MapOrder> Strategy<O> {
     pub fn validate(
         &self,
         block: &Block,
-        previous: Option<&Header>,
+        admission: Admission<'_>,
         network: &NetworkProfile,
         now_ms: u64,
     ) -> Result<(), Error> {
+        let previous = match admission {
+            Admission::Block(previous) => previous,
+            Admission::GenerationKey => None,
+        };
         match self {
             Self::Pow(pow) => {
                 let mut rules = pow.rules.admission.clone();
@@ -75,9 +84,26 @@ impl<O: MapOrder> Strategy<O> {
                 } else {
                     ae_chain::admission::validate_pow
                 };
-                validate(block, network, previous, &rules).map_err(|e| Error::Validation {
-                    operational: e.is_operational(),
-                    reason: format!("{e:?}"),
+                validate(block, network, previous, &rules).map_err(|e| {
+                    // aec_headers decodes an all-zero wire seal as no_value.
+                    // peer_get_generation catches the resulting exception.
+                    // An explicit list of zeroes still gives incorrect_pow.
+                    let absent = matches!(admission, Admission::GenerationKey)
+                        && matches!(block, Block::Key(key) if key.seal == [0; 42])
+                        && matches!(
+                            e,
+                            ae_chain::admission::PowError::Header(
+                                ae_consensus::headers::Error::IncorrectProofOfWork
+                            )
+                        );
+                    Error::Validation {
+                        operational: e.is_operational(),
+                        reason: if absent {
+                            "validation_exception".into()
+                        } else {
+                            format!("{e:?}")
+                        },
+                    }
                 })
             }
             Self::Hyperchain(hc) => {
