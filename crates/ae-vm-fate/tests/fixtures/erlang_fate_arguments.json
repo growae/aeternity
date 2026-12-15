@@ -1,0 +1,95 @@
+{
+  "none": {
+    "ok": "AF820001003F"
+  },
+  "some": {
+    "ok": "AF820001011BAF820001011BAF820001003F"
+  },
+  "composite": {
+    "ok": "AF820002012BAF820001011B9F00A0FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFE33CF089F01090102FF"
+  },
+  "tuple": {
+    "ok": "3BEF249F010D0100030D616263"
+  },
+  "negative": {
+    "ok": "9F00A0FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF7"
+  },
+  "over": {
+    "ok": "9F02A00000000000000000000000000000000000000000000000000000000000000011"
+  },
+  "oracle": {
+    "ok": "9F0383010203"
+  },
+  "query": {
+    "ok": "9F04A00000000000000000000000000000000000000000000000000000000000000002"
+  },
+  "channel": {
+    "ok": "9F058663685F616E79"
+  },
+  "channel_id": {
+    "ok": "9F05A0000000000000000000000000000000000000000000000000000000000000000B"
+  },
+  "channel_raw": {
+    "error": "{unknown_format,channel}"
+  },
+  "bool": {
+    "ok": "FF"
+  },
+  "boolean": {
+    "error": "function_clause"
+  },
+  "bytes_any": {
+    "error": "function_clause"
+  },
+  "signature": {
+    "ok": "9F0101000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000A"
+  },
+  "tuple_bad": {
+    "error": "function_clause"
+  },
+  "bad_arity": {
+    "error": "if_clause"
+  },
+  "binary": {
+    "ok": "0D020304"
+  },
+  "hash": {
+    "ok": "9F010D020304"
+  },
+  "no_args": {
+    "ok": "2B119CFAEE873F"
+  },
+  "regular": {
+    "ok": "2B119CFAEE874B8A0968699F010D070809CF06"
+  },
+  "typed_tuple": {
+    "ok": "2B119CFAEE871B2B9F00A0FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF2B269F02A00000000000000000000000000000000000000000000000000000000000000014"
+  },
+  "typed_bool": {
+    "error": "function_clause"
+  },
+  "typed_any": {
+    "error": "function_clause"
+  },
+  "typed_list": {
+    "error": "function_clause"
+  },
+  "wrong_size": {
+    "error": "function_clause"
+  },
+  "too_short": {
+    "error": "function_clause"
+  },
+  "too_long": {
+    "error": "function_clause"
+  },
+  "missing": {
+    "error": "{badkey,<<150,57,110,15>>}"
+  },
+  "mismatched_result": {
+    "ok": "FF"
+  },
+  "bad_result": {
+    "error": "{badmatch,{true,<<0>>}}"
+  }
+}

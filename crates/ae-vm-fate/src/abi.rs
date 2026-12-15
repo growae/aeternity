@@ -1,5 +1,8 @@
 // aeb_fate_abi.erl, aebytecode 009e036.
 // Copyright (c) 2019, Aeternity Anstalt. ISC notice in repository LICENSE.
+mod arguments;
+pub use arguments::encode_arg;
+
 use crate::{
     Error, Limits,
     code::{Code, CodeError, symbol_identifier},
