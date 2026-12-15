@@ -53,7 +53,12 @@ impl Drop for Worker {
     }
 }
 
-pub(super) fn exercise() {
+pub(super) fn exercise(continuation: Scenario) {
+    let (stage, expected_rows) = match continuation {
+        Scenario::ProcessRecovery => ("resume", 11),
+        Scenario::SecondPin => ("resume-payout", 16),
+        _ => unreachable!("unsupported worker continuation"),
+    };
     assert!(std::env::var_os(STAGE).is_none());
     let root = PathBuf::from(std::env::var("AE_NATIVE_PARENT_CONTROL").unwrap());
     assert!(root.is_absolute() && root.is_dir());
@@ -68,12 +73,21 @@ pub(super) fn exercise() {
     let saved = control.read("process-resume.json");
     assert_eq!(saved["pid"], initial["pid"]);
     assert!(control.root.join("rust-child").is_dir());
-    let resumed = Worker::run(&control.root, "resume", control.deadline);
+    let resumed = Worker::run(&control.root, stage, control.deadline);
     assert_ne!(initial["pid"], resumed["pid"]);
     let result = control.read("child-result.json");
     assert_eq!(result["process_recovery"]["source_pid"], initial["pid"]);
     assert_eq!(result["process_recovery"]["resumed_pid"], resumed["pid"]);
     assert!(!control.root.join("rust-child").exists());
+    assert_eq!(result["history"]["selected_tip"], result["selected_tip"]);
+    if continuation == Scenario::SecondPin {
+        assert_eq!(result["reopens"], 6);
+        assert_eq!(result["posts"], 3);
+        assert_eq!(result["second_pin"]["distributed"], "3000005784896000014");
+        assert_eq!(result["second_pin"]["staking_before"]["epoch"], 3);
+        assert_eq!(result["second_pin"]["staking_after"]["epoch"], 4);
+    }
+    check_history(&control, &result, expected_rows);
     control.write(
         "process-workers.json",
         &json!({"workers":[initial,resumed],
@@ -97,7 +111,7 @@ pub(super) fn save(node: Node, control: &Control, drive: &Drive, mut result: Val
     );
 }
 
-fn resume() {
+fn resume(continuation: Scenario) {
     let root = PathBuf::from(std::env::var("AE_NATIVE_PARENT_CONTROL").unwrap());
     let deadline = Instant::now() + Duration::from_secs(80);
     let mut control = Control {
@@ -160,7 +174,7 @@ fn resume() {
         &mut control,
         &endpoint,
         &mut drive,
-        Scenario::ProcessRecovery,
+        continuation,
         &custody,
         result,
     );
@@ -173,7 +187,78 @@ fn resume() {
 fn process_worker() {
     match std::env::var(STAGE).unwrap().as_str() {
         "initial" => super::exercise(Scenario::ProcessRecovery),
-        "resume" => resume(),
+        "resume" => resume(Scenario::ProcessRecovery),
+        "resume-payout" => resume(Scenario::SecondPin),
         _ => panic!("unknown worker stage"),
+    }
+}
+
+// BLAKE2b-256 over each original persistent child ledger row, including
+// genesis. The shorter restart case shares the prefix through child key 7.
+const NATIVE_ROWS: [&str; 16] = [
+    "6f8fea750addd58dbe221c2d328e7269ce02cb033d19e50795192440848af38d",
+    "73f226676f8a5d8bbf8e8ada24899c7d91b30fb355364151b97c340a5b01508c",
+    "dc6208eb9b24fd437a8e5901c150f526307a2c4ff1049bcf14ad9640b2636a0a",
+    "53e80a956d69f3e0b18782e3928740925eddf8ebacdb00aaed2c47974fbbe463",
+    "e0006f34c0d22f6a393f20bc1753ba505258ca28f27b2d4372708f86a19d4b43",
+    "f4a7ffa45ebb3ec889aa8243e8a4bf263054b95fc8b089773efd1a88b9afff72",
+    "d25d368055028978363a443dafc492ea8ef334cafcf5386a563a9a0c7243a49a",
+    "2f6e2b7a91ba191aaedb09fe6664297ade7086eeb6ccc0b1b5ad47966975a2bb",
+    "4cb0c693312c81855b7b85361983f99f96be22eae280f4d463e563084b1595b0",
+    "8217007885092c5fbbc7bb48abd2bdf3afc0f11da9731e18190f40365a58084a",
+    "89abf7e0bf79416af487513868b3797590ef36ca6e1744b94b748371e5437b43",
+    "da4aa05343475a72c51f0c28d5f5ffd1c448be13564c420b2b641113c935dd28",
+    "412ab250a2bb2cd040d87fd9a9b5432d17d1a560cc914e4a0c36a291fa0f0b5c",
+    "d816f454826b61a4757c50adc54d219039760bf8505a254b30765a801d2213a7",
+    "041a75493069f3da2e9f2f11fb4f11cd30b96c46f9419edc289a841a1a6ae508",
+    "6cf49cbf984c0fe3ea6e86f3d16239a4199402667412ccfa80272d38d54df84e",
+];
+
+fn check_history(control: &Control, result: &Value, count: usize) {
+    // Read only after the replacement has exited and released its database.
+    let history = control.read("child-history.json");
+    assert_eq!(history["network"], "ae_hc_reference");
+    assert_eq!(result["history"]["blocks"], count);
+    let rows = history["rows"].as_array().unwrap();
+    assert_eq!(rows.len(), count);
+    assert_eq!(rows.last().unwrap()["hash"], result["selected_tip"]);
+    for (index, row) in rows.iter().enumerate() {
+        // Ordered arrays keep the digest independent of JSON object order.
+        let collections = &row["collections"];
+        assert_eq!(collections.as_object().unwrap().len(), 8);
+        let leaves = [
+            "accounts",
+            "calls",
+            "channels",
+            "contracts",
+            "names",
+            "oracles",
+            "name_expiry",
+            "oracle_expiry",
+        ]
+        .map(|name| {
+            collections[name]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|entry| (&entry["key"], &entry["value"]))
+                .collect::<Vec<_>>()
+        });
+        let bytes = serde_json::to_vec(&(
+            &row["height"],
+            &row["hash"],
+            &row["block"],
+            &row["fees"],
+            &row["state_root"],
+            &row["roots"],
+            leaves,
+        ))
+        .unwrap();
+        assert_eq!(
+            hex::encode(ae_crypto::blake2b_256(&bytes).0),
+            NATIVE_ROWS[index],
+            "native history mismatch at row {index}, height {}",
+            row["height"]
+        );
     }
 }

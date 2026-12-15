@@ -341,7 +341,13 @@ fn live_native_ae_parent_second_pin_pays_next_epoch_and_preserves_staking_reward
 #[test]
 #[ignore = "requires the pinned original AE parent owners and bounded localhost coordinator"]
 fn live_native_ae_parent_process_restart_preserves_pin_custody_and_reward() {
-    process_recovery::exercise();
+    process_recovery::exercise(Scenario::ProcessRecovery);
+}
+
+#[test]
+#[ignore = "requires the pinned original AE parent owners and bounded localhost coordinator"]
+fn live_native_ae_parent_process_restart_pays_second_pin_and_preserves_staking_rewards() {
+    process_recovery::exercise(Scenario::SecondPin);
 }
 
 fn exercise(scenario: Scenario) {
