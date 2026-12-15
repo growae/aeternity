@@ -566,7 +566,7 @@ impl Responder {
         admission: admission::New,
         listeners: &manager::Handle,
         router: &routing::Router,
-        config: Config,
+        mut config: Config,
     ) -> Result<Self, Error> {
         let owner = admission.into_owner();
         config.validate()?;
@@ -585,6 +585,14 @@ impl Responder {
             }
             routing::Initiator::Any => None,
         };
+        // Keep one local observer for this responder across failed attachments.
+        if let Some(observer) = config
+            .diagnostics
+            .as_ref()
+            .and_then(|d| d.for_component("opening"))
+        {
+            config.diagnostics = Some(observer);
+        }
         Ok(Self {
             registration,
             lease,

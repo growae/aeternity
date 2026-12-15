@@ -11,7 +11,31 @@ pub struct AcceptedAttachment {
     transfer: routing::PendingAttachment,
     deadline: Instant,
 }
+impl AttachmentError {
+    pub(super) fn reason(self) -> &'static str {
+        match self {
+            Self::ResponderKeyMismatch => "responder_key_mismatch",
+            Self::InitiatorKeyMismatch => "initiator_key_mismatch",
+            Self::Unrecognized => "unrecognized_attach_info",
+        }
+    }
+}
 impl Responder {
+    fn reject_attachment(
+        self,
+        request: routing::Request,
+        reason: &'static str,
+    ) -> AttachmentOutcome {
+        // The local reason is more specific than the native routing reply.
+        crate::diagnostics::observe(
+            &self.config.diagnostics,
+            "opening",
+            "attachment_rejected",
+            || serde_json::json!({"reason":reason}),
+        );
+        request.reject(routing::Rejection::InvalidAttach);
+        AttachmentOutcome::Rejected(Box::new(self))
+    }
     // Cancel-safe while waiting. Once returned, this request is an actor event:
     // its validation/reply must finish before another actor event is processed.
     pub async fn receive_attachment(&mut self) -> Result<routing::Request, Error> {
@@ -45,18 +69,14 @@ impl Responder {
         let attachment =
             match check_attachment(self.initiator, self.setup.terms.responder, request.query()) {
                 Ok(attachment) => attachment,
-                Err(_) => {
-                    request.reject(routing::Rejection::InvalidAttach);
-                    return Ok(AttachmentOutcome::Rejected(Box::new(self)));
-                }
+                Err(e) => return Ok(self.reject_attachment(request, e.reason())),
             };
         if let Attachment::CheckAccount(initiator) = attachment {
             if !timeout_at(deadline, account_exists(initiator))
                 .await
                 .map_err(|_| Error::Timeout)??
             {
-                request.reject(routing::Rejection::InvalidAttach);
-                return Ok(AttachmentOutcome::Rejected(Box::new(self)));
+                return Ok(self.reject_attachment(request, "initiator_not_found"));
             }
             self.setup.terms.initiator = initiator;
         }
