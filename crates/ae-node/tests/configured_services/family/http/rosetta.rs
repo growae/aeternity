@@ -13,6 +13,8 @@ mod lifecycle;
 mod submission;
 #[path = "rosetta/transactions.rs"]
 mod transactions;
+#[path = "rosetta/transfer.rs"]
+mod transfer;
 
 async fn post(address: SocketAddr, path: &str, body: &Value) -> (u16, Value) {
     post_height(address, path, body, Some("0")).await
