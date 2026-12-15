@@ -72,8 +72,9 @@ impl Plan {
             options.plugin_limits.clone(),
         )
         .map_err(|e| Error::at("plugin planning", e))?;
-        let configuration = configuration::dev_mode::suggest_beneficiary(&configuration, &context)
-            .map_err(|e| Error::at("development beneficiary suggestion", e))?;
+        let configuration =
+            configuration::dev_mode::suggest_mining_defaults(&configuration, &context)
+                .map_err(|e| Error::at("development mining suggestions", e))?;
         let snapshot = configuration
             .capture(context)
             .map_err(|e| Error::at("configuration capture", e))?;

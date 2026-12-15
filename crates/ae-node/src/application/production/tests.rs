@@ -29,6 +29,82 @@ fn definition(m: &mining::Miner, bits: &BigInt) -> Value {
 }
 
 #[test]
+fn development_strict_top_is_visible_and_matches_producer_precedence() {
+    use configuration::dev_mode::suggest_mining_defaults;
+    const KEY: &str = "strictly_follow_top";
+    for (user, application, visible, effective) in [
+        (json!({}), None, None, false),
+        // App settings alone must not enable development or populate user fields.
+        (json!({}), Some(true), None, true),
+        (json!({"system":{"dev_mode":true}}), None, Some(true), true),
+        (
+            json!({"fork_management":{"network_id":"ae_dev"}}),
+            Some(false),
+            Some(true),
+            true,
+        ),
+        (
+            json!({"system":{"dev_mode":false},"fork_management":{"network_id":"ae_dev"}}),
+            Some(false),
+            None,
+            false,
+        ),
+        (
+            json!({"system":{"dev_mode":true,"offline_mode":true}}),
+            Some(false),
+            Some(true),
+            true,
+        ),
+        (
+            json!({"system":{"dev_mode":true,"maintenance_mode":true}}),
+            Some(false),
+            Some(true),
+            true,
+        ),
+        (
+            json!({"system":{"dev_mode":true},"mining":{"strictly_follow_top":false}}),
+            Some(true),
+            Some(false),
+            false,
+        ),
+        (
+            json!({"system":{"dev_mode":true},"mining":{"strictly_follow_top":true}}),
+            Some(false),
+            Some(true),
+            true,
+        ),
+    ] {
+        let mut ctx = context();
+        if let Some(value) = application {
+            ctx.set("aecore".into(), "network_id".into(), json!("ae_dev"))
+                .unwrap();
+            ctx.set("aecore".into(), KEY.into(), json!(value)).unwrap();
+        }
+        let ctx = std::sync::Arc::new(ctx);
+        let input = Configuration::from_value(user.clone()).unwrap();
+        let config = suggest_mining_defaults(&input, &ctx).unwrap();
+        assert_eq!(input.user_map(), &user);
+        assert_eq!(suggest_mining_defaults(&config, &ctx).unwrap(), config);
+        let expected = visible.map(Value::Bool);
+        assert_eq!(config.get(&["mining", KEY]), expected.as_ref(), "{user}");
+        let snapshot = config.capture(ctx).unwrap();
+        let resolved = snapshot.resolved();
+        assert_eq!(
+            resolved.get(&["mining", KEY]).unwrap(),
+            expected.as_ref(),
+            "{user}"
+        );
+        let plan = Plan::resolve(&resolved, runtime::Family::OnDemand, false).unwrap();
+        assert_eq!(plan.strict, effective, "{user}");
+        assert_eq!(
+            plan.beneficiary.is_some(),
+            resolved.mode().unwrap().development,
+            "{user}"
+        );
+    }
+}
+
+#[test]
 fn native_constructor_consumes_selected_instances_in_every_pow_mode() {
     let data = fixture();
     let mut compared = 0;

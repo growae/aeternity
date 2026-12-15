@@ -60,16 +60,20 @@ impl Settings {
     }
 }
 
-// Apply the native suggestion to the actual stored user configuration, before
-// the application's single captured snapshot/cache is assembled. User presence
-// wins over the suggestion, including an explicit malformed address that later
-// consumers must diagnose. Application-environment defaults do not suppress it.
-pub(crate) fn suggest_beneficiary(
+// aecore_env:dev_mode_expand/0 and aedevmode_app:post_check/0 suggest
+// independent user keys before capture. Explicit user values always win,
+// including false and addresses that still need validation by their consumer.
+pub(crate) fn suggest_mining_defaults(
     configuration: &Configuration,
     context: &Arc<Context>,
 ) -> Result<Configuration, Error> {
     let resolved = configuration.resolve(context)?;
-    if !resolved.mode()?.development || resolved.get(&["mining", "beneficiary"])?.is_some() {
+    if !resolved.mode()?.development
+        || (configuration
+            .get(&["mining", "strictly_follow_top"])
+            .is_some()
+            && configuration.get(&["mining", "beneficiary"]).is_some())
+    {
         return Ok(configuration.clone());
     }
     let mut value = configuration.user_map().clone();
@@ -77,15 +81,16 @@ pub(crate) fn suggest_beneficiary(
         .as_object_mut()
         .ok_or(Error::Field("configuration"))?
         .entry("mining")
-        .or_insert_with(|| json!({}));
-    mining
+        .or_insert_with(|| json!({}))
         .as_object_mut()
-        .ok_or(Error::Field("mining"))?
-        .insert(
-            "beneficiary".into(),
-            Value::String(api::encode(ApiType::AccountPubkey, &PATRON.0)),
-        );
-    Configuration::from_value(value).map_err(|_| Error::Field("development beneficiary"))
+        .ok_or(Error::Field("mining"))?;
+    mining
+        .entry("strictly_follow_top")
+        .or_insert(Value::Bool(true));
+    mining
+        .entry("beneficiary")
+        .or_insert_with(|| Value::String(api::encode(ApiType::AccountPubkey, &PATRON.0)));
+    Configuration::from_value(value).map_err(|_| Error::Field("development mining defaults"))
 }
 
 #[cfg(test)]
@@ -131,7 +136,7 @@ mod tests {
     fn suggested_public_beneficiary_is_visible_and_preserves_user_precedence() {
         let c = context();
         let cfg = Configuration::from_value(json!({"system":{"dev_mode":true}})).unwrap();
-        let suggested = suggest_beneficiary(&cfg, &c).unwrap();
+        let suggested = suggest_mining_defaults(&cfg, &c).unwrap();
         let expected = json!(api::encode(ApiType::AccountPubkey, &PATRON.0));
         assert_eq!(suggested.get(&["mining", "beneficiary"]), Some(&expected));
         assert_eq!(
@@ -143,14 +148,22 @@ mod tests {
                 .unwrap(),
             Some(&expected)
         );
-        assert_eq!(suggest_beneficiary(&suggested, &c).unwrap(), suggested);
+        assert_eq!(suggest_mining_defaults(&suggested, &c).unwrap(), suggested);
         let user_beneficiary = api::encode(ApiType::AccountPubkey, &[7; 32]);
         assert_ne!(json!(user_beneficiary), expected);
         let explicit = Configuration::from_value(
             json!({"system":{"dev_mode":true},"mining":{"beneficiary":user_beneficiary}}),
         )
         .unwrap();
-        assert_eq!(suggest_beneficiary(&explicit, &c).unwrap(), explicit);
+        let suggested = suggest_mining_defaults(&explicit, &c).unwrap();
+        assert_eq!(
+            suggested.get(&["mining", "beneficiary"]),
+            Some(&json!(user_beneficiary))
+        );
+        assert_eq!(
+            suggested.get(&["mining", "strictly_follow_top"]),
+            Some(&json!(true))
+        );
         assert!(matches!(
             Configuration::from_value(
                 json!({"system":{"dev_mode":true},"mining":{"beneficiary":"explicit-user-value"}})
@@ -163,12 +176,17 @@ mod tests {
             json!({"system":{"dev_mode":true},"mining":{"beneficiary":"ak_1"}}),
         )
         .unwrap();
-        assert_eq!(suggest_beneficiary(&undecodable, &c).unwrap(), undecodable);
+        assert_eq!(
+            suggest_mining_defaults(&undecodable, &c)
+                .unwrap()
+                .get(&["mining", "beneficiary"]),
+            Some(&json!("ak_1"))
+        );
         assert_eq!(
             api::decode_as(ApiType::AccountPubkey, "ak_1"),
             Err(api::SafeDecodeError::InvalidEncoding)
         );
         let normal = Configuration::empty();
-        assert_eq!(suggest_beneficiary(&normal, &c).unwrap(), normal);
+        assert_eq!(suggest_mining_defaults(&normal, &c).unwrap(), normal);
     }
 }
