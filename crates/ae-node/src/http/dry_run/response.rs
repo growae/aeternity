@@ -13,6 +13,7 @@ use ae_vm_fate::diagnostic::{self, Style, Term};
 use serde_json::{Value, json};
 use std::borrow::Cow;
 
+mod aevm;
 mod channel;
 
 #[derive(Debug, Clone, Copy)]
@@ -217,6 +218,7 @@ pub fn reason<A, C>(
 ) -> Result<String, Error> {
     let term = if failure.is_native() {
         contract_exception(failure, limits)?
+            .or(aevm::exception(failure, limits)?)
             .or(channel_exception(failure, limits)?)
             .unwrap_or(Term::Atom(Cow::Borrowed("crash")))
     } else {
@@ -371,6 +373,8 @@ pub(crate) fn pool_check<A, C>(output: &dry_run::Output<A, C>) -> Result<Value, 
     let status = match &item.result {
         Ok(success) if success.call.is_none() => Some("includable"),
         Ok(_) => None,
+        // atom_to_binary rejects the strict wrapper exception tuple.
+        Err(failure) if aevm::decoder(failure).is_some() => None,
         Err(failure) if failure.is_native() => Some("crash"),
         Err(batch::Failure::GasLimitExceeded) => Some("gas_limit_exceeded"),
         Err(batch::Failure::Transaction(error)) => {
