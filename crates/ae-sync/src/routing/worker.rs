@@ -213,6 +213,15 @@ impl Client {
         }
         self.submit(bytes, move |s| s.destinations(&key))
     }
+    // The caller supplies the fallback, so it never occupies the worker
+    // queue or becomes an entry in the shared destination table.
+    pub async fn destinations_or(
+        &self,
+        key: Key,
+        fallback: Vec<String>,
+    ) -> Result<Vec<String>, Error> {
+        Ok(self.destinations(key)?.await?.unwrap_or(fallback))
+    }
     pub fn add(&self, key: Key, destination: Destination) -> Result<Ticket<()>, Error> {
         let bytes = self.key_bytes(&key)?;
         self.submit(bytes, move |s| s.add(key, destination))

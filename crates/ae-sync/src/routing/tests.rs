@@ -590,3 +590,108 @@ fn cold_histogram_rules_keep_native_point_types_and_cached_routes() {
         "the fixed atoms still consume the existing local quota"
     );
 }
+
+#[test]
+fn lazy_datapoint_lookup_matches_typed_batches_and_preserves_atom_limits() {
+    let mut input = setup();
+    let point = "new_sample_count";
+    assert!(!input.atoms.contains(point));
+    input.config.rules[0].datapoints = point.as_bytes().to_vec();
+    let mut key = sample_key();
+    key.datapoint = Part::atom(point);
+    let mut single = Engine::new(
+        input.config.clone(),
+        input.entries.clone(),
+        input.atoms.clone(),
+    )
+    .unwrap();
+    let mut batch = single.clone();
+    let binary = Key {
+        datapoint: Part::Binary(point.as_bytes().to_vec()),
+        ..key.clone()
+    };
+    assert_eq!(single.destinations(&binary), Ok(None));
+    assert!(single.cells().is_empty());
+    let expected = batch
+        .route(input.entries.clone(), vec![key.clone()])
+        .unwrap();
+    assert_eq!(expected, vec![Some(vec!["log".to_owned()])]);
+    assert_eq!(single.destinations(&key).unwrap(), expected[0]);
+    assert_eq!(single.cells(), batch.cells());
+    assert_eq!(single.destinations(&binary), Ok(None));
+
+    // The sample name adds a single atom before the first lookup.
+    input.config.limits.atoms = input.atoms.len() + 1;
+    let mut bounded = Engine::new(input.config, input.entries, input.atoms).unwrap();
+    let before = bounded.retained_bytes();
+    assert_eq!(
+        bounded.destinations_or(&key, vec!["send".into()]),
+        Err(Error::Limit)
+    );
+    assert!(bounded.cells().is_empty());
+    assert_eq!(bounded.retained_bytes(), before);
+}
+
+#[tokio::test]
+async fn caller_destinations_apply_only_to_unresolved_lookups_without_caching() {
+    let owner = Owner::new(setup()).unwrap();
+    let store = owner.store();
+    let worker = Worker::spawn(store.clone()).unwrap();
+    let client = worker.client();
+    let key = sample_key();
+    let missing = Key {
+        name: vec![Part::atom("absent")],
+        ..key.clone()
+    };
+    let fallback = vec!["send".to_owned(), "log".to_owned(), "send".to_owned()];
+    assert_eq!(
+        client
+            .destinations_or(missing.clone(), fallback.clone())
+            .await,
+        Ok(fallback.clone())
+    );
+    assert_eq!(
+        client.destinations_or(missing.clone(), vec![]).await,
+        Ok(vec![])
+    );
+    assert!(store.cells().unwrap().is_empty());
+    // A lazily discovered default cell takes precedence over a caller fallback.
+    assert_eq!(
+        client.destinations_or(key.clone(), fallback.clone()).await,
+        Ok(vec!["log".into()])
+    );
+    client
+        .add(key.clone(), Destination::Send)
+        .unwrap()
+        .await
+        .unwrap();
+    assert_eq!(
+        client.destinations_or(key.clone(), fallback.clone()).await,
+        Ok(vec!["send".into()])
+    );
+    assert!(
+        client
+            .delete(key.clone(), Destination::Send)
+            .unwrap()
+            .await
+            .unwrap()
+    );
+    assert_eq!(
+        client.destinations_or(key.clone(), fallback.clone()).await,
+        Ok(vec![])
+    );
+    worker.shutdown().unwrap();
+    assert_eq!(
+        client.destinations_or(missing, fallback.clone()).await,
+        Err(Error::Stopped)
+    );
+    assert_eq!(
+        client.destinations_or(key.clone(), fallback.clone()).await,
+        Ok(vec![])
+    );
+    drop(owner);
+    assert_eq!(
+        client.destinations_or(key, fallback).await,
+        Err(Error::Closed)
+    );
+}

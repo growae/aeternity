@@ -627,3 +627,50 @@ async fn cold_histogram_configuration_routes_first_reports_without_warming_atoms
     drop(routing);
     assert!(store.is_closed());
 }
+
+#[test]
+fn first_custom_report_resolves_typed_datapoint_in_active_and_retained_routing() {
+    let mut key = key("latency");
+    let point = "first_response";
+    key.datapoint = Part::atom(point);
+    let event = report::Options::default()
+        .event(
+            key.clone(),
+            report::Value::Integer(1.into()),
+            report::Extra::Undefined,
+            report::Limits::default(),
+        )
+        .unwrap();
+    let owner = routing::Owner::new(routing::Setup {
+        config: routing::Config {
+            rules: vec![routing::Rule {
+                name: b"ae.pipeline.latency".to_vec(),
+                datapoints: point.as_bytes().to_vec(),
+                actions: b"none".to_vec(),
+                ..Default::default()
+            }],
+            ..Default::default()
+        },
+        entries: vec![routing::Entry {
+            name: key.name.clone(),
+            kind: "gauge".into(),
+            enabled: true,
+        }],
+        ..Default::default()
+    })
+    .unwrap();
+    let store = owner.store();
+    let worker = routing::Worker::spawn(store.clone()).unwrap();
+    let config = Config::default();
+    config.set_routing(Some(Routing::Fixed(worker.client())));
+    worker.shutdown().unwrap();
+    // With the worker withdrawn, the read-only lookup must still suppress
+    // both outputs without installing a new route in the retained table.
+    assert_eq!(config.destinations(event.key.clone()), Ok(Some(vec![])));
+    assert!(store.cells().unwrap().is_empty());
+    let next = routing::Worker::spawn(store.clone()).unwrap();
+    config.set_routing(Some(Routing::Fixed(next.client())));
+    assert_eq!(config.destinations(event.key), Ok(Some(vec![])));
+    assert_eq!(store.cached(&key), Ok(Some(vec![])));
+    next.shutdown().unwrap();
+}

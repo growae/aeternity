@@ -155,6 +155,14 @@ impl Engine {
             return Ok(Some(value));
         }
         if let Some(entry) = self.entries.get(&key.name).filter(|e| e.enabled).cloned() {
+            // A reported atom already exists when the native server parses a
+            // lazy rule. Match batch routing without interning rule text.
+            if let Part::Atom(point) = &key.datapoint
+                && !self.config.rules.is_empty()
+                && self.atoms.insert(point.clone())
+            {
+                self.check()?;
+            }
             self.populate(vec![entry])?;
         }
         self.cached(key)
@@ -164,6 +172,13 @@ impl Engine {
             return Ok(Some(value));
         }
         self.transaction(|s| s.resolve(key))
+    }
+    pub fn destinations_or(
+        &mut self,
+        key: &Key,
+        fallback: Vec<String>,
+    ) -> Result<Vec<String>, Error> {
+        Ok(self.destinations(key)?.unwrap_or(fallback))
     }
     pub(super) fn cached_routes(
         &self,
