@@ -48,7 +48,13 @@ pub struct Found {
     pub account: [u8; 32],
     pub commands: Commands,
 }
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Visibility {
+    Public,
+    ReconnectOnly,
+}
 struct Entry {
+    visibility: Visibility,
     role: Role,
     account: Option<[u8; 32]>,
     aliases: Vec<[u8; 32]>,
@@ -72,13 +78,12 @@ impl Hub {
         if state.closed {
             return Err(Error::Closed);
         }
-        // Count each registered owner once after opening/reestablishment
-        // validation. Reservations awaiting a peer have no counter. A later
-        // on-chain alias adds no counter.
+        // Original gproc counts one registration per FSM. A restarted
+        // initiator only registers a watcher, even after validating its peer.
         Ok(state
             .entries
             .values()
-            .filter(|entry| entry.account.is_some())
+            .filter(|entry| entry.account.is_some() && entry.visibility == Visibility::Public)
             .count())
     }
     pub(super) fn resident(&self, id: Id) -> Result<Option<Resident>, Error> {
@@ -132,6 +137,7 @@ impl Hub {
             Entry {
                 role,
                 account: None,
+                visibility: Visibility::Public,
                 aliases: Vec::with_capacity(2),
                 commands,
             },
@@ -142,17 +148,27 @@ impl Hub {
         })
     }
     fn find(&self, key: Key) -> Result<Option<Found>, Error> {
+        self.lookup(key, false)
+    }
+    fn owner(&self, key: Key) -> Result<Option<Found>, Error> {
+        self.lookup(key, true)
+    }
+    fn lookup(&self, key: Key, include_private: bool) -> Result<Option<Found>, Error> {
         let state = self.0.lock().unwrap_or_else(|e| e.into_inner());
         if state.closed {
             return Err(Error::Closed);
         }
         Ok(state.names.get(&key).and_then(|id| {
-            state.entries.get(id).map(|entry| Found {
-                id: *id,
-                role: entry.role,
-                account: entry.account.expect("registered identity"),
-                commands: entry.commands.clone(),
-            })
+            state
+                .entries
+                .get(id)
+                .filter(|entry| include_private || entry.visibility == Visibility::Public)
+                .map(|entry| Found {
+                    id: *id,
+                    role: entry.role,
+                    account: entry.account.expect("registered identity"),
+                    commands: entry.commands.clone(),
+                })
         }))
     }
     pub(crate) fn close(&self) {
@@ -206,13 +222,25 @@ impl Registration {
         self.id
     }
     fn register(&self, channel: [u8; 32], account: [u8; 32]) -> Result<(), Error> {
+        self.bind(channel, account, Visibility::Public)
+    }
+    fn bind(
+        &self,
+        channel: [u8; 32],
+        account: [u8; 32],
+        visibility: Visibility,
+    ) -> Result<(), Error> {
         let hub = self.hub.upgrade().ok_or(Error::Closed)?;
         let mut state = hub.0.lock().unwrap_or_else(|e| e.into_inner());
         if state.closed {
             return Err(Error::Closed);
         }
         let entry = state.entries.get(&self.id).ok_or(Error::Closed)?;
-        if entry.account.is_some_and(|old| old != account) {
+        if (visibility == Visibility::ReconnectOnly && entry.role != Role::Initiator)
+            || entry
+                .account
+                .is_some_and(|old| old != account || entry.visibility != visibility)
+        {
             return Err(Error::Binding);
         }
         let names = keys(channel, entry.role, account);
@@ -227,6 +255,7 @@ impl Registration {
             state.names.insert(key, self.id);
         }
         let entry = state.entries.get_mut(&self.id).expect("owned entry");
+        entry.visibility = visibility;
         entry.account = Some(account);
         entry.aliases.push(channel);
         Ok(())
@@ -249,6 +278,17 @@ impl Drop for Registration {
     }
 }
 impl client::Session {
+    // Keep the same owner and collision checks for client replacement without
+    // publishing a cached initiator under either of the original gproc names.
+    pub(super) fn bind_returning_initiator(
+        &self,
+        channel: [u8; 32],
+        account: [u8; 32],
+    ) -> Result<(), Error> {
+        self.registration.as_ref().map_or(Ok(()), |r| {
+            r.bind(channel, account, Visibility::ReconnectOnly)
+        })
+    }
     pub(super) fn register_channel(
         &self,
         channel: [u8; 32],
@@ -260,6 +300,25 @@ impl client::Session {
     }
 }
 impl runtime::Handle {
+    pub(super) fn channel_owner_by_role(
+        &self,
+        channel: [u8; 32],
+        role: Role,
+    ) -> Result<Option<Found>, Error> {
+        self.information
+            .channel_registry
+            .owner(Key::Role(channel, role == Role::Initiator))
+    }
+    #[cfg(test)]
+    pub(super) fn channel_owner_by_account(
+        &self,
+        channel: [u8; 32],
+        account: [u8; 32],
+    ) -> Result<Option<Found>, Error> {
+        self.information
+            .channel_registry
+            .owner(Key::Account(channel, account))
+    }
     pub fn channel_by_role(&self, channel: [u8; 32], role: Role) -> Result<Option<Found>, Error> {
         self.information
             .channel_registry

@@ -391,13 +391,25 @@ async fn ga_cached_initiator_reestablishes_with_retained_responder_and_continues
                     .status()
                     .peer_connected
             );
+            assert!(
+                parent
+                    .channel_by_role(channel, Role::Initiator)
+                    .unwrap()
+                    .is_none()
+            );
+            assert!(
+                parent
+                    .channel_by_account(channel, world.initiator.0)
+                    .unwrap()
+                    .is_none()
+            );
             let registered = parent
-                .channel_by_role(channel, Role::Initiator)
+                .channel_owner_by_role(channel, Role::Initiator)
                 .unwrap()
                 .unwrap();
             assert_eq!(
                 parent
-                    .channel_by_account(channel, world.initiator.0)
+                    .channel_owner_by_account(channel, world.initiator.0)
                     .unwrap()
                     .unwrap()
                     .id,

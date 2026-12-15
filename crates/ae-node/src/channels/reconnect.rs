@@ -765,14 +765,20 @@ impl Session {
                 }
                 Stage::Register => {
                     let restored = &mut self.recovered.as_mut().unwrap().restored;
-                    // Restore both aliases after peer validation. Without the
-                    // initiator alias, a later client reconnect tries to start
-                    // another cached service instead of finding this live one.
+                    // aesc_fsm registers the restarted responder only. Both
+                    // owners still need a route for a later client replacement.
                     if !restored.registered {
-                        restored
-                            .reports
-                            .register_channel(self.binding.channel, restored.owner.id().account.0)
-                            .map_err(Error::Registry)?;
+                        let account = restored.owner.id().account.0;
+                        let reports = &restored.reports;
+                        match self.role {
+                            Role::Initiator => {
+                                reports.bind_returning_initiator(self.binding.channel, account)
+                            }
+                            Role::Responder => {
+                                reports.register_channel(self.binding.channel, account)
+                            }
+                        }
+                        .map_err(Error::Registry)?;
                         restored.registered = true;
                     }
                     self.stage = Stage::Watch;
@@ -1193,10 +1199,10 @@ impl Session {
             reports: recovered.restored.reports,
             inbox: recovered.restored.inbox,
             continuation: None,
-            // Peer validation has reestablished an already funded channel.
-            // Preserve it while a returning frontend replaces the old client,
-            // just as after a completed funding handshake.
-            client_may_disconnect: true,
+            // A restored open channel never went through funding here.
+            // Keep the closing recovery owner's pending settlement alive
+            // while its old frontend retires during client replacement.
+            client_may_disconnect: self.closing,
         }
         .updates(&self.parent, self.config.updates.clone())
         .map_err(|e| Error::Live(Box::new(e)))?;

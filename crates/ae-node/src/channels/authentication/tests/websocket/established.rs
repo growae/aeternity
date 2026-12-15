@@ -283,7 +283,7 @@ impl Established {
             .unwrap()
             .try_into()
             .unwrap();
-        let found = parent.channel_by_role(key, role).unwrap().unwrap();
+        let found = parent.channel_owner_by_role(key, role).unwrap().unwrap();
         parent
             .information
             .channel_registry

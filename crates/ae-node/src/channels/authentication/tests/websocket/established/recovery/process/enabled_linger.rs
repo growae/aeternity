@@ -199,11 +199,11 @@ pub(super) async fn ready(world: &mut Established) {
                 (Role::Initiator, world.initiator),
                 (Role::Responder, world.responder),
             ] {
-                let Some(found) = parent.channel_by_role(channel, role).unwrap() else {
+                let Some(found) = parent.channel_owner_by_role(channel, role).unwrap() else {
                     complete = false;
                     continue;
                 };
-                let Some(by_account) = parent.channel_by_account(channel, account.0).unwrap()
+                let Some(by_account) = parent.channel_owner_by_account(channel, account.0).unwrap()
                 else {
                     complete = false;
                     continue;

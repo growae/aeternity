@@ -81,7 +81,7 @@ impl<L> Prepared<L> {
         };
         match self
             .parent
-            .channel_by_role(channel, self.parsed.handler.role)
+            .channel_owner_by_role(channel, self.parsed.handler.role)
             .map_err(UseError::Registry)?
         {
             Some(actor) => self.target = Target::Live { channel, actor },
@@ -237,7 +237,7 @@ where
         self.live()?;
         self.found = self
             .parent
-            .channel_by_role(channel, role)
+            .channel_owner_by_role(channel, role)
             .map_err(Fault::Registry)?;
         Ok(self.found.is_some())
     }

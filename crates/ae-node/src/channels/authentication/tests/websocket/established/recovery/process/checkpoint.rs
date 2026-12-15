@@ -210,13 +210,25 @@ async fn restore_checked(
             saved["state"]
         );
     }
+    assert!(
+        handle
+            .channel_by_role(channel_key, Role::Initiator)
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        handle
+            .channel_by_account(channel_key, account(&saved["initiator"]).0)
+            .unwrap()
+            .is_none()
+    );
     let initiator = handle
-        .channel_by_role(channel_key, Role::Initiator)
+        .channel_owner_by_role(channel_key, Role::Initiator)
         .unwrap()
         .unwrap();
     assert_eq!(
         handle
-            .channel_by_account(channel_key, account(&saved["initiator"]).0)
+            .channel_owner_by_account(channel_key, account(&saved["initiator"]).0)
             .unwrap()
             .unwrap()
             .id,

@@ -171,8 +171,8 @@ async fn owners(
                 let owner = world.owner(role);
                 let channel = api::decode_as(ApiType::Channel, &world.channel).unwrap().try_into().unwrap();
                 let parent = &world.world.fixture.node.handle;
-                assert_eq!(parent.channel_by_role(channel, role).unwrap().unwrap().id, owner.id());
-                assert_eq!(parent.channel_by_account(channel, account.0).unwrap().unwrap().id, owner.id());
+                assert_eq!(parent.channel_owner_by_role(channel, role).unwrap().unwrap().id, owner.id());
+                assert_eq!(parent.channel_owner_by_account(channel, account.0).unwrap().unwrap().id, owner.id());
                 assert!(matches!(owner.status(), registry::Status::Running));
                 let snapshot = owner.handle().updates().unwrap().inspect_pending(until).await.unwrap();
                 assert_eq!(snapshot.observed, expected);

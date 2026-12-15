@@ -17,6 +17,42 @@ fn role(value: &Value) -> Role {
     }
 }
 #[test]
+fn private_initiator_keeps_both_owner_keys_without_publishing_or_counting_them() {
+    let hub = Arc::new(Hub::default());
+    let owner = hub.reserve(Role::Initiator, commands()).unwrap();
+    let other = hub.reserve(Role::Initiator, commands()).unwrap();
+    let responder = hub.reserve(Role::Responder, commands()).unwrap();
+    let channel = key(2);
+    let account = key(3);
+    let names = keys(channel, Role::Initiator, account);
+    owner
+        .bind(channel, account, Visibility::ReconnectOnly)
+        .unwrap();
+    assert_eq!(hub.active().unwrap(), 0);
+    assert_eq!(owner.register(key(4), account), Err(Error::Binding));
+    assert_eq!(
+        responder.bind(channel, key(5), Visibility::ReconnectOnly),
+        Err(Error::Binding)
+    );
+    assert_eq!(other.register(channel, key(6)), Err(Error::Duplicate));
+    assert_eq!(responder.register(channel, account), Err(Error::Duplicate));
+    responder.register(channel, key(5)).unwrap();
+    assert_eq!(hub.active().unwrap(), 1);
+    for name in names {
+        assert!(hub.find(name).unwrap().is_none());
+        assert_eq!(hub.owner(name).unwrap().unwrap().id, owner.id());
+    }
+    drop(owner);
+    for name in names {
+        assert!(hub.owner(name).unwrap().is_none());
+    }
+    other.register(channel, account).unwrap();
+    for name in names {
+        assert_eq!(hub.find(name).unwrap().unwrap().id, other.id());
+    }
+    assert_eq!(hub.active().unwrap(), 2);
+}
+#[test]
 fn original_active_counter_excludes_pending_owners_counts_aliases_once_and_retires_on_drop() {
     let fixture: Value = serde_json::from_str(include_str!(
         "../../../tests/fixtures/erlang_http_channel_count.json"
