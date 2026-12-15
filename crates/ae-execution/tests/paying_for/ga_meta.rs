@@ -31,7 +31,7 @@ fn execute_controlled<A: ae_trie::NodeWriter + Clone, C: ae_trie::NodeWriter + C
     let network = NetworkProfile::mainnet();
     let vm = vm();
     let env = environment();
-    let order = otp_order::profile(&META["profile"]);
+    let order = otp_order::profile(row.get("profile").unwrap_or_else(|| &META["profile"]));
     let overrides = Overrides::default();
     let f = fate::Config {
         control: None,
@@ -528,4 +528,113 @@ fn deep_meta_authorization_executes_iteratively_with_bounded_wrapper_work() {
         .unwrap()
         .join()
         .unwrap();
+}
+
+#[test]
+fn inherited_and_explicit_ga_spend_ttl_preserve_expiry_and_inner_receipts() {
+    use ae_state::calls::ReturnType;
+    let data = unpack(include_str!("../fixtures/erlang_ga_ttl.json"));
+    let rows = data["runs"].as_array().unwrap();
+    let profiles = data["profiles"].as_array().unwrap();
+    assert_eq!(data["height"], 50);
+    assert_eq!(rows.len(), 72);
+    assert_eq!(profiles.len(), 2);
+    assert_ne!(profiles[0], profiles[1]);
+    for profile in profiles {
+        let mut counts = [0; 3];
+        let mut cases = std::collections::BTreeSet::new();
+        for fixture in rows {
+            let mut row = fixture.clone();
+            row["profile"] = profile.clone();
+            let protocol = row["protocol"].as_u64().unwrap();
+            let abi = row["abi"].as_u64().unwrap();
+            let mode = row["mode"].as_str().unwrap();
+            let outer = row["outer"].as_u64();
+            let leaf = row["leaf_ttl"].as_u64().unwrap();
+            assert!(matches!(abi, 1 | 3) && matches!(leaf, 0 | 49 | 50 | 51));
+            assert!(cases.insert((protocol, abi, mode.to_owned(), outer, leaf)));
+            match protocol {
+                4 => {
+                    assert_eq!(mode, "normal");
+                    assert!(matches!(outer, Some(0 | 49 | 50)));
+                }
+                5 | 6 => assert_eq!(row["outer"], "inherited"),
+                _ => panic!("unexpected protocol {protocol}"),
+            }
+            let s = signed(&row);
+            assert_eq!(s.encode(), bytes(&row["signed"]));
+            let tx = s.transaction().view();
+            assert_eq!(tx.leaf().kind(), TransactionKind::Spend);
+            assert_eq!(*tx.leaf().ttl(), Unsigned::from(leaf));
+            let layers = tx.layers();
+            let auth_count = match mode {
+                "normal" => 1,
+                "nested_same" => 2,
+                "sponsored" => {
+                    assert!(matches!(
+                        tx.layer().unwrap().wrapper(),
+                        Wrapper::PayingFor(_)
+                    ));
+                    1
+                }
+                _ => panic!("unexpected wrapper {mode}"),
+            };
+            assert_eq!(layers.len(), auth_count + usize::from(mode == "sponsored"));
+            for layer in &layers[..auth_count] {
+                let Wrapper::GaMeta(meta) = layer.wrapper() else {
+                    panic!("expected GA layer")
+                };
+                assert_eq!(meta.ttl, outer.map(Unsigned::from));
+                assert_eq!(meta.abi_version, Unsigned::from(abi));
+            }
+            let effective = outer.unwrap_or(leaf);
+            assert_eq!(
+                tx.ttl().cloned(),
+                (effective != 0).then(|| Unsigned::from(effective))
+            );
+            if effective == 0 {
+                assert_eq!(row["effective"], "max_ttl");
+            } else {
+                assert_eq!(row["effective"], effective);
+            }
+            let mut t = trees(&row["before"]);
+            let roots = super::failures::roots(&t);
+            if effective == 49 {
+                let e = run(&row, &mut t).unwrap_err();
+                assert!(matches!(
+                    &e,
+                    Error::Primitive(ae_execution::Error::TtlExpired)
+                ));
+                assert_eq!(failure(&e), row["result"]);
+                assert_eq!(super::failures::roots(&t), roots);
+                counts[0] += 1;
+                continue;
+            }
+            let r = run(&row, &mut t).unwrap();
+            let v = &row["result"]["value"];
+            assert_eq!(row["result"]["kind"], "ok");
+            assert_eq!(v[1][0], atom("ok"));
+            check(&t, &r, &v[1][1]);
+            check_environment(&r, &v[1][1]);
+            check_used_gas(&r.gas, &v[1][2]);
+            assert_eq!(
+                transactions::accounting::used_gas(tx, &50.into(), tx_context(&row).protocol, &t)
+                    .unwrap(),
+                magnitude(&r.gas)
+            );
+            assert_eq!(r.transaction_hash, Some(s.hash()));
+            assert_eq!(t.calls.tree().iter().count(), auth_count);
+            let call = r.call.unwrap();
+            if leaf == 49 {
+                assert_eq!(protocol, 4);
+                assert_eq!(call.return_type, ReturnType::Error);
+                assert_eq!(call.return_value, b"inner_transaction_failed");
+                counts[1] += 1;
+            } else {
+                assert_eq!(call.return_type, ReturnType::Ok);
+                counts[2] += 1;
+            }
+        }
+        assert_eq!(counts, [20, 4, 48]);
+    }
 }
