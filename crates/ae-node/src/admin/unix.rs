@@ -142,9 +142,12 @@ async fn write_frame(socket: &mut UnixStream, bytes: &[u8], maximum: usize) -> i
     socket.write_all(bytes).await
 }
 async fn write_response(socket: &mut UnixStream, response: Response) {
+    write_bounded_response(socket, response, RESPONSE_BYTES).await;
+}
+async fn write_bounded_response(socket: &mut UnixStream, response: Response, maximum: usize) {
     let _ = tokio::time::timeout(IO_TIMEOUT, async {
         socket.write_u8(u8::from(!response.success)).await?;
-        write_frame(socket, response.text.as_bytes(), RESPONSE_BYTES).await
+        write_frame(socket, response.text.as_bytes(), maximum).await
     })
     .await;
 }
@@ -193,6 +196,8 @@ async fn serve(
                     "Split check unavailable"
                 } else if matches!(request.operation, Operation::Forks(_)) {
                     "Fork analysis unavailable"
+                } else if matches!(request.operation, Operation::Whitelist(_)) {
+                    "Block whitelist unavailable"
                 } else {
                     "Transaction pool unavailable"
                 };
@@ -274,6 +279,16 @@ async fn serve(
                             )
                         },
                     );
+                }
+                if let Operation::Whitelist(query) = request.operation {
+                    return whitelist::Pending::submit(parent, query).map(|pending| {
+                        (
+                            Pending::Whitelist(Box::new(pending)),
+                            request.timeout,
+                            false,
+                            outcome,
+                        )
+                    });
                 }
                 if let Operation::Forks(query) = request.operation {
                     if request.timeout.is_zero() {
@@ -359,7 +374,20 @@ async fn serve(
             return;
         }
     };
-    respond(socket, pending.finish(&cpu), timeout, mutates, outcome).await;
+    let maximum = if matches!(pending, Pending::Whitelist(_)) {
+        whitelist::MAX_RESPONSE_BYTES
+    } else {
+        RESPONSE_BYTES
+    };
+    respond(
+        socket,
+        pending.finish(&cpu),
+        timeout,
+        mutates,
+        outcome,
+        maximum,
+    )
+    .await;
 }
 async fn respond<T: Into<Completed>>(
     mut socket: UnixStream,
@@ -367,12 +395,13 @@ async fn respond<T: Into<Completed>>(
     timeout: Duration,
     mutates: bool,
     outcome: &'static str,
+    maximum: usize,
 ) {
     tokio::pin!(read);
     match tokio::time::timeout(timeout, &mut read).await {
         Ok(response) => {
             let completed = response.into();
-            write_response(&mut socket, completed.response).await;
+            write_bounded_response(&mut socket, completed.response, maximum).await;
             drop(completed._peers);
             drop(completed._chain);
             drop(completed._pool);
@@ -399,6 +428,11 @@ pub async fn execute(arguments: Arguments) -> io::Result<Response> {
     let mutates = arguments.request.operation.mutates();
     let outcome = arguments.request.operation.outcome();
     let status = matches!(arguments.request.operation, Operation::Status);
+    let maximum = if matches!(arguments.request.operation, Operation::Whitelist(_)) {
+        whitelist::MAX_RESPONSE_BYTES
+    } else {
+        RESPONSE_BYTES
+    };
     let result = tokio::time::timeout(timeout, async {
         let mut socket = UnixStream::connect(&arguments.socket).await?;
         if peer_uid(&socket)? != rustix::process::geteuid().as_raw() {
@@ -419,7 +453,7 @@ pub async fn execute(arguments: Arguments) -> io::Result<Response> {
             1 => false,
             _ => return Err(invalid("invalid admin response status")),
         };
-        let text = String::from_utf8(read_frame(&mut socket, RESPONSE_BYTES).await?)
+        let text = String::from_utf8(read_frame(&mut socket, maximum).await?)
             .map_err(|_| invalid("invalid admin response encoding"))?;
         Ok(Response { success, text })
     })

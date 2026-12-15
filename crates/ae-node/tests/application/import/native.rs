@@ -4,6 +4,13 @@ use ae_node::release::{self, Binary};
 use ae_trie::{NodeReader, Trie, Value as Leaf};
 use std::path::Path;
 
+#[path = "whitelist.rs"]
+mod whitelist;
+
+static EXPORTS: LazyLock<Value> = LazyLock::new(|| {
+    serde_json::from_str(include_str!("../../fixtures/erlang_whitelist.json")).unwrap()
+});
+
 fn bytes(value: &Value) -> Vec<u8> {
     hex::decode(value.as_str().unwrap()).unwrap()
 }
@@ -160,10 +167,7 @@ fn shutdown(process: &mut Process, listeners: &[SocketAddr]) {
     }
 }
 
-#[test]
-fn relocated_native_chain_import_resumes_restarts_and_continues() {
-    let data: Value =
-        serde_json::from_str(include_str!("../../fixtures/native_peer_recovery.json")).unwrap();
+fn native_archive(data: &Value, tip: &str) -> Lab {
     let lab = Lab::new("on_demand", true);
     let mut seed = [0; 32];
     seed[31] = 9;
@@ -181,13 +185,39 @@ fn relocated_native_chain_import_resumes_restarts_and_continues() {
     // configured instance count. Its seal callback never launches this path.
     config["mining"]["cuckoo"]["miners"] = json!([{"executable":"unused-on-demand-slot"}]);
     lab.write("node.json", &config);
+    let archive = lab.0.join("archive");
+    std::fs::create_dir(&archive).unwrap();
+    let export = &EXPORTS["archives"][tip];
+    let raw = bytes(&export["manifest"]);
+    let manifest = Manifest::decode(&raw, Default::default()).unwrap();
+    assert_eq!(
+        manifest.network,
+        data["network_id"].as_str().unwrap().as_bytes()
+    );
+    assert_eq!(manifest.genesis, hash(&data["genesis"]));
+    assert_eq!(
+        manifest.source_revision,
+        "fa2a6d714e7f94c5edb508f9e04dc27b491968c6"
+    );
+    assert_eq!(manifest.source_format, "mnesia-records-v1");
+    assert_eq!(manifest.exporter_version, "growae-stream-replay-1");
+    assert_eq!(manifest.protocol, 1);
     let rows: Vec<_> = data["records"]
         .as_array()
         .unwrap()
         .iter()
         .filter(|row| row["canonical"] == true)
+        .take(if tip == "key" { 6 } else { 5 })
         .collect();
-    assert_eq!(rows.len(), 6);
+    assert_eq!(manifest.blocks, rows.len() as u64);
+    let last = *rows.last().unwrap();
+    assert_eq!(manifest.anchor, hash(&last["hash"]));
+    assert_eq!(manifest.height, last["height"].as_u64().unwrap());
+    assert_eq!(manifest.roots, roots(&last["snapshot"]));
+    assert_eq!(
+        manifest.anchor_key,
+        hash(&rows[if tip == "key" { 5 } else { 3 }]["hash"])
+    );
     let blocks: Vec<_> = rows
         .iter()
         .map(|row| Block::decode(&bytes(&row["block"]), Default::default()).unwrap())
@@ -198,36 +228,42 @@ fn relocated_native_chain_import_resumes_restarts_and_continues() {
             pair[0].hash().unwrap().0
         );
     }
-    let archive = lab.0.join("archive");
-    std::fs::create_dir(&archive).unwrap();
-    let mut chunks = vec![];
-    // The block payloads are original-node captures. This test uses Rust
-    // interchange framing; it does not claim an original exporter invocation.
+    // Feed the CLI the actual Mnesia export. Independently check every
+    // frame and signed transaction record against Rust interchange encoding.
+    assert_eq!(manifest.chunks.len(), 3);
+    assert_eq!(export["chunks"].as_array().unwrap().len(), 3);
     for (index, group) in blocks.chunks(2).enumerate() {
         let (chunk, encoded) =
             interchange::encode_chunk(index as u64, group, &Default::default(), Default::default())
                 .unwrap();
-        std::fs::write(archive.join(format!("{index:08}.rlp")), encoded).unwrap();
-        chunks.push(chunk);
+        let original = bytes(&export["chunks"][index]);
+        assert_eq!(chunk, manifest.chunks[index]);
+        assert_eq!(encoded, original);
+        std::fs::write(archive.join(format!("{index:08}.rlp")), original).unwrap();
     }
-    let last = *rows.last().unwrap();
-    let anchor = hash(&last["hash"]);
-    let manifest = Manifest {
-        network: data["network_id"].as_str().unwrap().as_bytes().to_vec(),
-        genesis: hash(&data["genesis"]),
-        source_revision: "fa2a6d714e7f94c5edb508f9e04dc27b491968c6".into(),
-        source_format: "native-blocks-rust-framing".into(),
-        exporter_version: "test-1".into(),
-        anchor,
-        anchor_key: anchor,
-        height: 4,
-        protocol: 1,
-        roots: roots(&last["snapshot"]),
-        blocks: blocks.len() as u64,
-        chunks,
-    };
-    manifest.validate(Default::default()).unwrap();
-    std::fs::write(archive.join("manifest.rlp"), manifest.encode()).unwrap();
+    assert_eq!(manifest.encode(), raw);
+    std::fs::write(archive.join("manifest.rlp"), raw).unwrap();
+    lab
+}
+
+#[test]
+fn relocated_native_chain_import_resumes_restarts_and_continues() {
+    let data: Value =
+        serde_json::from_str(include_str!("../../fixtures/native_peer_recovery.json")).unwrap();
+    let lab = native_archive(&data, "key");
+    let mut seed = [0; 32];
+    seed[31] = 9;
+    let payer = ae_crypto::Ed25519SecretKey::from_seed(&seed);
+    let account = api::encode(ApiType::AccountPubkey, &payer.public_key().0);
+    let mut config = lab.config();
+    let rows: Vec<_> = data["records"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|row| row["canonical"] == true)
+        .collect();
+    assert_eq!(rows.len(), 6);
+    let anchor = hash(&rows.last().unwrap()["hash"]);
     let original = source(&lab);
     let binary = relocated(&lab);
     let mut partial = prepare(&lab, Default::default()).unwrap().start().unwrap();

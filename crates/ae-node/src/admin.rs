@@ -13,6 +13,7 @@ mod plugins;
 mod recording;
 mod split_check;
 mod status;
+pub mod whitelist;
 use ae_types::{Hash256, Unsigned};
 use std::{ffi::OsString, io, path::PathBuf, time::Duration};
 
@@ -59,6 +60,7 @@ enum Operation {
     Interactive(crate::cli::Plan),
     Status,
     Forks(ae_chain::repository::forks::Request),
+    Whitelist(ae_sync::chain::query::whitelist::Request),
     SplitCheck(ae_chain::split_check::Request),
     Peer(peers::Operation),
     Plugin(plugins::Operation),
@@ -156,6 +158,12 @@ impl Arguments {
 }
 impl Request {
     fn parse(arguments: Vec<String>) -> io::Result<Self> {
+        if arguments.first().map(String::as_str) == Some("create_whitelist") {
+            if arguments.len() == 1 {
+                return Err(invalid("supply at least one create_whitelist option"));
+            }
+            return whitelist::request(arguments);
+        }
         if arguments.first().map(String::as_str) == Some("channels") {
             return recording::parse(arguments);
         }
@@ -357,6 +365,7 @@ enum Pending {
     Interactive(interactive::Pending),
     Status(Box<status::Pending>),
     Forks(Box<forks::Pending>),
+    Whitelist(Box<whitelist::Pending>),
     SplitCheck(Box<split_check::Pending>),
     Peer(peers::Pending),
     Plugin(crate::plugins::Ticket),
@@ -403,6 +412,7 @@ impl Pending {
             Self::Interactive(pending) => return pending.finish(cpu).await,
             Self::Status(pending) => return pending.finish(cpu).await,
             Self::Forks(pending) => return pending.finish().await,
+            Self::Whitelist(pending) => return pending.finish().await,
             Self::SplitCheck(pending) => return pending.finish().await,
             Self::Peer(pending) => return pending.finish(cpu).await,
             Self::Size(ticket, show) => ticket

@@ -20,6 +20,7 @@ pub use service::ServiceWork;
 pub mod http_cache;
 mod key_submission;
 pub mod transactions;
+pub mod whitelist;
 pub use key_submission::KeyBlockRules;
 
 pub(super) struct Height {

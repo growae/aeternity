@@ -33,6 +33,7 @@ async fn timed_out_and_disconnected_mutations_retain_work_and_capacity_until_com
                     Duration::from_millis(5),
                     mutates,
                     outcome,
+                    RESPONSE_BYTES,
                 )
                 .await;
             });
@@ -70,6 +71,72 @@ async fn timed_out_and_disconnected_mutations_retain_work_and_capacity_until_com
             assert_eq!(calls.load(Ordering::SeqCst), 1);
         }
     }
+}
+
+#[tokio::test]
+async fn checkpoint_export_receives_large_frames_without_raising_the_status_limit() {
+    let directory = socket::Directory::new();
+    let path = directory.path();
+    let listener = UnixListener::bind(&path).unwrap();
+    let output = path.with_file_name("keys.json");
+    let server = tokio::spawn(async move {
+        let (mut socket, _) = listener.accept().await.unwrap();
+        let request = read_frame(&mut socket, FRAME_BYTES).await.unwrap();
+        let args = serde_json::from_slice::<Vec<String>>(&request).unwrap();
+        assert_eq!(
+            args,
+            [
+                "create_whitelist",
+                "-start",
+                "0",
+                "-n",
+                "35000",
+                "-step",
+                "1"
+            ]
+        );
+        let hash = ae_codec::api::encode(ae_codec::api::ApiType::KeyBlockHash, &[255; 32]);
+        let rows: std::collections::BTreeMap<_, _> = (1..=35_000).map(|h| (h, &hash)).collect();
+        let text = serde_json::to_string_pretty(&rows).unwrap();
+        assert!(text.len() > RESPONSE_BYTES);
+        let digest = ae_crypto::blake2b_256(text.as_bytes());
+        respond(
+            socket,
+            async { Response::ok(text) },
+            IO_TIMEOUT,
+            false,
+            "block whitelist",
+            whitelist::MAX_RESPONSE_BYTES,
+        )
+        .await;
+        let (mut socket, _) = listener.accept().await.unwrap();
+        read_frame(&mut socket, FRAME_BYTES).await.unwrap();
+        socket.write_u8(0).await.unwrap();
+        socket.write_u32((RESPONSE_BYTES + 1) as u32).await.unwrap();
+        digest
+    });
+    let args = whitelist::Export::parse([
+        "--socket".into(),
+        path.clone().into_os_string(),
+        "-n".into(),
+        "35000".into(),
+        "-start".into(),
+        "0".into(),
+        "-o".into(),
+        output.clone().into_os_string(),
+    ])
+    .unwrap();
+    assert_eq!(args.write().await.unwrap(), output);
+    let status =
+        Arguments::parse(["--socket".into(), path.into_os_string(), "status".into()]).unwrap();
+    assert_eq!(
+        execute(status).await.unwrap_err().to_string(),
+        "admin frame too large"
+    );
+    assert_eq!(
+        ae_crypto::blake2b_256(&std::fs::read(output).unwrap()),
+        server.await.unwrap()
+    );
 }
 
 #[tokio::test]

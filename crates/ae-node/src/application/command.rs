@@ -23,6 +23,7 @@ pub enum Command {
     SupervisorDaemon(Box<crate::release::supervision::Arguments>, PathBuf),
     Cli(crate::cli::session::Arguments),
     Admin(Box<crate::admin::Arguments>),
+    CreateWhitelist(std::io::Result<Box<crate::admin::whitelist::Export>>),
     Run(Box<Arguments>),
     Import(Box<ImportArguments>),
     Repair(Box<RepairArguments>),
@@ -73,6 +74,15 @@ impl Command {
             )));
         }
         let mut args: Vec<_> = first.into_iter().chain(args).collect();
+        if args.first().is_some_and(|s| s == "create_whitelist") {
+            if args.len() == 2 && matches!(args[1].to_str(), Some("--help" | "-h")) {
+                return Ok(Self::Help);
+            }
+            // This release command has its own usage and error exit status.
+            return Ok(Self::CreateWhitelist(
+                crate::admin::whitelist::Export::parse(args.into_iter().skip(1)).map(Box::new),
+            ));
+        }
         #[cfg(unix)]
         if args.first().is_some_and(|s| s == "supervise") {
             if args.len() == 2 && matches!(args[1].to_str(), Some("--help" | "-h")) {

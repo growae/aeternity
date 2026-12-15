@@ -43,6 +43,14 @@ fn main() -> ExitCode {
             );
         }
         Ok(Command::Repair(arguments)) => return repair::run(*arguments),
+        Ok(Command::CreateWhitelist(Err(error))) => {
+            let _ = writeln!(
+                io::stdout().lock(),
+                "{error}\nUsage: {}",
+                ae_node::admin::whitelist::USAGE
+            );
+            return ExitCode::FAILURE;
+        }
         Ok(Command::Help) => {
             println!(
                 "{USAGE}\n\n{}\n\n{}\n\n{}\n\n{}",
@@ -53,6 +61,7 @@ fn main() -> ExitCode {
             );
             #[cfg(unix)]
             println!("\n{}", ae_node::release::supervision::USAGE);
+            println!("\n{}", ae_node::admin::whitelist::USAGE);
             return ExitCode::SUCCESS;
         }
         Err(error) => {
@@ -133,11 +142,17 @@ fn main() -> ExitCode {
         Command::Import(args) => runtime.block_on(import(*args)),
         Command::Control(args) => Ok(runtime.block_on(ae_node::release::control::execute(args))),
         Command::Admin(args) => runtime.block_on(admin(*args)),
+        Command::CreateWhitelist(Ok(args)) => runtime.block_on(async {
+            let path = args.write().await?;
+            writeln!(io::stdout().lock(), "Writing to file: {}", path.display())?;
+            Ok(ExitCode::SUCCESS)
+        }),
         Command::Cli(args) => runtime
             .block_on(ae_node::cli::session::run(args))
             .map(ExitCode::from)
             .map_err(Into::into),
         Command::Help
+        | Command::CreateWhitelist(Err(_))
         | Command::Version
         | Command::MessagesHash
         | Command::KeysGen(_)
