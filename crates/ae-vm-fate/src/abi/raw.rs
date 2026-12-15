@@ -10,6 +10,8 @@ use crate::{
 use num_bigint::BigInt;
 use num_traits::ToPrimitive;
 use std::collections::BTreeMap;
+mod channel;
+pub use channel::ChannelPayload;
 
 /// A converted argument before the wire encoder is invoked. Native channel
 /// character lists survive conversion, although only binaries can be serialized.
@@ -19,6 +21,8 @@ pub enum ConvertedArgument {
     /// Scalar produced by the native argument grammar.
     Data(Value),
     ChannelList(Vec<BigInt>),
+    /// An opaque prefixed list with a noninteger element or an improper tail.
+    ChannelTerm(ChannelPayload),
     Map(BTreeMap<Self, Self>),
     List(Vec<Self>),
     Tuple(Vec<Self>),
@@ -31,11 +35,21 @@ pub enum ConvertedArgument {
 
 impl ConvertedArgument {
     pub fn into_value(self) -> Result<Value, CodeError> {
+        self.materialize(false)
+    }
+
+    fn materialize(self, map_key: bool) -> Result<Value, CodeError> {
         match self {
             Self::Data(value) => Ok(value),
             Self::ChannelList(_) => Err(Error::InvalidValue.into()),
-            Self::List(items) => Ok(Value::List(Self::values(items)?)),
-            Self::Tuple(items) => Ok(Value::Tuple(Self::values(items)?)),
+            Self::ChannelTerm(payload) => {
+                if map_key {
+                    payload.check_key()?;
+                }
+                Err(Error::InvalidValue.into())
+            }
+            Self::List(items) => Ok(Value::List(Self::values(items, map_key)?)),
+            Self::Tuple(items) => Ok(Value::Tuple(Self::values(items, map_key)?)),
             Self::Variant {
                 arities,
                 tag,
@@ -43,20 +57,20 @@ impl ConvertedArgument {
             } => Ok(Value::Variant {
                 arities,
                 tag,
-                values: Self::values(values)?,
+                values: Self::values(values, map_key)?,
             }),
             Self::Map(pairs) => {
                 let mut out = BTreeMap::new();
                 for (key, value) in pairs {
-                    out.insert(key.into_value()?, value.into_value()?);
+                    out.insert(key.materialize(true)?, value.into_value()?);
                 }
                 Ok(Value::Map(out))
             }
         }
     }
 
-    fn values(items: Vec<Self>) -> Result<Vec<Value>, CodeError> {
-        items.into_iter().map(Self::into_value).collect()
+    fn values(items: Vec<Self>, map_key: bool) -> Result<Vec<Value>, CodeError> {
+        items.into_iter().map(|v| v.materialize(map_key)).collect()
     }
 }
 
@@ -211,22 +225,10 @@ impl Converter<'_> {
         value: &Raw<'_>,
         depth: usize,
     ) -> Result<ConvertedArgument, CodeError> {
-        if let (Raw::Atom(name), Raw::List(text)) = (tag, value)
-            && name.as_ref() == "channel"
-            && text.len() >= 3
-            && text.iter().zip(b"ch_").all(
-                |(part, expected)| matches!(part,Raw::Integer(n) if n.to_u8()==Some(*expected)),
-            )
+        if matches!(tag,Raw::Atom(name) if name.as_ref()=="channel")
+            && matches!(value, Raw::List(_) | Raw::Improper(..))
         {
-            let chars: Vec<BigInt> = text
-                .iter()
-                .map(|part| match part {
-                    Raw::Integer(n) => Ok(n.as_ref().clone()),
-                    _ => Err(Error::InvalidValue),
-                })
-                .collect::<Result<_, _>>()?;
-            self.header(&chars, depth)?;
-            return Ok(ConvertedArgument::ChannelList(chars));
+            return self.channel_list(value, depth);
         }
         if matches!(tag, Raw::Atom(name) if name.as_ref() == "some") {
             return self.variant(
@@ -284,6 +286,14 @@ impl Converter<'_> {
             // the maps:from_list call that resolves equal converted keys.
             let key = self.convert(k, depth + 1)?;
             let value = self.convert(v, depth + 1)?;
+            // OTP 26 retains the last key representation too. BTreeMap::insert
+            // alone would keep the first sign of equal +0.0 and -0.0 payloads.
+            if !matches!(
+                key,
+                ConvertedArgument::Data(_) | ConvertedArgument::ChannelList(_)
+            ) {
+                result.remove(&key);
+            }
             result.insert(key, value);
         }
         Ok(ConvertedArgument::Map(result))

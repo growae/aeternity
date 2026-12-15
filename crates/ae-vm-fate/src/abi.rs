@@ -3,7 +3,7 @@
 mod arguments;
 pub use arguments::encode_arg;
 mod raw;
-pub use raw::{ConvertedArgument, encode_raw_arg};
+pub use raw::{ChannelPayload, ConvertedArgument, encode_raw_arg};
 
 use crate::{
     Error, Limits,

@@ -15,6 +15,12 @@ pub fn raw(j: &Json, reverse: bool) -> Term<'static> {
         "i" => Term::Integer(Cow::Owned(p.as_str().unwrap().parse().unwrap())),
         "a" => Term::Atom(Cow::Owned(p.as_str().unwrap().into())),
         "b" => Term::Binary(Cow::Owned(hex::decode(p.as_str().unwrap()).unwrap())),
+        "f" => Term::FloatBits(u64::from_str_radix(p.as_str().unwrap(), 16).unwrap()),
+        "s" => Term::Bitstring {
+            bytes: Cow::Owned(hex::decode(p.as_str().unwrap()).unwrap()),
+            tail_bits: u8::try_from(j[2].as_u64().unwrap()).unwrap(),
+        },
+        "p" => Term::Improper(items(), Box::new(raw(&j[2], reverse))),
         "t" => Term::Tuple(items()),
         "l" => Term::List(items()),
         "m" => {
