@@ -24,6 +24,7 @@ pub mod fate_compat;
 pub mod fate_store;
 pub mod names;
 pub mod oracles;
+pub mod standalone;
 pub mod transactions;
 mod ttl;
 pub use ttl::check_ttl;
