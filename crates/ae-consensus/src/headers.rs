@@ -54,6 +54,8 @@ impl From<TargetError> for Error {
 
 pub type Checkpoints = BTreeMap<u64, Hash256>;
 
+const DEFAULT_MICRO_CYCLE_MS: u64 = 3000;
+
 // The chain owner supplies already validated parents and any requested recent
 // key history, oldest first. Missing history is local unavailability, not a
 // judgment that the peer's block is invalid. Genesis is installed separately by
@@ -97,7 +99,13 @@ pub fn validate_header_with_rate(
     checkpoints: &Checkpoints,
     rate: &MineRate,
 ) -> Result<(), Error> {
-    validate_standalone(header, network, now_ms)?;
+    validate_before_insertion(
+        header,
+        network,
+        now_ms,
+        cuckoo::EdgeBits::default(),
+        Some(ctx.previous),
+    )?;
     validate_context_with_rate(header, ctx, checkpoints, rate)
 }
 pub fn validate_standalone(
@@ -113,6 +121,22 @@ pub fn validate_standalone_with_edge_bits(
     now_ms: u64,
     edge_bits: cuckoo::EdgeBits,
 ) -> Result<(), Error> {
+    validate_before_insertion(header, network, now_ms, edge_bits, None)
+}
+fn meets_micro_interval(time: u64, previous: &Header, cycle_ms: u64) -> bool {
+    let interval = match previous {
+        Header::Key(_) => 1,
+        Header::Micro(_) => cycle_ms,
+    };
+    u128::from(time) >= u128::from(timestamp(previous)) + u128::from(interval)
+}
+fn validate_before_insertion(
+    header: &Header,
+    network: &NetworkProfile,
+    now_ms: u64,
+    edge_bits: cuckoo::EdgeBits,
+    previous: Option<&Header>,
+) -> Result<(), Error> {
     // Encoding also validates typed headers constructed locally.
     header.encode()?;
     if matches!(header,Header::Key(k) if k.hole || k.end_of_epoch) {
@@ -127,6 +151,14 @@ pub fn validate_standalone_with_edge_bits(
     {
         return Err(Error::IncorrectProofOfWork);
     }
+    // aec_headers checks the interval before max time only when the
+    // predecessor is known by hash. Insertion checks it again after linkage.
+    if let (Header::Micro(m), Some(previous)) = (header, previous)
+        && !meets_micro_interval(m.time, previous, DEFAULT_MICRO_CYCLE_MS)
+        && previous.hash()?.0 == m.common.previous_hash
+    {
+        return Err(Error::MicroInterval);
+    }
     if u128::from(timestamp(header)) >= u128::from(now_ms) + 540_000 {
         return Err(Error::FutureTimestamp);
     }
@@ -137,7 +169,7 @@ pub fn validate_context(
     ctx: &Context<'_>,
     checkpoints: &Checkpoints,
 ) -> Result<(), Error> {
-    validate_context_with_cycle(header, ctx, checkpoints, 3000)
+    validate_context_with_cycle(header, ctx, checkpoints, DEFAULT_MICRO_CYCLE_MS)
 }
 pub fn validate_context_with_cycle(
     header: &Header,
@@ -159,7 +191,7 @@ pub fn validate_context_with_rate(
     checkpoints: &Checkpoints,
     rate: &MineRate,
 ) -> Result<(), Error> {
-    validate_context_inner(header, ctx, checkpoints, 3000, rate)
+    validate_context_inner(header, ctx, checkpoints, DEFAULT_MICRO_CYCLE_MS, rate)
 }
 fn validate_context_inner(
     header: &Header,
@@ -172,12 +204,7 @@ fn validate_context_inner(
     let common = header.common();
     match header {
         Header::Micro(m) => {
-            let interval = if matches!(ctx.previous, Header::Micro(_)) {
-                micro_cycle_ms
-            } else {
-                1
-            };
-            if u128::from(m.time) < u128::from(timestamp(ctx.previous)) + u128::from(interval) {
+            if !meets_micro_interval(m.time, ctx.previous, micro_cycle_ms) {
                 return Err(Error::MicroInterval);
             }
             if !verify_ed25519(

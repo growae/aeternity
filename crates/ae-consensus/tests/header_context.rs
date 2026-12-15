@@ -236,6 +236,153 @@ fn signed(mut m: MicroHeader, key: &Ed25519SecretKey) -> Header {
     Header::Micro(m)
 }
 #[test]
+fn native_micro_timing_matches_known_missing_and_configured_parents() {
+    let cases: Vec<serde_json::Value> =
+        serde_json::from_str(include_str!("fixtures/erlang_micro_timing.json")).unwrap();
+    assert_eq!(cases.len(), 30);
+    let network = NetworkProfile::mainnet();
+    let checkpoints = Checkpoints::new();
+    for case in cases {
+        let (secret, mut key, mut child) = synthetic();
+        let protocol = case["protocol"].as_u64().unwrap() as u32;
+        let now = case["now_ms"].as_u64().unwrap();
+        key.common.version = protocol;
+        key.common.height = match protocol {
+            1 => 1,
+            6 => 941_700,
+            _ => panic!("unexpected protocol"),
+        };
+        if case["kind"] == "key" {
+            key.time = case["parent_ms"].as_u64().unwrap();
+        }
+        let previous_key = Header::Key(key.clone());
+        child.common.version = protocol;
+        child.common.height = key.common.height;
+        child.common.previous_key_hash = previous_key.hash().unwrap().0;
+        child.common.previous_hash = child.common.previous_key_hash;
+        let previous = match case["kind"].as_str().unwrap() {
+            "key" => Some(previous_key),
+            "micro" => {
+                child.time = case["parent_ms"].as_u64().unwrap();
+                Some(signed(child.clone(), &secret))
+            }
+            "missing" => None,
+            _ => panic!("unexpected parent type"),
+        };
+        child.common.version = case["version"].as_u64().unwrap() as u32;
+        child.time = case["time_ms"].as_u64().unwrap();
+        let result = if let Some(previous) = &previous {
+            child.common.previous_hash = previous.hash().unwrap().0;
+            let child = signed(child, &secret);
+            let ctx = Context {
+                previous,
+                previous_key: &key,
+                recent_keys: &[],
+            };
+            if let Some(cycle) = case["cycle_ms"].as_u64() {
+                // The three custom-cycle samples are inside the future bound.
+                headers::validate_standalone(&child, &network, now).unwrap();
+                headers::validate_context_with_cycle(&child, &ctx, &checkpoints, cycle)
+            } else {
+                headers::validate_header(&child, &network, now, &ctx, &checkpoints)
+            }
+        } else {
+            headers::validate_standalone(&signed(child, &secret), &network, now)
+        };
+        let outcome = match result {
+            Ok(()) => "ok",
+            Err(Error::Protocol(_)) => "{error,protocol_version_mismatch}",
+            Err(Error::MicroInterval) => "{error,bad_micro_block_interval}",
+            Err(Error::FutureTimestamp) => "{error,block_from_the_future}",
+            Err(error) => panic!("{case}: {error:?}"),
+        };
+        assert_eq!(case["result"], outcome, "{case}");
+    }
+}
+#[test]
+fn key_header_checks_protocol_then_seal_then_future_time() {
+    let (keys, _, _) = fixture();
+    let mut key = keys[18].clone();
+    let network = NetworkProfile::mainnet();
+    let now = key.time - 540_000;
+    let validate = |key| headers::validate_standalone(&Header::Key(key), &network, now);
+    assert_eq!(validate(key.clone()), Err(Error::FutureTimestamp));
+    key.seal = [0; 42];
+    assert_eq!(validate(key.clone()), Err(Error::IncorrectProofOfWork));
+    key.common.version -= 1;
+    assert!(matches!(validate(key), Err(Error::Protocol(_))));
+}
+#[test]
+fn first_micro_checks_protocol_then_known_parent_interval_then_future_time() {
+    let (secret, mut key, mut child) = synthetic();
+    let network = NetworkProfile::mainnet();
+    let checkpoints = Checkpoints::new();
+    let now = 100;
+    key.time = now + 540_000;
+    let previous = Header::Key(key.clone());
+    child.common.previous_hash = previous.hash().unwrap().0;
+    child.common.previous_key_hash = child.common.previous_hash;
+    child.time = key.time;
+    let ctx = Context {
+        previous: &previous,
+        previous_key: &key,
+        recent_keys: &[],
+    };
+    let validate =
+        |m| headers::validate_header(&signed(m, &secret), &network, now, &ctx, &checkpoints);
+    assert_eq!(validate(child.clone()), Err(Error::MicroInterval));
+    let mut wrong_version = child.clone();
+    wrong_version.common.version = 2;
+    assert!(matches!(validate(wrong_version), Err(Error::Protocol(_))));
+
+    // Without a matching parent, only the future limit can be checked here.
+    assert_eq!(
+        headers::validate_standalone(&signed(child.clone(), &secret), &network, now),
+        Err(Error::FutureTimestamp)
+    );
+    child.common.previous_hash[0] ^= 1;
+    assert_eq!(validate(child), Err(Error::FutureTimestamp));
+}
+#[test]
+fn subsequent_micro_checks_interval_before_future_time_and_signature() {
+    let (secret, key, mut child) = synthetic();
+    let network = NetworkProfile::mainnet();
+    let checkpoints = Checkpoints::new();
+    let now = 100;
+    child.time = now + 540_000 - 1;
+    let previous = signed(child.clone(), &secret);
+    let ctx = Context {
+        previous: &previous,
+        previous_key: &key,
+        recent_keys: &[],
+    };
+    child.common.previous_hash = previous.hash().unwrap().0;
+    child.time += 1;
+    let validate = |m| {
+        headers::validate_header_with_rate(
+            &Header::Micro(m),
+            &network,
+            now,
+            &ctx,
+            &checkpoints,
+            &Default::default(),
+        )
+    };
+    // The unsigned child is both too early for this parent and too far ahead.
+    assert_eq!(validate(child.clone()), Err(Error::MicroInterval));
+    let unsigned = Header::Micro(child.clone());
+    assert_eq!(
+        headers::validate_context_with_cycle(&unsigned, &ctx, &checkpoints, 2),
+        Err(Error::MicroInterval)
+    );
+    assert_eq!(
+        headers::validate_context_with_cycle(&unsigned, &ctx, &checkpoints, 1),
+        Err(Error::MicroSignature)
+    );
+    child.time = headers::timestamp(&previous) + 3000;
+    assert_eq!(validate(child), Err(Error::FutureTimestamp));
+}
+#[test]
 fn first_micro_strict_time_subsequent_interval_and_future_boundary() {
     let (key, k, mut m) = synthetic();
     let previous = Header::Key(k.clone());
