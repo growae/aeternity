@@ -82,15 +82,16 @@ async fn full_blocks_replay_distinct_microstates_and_bound_custom_rewards_and_fo
             serde_json::to_vec(&json!({api::encode(ApiType::AccountPubkey, &fork_account.0):99}))
                 .unwrap(),
         );
-        let prepared = construction::prepared_with_forks(
+        let prepared = construction::prepared_with_forks_and_reward_delay(
             &lab,
             persist,
             false,
             &construction::initial(),
             json!({"1":0,"6":1,"7":{"height":2,"accounts_file":"rosetta-fork.json"}}),
+            Some(2),
         );
         let mut rules = prepared.pow().unwrap().rules().clone();
-        rules.reward_delay = 2;
+        assert_eq!(rules.reward_delay, 2);
         let beneficiary = AccountPublicKey([201; 32]);
         rules.reward_policy = Some(
             ae_chain::rewards::Policy::custom(

@@ -119,13 +119,27 @@ pub(super) fn prepared_with_forks(
     trees: &Trees,
     hard_forks: Value,
 ) -> node::Prepared {
-    let config = Configuration::from_value(json!({
+    prepared_with_forks_and_reward_delay(lab, persist, debug, trees, hard_forks, None)
+}
+
+pub(super) fn prepared_with_forks_and_reward_delay(
+    lab: &Lab,
+    persist: bool,
+    debug: bool,
+    trees: &Trees,
+    hard_forks: Value,
+    reward_delay: Option<u64>,
+) -> node::Prepared {
+    let mut settings = json!({
         "fork_management":{"network_id":"ae_configured_services"},
         "system":{"dev_mode":true,"custom_prefunded_accs_file":"alloc.json"},
         "chain":{"persist":persist,"hard_forks":hard_forks,"consensus":{"0":{"type":"on_demand"}}},
         "http":{"internal":{"debug_endpoints":debug}}
-    }))
-    .unwrap();
+    });
+    if let Some(delay) = reward_delay {
+        settings["mining"] = json!({"beneficiary_reward_delay":delay});
+    }
+    let config = Configuration::from_value(settings).unwrap();
     let context = Context::new(Directories {
         home: "release".into(),
         data: "data".into(),
