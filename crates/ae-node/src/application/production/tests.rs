@@ -1,4 +1,6 @@
 use super::*;
+
+mod candidate_timeout;
 use configuration::{
     Configuration,
     resolution::{Context, Directories},

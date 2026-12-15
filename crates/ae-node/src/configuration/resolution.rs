@@ -507,6 +507,11 @@ impl Resolved<'_> {
     ) -> Option<&[(ae_sync::jobs::sampler::cpu::Number, num_bigint::BigInt)]> {
         self.context.jobs_cpu_levels.as_deref()
     }
+    pub(crate) fn captured_candidate_timeout(
+        &self,
+    ) -> Result<Option<super::application_input::Term>, Error> {
+        typed::application_term(self.context, "aecore", &["micro_block_candidate_timeout"])
+    }
     // application:get_env/2 does not apply setup's variable expansion.
     pub(crate) fn raw_application(&self, app: &str, key: &str) -> Option<&Value> {
         self.context

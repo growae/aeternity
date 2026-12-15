@@ -127,6 +127,7 @@ pub struct Prepared {
     plugins: crate::plugins::Plan,
     plugin_logging: Option<crate::operational_log::Handle>,
     cpu_logging: Option<crate::operational_log::Handle>,
+    candidate_warning: Option<&'static str>,
 }
 impl Prepared {
     pub fn load(
@@ -142,6 +143,9 @@ impl Prepared {
     }
     pub fn storage(&self) -> &Storage {
         &self.storage
+    }
+    pub fn take_candidate_warning(&mut self) -> Option<&'static str> {
+        self.candidate_warning.take()
     }
     pub fn configure_development_logging(
         &mut self,

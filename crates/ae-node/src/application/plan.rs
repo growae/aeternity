@@ -437,6 +437,8 @@ impl Assembly {
         node.configure_metric_probe_provider(options.metric_probes.clone())
             .map_err(|e| Error::at("metrics provider configuration", e))?;
         Ok(Prepared {
+            candidate_warning: production
+                .candidate_warning(node.configured().chain().settings().micro_cycle_ms()),
             publication: PublicationBinding::Immediate(
                 configuration::updates::publication::Permit::immediate(),
             ),

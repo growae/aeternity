@@ -53,6 +53,9 @@ pub(super) fn check(launch: &Launch, settings: &Settings) -> std::result::Result
 }
 pub(super) fn bind(launch: &Launch, prepared: &mut application::Prepared) -> Result<()> {
     if let Some(log) = launch.logging.get() {
+        if let Some(warning) = prepared.take_candidate_warning() {
+            let _ = log.record(Sink::General, Level::Warning, warning);
+        }
         prepared.configure_development_logging(Some(log.clone()));
         prepared.configure_monitor_logging(Some(log.clone()));
         prepared.configure_channel_logging(Some(log.clone()));

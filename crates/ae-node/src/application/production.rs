@@ -8,7 +8,10 @@ use configuration::resolution::{Resolved, Strategy};
 use serde_json::{Value, json};
 use std::time::Duration;
 
+mod candidate;
+
 pub(super) struct Plan {
+    candidate: candidate::Setting,
     beneficiary: Option<AccountPublicKey>,
     autostart: bool,
     strict: bool,
@@ -102,10 +105,15 @@ impl Plan {
                 .transpose()?
         };
         Ok(Self {
+            candidate: candidate::Setting::resolve(resolved)
+                .map_err(|e| Error::at("micro block candidate timeout", e))?,
             beneficiary,
             autostart,
             strict,
         })
+    }
+    pub(super) fn candidate_warning(&self, cycle: u64) -> Option<&'static str> {
+        self.candidate.warning(cycle)
     }
     fn miners(resolved: &Resolved<'_>) -> Result<mining::Configuration, Error> {
         // Native init_instances runs for local PoW and Stratum, even without
@@ -177,6 +185,7 @@ impl Plan {
                 }
                 let cycle = node.configured().chain().settings().micro_cycle_ms();
                 config.production.producer.micro_cycle_ms = cycle;
+                config.production.generator.packing.timeout = self.candidate.timeout();
                 config.production.generator.packing.window_ms =
                     i64::try_from(cycle).map_err(|e| Error::at("micro cycle", e))?;
                 config.production.producer.enabled = self.autostart;
@@ -215,6 +224,7 @@ impl Plan {
                 runtime.gossip = gossip;
                 runtime.producing = self.autostart;
                 runtime.production.strictly_follow_top = self.strict;
+                runtime.production.timeout = self.candidate.timeout();
                 runtime::Settings::Hyperchain(Box::new(runtime::Hyperchain {
                     config: Default::default(),
                     runtime,
