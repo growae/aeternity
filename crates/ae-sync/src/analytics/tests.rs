@@ -591,3 +591,172 @@ fn bounded_analytics_snapshots_preflight_and_retain_credits_across_cancel_and_sh
     drop(held);
     assert_eq!(client.info().snapshot_bytes, 0);
 }
+
+#[tokio::test]
+async fn late_probe_after_sweep_preserves_other_peers_and_releases_worker_capacity() {
+    use crate::peer::info;
+    use ae_p2p::{
+        message::{Kind, Message},
+        noise, runtime as net,
+    };
+    use ae_types::Hash256;
+    use std::sync::{
+        Arc,
+        atomic::{AtomicI64, Ordering},
+    };
+    use tokio::net::{TcpListener, TcpStream};
+
+    tokio::time::timeout(Duration::from_secs(20), async {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let first = TcpStream::connect(listener.local_addr().unwrap())
+            .await
+            .unwrap();
+        let (second, _) = listener.accept().await.unwrap();
+        drop(listener);
+        let a = noise::Identity::from_secret([61; 32]);
+        let b = noise::Identity::from_secret([62; 32]);
+        let network = noise::Network::new(1, Hash256([0; 32]), b"ae_dev").unwrap();
+        let (local, remote) = tokio::join!(
+            net::establish(
+                first,
+                &a,
+                &network,
+                noise::Role::Initiator(b.public_key()),
+                Default::default()
+            ),
+            net::establish(
+                second,
+                &b,
+                &network,
+                noise::Role::Responder,
+                Default::default()
+            )
+        );
+        let (target, _local_events, local_driver) = local.unwrap();
+        let (remote, mut events, remote_driver) = remote.unwrap();
+        let local_task = tokio::spawn(local_driver.run());
+        let remote_task = tokio::spawn(remote_driver.run());
+        let metadata = info::Metadata::current();
+        let success = info::response(
+            Some(&metadata),
+            b"ae_dev",
+            &1u64.into(),
+            &0u64.into(),
+            Default::default(),
+        )
+        .unwrap()
+        .unwrap();
+        let refused =
+            Message::response_error(Kind::NodeInfo, b"refused".to_vec(), Default::default())
+                .unwrap();
+
+        let resolved = PeerInfo::Resolved(NodeInfo {
+            network_id: b"ae_dev".to_vec(),
+            version: metadata.version,
+            revision: metadata.revision,
+            vendor: metadata.vendor,
+            os: metadata.os,
+        });
+        for (reply, reannounced) in [
+            (&success, None),
+            (&refused, None),
+            (&success, Some(resolved)),
+            (&refused, Some(PeerInfo::Unknown)),
+        ] {
+            let time = Arc::new(AtomicI64::new(0));
+            let now = time.clone();
+            let worker = Worker::with_clock(
+                Config {
+                    enabled: true,
+                    limits: Limits {
+                        probes: 1,
+                        ..Default::default()
+                    },
+                    ..Default::default()
+                },
+                Arc::new(move || Ok(now.load(Ordering::SeqCst))),
+            )
+            .unwrap();
+            let client = worker.client();
+            let mut original = announcement(7, true);
+            original.peer = target.peer();
+            client.log(original.clone(), None).unwrap().await.unwrap();
+            client
+                .log(announcement(8, true), None)
+                .unwrap()
+                .await
+                .unwrap();
+            let before = client.snapshot().unwrap().await.unwrap();
+
+            time.store(SWEEP_AGE_SECONDS + 1, Ordering::SeqCst);
+            original.temporary = false;
+            let log = || client.log(original.clone(), Some(target.clone())).unwrap();
+            assert_eq!(log().await.unwrap().probe.unwrap().peer, target.peer());
+            let net::Event::Message(request) = events.recv().await.unwrap() else {
+                panic!("expected version probe");
+            };
+            assert_eq!(request.message().kind(), Kind::GetNodeInfo);
+            drop(request);
+            assert_eq!(client.sweep().unwrap().await.unwrap(), 1);
+            let swept = client.snapshot().unwrap().await.unwrap();
+            assert_eq!(swept.pending, 1);
+            assert_eq!(
+                swept.stats,
+                BTreeMap::from([(peer(8), before.stats[&peer(8)].clone())])
+            );
+            if reannounced.is_some() {
+                // The original pending probe still owns this peer until completion.
+                assert_eq!(log().await.unwrap(), Recorded::default());
+            }
+            remote.send(reply).unwrap().await.unwrap();
+            // A snapshot command would replace the transient probe diagnostic.
+            let status = loop {
+                let status = client.info();
+                assert!(status.running && status.accepting && status.failure.is_none());
+                if status.probes == 0 {
+                    break status;
+                }
+                tokio::task::yield_now().await;
+            };
+            assert_eq!(status.probe_completions, 1);
+            assert_eq!(
+                status.last_error,
+                reannounced.is_none().then_some(Error::Missing)
+            );
+            let after = client.snapshot().unwrap().await.unwrap();
+            assert_eq!(after.pending, 0);
+            assert_eq!(after.stats[&peer(8)], before.stats[&peer(8)]);
+            if let Some(expected) = reannounced {
+                let stat = &after.stats[&target.peer()];
+                assert_eq!(stat.first_seen, SWEEP_AGE_SECONDS + 1);
+                assert_eq!(stat.info, expected);
+            } else {
+                assert_eq!(after.stats, swept.stats);
+            }
+            let next = client
+                .log(announcement(9, false), None)
+                .unwrap()
+                .await
+                .unwrap();
+            assert!(!next.deferred);
+            assert_eq!(next.probe.unwrap().peer, peer(9));
+            worker.shutdown().unwrap();
+            let retired = client.info();
+            assert!(retired.joined && !retired.running);
+            assert_eq!(
+                (
+                    retired.probe_completions,
+                    retired.probes,
+                    retired.pending_bytes
+                ),
+                (2, 0, 0)
+            );
+        }
+        target.shutdown();
+        remote.shutdown();
+        local_task.await.unwrap();
+        remote_task.await.unwrap();
+    })
+    .await
+    .expect("bounded sweep and late probe completion");
+}
