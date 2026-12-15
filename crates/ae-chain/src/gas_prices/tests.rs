@@ -161,3 +161,84 @@ fn bounded_observations_reject_partial_results_and_allow_cooperative_cancellatio
     ));
     assert_eq!(source.reads, 5);
 }
+
+#[test]
+fn caller_windows_preserve_native_order_cutoffs_repeats_and_one_cursor() {
+    let mut source = inputs(&json!({"headers":[
+        {"id":3,"previous":2,"kind":"micro","protocol":1,"time":600000,"minimum":17,"used":10,"total":100},
+        {"id":2,"previous":1,"kind":"key","protocol":1,"time":550000},
+        {"id":1,"previous":0,"kind":"micro","protocol":1,"time":480000,"minimum":5,"used":70,"total":100},
+        {"id":0,"previous":-1,"kind":"key","protocol":1,"time":1}
+    ]}));
+    let top = hash(&json!(3));
+    let mut run = |windows: &[u32], steps| {
+        summarize_windows(
+            &mut source,
+            top,
+            600_000,
+            windows,
+            Limits {
+                steps,
+                ..Default::default()
+            },
+            || Ok(()),
+        )
+    };
+    assert!(run(&[], 0).unwrap().is_empty());
+    let rows = run(&[0, 1, 2, 2, 0, 7], 9).unwrap();
+    let expected = [
+        (0, 17, 10),
+        (1, 17, 10),
+        (2, 5, 40),
+        (2, 5, 40),
+        (0, 5, 40),
+        (7, 5, 40),
+    ];
+    for (row, (minutes, minimum, utilization)) in rows.iter().zip(expected) {
+        assert_eq!(row.minutes, minutes);
+        assert_eq!(row.minimum, BigInt::from(minimum));
+        assert_eq!(row.utilization, BigInt::from(utilization));
+    }
+    assert_eq!(rows.len(), 6);
+    assert_eq!((source.reads, source.stats), (9, 2));
+}
+
+#[test]
+fn custom_windows_keep_the_shared_budget_and_never_publish_a_partial_result() {
+    let f = fixture();
+    let r = &f["windows"][0];
+    let mut source = inputs(r);
+    let top = hash(&r["top"]);
+    let now = r["now"].as_i64().unwrap().into();
+    let limits = Limits {
+        steps: 2,
+        ..Default::default()
+    };
+    assert!(matches!(
+        summarize_windows(&mut source, top, now, &[2, 2], limits, || Ok(())),
+        Err(Error::ResourceLimit)
+    ));
+    assert_eq!((source.reads, source.stats), (2, 1));
+    assert!(matches!(
+        summarize_windows(
+            &mut source,
+            top,
+            now,
+            &[1, u32::MAX],
+            Default::default(),
+            || Ok(())
+        ),
+        Err(Error::MissingHeader(_))
+    ));
+    assert!(matches!(
+        summarize_windows(
+            &mut source,
+            top,
+            i128::MIN,
+            &[1],
+            Default::default(),
+            || Ok(())
+        ),
+        Err(Error::Arithmetic)
+    ));
+}

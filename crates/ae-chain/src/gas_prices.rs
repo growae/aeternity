@@ -205,15 +205,31 @@ pub trait Source {
 // silently stop at genesis or return a partial window on a missing ancestor.
 pub fn recent(
     source: &mut impl Source,
-    mut hash: Hash256,
+    hash: Hash256,
     now_ms: i128,
     limits: Limits,
-    mut checkpoint: impl FnMut() -> Result<(), Error>,
+    checkpoint: impl FnMut() -> Result<(), Error>,
 ) -> Result<[Summary; 4], Error> {
+    summarize_windows(source, hash, now_ms, &WINDOWS, limits, checkpoint)?
+        .try_into()
+        .map_err(|_| Error::InvalidObject)
+}
+
+// aehttp_logic:get_top_blocks_gas_price_summary/1 keeps a single cursor and
+// accumulator across the caller's list. Even a repeated or shorter window
+// resumes at the first unconsumed header. Only the HTTP route fixes the list.
+pub fn summarize_windows(
+    source: &mut impl Source,
+    mut hash: Hash256,
+    now_ms: i128,
+    windows: &[u32],
+    limits: Limits,
+    mut checkpoint: impl FnMut() -> Result<(), Error>,
+) -> Result<Vec<Summary>, Error> {
     let mut stats = Stats::default();
-    let mut result = Vec::with_capacity(WINDOWS.len());
+    let mut result = Vec::new();
     let mut steps = limits.steps;
-    for minutes in WINDOWS {
+    for &minutes in windows {
         let cutoff = now_ms
             .checked_sub(i128::from(minutes) * 60_000)
             .ok_or(Error::Arithmetic)?;
@@ -231,7 +247,7 @@ pub fn recent(
             hash = header.previous;
         }
     }
-    result.try_into().map_err(|_| Error::InvalidObject)
+    Ok(result)
 }
 
 #[cfg(test)]
