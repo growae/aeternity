@@ -3,9 +3,10 @@
 // parsing and the remaining client methods are separate from this owner.
 use super::{client, funding_service as funding, update_service as updates};
 use crate::runtime;
+use ae_channels::funding::pin::Policy;
 mod publisher;
 use publisher::Publisher;
-use std::time::Duration;
+use std::{sync::Arc, time::Duration};
 use tokio::{
     sync::watch,
     task::JoinHandle,
@@ -54,6 +55,7 @@ pub struct Handle {
     id: super::registry::Id,
     funding: Option<funding::Handle>,
     commands: updates::Commands,
+    pin: Arc<Policy>,
     state: watch::Receiver<State>,
     stop: watch::Sender<bool>,
 }
@@ -69,6 +71,9 @@ impl Handle {
     }
     pub fn commands(&self) -> &updates::Commands {
         &self.commands
+    }
+    pub(super) fn pin_policy(&self) -> &Policy {
+        &self.pin
     }
     pub fn funding(&self) -> Option<&funding::Handle> {
         self.funding.as_ref()
@@ -201,6 +206,7 @@ impl runtime::Handle {
             commands: funding
                 .handle
                 .commands(config.updates.updates.execution.state.max_input_bytes),
+            pin: Arc::new(config.updates.updates.pin.clone()),
             state,
             stop,
         };

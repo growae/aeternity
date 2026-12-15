@@ -56,15 +56,17 @@ async fn report(socket: &mut Client, name: &str) -> Value {
     report
 }
 pub(super) async fn transfer(world: &mut World) -> Value {
+    transfer_at(world, None).await
+}
+async fn transfer_at(world: &mut World, block: Option<[u8; 32]>) -> Value {
     let from = api::encode(ApiType::AccountPubkey, payer().public_key().as_ref());
     let to = api::encode(ApiType::AccountPubkey, responder().public_key().as_ref());
+    let mut params = json!({"from":from,"to":to,"amount":1});
+    if let Some(hash) = block {
+        params["block_hash"] = json!(api::encode(ApiType::KeyBlockHash, &hash));
+    }
     assert_eq!(
-        request(
-            &mut world.a,
-            "channels.update.new",
-            json!({"from":from,"to":to,"amount":1})
-        )
-        .await["result"],
+        request(&mut world.a, "channels.update.new", params).await["result"],
         "ok"
     );
     sign(
@@ -87,6 +89,89 @@ pub(super) async fn transfer(world: &mut World) -> Value {
     let b = event(&mut world.b, "channels.update").await;
     assert_eq!(a["params"]["data"], b["params"]["data"]);
     a["params"]["data"]["state"].clone()
+}
+async fn peer_update_pins(world: &mut World, count: usize) -> Vec<Value> {
+    async fn pins(socket: &mut Client, direction: &str, count: usize) -> Vec<Value> {
+        let history = request(
+            socket,
+            "channels.history.fetch",
+            json!({"n": count, "type":[direction], "tag":["update"]}),
+        )
+        .await;
+        let updates = history["result"].as_array().unwrap();
+        assert_eq!(updates.len(), count, "{history}");
+        updates
+            .iter()
+            .map(|row| row["info"]["block_hash"].clone())
+            .collect()
+    }
+    let sent = pins(&mut world.a, "snd", count).await;
+    assert_eq!(sent, pins(&mut world.b, "rcv", count).await);
+    sent
+}
+
+#[tokio::test]
+async fn websocket_live_takeover_keeps_block_selection_until_cached_restart() {
+    let mut world = World::with_options(
+        false,
+        "&bh_delta_not_older_than=10&bh_delta_not_newer_than=0&bh_delta_pick=1",
+    )
+    .await;
+    let handle = world.running.handle();
+    // Funding closes at key 2. The initial update selects key 1.
+    transfer(&mut world).await;
+    takeover(&mut world).await;
+    mine(&handle, Kind::Key).await;
+    // The live actor now selects key 2. An explicit zero hash requests
+    // the top environment for that update alone.
+    transfer(&mut world).await;
+    transfer_at(&mut world, Some([0; 32])).await;
+    transfer(&mut world).await;
+    let live = peer_update_pins(&mut world, 4).await;
+
+    // aesc_fsm:opts_to_cache/0 omits block_hash_delta. Starting new actors
+    // from the saved channel therefore restores the default tip selection.
+    world.leave().await;
+    world.b = connect(
+        world.address,
+        &returning(&world.channel, "responder", &world.b_token),
+    )
+    .await;
+    assert_ne!(token(&next(&mut world.b).await), world.b_token);
+    world.a = connect(
+        world.address,
+        &returning(&world.channel, "initiator", &world.a_token),
+    )
+    .await;
+    assert_ne!(token(&next(&mut world.a).await), world.a_token);
+    event(&mut world.a, "channels.update").await;
+    event(&mut world.b, "channels.update").await;
+    transfer(&mut world).await;
+    let restored = peer_update_pins(&mut world, 1).await;
+    let exit = world.running.shutdown().await.unwrap();
+    assert!(exit.status().joined);
+    let status = handle.channels().unwrap();
+    assert!(status.joined);
+    assert_eq!(
+        (status.admitted, status.websockets, status.jobs.active),
+        (0, 0, 0)
+    );
+    let view = exit
+        .configured()
+        .unwrap()
+        .chain()
+        .database()
+        .view()
+        .unwrap();
+    let key = |height| view.canonical_key(height).unwrap().unwrap().0;
+    // Native channel history applies the micro block hash encoder twice,
+    // including when the pinned block is a key block.
+    let encoded = |hash: [u8; 32]| {
+        let inner = api::encode(ApiType::MicroBlockHash, &hash);
+        json!(api::encode(ApiType::MicroBlockHash, inner.as_bytes()))
+    };
+    assert_eq!(live, [key(2), [0; 32], key(2), key(1)].map(encoded));
+    assert_eq!(restored, [encoded(key(3))]);
 }
 async fn pooled(h: &node::Handle, hash: ae_types::Hash256) -> bool {
     h.pow()
@@ -195,6 +280,7 @@ async fn solo_websocket_snapshot_stale_close_slash_and_delayed_settle_complete_a
     )
     .await;
     let h = world.running.handle();
+    wait_for_pool(&h, snapshot.hash()).await;
     mine(&h, Kind::Micro).await;
     for socket in [&mut world.a, &mut world.b] {
         report(socket, "channel_changed").await;
@@ -234,7 +320,7 @@ async fn solo_websocket_snapshot_stale_close_slash_and_delayed_settle_complete_a
         Default::default(),
     )
     .unwrap();
-    submit(
+    let close = submit(
         &mut world.a,
         "channels.close_solo_sign",
         stale,
@@ -242,6 +328,7 @@ async fn solo_websocket_snapshot_stale_close_slash_and_delayed_settle_complete_a
         false,
     )
     .await;
+    wait_for_pool(&h, close.hash()).await;
     mine(&h, Kind::Micro).await;
     for socket in [&mut world.a, &mut world.b] {
         let r = report(socket, "can_slash").await;
@@ -270,7 +357,7 @@ async fn solo_websocket_snapshot_stale_close_slash_and_delayed_settle_complete_a
     );
     let tx = candidate(&mut world.b, "channels.sign.slash_tx", 777, 1).await;
     assert!(matches!(tx.operation(),Operation::Slash{from,..} if *from==responder().public_key()));
-    submit(
+    let slash = submit(
         &mut world.b,
         "channels.slash_sign",
         tx,
@@ -278,6 +365,7 @@ async fn solo_websocket_snapshot_stale_close_slash_and_delayed_settle_complete_a
         true,
     )
     .await;
+    wait_for_pool(&h, slash.hash()).await;
     mine(&h, Kind::Micro).await;
     for socket in [&mut world.a, &mut world.b] {
         report(socket, "solo_closing").await;

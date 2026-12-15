@@ -72,6 +72,7 @@ impl runtime::Handle {
             id,
             funding: None,
             commands,
+            pin: Arc::new(config.updates.updates.pin.clone()),
             state,
             stop,
         };

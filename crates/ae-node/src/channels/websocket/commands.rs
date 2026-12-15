@@ -19,7 +19,6 @@ pub(super) struct Session {
     actor: registry::Resident,
     pub client: client::Receiver,
     channel: Option<String>,
-    options: ae_channels::options::Map,
     maximum: usize,
     query_bytes: usize,
 }
@@ -29,7 +28,6 @@ impl Session {
             actor: started.actor,
             client: started.client,
             channel: None,
-            options: started.options,
             maximum,
             query_bytes,
         }
@@ -431,29 +429,10 @@ impl Session {
     ) -> Result<updates::Block, Error> {
         Ok(match options.get("block_hash") {
             Some(value) => updates::Block::Hash(Hash256(key(value)?)),
-            None => updates::Block::Policy(self.pin()?),
+            // A live reconnect replaces the client but keeps the FSM's
+            // original block selection policy (aesc_fsm:pick_onchain_env/2).
+            None => updates::Block::Policy(self.actor.handle().pin_policy().clone()),
         })
-    }
-    fn pin(&self) -> Result<ae_channels::funding::pin::Policy, Error> {
-        use ae_channels::options::Value as T;
-        let Some(T::Tuple(items)) = self.options.get("block_hash_delta") else {
-            return Ok(Default::default());
-        };
-        match items.as_slice() {
-            [
-                T::Atom(tag),
-                T::Integer(older),
-                T::Integer(newer),
-                T::Integer(pick),
-            ] if tag == "bh_delta" => Ok(ae_channels::funding::pin::Policy {
-                not_older_than: Unsigned::from_decimal(&older.to_string())
-                    .map_err(|_| Error::Report)?,
-                not_newer_than: Unsigned::from_decimal(&newer.to_string())
-                    .map_err(|_| Error::Report)?,
-                pick: pick.clone(),
-            }),
-            _ => Err(Error::Report),
-        }
     }
 }
 fn pricing(
