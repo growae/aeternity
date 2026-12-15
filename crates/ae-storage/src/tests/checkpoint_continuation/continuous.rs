@@ -13,7 +13,7 @@ macro_rules! segment {
     };
 }
 
-const SEGMENTS: [(&str, &str); 14] = [
+const SEGMENTS: [(&str, &str); 15] = [
     segment!(
         "erlang_mainnet_rewards",
         "96819f7daa555628d5b5119ce4559ce9b1777cf8e4921dd62520fbe7a826740d"
@@ -70,6 +70,10 @@ const SEGMENTS: [(&str, &str); 14] = [
         "mainnet_checkpoint_7029",
         "5f17375527a2b7267b9ee4b40be9a63677eb48cf6b96898da4fb26e85b3140a2"
     ),
+    segment!(
+        "mainnet_checkpoint_7045",
+        "3c5eef45dff292fd245ea2cbd6bab8b109afb7afbda0bbd70fc5cb9bfac63f87"
+    ),
 ];
 
 fn limits() -> ledger::Limits {
@@ -120,7 +124,7 @@ fn check_stored(view: &repo::View<Snapshot<'_>>, row: &J, expected: &Block) {
 }
 
 #[test]
-fn roma_genesis_to_key_7029_commits_and_reopens_one_history_without_checkpoint_seeds() {
+fn roma_genesis_to_key_7045_commits_and_reopens_one_history_without_checkpoint_seeds() {
     let profile = NetworkProfile::mainnet();
     let genesis = genesis::header(Network::Mainnet).unwrap();
     let identity = Identity::new(&profile, genesis.hash().unwrap(), execution::fingerprint());
@@ -238,11 +242,11 @@ fn roma_genesis_to_key_7029_commits_and_reopens_one_history_without_checkpoint_s
         }
         db
     });
-    assert_eq!((keys, micros, txs.len()), (7030, 3806, 23471));
+    assert_eq!((keys, micros, txs.len()), (7046, 3816, 23490));
     assert_eq!(
         counts,
         HashMap::from([
-            (Spend, 23248),
+            (Spend, 23267),
             (NamePreclaim, 188),
             (NameClaim, 9),
             (NameUpdate, 9),
@@ -260,16 +264,24 @@ fn roma_genesis_to_key_7029_commits_and_reopens_one_history_without_checkpoint_s
     let mut seen = BTreeSet::new();
     let mut counts = [0usize; 8];
     let mut leaf_digest = [0u8; 32];
-    assert_eq!(view.status().revision, 10836);
-    assert_eq!(view.canonical_key(7029).unwrap(), view.status().tip);
+    assert_eq!(view.status().revision, 10862);
+    assert_eq!(view.canonical_key(7045).unwrap(), view.status().tip);
     for (index, (raw, digest)) in SEGMENTS.into_iter().enumerate() {
-        if index == SEGMENTS.len() - 1 {
+        if index == SEGMENTS.len() - 2 {
             // Keep the previous public prefix independently checked.
             assert_eq!(seen.len(), 10_782);
             assert_eq!(counts, [10_229_341, 4, 1, 12, 995, 59, 1_400, 144]);
             assert_eq!(
                 hex::encode(leaf_digest),
                 "8f70063aa9269e6a0a81c3e79afa2b7e5a2aeeeba6061f51b5d0f599d3f58ad6"
+            );
+        }
+        if index == SEGMENTS.len() - 1 {
+            assert_eq!(seen.len(), 10_808);
+            assert_eq!(counts, [10_279_131, 4, 1, 12, 995, 59, 1_400, 144]);
+            assert_eq!(
+                hex::encode(leaf_digest),
+                "f26672caa077d1b64fe3cf87f94c964e91022969151caf34a092feada1a40189"
             );
         }
         let data = checked_json(raw, digest);
@@ -316,16 +328,19 @@ fn roma_genesis_to_key_7029_commits_and_reopens_one_history_without_checkpoint_s
         }
     }
 
-    assert_eq!(seen.len(), 10_808);
-    assert_eq!(counts, [10_279_131, 4, 1, 12, 995, 59, 1_400, 144]);
+    assert_eq!(seen.len(), 10_834);
+    assert_eq!(counts, [10_328_921, 4, 1, 12, 995, 59, 1_400, 144]);
     assert_eq!(
         hex::encode(leaf_digest),
-        "f26672caa077d1b64fe3cf87f94c964e91022969151caf34a092feada1a40189"
+        "b50e4c64736f5132d7b1efb03079dba17c5f95cc3da53283592d56ac53684dd0"
     );
-    let (raw, digest) = SEGMENTS.last().unwrap();
-    let tail = checked_json(raw, digest);
-    let rows = tail["rows"].as_array().unwrap();
-    recovery::check_accounts(&view, rows);
+    // Keep the 7019 rollback targets and replay across the 7029 boundary.
+    let mut tail = Vec::new();
+    for &(raw, digest) in &SEGMENTS[SEGMENTS.len() - 2..] {
+        let mut data = checked_json(raw, digest);
+        tail.append(data["rows"].as_array_mut().unwrap());
+    }
+    recovery::check_accounts(&view, &tail);
     drop(view);
-    recovery::rollback_and_reapply(db, &directory, identity, rows);
+    recovery::rollback_and_reapply(db, &directory, identity, &tail);
 }
