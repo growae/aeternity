@@ -115,35 +115,28 @@ pub fn decode_code(code: &[u8], budget: &mut Budget) -> Result<SophiaCode, Fault
     let limits = budget.remaining();
     budget.work(code.len())?;
     budget.bytes(code.len().checked_mul(16).ok_or(Stop::ResourceLimit)?)?;
-    let wrapped = match SophiaCode::decode_with_limits(
+    use ae_codec::sophia::diagnostics::{DecodeError, Exception, Term};
+    let wrapped = SophiaCode::decode_detailed(
         code,
         rlp::DecodeLimits {
             max_input_bytes: limits.max_bytes,
             max_items: limits.max_work,
             max_depth: limits.max_depth,
         },
-    ) {
-        Ok(w) => w,
-        Err(ObjectError::Rlp(rlp::DecodeError::ResourceLimit)) => {
-            return Err(Stop::ResourceLimit.into());
+    );
+    budget.check()?;
+    wrapped.map_err(|e| match e {
+        DecodeError::Codec(ObjectError::Rlp(rlp::DecodeError::ResourceLimit)) => {
+            Stop::ResourceLimit.into()
         }
-        Err(ObjectError::ExpectedList) => {
-            let rlp::Rlp::Bytes(bytes) = rlp::decode_with_limits(
-                code,
-                rlp::DecodeLimits {
-                    max_input_bytes: limits.max_bytes,
-                    max_items: limits.max_work,
-                    max_depth: limits.max_depth,
-                },
-            )
-            .expect("same bounded decoder") else {
-                unreachable!()
-            };
-            return Err(Fault::Native(Native::BadMatchBinary(bytes.to_vec())));
-        }
-        // Other malformed wrappers remain a non-consensus host fault until
-        // their exact native exception payload is modeled.
-        Err(e) => return Err(Fault::Host(Error::Contracts(contracts::Error::Object(e)))),
-    };
-    Ok(wrapped)
+        DecodeError::Codec(cause) => Fault::Host(Error::Contracts(contracts::Error::Object(cause))),
+        DecodeError::Exception(reason) => Fault::Native(match *reason {
+            Exception::BadMatch(Term::Binary(bytes)) => Native::BadMatchBinary(bytes),
+            Exception::Atom(reason) => Native::ChainException {
+                class: "error",
+                reason,
+            },
+            _ => Native::ContractCode(reason),
+        }),
+    })
 }

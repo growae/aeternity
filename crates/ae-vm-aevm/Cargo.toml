@@ -6,6 +6,7 @@ rust-version.workspace = true
 publish.workspace = true
 
 [dependencies]
+ae-codec.workspace = true
 ae-crypto.workspace = true
 ae-types.workspace = true
 num-bigint.workspace = true

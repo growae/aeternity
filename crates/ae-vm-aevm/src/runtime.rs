@@ -38,6 +38,7 @@ pub enum Native {
     Gas(gas::Error),
     OutOfGas,
     BadMatchBinary(Vec<u8>),
+    ContractCode(Box<ae_codec::sophia::diagnostics::Exception>),
     BadPrimopData {
         reason: crate::heap::Error,
         data: Vec<u8>,

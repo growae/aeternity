@@ -135,6 +135,72 @@ impl TryFrom<u64> for ObjectTag {
     }
 }
 impl ObjectTag {
+    /// Atom returned by aeser_chain_objects:rev_tag/1.
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Account => "account",
+            Self::SignedTx => "signed_tx",
+            Self::SpendTx => "spend_tx",
+            Self::Oracle => "oracle",
+            Self::OracleQuery => "oracle_query",
+            Self::OracleRegisterTx => "oracle_register_tx",
+            Self::OracleQueryTx => "oracle_query_tx",
+            Self::OracleResponseTx => "oracle_response_tx",
+            Self::OracleExtendTx => "oracle_extend_tx",
+            Self::Name => "name",
+            Self::NameCommitment => "name_commitment",
+            Self::NameClaimTx => "name_claim_tx",
+            Self::NamePreclaimTx => "name_preclaim_tx",
+            Self::NameUpdateTx => "name_update_tx",
+            Self::NameRevokeTx => "name_revoke_tx",
+            Self::NameTransferTx => "name_transfer_tx",
+            Self::NameAuction => "name_auction",
+            Self::Contract => "contract",
+            Self::ContractCall => "contract_call",
+            Self::ContractCreateTx => "contract_create_tx",
+            Self::ContractCallTx => "contract_call_tx",
+            Self::ChannelCreateTx => "channel_create_tx",
+            Self::ChannelSetDelegatesTx => "channel_set_delegates_tx",
+            Self::ChannelDepositTx => "channel_deposit_tx",
+            Self::ChannelWithdrawTx => "channel_withdraw_tx",
+            Self::ChannelForceProgressTx => "channel_force_progress_tx",
+            Self::ChannelCloseMutualTx => "channel_close_mutual_tx",
+            Self::ChannelCloseSoloTx => "channel_close_solo_tx",
+            Self::ChannelSlashTx => "channel_slash_tx",
+            Self::ChannelSettleTx => "channel_settle_tx",
+            Self::ChannelOffchainTx => "channel_offchain_tx",
+            Self::ChannelOffchainUpdateTransfer => "channel_offchain_update_transfer",
+            Self::ChannelOffchainUpdateDeposit => "channel_offchain_update_deposit",
+            Self::ChannelOffchainUpdateWithdraw => "channel_offchain_update_withdraw",
+            Self::ChannelOffchainUpdateCreateContract => "channel_offchain_update_create_contract",
+            Self::ChannelOffchainUpdateCallContract => "channel_offchain_update_call_contract",
+            Self::ChannelOffchainUpdateMeta => "channel_offchain_update_meta",
+            Self::ChannelClientReconnectTx => "channel_client_reconnect_tx",
+            Self::Channel => "channel",
+            Self::ChannelSnapshotSoloTx => "channel_snapshot_solo_tx",
+            Self::TreesPoi => "trees_poi",
+            Self::TreesDb => "trees_db",
+            Self::StateTrees => "state_trees",
+            Self::Mtree => "mtree",
+            Self::MtreeValue => "mtree_value",
+            Self::ContractsMtree => "contracts_mtree",
+            Self::CallsMtree => "calls_mtree",
+            Self::ChannelsMtree => "channels_mtree",
+            Self::NameserviceMtree => "nameservice_mtree",
+            Self::OraclesMtree => "oracles_mtree",
+            Self::AccountsMtree => "accounts_mtree",
+            Self::CompilerSophia => "compiler_sophia",
+            Self::GaAttachTx => "ga_attach_tx",
+            Self::GaMetaTx => "ga_meta_tx",
+            Self::GaMetaTxAuthData => "ga_meta_tx_auth_data",
+            Self::PayingForTx => "paying_for_tx",
+            Self::HcVoteTx => "hc_vote_tx",
+            Self::KeyBlock => "key_block",
+            Self::MicroBlock => "micro_block",
+            Self::LightMicroBlock => "light_micro_block",
+            Self::Pof => "pof",
+        }
+    }
     pub const ALL: [Self; 61] = [
         Self::Account,
         Self::SignedTx,
@@ -205,8 +271,10 @@ mod tests {
     #[test]
     fn all_pinned_tags_are_unique_and_reversible() {
         let mut tags = std::collections::BTreeSet::new();
+        let mut names = std::collections::BTreeSet::new();
         for t in ObjectTag::ALL {
             assert!(tags.insert(t as u64));
+            assert!(names.insert(t.name()));
             assert_eq!(ObjectTag::try_from(t as u64), Ok(t));
         }
         assert_eq!(ObjectTag::try_from(0), Err(()));

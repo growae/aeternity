@@ -3,6 +3,8 @@
 use crate::object::{self, Field, FieldType, ObjectError, ObjectTag, Value};
 use ae_crypto::blake2b_256;
 
+pub mod diagnostics;
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FunctionInfo {
     pub hash: Vec<u8>,
@@ -101,6 +103,9 @@ impl SophiaCode {
             &env.version,
             &schema(version)?,
         )?;
+        Self::from_fields(version, fields)
+    }
+    fn from_fields(version: u8, fields: Vec<(String, Value)>) -> Result<Self, ObjectError> {
         let mut vs = fields.into_iter().map(|(_, v)| v);
         let Some(Value::Binary(source_hash)) = vs.next() else {
             return Err(ObjectError::WrongType);

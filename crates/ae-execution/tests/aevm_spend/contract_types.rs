@@ -7,6 +7,7 @@ use ae_vm_aevm::{
     opcode::Version as VmVersion,
 };
 use std::cell::RefCell;
+mod diagnostics;
 static PREPARATION: LazyLock<J> = LazyLock::new(|| {
     support::fixture(include_str!(
         "../fixtures/erlang_aevm_contract_type_preparation.json"
@@ -88,6 +89,11 @@ fn snapshot<A: NodeReader, C: NodeReader>(s: &State<A, C>) -> J {
 fn native(n: Native) -> J {
     let mut class = "error";
     let reason = match n {
+        Native::ContractCode(e) => diagnostics::reason(*e),
+        Native::ChainException {
+            class: "error",
+            reason,
+        } => atom(reason),
         Native::BadMatchNone => tuple(vec![atom("badmatch"), atom("none")]),
         Native::BadMatchBinary(b) => tuple(vec![atom("badmatch"), bin(b)]),
         Native::BadMatchCodeReference(id) => tuple(vec![
