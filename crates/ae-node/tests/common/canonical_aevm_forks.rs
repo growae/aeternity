@@ -34,6 +34,8 @@ mod fork_presets;
 mod ga_aevm;
 #[path = "canonical_ga_forks.rs"]
 mod ga_forks;
+#[path = "canonical_ga_nested.rs"]
+mod ga_nested;
 #[path = "canonical_ga_oracles.rs"]
 mod ga_oracles;
 #[path = "canonical_ga_reorg.rs"]
@@ -628,6 +630,9 @@ pub async fn replay_ga_forks(fixtures: [(&str, &str); 2], profile_index: usize) 
 pub async fn replay_ga_reorg(fixtures: [(&str, &str); 3], profile_index: usize) {
     replay_value(ga_reorg::fixture(fixtures), Protocol::Ceres, profile_index).await;
 }
+pub async fn replay_ga_nested(fixtures: [(&str, &str); 3], profile_index: usize) {
+    replay_value(ga_nested::fixture(fixtures), Protocol::Ceres, profile_index).await;
+}
 pub async fn replay_ga_oracles(fixtures: [(&str, &str); 3], profile_index: usize) {
     replay_value(
         ga_oracles::fixture(fixtures),
@@ -1198,6 +1203,9 @@ async fn replay_value(fixture: J, end: Protocol, profile_index: usize) {
     }
     if fixture.get("ga_reorg").is_some() {
         ga_reorg::replay(&lab, &specification, &fixture).await;
+    }
+    if fixture.get("ga_nested").is_some() {
+        ga_nested::replay(&lab, &specification, &fixture).await;
     }
     if fixture.get("ga_oracles").is_some() {
         ga_oracles::replay(&lab, &specification, &fixture).await;

@@ -373,3 +373,47 @@ async fn original_canonical_ga_aevm_crosses_iris_ceres_and_reopens_profile_1() {
     )
     .await;
 }
+
+#[tokio::test]
+async fn original_canonical_ga_nested_layers_preserve_receipts_accounting_and_reopen_profile_0() {
+    canonical::replay_ga_nested(
+        [
+            (
+                include_str!("fixtures/fortuna_lima_canonical.json"),
+                "0f05d91317110163a0ff56439f8f75a75b3180597840f0a04db2dc7af8266204",
+            ),
+            (
+                include_str!("fixtures/ga_fate_forks_canonical_tail.json"),
+                "fff50820d7a1361d05f68681601bf989a6d42af7310f72e84076441bfe3ebde1",
+            ),
+            (
+                include_str!("fixtures/ga_nested_canonical_tail.json"),
+                "4e46730ab0504b253fc0a674621cda72360e7eff1c208c272f29deed17e210e5",
+            ),
+        ],
+        0,
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn original_canonical_ga_nested_layers_preserve_receipts_accounting_and_reopen_profile_1() {
+    canonical::replay_ga_nested(
+        [
+            (
+                include_str!("fixtures/fortuna_lima_canonical.json"),
+                "0f05d91317110163a0ff56439f8f75a75b3180597840f0a04db2dc7af8266204",
+            ),
+            (
+                include_str!("fixtures/ga_fate_forks_canonical_tail.json"),
+                "fff50820d7a1361d05f68681601bf989a6d42af7310f72e84076441bfe3ebde1",
+            ),
+            (
+                include_str!("fixtures/ga_nested_canonical_tail.json"),
+                "4e46730ab0504b253fc0a674621cda72360e7eff1c208c272f29deed17e210e5",
+            ),
+        ],
+        1,
+    )
+    .await;
+}

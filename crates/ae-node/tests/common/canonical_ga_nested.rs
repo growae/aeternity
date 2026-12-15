@@ -1,0 +1,402 @@
+// Original nested mutable GA authorization, sponsorship and inner-result accounting.
+use super::*;
+use ae_state::calls::ga_call_id;
+use ae_tx::{TransactionLeaf, Wrapper};
+use ae_vm_fate::value::Value;
+
+pub(super) fn fixture(fixtures: [(&str, &str); 3]) -> J {
+    let [base, forks, (text, digest)] = fixtures;
+    let mut result = ga_forks::fixture([base, forks]);
+    assert_eq!(
+        hex::encode(ae_crypto::blake2b_256(text.as_bytes()).0),
+        digest
+    );
+    let tail: J = serde_json::from_str(text).unwrap();
+    assert_eq!(tail["schema"], 1);
+    assert_eq!(tail["ancestor_digest"], base.1);
+    assert_eq!(tail["base_digest"], forks.1);
+    assert_eq!(tail["base_last_hash"], result["blocks"][416]["hash"]);
+    assert_eq!(tail["metadata"].as_object().unwrap().len(), 2);
+    for key in ["ga_nested", "fate_profiles"] {
+        result[key] = tail["metadata"][key].clone();
+    }
+    assert_eq!(result["ga_nested"]["blocks"].as_array().unwrap().len(), 191);
+    assert_eq!(result["ga_nested"]["closing_height"], 568);
+    result
+}
+fn integer(value: &J) -> BigInt {
+    BigInt::from_bytes_be(Sign::Plus, number(value).as_bytes())
+}
+fn account<S: NodeReader>(trees: &Trees<S, S>, expected: &J) {
+    let actual = trees
+        .accounts
+        .lookup(AccountPublicKey(hash(&expected["public"]).0))
+        .unwrap()
+        .unwrap();
+    assert_eq!(actual.serialize().unwrap(), bytes(&expected["encoded"]));
+    assert_eq!(actual.nonce(), &number(&expected["nonce"]));
+    assert_eq!(actual.balance(), &number(&expected["balance"]));
+}
+fn stage(db: &ae_storage::Database, fixture: &J, step: &J) {
+    let view = db.view().unwrap();
+    let trees = view.trees(hash(&step["hash"]), Default::default()).unwrap();
+    account(&trees, &step["owner"]);
+    account(&trees, &step["sponsor"]);
+    let ga = &fixture["ga_forks"];
+    let owner = trees
+        .accounts
+        .lookup(AccountPublicKey(hash(&ga["owner"]).0))
+        .unwrap()
+        .unwrap();
+    assert_eq!(owner.nonce(), &1.into());
+    let auth = owner.authorization().unwrap();
+    let key = hash(&ga["contract"]).0;
+    assert_eq!(auth.contract.value, key);
+    assert_eq!(auth.function, bytes(&ga["auth_fun"]));
+    assert_eq!(step["contract"]["vm_version"], 5);
+    assert_eq!(
+        step["contract"]["code"],
+        ga["steps"][1]["authorization"]["contract"]["code"]
+    );
+    verify_contract(&trees, key, &step["contract"]);
+    let loaded = trees
+        .contracts
+        .lookup_with_code(key, Default::default())
+        .unwrap()
+        .unwrap()
+        .0;
+    let store = loaded.store.unwrap().contents().unwrap();
+    assert_eq!(
+        ae_vm_fate::encoding::decode(&store[&vec![0, 1]], Default::default()).unwrap(),
+        Value::Integer(integer(&step["counter"]))
+    );
+}
+fn observations(db: &ae_storage::Database, fixture: &J) {
+    let view = db.view().unwrap();
+    let data = &fixture["ga_nested"];
+    let rows = data["blocks"].as_array().unwrap();
+    let steps = data["steps"].as_array().unwrap();
+    assert_eq!(steps.len(), 5);
+    assert_eq!(data["stages"].as_array().unwrap().len(), 12);
+    let owner = AccountPublicKey(hash(&fixture["ga_forks"]["owner"]).0);
+    let sponsor = AccountPublicKey(hash(&fixture["ga_forks"]["sponsor"]).0);
+    let key = hash(&fixture["ga_forks"]["contract"]).0;
+    let mut charges = Vec::new();
+    let mut calls_checked = 0;
+    for (index, step) in steps.iter().enumerate() {
+        let row = rows.iter().find(|r| r["hash"] == step["hash"]).unwrap();
+        let trees = view.trees(hash(&row["hash"]), Default::default()).unwrap();
+        let before = view
+            .trees(hash(&row["previous"]), Default::default())
+            .unwrap();
+        assert_eq!(step["previous"], row["previous"]);
+        for who in ["owner", "sponsor"] {
+            account(&before, &step["before"][who]);
+        }
+        verify_contract(&before, key, &step["before"]["contract"]);
+        assert_eq!(step["counter"], [10, 12, 14, 15, 17][index]);
+        assert_eq!(step["sponsor"]["nonce"], [2, 3, 3, 3, 4][index]);
+        let signed = SignedTransaction::<Transaction>::decode(&bytes(&step["signed"])).unwrap();
+        assert_eq!(signed.hash(), hash(&step["transaction_hash"]));
+        let tx = signed.transaction();
+        let sponsored = matches!(index, 1 | 4);
+        assert_eq!(signed.signatures().len(), usize::from(sponsored));
+        assert_eq!(tx.layers().len(), 2 + usize::from(sponsored));
+        let mut current = tx.view();
+        if sponsored {
+            let Wrapper::PayingFor(p) = current.layer().unwrap().wrapper() else {
+                panic!("payer")
+            };
+            assert_eq!(p.payer, sponsor);
+            assert_eq!(p.nonce, number(&step["sponsor"]["nonce"]));
+            assert_eq!(p.fee, 1_000_000_000_000u64.into());
+            assert!(current.layer().unwrap().inner_signatures().is_empty());
+            current = current.inner().unwrap();
+        }
+        let expected_layers = step["layers"].as_array().unwrap();
+        assert_eq!(expected_layers.len(), 2);
+        let mut auth_hashes = Vec::new();
+        let mut ids = Vec::new();
+        let mut gas_fee = BigInt::ZERO;
+        for (depth, expected) in expected_layers.iter().enumerate() {
+            let layer = current.layer().unwrap();
+            let Wrapper::GaMeta(meta) = layer.wrapper() else {
+                panic!("GA layer")
+            };
+            assert!(layer.inner_signatures().is_empty());
+            assert_eq!(meta.account, owner);
+            assert_eq!(meta.abi_version, 3.into());
+            assert_eq!(meta.gas, 50_000.into());
+            assert_eq!(meta.fee, 1_000_000_000_000u64.into());
+            assert_eq!(meta.ttl, None);
+            let argument = [[9, 10], [11, 12], [13, 14], [15, 99], [16, 17]][index][depth];
+            let calldata = ae_vm_fate::abi::create_calldata(
+                b"authorize",
+                vec![Value::Integer(argument.into())],
+                Default::default(),
+            )
+            .unwrap();
+            assert_eq!(meta.auth_data, calldata);
+            assert_eq!(meta.auth_data, bytes(&expected["auth_data"]));
+            assert_eq!(meta.auth_id(), hash(&expected["auth_id"]));
+            let inner = current.inner().unwrap();
+            let mut wire = fixture["network_id"].as_str().unwrap().as_bytes().to_vec();
+            wire.extend(inner.encode());
+            let auth_hash = ae_crypto::blake2b_256(&meta.serialize_auth_data(&wire));
+            assert_eq!(auth_hash, hash(&expected["auth_hash"]));
+            auth_hashes.push(auth_hash);
+            let id = ga_call_id(meta.auth_id().0, key);
+            assert_eq!(id, hash(&expected["call_id"]));
+            ids.push(id);
+            let call = trees.calls.lookup(&owner.0, id.0).unwrap();
+            if index == 3 && depth == 1 {
+                assert!(expected["call"].is_null());
+                assert!(call.is_none());
+            } else {
+                let call = call.unwrap();
+                let native = &expected["call"];
+                assert_eq!(hash(&native["tree_prefix"]).0, owner.0);
+                assert_eq!(hash(&native["id"]), id);
+                assert_eq!(call.serialize().unwrap(), bytes(&native["encoded"]));
+                assert_eq!(call.caller.value, owner.0);
+                assert_eq!(call.contract, key);
+                assert_eq!(call.nonce, 0.into());
+                assert_eq!(call.height, number(&row["height"]));
+                assert_eq!(call.gas_used, 2326.into());
+                assert_eq!(call.gas_price, 1_000_000.into());
+                let failed = (index == 2 && depth == 1) || (index == 3 && depth == 0);
+                assert_eq!(
+                    call.return_type,
+                    if failed {
+                        ReturnType::Error
+                    } else {
+                        ReturnType::Ok
+                    }
+                );
+                if failed {
+                    assert_eq!(call.return_value, b"inner_transaction_failed");
+                } else {
+                    assert_eq!(
+                        ae_vm_fate::encoding::decode(&call.return_value, Default::default())
+                            .unwrap(),
+                        Value::Boolean(true)
+                    );
+                }
+                assert!(call.log.is_empty());
+                assert!(trees.calls.lookup(&key, id.0).unwrap().is_none());
+                gas_fee += BigInt::from(2_326_000_000u64);
+                calls_checked += 1;
+            }
+            current = inner;
+        }
+        assert_ne!(ids[0], ids[1]);
+        assert_ne!(auth_hashes[0], auth_hashes[1]);
+        assert!(current.layers().is_empty());
+        let TransactionLeaf::Spend(spend) = current.leaf() else {
+            panic!("Spend")
+        };
+        assert_eq!(spend.sender(), owner);
+        assert_eq!(spend.recipient().value, sponsor.0);
+        assert_eq!(spend.nonce(), &0.into());
+        let loaded = trees
+            .contracts
+            .lookup_with_code(key, Default::default())
+            .unwrap()
+            .unwrap()
+            .0;
+        let store = loaded.store.unwrap().contents().unwrap();
+        let expected_hash = auth_hashes[usize::from(index != 3)];
+        assert_eq!(
+            ae_vm_fate::encoding::decode(&store[&vec![0, 2]], Default::default()).unwrap(),
+            Value::Variant {
+                arities: vec![0.into(), 1.into()],
+                tag: 1,
+                values: vec![Value::Bytes(expected_hash.0.to_vec())]
+            }
+        );
+        let deep = transactions::accounting::deep_fee(tx.view(), &trees).unwrap();
+        assert_eq!(
+            deep,
+            BigInt::from([3u64, 4, 2, 1, 4][index]) * BigInt::from(1_000_000_000_000u64)
+        );
+        assert_eq!(deep, integer(&step["deep_fee"]));
+        assert_eq!(gas_fee, integer(&step["gas_fee"]));
+        let charge = deep + gas_fee;
+        assert_eq!(charge, integer(&step["charge"]));
+        let amount = BigInt::from([43, 47, 0, 0, 53][index]);
+        let expected_owner = -&amount
+            - if sponsored {
+                BigInt::ZERO
+            } else {
+                charge.clone()
+            };
+        let expected_sponsor = amount
+            - if sponsored {
+                charge.clone()
+            } else {
+                BigInt::ZERO
+            };
+        assert_eq!(
+            integer(&step["owner"]["balance"]) - integer(&step["before"]["owner"]["balance"]),
+            expected_owner
+        );
+        assert_eq!(
+            integer(&step["sponsor"]["balance"]) - integer(&step["before"]["sponsor"]["balance"]),
+            expected_sponsor
+        );
+        charges.push(charge);
+    }
+    assert_eq!(calls_checked, 9);
+    for step in data["stages"].as_array().unwrap() {
+        stage(db, fixture, step);
+    }
+    for (closing, range) in data["closing"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .zip([0..2, 2..4, 4..5])
+    {
+        let row = rows.iter().find(|r| &r["hash"] == closing).unwrap();
+        assert_eq!(integer(&row["fees"]), charges[range].iter().sum::<BigInt>());
+    }
+    for reward in data["rewards"].as_array().unwrap() {
+        let before = view
+            .trees(hash(&reward["before_hash"]), Default::default())
+            .unwrap();
+        let after = view
+            .trees(hash(&reward["after_hash"]), Default::default())
+            .unwrap();
+        for delta in reward["deltas"].as_array().unwrap() {
+            let key = AccountPublicKey(hash(&delta["public"]).0);
+            let a = before.accounts.lookup(key).unwrap().unwrap();
+            let b = after.accounts.lookup(key).unwrap().unwrap();
+            assert_eq!(a.balance(), &number(&delta["before"]));
+            assert_eq!(b.balance(), &number(&delta["after"]));
+            assert_eq!(b.balance(), &a.balance().add(&number(&delta["amount"])));
+        }
+    }
+}
+
+async fn transaction_lookup(handle: &node::Handle, step: &J) {
+    use ae_node::http::transaction::{self, Location as ClientLocation};
+    use ae_sync::chain::query::transactions::{Reply, Request};
+    let ticket=handle.importer().unwrap().transaction_query(8<<20).unwrap().submit(Request::Hash(hash(&step["transaction_hash"])),|reply|match reply {
+        Reply::Transaction{transaction:tx,header:Some(header)}=>json!({"status":200,"body":transaction::signed(&tx,ClientLocation::Mined{height:header.common().height,block:header.hash().unwrap()},Default::default()).unwrap()}),
+        other=>panic!("included oracle transaction: {other:?}"),
+    }).unwrap();
+    assert_eq!(within(ticket.wait()).await.unwrap(), step["lookup"]);
+}
+pub(super) async fn replay(lab: &Lab, specification: &Specification, fixture: &J) {
+    let data = &fixture["ga_nested"];
+    let rows = data["blocks"].as_array().unwrap();
+    let stages = data["stages"].as_array().unwrap();
+    let steps = data["steps"].as_array().unwrap();
+    let mut ends: Vec<_> = stages
+        .iter()
+        .map(|step| rows.iter().position(|r| r["hash"] == step["hash"]).unwrap())
+        .collect();
+    for height in [563, 565, 567] {
+        ends.push(
+            rows.iter()
+                .position(|r| r["kind"] == "key" && r["height"] == height)
+                .unwrap(),
+        );
+    }
+    ends.sort_unstable();
+    ends.dedup();
+    assert_eq!(ends.len(), 15);
+    let mut start = 0;
+    let mut changes = Vec::new();
+    let mut status = None;
+    let mut checked = 0;
+    let mut transactions_checked = 0;
+    let mut old_events: Option<(ae_storage::events::Reader, ae_storage::events::Cursor)> = None;
+    for end in ends {
+        let (prepared, settings) = prepared(lab, Protocol::Ceres, specification);
+        let db = prepared.configured().chain().database().clone();
+        let weak = Arc::downgrade(&db);
+        if let Some(status) = status {
+            assert_eq!(db.view().unwrap().status(), status);
+        }
+        if let Some((reader, cursor)) = &old_events {
+            assert!(reader.info().closed);
+            assert!(matches!(
+                db.events().after(cursor, 1),
+                Err(ae_storage::events::Error::WrongSource)
+            ));
+        }
+        assert_eq!(db.events().info().records, 0);
+        db.view().unwrap().verify_tip().unwrap();
+        for row in fixture["blocks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .chain(rows[..start].iter())
+        {
+            verify(&db, row);
+        }
+        for (revision, change) in &changes {
+            assert_eq!(
+                db.view().unwrap().event(*revision).unwrap().as_ref(),
+                Some(change)
+            );
+        }
+        let running = prepared
+            .launch(settings, || Ok(Default::default()))
+            .unwrap();
+        let mut handle = running.handle();
+        let outcome=AssertUnwindSafe(async {
+            ready(&mut handle).await;assert!(handle.connections().is_none());
+            let pool=handle.pow().unwrap().workers().unwrap().bindings().admission.current().unwrap().client;
+            assert!(within(pool.peek(4,None,None).unwrap()).await.unwrap().is_empty());
+            if start>0 {if let Some(step)=stages.iter().find(|s|s["hash"]==rows[start-1]["hash"]) {stage(&db,fixture,step);}}
+            for row in &rows[start..=end] {
+                if let Block::Micro(micro)=block(row) {
+                    assert_eq!(micro.transactions.len(),1);let tx=Arc::new(micro.transactions[0].clone());let id=tx.hash();
+                    let pushed=within(pool.push(tx,ae_mempool::pool::Event::Created,false).unwrap()).await.unwrap();
+                    assert!(matches!(pushed.outcome,PushOutcome::Accepted{hash,inserted:true,..}if hash==id));assert_eq!(db.pool_view().unwrap().location(id).unwrap(),Location::Pool);
+                }
+                let change=import(&handle,&db,row).await;assert!(change.detached.is_empty()&&change.requeue.is_empty());
+                changes.push((db.view().unwrap().status().revision,change));
+                within(async {while !pool.peek(4,None,None).unwrap().await.unwrap().is_empty(){tokio::time::sleep(Duration::from_millis(2)).await;}}).await;
+                for step in stages.iter().filter(|s|s["hash"]==row["hash"]) {stage(&db,fixture,step);checked+=1;}
+                for step in steps.iter().filter(|s|s["hash"]==row["hash"]) {transaction_lookup(&handle,step).await;transactions_checked+=1;}
+            }
+            assert!(db.pool_view().unwrap().members(4).unwrap().is_empty());status=Some(db.view().unwrap().status());
+        }).catch_unwind().await;
+        let exit = within(running.shutdown()).await.unwrap();
+        let terminal = exit.status();
+        let events = db.events();
+        let cursor = events.cursor();
+        drop((handle, exit, db));
+        assert!(
+            terminal.joined && terminal.failure.is_none(),
+            "{terminal:?}"
+        );
+        assert!(weak.upgrade().is_none());
+        assert!(events.info().closed);
+        old_events = Some((events, cursor));
+        if let Err(panic) = outcome {
+            std::panic::resume_unwind(panic);
+        }
+        start = end + 1;
+    }
+    assert_eq!(checked, 12);
+    assert_eq!(transactions_checked, 5);
+    assert_eq!(changes.len(), 191);
+    let (opened, _) = prepared(lab, Protocol::Ceres, specification);
+    let db = opened.configured().chain().database();
+    assert_eq!(db.view().unwrap().status(), status.unwrap());
+    for row in fixture["blocks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .chain(rows.iter())
+    {
+        verify(db, row);
+    }
+    for (revision, change) in changes {
+        assert_eq!(db.view().unwrap().event(revision).unwrap(), Some(change));
+    }
+    observations(db, fixture);
+}
