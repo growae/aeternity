@@ -413,3 +413,130 @@ fn finite_boundaries_redaction_and_hyperchain_adapter() {
         Err(protocols::Error::Limit)
     );
 }
+
+fn consensus_aliases() -> Value {
+    serde_json::from_str(include_str!("fixtures/erlang_consensus_aliases.json")).unwrap()
+}
+
+fn consensus_family(row: &Value) -> ConsensusType {
+    match row["family"].as_str().unwrap() {
+        "pos" => ConsensusType::Pos,
+        "pow" => ConsensusType::Pow,
+        _ => panic!("fixture family"),
+    }
+}
+
+#[test]
+fn original_consensus_aliases_fold_before_numeric_height_normalization() {
+    // OTP switches binary map traversal at 33 raw keys, even if the
+    // resulting integer schedule has 32 or fewer distinct heights.
+    let fixture = consensus_aliases();
+    let cfg = Configuration::from_value(json!({"chain":{"consensus":fixture["user"]}})).unwrap();
+    let mut ctx = context();
+    let cases = fixture["aliases"].as_array().unwrap();
+    assert_eq!(cases.len(), 20);
+    for row in cases {
+        let count = row["count"].as_u64().unwrap();
+        let mut input = serde_json::Map::new();
+        for n in 0..count {
+            input.insert(
+                n.to_string(),
+                json!({"type":"pow_cuckoo","config":{"key":n.to_string()}}),
+            );
+        }
+        for (key, value) in row["patch"].as_object().unwrap() {
+            input.insert(key.clone(), json!({"type":value,"config":{"key":key}}));
+        }
+        assert_eq!(input.len() as u64, row["raw"].as_u64().unwrap());
+        let input = Value::Object(input);
+        ctx.set("aecore".into(), "consensus".into(), input.clone())
+            .unwrap();
+        let resolved = cfg.resolve(&ctx).unwrap();
+        let schedule = resolved.consensus(b"private").unwrap();
+        assert_eq!(
+            schedule,
+            Schedule::select(b"private", Some(&input)).unwrap()
+        );
+        assert_eq!(schedule.family(), consensus_family(row), "{row}");
+        assert_eq!(schedule.entries().len() as u64, count);
+        let winner = row["winner"].as_str().unwrap();
+        let at = winner.parse::<u64>().unwrap();
+        for (index, (height, spec)) in schedule.entries().iter().enumerate() {
+            assert_eq!(*height, BigInt::from(index));
+            let key = if index as u64 == at {
+                winner.to_owned()
+            } else {
+                index.to_string()
+            };
+            let value = &input[&key];
+            assert_eq!(*spec.config(), value["config"], "{row}");
+            let expected = if value["type"] == "invalid" {
+                Kind::Unknown
+            } else {
+                kind(&value["type"])
+            };
+            assert_eq!(spec.kind(), expected, "{row}");
+            assert_eq!(schedule.at(height).unwrap(), spec);
+        }
+        let checked = schedule.check();
+        match row["check"].as_str().unwrap() {
+            "ok" => assert!(checked.is_ok(), "{row}"),
+            "cannot_turn_off_consensus" => {
+                assert_eq!(checked, Err(consensus::Error::CannotDisable), "{row}")
+            }
+            "unknown_consensus" => assert_eq!(checked, Err(consensus::Error::Unknown), "{row}"),
+            _ => panic!("fixture check"),
+        }
+    }
+}
+
+#[test]
+fn original_consensus_family_refreshes_with_each_application_snapshot() {
+    // set_consensus/0 updates both the schedule and the cached genesis
+    // family. Rust retains earlier owners and resolves a fresh one per input.
+    let fixture = consensus_aliases();
+    let cfg = Configuration::from_value(json!({"chain":{"consensus":fixture["user"]}})).unwrap();
+    let mut ctx = context();
+    let rows = fixture["snapshots"].as_array().unwrap();
+    assert_eq!(rows.len(), 9);
+    let mut owners = Vec::new();
+    for row in rows {
+        if row["application"].is_null() {
+            ctx.remove("aecore", "consensus");
+        } else {
+            ctx.set(
+                "aecore".into(),
+                "consensus".into(),
+                row["application"].clone(),
+            )
+            .unwrap();
+        }
+        let network = row["network"].as_str().unwrap().as_bytes();
+        let resolve = || Settings::resolve(&cfg.resolve(&ctx).unwrap(), Some(network)).unwrap();
+        let current = resolve();
+        assert_eq!(current, resolve());
+        owners.push(current);
+    }
+    for (owner, row) in owners.iter().zip(rows) {
+        let schedule = owner.consensus();
+        assert_eq!(schedule.family(), consensus_family(row), "{row}");
+        let expected = row["schedule"].as_array().unwrap();
+        assert_eq!(schedule.entries().len(), expected.len());
+        assert_eq!(schedule.genesis(), schedule.at(&0.into()));
+        for ((at, spec), entry) in schedule.entries().iter().zip(expected) {
+            assert_eq!(*at, int(&entry[0]));
+            assert_eq!(spec.kind().module(), entry[1].as_str().unwrap());
+            assert_eq!(*spec.config(), entry[2]);
+        }
+        for h in 0..=100u64 {
+            let entry = expected
+                .iter()
+                .rev()
+                .find(|e| e[0].as_u64().unwrap() <= h)
+                .unwrap();
+            let active = schedule.at(&h.into());
+            assert_eq!(active.kind().module(), entry[1].as_str().unwrap());
+            assert_eq!(*active.config(), entry[2]);
+        }
+    }
+}
