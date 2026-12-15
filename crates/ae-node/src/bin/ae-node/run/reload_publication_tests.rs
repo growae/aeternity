@@ -455,6 +455,9 @@ async fn operational_logging_policy_is_published_after_real_reload_and_preserved
     assert_eq!(status.failure, None);
 }
 
+#[path = "logging_activation_tests.rs"]
+mod logging_activation;
+
 #[path = "metrics_output_tests.rs"]
 mod metrics_output;
 

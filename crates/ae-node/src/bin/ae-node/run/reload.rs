@@ -306,9 +306,9 @@ impl<F: Future<Output = ()>> Transition<'_, F> {
                 if let Some(log) = self.launch.logging.get() {
                     log.configure(log_settings)?;
                 }
-                logging::event(
+                logging::activated(
                     self.launch,
-                    ae_node::operational_log::Level::Info,
+                    &active.running.as_ref().unwrap().handle(),
                     "reload applied",
                 );
                 self.owner.finish_reload(control::ReloadResult::Applied);

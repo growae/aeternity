@@ -20,6 +20,8 @@ pub use history::HistoryLayout;
 mod metrics;
 mod peers;
 mod rate;
+mod runtime;
+pub use runtime::RuntimeSource;
 mod sync;
 #[cfg(test)]
 mod tests;
@@ -440,6 +442,16 @@ impl Handle {
         Ok(std::mem::replace(&mut state.console_filter, filter).lowest_level())
     }
     pub fn record(&self, sink: Sink, level: Level, message: &str) -> Result<Admission, Error> {
+        self.record_inner(sink, level, message, None)
+    }
+
+    fn record_inner(
+        &self,
+        sink: Sink,
+        level: Level,
+        message: &str,
+        origin: Option<runtime::Origin>,
+    ) -> Result<Admission, Error> {
         if message.len() > self.0.limits.record_bytes {
             return Err(Error::RecordTooLarge);
         }
@@ -448,14 +460,25 @@ impl Handle {
             return Err(Error::Closed);
         }
         let (file, console) = disposition(&state, &self.0.limits, sink, level);
-        if !file && !console {
+        if (!file && !console)
+            || origin.is_some_and(|o| !o.source.allows(level, state.settings.level))
+        {
             state.status.filtered = state.status.filtered.saturating_add(1);
             return Ok(Admission::Filtered);
         }
         let now = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .unwrap_or_default();
-        let mut bytes = serde_json::to_vec(&serde_json::json!({"time_ms":now.as_millis(),"level":level.name(),"sink":sink.filename(),"message":message})).map_err(|_| Error::Encoding)?;
+        let mut event = serde_json::json!({
+            "time_ms": now.as_millis(),
+            "level": level.name(),
+            "sink": sink.filename(),
+            "message": message
+        });
+        if let Some(origin) = origin {
+            event["origin"] = origin.fields();
+        }
+        let mut bytes = serde_json::to_vec(&event).map_err(|_| Error::Encoding)?;
         bytes.push(b'\n');
         if bytes.len() > self.0.limits.record_bytes {
             return Err(Error::RecordTooLarge);

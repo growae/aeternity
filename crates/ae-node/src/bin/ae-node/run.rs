@@ -252,11 +252,7 @@ async fn generation<F: Future<Output = ()>>(
                     failure = Some(Box::new(error));
                 }
             } else {
-                logging::event(
-                    launch,
-                    ae_node::operational_log::Level::Info,
-                    "node generation ready",
-                );
+                logging::activated(launch, &handle, "node generation ready");
                 loop {
                     // Terminal receipts free bounded production output capacity.
                     logging::drain(launch, &handle);

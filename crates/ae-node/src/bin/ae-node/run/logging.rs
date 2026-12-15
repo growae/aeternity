@@ -1,5 +1,7 @@
 use super::*;
-use ae_node::operational_log::{Error, Handle, Level, Limits, Owner, Settings, Sink};
+use ae_node::operational_log::{
+    Error, Handle, Level, Limits, Owner, RuntimeSource, Settings, Sink,
+};
 
 pub(super) fn start_admin(
     launch: &Launch,
@@ -68,11 +70,51 @@ pub(super) fn bind(launch: &Launch, prepared: &mut application::Prepared) -> Res
     }
     Ok(())
 }
+#[track_caller]
 pub(super) fn event(launch: &Launch, level: Level, message: &'static str) {
     if let Some(log) = launch.logging.get() {
         // Record admission never waits on file/console I/O. An output failure is
         // retained in logger status and returned by the final owned join.
-        let _ = log.record(Sink::General, level, message);
+        let _ = log.record_runtime(
+            RuntimeSource::controller(&launch.environment),
+            level,
+            message,
+        );
+    }
+}
+
+// Only published generations emit these diagnostics. A staged replacement
+// must not be reported as the active runtime before its policy commits.
+#[track_caller]
+pub(super) fn activated(
+    launch: &Launch,
+    runtime: &ae_node::runtime::Handle,
+    message: &'static str,
+) {
+    event(launch, Level::Info, message);
+    let Some(log) = launch.logging.get() else {
+        return;
+    };
+    let controller = RuntimeSource::controller(&launch.environment);
+    if log.runtime_debug_enabled(controller) {
+        let status = runtime.status();
+        let _ = log.record_runtime(
+            controller,
+            Level::Debug,
+            &format!(
+                "application running={} ready={}",
+                status.running, status.ready
+            ),
+        );
+    }
+    let metrics = RuntimeSource::metrics(&launch.environment);
+    if log.runtime_debug_enabled(metrics) {
+        let message = match runtime.metrics() {
+            Some(client) if client.info().ready => "metrics client ready=true",
+            Some(_) => "metrics client ready=false",
+            None => "metrics client unavailable",
+        };
+        let _ = log.record_runtime(metrics, Level::Debug, message);
     }
 }
 pub(super) fn drain(launch: &Launch, runtime: &ae_node::runtime::Handle) {
