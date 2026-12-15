@@ -417,3 +417,28 @@ async fn original_canonical_ga_nested_layers_preserve_receipts_accounting_and_re
     )
     .await;
 }
+
+const GA_CREATE: [(&str, &str); 3] = [
+    (
+        include_str!("fixtures/fortuna_lima_canonical.json"),
+        "0f05d91317110163a0ff56439f8f75a75b3180597840f0a04db2dc7af8266204",
+    ),
+    (
+        include_str!("fixtures/ga_fate_forks_canonical_tail.json"),
+        "fff50820d7a1361d05f68681601bf989a6d42af7310f72e84076441bfe3ebde1",
+    ),
+    (
+        include_str!("fixtures/ga_create_canonical_tail.json"),
+        "88ee6d5fbf2b362dfac504283a7f2becf8235d3e92e73fa5c75bbf63a61ab717",
+    ),
+];
+
+#[tokio::test]
+async fn original_canonical_ga_create_and_call_preserve_ids_receipts_and_reopen_profile_0() {
+    canonical::replay_ga_create(GA_CREATE, 0).await;
+}
+
+#[tokio::test]
+async fn original_canonical_ga_create_and_call_preserve_ids_receipts_and_reopen_profile_1() {
+    canonical::replay_ga_create(GA_CREATE, 1).await;
+}

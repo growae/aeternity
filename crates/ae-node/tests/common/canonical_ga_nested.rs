@@ -1,10 +1,14 @@
 // Original nested mutable GA authorization, sponsorship and inner-result accounting.
 use super::*;
 use ae_state::calls::ga_call_id;
+use ae_sync::chain::query::transactions::{Reply, Request};
 use ae_tx::{TransactionLeaf, Wrapper};
 use ae_vm_fate::value::Value;
 
 pub(super) fn fixture(fixtures: [(&str, &str); 3]) -> J {
+    tail_fixture(fixtures, "ga_nested", 191)
+}
+pub(super) fn tail_fixture(fixtures: [(&str, &str); 3], name: &str, blocks: usize) -> J {
     let [base, forks, (text, digest)] = fixtures;
     let mut result = ga_forks::fixture([base, forks]);
     assert_eq!(
@@ -17,17 +21,17 @@ pub(super) fn fixture(fixtures: [(&str, &str); 3]) -> J {
     assert_eq!(tail["base_digest"], forks.1);
     assert_eq!(tail["base_last_hash"], result["blocks"][416]["hash"]);
     assert_eq!(tail["metadata"].as_object().unwrap().len(), 2);
-    for key in ["ga_nested", "fate_profiles"] {
+    for key in [name, "fate_profiles"] {
         result[key] = tail["metadata"][key].clone();
     }
-    assert_eq!(result["ga_nested"]["blocks"].as_array().unwrap().len(), 191);
-    assert_eq!(result["ga_nested"]["closing_height"], 568);
+    assert_eq!(result[name]["blocks"].as_array().unwrap().len(), blocks);
+    assert_eq!(result[name]["closing_height"], 568);
     result
 }
-fn integer(value: &J) -> BigInt {
+pub(super) fn integer(value: &J) -> BigInt {
     BigInt::from_bytes_be(Sign::Plus, number(value).as_bytes())
 }
-fn account<S: NodeReader>(trees: &Trees<S, S>, expected: &J) {
+pub(super) fn account<S: NodeReader>(trees: &Trees<S, S>, expected: &J) {
     let actual = trees
         .accounts
         .lookup(AccountPublicKey(hash(&expected["public"]).0))
@@ -37,7 +41,7 @@ fn account<S: NodeReader>(trees: &Trees<S, S>, expected: &J) {
     assert_eq!(actual.nonce(), &number(&expected["nonce"]));
     assert_eq!(actual.balance(), &number(&expected["balance"]));
 }
-fn stage(db: &ae_storage::Database, fixture: &J, step: &J) {
+pub(super) fn stage(db: &ae_storage::Database, fixture: &J, step: &J) {
     let view = db.view().unwrap();
     let trees = view.trees(hash(&step["hash"]), Default::default()).unwrap();
     account(&trees, &step["owner"]);
@@ -277,20 +281,78 @@ fn observations(db: &ae_storage::Database, fixture: &J) {
     }
 }
 
+pub(super) fn ga_info(reply: Reply) -> J {
+    use ae_chain::transaction_info::Info;
+    let Reply::Info {
+        info: Ok(Info::Ga { call, inner }),
+        ..
+    } = reply
+    else {
+        panic!("expected a mined GA info object: {reply:?}")
+    };
+    ae_node::http::transaction::calls::ga(&call, &inner, Default::default()).unwrap()
+}
 async fn transaction_lookup(handle: &node::Handle, step: &J) {
     use ae_node::http::transaction::{self, Location as ClientLocation};
-    use ae_sync::chain::query::transactions::{Reply, Request};
-    let ticket=handle.importer().unwrap().transaction_query(8<<20).unwrap().submit(Request::Hash(hash(&step["transaction_hash"])),|reply|match reply {
-        Reply::Transaction{transaction:tx,header:Some(header)}=>json!({"status":200,"body":transaction::signed(&tx,ClientLocation::Mined{height:header.common().height,block:header.hash().unwrap()},Default::default()).unwrap()}),
-        other=>panic!("included oracle transaction: {other:?}"),
-    }).unwrap();
+    let ticket = handle
+        .importer()
+        .unwrap()
+        .transaction_query(8 << 20)
+        .unwrap()
+        .submit(Request::Hash(hash(&step["transaction_hash"])), |reply| {
+            let Reply::Transaction {
+                transaction,
+                header: Some(header),
+            } = reply
+            else {
+                panic!("included GA transaction: {reply:?}")
+            };
+            let location = ClientLocation::Mined {
+                height: header.common().height,
+                block: header.hash().unwrap(),
+            };
+            let body = transaction::signed(&transaction, location, Default::default()).unwrap();
+            json!({"status": 200, "body": body})
+        })
+        .unwrap();
     assert_eq!(within(ticket.wait()).await.unwrap(), step["lookup"]);
+    if let Some(info) = step.get("info") {
+        let query = handle
+            .importer()
+            .unwrap()
+            .transaction_query(8 << 20)
+            .unwrap()
+            .submit(Request::Info(hash(&step["transaction_hash"])), ga_info)
+            .unwrap();
+        assert_eq!(&within(query.wait()).await.unwrap(), info);
+    }
 }
 pub(super) async fn replay(lab: &Lab, specification: &Specification, fixture: &J) {
-    let data = &fixture["ga_nested"];
+    replay_tail(
+        lab,
+        specification,
+        fixture,
+        &fixture["ga_nested"],
+        [191, 12, 5],
+        observations,
+    )
+    .await;
+}
+// Both GA continuations share the same seed and reward schedule.
+pub(super) async fn replay_tail(
+    lab: &Lab,
+    specification: &Specification,
+    fixture: &J,
+    data: &J,
+    [block_count, stage_count, step_count]: [usize; 3],
+    observe: fn(&ae_storage::Database, &J),
+) {
     let rows = data["blocks"].as_array().unwrap();
     let stages = data["stages"].as_array().unwrap();
     let steps = data["steps"].as_array().unwrap();
+    assert_eq!(rows.len(), block_count);
+    assert_eq!(stages.len(), stage_count);
+    assert_eq!(steps.len(), step_count);
     let mut ends: Vec<_> = stages
         .iter()
         .map(|step| rows.iter().position(|r| r["hash"] == step["hash"]).unwrap())
@@ -304,7 +366,7 @@ pub(super) async fn replay(lab: &Lab, specification: &Specification, fixture: &J
     }
     ends.sort_unstable();
     ends.dedup();
-    assert_eq!(ends.len(), 15);
+    assert_eq!(ends.len(), stage_count + 3);
     let mut start = 0;
     let mut changes = Vec::new();
     let mut status = None;
@@ -345,25 +407,76 @@ pub(super) async fn replay(lab: &Lab, specification: &Specification, fixture: &J
             .launch(settings, || Ok(Default::default()))
             .unwrap();
         let mut handle = running.handle();
-        let outcome=AssertUnwindSafe(async {
-            ready(&mut handle).await;assert!(handle.connections().is_none());
-            let pool=handle.pow().unwrap().workers().unwrap().bindings().admission.current().unwrap().client;
-            assert!(within(pool.peek(4,None,None).unwrap()).await.unwrap().is_empty());
-            if start>0 {if let Some(step)=stages.iter().find(|s|s["hash"]==rows[start-1]["hash"]) {stage(&db,fixture,step);}}
-            for row in &rows[start..=end] {
-                if let Block::Micro(micro)=block(row) {
-                    assert_eq!(micro.transactions.len(),1);let tx=Arc::new(micro.transactions[0].clone());let id=tx.hash();
-                    let pushed=within(pool.push(tx,ae_mempool::pool::Event::Created,false).unwrap()).await.unwrap();
-                    assert!(matches!(pushed.outcome,PushOutcome::Accepted{hash,inserted:true,..}if hash==id));assert_eq!(db.pool_view().unwrap().location(id).unwrap(),Location::Pool);
-                }
-                let change=import(&handle,&db,row).await;assert!(change.detached.is_empty()&&change.requeue.is_empty());
-                changes.push((db.view().unwrap().status().revision,change));
-                within(async {while !pool.peek(4,None,None).unwrap().await.unwrap().is_empty(){tokio::time::sleep(Duration::from_millis(2)).await;}}).await;
-                for step in stages.iter().filter(|s|s["hash"]==row["hash"]) {stage(&db,fixture,step);checked+=1;}
-                for step in steps.iter().filter(|s|s["hash"]==row["hash"]) {transaction_lookup(&handle,step).await;transactions_checked+=1;}
+        let outcome = AssertUnwindSafe(async {
+            ready(&mut handle).await;
+            assert!(handle.connections().is_none());
+            let pool = handle
+                .pow()
+                .unwrap()
+                .workers()
+                .unwrap()
+                .bindings()
+                .admission
+                .current()
+                .unwrap()
+                .client;
+            assert!(
+                within(pool.peek(4, None, None).unwrap())
+                    .await
+                    .unwrap()
+                    .is_empty()
+            );
+            if start > 0
+                && let Some(step) = stages.iter().find(|s| s["hash"] == rows[start - 1]["hash"])
+            {
+                stage(&db, fixture, step);
             }
-            assert!(db.pool_view().unwrap().members(4).unwrap().is_empty());status=Some(db.view().unwrap().status());
-        }).catch_unwind().await;
+            for row in &rows[start..=end] {
+                if let Block::Micro(micro) = block(row) {
+                    let [tx] = micro.transactions.as_slice() else {
+                        panic!("expected one transaction per GA microblock");
+                    };
+                    let id = tx.hash();
+                    let pending = pool
+                        .push(
+                            Arc::new(tx.clone()),
+                            ae_mempool::pool::Event::Created,
+                            false,
+                        )
+                        .unwrap();
+                    let pushed = within(pending).await.unwrap();
+                    assert!(matches!(
+                        pushed.outcome,
+                        PushOutcome::Accepted { hash, inserted: true, .. } if hash == id
+                    ));
+                    assert_eq!(
+                        db.pool_view().unwrap().location(id).unwrap(),
+                        Location::Pool
+                    );
+                }
+                let change = import(&handle, &db, row).await;
+                assert!(change.detached.is_empty() && change.requeue.is_empty());
+                changes.push((db.view().unwrap().status().revision, change));
+                within(async {
+                    while !pool.peek(4, None, None).unwrap().await.unwrap().is_empty() {
+                        tokio::time::sleep(Duration::from_millis(2)).await;
+                    }
+                })
+                .await;
+                for step in stages.iter().filter(|s| s["hash"] == row["hash"]) {
+                    stage(&db, fixture, step);
+                    checked += 1;
+                }
+                for step in steps.iter().filter(|s| s["hash"] == row["hash"]) {
+                    transaction_lookup(&handle, step).await;
+                    transactions_checked += 1;
+                }
+            }
+            assert!(db.pool_view().unwrap().members(4).unwrap().is_empty());
+            status = Some(db.view().unwrap().status());
+        })
+        .catch_unwind()
+        .await;
         let exit = within(running.shutdown()).await.unwrap();
         let terminal = exit.status();
         let events = db.events();
@@ -381,9 +494,9 @@ pub(super) async fn replay(lab: &Lab, specification: &Specification, fixture: &J
         }
         start = end + 1;
     }
-    assert_eq!(checked, 12);
-    assert_eq!(transactions_checked, 5);
-    assert_eq!(changes.len(), 191);
+    assert_eq!(checked, stage_count);
+    assert_eq!(transactions_checked, step_count);
+    assert_eq!(changes.len(), block_count);
     let (opened, _) = prepared(lab, Protocol::Ceres, specification);
     let db = opened.configured().chain().database();
     assert_eq!(db.view().unwrap().status(), status.unwrap());
@@ -398,5 +511,5 @@ pub(super) async fn replay(lab: &Lab, specification: &Specification, fixture: &J
     for (revision, change) in changes {
         assert_eq!(db.view().unwrap().event(revision).unwrap(), Some(change));
     }
-    observations(db, fixture);
+    observe(db, fixture);
 }
