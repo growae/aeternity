@@ -9,3 +9,4 @@ pub mod object;
 pub mod rlp;
 pub mod sophia;
 pub mod unicode;
+pub mod uri;
