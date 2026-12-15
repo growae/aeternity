@@ -63,9 +63,8 @@ pub struct PingVersions {
 }
 impl PingVersions {
     pub fn new(minimum: u16) -> Result<Self, Error> {
-        if !(1..=2).contains(&minimum) {
-            return Err(Error::InvalidConfiguration);
-        }
+        // The minimum filters the advertised versions. An initial outbound
+        // ping uses it verbatim and can fail later at serialization time.
         Ok(Self {
             minimum,
             selected: None,
@@ -114,13 +113,17 @@ impl PingVersions {
                 }
             }
         }
+        let supported = crate::message::ping_versions(u64::from(self.minimum));
         if matches.len() != 1 {
-            return Ok(2);
+            // The native fallback is a remote offer of [2]. It still has
+            // to intersect the local offer.
+            return supported.last().copied().ok_or(Error::NoCommonPingVersion);
         }
         let Some(Value::List(versions)) = matches[0].get("vsns") else {
             return Err(Error::MalformedResponse);
         };
-        (self.minimum..=2)
+        supported
+            .into_iter()
             .rev()
             .find(|v| {
                 versions

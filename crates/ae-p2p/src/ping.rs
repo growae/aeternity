@@ -261,7 +261,9 @@ pub fn encode(
     capabilities: &[ChainPoi],
     config: Encoding,
 ) -> Result<Message, Error> {
-    if !(1..=2).contains(&config.version) || !(1..=2).contains(&config.minimum_version) {
+    // A response uses the incoming version even when the local configured
+    // minimum cannot be used as an initial outbound version.
+    if !(1..=2).contains(&config.version) {
         return Err(Error::Configuration);
     }
     if config.share == Unsigned::from(0) {
@@ -305,7 +307,8 @@ pub fn encode(
                 (
                     "vsns".into(),
                     Value::List(
-                        (config.minimum_version..=2)
+                        message::ping_versions(u64::from(config.minimum_version))
+                            .into_iter()
                             .map(|v| Value::Integer(u64::from(v).into()))
                             .collect(),
                     ),

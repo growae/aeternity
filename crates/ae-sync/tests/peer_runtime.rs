@@ -1482,6 +1482,170 @@ async fn v2_minimum_admits_and_serves_legacy_ping_then_advertises_only_v2() {
     within(task).await.unwrap();
 }
 
+async fn wait_for_ping_cleanup(app: &mut App) {
+    within(async {
+        while app.network.status().sockets != 0 || app.network.status().pings != 0 {
+            app.network.changed().await.unwrap();
+        }
+        while app.application.status().connections != 0 {
+            app.application.changed().await.unwrap();
+        }
+    })
+    .await;
+    assert!(app.network.status().ready && app.network.status().failure.is_none());
+    assert!(app.application.status().running);
+}
+
+#[tokio::test]
+async fn out_of_range_ping_minima_reply_before_version_selection_and_release_connections() {
+    for minimum in [0, 3] {
+        let node = Node::new();
+        let mut c = config();
+        c.transport.runtime.minimum_ping = minimum;
+        let mut app = start(&node, c, Default::default()).await;
+
+        // Hold the remote callback so the actual reply is observable even
+        // when the local peer advertises an empty set of supported versions.
+        let (_, identity) = identities();
+        let binding = node.db.view().unwrap().identity().clone();
+        let network = noise::Network::new(1, binding.genesis, &binding.network).unwrap();
+        let socket = within(TcpStream::connect(app.network.status().listening.unwrap()))
+            .await
+            .unwrap();
+        let (remote, _events, driver) = within(net::establish(
+            socket,
+            &identity,
+            &network,
+            noise::Role::Initiator(app.identity.public_key()),
+            net::Config {
+                defer_pings: true,
+                ..Default::default()
+            },
+        ))
+        .await
+        .unwrap();
+        let task = tokio::spawn(driver.run());
+        let check = |reply: &net::Received, version| {
+            let mut expected = alter(
+                &ping(&node, version, false),
+                &[("port", Value::Integer(3015.into()))],
+            );
+            if version == 2 && minimum > 2 {
+                let offer = Value::Record(std::collections::BTreeMap::from([
+                    ("protocol".into(), Value::Binary(b"ping".to_vec())),
+                    ("vsns".into(), Value::List(vec![])),
+                ]));
+                expected = alter(&expected, &[("versions", Value::List(vec![offer]))]);
+            }
+            assert_eq!(body(reply), &expected);
+            assert_eq!(
+                reply.message().fields()["object"],
+                Value::Binary(expected.encode(Default::default()).unwrap())
+            );
+        };
+        let legacy = response(&remote, &ping(&node, 1, true)).await;
+        check(&legacy, 1);
+        let status = observed(&mut app.events).await;
+        let peer::EventKind::Status { client, .. } = status.kind() else {
+            panic!()
+        };
+        assert_eq!(client.minimum_ping_version(), minimum);
+        assert_eq!(client.ping_version(), minimum);
+        assert_eq!(client.selected_ping_version(), None);
+        let (finished, probe) = remote
+            .finish_ping_with_probe(&legacy, &ping(&node, 2, true))
+            .unwrap();
+        within(finished).await.unwrap();
+        drop(legacy);
+        let net::Reply::Response(upgraded) = within(probe).await.unwrap() else {
+            panic!()
+        };
+        check(&upgraded, 2);
+        if minimum == 0 {
+            within(remote.finish_ping(&upgraded, None).unwrap())
+                .await
+                .unwrap();
+            let info = response(&remote, &message(Kind::GetNodeInfo, 1, &[])).await;
+            assert_eq!(body(&info).kind(), Kind::NodeInfo);
+            assert_eq!(client.selected_ping_version(), Some(2));
+            assert_eq!(client.ping_version(), 2);
+        } else {
+            assert_eq!(
+                within(client.monitor().wait()).await.reason,
+                net::Error::Request(ae_p2p::requests::Error::NoCommonPingVersion)
+            );
+            assert_eq!(client.selected_ping_version(), None);
+        }
+        remote.shutdown();
+        within(task).await.unwrap();
+        drop(upgraded);
+        drop(status);
+        wait_for_ping_cleanup(&mut app).await;
+        assert_eq!(app.application.status().counts.incoming_pings, 2);
+
+        let (fresh, _events, task) = within(connect(&node, &app)).await;
+        let info = response(&fresh, &message(Kind::GetNodeInfo, 1, &[])).await;
+        assert_eq!(body(&info).kind(), Kind::NodeInfo);
+        assert_eq!(node.db.view().unwrap().status().revision, 1);
+        stop(app).await;
+        within(task).await.unwrap();
+    }
+}
+
+#[tokio::test]
+async fn unsupported_initial_ping_retires_only_the_scheduled_connection_without_a_wire_request() {
+    for minimum in [0, 3] {
+        let node = Node::new();
+        let mut c = config();
+        c.transport.runtime.minimum_ping = minimum;
+        c.registry.policy.maximum_outbound = 1.into();
+        c.registry.policy.ping_interval = 60_000;
+        let mut app = start(&node, c, Default::default()).await;
+        let (_, remote) = identities();
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let destination = ae_p2p::discovery::Peer {
+            id: remote.public_key(),
+            address: Ipv4Addr::LOCALHOST,
+            source: Ipv4Addr::LOCALHOST,
+            host: b"127.0.0.1".to_vec(),
+            port: listener.local_addr().unwrap().port(),
+            trusted: false,
+        };
+        for command in [
+            Command::Add(destination),
+            Command::Connect(Some(remote.public_key())),
+        ] {
+            within(app.network.command(command).unwrap().wait())
+                .await
+                .unwrap();
+        }
+        let (socket, _) = within(listener.accept()).await.unwrap();
+        drop(listener);
+        let (_client, mut events, task) =
+            establish(&node, socket, &remote, noise::Role::Responder).await;
+        within(task).await.unwrap();
+        while let Some(event) = within(events.recv()).await {
+            assert!(!matches!(event, net::Event::Message(_)));
+        }
+        within(async {
+            while app.application.status().counts.failed_connections == 0 {
+                app.application.changed().await.unwrap();
+            }
+        })
+        .await;
+        wait_for_ping_cleanup(&mut app).await;
+        let status = app.application.status();
+        assert_eq!(
+            status.last_error,
+            Some(peer::Error::Ping(ping::Error::Configuration))
+        );
+        assert_eq!(status.counts.outgoing_pings, 0);
+        assert_eq!(app.network.status().counts.pings_completed, 0);
+        assert_eq!(node.db.view().unwrap().status().revision, 1);
+        stop(app).await;
+    }
+}
+
 #[tokio::test]
 async fn matching_top_schedules_real_pool_sync_and_emits_generation_intent_in_order() {
     let node = Node::new();

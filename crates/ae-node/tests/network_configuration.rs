@@ -63,6 +63,117 @@ fn network(value: Value) -> Result<Network, Error> {
     let ctx = context();
     Network::resolve(&config.resolve(&ctx).unwrap())
 }
+
+#[test]
+fn original_ping_minimum_preserves_integer_and_defers_wire_version_selection() {
+    use ae_node::configuration::Format;
+    use ae_p2p::{
+        message::{self, Kind, Message, Value as Field},
+        ping,
+        requests::{Error as RequestError, Requests},
+    };
+    use ae_types::Hash256;
+    use std::{collections::BTreeMap, time::Instant};
+
+    let rows: Vec<Value> =
+        serde_json::from_str(include_str!("fixtures/erlang_ping_minimum.json")).unwrap();
+    assert_eq!(rows.len(), 10);
+    let mut ctx = context();
+    ctx.set("aecore".into(), "minimum_ping_version".into(), json!(2))
+        .unwrap();
+    let mut best = Hash256::ZERO;
+    best.0[31] = 1;
+    let local = ping::Local {
+        genesis: Hash256::ZERO,
+        best,
+        height: 101,
+        difficulty: 1000.into(),
+        temporary: false,
+    };
+    for row in rows {
+        let raw = serde_json::to_vec(&row["config"]).unwrap();
+        let config = Configuration::parse(&raw, Format::Json).unwrap();
+        let policy = Network::resolve(&config.resolve(&ctx).unwrap()).unwrap();
+        assert_eq!(
+            policy.configured_minimum_ping(),
+            row["minimum"].as_number().unwrap()
+        );
+        let mut applied = ae_sync::runtime::connection::Config::default();
+        policy.apply(&mut applied);
+        let runtime = applied.network.transport.runtime;
+        runtime.validate().unwrap();
+        let minimum = runtime.minimum_ping;
+        assert_eq!(
+            json!(message::ping_versions(minimum.into())),
+            row["advertised"]
+        );
+        let encode = |version| {
+            ping::encode(
+                &local,
+                vec![],
+                &[],
+                ping::Encoding {
+                    version,
+                    minimum_version: minimum,
+                    port: 3015,
+                    share: 0.into(),
+                    limits: runtime.messages,
+                },
+            )
+        };
+        let bytes = |m: &Message| hex::encode(m.encode(runtime.messages).unwrap());
+        let mut initial = Requests::new(runtime.requests, minimum).unwrap();
+        match encode(initial.ping_version()) {
+            Ok(m) => assert_eq!(bytes(&m), row["first"].as_str().unwrap()),
+            Err(ping::Error::Configuration) => assert!(row["first"].is_null()),
+            Err(error) => panic!("unexpected ping error {error:?}"),
+        }
+        let v1 = encode(1).unwrap();
+        let v2 = encode(2).unwrap();
+        assert_eq!(bytes(&v1), row["v1"].as_str().unwrap());
+        assert_eq!(bytes(&v2), row["v2"].as_str().unwrap());
+        let incoming = initial.receive_ping(&v1, Instant::now());
+        assert_eq!(incoming.error, None);
+        assert_eq!(initial.selected_ping_version(), None);
+
+        // Missing and repeated ping entries use a remote offer of version 2.
+        let offers: [&[&[u64]]; 5] = [&[], &[&[1]], &[&[2]], &[&[1, 2]], &[&[1], &[2]]];
+        let selected = row["selected"].as_array().unwrap();
+        assert_eq!(offers.len(), selected.len());
+        for (offer, expected) in offers.into_iter().zip(selected) {
+            let mut fields = v2.fields().clone();
+            let versions = offer
+                .iter()
+                .map(|vs| {
+                    Field::Record(BTreeMap::from([
+                        ("protocol".into(), Field::Binary(b"ping".to_vec())),
+                        (
+                            "vsns".into(),
+                            Field::List(vs.iter().map(|&v| Field::Integer(v.into())).collect()),
+                        ),
+                    ]))
+                })
+                .collect();
+            fields.insert("versions".into(), Field::List(versions));
+            let remote = Message::new(Kind::Ping, 2, fields, runtime.messages).unwrap();
+            let mut owner = Requests::new(runtime.requests, minimum).unwrap();
+            let staged = owner.receive_ping_deferred(&remote, Instant::now());
+            assert_eq!(staged.error, None);
+            assert_eq!(owner.selected_ping_version(), None);
+            let result = owner.finish_ping(&staged.ping_deferred.unwrap()).unwrap();
+            assert_eq!(json!(owner.selected_ping_version()), *expected);
+            if expected.is_null() {
+                assert_eq!(result.error, Some(RequestError::NoCommonPingVersion));
+                assert!(owner.is_closed());
+            } else {
+                assert_eq!(result.error, None);
+                assert_eq!(json!(owner.ping_version()), *expected);
+                assert!(!owner.is_closed());
+            }
+        }
+    }
+}
+
 #[test]
 fn native_network_lookup_precedence_matches_all_schema_valid_cases() {
     let data: Value =
@@ -139,7 +250,6 @@ fn network_domain_errors_are_explicit_and_zero_listener_threshold_is_retained() 
     for (field, value) in [
         ("port", json!(-1)),
         ("external_port", json!(65536)),
-        ("minimum_ping_version", json!(3)),
         ("acceptors", json!(65537)),
     ] {
         assert!(

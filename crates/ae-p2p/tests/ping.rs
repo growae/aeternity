@@ -282,7 +282,7 @@ fn ping_encoding_limits_are_cumulative_and_configuration_is_checked() {
             sample(),
             &[],
             ping::Encoding {
-                minimum_version: 0,
+                version: 0,
                 ..encoding.clone()
             }
         ),

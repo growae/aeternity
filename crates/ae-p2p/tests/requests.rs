@@ -280,14 +280,7 @@ fn native_request_lifecycle_and_explicit_repairs() {
 fn native_version_advertisements_and_safe_empty_intersection() {
     for row in fixture()["versions"].as_array().unwrap() {
         let minimum = row["minimum"].as_u64().unwrap() as u16;
-        let mut versions = match PingVersions::new(minimum) {
-            Ok(v) => v,
-            Err(e) => {
-                assert_eq!(e, Error::InvalidConfiguration);
-                assert_eq!(row["selected"], "error");
-                continue;
-            }
-        };
+        let mut versions = PingVersions::new(minimum).unwrap();
         let message = ping(2, field(&row["advertised"]));
         let result = versions.observe(&message, true);
         if row["selected"] == "error" {

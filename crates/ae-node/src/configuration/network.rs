@@ -65,7 +65,7 @@ pub struct Network {
     peers: Peers,
     user_limits: ae_sync::analytics::NetworkLimits,
     ping: ping::Config,
-    minimum_ping: u16,
+    minimum_ping: serde_json::Number,
     share_node_info: bool,
     pool_sync_ms: u64,
     interval: interval::Policy,
@@ -286,12 +286,9 @@ impl Network {
             ..Default::default()
         };
         ping.validate().map_err(|_| Error::Range("ping"))?;
-        let minimum_ping = port(
-            &schema(r, &["sync", "minimum_ping_version"])?,
-            "minimum_ping_version",
-        )?;
-        ae_p2p::requests::PingVersions::new(minimum_ping)
-            .map_err(|_| Error::Range("minimum_ping_version"))?;
+        let Value::Number(minimum_ping) = schema(r, &["sync", "minimum_ping_version"])? else {
+            return Err(Error::Field("minimum_ping_version"));
+        };
         let share_node_info = flag(
             &schema(r, &["sync", "provide_node_info"])?,
             "provide_node_info",
@@ -342,8 +339,19 @@ impl Network {
     pub fn ping(&self) -> ping::Config {
         self.ping
     }
+    pub fn configured_minimum_ping(&self) -> &serde_json::Number {
+        &self.minimum_ping
+    }
+    // Preserve the full schema integer above. The connection needs only its
+    // ordering against 1 and 2 and whether it can itself be sent. Saturation
+    // keeps both out-of-range cases unsendable, without wrapping to 1 or 2.
     pub fn minimum_ping(&self) -> u16 {
-        self.minimum_ping
+        let value = self.minimum_ping.as_str();
+        if value.starts_with('-') {
+            0
+        } else {
+            value.parse().unwrap_or(u16::MAX)
+        }
     }
     pub fn share_node_info(&self) -> bool {
         self.share_node_info
@@ -365,7 +373,7 @@ impl Network {
         transport.first_ping_timeout = self.transport.first_ping_timeout;
         transport.runtime.handshake_timeout = self.transport.noise_handshake_timeout;
         transport.runtime.close_timeout = self.transport.close_timeout;
-        transport.runtime.minimum_ping = self.minimum_ping;
+        transport.runtime.minimum_ping = self.minimum_ping();
         let policy = &mut network.registry.policy;
         policy.ping_interval = self.peers.ping_interval;
         policy.unblock_interval = self.peers.unblock_interval.clone();

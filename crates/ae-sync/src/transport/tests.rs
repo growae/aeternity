@@ -153,6 +153,14 @@ fn configuration_and_advertised_ports_are_checked_without_truncation() {
         },
         ..Default::default()
     };
+    assert!(Sockets::new(identity(1), network(), settings).is_ok());
+    let settings = Settings {
+        runtime: net::Config {
+            commands: 0,
+            ..Default::default()
+        },
+        ..Default::default()
+    };
     assert!(matches!(
         Sockets::new(identity(1), network(), settings),
         Err(Error::Runtime(_))
