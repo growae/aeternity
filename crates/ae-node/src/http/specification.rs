@@ -12,6 +12,15 @@ const VERSION_BYTES: usize = 1024;
 const DOCUMENT_BYTES: usize = 2 << 20;
 const VERSION_TOKEN: &[u8] = b"\"__AETERNITY_BUILD_VERSION__\"";
 
+// Both REST handlers offer only application/json to Cowboy.
+pub(super) fn negotiate_json(headers: &Headers) -> Result<(), Response> {
+    match negotiation::accepts_json(headers.get("accept").map(String::as_str)) {
+        Ok(true) => Ok(()),
+        Ok(false) => Err(Response::empty(406)),
+        Err(()) => Err(Response::empty(400)),
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Error {
     Limit,
@@ -84,10 +93,8 @@ impl Snapshot {
             response.headers.insert("allow".into(), "GET".into());
             return response;
         }
-        match negotiation::accepts_json(headers.get("accept").map(String::as_str)) {
-            Ok(true) => (),
-            Ok(false) => return Response::empty(406),
-            Err(()) => return Response::empty(400),
+        if let Err(error) = negotiate_json(headers) {
+            return error;
         }
         // Cowboy selects the media type before resource preconditions, then
         // its terminal respond removes Content-Type when no body was set.

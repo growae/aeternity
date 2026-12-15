@@ -848,17 +848,142 @@ fn original_full_router_groups_match_every_implemented_route_without_exposing_ot
 }
 
 #[test]
-fn json_accept_uses_the_most_specific_range_and_bounded_quality() {
-    for (accept, expected) in [
-        ("*/*", true),
-        ("application/*;q=0.3", true),
-        ("application/json;q=0, */*;q=1", false),
-        ("application/*;q=0, application/json;q=0.001", true),
-        ("application/json;q=0.0000", false),
-        ("application/json;profile=unknown, text/*", false),
+fn ordinary_json_accept_matches_native_fixed_offer_for_all_http_targets() {
+    use crate::http::Target;
+    // aehttp_spec_handler and aehttp_api_handler both offer the same single
+    // application/json representation to Cowboy. Only reuse the Accept decision
+    // from the captured /api rows; a successful plan still has to dispatch.
+    let fixture: serde_json::Value = serde_json::from_str(include_str!(
+        "../../../tests/fixtures/erlang_http_specification.json"
+    ))
+    .unwrap();
+    let rows = fixture["wire"].as_array().unwrap();
+    for i in 0..19 {
+        let id = format!("accept_{i}");
+        let row = rows.iter().find(|r| r["id"] == id).unwrap();
+        let headers = row["input"]["headers"].as_array().unwrap();
+        assert_eq!(headers.len(), 1);
+        assert_eq!(headers[0][0], "accept");
+        let accept = headers[0][1].as_str().unwrap();
+        for (target, group, method, path) in [
+            (
+                Target::External,
+                "chain",
+                "GET",
+                "/v2/key-blocks/current/height",
+            ),
+            (
+                Target::External,
+                "chain",
+                "GET",
+                "/v3/key-blocks/current/height",
+            ),
+            (
+                Target::Internal,
+                "internal",
+                "POST",
+                "/v3/debug/transactions/dry-run",
+            ),
+            (
+                Target::Internal,
+                "internal",
+                "DELETE",
+                "/v3/node/operator/mempool/hash/id",
+            ),
+            (Target::Rosetta, "Block", "POST", "/block"),
+            (Target::RosettaOffline, "Block", "POST", "/block"),
+        ] {
+            let config = Config {
+                target,
+                groups: [group.into()].into(),
+                ..Default::default()
+            };
+            let mut request = Request {
+                method: method.into(),
+                path: path.into(),
+                query: String::new(),
+                headers: [("accept".into(), accept.into())].into(),
+            };
+            if method == "POST" {
+                request
+                    .headers
+                    .insert("content-type".into(), "application/json".into());
+            }
+            let result = plan(&request, &config);
+            let expected = &row["response"]["status"];
+            if expected == 200 {
+                assert!(result.is_ok(), "{target:?} {path} {id}");
+            } else {
+                let mut error = result.unwrap_err();
+                assert_eq!(expected, error.status, "{target:?} {path} {id}");
+                assert!(error.body.is_empty());
+                error.stamp(&config, &request.headers, Some(123));
+                assert_eq!(error.headers["x-ae-height"], "123");
+                assert!(!error.headers.contains_key("content-type"));
+            }
+        }
+    }
+}
+
+#[test]
+fn ordinary_json_accept_preserves_method_preflight_gate_and_validation_order() {
+    let config = Config {
+        target: crate::http::Target::Internal,
+        groups: ["internal".into()].into(),
+        ..Default::default()
+    };
+    for (method, enabled, accept, expected) in [
+        ("OPTIONS", false, "application/json;q=bad", 200),
+        ("GET", false, "application/json;q=bad", 405),
+        ("POST", false, "application/json;q=bad", 403),
+        ("POST", true, "application/json;q=bad", 400),
+        ("POST", true, "application/json;q=0.0000", 400),
+        (
+            "POST",
+            true,
+            "application/json;profile=unknown, text/*",
+            406,
+        ),
+        ("POST", true, "application/json;q=0, */*;q=1", 415),
+        ("POST", true, "application/*;q=0.3", 415),
+        (
+            "POST",
+            true,
+            "application/*;q=0, application/json;q=0.001",
+            415,
+        ),
     ] {
+        let request = Request {
+            method: method.into(),
+            path: "/v3/debug/transactions/dry-run".into(),
+            query: String::new(),
+            headers: [("accept".into(), accept.into())].into(),
+        };
+        let response = plan_checked(&request, &config, || {
+            assert_eq!(method, "POST");
+            if enabled {
+                Ok(())
+            } else {
+                Err(Response::empty(403))
+            }
+        })
+        .unwrap_err();
+        assert_eq!(response.status, expected, "{method} {enabled} {accept}");
+    }
+    let config = Config::default();
+    for (accept, expected) in [
+        ("application/json, text/plain;q=bad", 400),
+        ("text/plain", 406),
+        ("*/*;q=0", 500),
+    ] {
+        let request = Request {
+            method: "GET".into(),
+            path: "/v3/key-blocks/current/height".into(),
+            query: "int-as-string=invalid".into(),
+            headers: [("accept".into(), accept.into())].into(),
+        };
         assert_eq!(
-            accepts_json(&Headers::from([("accept".into(), accept.into())])),
+            plan(&request, &config).unwrap_err().status,
             expected,
             "{accept}"
         );

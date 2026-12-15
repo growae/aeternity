@@ -231,65 +231,6 @@ pub(super) fn query_value(query: &str, name: &[u8]) -> Result<Option<Option<Vec<
     }
     Ok(selected)
 }
-fn accepts_json(headers: &Headers) -> bool {
-    let Some(value) = headers.get("accept") else {
-        return true;
-    };
-    let mut selected: Option<(u8, u16)> = None;
-    for part in value.split(',') {
-        let mut fields = part.trim().split(';');
-        let media = fields.next().unwrap_or_default().trim();
-        let specificity = if media.eq_ignore_ascii_case("application/json") {
-            2
-        } else if media.eq_ignore_ascii_case("application/*") {
-            1
-        } else if media == "*/*" {
-            0
-        } else {
-            continue;
-        };
-        let mut weight = 1000;
-        let mut matched = true;
-        let mut weighted = false;
-        for field in fields {
-            let Some((key, value)) = field.trim().split_once('=') else {
-                matched = false;
-                break;
-            };
-            if key.eq_ignore_ascii_case("q") {
-                weighted = true;
-                weight = quality(value).unwrap_or(0);
-            } else if !weighted {
-                matched = false;
-            }
-        }
-        if matched
-            && selected.is_none_or(|(s, w)| specificity > s || (specificity == s && weight > w))
-        {
-            selected = Some((specificity, weight));
-        }
-    }
-    selected.is_some_and(|(_, weight)| weight > 0)
-}
-fn quality(value: &str) -> Option<u16> {
-    let (integer, decimal) = value.trim().split_once('.').unwrap_or((value.trim(), ""));
-    if decimal.len() > 3 || !decimal.bytes().all(|b| b.is_ascii_digit()) {
-        return None;
-    }
-    match integer {
-        "1" if decimal.bytes().all(|b| b == b'0') => Some(1000),
-        "0" => {
-            let mut weight = 0;
-            let mut place = 100;
-            for b in decimal.bytes() {
-                weight += u16::from(b - b'0') * place;
-                place /= 10;
-            }
-            Some(weight)
-        }
-        _ => None,
-    }
-}
 async fn selected(
     parent: &runtime::Handle,
     config: &Config,
@@ -415,10 +356,7 @@ fn negotiate(
     {
         authorize_internal()?;
     }
-    if !accepts_json(&request.headers) {
-        return Err(Response::empty(406));
-    }
-    Ok(())
+    super::specification::negotiate_json(&request.headers)
 }
 fn validate_plan(
     request: &Request,
