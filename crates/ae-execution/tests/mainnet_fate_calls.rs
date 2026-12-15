@@ -11,7 +11,7 @@ use ae_protocol::NetworkProfile;
 use ae_state::{
     Trees,
     accounts::{Account, Accounts},
-    calls::{Calls, ReturnType},
+    calls::Calls,
     contracts::Contracts,
 };
 use ae_trie::{Nibbles, NodeReader, Trie, Value};
@@ -184,85 +184,17 @@ fn execute(row: &J, profile: &J, t: &mut Trees, step: &J) {
         api::decode_as(ApiType::TxHash, step["public_hash"].as_str().unwrap()).unwrap()
     );
     let receipt = transactions::execute_signed(&signed, t, &context, &config).unwrap();
-    assert_eq!(receipt.gas, number(&step["used_gas"]));
+    check_receipt(&receipt, step);
     assert_eq!(
         snapshot(t),
         sorted_snapshot(&step["after_state"]),
         "protocol {}",
         row["protocol"]
     );
-    if step["call"].is_null() {
-        assert!(receipt.call.is_none());
-        return;
-    }
-    let call = receipt.call.unwrap();
-    let public = &step["call"]["public"];
-    assert_eq!(
-        hex::encode(call.serialize().unwrap()),
-        step["call"]["encoded"]
-    );
-    assert_eq!(hex::encode(call.id), step["call"]["id"]);
-    assert_eq!(
-        call.caller.value.as_slice(),
-        api::decode_as(
-            ApiType::AccountPubkey,
-            public["caller_id"].as_str().unwrap()
-        )
-        .unwrap()
-    );
-    assert_eq!(
-        call.contract.as_slice(),
-        api::decode_as(
-            ApiType::ContractPubkey,
-            public["contract_id"].as_str().unwrap()
-        )
-        .unwrap()
-    );
-    assert_eq!(call.gas_used, number(&public["gas_used"]));
-    assert_eq!(call.gas_price, number(&public["gas_price"]));
-    assert_eq!(call.nonce, number(&public["caller_nonce"]));
-    assert_eq!(call.height, number(&public["height"]));
-    assert_eq!(call.return_type, ReturnType::Ok);
-    assert_eq!(public["return_type"], "ok");
-    assert_eq!(
-        call.return_value,
-        api::decode_as(
-            ApiType::ContractBytearray,
-            public["return_value"].as_str().unwrap()
-        )
-        .unwrap()
-    );
-    let logs = public["log"].as_array().unwrap();
-    assert_eq!(call.log.len(), logs.len());
-    for (actual, expected) in call.log.iter().zip(logs) {
-        assert_eq!(
-            actual.address,
-            api::decode_as(
-                ApiType::ContractPubkey,
-                expected["address"].as_str().unwrap()
-            )
-            .unwrap()
-        );
-        assert_eq!(
-            actual.data,
-            api::decode_as(
-                ApiType::ContractBytearray,
-                expected["data"].as_str().unwrap()
-            )
-            .unwrap()
-        );
-        let topics = expected["topics"].as_array().unwrap();
-        assert_eq!(actual.topics.len(), topics.len());
-        for (actual, expected) in actual.topics.iter().zip(topics) {
-            let number = number(expected);
-            let raw = number.as_bytes();
-            assert!(raw.len() <= 32);
-            let mut word = [0; 32];
-            word[32 - raw.len()..].copy_from_slice(raw);
-            assert_eq!(actual, &word);
-        }
-    }
 }
+#[path = "support/historical_receipt.rs"]
+mod historical_receipt;
+use historical_receipt::check_receipt;
 fn public_accounts(rows: &J, t: &Trees) {
     for expected in rows.as_array().unwrap() {
         let key = AccountPublicKey(

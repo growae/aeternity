@@ -8,13 +8,7 @@ use ae_execution::{
     transactions,
 };
 use ae_protocol::NetworkProfile;
-use ae_state::{
-    Trees,
-    accounts::Accounts,
-    calls::{Calls, ReturnType},
-    contracts::Contracts,
-    names::Commitment,
-};
+use ae_state::{Trees, accounts::Accounts, calls::Calls, contracts::Contracts, names::Commitment};
 use ae_trie::{Nibbles, NodeReader, Trie, Value};
 use ae_tx::{NameOperation, SignedTransaction, Transaction, TransactionLeaf};
 use ae_types::{AccountPublicKey, Unsigned};
@@ -206,51 +200,11 @@ fn execute(row: &J, profile: &J, t: &mut Trees, step: &J) {
     );
     check_receipt(&receipt, step);
 }
-fn check_receipt(receipt: &transactions::Receipt, step: &J) {
-    assert_eq!(receipt.gas, number(&step["used_gas"]));
-    if step["call"].is_null() {
-        assert!(receipt.call.is_none());
-        return;
-    }
-    let call = receipt.call.as_ref().unwrap();
-    let public = &step["call"]["public"];
-    assert_eq!(
-        hex::encode(call.serialize().unwrap()),
-        step["call"]["encoded"]
-    );
-    assert_eq!(hex::encode(call.id), step["call"]["id"]);
-    assert_eq!(
-        call.caller.value.as_slice(),
-        api::decode_as(
-            ApiType::AccountPubkey,
-            public["caller_id"].as_str().unwrap()
-        )
-        .unwrap()
-    );
-    assert_eq!(
-        call.contract.as_slice(),
-        api::decode_as(
-            ApiType::ContractPubkey,
-            public["contract_id"].as_str().unwrap()
-        )
-        .unwrap()
-    );
-    assert_eq!(call.gas_used, number(&public["gas_used"]));
-    assert_eq!(call.gas_price, number(&public["gas_price"]));
-    assert_eq!(call.nonce, number(&public["caller_nonce"]));
-    assert_eq!(call.height, number(&public["height"]));
-    assert_eq!(call.return_type, ReturnType::Ok);
-    assert_eq!(public["return_type"], "ok");
-    assert_eq!(
-        call.return_value,
-        api::decode_as(
-            ApiType::ContractBytearray,
-            public["return_value"].as_str().unwrap()
-        )
-        .unwrap()
-    );
-    assert!(call.log.is_empty() && public["log"].as_array().unwrap().is_empty());
-}
+#[path = "support/historical_receipt.rs"]
+mod historical_receipt;
+use historical_receipt::check_receipt;
+#[path = "support/lima_generation.rs"]
+mod lima_generation;
 fn public_accounts(row: &J, t: &Trees) {
     for expected in row["public_accounts_after"].as_array().unwrap() {
         let key = AccountPublicKey(
