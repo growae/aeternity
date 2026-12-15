@@ -136,3 +136,101 @@ async fn development_reload_bootstrap_waits_for_commit_and_failed_candidate_emit
         }
     }
 }
+
+// A full file reload stages a new configuration. The prior cache contains
+// both explicit and suggested values and must not become the new input.
+#[tokio::test]
+async fn strict_top_reload_overrides_then_restores_the_development_default() {
+    const FIELD: &str = "strictly_follow_top";
+    const PATH: [&str; 2] = ["mining", FIELD];
+
+    async fn check_live(running: &ae_node::application::Running, expected: bool) {
+        let handle = running.handle();
+        let root = handle.pow().unwrap();
+        until(&handle, || {
+            assert!(root.status().failure.is_none());
+            let Some(generation) = root.production().and_then(|p| p.current()) else {
+                return false;
+            };
+            let status = generation.producer.status();
+            if !status.activated
+                || status.controls_pending != 0
+                || status.request_revision != status.applied_revision
+                || status.promotion_pending
+                || status.generator_pending
+            {
+                return false;
+            }
+            assert_eq!(status.requested_options.strictly_follow_top, Some(expected));
+            assert_eq!(status.options.strictly_follow_top, Some(expected));
+            true
+        })
+        .await;
+        let snapshot = running.storage().configuration().snapshot().unwrap();
+        assert!(!snapshot.transitioning);
+        assert_eq!(snapshot.configuration.get(&PATH), Some(&json!(expected)));
+    }
+
+    let lab = Lab::new("on_demand", false);
+    let mut user = lab.config();
+    assert!(user["mining"].get(FIELD).is_none());
+    let mut plan = stage(&lab).unwrap();
+    assert_eq!(
+        plan.configuration().resolved().get(&PATH).unwrap(),
+        Some(&json!(true))
+    );
+    let mut running = plan.clone().open().unwrap().launch().unwrap();
+    running.start_http().await.unwrap();
+    let handle = running.handle();
+    let emitter = handle.development_emitter().unwrap();
+    until(&handle, || emitter.status().completed_commands == 1).await;
+    drop(emitter);
+    drop(handle);
+    check_live(&running, true).await;
+    let storage = running.storage().clone();
+    let cache = storage.configuration();
+
+    for (before, expected) in [(true, false), (false, true)] {
+        if expected {
+            assert_eq!(
+                user["mining"].as_object_mut().unwrap().remove(FIELD),
+                Some(json!(false))
+            );
+        } else {
+            user["mining"][FIELD] = json!(false);
+        }
+        lab.write("node.json", &user);
+        let mut transition = cache.begin_transition().unwrap();
+        let candidate = stage(&lab).unwrap();
+        assert_eq!(lab.config(), user);
+        assert_eq!(
+            candidate.configuration().resolved().get(&PATH).unwrap(),
+            Some(&json!(expected))
+        );
+        assert_eq!(
+            plan.configuration().resolved().get(&PATH).unwrap(),
+            Some(&json!(before))
+        );
+        let bound = candidate
+            .clone()
+            .bind_reload(&storage, &transition)
+            .unwrap();
+        stop(running).await;
+        running = bound.activate().unwrap().launch().unwrap();
+        running.start_http().await.unwrap();
+        let retained = cache.snapshot().unwrap();
+        assert!(retained.transitioning);
+        assert_eq!(retained.configuration.get(&PATH), Some(&json!(before)));
+        running
+            .apply_reload(&plan, &candidate, &mut transition)
+            .await
+            .unwrap();
+        transition.commit().unwrap();
+        let published = cache.snapshot().unwrap();
+        assert_eq!(published.revision, retained.revision + 1);
+        assert_eq!(published.configuration.get(&PATH), Some(&json!(expected)));
+        check_live(&running, expected).await;
+        plan = candidate;
+    }
+    stop(running).await;
+}
