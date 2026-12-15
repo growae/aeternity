@@ -212,3 +212,133 @@ async fn rejected_or_abandoned_history_preparation_has_no_side_effects() {
     );
     assert!(receiver.0.try_recv().is_err());
 }
+
+#[tokio::test]
+async fn peer_loss_preserves_original_policy_callback_history_and_formatter_results() {
+    use ae_channels::{
+        lifecycle::{Disconnect, disconnected},
+        noise::Role,
+    };
+    use serde_json::{Value, json};
+    let rows: Value = serde_json::from_str(include_str!(
+        "../../../../tests/fixtures/erlang_channel_peer_loss.json"
+    ))
+    .unwrap();
+    let rows = rows.as_array().unwrap();
+    assert_eq!(rows.len(), 32);
+    let deadline = Instant::now() + std::time::Duration::from_secs(5);
+    for row in rows {
+        let role = match row["role"].as_str().unwrap() {
+            "initiator" => Role::Initiator,
+            "responder" => Role::Responder,
+            _ => unreachable!(),
+        };
+        let action = disconnected(
+            row["state"] == "channel_closing",
+            role,
+            row["keep"].as_bool().unwrap(),
+            row["may"].as_bool().unwrap(),
+        );
+        assert_eq!(
+            row["action"],
+            match action {
+                Disconnect::Stop => "stop",
+                Disconnect::Keep => "keep",
+                Disconnect::Reestablish => "reestablish",
+            }
+        );
+        let (mut session, mut receiver) = Session::new(Policy::default(), None).unwrap();
+        session.set_channel([42; 32]).unwrap();
+        session
+            .report("info", Payload::Info("open".into()), None, deadline)
+            .await
+            .unwrap();
+        receiver.recv(deadline).await.unwrap();
+        let info = row["info"].as_bool().unwrap();
+        session.policy.flags.set("info", info).unwrap();
+        session.observe_peer_down(action);
+        if action == Disconnect::Reestablish {
+            assert_eq!(
+                session
+                    .report(
+                        "info",
+                        Payload::Info("peer_disconnected".into()),
+                        None,
+                        deadline
+                    )
+                    .await
+                    .unwrap(),
+                info
+            );
+            if info {
+                assert_eq!(
+                    receiver.recv(deadline).await.unwrap().message.info,
+                    Payload::Info("peer_disconnected".into())
+                );
+            }
+        }
+        let history = session.history(10, None, None);
+        let entries = history
+            .iter()
+            .map(|h| [h.entry.operation.as_str(), h.entry.tag.as_str()])
+            .collect::<Vec<_>>();
+        assert_eq!(json!(entries), row["entries"]);
+        if action == Disconnect::Stop {
+            assert_eq!(
+                history[0].entry.value.as_ref(),
+                &HistoryValue::Event(Event::CloseAtom("disconnect".into()))
+            );
+            assert_eq!(
+                history[1].entry.value.as_ref(),
+                &HistoryValue::Event(Event::PeerDisconnected)
+            );
+            continue;
+        }
+        // Request ids receive the default "ok" when the native formatter
+        // cannot match the disconnect atom and the handler returns no_reply.
+        let frames = row["frames"].as_array().unwrap();
+        assert_eq!(frames.len(), 6);
+        for (params, expected) in [
+            json!({}),
+            json!({"n":1}),
+            json!({"n":2}),
+            json!({"type":["rpt"]}),
+            json!({"type":["rcv"]}),
+            json!({"tag":["info"]}),
+        ]
+        .iter()
+        .zip(frames)
+        {
+            let snapshot = session
+                .history_snapshot(&Query::from_params(params).unwrap())
+                .unwrap();
+            if expected == "ok" {
+                assert!(matches!(snapshot.json(4096), Err(FormatError::NativeCase)));
+            } else {
+                let mut rendered: Vec<Value> =
+                    serde_json::from_slice(&snapshot.json(4096).unwrap()).unwrap();
+                for item in &mut rendered {
+                    assert!(item.as_object_mut().unwrap().remove("time").is_some());
+                }
+                assert_eq!(&Value::Array(rendered), expected);
+            }
+        }
+    }
+}
+
+#[test]
+fn terminal_peer_loss_does_not_publish_only_half_of_the_transition() {
+    let (mut session, _receiver) = Session::new(Policy::default(), None).unwrap();
+    let previous = Logged {
+        entry: Entry {
+            operation: "evt".into(),
+            tag: "close".into(),
+            timestamp: (1, 0, 0),
+            value: Arc::new(HistoryValue::Event(Event::CloseAtom("earlier".into()))),
+        },
+        bytes: BYTES - 256,
+    };
+    session.log.add(previous.clone());
+    session.observe_peer_down(ae_channels::lifecycle::Disconnect::Stop);
+    assert_eq!(session.history(10, None, None), vec![&previous]);
+}

@@ -1098,7 +1098,11 @@ impl Driver {
                         Ok(event)=>Input::Event(event),
                         Err(e) if polling_timeout(&e)=>continue,
                         Err(round::Error::Funding(e)) if matches!(e.as_ref(),funding::Error::Closed)=>{
+                            // This cast rearms the native event timer even when the
+                            // closing owner keeps the same state.
+                            self.clock.on_event();
                             let action = self.session.peer_disconnected(self.keep_running);
+                            self.session.reports().observe_peer_down(action);
                             if action == ae_channels::lifecycle::Disconnect::Keep { continue; }
                             if action == ae_channels::lifecycle::Disconnect::Reestablish {
                                 self.session.disconnected_recovery().map_err(|e|Error::Round(Box::new(e)))?;

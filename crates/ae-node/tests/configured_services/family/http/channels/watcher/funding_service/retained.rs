@@ -162,6 +162,45 @@ pub(super) async fn run(
     }
     a.shutdown().await;
     disconnected(&b.handle).await;
+    {
+        use ae_node::channels::client::{Event, HistoryFormatError, HistoryQuery, HistoryValue};
+        let query = HistoryQuery::new(2, None, None).unwrap();
+        let service::Reply::History(recent) = b
+            .handle
+            .history(query, deadline())
+            .unwrap()
+            .wait(deadline())
+            .await
+            .unwrap()
+        else {
+            panic!("retained responder history")
+        };
+        let index = usize::from(!matches!(case, Case::Closing));
+        if index == 1 {
+            let report = &recent.entries()[0].entry;
+            assert_eq!(
+                (report.operation.as_str(), report.tag.as_str()),
+                ("rpt", "info")
+            );
+            let HistoryValue::Report(message) = report.value.as_ref() else {
+                panic!("missing peer report")
+            };
+            assert_eq!(message.info, Payload::Info("peer_disconnected".into()));
+        }
+        let loss = &recent.entries()[index].entry;
+        assert_eq!(
+            (loss.operation.as_str(), loss.tag.as_str()),
+            ("rcv", "disconnect")
+        );
+        assert_eq!(
+            loss.value.as_ref(),
+            &HistoryValue::Event(Event::PeerDisconnected)
+        );
+        assert!(matches!(
+            recent.json(4096),
+            Err(HistoryFormatError::NativeCase)
+        ));
+    }
     if !matches!(case, Case::Closing | Case::Slow | Case::InvalidSlow) {
         info(&mut bc, "peer_disconnected").await;
     }

@@ -312,6 +312,39 @@ async fn ga_cached_initiator_reestablishes_with_retained_responder_and_continues
             });
             assert!(matches!(responder.status(), registry::Status::Running));
             assert_eq!(responder.handle().phase(), service::Phase::Updates);
+            // The peer-loss cast is an atom in the native receive log. History
+            // queries that select it return the id-bearing fallback. Filtering
+            // to the newest info report still returns the actual report.
+            let fixture: J = serde_json::from_str(include_str!(concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/tests/fixtures/erlang_channel_peer_loss.json"
+            )))
+            .unwrap();
+            let expected = &fixture
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|row| row["action"] == "reestablish" && row["info"] == true)
+                .unwrap()["frames"];
+            for (params, frame) in [
+                (json!({"n": 1}), 1usize),
+                (json!({"n": 2}), 2),
+                (json!({"type": ["rcv"]}), 4),
+                (json!({"n": 1, "type": ["rpt"], "tag": ["info"]}), 1),
+            ] {
+                let mut reply = trace
+                    .phase(
+                        "retained responder disconnect history",
+                        request(&mut world.world.b, "channels.history.fetch", params),
+                    )
+                    .await;
+                if let Some(rows) = reply["result"].as_array_mut() {
+                    for entry in rows {
+                        assert!(entry.as_object_mut().unwrap().remove("time").is_some());
+                    }
+                }
+                assert_eq!(reply["result"], expected[frame], "{reply}");
+            }
             // This same live client/actor can still read its exact retained state
             // while only the initiator has retired to the channel cache.
             assert_eq!(

@@ -20,6 +20,7 @@ pub enum Case {
     Shutdown,
     ClientLoss,
     ClientLossOpen,
+    PeerLossOpen,
     ClientLossParked,
     StopRecovery,
     Duplicate,
@@ -50,6 +51,10 @@ async fn restarted_waiting_responder_preserves_native_fatal_client_loss() {
 #[tokio::test]
 async fn restarted_open_channel_preserves_native_fatal_client_loss() {
     test(Case::ClientLossOpen).await
+}
+#[tokio::test]
+async fn restarted_open_responder_honors_peer_loss_even_when_keep_running() {
+    test(Case::PeerLossOpen).await
 }
 #[tokio::test]
 async fn restarted_open_channel_detects_client_loss_while_parked_on_resume() {
@@ -331,6 +336,9 @@ pub(super) async fn run(
         .restore_channel_session(ids[1], old.clone(), deadline())
         .await
         .unwrap();
+    if matches!(case, Case::PeerLossOpen) {
+        assert_eq!(b.reports.policy().keep_running, Some(true));
+    }
     if let Case::Prepeer(connected) = case {
         prepeer::run(connected, handle, binding, (a, b, ac, bc)).await;
         return;
@@ -625,7 +633,28 @@ pub(super) async fn run(
             .id,
         bh.id()
     );
-    if matches!(case, Case::ClientLossOpen | Case::ClientLossParked) {
+    if matches!(case, Case::PeerLossOpen) {
+        // A restored open channel has not completed a fresh funding
+        // signature. The native client_may_disconnect flag remains false.
+        let raw = state.latest_signed().unwrap().1.encode();
+        reports(&mut bc, &raw).await;
+        ah.stop();
+        terminal(&mut ar).await;
+        terminal(&mut br).await;
+        let Status::Failed(error) = br.status() else {
+            panic!("restarted responder survived peer loss")
+        };
+        assert!(matches!(
+            error.as_ref(),
+            service::Error::Updates(updates::Error::PeerClosed)
+        ));
+        assert_eq!(
+            bc.recv(deadline()).await.unwrap().message.info,
+            Payload::Died(ae_node::channels::client::ExitReason::Atom(
+                "disconnect".into()
+            ))
+        );
+    } else if matches!(case, Case::ClientLossOpen | Case::ClientLossParked) {
         let parked = matches!(case, Case::ClientLossParked);
         if parked {
             park(&au, &mut ar).await;
@@ -653,8 +682,10 @@ pub(super) async fn run(
         ah.stop();
         terminal(&mut ar).await;
     }
-    br.stop();
-    terminal(&mut br).await;
+    if !matches!(case, Case::PeerLossOpen) {
+        br.stop();
+        terminal(&mut br).await;
+    }
     assert!(
         handle
             .channel_by_role(binding.channel, ae_channels::noise::Role::Responder)

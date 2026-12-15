@@ -484,7 +484,14 @@ fn timestamp((mega, seconds, micros): (u64, u32, u32)) -> Result<String, FormatE
 }
 pub(super) fn entry(logged: &Logged, work: &mut usize) -> Result<Option<Value>, FormatError> {
     let (kind, info) = match (logged.entry.operation.as_str(), logged.entry.value.as_ref()) {
-        ("rcv", HistoryValue::ClientReconnect(_) | HistoryValue::SnapshotSolo) => {
+        // A received disconnect is an atom, not a map. If selected,
+        // fold_history fails just as it does for the other opaque rcv terms.
+        (
+            "rcv",
+            HistoryValue::ClientReconnect(_)
+            | HistoryValue::SnapshotSolo
+            | HistoryValue::Event(Event::PeerDisconnected),
+        ) => {
             return Err(FormatError::NativeCase);
         }
         ("rpt", HistoryValue::Report(message)) => ("report", report(message, work)?),

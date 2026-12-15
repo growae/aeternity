@@ -321,6 +321,37 @@ impl Session {
             self.disconnect();
         }
     }
+    fn prepare_peer_down(&self) -> Result<Prepared, Error> {
+        self.prepare_history(
+            "rcv",
+            "disconnect",
+            HistoryValue::Event(Event::PeerDisconnected),
+            256,
+        )
+    }
+    pub(in crate::channels) fn observe_peer_down(
+        &mut self,
+        action: ae_channels::lifecycle::Disconnect,
+    ) {
+        // aesc_fsm records the cast before reporting peer_disconnected. Only
+        // the terminal path appends evt/close. Loss is irreversible even if a
+        // full log cannot retain the entire transition.
+        let mut prepared = self.prepare_peer_down();
+        if action == ae_channels::lifecycle::Disconnect::Stop {
+            prepared = prepared.and_then(|down| {
+                self.prepare_history_after(
+                    Some(down),
+                    "evt",
+                    "close",
+                    HistoryValue::Event(Event::CloseAtom("disconnect".into())),
+                    320,
+                )
+            });
+        }
+        if let Ok(log) = prepared {
+            self.commit_history(log);
+        }
+    }
     pub(in crate::channels) fn log_opening_stop(
         &mut self,
         state: ae_channels::opening::events::State,
@@ -331,12 +362,7 @@ impl Session {
             return Ok(());
         }
         let previous = if reason == ae_channels::opening::events::Stop::PeerDisconnected {
-            Some(self.prepare_history(
-                "rcv",
-                "disconnect",
-                HistoryValue::Event(Event::PeerDisconnected),
-                256,
-            )?)
+            Some(self.prepare_peer_down()?)
         } else {
             None
         };

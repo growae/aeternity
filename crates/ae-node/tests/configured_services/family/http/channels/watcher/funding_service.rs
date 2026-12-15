@@ -523,6 +523,7 @@ async fn run(case: Case) {
         case,
         Case::Leave(leave::Case::KeepResponder | leave::Case::Pair(false))
             | Case::RetirementOverlap(false)
+            | Case::Reconnect(reconnect::Case::Owned(reconnect::owned::Case::PeerLossOpen))
             | Case::Retained(
                 retained::Case::Pair
                     | retained::Case::Slow

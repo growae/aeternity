@@ -330,7 +330,7 @@ impl Session {
             self.channel_closing,
             self.role(),
             keep_running,
-            true,
+            self.client_may_disconnect(),
         );
         if result != ae_channels::lifecycle::Disconnect::Stop {
             self.peer_disconnected = true;
