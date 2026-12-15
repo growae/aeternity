@@ -10,6 +10,81 @@ fn token(n: u8) -> cache::Token {
     cache::Token::from_bytes(bytes)
 }
 #[tokio::test]
+async fn monitored_client_loss_counts_before_history_render_and_tracks_each_attachment() {
+    for phase in ["open", "channel_closing"] {
+        let (mut session, receiver) = Session::new(Policy::default(), Some(token(7))).unwrap();
+        let first = receiver.id();
+        session.set_channel([42; 32]).unwrap();
+        session
+            .report("info", Payload::Info("open".into()), None, deadline())
+            .await
+            .unwrap();
+        drop(receiver);
+        tokio::time::timeout_at(deadline(), session.monitor().closed())
+            .await
+            .unwrap();
+        session.observe_client_down(true);
+        // A subsequent dispatcher can observe the same closed transport.
+        session.observe_client_down(true);
+        assert_eq!(session.client_id(), None);
+        assert_eq!(session.history(10, None, None).len(), 2);
+        // The original window selects and counts entries before the JSON-RPC
+        // formatter discards the opaque monitor notification.
+        for (params, visible) in [
+            (json!({"n":1}), false),
+            (json!({"n":2}), true),
+            (json!({"n":1,"type":["rpt"]}), true),
+            (json!({"n":1,"tag":["error"]}), false),
+        ] {
+            let query = HistoryQuery::from_params(&params).unwrap();
+            let snapshot = session.history_snapshot(&query).unwrap();
+            let mut rendered: Value =
+                serde_json::from_slice(&snapshot.json(4096).unwrap()).unwrap();
+            if visible {
+                assert!(
+                    rendered[0]
+                        .as_object_mut()
+                        .unwrap()
+                        .remove("time")
+                        .is_some()
+                );
+                assert_eq!(
+                    rendered,
+                    json!([{"info":{"event":"ba_b3BlbqPd6OU="},"tag":"info","type":"report"}])
+                );
+            } else {
+                assert_eq!(rendered, json!([]));
+                let [down] = snapshot.entries() else {
+                    panic!("one client DOWN")
+                };
+                assert_eq!(down.entry.operation, "disconnect");
+                assert_eq!(down.entry.tag, "error");
+            }
+        }
+        let (attachment, mut next) = Attachment::new().unwrap();
+        let second = next.id();
+        session
+            .reattach(phase, None, attachment, token(7), deadline())
+            .await
+            .unwrap();
+        assert!(matches!(
+            next.recv(deadline()).await.unwrap().message.info,
+            Payload::FsmUp(_)
+        ));
+        drop(next);
+        session.observe_client_down(true);
+        let losses = session.history(10, Some(&["disconnect".into()]), None);
+        assert_eq!(losses.len(), 2);
+        for (entry, id) in losses.iter().zip([second, first]) {
+            assert_eq!(
+                entry.entry.value.as_ref(),
+                &HistoryValue::Event(Event::ClientDisconnected(id))
+            );
+        }
+    }
+}
+
+#[tokio::test]
 async fn native_reattachment_authentication_precedence_reports_and_history_match_all_phases() {
     let rows: Vec<Value> = serde_json::from_str(include_str!(
         "../../../../tests/fixtures/erlang_channel_client_reattach.json"

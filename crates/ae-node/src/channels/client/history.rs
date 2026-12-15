@@ -19,6 +19,7 @@ pub enum Event {
     CloseAtom(String),
     CloseTimeout(String),
     PeerDisconnected,
+    ClientDisconnected(ClientId),
 }
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PeerMessage {
@@ -285,11 +286,50 @@ impl Session {
         self.commit_history(prepared);
         Ok(())
     }
+    // aesc_fsm:handle_info records the monitored client DOWN before either
+    // clearing the client or calling close(client_disconnected, ...). The
+    // local identity stands in for the monitor's PID, never a peer message.
+    pub(in crate::channels) fn observe_client_down(&mut self, may_disconnect: bool) {
+        // A funding handoff can deliver an already detached session. Check
+        // logical ownership, since the receiver itself has usually closed.
+        if !self.connected {
+            return;
+        }
+        let mut prepared = self.prepare_history(
+            "disconnect",
+            "error",
+            HistoryValue::Event(Event::ClientDisconnected(self.client_id)),
+            256,
+        );
+        if !may_disconnect {
+            prepared = prepared.and_then(|down| {
+                self.prepare_history_after(
+                    Some(down),
+                    "evt",
+                    "close",
+                    HistoryValue::Event(Event::CloseAtom("client_disconnected".into())),
+                    320,
+                )
+            });
+        }
+        // Monitor loss is irreversible. If the bounded log cannot retain the
+        // whole transition, keep its old contents and honor the same policy.
+        if let Ok(log) = prepared {
+            self.commit_history(log);
+        }
+        if may_disconnect {
+            self.disconnect();
+        }
+    }
     pub(in crate::channels) fn log_opening_stop(
         &mut self,
         state: ae_channels::opening::events::State,
         reason: ae_channels::opening::events::Stop,
     ) -> Result<(), Error> {
+        if reason == ae_channels::opening::events::Stop::ClientDisconnected {
+            self.observe_client_down(false);
+            return Ok(());
+        }
         let previous = if reason == ae_channels::opening::events::Stop::PeerDisconnected {
             Some(self.prepare_history(
                 "rcv",

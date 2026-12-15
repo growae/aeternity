@@ -446,10 +446,10 @@ impl Driver {
             .map_err(|_| Error::Capacity)
     }
     async fn disconnect(&mut self) -> Result<(), Error> {
+        self.reports.observe_client_down(self.may_disconnect);
         if !self.may_disconnect {
             return Err(Error::ClientDisconnected);
         }
-        self.reports.disconnect();
         self.client_down = true;
         Ok(())
     }

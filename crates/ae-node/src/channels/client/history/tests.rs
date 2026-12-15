@@ -1,6 +1,29 @@
 use super::*;
 
 #[test]
+fn client_down_retains_the_prior_window_if_the_complete_transition_cannot_fit() {
+    for may_disconnect in [false, true] {
+        let (mut session, receiver) = Session::new(Policy::default(), None).unwrap();
+        let id = receiver.id();
+        // The terminal path can reserve the DOWN but not the following close.
+        let prior = Logged {
+            entry: Entry {
+                operation: "evt".into(),
+                tag: "close".into(),
+                timestamp: (1, 0, 0),
+                value: Arc::new(HistoryValue::Event(Event::PeerDisconnected)),
+            },
+            bytes: if may_disconnect { BYTES } else { BYTES - 256 },
+        };
+        session.log.add(prior.clone());
+        drop(receiver);
+        session.observe_client_down(may_disconnect);
+        assert_eq!(session.history(10, None, None), vec![&prior]);
+        assert_eq!(session.client_id(), (!may_disconnect).then_some(id));
+    }
+}
+
+#[test]
 fn abort_error_history_preserves_native_integer_and_binary_codes() {
     let rows: serde_json::Value = serde_json::from_str(include_str!(
         "../../../../tests/fixtures/channel_abort_history.json"

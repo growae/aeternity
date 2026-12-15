@@ -61,6 +61,9 @@ impl Session {
                 result=incoming=>result,
             }
         };
+        if matches!(&result, Wake::Down) {
+            restored.reports.observe_client_down(false);
+        }
         // Native event timers are cancelled on arrival, including commands
         // whose callback is subsequently interrupted by local backpressure.
         self.clock.on_event();

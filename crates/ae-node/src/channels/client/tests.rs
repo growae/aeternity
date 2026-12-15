@@ -13,9 +13,7 @@ async fn opening_close_history_matches_original_peer_protocol_and_timeout_callba
     .unwrap();
     let mut checked = 0;
     for row in rows {
-        // Client DOWN also logs an OTP monitor/ref tuple. It is not fabricated
-        // from wire data, and is outside this transport/timeout projection.
-        if row["outcome"] != "stop" || row["event"] == "client_disconnect" {
+        if row["outcome"] != "stop" {
             continue;
         }
         let state = match row["state"].as_str().unwrap() {
@@ -27,6 +25,7 @@ async fn opening_close_history_matches_original_peer_protocol_and_timeout_callba
         let stop = match row["event"].as_str().unwrap() {
             "timeout" => Stop::Timeout,
             "peer_disconnect" => Stop::PeerDisconnected,
+            "client_disconnect" => Stop::ClientDisconnected,
             _ => Stop::Protocol,
         };
         let (mut session, mut receiver) = Session::new(Policy::default(), None).unwrap();
@@ -55,6 +54,9 @@ async fn opening_close_history_matches_original_peer_protocol_and_timeout_callba
                         value["reason"] = json!({"kind":"timeout", "state":state})
                     }
                     HistoryValue::Event(Event::PeerDisconnected) => (),
+                    HistoryValue::Event(Event::ClientDisconnected(id)) => {
+                        assert_eq!(*id, receiver.id());
+                    }
                     HistoryValue::Report(report) => {
                         let Payload::Info(info) = &report.info else {
                             panic!("timeout info")
@@ -69,7 +71,7 @@ async fn opening_close_history_matches_original_peer_protocol_and_timeout_callba
         assert_eq!(json!(history), row["history"], "{row}");
         checked += 1;
     }
-    assert_eq!(checked, 17);
+    assert_eq!(checked, 23);
 }
 
 fn signing_request() -> Arc<Request> {

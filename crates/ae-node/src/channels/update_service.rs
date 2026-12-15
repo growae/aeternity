@@ -886,10 +886,11 @@ impl Driver {
         }
     }
     fn client_disconnected(&mut self) -> Result<(), Error> {
-        if !self.session.client_may_disconnect() {
+        let may_disconnect = self.session.client_may_disconnect();
+        self.session.reports().observe_client_down(may_disconnect);
+        if !may_disconnect {
             return Err(Error::ClientDisconnected);
         }
-        self.session.reports().disconnect();
         self.client_down = true;
         Ok(())
     }

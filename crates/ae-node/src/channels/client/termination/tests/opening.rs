@@ -14,7 +14,8 @@ fn history(entries: &[Logged]) -> Value {
                     HistoryValue::Event(Event::CloseTimeout(state)) => {
                         value["reason"] = json!({"kind":"timeout","state":state})
                     }
-                    HistoryValue::Event(Event::PeerDisconnected) => (),
+                    HistoryValue::Event(Event::PeerDisconnected | Event::ClientDisconnected(_)) => {
+                    }
                     HistoryValue::Report(report) => {
                         let Payload::Info(info) = &report.info else {
                             panic!("pre-termination report")
@@ -38,9 +39,7 @@ async fn original_opening_callbacks_then_termination_preserve_reports_and_histor
     assert_eq!(rows.len(), 42);
     let mut compared = 0;
     for row in rows {
-        // Opaque OTP monitor/ref values in client DOWN history remain outside
-        // this peer/timeout projection; no substitute wire value is invented.
-        if row["outcome"] != "stop" || row["event"] == "client_disconnect" {
+        if row["outcome"] != "stop" {
             continue;
         }
         let state = match row["state"].as_str().unwrap() {
@@ -52,6 +51,7 @@ async fn original_opening_callbacks_then_termination_preserve_reports_and_histor
         let stop = match row["event"].as_str().unwrap() {
             "timeout" => Stop::Timeout,
             "peer_disconnect" => Stop::PeerDisconnected,
+            "client_disconnect" => Stop::ClientDisconnected,
             _ => Stop::Protocol,
         };
         let (mut session, mut client) = Session::new(Policy::default(), None).unwrap();
@@ -90,5 +90,5 @@ async fn original_opening_callbacks_then_termination_preserve_reports_and_histor
         assert_eq!(&effects, &expected[..expected.len() - 1], "{row}");
         compared += 1;
     }
-    assert_eq!(compared, 17);
+    assert_eq!(compared, 23);
 }
