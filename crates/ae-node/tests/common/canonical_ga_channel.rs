@@ -166,6 +166,103 @@ fn check_state<S: NodeReader>(trees: &Trees<S, S>, fixture: &J, stage: &J) {
     );
 }
 
+fn check_proofs<S: NodeReader>(trees: &Trees<S, S>, fixture: &J, stage: &J, expected: &J) {
+    use ae_state::transport::{Error, Proofs, proof::ProofRange};
+    use ae_trie::Nibbles;
+    let limits = Default::default();
+    assert_eq!(stage["hash"], expected["hash"]);
+    let accounts = ["owner", "responder", "sponsor"]
+        .map(|role| AccountPublicKey(hash(&stage[role]["public"]).0));
+    let contract = hash(&fixture["ga_forks"]["contract"]).0;
+    let check = |proof: &Proofs, digest: &J| {
+        let wire = proof.serialize(limits).unwrap();
+        assert_eq!(ae_crypto::blake2b_256(&wire), hash(digest));
+        let decoded = Proofs::deserialize(&wire, limits).unwrap();
+        assert_eq!(&decoded, proof);
+        assert_eq!(decoded.hash(), trees.roots().hash());
+        assert_eq!(
+            decoded.calls_hash(),
+            trees.calls.root_hash().unwrap_or(Hash256::ZERO)
+        );
+        for key in accounts {
+            let account = trees.accounts.lookup(key).unwrap().unwrap();
+            decoded.verify_account(key, &account, limits).unwrap();
+            assert_eq!(decoded.lookup_account(key, limits).unwrap(), Some(account));
+        }
+        let record = trees.contracts.record(contract).unwrap().unwrap();
+        let store = trees
+            .contracts
+            .read_store(contract)
+            .unwrap()
+            .contents()
+            .unwrap();
+        decoded
+            .verify_contract(contract, &record, &store, limits)
+            .unwrap();
+        assert_eq!(
+            decoded.lookup_contract(contract, limits).unwrap(),
+            Some((record, store))
+        );
+        decoded
+    };
+    let mut proof = Proofs::from_trees(trees);
+    for key in accounts {
+        proof.add_account(key, &trees.accounts, limits).unwrap();
+    }
+    proof
+        .add_contract(contract, &trees.contracts, limits)
+        .unwrap();
+    let mut proof = check(&proof, &expected["normal"]);
+    // The private copy has a store marker but no contract record. Prove
+    // its raw keys separately from the GA's changing authorization state.
+    let alias = hash(&fixture["ga_channel"]["auth_store_key"]).0;
+    let prefix = ae_state::contracts::store_id(alias);
+    let part = proof.contracts.as_mut().unwrap();
+    let tree = trees.contracts.tree();
+    if stage["label"] == "anchor" {
+        assert!(expected["extended"].is_null());
+        assert_eq!(part.add(&prefix, tree, limits), Err(Error::NotPresent));
+        check(&proof, &expected["normal"]);
+        return;
+    }
+    let store = pairs(&stage["copied_store"]);
+    let full: Vec<_> = store
+        .iter()
+        .map(|(k, v)| ([prefix.as_slice(), k].concat(), v.clone()))
+        .collect();
+    part.add(&prefix, tree, limits).unwrap();
+    for (k, v) in &full {
+        part.add(k, tree, limits).unwrap();
+        part.verify(k, &Leaf::Bytes(v.clone()), limits).unwrap();
+        assert_eq!(
+            part.lookup(k, limits).unwrap(),
+            Some(Leaf::Bytes(v.clone()))
+        );
+    }
+    part.add(&prefix, tree, limits).unwrap();
+    let decoded = check(&proof, &expected["extended"]);
+    let view = decoded.contracts.as_ref().unwrap().view(limits).unwrap();
+    let range = ProofRange::WithPrefix(Nibbles::from_bytes(&prefix));
+    assert!(matches!(
+        view.iterator_from(&[], range.clone()),
+        Err(Error::BadProof)
+    ));
+    for (cursor, rows) in [
+        (prefix.as_slice(), full.as_slice()),
+        (&full[0].0[..], &full[1..]),
+    ] {
+        let actual = view
+            .iterator_from(cursor, range.clone())
+            .unwrap()
+            .collect::<Result<Vec<_>, _>>()
+            .unwrap();
+        assert_eq!(actual, rows);
+    }
+    let sub = view.read_only_subtree(&prefix).unwrap();
+    assert_eq!(sub.root_hash(), Some(hash(&expected["subtree"])));
+    assert_eq!(entries(&sub), store);
+}
+
 fn check_leaf(
     tx: &ae_tx::ChannelTransaction,
     i: usize,
@@ -309,13 +406,21 @@ fn observations(db: &ae_storage::Database, fixture: &J) {
         assert_eq!(row["height"], point["height"]);
         verify(db, row);
     }
-    for stage in stages {
+    let raw = include_str!("../fixtures/ga_channel_proofs.json");
+    assert_eq!(
+        hex::encode(ae_crypto::blake2b_256(raw.as_bytes()).0),
+        "a53fb1aa254af0f94b602fea753ee89cb6fac677410cc845591da6d3c1f54de0"
+    );
+    let proofs: Vec<J> = serde_json::from_str(raw).unwrap();
+    assert_eq!(proofs.len(), stages.len());
+    for (stage, proof) in stages.iter().zip(&proofs) {
         ga_nested::stage(db, fixture, stage);
         let trees = view
             .trees(hash(&stage["hash"]), Default::default())
             .unwrap();
         account(&trees, &stage["responder"]);
         check_state(&trees, fixture, stage);
+        check_proofs(&trees, fixture, stage, proof);
     }
     assert_eq!(steps[1]["channel"], steps[2]["channel"]);
     assert_eq!(steps[4]["channel"]["round"], 4);
