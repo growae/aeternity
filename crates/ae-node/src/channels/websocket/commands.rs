@@ -166,8 +166,10 @@ impl Session {
                 deadline,
             ),
             (M::ContractCall, [contract, caller, round]) => {
-                let Some(round) = unsigned(round) else {
-                    return Ok(rejected("call_not_found"));
+                // aesc_fsm:get_contract_call/4 guards Round > 0 before the
+                // FSM call. The frontend catches a failed guard as no_reply.
+                let Some(round) = unsigned(round).filter(|n| *n != 0.into()) else {
+                    return Ok(Outcome::NoReply);
                 };
                 commands.query(
                     query::Request::ContractCall {
@@ -373,6 +375,20 @@ impl Session {
             Err(CommandError::Timeout) => return Err(Error::Timeout),
             Err(error @ CommandError::NativeException(_)) => {
                 return Err(Error::Reconnect(Box::new(error)));
+            }
+            // sc_ws_api_jsonrpc ignores the leave result. The other three
+            // clauses expect a list, ok, or {ok, State} respectively. Before
+            // opening, not_ready fails those matches and becomes no_reply.
+            Err(CommandError::NotReady)
+                if matches!(
+                    method,
+                    M::Leave | M::History | M::PruneCalls | M::OffchainState
+                ) =>
+            {
+                return Ok(Outcome::NoReply);
+            }
+            Err(CommandError::UnknownRequest) if method == M::Leave => {
+                return Ok(Outcome::NoReply);
             }
             Err(error) => return Ok(command_error(error)),
         };

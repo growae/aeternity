@@ -24,6 +24,8 @@ mod onchain;
 #[cfg(feature = "test-support")]
 #[path = "returning/runtime_faults.rs"]
 mod runtime_faults;
+#[path = "returning/silent.rs"]
+mod silent;
 #[path = "returning/solo.rs"]
 mod solo;
 
