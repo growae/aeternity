@@ -221,12 +221,60 @@ fn roma_genesis_to_key_7013_commits_and_reopens_one_history_without_checkpoint_s
     );
     // Read all generations, including old microstates, from the final reopened store.
     let view = db.view().unwrap();
+    let mut seen = BTreeSet::new();
+    let mut counts = [0usize; 8];
+    let mut leaf_digest = [0u8; 32];
     assert_eq!(view.status().revision, 10810);
     assert_eq!(view.canonical_key(7013).unwrap(), view.status().tip);
     for (raw, digest) in SEGMENTS {
         let data = checked_json(raw, digest);
         for row in data["rows"].as_array().unwrap() {
             check_stored(&view, row, &block(row));
+            let state = view.trees(hash(&row["hash"]), Default::default()).unwrap();
+            for (i, tree) in [
+                state.accounts.tree(),
+                state.calls.tree(),
+                state.channels.tree(),
+                state.contracts.tree(),
+                state.names.tree(),
+                state.oracles.tree(),
+                state.names.cache(),
+                state.oracles.cache(),
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                let root = &row["roots"][i];
+                if root == "" {
+                    continue;
+                }
+                let root = hash(root);
+                if !seen.insert((i, root)) {
+                    continue;
+                }
+                let mut encoded = Vec::new();
+                encoded.extend_from_slice(&leaf_digest);
+                encoded.push(i as u8);
+                encoded.extend_from_slice(&root.0);
+                let entries = continuation::entries(tree);
+                assert!(!entries.is_empty());
+                counts[i] += entries.len();
+                for (key, value) in entries {
+                    for field in [key, value] {
+                        encoded
+                            .extend_from_slice(&u32::try_from(field.len()).unwrap().to_be_bytes());
+                        encoded.extend_from_slice(&field);
+                    }
+                }
+                leaf_digest = ae_crypto::blake2b_256(&encoded).0;
+            }
         }
     }
+
+    assert_eq!(seen.len(), 10_782);
+    assert_eq!(counts, [10_229_341, 4, 1, 12, 995, 59, 1_400, 144]);
+    assert_eq!(
+        hex::encode(leaf_digest),
+        "8f70063aa9269e6a0a81c3e79afa2b7e5a2aeeeba6061f51b5d0f599d3f58ad6"
+    );
 }
