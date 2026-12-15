@@ -13,9 +13,10 @@ use ae_state::{
     accounts::Accounts,
     calls::{Calls, ReturnType},
     contracts::Contracts,
+    names::Commitment,
 };
 use ae_trie::{Nibbles, NodeReader, Trie, Value};
-use ae_tx::{SignedTransaction, Transaction};
+use ae_tx::{NameOperation, SignedTransaction, Transaction, TransactionLeaf};
 use ae_types::{AccountPublicKey, Unsigned};
 use ae_vm_fate::{
     machine,
@@ -50,19 +51,16 @@ fn trie(rows: &J) -> Trie {
     tree
 }
 fn trees(row: &J) -> Trees {
-    for name in [
-        "names",
-        "name_expiry",
-        "oracles",
-        "oracle_expiry",
-        "channels",
-    ] {
+    initial_trees(row, None)
+}
+fn initial_trees(row: &J, seed: Option<&Commitment>) -> Trees {
+    for name in ["oracles", "oracle_expiry", "channels"] {
         assert!(row[name].as_array().unwrap().is_empty());
     }
     let a = trie(&row["accounts"]);
     let c = trie(&row["contracts"]);
     let calls = trie(&row["calls"]);
-    let trees = Trees {
+    let mut trees = Trees {
         accounts: Accounts::from_root(a.root_hash(), a.into_store()).unwrap(),
         contracts: Contracts::from_root(c.root_hash(), c.into_store()).unwrap(),
         calls: Calls::from_root(calls.root_hash(), calls.into_store()).unwrap(),
@@ -70,6 +68,9 @@ fn trees(row: &J) -> Trees {
         names: Default::default(),
         oracles: Default::default(),
     };
+    if let Some(commitment) = seed {
+        trees.names.insert_commitment(commitment).unwrap();
+    }
     assert_eq!(snapshot(&trees), sorted_snapshot(row));
     trees
 }
@@ -103,7 +104,11 @@ fn sorted_snapshot(row: &J) -> J {
     }
     row
 }
-fn execute(row: &J, profile: &J, t: &mut Trees, step: &J) {
+fn configured<T>(
+    row: &J,
+    profile: &J,
+    f: impl FnOnce(&Context, &transactions::Config<'_>) -> T,
+) -> T {
     let network = NetworkProfile::mainnet();
     let height = row["height"].as_u64().unwrap();
     let protocol = network.scheduled_protocol_at(height);
@@ -169,6 +174,9 @@ fn execute(row: &J, profile: &J, t: &mut Trees, step: &J) {
     let mut config = transactions::Config::primitives(&network);
     config.fate = Some(&fate);
     config.aevm = Some(&aevm);
+    f(&context, &config)
+}
+fn decode_signed(step: &J) -> SignedTransaction<Transaction> {
     let signed = SignedTransaction::<Transaction>::decode(&bytes(&step["signed"])).unwrap();
     assert_eq!(
         signed.encode(),
@@ -183,19 +191,28 @@ fn execute(row: &J, profile: &J, t: &mut Trees, step: &J) {
         signed.hash().0.as_slice(),
         api::decode_as(ApiType::TxHash, step["public_hash"].as_str().unwrap()).unwrap()
     );
-    let receipt = transactions::execute_signed(&signed, t, &context, &config).unwrap();
-    assert_eq!(receipt.gas, number(&step["used_gas"]));
+    signed
+}
+fn execute(row: &J, profile: &J, t: &mut Trees, step: &J) {
+    let signed = decode_signed(step);
+    let receipt = configured(row, profile, |context, config| {
+        transactions::execute_signed(&signed, t, context, config).unwrap()
+    });
     assert_eq!(
         snapshot(t),
         sorted_snapshot(&step["after_state"]),
         "protocol {}",
         row["protocol"]
     );
+    check_receipt(&receipt, step);
+}
+fn check_receipt(receipt: &transactions::Receipt, step: &J) {
+    assert_eq!(receipt.gas, number(&step["used_gas"]));
     if step["call"].is_null() {
         assert!(receipt.call.is_none());
         return;
     }
-    let call = receipt.call.unwrap();
+    let call = receipt.call.as_ref().unwrap();
     let public = &step["call"]["public"];
     assert_eq!(
         hex::encode(call.serialize().unwrap()),
@@ -302,4 +319,343 @@ fn captured_fortuna_call_reloads_created_contract_storage_and_preserves_sequence
         execute(row, profile, &mut state, &steps[2]);
         public_accounts(row, &state);
     }
+}
+
+fn minerva_preclaim(pre: &J, claim: &SignedTransaction<Transaction>) -> Commitment {
+    let decode = |kind, text: &J| api::decode_as(kind, text.as_str().unwrap()).unwrap();
+    let raw = decode(ApiType::Transaction, &pre["signed"]);
+    let signed = SignedTransaction::<Transaction>::decode(&raw).unwrap();
+    assert_eq!(signed.encode(), raw);
+    assert_eq!(
+        signed.hash().0.as_slice(),
+        decode(ApiType::TxHash, &pre["hash"])
+    );
+    assert!(signed.transaction().layers().is_empty() && claim.transaction().layers().is_empty());
+    let TransactionLeaf::Name(prior) = signed.transaction().leaf() else {
+        panic!("preclaim")
+    };
+    let TransactionLeaf::Name(current) = claim.transaction().leaf() else {
+        panic!("claim")
+    };
+    let NameOperation::Preclaim { commitment } = prior.operation() else {
+        panic!()
+    };
+    // The public client JSON normalizes the claim to v2. Its signed v1
+    // payload omits the explicit name fee.
+    let NameOperation::Claim {
+        name,
+        salt,
+        name_fee: None,
+    } = current.operation()
+    else {
+        panic!()
+    };
+    let at = pre["height"].as_u64().unwrap();
+    let (label, nonce) = match at {
+        50_227 => (b"qfvw.test", 104u64),
+        50_229 => (b"ndhv.test", 99),
+        _ => panic!("unexpected preclaim height"),
+    };
+    assert_eq!(name, label);
+    assert_eq!(salt, &123.into());
+    assert_eq!(prior.account(), current.account());
+    assert_eq!(prior.nonce(), &nonce.into());
+    assert_eq!(current.nonce(), &(nonce + 1).into());
+    assert_eq!(
+        ae_state::names::hashing::commitment_hash(name, salt)
+            .unwrap()
+            .0,
+        *commitment
+    );
+    let network = NetworkProfile::mainnet();
+    signed
+        .verify_signers(
+            &[prior.account()],
+            &network,
+            network.scheduled_protocol_at(at),
+            false,
+        )
+        .unwrap();
+    Commitment::new(
+        *commitment,
+        prior.account(),
+        ae_protocol::names::PRECLAIM_EXPIRATION.into(),
+        at.into(),
+    )
+}
+
+fn event(e: &transactions::batch::Event) -> J {
+    use ae_execution::{Event as P, contracts::Event as C, transactions::Event as E};
+    use num_bigint::{BigInt, Sign};
+    let tx = hex::encode(e.transaction_hash.0);
+    let ty = e.transaction_type.native_name();
+    let (account, value, debit, info) = match &e.value {
+        E::Primitive(P::Spend { from, to, amount }) => {
+            let value = BigInt::from_bytes_be(Sign::Plus, amount.as_bytes());
+            return json!([
+                tx,
+                ty,
+                "Spend.amount",
+                hex::encode(from.0),
+                hex::encode(to.0),
+                value.to_string()
+            ]);
+        }
+        E::Primitive(P::FeeDebit { account, amount }) => (*account, amount, true, "Chain.fee"),
+        E::Primitive(P::NameDebit { account, amount }) => (*account, amount, true, "Name.lock"),
+        E::Primitive(P::NameFeeLocked { amount }) => {
+            (AccountPublicKey::ZERO, amount, false, "Chain.lock")
+        }
+        E::Primitive(P::ContractDelta {
+            account,
+            amount,
+            debit,
+            info,
+        })
+        | E::Contract(C::Delta {
+            account,
+            amount,
+            debit,
+            info,
+        }) => (*account, amount, *debit, *info),
+        other => panic!("unexpected body event {other:?}"),
+    };
+    let n = BigInt::from_bytes_be(
+        if debit { Sign::Minus } else { Sign::Plus },
+        value.as_bytes(),
+    );
+    json!([tx, ty, info, hex::encode(account.0), n.to_string()])
+}
+
+fn complete_row(base: &J, observed: &J) -> J {
+    let mut row = base.clone();
+    assert_eq!(row["height"], observed["height"]);
+    if let Some(other) = observed.get("neighbor") {
+        row["initial"] = observed["initial"].clone();
+        for (key, value) in observed["after_create"].as_object().unwrap() {
+            row["steps"][0]["after_state"][key] = value.clone();
+        }
+        row["steps"].as_array_mut().unwrap().push(other.clone());
+        row["public_accounts_after"]
+            .as_array_mut()
+            .unwrap()
+            .extend_from_slice(observed["additional_accounts"].as_array().unwrap());
+    }
+
+    row
+}
+
+fn check_preclaim_link(earlier: &J, later: &J) {
+    // The ndhv.test preclaim appears in a separate body four generations earlier.
+    // Only its account, commitment and expiry entry carry into the compact seed.
+    let steps = earlier["steps"].as_array().unwrap();
+    assert_eq!(steps.len(), 2);
+    assert_eq!(steps[1]["public_signed"], later["preclaim"]["signed"]);
+    assert_eq!(steps[1]["public_hash"], later["preclaim"]["hash"]);
+    let later = &later["initial"];
+    let end = &steps[1]["after_state"];
+    for field in ["names", "name_expiry"] {
+        let [seed] = later[field].as_array().unwrap().as_slice() else {
+            panic!("one commitment and one expiry")
+        };
+        assert!(end[field].as_array().unwrap().contains(seed));
+    }
+    let claimant = &earlier["public_accounts_after"][0];
+    assert_eq!(claimant["nonce"], 99);
+    let key = hex::encode(
+        api::decode_as(ApiType::AccountPubkey, claimant["id"].as_str().unwrap()).unwrap(),
+    );
+    let account = later["accounts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["key"] == key)
+        .unwrap();
+    assert!(end["accounts"].as_array().unwrap().contains(account));
+}
+
+fn check_headers(row: &J, body: &[SignedTransaction<Transaction>]) -> [u8; 32] {
+    let header = Header::decode(&bytes(&row["public_header"]), HeaderMode::ProofOfWork).unwrap();
+    assert_eq!(
+        header.hash().unwrap().0.as_slice(),
+        api::decode_as(
+            ApiType::MicroBlockHash,
+            row["public_header_hash"].as_str().unwrap()
+        )
+        .unwrap()
+    );
+    let message = header.signature_bytes().unwrap();
+    let Header::Micro(micro) = header else {
+        panic!()
+    };
+
+    let encoded: Vec<_> = body.iter().map(|tx| tx.encode()).collect();
+    let root = ae_trie::transaction_root(encoded.iter().map(Vec::as_slice))
+        .unwrap()
+        .0;
+    let height = row["height"].as_u64().unwrap();
+    assert_eq!(micro.common.height, height);
+    // Preserve the earlier incomplete captures as negative controls.
+    if matches!(height, 50_233 | 164_578) {
+        let prefix = ae_trie::transaction_root([encoded[0].as_slice()]).unwrap();
+        assert_ne!(prefix.0, micro.transactions_hash);
+    }
+
+    assert_eq!(root, micro.transactions_hash);
+    let key_header = Header::decode(&bytes(&row["public_key"]), HeaderMode::ProofOfWork).unwrap();
+    assert_eq!(key_header.hash().unwrap().0, micro.common.previous_key_hash);
+    assert_eq!(
+        key_header.hash().unwrap().0.as_slice(),
+        api::decode_as(
+            ApiType::KeyBlockHash,
+            row["public_key_hash"].as_str().unwrap()
+        )
+        .unwrap()
+    );
+    let Header::Key(key_header) = key_header else {
+        panic!()
+    };
+    assert_eq!(micro.common.previous_key_hash, key(&row["key_hash"]));
+    assert!(ae_crypto::verify_ed25519(
+        &AccountPublicKey(key_header.miner),
+        &message,
+        &ae_types::Signature(micro.signature)
+    ));
+    assert_eq!(key_header.beneficiary, key(&row["beneficiary"]));
+    assert_eq!(key_header.common.height, height);
+    assert_eq!(key_header.common.version, micro.common.version);
+    assert_eq!(
+        u64::from(micro.common.version),
+        row["protocol"].as_u64().unwrap()
+    );
+    assert_eq!(micro.time, row["time"].as_u64().unwrap());
+
+    micro.common.state_hash
+}
+
+fn check_body(row: &J, observed: &J, profiles: &[&J]) -> (u64, usize) {
+    use transactions::batch::{Failure, apply_micro};
+    let height = row["height"].as_u64().unwrap();
+    let steps = row["steps"].as_array().unwrap();
+    let body: Vec<_> = steps.iter().map(decode_signed).collect();
+    let global = check_headers(row, &body);
+    let seed=observed.get("preclaim").map(|pre| {
+        let claim=body.iter().find(|tx| matches!(tx.transaction().leaf(),TransactionLeaf::Name(n) if matches!(n.operation(), NameOperation::Claim{..}))).unwrap();
+        minerva_preclaim(pre,claim)
+    });
+    // Total used gas and the sum of the unwrapped public transaction fees.
+    // Zero starting fees isolate this body from any earlier microblocks.
+    let (gas, fees): (u64, u64) = match height {
+        4_187 => (98_513, 1_655_760),
+        50_229 => (32_860, 42_000_000_000_000),
+        50_233 => (114_893, 1_698_500_000_000_000),
+        164_578 => (125_471, 125_300_000_000_000),
+        94_121 => (570_205, 3_727_840_000_000_000),
+        443_232 => (101_132, 111_040_000_000_000),
+        943_124 => (138_627, 137_560_000_000_000),
+        _ => panic!("unreviewed complete body at {height}"),
+    };
+    assert_eq!(observed["gas"], gas);
+    assert_eq!(observed["fees"], fees);
+    for &profile in profiles {
+        let mut sequential = initial_trees(&row["initial"], seed.as_ref());
+        for step in steps {
+            execute(row, profile, &mut sequential, step);
+        }
+        for limit in [gas, 6_000_000] {
+            configured(row, profile, |context, config| {
+                let mut state = initial_trees(&row["initial"], seed.as_ref());
+                if limit == gas {
+                    let before = snapshot(&state);
+                    let err = apply_micro(
+                        &body,
+                        &mut state,
+                        context,
+                        config,
+                        (gas - 1).into(),
+                        0.into(),
+                    )
+                    .unwrap_err();
+                    assert_eq!(err.index, body.len() - 1);
+                    assert!(matches!(err.failure, Failure::GasLimitExceeded));
+                    assert_eq!(snapshot(&state), before);
+                }
+
+                let result =
+                    apply_micro(&body, &mut state, context, config, limit.into(), 0.into())
+                        .unwrap();
+                assert_eq!(result.fees, num_bigint::BigInt::from(fees));
+                let batch = result.transactions;
+                assert_eq!(batch.remaining_gas, Some((limit - gas).into()));
+                assert_eq!(
+                    J::Array(batch.events.iter().map(event).collect()),
+                    observed["events"]
+                );
+                assert!(batch.rejected.is_empty());
+                assert_eq!(batch.accepted.len(), steps.len());
+                for (i, (index, receipt)) in batch.accepted.iter().enumerate() {
+                    assert_eq!(*index, i);
+                    assert_eq!(receipt.transaction_hash, Some(body[i].hash()));
+                    check_receipt(receipt, &steps[i]);
+                }
+                // Only the selected accounts, commitments and contract
+                // state were available. The public state root is global.
+                assert_eq!(
+                    snapshot(&state),
+                    sorted_snapshot(&steps.last().unwrap()["after_state"])
+                );
+                assert_ne!(state.roots().hash().0, global);
+                public_accounts(row, &state);
+            });
+        }
+    }
+    (height, body.len())
+}
+
+#[test]
+fn historical_complete_microbodies_match_compact_state_and_roll_back_short_gas() {
+    let raw = include_str!("fixtures/mainnet_complete_bodies.json");
+    assert_eq!(
+        hex::encode(ae_crypto::blake2b_256(raw.as_bytes()).0),
+        "758c460065ace078ea2bb19307145ce9134cccfd64168dcd0c1fd240312ec05b"
+    );
+    let complete: J = serde_json::from_str(raw).unwrap();
+    let profiles: Vec<_> = DATA["profiles"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .chain(complete["profiles"].as_array().unwrap())
+        .collect();
+    assert_eq!(profiles.len(), 8);
+    for (i, p) in profiles.iter().enumerate() {
+        assert!(!profiles[..i].contains(p));
+    }
+    let observations = complete["rows"].as_array().unwrap();
+    assert_eq!(observations.len(), 6);
+    let earlier = &complete["earlier"];
+
+    check_preclaim_link(earlier, &observations[1]);
+    let mut checked = Vec::new();
+    for (base, observed) in DATA["rows"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .zip(observations)
+        .chain([(earlier, earlier)])
+    {
+        let row = complete_row(base, observed);
+        checked.push(check_body(&row, observed, &profiles));
+    }
+    assert_eq!(
+        checked,
+        [
+            (4_187, 1),
+            (50_233, 2),
+            (94_121, 3),
+            (164_578, 2),
+            (443_232, 1),
+            (943_124, 1),
+            (50_229, 2)
+        ]
+    );
 }
