@@ -1,0 +1,452 @@
+[
+  {
+    "hash": "3031323334353637383961626364656630313233343536373839616263646566",
+    "history": [
+      {
+        "info": {
+          "event": "min_depth_achieved",
+          "tx_hash": "th_NE1FfXYqCHge2p4MZ56o8fsEU8CC1TuHWqMXWDrBtFn2kH8Km",
+          "type": "channel_snapshot_solo_tx"
+        },
+        "tag": "info",
+        "type": "report"
+      }
+    ],
+    "live": {
+      "jsonrpc": "2.0",
+      "method": "channels.info",
+      "params": {
+        "channel_id": "ch_11111111111111111111111111111115rHyByZ",
+        "data": {
+          "event": "min_depth_achieved",
+          "tx_hash": "0123456789abcdef0123456789abcdef",
+          "type": "channel_snapshot_solo_tx"
+        }
+      },
+      "version": 1
+    },
+    "watch": "snapshot_solo"
+  },
+  {
+    "hash": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+    "history": [
+      {
+        "info": {
+          "event": "min_depth_achieved",
+          "tx_hash": "th_16qJFWMMHFy3xDdLmvUeyc2S6FrWRhJP51HsvDYdz9d1FsYG",
+          "type": "channel_snapshot_solo_tx"
+        },
+        "tag": "info",
+        "type": "report"
+      }
+    ],
+    "live": {
+      "jsonrpc": "2.0",
+      "method": "channels.info",
+      "params": {
+        "channel_id": "ch_11111111111111111111111111111115rHyByZ",
+        "data": {
+          "event": "min_depth_achieved",
+          "tx_hash": "\u0000\u0001\u0002\u0003\u0004\u0005\u0006\u0007\b\t\n\u000b\f\r\u000e\u000f\u0010\u0011\u0012\u0013\u0014\u0015\u0016\u0017\u0018\u0019\u001a\u001b\u001c\u001d\u001e\u001f",
+          "type": "channel_snapshot_solo_tx"
+        }
+      },
+      "version": 1
+    },
+    "watch": "snapshot_solo"
+  },
+  {
+    "hash": "0000000000000000000000000000000000000000000000000000000000000000",
+    "history": [
+      {
+        "info": {
+          "event": "min_depth_achieved",
+          "tx_hash": "th_11111111111111111111111111111111273Yts",
+          "type": "channel_snapshot_solo_tx"
+        },
+        "tag": "info",
+        "type": "report"
+      }
+    ],
+    "live": {
+      "jsonrpc": "2.0",
+      "method": "channels.info",
+      "params": {
+        "channel_id": "ch_11111111111111111111111111111115rHyByZ",
+        "data": {
+          "event": "min_depth_achieved",
+          "tx_hash": "\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000",
+          "type": "channel_snapshot_solo_tx"
+        }
+      },
+      "version": 1
+    },
+    "watch": "snapshot_solo"
+  },
+  {
+    "hash": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+    "history": [
+      {
+        "info": {
+          "event": "min_depth_achieved",
+          "tx_hash": "th_2wkBET2rRgE8pahuaczxKbmv7ciehqsne57F9gtzf1PVZS9BEY",
+          "type": "channel_snapshot_solo_tx"
+        },
+        "tag": "info",
+        "type": "report"
+      }
+    ],
+    "live": {
+      "jsonrpc": "2.0",
+      "method": "channels.info",
+      "params": {
+        "channel_id": "ch_11111111111111111111111111111115rHyByZ",
+        "data": {
+          "event": "min_depth_achieved",
+          "tx_hash": "\ufffd\ufffd\ufffd\ufffd\ufffd\ufffd\ufffd\ufffd\ufffd\ufffd\ufffd\ufffd\ufffd\ufffd\ufffd\ufffd\ufffd\ufffd\ufffd\ufffd\ufffd\ufffd\ufffd\ufffd\ufffd\ufffd\ufffd\ufffd\ufffd\ufffd\ufffd\ufffd",
+          "type": "channel_snapshot_solo_tx"
+        }
+      },
+      "version": 1
+    },
+    "watch": "snapshot_solo"
+  },
+  {
+    "hash": "f09f8c8af09f8c8af09f8c8af09f8c8af09f8c8af09f8c8af09f8c8af09f8c8a",
+    "history": [
+      {
+        "info": {
+          "event": "min_depth_achieved",
+          "tx_hash": "th_2pyQ4mMgajSDJNvfDBHWiqBDkRebepqFshLyCimu276S48eKFA",
+          "type": "channel_snapshot_solo_tx"
+        },
+        "tag": "info",
+        "type": "report"
+      }
+    ],
+    "live": {
+      "jsonrpc": "2.0",
+      "method": "channels.info",
+      "params": {
+        "channel_id": "ch_11111111111111111111111111111115rHyByZ",
+        "data": {
+          "event": "min_depth_achieved",
+          "tx_hash": "\ud83c\udf0a\ud83c\udf0a\ud83c\udf0a\ud83c\udf0a\ud83c\udf0a\ud83c\udf0a\ud83c\udf0a\ud83c\udf0a",
+          "type": "channel_snapshot_solo_tx"
+        }
+      },
+      "version": 1
+    },
+    "watch": "snapshot_solo"
+  },
+  {
+    "hash": "eda042000000000000000000000000000000000000000000000000000000e282",
+    "history": [
+      {
+        "info": {
+          "event": "min_depth_achieved",
+          "tx_hash": "th_2oeqa6HM5EqVoQ3DUHhrmVfnZMFYEjuqLGm1yWNJD3qqgRS3Ac",
+          "type": "channel_snapshot_solo_tx"
+        },
+        "tag": "info",
+        "type": "report"
+      }
+    ],
+    "live": {
+      "jsonrpc": "2.0",
+      "method": "channels.info",
+      "params": {
+        "channel_id": "ch_11111111111111111111111111111115rHyByZ",
+        "data": {
+          "event": "min_depth_achieved",
+          "tx_hash": "\ufffd\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\ufffd",
+          "type": "channel_snapshot_solo_tx"
+        }
+      },
+      "version": 1
+    },
+    "watch": "snapshot_solo"
+  },
+  {
+    "hash": "c080f49080800000000000000000000000000000000000000000000000000000",
+    "history": [
+      {
+        "info": {
+          "event": "min_depth_achieved",
+          "tx_hash": "th_2TnFUBikdDEMPJBWAmEa7f2V5BFcxqoUtCNjxdEWNK3bGAQcNp",
+          "type": "channel_snapshot_solo_tx"
+        },
+        "tag": "info",
+        "type": "report"
+      }
+    ],
+    "live": {
+      "jsonrpc": "2.0",
+      "method": "channels.info",
+      "params": {
+        "channel_id": "ch_11111111111111111111111111111115rHyByZ",
+        "data": {
+          "event": "min_depth_achieved",
+          "tx_hash": "\ufffd\ufffd\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000",
+          "type": "channel_snapshot_solo_tx"
+        }
+      },
+      "version": 1
+    },
+    "watch": "snapshot_solo"
+  },
+  {
+    "hash": "1685ec972124f6b822158bae85915c2fb91a8450dd2a0ea4a408cf8018ed96f7",
+    "history": [
+      {
+        "info": {
+          "event": "min_depth_achieved",
+          "tx_hash": "th_AvKkyMmSE2XQuNhHPcmj6E2ed3HxxjCVRbT9BoPrAuVLsSqVe",
+          "type": "channel_snapshot_solo_tx"
+        },
+        "tag": "info",
+        "type": "report"
+      }
+    ],
+    "live": {
+      "jsonrpc": "2.0",
+      "method": "channels.info",
+      "params": {
+        "channel_id": "ch_11111111111111111111111111111115rHyByZ",
+        "data": {
+          "event": "min_depth_achieved",
+          "tx_hash": "\u0016\ufffd\ufffd!$\ufffd\"\u0015\ufffd\ufffd\ufffd\ufffd\\/\ufffd\u001a\ufffdP\ufffd*\u000e\ufffd\ufffd\b\u03c0\u0018\ufffd\ufffd",
+          "type": "channel_snapshot_solo_tx"
+        }
+      },
+      "version": 1
+    },
+    "watch": "snapshot_solo"
+  },
+  {
+    "hash": "7f73c239da56bd8bd8ccaf8a3434056e3e7c24899d3b96fa5ee156a6564d8ee9",
+    "history": [
+      {
+        "info": {
+          "event": "min_depth_achieved",
+          "tx_hash": "th_y8bWP3d42DLM94E19jofFC5cKtLwwwpeQeYSVgKYPhxwUYc6Y",
+          "type": "channel_snapshot_solo_tx"
+        },
+        "tag": "info",
+        "type": "report"
+      }
+    ],
+    "live": {
+      "jsonrpc": "2.0",
+      "method": "channels.info",
+      "params": {
+        "channel_id": "ch_11111111111111111111111111111115rHyByZ",
+        "data": {
+          "event": "min_depth_achieved",
+          "tx_hash": "\u007fs\ufffd9\ufffdV\ufffd\ufffd\ufffd\u032f\ufffd44\u0005n>|$\ufffd\ufffd;\ufffd\ufffd^\ufffdV\ufffdVM\ufffd\ufffd",
+          "type": "channel_snapshot_solo_tx"
+        }
+      },
+      "version": 1
+    },
+    "watch": "snapshot_solo"
+  },
+  {
+    "hash": "afca07a0a17bd7a47c87cb4c438b146a745d0287f3640aa05c113d7e216217b4",
+    "history": [
+      {
+        "info": {
+          "event": "min_depth_achieved",
+          "tx_hash": "th_2LRJKdNFFSzdzwfGChcbDJAG6dbki8bhmcRa7Dh26xY5vUbSNv",
+          "type": "channel_snapshot_solo_tx"
+        },
+        "tag": "info",
+        "type": "report"
+      }
+    ],
+    "live": {
+      "jsonrpc": "2.0",
+      "method": "channels.info",
+      "params": {
+        "channel_id": "ch_11111111111111111111111111111115rHyByZ",
+        "data": {
+          "event": "min_depth_achieved",
+          "tx_hash": "\ufffd\ufffd\u0007\ufffd\ufffd{\u05e4|\ufffd\ufffdLC\ufffd\u0014jt]\u0002\ufffd\ufffdd\n\ufffd\\\u0011=~!b\u0017\ufffd",
+          "type": "channel_snapshot_solo_tx"
+        }
+      },
+      "version": 1
+    },
+    "watch": "snapshot_solo"
+  },
+  {
+    "hash": "6024f0b09652e8d1778515356aad2bb7644b988acc0f91dc5bd12cc049739726",
+    "history": [
+      {
+        "info": {
+          "event": "min_depth_achieved",
+          "tx_hash": "th_jLssNmVX3Z9KjycmF9Z4Y69qCnyrvEbm996VqCPZocWMYDp5U",
+          "type": "channel_snapshot_solo_tx"
+        },
+        "tag": "info",
+        "type": "report"
+      }
+    ],
+    "live": {
+      "jsonrpc": "2.0",
+      "method": "channels.info",
+      "params": {
+        "channel_id": "ch_11111111111111111111111111111115rHyByZ",
+        "data": {
+          "event": "min_depth_achieved",
+          "tx_hash": "`$\ufffdR\ufffd\ufffdw\ufffd\u00155j\ufffd+\ufffddK\ufffd\ufffd\ufffd\u000f\ufffd\ufffd[\ufffd,\ufffdIs\ufffd&",
+          "type": "channel_snapshot_solo_tx"
+        }
+      },
+      "version": 1
+    },
+    "watch": "snapshot_solo"
+  },
+  {
+    "hash": "1459d6ecaa50e7b1b5d4ed88c0311d1693a2c37711ae019e5f15a17c40acaccf",
+    "history": [
+      {
+        "info": {
+          "event": "min_depth_achieved",
+          "tx_hash": "th_9xqZozovubVr4EBTmf2nots2nTGs2CqugSZtz37voGXq37FRM",
+          "type": "channel_snapshot_solo_tx"
+        },
+        "tag": "info",
+        "type": "report"
+      }
+    ],
+    "live": {
+      "jsonrpc": "2.0",
+      "method": "channels.info",
+      "params": {
+        "channel_id": "ch_11111111111111111111111111111115rHyByZ",
+        "data": {
+          "event": "min_depth_achieved",
+          "tx_hash": "\u0014Y\ufffd\ufffdP\u7c75\ufffd\ufffd\ufffd1\u001d\u0016\ufffd\ufffd\ufffdw\u0011\ufffd\u0001\ufffd_\u0015\ufffd|@\ufffd\ufffd\ufffd",
+          "type": "channel_snapshot_solo_tx"
+        }
+      },
+      "version": 1
+    },
+    "watch": "snapshot_solo"
+  },
+  {
+    "hash": "4defd1d14f192386911e28dcd2d7e56cc9be39f4895f06b75ce77fb7239bb07e",
+    "history": [
+      {
+        "info": {
+          "event": "min_depth_achieved",
+          "tx_hash": "th_bKnsND2hjD52PJoWTb1ZxXwZmkPMQYcdf8hAj5hAofrnnhHnY",
+          "type": "channel_snapshot_solo_tx"
+        },
+        "tag": "info",
+        "type": "report"
+      }
+    ],
+    "live": {
+      "jsonrpc": "2.0",
+      "method": "channels.info",
+      "params": {
+        "channel_id": "ch_11111111111111111111111111111115rHyByZ",
+        "data": {
+          "event": "min_depth_achieved",
+          "tx_hash": "M\ufffd\ufffd\ufffdO\u0019#\ufffd\ufffd\u001e(\ufffd\ufffd\ufffd\ufffdl\u027e9\ufffd_\u0006\ufffd\\\ufffd\u007f\ufffd#\ufffd\ufffd~",
+          "type": "channel_snapshot_solo_tx"
+        }
+      },
+      "version": 1
+    },
+    "watch": "snapshot_solo"
+  },
+  {
+    "hash": "3b1731c828fab14c34994cc5542f60dac218733a83e5e3cb949d3f8bd91a0a12",
+    "history": [
+      {
+        "info": {
+          "event": "min_depth_achieved",
+          "tx_hash": "th_T2PdUuAiAZntaFUKQ1kZWXw1gwcRGmDLuhaKzKcXPY1amAM5w",
+          "type": "channel_snapshot_solo_tx"
+        },
+        "tag": "info",
+        "type": "report"
+      }
+    ],
+    "live": {
+      "jsonrpc": "2.0",
+      "method": "channels.info",
+      "params": {
+        "channel_id": "ch_11111111111111111111111111111115rHyByZ",
+        "data": {
+          "event": "min_depth_achieved",
+          "tx_hash": ";\u00171\ufffd(\ufffd\ufffdL4\ufffdL\ufffdT/`\ufffd\ufffd\u0018s:\ufffd\ufffd\ufffd\u02d4\ufffd?\ufffd\ufffd\u001a\n\u0012",
+          "type": "channel_snapshot_solo_tx"
+        }
+      },
+      "version": 1
+    },
+    "watch": "snapshot_solo"
+  },
+  {
+    "hash": "2dc7e681dfb462622ac7213f43cecf56ffc0589ab21e75b3992e39b2634a9623",
+    "history": [
+      {
+        "info": {
+          "event": "min_depth_achieved",
+          "tx_hash": "th_MAQpRmoXcdy2aTBdwchrHswBoVofFF6Z6vLqLE4o8kpNGjCCM",
+          "type": "channel_snapshot_solo_tx"
+        },
+        "tag": "info",
+        "type": "report"
+      }
+    ],
+    "live": {
+      "jsonrpc": "2.0",
+      "method": "channels.info",
+      "params": {
+        "channel_id": "ch_11111111111111111111111111111115rHyByZ",
+        "data": {
+          "event": "min_depth_achieved",
+          "tx_hash": "-\ufffd\ufffd\u07f4bb*\ufffd!?C\ufffd\ufffdV\ufffd\ufffdX\ufffd\ufffd\u001eu\ufffd\ufffd.9\ufffdcJ\ufffd#",
+          "type": "channel_snapshot_solo_tx"
+        }
+      },
+      "version": 1
+    },
+    "watch": "snapshot_solo"
+  },
+  {
+    "hash": "1685ec972124f6b822158bae85915c2fb91a8450dd2a0ea4a408cf8018ed96f7",
+    "history": [
+      {
+        "info": {
+          "event": "ba_bWluaW11bV9kZXB0aF9hY2hpZXZlZHgnThM=",
+          "notice": "ba_YWxyZWFkeV9hc3N1bWVkUkwbHQ==",
+          "tx_hash": "th_49qwdFxxngLXRyEQJLjAYfj2ujyQEy6ppQNGfjFFtgQU8ZZtDXNbkXXp2faFvYoe5QGAjh14xheDK",
+          "tx_type": "ba_Y2hhbm5lbF9kZXBvc2l0X3R4QCd1Jw=="
+        },
+        "tag": "info",
+        "type": "report"
+      }
+    ],
+    "live": {
+      "jsonrpc": "2.0",
+      "method": "channels.info",
+      "params": {
+        "channel_id": "ch_11111111111111111111111111111115rHyByZ",
+        "data": {
+          "event": "minimum_depth_achieved",
+          "notice": "already_assumed",
+          "tx_hash": "th_AvKkyMmSE2XQuNhHPcmj6E2ed3HxxjCVRbT9BoPrAuVLsSqVe",
+          "tx_type": "channel_deposit_tx"
+        }
+      },
+      "version": 1
+    },
+    "watch": "deposit"
+  }
+]

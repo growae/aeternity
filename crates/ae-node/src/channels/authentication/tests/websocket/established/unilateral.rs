@@ -261,12 +261,32 @@ async fn sequence(row: &J) {
     reports(&mut world, "channel_changed", &snapshot).await;
     contracts::state_matches(&mut world, &transfers[0]["state"]).await;
     key(&world).await;
-    info(
-        &mut world,
-        steps[0]["owner"].as_u64().unwrap(),
-        "min_depth_achieved",
+    // The outer signed GA transaction supplies the snapshot confirmation hash.
+    let owner = steps[0]["owner"].as_u64().unwrap();
+    let depth = event(socket(&mut world, owner), "channels.info").await;
+    assert_eq!(
+        depth["params"]["data"],
+        json!({
+            "event":"min_depth_achieved",
+            "type":"channel_snapshot_solo_tx",
+            "tx_hash":ae_codec::jsx::clean_string(&snapshot.hash().0),
+        })
+    );
+    let history = request(
+        socket(&mut world, owner),
+        "channels.history.fetch",
+        json!({"type":["rpt"],"tag":["info"],"n":1}),
     )
     .await;
+    assert_eq!(
+        history["result"][0]["info"],
+        json!({
+            "event":"min_depth_achieved",
+            "type":"channel_snapshot_solo_tx",
+            "tx_hash":api::encode(ApiType::TxHash,&snapshot.hash().0),
+        }),
+        "{history}"
+    );
     force_progress::cooperate(&mut world, &transfers[1]).await;
     let before = accounts(&world);
     let close = sign(&mut world, &steps[1]).await;

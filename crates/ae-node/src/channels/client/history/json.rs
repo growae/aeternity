@@ -369,6 +369,16 @@ fn report(message: &Report<Payload>, work: &mut usize) -> Result<Term, FormatErr
                 ),
             ])
         }
+        // Snapshot reports retain atoms and the raw hash until encode_info.
+        Payload::MinimumDepth {
+            event,
+            transaction_type,
+            transaction,
+        } if message.tag == "info" && event == "min_depth_achieved" => map([
+            ("event", atom(event)),
+            ("type", atom(transaction_type)),
+            ("tx_hash", binary(transaction.0)),
+        ]),
         Payload::MinimumDepth {
             event,
             transaction_type,

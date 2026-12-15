@@ -81,6 +81,22 @@ pub(super) fn message(report: &Report<client::Payload>) -> Result<Option<jsonrpc
             token = true;
             ("info", None, json!({"event":event}))
         }
+        // Snapshot confirmations pass through event_to_payload unchanged.
+        // Only late assumed-depth reports get a tx_type and encoded hash.
+        (
+            Kind::Report,
+            "info",
+            P::MinimumDepth {
+                event,
+                transaction_type,
+                transaction,
+            },
+        ) if event == "min_depth_achieved" => (
+            "info",
+            None,
+            json!({"event":event, "type":transaction_type,
+                "tx_hash":ae_codec::jsx::clean_string(&transaction.0)}),
+        ),
         (
             Kind::Report,
             "info",
@@ -170,3 +186,6 @@ pub(super) fn query(reply: ae_channels::query::Reply) -> Result<(&'static str, V
         Reply::ContractCall(c) => ("contract_call", json!({"caller_id":api::encode_id(c.caller),"caller_nonce":number(&c.nonce),"height":number(&c.height),"contract_id":api::encode(ApiType::ContractPubkey,&c.contract),"gas_price":number(&c.gas_price),"gas_used":number(&c.gas_used),"return_value":api::encode(ApiType::ContractBytearray,&c.return_value),"return_type":match c.return_type {ae_state::calls::ReturnType::Ok=>"ok",ae_state::calls::ReturnType::Error=>"error",ae_state::calls::ReturnType::Revert=>"revert"},"log":c.log.iter().map(|e|json!({"address":api::encode(ApiType::ContractPubkey,&e.address),"topics":e.topics.iter().filter(|t|t.len()==32).map(|t|Value::Number(num_bigint::BigUint::from_bytes_be(t).to_string().parse().expect("topic integer"))).collect::<Vec<_>>(),"data":api::encode(ApiType::ContractBytearray,&e.data)})).collect::<Vec<_>>()})),
     })
 }
+
+#[cfg(test)]
+mod tests;

@@ -286,7 +286,35 @@ async fn solo_websocket_snapshot_stale_close_slash_and_delayed_settle_complete_a
         report(socket, "channel_changed").await;
     }
     mine(&h, Kind::Key).await;
-    notice(&mut world.a, "min_depth_achieved").await;
+    let depth = loop {
+        let report = event(&mut world.a, "channels.info").await;
+        if report["params"]["data"]["event"] == "min_depth_achieved" {
+            break report;
+        }
+    };
+    assert_eq!(
+        depth["params"]["data"],
+        json!({
+            "event":"min_depth_achieved",
+            "type":"channel_snapshot_solo_tx",
+            "tx_hash":ae_codec::jsx::clean_string(&snapshot.hash().0),
+        })
+    );
+    let history = request(
+        &mut world.a,
+        "channels.history.fetch",
+        json!({"type":["rpt"],"tag":["info"],"n":1}),
+    )
+    .await;
+    assert_eq!(
+        history["result"][0]["info"],
+        json!({
+            "event":"min_depth_achieved",
+            "type":"channel_snapshot_solo_tx",
+            "tx_hash":api::encode(ApiType::TxHash,&snapshot.hash().0),
+        }),
+        "{history}"
+    );
     let already = request(
         &mut world.a,
         "channels.snapshot_solo",
