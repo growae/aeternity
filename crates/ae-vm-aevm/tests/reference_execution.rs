@@ -214,6 +214,29 @@ fn opcode_admission_and_original_metadata_match_all_historical_profiles() {
         assert_eq!(actual, row["result"], "{row}");
     }
 }
+
+#[test]
+fn trace_opcode_names_match_original_for_every_byte_independently_of_vm_admission() {
+    let names: Vec<Option<&str>> =
+        serde_json::from_str(include_str!("fixtures/erlang_opcode_names.json")).unwrap();
+    assert_eq!(names.len(), 256);
+    assert_eq!(names.iter().flatten().count(), 138);
+    for (op, expected) in (u8::MIN..=u8::MAX).zip(names) {
+        assert_eq!(opcode::name(op), expected, "opcode {op:#04x}");
+    }
+
+    // The original trace formatter requests a name before checking VM gates.
+    assert_eq!(opcode::name(0x2f), Some("CREATOR"));
+    assert!(!Version::Sophia1.permits(0x2f));
+    assert!(Version::Sophia3.permits(0x2f));
+    assert_eq!(opcode::name(0xfa), Some("STATICCALL"));
+    for id in [1, 2, 3, 4, 6] {
+        assert!(!Version::from_id(id).unwrap().permits(0xfa));
+    }
+    assert_eq!(opcode::name(0xfe), None);
+    assert_eq!(opcode::name(0xff), Some("SUICIDE"));
+}
+
 fn gas_result(r: Result<BigUint, gas::Error>) -> J {
     match r {
         Ok(n) => json!({"kind":"ok","value":integer(n)}),
@@ -429,4 +452,184 @@ fn default_work_cap_still_stops_hostile_loops_independently_of_consensus_gas() {
             })
         ));
     }
+}
+
+#[test]
+fn step_trace_observes_original_opcode_names_before_admission_and_gas() {
+    let names: Vec<Option<&str>> =
+        serde_json::from_str(include_str!("fixtures/erlang_opcode_names.json")).unwrap();
+    assert_eq!(names.len(), 256);
+    for version in [
+        Version::Sophia1,
+        Version::Solidity1,
+        Version::Sophia2,
+        Version::Sophia3,
+        Version::Sophia4,
+    ] {
+        for (op, expected) in (u8::MIN..=u8::MAX).zip(names.iter().copied()) {
+            // Same inputs as the original trace_format/3 capture for every byte.
+            let mut s = State::new(
+                version,
+                vec![0, 0, op],
+                42u8.into(),
+                gas::FloatProfile::Otp26Word64,
+            );
+            s.cp = 2;
+            s.context.address = 0x1abcd.into();
+            let mut seen = 0;
+            let result = execution::evaluate_traced(&s, Limits::default(), 2, &mut |step| {
+                seen += 1;
+                assert_eq!(
+                    (step.account, step.pc, step.opcode, step.name),
+                    (0xabcd, 2, op, expected)
+                );
+                assert_eq!(step.gas, &BigUint::from(42u8));
+                assert!(step.stack.is_empty());
+                assert!(step.memory.words().is_empty());
+                assert!(step.memory.size_in_words().is_zero());
+            });
+            assert_eq!(seen, 1);
+            assert_eq!(result, execution::evaluate(&s, Limits::default()));
+        }
+    }
+}
+
+#[test]
+fn step_trace_keeps_original_program_outcomes_across_historical_profiles() {
+    let rows = DATA["programs"].as_array().unwrap();
+    assert_eq!(rows.len(), 1560);
+    let mut versions = std::collections::BTreeSet::new();
+    for row in rows {
+        let s = input(row);
+        let before = s.clone();
+        versions.insert(s.version.id());
+        let mut seen = 0;
+        let result = execution::evaluate_traced(&s, Limits::default(), 4, &mut |step| {
+            seen += 1;
+            assert_eq!(step.opcode, s.code[step.pc]);
+        })
+        .unwrap();
+        assert!(seen <= 4);
+        assert_eq!(
+            logical(outcome(result)),
+            logical(row["result"].clone()),
+            "{row}"
+        );
+        assert_eq!(s, before);
+    }
+    assert_eq!(versions.into_iter().collect::<Vec<_>>(), [1, 2, 3, 4, 6]);
+}
+
+#[test]
+fn step_trace_is_bounded_and_borrows_the_pre_instruction_stack_and_memory() {
+    let row = DATA["programs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| {
+            r["vm"] == 1
+                && r["gas"] == "20"
+                && r["code"] == "526000515900"
+                && r["stack"] == json!(["0", "42"])
+        })
+        .unwrap();
+    let s = input(row);
+    let expected = [
+        (0, 20u8, &[0u64, 42][..]),
+        (1, 14, &[][..]),
+        (3, 11, &[0][..]),
+        (4, 8, &[42][..]),
+        (5, 6, &[32, 42][..]),
+    ];
+    for limit in [0, 1, 2, 4, 5, 6, usize::MAX] {
+        let mut seen = 0;
+        let result = execution::evaluate_traced(&s, Limits::default(), limit, &mut |step| {
+            let (pc, gas, stack) = expected[seen];
+            assert_eq!(step.pc, pc);
+            assert_eq!(step.gas, &BigUint::from(gas));
+            assert!(
+                step.stack
+                    .iter()
+                    .copied()
+                    .eq(stack.iter().copied().map(Word::from))
+            );
+            if seen == 0 {
+                assert!(step.memory.words().is_empty());
+            } else {
+                assert_eq!(
+                    step.memory.words().get(&BigUint::zero()),
+                    Some(&Word::from(42))
+                );
+            }
+            seen += 1;
+        })
+        .unwrap();
+        assert_eq!(seen, limit.min(expected.len()));
+        assert_eq!(logical(outcome(result)), logical(row["result"].clone()));
+    }
+}
+
+#[test]
+fn step_trace_distinguishes_vm_errors_from_preparation_stops_and_primitive_entry() {
+    let mut s = State::new(
+        Version::Sophia1,
+        vec![0x60, 1, 0],
+        BigUint::zero(),
+        gas::FloatProfile::Otp26Word64,
+    );
+    s.context.address = (-2).into();
+    let mut seen = 0;
+    let result = execution::evaluate_traced(&s, Limits::default(), 1, &mut |step| {
+        seen += 1;
+        assert_eq!(
+            (step.account, step.pc, step.name),
+            (65534, 0, Some("PUSH1"))
+        );
+        assert!(step.gas.is_zero());
+    });
+    assert_eq!(seen, 1);
+    assert!(matches!(
+        result,
+        Ok(Outcome::Error {
+            reason: Failure::OutOfGas,
+            ..
+        })
+    ));
+    let limits = Limits {
+        max_work: 0,
+        ..Limits::default()
+    };
+    let mut unexpected = |_: execution::TraceStep<'_>| seen += 1;
+    assert_eq!(
+        execution::evaluate_traced(&s, limits, 1, &mut unexpected),
+        Err(Stop::ResourceLimit)
+    );
+    s.context.address = 0.into();
+    for len in [0, 32] {
+        s.data = vec![0; len];
+        assert_eq!(
+            execution::evaluate_traced(&s, Limits::default(), 1, &mut unexpected),
+            execution::evaluate(&s, Limits::default())
+        );
+    }
+    assert_eq!(seen, 1);
+}
+
+#[test]
+fn step_trace_limit_does_not_change_work_stops_on_repeated_jumps() {
+    let s = State::new(
+        Version::Sophia4,
+        vec![0x5b, 0x60, 0, 0x56],
+        1000u16.into(),
+        gas::FloatProfile::Otp26Word64,
+    );
+    let limits = Limits {
+        max_work: 16,
+        ..Limits::default()
+    };
+    let mut positions = Vec::new();
+    let result = execution::evaluate_traced(&s, limits, 4, &mut |step| positions.push(step.pc));
+    assert_eq!(positions, [0, 1, 3, 0]);
+    assert_eq!(result, Err(Stop::ResourceLimit));
+    assert_eq!(result, execution::evaluate(&s, limits));
 }

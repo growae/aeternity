@@ -636,12 +636,16 @@ fn prepare(state: &State, budget: &mut Budget) -> Result<State, Fault> {
     }
     Ok(s)
 }
+// This no-op specializes away in the normal interpreter and in host resumes.
+fn no_trace(_: usize, _: u8, _: &State) {}
+
 fn run<E>(
     mut s: State,
     mut pc: usize,
     budget: &mut Budget,
     hosted: bool,
     call: &mut impl FnMut(u8, &State, &mut Budget) -> Result<CallStep, E>,
+    mut trace: impl FnMut(usize, u8, &State),
 ) -> Result<Segment, RunFault<E>> {
     loop {
         if pc >= s.code.len() {
@@ -650,6 +654,7 @@ fn run<E>(
         }
         budget.work(1)?;
         let op = s.code[pc];
+        trace(pc, op, &s);
         if !s.version.permits(op) {
             return Err(Failure::IllegalInstruction(op).into());
         }
@@ -1025,7 +1030,16 @@ pub(crate) fn evaluate_segment<E>(
     state: &State,
     budget: &mut Budget,
     hosted: bool,
+    call: impl FnMut(u8, &State, &mut Budget) -> Result<CallStep, E>,
+) -> Result<Segment, RunError<E>> {
+    evaluate_segment_with_trace(state, budget, hosted, call, no_trace)
+}
+fn evaluate_segment_with_trace<E>(
+    state: &State,
+    budget: &mut Budget,
+    hosted: bool,
     mut call: impl FnMut(u8, &State, &mut Budget) -> Result<CallStep, E>,
+    trace: impl FnMut(usize, u8, &State),
 ) -> Result<Segment, RunError<E>> {
     if state.context.address.is_zero() {
         // eval_code's primitive entry precedes opcode/stack validation and
@@ -1043,7 +1057,7 @@ pub(crate) fn evaluate_segment<E>(
         .map_err(RunFault::Core)
         .and_then(|s| {
             let pc = s.cp;
-            run(s, pc, budget, hosted, &mut call)
+            run(s, pc, budget, hosted, &mut call, trace)
         });
     segment_result(result)
 }
@@ -1058,7 +1072,7 @@ pub(crate) fn resume_segment<E>(
             let mut s = *state;
             push(&mut s, budget, value)?;
             finish_step(&mut s, &continuation.old_size, budget)?;
-            run(s, continuation.next, budget, true, &mut call)
+            run(s, continuation.next, budget, true, &mut call, no_trace)
         }
         CallStep::Halt(outcome) => Ok(Segment::Done(outcome)),
         CallStep::Suspend => unreachable!("resuming a prepared call needs its response"),
@@ -1071,8 +1085,11 @@ pub(crate) fn evaluate_calls<E>(
     hosted: bool,
     call: impl FnMut(u8, &State, &mut Budget) -> Result<CallStep, E>,
 ) -> Result<Outcome, RunError<E>> {
-    match evaluate_segment(state, budget, hosted, call)? {
-        Segment::Done(outcome) => Ok(outcome),
+    evaluate_segment(state, budget, hosted, call).map(non_suspending)
+}
+fn non_suspending(segment: Segment) -> Outcome {
+    match segment {
+        Segment::Done(outcome) => outcome,
         Segment::Suspended(_) => unreachable!("non-suspending evaluator"),
     }
 }
@@ -1082,10 +1099,77 @@ pub fn evaluate(state: &State, limits: Limits) -> Result<Outcome, Stop> {
     evaluate_inner(state, &mut Budget::new(limits))
 }
 pub(crate) fn evaluate_inner(state: &State, budget: &mut Budget) -> Result<Outcome, Stop> {
-    evaluate_calls(state, budget, false, |op, _, _| {
-        Err(Stop::UnimplementedInstruction(op))
-    })
+    standalone(state, budget, no_trace)
+}
+fn standalone(
+    state: &State,
+    budget: &mut Budget,
+    trace: impl FnMut(usize, u8, &State),
+) -> Result<Outcome, Stop> {
+    evaluate_segment_with_trace(
+        state,
+        budget,
+        false,
+        |op, _, _| Err(Stop::UnimplementedInstruction(op)),
+        trace,
+    )
+    .map(non_suspending)
     .map_err(|e| match e {
         RunError::Stop(e) | RunError::Call(e) => e,
+    })
+}
+
+// The original trace formatter uses the low 16 bits of the account, the
+// current instruction position, and the stack and memory before gas is spent.
+#[derive(Debug, Clone, Copy)]
+pub struct TraceStep<'a> {
+    pub account: u16,
+    pub pc: usize,
+    pub opcode: u8,
+    pub name: Option<&'static str>,
+    pub gas: &'a BigUint,
+    pub stack: &'a [Word],
+    pub memory: &'a Memory,
+}
+
+// Observe at most max_steps instructions in the standalone evaluator. After
+// that the VM continues normally. The callback borrows the pre-step values,
+// including on admission or gas failure. An unknown name is reported as None.
+// No trace is retained in VM state or written to a logger.
+pub fn evaluate_traced(
+    state: &State,
+    limits: Limits,
+    max_steps: usize,
+    observe: &mut dyn FnMut(TraceStep<'_>),
+) -> Result<Outcome, Stop> {
+    if max_steps == 0 {
+        return evaluate(state, limits);
+    }
+    // Read only the lowest limb, even before the input has passed its byte limit.
+    let address = &state.context.address;
+    let low = address
+        .magnitude()
+        .iter_u32_digits()
+        .next()
+        .unwrap_or_default() as u16;
+    let account = if address.sign() == num_bigint::Sign::Minus {
+        low.wrapping_neg()
+    } else {
+        low
+    };
+    let mut remaining = max_steps;
+    standalone(state, &mut Budget::new(limits), |pc, opcode, s| {
+        if remaining > 0 {
+            remaining -= 1;
+            observe(TraceStep {
+                account,
+                pc,
+                opcode,
+                name: opcode::name(opcode),
+                gas: &s.gas,
+                stack: &s.stack,
+                memory: &s.memory,
+            });
+        }
     })
 }
