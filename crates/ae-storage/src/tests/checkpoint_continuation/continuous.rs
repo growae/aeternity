@@ -1,0 +1,232 @@
+use super::*;
+use ae_tx::TransactionKind::*;
+use std::collections::{BTreeSet, HashMap};
+
+macro_rules! segment {
+    ($file:literal, $digest:literal) => {
+        (
+            include_str!(concat!("../../../tests/fixtures/", $file, ".json")),
+            $digest,
+        )
+    };
+}
+
+const SEGMENTS: [(&str, &str); 13] = [
+    segment!(
+        "erlang_mainnet_rewards",
+        "96819f7daa555628d5b5119ce4559ce9b1777cf8e4921dd62520fbe7a826740d"
+    ),
+    segment!(
+        "erlang_mainnet_naming",
+        "09653cd839303f2aecda14154ca1409913930de8671ca4badfa5e31744f1370c"
+    ),
+    segment!(
+        "erlang_mainnet_channel_prefix",
+        "37928167e01b86e64424b31e1568f90c4debefc69704664abaa03ac59f165b2f"
+    ),
+    segment!(
+        "mainnet_checkpoint_continuation",
+        "c6832a7f19bdf14f40428582bb3201ae50c3ec0e12a5547747c87416739b18c4"
+    ),
+    segment!(
+        "mainnet_checkpoint_aevm",
+        "55c063c196b90986a4411806e26e71dc5da657eb86a3a3e1b934c58fcbe1a14c"
+    ),
+    segment!(
+        "mainnet_checkpoint_oracles",
+        "4043855e056a8149d086180f5d6c959ee781f75764fea3900660b2c5ff2b97f6"
+    ),
+    segment!(
+        "mainnet_checkpoint_4714",
+        "4ac85a5af68c932373188153da69acbe1064ea39cc002f1337fd56eb520e7795"
+    ),
+    segment!(
+        "mainnet_checkpoint_5214",
+        "f5003bfee0d16ec0e3dc48546b1aa58a5b405acc7126e11441c1e1a81741fb2d"
+    ),
+    segment!(
+        "mainnet_checkpoint_5714",
+        "b5cbe2128d18d14adb45d8f094eb7052f0d75abd73f3c71d81f6a41e3c72b2cd"
+    ),
+    segment!(
+        "mainnet_checkpoint_6114",
+        "a8b2ff3d8048348e436414837ad0fd73dd2f45690de74e5c46dd4d4ec8339bb7"
+    ),
+    segment!(
+        "mainnet_checkpoint_6614",
+        "bc1570bb7962be8706cbdcdbc8d393af6ca8f058f5300e131f25f873d6bbce08"
+    ),
+    segment!(
+        "mainnet_checkpoint_6998",
+        "a105c46367922c95cb0963b18c92a8fe98b244f1a27ee49962a59e6a5efde206"
+    ),
+    segment!(
+        "mainnet_checkpoint_7013",
+        "29298920cd393919dc936552ff03f4d4573f3609c8974ebcbe9157b77b14f822"
+    ),
+];
+
+fn check_stored(view: &repo::View<Snapshot<'_>>, row: &J, expected: &Block) {
+    let id = hash(&row["hash"]);
+    let record = view.require_record(id).unwrap();
+    assert!(view.is_canonical(id).unwrap());
+    assert_eq!(
+        view.require_block(id).unwrap().encode().unwrap(),
+        bytes(&row["block"])
+    );
+    assert_eq!(record.roots, roots(row));
+    assert_eq!(record.fees, number(&row["fees"]));
+    assert!(!record.fraud);
+    assert_eq!(record.fork, view.identity().genesis);
+    if row.get("cumulative_work").is_some() {
+        assert_eq!(record.difficulty, number(&row["cumulative_work"]));
+        assert_eq!(record.fraud, row["fraud"].as_bool().unwrap());
+        assert_eq!(record.fork, hash(&row["single_branch_fork_id"]));
+    }
+    let trees = view.trees(id, Default::default()).unwrap();
+    assert_eq!(Roots::of(&trees), record.roots);
+    let generation = match expected {
+        Block::Key(_) => id,
+        Block::Micro(micro) => {
+            for tx in &micro.transactions {
+                let stored = view.transaction(tx.hash()).unwrap().unwrap();
+                assert_eq!(stored.encode(), tx.encode());
+                assert_eq!(view.location(tx.hash()).unwrap(), Some(id));
+            }
+            Hash256(micro.header.common.previous_key_hash)
+        }
+    };
+    assert_eq!(
+        view.canonical_key(expected.header().common().height)
+            .unwrap(),
+        Some(generation)
+    );
+}
+
+#[test]
+fn roma_genesis_to_key_7013_commits_and_reopens_one_history_without_checkpoint_seeds() {
+    let profile = NetworkProfile::mainnet();
+    let genesis = genesis::header(Network::Mainnet).unwrap();
+    let identity = Identity::new(&profile, genesis.hash().unwrap(), execution::fingerprint());
+    let Header::Key(header) = genesis else {
+        panic!()
+    };
+    let trees = Trees {
+        accounts: genesis::state(Network::Mainnet).unwrap().0,
+        contracts: ae_state::contracts::Contracts::new(Default::default()),
+        calls: Default::default(),
+        channels: Default::default(),
+        names: Default::default(),
+        oracles: Default::default(),
+    };
+    let directory = Temp::new();
+    let mut keys = 0;
+    let mut micros = 0;
+    let mut txs = BTreeSet::new();
+    let mut counts = HashMap::new();
+    let rules = execution::rules();
+    let db = execution::configured(|config| {
+        let mut db = Database::open(&directory.0, identity.clone()).unwrap();
+        for (raw, digest) in SEGMENTS {
+            let data = checked_json(raw, digest);
+            let rows = data["rows"].as_array().unwrap();
+            for row in rows {
+                let candidate = block(row);
+                let id = hash(&row["hash"]);
+                let view = db.view().unwrap();
+                let before = view.status();
+                assert_eq!(before.revision, keys + micros);
+                assert!(view.block(id).unwrap().is_none());
+                let update = if before.revision == 0 {
+                    assert_eq!(id, identity.genesis);
+                    ledger::bootstrap(&view, &profile, &header, &trees, Default::default()).unwrap()
+                } else {
+                    assert_eq!(
+                        before.tip,
+                        Some(Hash256(candidate.header().common().previous_hash))
+                    );
+                    ledger::prepare(
+                        &view,
+                        &candidate,
+                        config,
+                        &rules,
+                        ledger::Limits {
+                            history: 512,
+                            ancestry: 1024,
+                            siblings: 16,
+                            commit_bytes: 16 * 1024 * 1024,
+                            ..Default::default()
+                        },
+                    )
+                    .unwrap_or_else(|error| {
+                        panic!("height {} {} {id:?}: {error:?}", row["height"], row["kind"])
+                    })
+                };
+                let committed = db.commit(update).unwrap();
+                let change = committed.change();
+                assert_eq!(change.old_tip, before.tip);
+                assert_eq!(change.revision, before.revision + 1);
+                assert_eq!(change.new_tip, id);
+                assert_eq!(change.attached, [id]);
+                assert!(change.detached.is_empty());
+                match &candidate {
+                    Block::Key(key) => {
+                        assert_eq!(key.common.height, keys);
+                        keys += 1;
+                    }
+                    Block::Micro(micro) => {
+                        micros += 1;
+                        for tx in &micro.transactions {
+                            assert!(txs.insert(tx.hash()));
+                            *counts
+                                .entry(tx.transaction().view().kind())
+                                .or_insert(0usize) += 1;
+                        }
+                    }
+                }
+                let after = db.view().unwrap();
+                assert_eq!(after.status().tip, Some(id));
+                assert_eq!(after.require_record(id).unwrap().roots, roots(row));
+            }
+            let status = db.view().unwrap().status();
+            drop(db);
+            db = Database::open(&directory.0, identity.clone()).unwrap();
+            let view = db.view().unwrap();
+            assert_eq!(view.status(), status);
+            assert_eq!(status.revision, keys + micros);
+            let last = rows.last().unwrap();
+            check_stored(&view, last, &block(last));
+            if keys > 256 {
+                continuation::verify_history(&db, 0);
+            }
+        }
+        db
+    });
+    assert_eq!((keys, micros, txs.len()), (7014, 3796, 21248));
+    assert_eq!(
+        counts,
+        HashMap::from([
+            (Spend, 21025),
+            (NamePreclaim, 188),
+            (NameClaim, 9),
+            (NameUpdate, 9),
+            (ChannelCreate, 1),
+            (ContractCreate, 2),
+            (ContractCall, 1),
+            (OracleRegister, 3),
+            (OracleExtend, 4),
+            (OracleQuery, 3),
+            (OracleResponse, 3),
+        ])
+    );
+    // Read all generations, including old microstates, from the final reopened store.
+    let view = db.view().unwrap();
+    assert_eq!(view.status().revision, 10810);
+    assert_eq!(view.canonical_key(7013).unwrap(), view.status().tip);
+    for (raw, digest) in SEGMENTS {
+        let data = checked_json(raw, digest);
+        for row in data["rows"].as_array().unwrap() {
+            check_stored(&view, row, &block(row));
+        }
+    }
+}

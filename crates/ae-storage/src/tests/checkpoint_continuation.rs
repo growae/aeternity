@@ -8,6 +8,7 @@ use std::collections::BTreeMap;
 
 mod aevm;
 mod continuation;
+mod continuous;
 mod execution;
 mod expiry_5214;
 mod oracle;
