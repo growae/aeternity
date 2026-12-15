@@ -3,6 +3,7 @@
 mod arguments;
 pub use arguments::encode_arg;
 mod raw;
+mod text;
 pub use raw::{ChannelPayload, ConvertedArgument, encode_raw_arg};
 
 use crate::{
@@ -12,6 +13,7 @@ use crate::{
     types::Type,
     value::Value,
 };
+pub use text::function_call;
 pub const ABI_VERSION: u16 = 3;
 // FATE_TUPLE_ELEMENTS in the ABI library reads element(2) without checking
 // the outer tag. Typereps can therefore expose raw Erlang type terms.
