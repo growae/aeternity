@@ -9,7 +9,9 @@ use ae_types::{AccountPublicKey, Hash256};
 use std::collections::BTreeMap;
 
 mod encoding;
+mod range;
 mod walk;
+pub use range::{ProofRange, ProofView};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Proof {
@@ -39,6 +41,33 @@ impl Proof {
             root,
             nodes: nodes.into_iter().collect(),
         }
+    }
+    pub fn add<S: NodeReader>(
+        &mut self,
+        key: &[u8],
+        tree: &Trie<S>,
+        limits: Limits,
+    ) -> Result<(), Error> {
+        if tree.root_hash() != Some(self.root) {
+            return Err(Error::WrongRootHash);
+        }
+        let b = Budget::new(limits);
+        if key.len() > limits.max_key_bytes {
+            return Err(Error::ResourceLimit);
+        }
+        b.charge(key.len().saturating_mul(2))?;
+        let source = Trie::from_root(
+            tree.root_hash(),
+            ReadBudget {
+                store: tree.store(),
+                budget: &b,
+            },
+        )?;
+        let (value, nodes) = source.lookup_with_proof(&Nibbles::from_bytes(key))?;
+        if value.is_none() {
+            return Err(Error::NotPresent);
+        }
+        self.merge(&nodes, &b)
     }
     pub fn lookup(&self, key: &[u8], limits: Limits) -> Result<Option<TreeValue>, Error> {
         self.lookup_with_budget(key, &Budget::new(limits))
@@ -93,34 +122,35 @@ impl Proof {
         Ok(())
     }
 }
-struct Reader<'a> {
+struct Reader<'a, B> {
     proof: &'a Proof,
-    budget: &'a Budget,
+    budget: B,
 }
-impl NodeReader for Reader<'_> {
+impl<B: std::borrow::Borrow<Budget>> NodeReader for Reader<'_, B> {
     fn verify_node_hashes(&self) -> bool {
         false
     }
     fn decode_limits(&self) -> rlp::DecodeLimits {
-        self.budget.decode_limits()
+        self.budget.borrow().decode_limits()
     }
 
     fn node(&self, key: &Hash256) -> Result<Option<Vec<u8>>, ae_trie::Error> {
-        self.budget
+        let budget = self.budget.borrow();
+        budget
             .charge(1)
             .map_err(|_| ae_trie::Error::ResourceLimit)?;
         let Some(values) = self.proof.nodes.get(key.0.as_slice()) else {
             return Ok(None);
         };
         for value in values {
-            self.budget
+            budget
                 .charge(value.len().saturating_add(1))
                 .map_err(|_| ae_trie::Error::ResourceLimit)?;
         }
         let bytes = rlp::encode(&rlp::Rlp::List(
             values.iter().map(|v| rlp::Rlp::Bytes(v)).collect(),
         ));
-        self.budget
+        budget
             .charge(bytes.len())
             .map_err(|_| ae_trie::Error::ResourceLimit)?;
         Ok(Some(bytes))
@@ -164,6 +194,9 @@ impl Proofs {
     pub fn hash(&self) -> Hash256 {
         self.roots().hash()
     }
+    pub fn calls_hash(&self) -> Hash256 {
+        self.calls.as_ref().map_or(Hash256::ZERO, Proof::root_hash)
+    }
     pub fn add_account<S: NodeReader>(
         &mut self,
         key: AccountPublicKey,
@@ -171,22 +204,7 @@ impl Proofs {
         limits: Limits,
     ) -> Result<(), Error> {
         let p = self.accounts.as_mut().ok_or(Error::NotPresent)?;
-        if accounts.root_hash() != Some(p.root) {
-            return Err(Error::WrongRootHash);
-        }
-        let b = Budget::new(limits);
-        let tree = Trie::from_root(
-            accounts.root_hash(),
-            ReadBudget {
-                store: accounts.tree().store(),
-                budget: &b,
-            },
-        )?;
-        let (value, nodes) = tree.lookup_with_proof(&Nibbles::from_bytes(&key.0))?;
-        if value.is_none() {
-            return Err(Error::NotPresent);
-        }
-        p.merge(&nodes, &b)
+        p.add(&key.0, accounts.tree(), limits)
     }
     pub fn add_contract<S: NodeReader>(
         &mut self,
