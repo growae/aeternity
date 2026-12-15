@@ -17,18 +17,15 @@ fn constructed(input: &Value) -> Result<(Ga, Info), selected::Error> {
         "revert" => ReturnType::Revert,
         _ => panic!(),
     };
-    let mut auth = Call::new(
+    let auth = Ga::new(
         Id::new(IdTag::Account, key(1)),
-        0.into(),
-        key(2),
-        None,
+        Hash256(key(2)),
         height.clone(),
         gas.clone(),
-    );
-    auth.gas_used = gas.add(&1.into());
-    auth.return_type = result;
-    auth.return_value = vec![0, 255, 128];
-    let auth = Ga::from_call(auth)?;
+        gas.add(&1.into()),
+        result,
+        vec![0, 255, 128],
+    )?;
     let inner = match input["inner"].as_str().unwrap() {
         "undefined" => Info::Undefined,
         "spend_tx" => Info::Type(TransactionKind::Spend),
@@ -110,9 +107,20 @@ fn original_call_and_ga_clients_match_all_successes_and_rejections() {
                 counts[3] += 1;
             } else {
                 let (a, i) = parsed.unwrap();
+                assert_eq!(a.contract_id(), Id::new(IdTag::Contract, key(2)));
+                assert_eq!(a.contract_pubkey(), key(2));
+                let body = ga(&a, &i, Limits::default()).unwrap();
+                assert_eq!(body, expected["body"], "{input}");
+                assert!(body.get("contract_id").is_none());
+                assert!(body.get("call_id").is_none());
+                let changed = Ga {
+                    call_id: Hash256(key(6)),
+                    ..a
+                };
+                assert_ne!(changed.contract_pubkey(), key(2));
                 assert_eq!(
-                    ga(&a, &i, Limits::default()).unwrap(),
-                    expected["body"],
+                    ga(&changed, &i, Limits::default()).unwrap(),
+                    body,
                     "{input}"
                 );
                 counts[2] += 1;

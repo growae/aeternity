@@ -191,6 +191,23 @@ fn fixture() -> Fixture {
     }
 }
 #[test]
+fn ga_contract_getters_use_the_stored_authorization_call_id() {
+    let f = fixture();
+    let result =
+        f.db.reader(Default::default())
+            .ga(f.owner, f.auth, f.block)
+            .unwrap();
+    let expected = ga_call_id(f.auth.0, f.ga.contract);
+    assert_eq!(expected.0, f.ga.id);
+    assert_ne!(expected, f.auth);
+    assert_ne!(expected.0, f.ga.contract);
+    assert_eq!(result.caller, Id::new(IdTag::Account, f.owner.0));
+    assert_eq!(result.call_id, expected);
+    assert_eq!(result.contract_id(), Id::new(IdTag::Contract, expected.0));
+    assert_eq!(result.contract_pubkey(), expected.0);
+}
+
+#[test]
 fn stored_call_reads_pin_current_authorization_and_historical_call_roots() {
     let mut f = fixture();
     let mut held = f.db.reader(Default::default());

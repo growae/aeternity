@@ -9,7 +9,7 @@ use ae_tx::{
     TransactionRef, Wrapper,
     channels::{Operation, Update},
 };
-use ae_types::{AccountPublicKey, Hash256, Id, Unsigned};
+use ae_types::{AccountPublicKey, Hash256, Id, IdTag, Unsigned};
 use std::{cell::OnceCell, collections::BTreeMap};
 
 pub mod repository;
@@ -41,6 +41,7 @@ impl From<crate::repository::Error> for Error {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Ga {
     pub caller: Id,
+    pub call_id: Hash256,
     pub height: Unsigned,
     pub gas_price: Unsigned,
     pub gas_used: Unsigned,
@@ -48,19 +49,50 @@ pub struct Ga {
     pub return_type: ReturnType,
 }
 impl Ga {
-    pub fn from_call(call: Call) -> Result<Self, Error> {
+    pub fn new(
+        caller: Id,
+        call_id: Hash256,
+        height: Unsigned,
+        gas_price: Unsigned,
+        gas_used: Unsigned,
+        return_type: ReturnType,
+        return_value: Vec<u8>,
+    ) -> Result<Self, Error> {
         // aega_call:new requires positive height but does not reject revert.
-        if call.height == 0.into() {
+        if height == 0.into() {
             return Err(Error::InvalidObject);
         }
         Ok(Self {
-            caller: call.caller,
-            height: call.height,
-            gas_price: call.gas_price,
-            gas_used: call.gas_used,
-            return_value: call.return_value,
-            return_type: call.return_type,
+            caller,
+            call_id,
+            height,
+            gas_price,
+            gas_used,
+            return_value,
+            return_type,
         })
+    }
+
+    pub fn from_call(call: Call) -> Result<Self, Error> {
+        Self::new(
+            call.caller,
+            Hash256(call.id),
+            call.height,
+            call.gas_price,
+            call.gas_used,
+            call.return_type,
+            call.return_value,
+        )
+    }
+
+    // aec_chain:get_ga_call passes the receipt ID to aega_call:new.
+    // Its contract getters expose that ID, while the client omits it.
+    pub const fn contract_id(&self) -> Id {
+        Id::new(IdTag::Contract, self.contract_pubkey())
+    }
+
+    pub const fn contract_pubkey(&self) -> [u8; 32] {
+        self.call_id.0
     }
 }
 #[derive(Debug, Clone, PartialEq, Eq)]

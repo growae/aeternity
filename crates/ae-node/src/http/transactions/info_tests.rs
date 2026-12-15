@@ -57,22 +57,21 @@ impl Lookup for Provider<'_> {
         block: Hash256,
     ) -> Result<Ga, info::Error> {
         self.before("get_ga_call", &[owner.0, auth.0, block.0])?;
-        let mut c = Call::new(
-            Id::new(IdTag::Account, owner.0),
-            0.into(),
-            auth.0,
-            None,
-            77.into(),
-            5.into(),
-        );
-        c.gas_used = 6.into();
-        c.return_value = vec![0, 255];
-        c.return_type = match self.scenario {
+        let result = match self.scenario {
             "ga_error" => ReturnType::Error,
             "ga_revert" => ReturnType::Revert,
             _ => ReturnType::Ok,
         };
-        Ga::from_call(c)
+        // The original diagnostic provider passes its lookup argument directly.
+        Ga::new(
+            Id::new(IdTag::Account, owner.0),
+            auth,
+            77.into(),
+            5.into(),
+            6.into(),
+            result,
+            vec![0, 255],
+        )
     }
 }
 #[test]
