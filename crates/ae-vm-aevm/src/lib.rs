@@ -8,6 +8,7 @@ pub mod memory;
 pub mod opcode;
 pub mod outer_call;
 pub mod primops;
+pub mod raw_area;
 pub mod runtime;
 pub mod runtime_heap;
 pub mod store;
