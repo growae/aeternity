@@ -1,7 +1,10 @@
+#[path = "http_get.rs"]
+mod http_get;
 use ae_chain::block::Block;
 use ae_codec::api::{self, ApiType};
 use ae_node::{http, runtime};
 use ae_types::Hash256;
+pub(super) use http_get::get as block_get;
 use serde_json::{Value, json};
 use std::time::Duration;
 use tokio::{
@@ -448,29 +451,6 @@ pub async fn verify_blocks(http: &http::Handle, database: &ae_storage::Database)
             assert_eq!((code, body), (200, json!({"count":m.transactions.len()})));
         }
     }
-}
-pub(super) async fn block_get(http: &http::Handle, path: &str) -> (u16, Value) {
-    tokio::time::timeout(Duration::from_secs(5), async {
-        let mut socket = TcpStream::connect(http.status().address).await.unwrap();
-        socket
-            .write_all(
-                format!("GET {path} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
-                    .as_bytes(),
-            )
-            .await
-            .unwrap();
-        let mut bytes = vec![];
-        socket.read_to_end(&mut bytes).await.unwrap();
-        let mut fields = [httparse::EMPTY_HEADER; 64];
-        let mut response = httparse::Response::new(&mut fields);
-        let end = response.parse(&bytes).unwrap().unwrap();
-        (
-            response.code.unwrap(),
-            serde_json::from_slice(&bytes[end..]).unwrap(),
-        )
-    })
-    .await
-    .unwrap()
 }
 pub fn uptime_ms(value: &str) -> u128 {
     value

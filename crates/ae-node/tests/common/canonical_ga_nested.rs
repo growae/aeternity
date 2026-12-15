@@ -372,6 +372,8 @@ pub(super) async fn replay_tail(
     let mut status = None;
     let mut checked = 0;
     let mut transactions_checked = 0;
+    let create = fixture.get("ga_create").is_some();
+    let mut lookups = 0;
     let mut old_events: Option<(ae_storage::events::Reader, ae_storage::events::Cursor)> = None;
     for end in ends {
         let (prepared, settings) = prepared(lab, Protocol::Ceres, specification);
@@ -403,13 +405,28 @@ pub(super) async fn replay_tail(
                 Some(change)
             );
         }
-        let running = prepared
+        let mut running = prepared
             .launch(settings, || Ok(Default::default()))
             .unwrap();
         let mut handle = running.handle();
+        let mut http = None;
+        let before_lookups = lookups;
         let outcome = AssertUnwindSafe(async {
             ready(&mut handle).await;
             assert!(handle.connections().is_none());
+            let revisit = end + 1 == rows.len();
+            if create && (revisit || steps.iter().any(|step| step["hash"] == rows[end]["hash"])) {
+                http = Some(
+                    within(running.listen_http(ae_node::http::Config {
+                        listen: ([127, 0, 0, 1], 0).into(),
+                        groups: ["transaction".into()].into(),
+                        timeout: Duration::from_secs(5),
+                        ..Default::default()
+                    }))
+                    .await
+                    .unwrap(),
+                );
+            }
             let pool = handle
                 .pow()
                 .unwrap()
@@ -469,16 +486,50 @@ pub(super) async fn replay_tail(
                 }
                 for step in steps.iter().filter(|s| s["hash"] == row["hash"]) {
                     transaction_lookup(&handle, step).await;
+                    if create {
+                        ga_create::transaction_info(http.as_ref().unwrap(), step).await;
+                        lookups += 1;
+                    }
                     transactions_checked += 1;
                 }
             }
             assert!(db.pool_view().unwrap().members(4).unwrap().is_empty());
+            if create && revisit {
+                for step in steps {
+                    ga_create::transaction_info(http.as_ref().unwrap(), step).await;
+                    lookups += 1;
+                }
+            }
+            // The response can reach EOF before the listener joins its task.
+            if let Some(listener) = &mut http {
+                let expected = u64::try_from((lookups - before_lookups) * 2).unwrap();
+                within(async {
+                    while listener.status().completed < expected {
+                        let state = listener.status();
+                        assert!(state.running && state.failure.is_none(), "{state:?}");
+                        listener.changed().await.unwrap();
+                    }
+                })
+                .await;
+                assert_eq!(listener.status().accepted, expected);
+            }
             status = Some(db.view().unwrap().status());
         })
         .catch_unwind()
         .await;
         let exit = within(running.shutdown()).await.unwrap();
         let terminal = exit.status();
+        if let Some(listener) = http
+            && outcome.is_ok()
+        {
+            let state = listener.status();
+            assert!(
+                state.joined && !state.running && state.failure.is_none(),
+                "{state:?}"
+            );
+            assert_eq!((state.active, state.cancelled), (0, 0));
+            assert_eq!(state.completed, state.accepted);
+        }
         let events = db.events();
         let cursor = events.cursor();
         drop((handle, exit, db));
@@ -496,6 +547,7 @@ pub(super) async fn replay_tail(
     }
     assert_eq!(checked, stage_count);
     assert_eq!(transactions_checked, step_count);
+    assert_eq!(lookups, if create { 2 * step_count } else { 0 });
     assert_eq!(changes.len(), block_count);
     let (opened, _) = prepared(lab, Protocol::Ceres, specification);
     let db = opened.configured().chain().database();

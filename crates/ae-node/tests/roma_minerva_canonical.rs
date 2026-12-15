@@ -418,6 +418,31 @@ async fn original_canonical_ga_nested_layers_preserve_receipts_accounting_and_re
     .await;
 }
 
+const GA_CHANNEL: [(&str, &str); 3] = [
+    (
+        include_str!("fixtures/fortuna_lima_canonical.json"),
+        "0f05d91317110163a0ff56439f8f75a75b3180597840f0a04db2dc7af8266204",
+    ),
+    (
+        include_str!("fixtures/ga_fate_forks_canonical_tail.json"),
+        "fff50820d7a1361d05f68681601bf989a6d42af7310f72e84076441bfe3ebde1",
+    ),
+    (
+        include_str!("fixtures/ga_channel_canonical_tail.json"),
+        "b11ac5065bb341a360c117d838bd02830b7de1919af3db388500d9d1b218dca5",
+    ),
+];
+
+#[tokio::test]
+async fn original_canonical_ga_channel_copies_store_rejects_equal_round_and_closes_profile_0() {
+    canonical::replay_ga_channel(GA_CHANNEL, 0).await;
+}
+
+#[tokio::test]
+async fn original_canonical_ga_channel_copies_store_rejects_equal_round_and_closes_profile_1() {
+    canonical::replay_ga_channel(GA_CHANNEL, 1).await;
+}
+
 const GA_CREATE: [(&str, &str); 3] = [
     (
         include_str!("fixtures/fortuna_lima_canonical.json"),
@@ -441,4 +466,14 @@ async fn original_canonical_ga_create_and_call_preserve_ids_receipts_and_reopen_
 #[tokio::test]
 async fn original_canonical_ga_create_and_call_preserve_ids_receipts_and_reopen_profile_1() {
     canonical::replay_ga_create(GA_CREATE, 1).await;
+}
+
+#[tokio::test]
+async fn original_canonical_ga_create_rosetta_operations_and_closing_balances_profile_0() {
+    canonical::replay_ga_create_rosetta(GA_CREATE, 0).await;
+}
+
+#[tokio::test]
+async fn original_canonical_ga_create_rosetta_operations_and_closing_balances_profile_1() {
+    canonical::replay_ga_create_rosetta(GA_CREATE, 1).await;
 }

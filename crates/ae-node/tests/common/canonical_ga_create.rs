@@ -39,6 +39,15 @@ pub(super) fn fixture(fixtures: [(&str, &str); 3]) -> J {
     result
 }
 
+#[path = "canonical_ga_rosetta.rs"]
+mod rosetta;
+
+pub(super) fn rosetta_fixture(fixtures: [(&str, &str); 3]) -> J {
+    let mut input = fixture(fixtures);
+    rosetta::attach(&mut input, fixtures[2].1);
+    input
+}
+
 pub(super) async fn replay(lab: &Lab, specification: &Specification, fixture: &J) {
     ga_nested::replay_tail(
         lab,
@@ -49,6 +58,9 @@ pub(super) async fn replay(lab: &Lab, specification: &Specification, fixture: &J
         observations,
     )
     .await;
+    if fixture.get("rosetta").is_some() {
+        rosetta::compare(lab, specification, fixture).await;
+    }
 }
 
 fn state_value<S: NodeReader>(trees: &Trees<S, S>, key: [u8; 32], slot: u8) -> Value {
@@ -172,6 +184,29 @@ fn verify_leaf<S: NodeReader>(
     assert_eq!(hash(&step["target_account"]["public"]), target);
     assert_eq!(number(&step["target_account"]["balance"]), 7.into());
     call.gas_used.to_u64().unwrap()
+}
+
+#[path = "http_get.rs"]
+mod http_get;
+
+pub(super) async fn transaction_info(http: &ae_node::http::Handle, step: &J) {
+    // GetTransactionInfoByHash selects its serializer by the outer type.
+    // The original dispatcher treats a sponsored GA as an ordinary call
+    // and returns 500, even when the underlying contract call succeeded.
+    let (code, expected) = match step["label"].as_str().unwrap() {
+        "sponsored_create" | "sponsored_bump" => (500, json!({"reason":"Internal server error"})),
+        "direct_create" | "nested_create" | "direct_bump" | "resumed_bump" => {
+            (200, json!({"ga_info":step["info"]}))
+        }
+        label => panic!("unexpected contract step {label}"),
+    };
+    let id = step["lookup"]["body"]["hash"].as_str().unwrap();
+    for version in ["v2", "v3"] {
+        let path = format!("/{version}/transactions/{id}/info");
+        let (status, body) = http_get::get(http, &path).await;
+        assert_eq!(status, code, "{path}: {body}");
+        assert_eq!(body, expected, "{path}");
+    }
 }
 
 fn info_after_reopen(db: &ae_storage::Database, step: &J, index: usize) {

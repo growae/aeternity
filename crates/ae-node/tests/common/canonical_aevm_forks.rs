@@ -32,6 +32,8 @@ mod auctions;
 mod fork_presets;
 #[path = "canonical_ga_aevm.rs"]
 mod ga_aevm;
+#[path = "canonical_ga_channel.rs"]
+mod ga_channel;
 #[path = "canonical_ga_create.rs"]
 mod ga_create;
 #[path = "canonical_ga_forks.rs"]
@@ -542,6 +544,9 @@ async fn import(handle: &node::Handle, db: &ae_storage::Database, row: &J) -> re
     let batch = reader.after(&cursor, 8).unwrap();
     assert_eq!(batch.records.len(), 1);
     let event = &batch.records[0];
+    if let Some(expected) = row.get("ga_channel_publication") {
+        ga_channel::publication(event, expected);
+    }
     assert_eq!(event.context().origin, origin);
     let info = event.context().block.unwrap();
     assert_eq!(info.hash, id);
@@ -632,8 +637,24 @@ pub async fn replay_ga_forks(fixtures: [(&str, &str); 2], profile_index: usize) 
 pub async fn replay_ga_reorg(fixtures: [(&str, &str); 3], profile_index: usize) {
     replay_value(ga_reorg::fixture(fixtures), Protocol::Ceres, profile_index).await;
 }
+pub async fn replay_ga_create_rosetta(fixtures: [(&str, &str); 3], profile_index: usize) {
+    replay_value(
+        ga_create::rosetta_fixture(fixtures),
+        Protocol::Ceres,
+        profile_index,
+    )
+    .await;
+}
 pub async fn replay_ga_create(fixtures: [(&str, &str); 3], profile_index: usize) {
     replay_value(ga_create::fixture(fixtures), Protocol::Ceres, profile_index).await;
+}
+pub async fn replay_ga_channel(fixtures: [(&str, &str); 3], profile_index: usize) {
+    replay_value(
+        ga_channel::fixture(fixtures),
+        Protocol::Ceres,
+        profile_index,
+    )
+    .await;
 }
 pub async fn replay_ga_nested(fixtures: [(&str, &str); 3], profile_index: usize) {
     replay_value(ga_nested::fixture(fixtures), Protocol::Ceres, profile_index).await;
@@ -1211,6 +1232,9 @@ async fn replay_value(fixture: J, end: Protocol, profile_index: usize) {
     }
     if fixture.get("ga_create").is_some() {
         ga_create::replay(&lab, &specification, &fixture).await;
+    }
+    if fixture.get("ga_channel").is_some() {
+        ga_channel::replay(&lab, &specification, &fixture).await;
     }
     if fixture.get("ga_nested").is_some() {
         ga_nested::replay(&lab, &specification, &fixture).await;
