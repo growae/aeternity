@@ -477,3 +477,13 @@ async fn original_canonical_ga_create_rosetta_operations_and_closing_balances_pr
 async fn original_canonical_ga_create_rosetta_operations_and_closing_balances_profile_1() {
     canonical::replay_ga_create_rosetta(GA_CREATE, 1).await;
 }
+
+#[tokio::test]
+async fn original_canonical_minerva_vm3_mutates_through_fortuna_lima_and_reopens_profile_0() {
+    canonical::mutable::replay(0).await;
+}
+
+#[tokio::test]
+async fn original_canonical_minerva_vm3_mutates_through_fortuna_lima_and_reopens_profile_1() {
+    canonical::mutable::replay(1).await;
+}

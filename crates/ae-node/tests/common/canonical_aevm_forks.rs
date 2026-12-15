@@ -46,6 +46,8 @@ mod ga_oracles;
 mod ga_reorg;
 #[path = "canonical_ga.rs"]
 mod generalized;
+#[path = "canonical_mutable.rs"]
+pub mod mutable;
 #[path = "canonical_names.rs"]
 mod naming;
 #[path = "execution_profile.rs"]
@@ -733,6 +735,17 @@ pub async fn replay_auction(fixtures: [(&str, &str); 3], profile_index: usize) {
     replay_value(fixture, Protocol::Ceres, profile_index).await;
 }
 async fn replay_value(fixture: J, end: Protocol, profile_index: usize) {
+    replay_checked(fixture, end, profile_index, None).await;
+}
+
+type ReopenCheck = fn(&ae_storage::Database, &J, usize);
+
+async fn replay_checked(
+    fixture: J,
+    end: Protocol,
+    profile_index: usize,
+    on_reopen: Option<ReopenCheck>,
+) {
     let has_naming = fixture.get("naming").is_some();
     let has_auction = fixture.get("auction").is_some();
     let has_shared_maps = fixture.get("shared_map").is_some();
@@ -941,6 +954,10 @@ async fn replay_value(fixture: J, end: Protocol, profile_index: usize) {
     }
     ends.push(rows.len() - 1);
     ends.dedup();
+    if on_reopen.is_some() {
+        assert_eq!(end, Protocol::Lima);
+        assert_eq!(ends, [182, 185, 190, 195, 201, 208, 214]);
+    }
     if has_ga_history {
         assert_eq!(ends.len(), 34);
     }
@@ -973,6 +990,9 @@ async fn replay_value(fixture: J, end: Protocol, profile_index: usize) {
         }
         for row in &rows[..start] {
             verify(&db, row);
+        }
+        if let Some(check) = on_reopen.filter(|_| start > 1) {
+            check(&db, &fixture, start - 1);
         }
         for (revision, change) in &changes {
             assert_eq!(
@@ -1043,6 +1063,9 @@ async fn replay_value(fixture: J, end: Protocol, profile_index: usize) {
         assert_eq!(db.events().info().records, 0);
         for row in rows {
             verify(db, row);
+        }
+        if let Some(check) = on_reopen {
+            check(db, &fixture, rows.len() - 1);
         }
         for (revision, change) in changes {
             assert_eq!(db.view().unwrap().event(revision).unwrap(), Some(change));
