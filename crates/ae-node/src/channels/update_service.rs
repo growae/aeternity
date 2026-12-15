@@ -885,11 +885,20 @@ impl Driver {
             }
         }
     }
+    fn client_disconnected(&mut self) -> Result<(), Error> {
+        if !self.session.client_may_disconnect() {
+            return Err(Error::ClientDisconnected);
+        }
+        self.session.reports().disconnect();
+        self.client_down = true;
+        Ok(())
+    }
     async fn settle_internal(&mut self) -> Result<Option<round::Error>, Error> {
         loop {
+            // The receiver can close while parked or between events, before
+            // the monitor is polled. Apply the same policy in either case.
             if !self.client_down && !self.session.reports().connected() {
-                self.session.reports().disconnect();
-                self.client_down = true;
+                self.client_disconnected()?;
             }
             if let Some(rejected) = &self.rejection {
                 if !rejected.reported {
@@ -1124,13 +1133,7 @@ impl Driver {
                 self.clock.on_event();
             }
             match input {
-                Input::Down => {
-                    if !self.session.client_may_disconnect() {
-                        return Err(Error::ClientDisconnected);
-                    }
-                    self.session.reports().disconnect();
-                    self.client_down = true;
-                }
+                Input::Down => self.client_disconnected()?,
                 Input::Timeout(name) => match state.timeout_with_closing(
                     self.role,
                     self.keep_running,

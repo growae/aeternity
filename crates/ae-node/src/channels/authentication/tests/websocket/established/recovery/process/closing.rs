@@ -92,6 +92,10 @@ pub(super) fn run_with_linger(abi: u64, responder_abi: u64, first: u64, linger: 
             log.contains("test result: ok. 1 passed; 0 failed;"),
             "{log}"
         );
+        assert_eq!(
+            log.contains("GA closing resumed with pending settlement after parked client loss:"),
+            stage == 2
+        );
         print!("{log}");
         let saved: J =
             serde_json::from_slice(&fs::read(path.join(format!("stage-{stage}.json"))).unwrap())
@@ -204,6 +208,72 @@ async fn replace_clients(world: &mut Established, settle: &Signed) {
     }
 }
 
+// A restored closing owner must keep the signed transaction and unlock
+// watch even when the old frontend is already gone before resume.
+async fn resume_waiting_settlement(world: &mut Established, actor: u64, settle: &Signed) {
+    let role = match actor {
+        1 => Role::Initiator,
+        2 => Role::Responder,
+        _ => panic!("invalid settlement owner"),
+    };
+    let mut owner = world.owner(role);
+    let updates = owner.handle().updates().unwrap();
+    let stable = world.state().await;
+    let until = deadline();
+    updates.handoff(until).unwrap().wait(until).await.unwrap();
+    while matches!(owner.status(), registry::Status::Running) {
+        owner.changed(until).await.unwrap();
+    }
+    assert!(matches!(owner.status(), registry::Status::Handoff));
+
+    timeout_at(until, unilateral::socket(world, actor).close(None))
+        .await
+        .unwrap()
+        .unwrap();
+    let parent = &world.world.fixture.node.handle;
+    // The handler drops the receiver before removing its WebSocket registration.
+    timeout_at(until, async {
+        while parent.channels().unwrap().websockets != 1 {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+    owner.resume(parent, Default::default()).unwrap();
+    while matches!(owner.status(), registry::Status::Handoff) {
+        owner.changed(until).await.unwrap();
+    }
+    assert!(matches!(owner.status(), registry::Status::Running));
+    let resumed = owner.handle().updates().unwrap();
+    let snapshot = resumed.inspect_pending(until).await.unwrap();
+    assert_eq!(
+        snapshot.phase,
+        crate::channels::update_session::Phase::Closing
+    );
+    assert!(!resumed.status().connected && resumed.status().peer_connected);
+    let pending = snapshot.solo.expect("settlement waiting for unlock");
+    assert!(pending.waiting_unlock && pending.watched && !pending.active);
+    assert!(!pending.push && !pending.pushed);
+    assert_eq!(pending.signed.as_deref(), Some(settle.encode().as_slice()));
+    assert!(!unilateral::pooled(world, settle).await);
+
+    let mut replacement = returning(world, role == Role::Responder).await;
+    let expected = if role == Role::Responder {
+        &world.world.b_token
+    } else {
+        &world.world.a_token
+    };
+    assert_eq!(&token(&next(&mut replacement).await), expected);
+    assert_eq!(
+        request(&mut replacement, "channels.get.offchain_state", json!({})).await["result"],
+        stable
+    );
+    *unilateral::socket(world, actor) = replacement;
+    assert_eq!(world.owner(role).id(), owner.id());
+    assert!(resumed.status().connected);
+    println!("GA closing resumed with pending settlement after parked client loss: {role:?}");
+}
+
 fn expected_cached_state(native: &J, stage: u64) -> J {
     // Consumed force progress advances the live state without another cache
     // publication. Reestablishment replays it and publishes that recovered
@@ -300,6 +370,8 @@ async fn closing_stage() {
         let state = world.state().await;
         let settle = unilateral::sign(&mut world, &native["steps"][3]).await;
         replace_clients(&mut world, &settle).await;
+        let actor = native["steps"][3]["owner"].as_u64().unwrap();
+        Box::pin(resume_waiting_settlement(&mut world, actor, &settle)).await;
         lifecycle::finish(&mut world, &native, &settle).await;
         timeout_at(deadline(), async {
             loop {

@@ -20,6 +20,7 @@ pub enum Case {
     Shutdown,
     ClientLoss,
     ClientLossOpen,
+    ClientLossParked,
     StopRecovery,
     Duplicate,
 }
@@ -51,12 +52,29 @@ async fn restarted_open_channel_preserves_native_fatal_client_loss() {
     test(Case::ClientLossOpen).await
 }
 #[tokio::test]
+async fn restarted_open_channel_detects_client_loss_while_parked_on_resume() {
+    test(Case::ClientLossParked).await
+}
+#[tokio::test]
 async fn stopped_restored_replay_retires_under_client_report_backpressure() {
     test(Case::StopRecovery).await
 }
 #[tokio::test]
 async fn restored_duplicate_registration_keeps_the_original_owner_and_native_badarg() {
     test(Case::Duplicate).await
+}
+async fn park(updates: &updates::Handle, resident: &mut Resident) {
+    updates
+        .handoff(deadline())
+        .unwrap()
+        .wait(deadline())
+        .await
+        .unwrap();
+    let until = deadline();
+    while matches!(resident.status(), Status::Running) {
+        resident.changed(until).await.unwrap();
+    }
+    assert!(matches!(resident.status(), Status::Handoff));
 }
 async fn terminal(resident: &mut Resident) {
     loop {
@@ -607,8 +625,16 @@ pub(super) async fn run(
             .id,
         bh.id()
     );
-    if matches!(case, Case::ClientLossOpen) {
+    if matches!(case, Case::ClientLossOpen | Case::ClientLossParked) {
+        let parked = matches!(case, Case::ClientLossParked);
+        if parked {
+            park(&au, &mut ar).await;
+        }
+        // A parked dispatcher cannot observe the client monitor until resume.
         drop(ac);
+        if parked {
+            ar.resume(handle, Default::default()).unwrap();
+        }
         terminal(&mut ar).await;
         let Status::Failed(error) = ar.status() else {
             panic!("restarted client loss survived")
@@ -619,17 +645,7 @@ pub(super) async fn run(
         ));
     } else {
         transfer(network, &au, &bu, &mut ac, &mut bc).await;
-        au.handoff(deadline())
-            .unwrap()
-            .wait(deadline())
-            .await
-            .unwrap();
-        loop {
-            if matches!(ar.status(), Status::Handoff) {
-                break;
-            }
-            ar.changed(deadline()).await.unwrap();
-        }
+        park(&au, &mut ar).await;
         ar.resume(handle, Default::default()).unwrap();
         assert!(
             matches!(commands.query(ae_channels::query::Request::Round,1<<20,deadline()).unwrap().wait(deadline()).await.unwrap(),updates::Reply::Query(ae_channels::query::Reply::Round(round))if round==2u64.into())
