@@ -21,6 +21,7 @@ pub(super) fn fixture(fixtures: [(&str, &str); 3]) -> J {
     let extra = tail["blocks"].as_array().unwrap();
     assert_eq!(extra.len(), 193);
     rows.extend(extra.iter().cloned());
+    bind_events(&mut rows[439..], "sponsor");
     assert_eq!(tail["metadata"].as_object().unwrap().len(), 3);
     for key in ["closing_height", "generalized", "fate_profiles"] {
         result[key] = tail["metadata"][key].clone();
@@ -47,13 +48,16 @@ pub(super) fn verify(db: &ae_storage::Database, fixture: &J) {
     assert_eq!(steps.len(), 8);
     let mut owner_balance = BigInt::from(1_000_000_000_000_000_000u64);
     let mut sponsor_balance = owner_balance.clone();
-    let mut charges = Vec::new();
+    let network = fixture["network_id"].as_str().unwrap().as_bytes();
+    let mut saved_hash = None;
+    let mut shared_read = None;
     for (index, step) in steps.iter().enumerate() {
         let row = rows.iter().find(|r| r["hash"] == step["hash"]).unwrap();
         let trees = view.trees(hash(&row["hash"]), Default::default()).unwrap();
         let Block::Micro(micro) = block(row) else {
             panic!("GA micro")
         };
+        assert_eq!(micro.transactions.len(), 1);
         let signed = &micro.transactions[0];
         let tx = signed.transaction();
         let metas: Vec<_> = tx
@@ -79,8 +83,11 @@ pub(super) fn verify(db: &ae_storage::Database, fixture: &J) {
             };
             assert_eq!(payer.payer, sponsor);
             assert_eq!(payer.nonce, [0, 1, 0, 2, 0, 0, 0, 4][index].into());
-            assert_eq!(signed.signatures().len(), 1);
         }
+        assert_eq!(
+            signed.signatures().len(),
+            usize::from(sponsored || matches!(index, 0 | 5))
+        );
         let account = trees.accounts.lookup(owner).unwrap().unwrap();
         let payer = trees.accounts.lookup(sponsor).unwrap().unwrap();
         for (actual, field) in [(&account, "owner"), (&payer, "sponsor")] {
@@ -104,10 +111,30 @@ pub(super) fn verify(db: &ae_storage::Database, fixture: &J) {
                 .unwrap()
                 .0;
             let store = loaded.store.unwrap().contents().unwrap();
+            let counter = [0u64, 0, 1, 2, 3, 3, 4, 5][index];
+            assert_eq!(step["authorization"]["counter"], counter);
+            assert_eq!(step["authorization"]["auth_fun"], ga["auth_fun"]);
             assert_eq!(
-                ae_vm_fate::encoding::decode(&store[&vec![0, 1]], Default::default()).unwrap(),
-                Value::Integer([0, 0, 1, 2, 3, 3, 4, 5][index].into())
+                decode_slot(&store[&vec![0, 1]]),
+                Value::Integer(counter.into())
             );
+            if let Some(meta) = metas.first() {
+                saved_hash = Some(authorization_hash(network, row, tx, counter));
+                // The two sponsored reads have identical inner bytes but different authorizations.
+                if index == 3 {
+                    shared_read = Some((saved_hash, meta.auth_id()));
+                } else if index == 7 {
+                    let (prior, auth) = shared_read.unwrap();
+                    assert_eq!(saved_hash, prior);
+                    assert_ne!(meta.auth_id(), auth);
+                }
+            }
+            // The ordinary sponsor Spend between the two generations must preserve both slots.
+            if let Some(h) = saved_hash {
+                check_hash_slot(&store[&vec![0, 2]], h);
+            } else {
+                assert!(!store.contains_key(&vec![0, 2]));
+            }
         }
         verify_contract(&trees, shared, &step["shared_contract"]);
         assert_eq!(
@@ -121,7 +148,12 @@ pub(super) fn verify(db: &ae_storage::Database, fixture: &J) {
             let prefix = hash(&receipt["tree_prefix"]).0;
             let id = hash(&receipt["id"]);
             let call = trees.calls.lookup(&prefix, id.0).unwrap().unwrap();
-            assert_eq!(call.serialize().unwrap(), bytes(&receipt["encoded"]));
+            let auth = if ordinal == 0 {
+                metas.first().copied()
+            } else {
+                None
+            };
+            historical_receipt(db, row, receipt, &call, auth);
             assert_eq!(call.contract, hash(&receipt["contract"]).0);
             assert_eq!(call.height, number(&row["height"]));
             assert_eq!(call.gas_used, number(&receipt["public"]["gas_used"]));
@@ -141,6 +173,8 @@ pub(super) fn verify(db: &ae_storage::Database, fixture: &J) {
                     panic!("GA attachment")
                 };
                 assert_eq!(attach.owner(), owner);
+                assert_eq!((attach.version().vm, attach.version().abi), (8, 3));
+                assert_eq!(attach.auth_fun(), bytes(&ga["auth_fun"]));
                 assert_eq!(attach.nonce(), &1.into());
                 assert_eq!(prefix, contract);
                 assert_eq!(id, call_id(owner.0, attach.nonce(), contract));
@@ -194,46 +228,297 @@ pub(super) fn verify(db: &ae_storage::Database, fixture: &J) {
         }
         assert_eq!(int(account.balance()), owner_balance);
         assert_eq!(int(payer.balance()), sponsor_balance);
-        charges.push(charge);
     }
-    for (index, closing) in ga["closing"].as_array().unwrap().iter().enumerate() {
-        let row = rows.iter().find(|r| &r["hash"] == closing).unwrap();
-        let subset = if index == 0 {
-            &charges[..5]
-        } else {
-            &charges[5..]
+    cashflow(db, rows, ga, &[385, 387]);
+}
+
+// Resolve the receipt through the production historical reader after the final
+// reopen. The calls tree has already been cleared at the closing key.
+pub(super) fn historical_receipt(
+    db: &ae_storage::Database,
+    row: &J,
+    receipt: &J,
+    call: &ae_state::calls::Call,
+    meta: Option<&ae_tx::GaMeta>,
+) {
+    use ae_chain::transaction_info::{Ga, Lookup, repository::Reader};
+    let view = db.view().unwrap();
+    let mut reader = Reader::new(&view, Default::default()).unwrap();
+    let id = hash(&receipt["id"]);
+    let block = hash(&row["hash"]);
+    assert_eq!(call.id, id.0);
+    assert_eq!(call.serialize().unwrap(), bytes(&receipt["encoded"]));
+    assert_eq!(
+        ae_node::http::transaction::calls::call(call, Default::default()).unwrap(),
+        receipt["public"]
+    );
+    if let Some(meta) = meta {
+        let result = reader.ga(meta.account, meta.auth_id(), block).unwrap();
+        assert_eq!(result.contract_pubkey(), id.0);
+        assert_eq!(result, Ga::from_call(call.clone()).unwrap());
+    } else {
+        assert_eq!(reader.contract(call.contract, id, block).unwrap(), *call);
+    }
+}
+
+fn decode_slot(raw: &[u8]) -> Value {
+    ae_vm_fate::encoding::decode(raw, Default::default()).unwrap()
+}
+pub(super) fn check_hash_slot(raw: &[u8], hash: Hash256) {
+    assert_eq!(
+        decode_slot(raw),
+        Value::Variant {
+            arities: vec![0.into(), 1.into()],
+            tag: 1,
+            values: vec![Value::Bytes(hash.0.to_vec())],
+        }
+    );
+}
+
+pub(super) fn authorization_hash(
+    network: &[u8],
+    row: &J,
+    tx: &Transaction,
+    counter: u64,
+) -> Hash256 {
+    let mut envelope = tx.view();
+    if matches!(envelope.layer().unwrap().wrapper(), Wrapper::PayingFor(_)) {
+        envelope = envelope.inner().unwrap();
+    }
+    let layer = envelope.layer().unwrap();
+    let Wrapper::GaMeta(meta) = layer.wrapper() else {
+        panic!("authorization layer")
+    };
+    assert!(layer.inner_signatures().is_empty());
+    assert_eq!(
+        meta.auth_data,
+        ae_vm_fate::abi::create_calldata(
+            b"authorize",
+            vec![Value::Integer(counter.into())],
+            Default::default()
+        )
+        .unwrap()
+    );
+    let mut wire = network.to_vec();
+    wire.extend(envelope.inner().unwrap().encode());
+    let old = ae_crypto::blake2b_256(&wire);
+    if row["protocol"].as_u64().unwrap() < 6 {
+        return old;
+    }
+    let ceres = ae_crypto::blake2b_256(&meta.serialize_auth_data(&wire));
+    assert_ne!(ceres, old);
+    ceres
+}
+
+fn funding(db: &ae_storage::Database, rows: &[J], data: &J) {
+    let view = db.view().unwrap();
+    let payer = AccountPublicKey(hash(&data["funder"]).0);
+    let fund = rows
+        .iter()
+        .position(|r| r["hash"] == data["funding_hash"])
+        .unwrap();
+    assert_eq!(rows[fund + 1]["hash"], data["steps"][0]["hash"]);
+    for (row, who) in rows[fund..fund + 2].iter().zip(["sponsor", "owner"]) {
+        let Block::Micro(m) = block(row) else {
+            panic!("funding micro")
         };
-        let fees = subset.iter().sum::<BigInt>()
-            + if index == 0 {
-                expected(&ga["funding_fee"])
-            } else {
-                BigInt::ZERO
-            };
-        assert_eq!(expected(&row["fees"]), fees);
-        assert!(
-            row["snapshot"]["collections"]["calls"]
-                .as_array()
-                .unwrap()
-                .is_empty()
+        let [signed] = m.transactions.as_slice() else {
+            panic!("single funding Spend")
+        };
+        let tx = signed.transaction();
+        assert!(tx.layers().is_empty());
+        let TransactionLeaf::Spend(spend) = tx.leaf() else {
+            panic!("funding Spend")
+        };
+        let account = AccountPublicKey(hash(&data[who]).0);
+        let before = view
+            .trees(Hash256(m.header.common.previous_hash), Default::default())
+            .unwrap();
+        let after = view.trees(hash(&row["hash"]), Default::default()).unwrap();
+        assert!(before.accounts.lookup(account).unwrap().is_none());
+        let fresh = after.accounts.lookup(account).unwrap().unwrap();
+        assert_eq!(fresh.balance(), &1_000_000_000_000_000_000u64.into());
+        assert_eq!(fresh.nonce(), &0.into());
+        assert!(fresh.authorization().is_none());
+        assert_eq!(spend.sender(), payer);
+        assert_eq!(spend.recipient().value, account.0);
+        assert_eq!(spend.amount(), fresh.balance());
+        assert_eq!(spend.fee(), &number(&data["funding_fee"]));
+        let a = before.accounts.lookup(payer).unwrap().unwrap();
+        let b = after.accounts.lookup(payer).unwrap().unwrap();
+        assert_eq!(b.nonce(), spend.nonce());
+        assert_eq!(int(a.nonce()) + 1u8, int(b.nonce()));
+        assert_eq!(
+            int(a.balance()) - int(b.balance()),
+            int(spend.amount()) + int(spend.fee())
         );
     }
-    for reward in ga["rewards"].as_array().unwrap() {
-        let before = view
-            .trees(hash(&reward["before_hash"]), Default::default())
+}
+
+// Before the closing key, only deep fees accumulate. The closing key
+// incorporates gas and its full fees are paid out 180 keys later.
+pub(super) fn cashflow(db: &ae_storage::Database, rows: &[J], data: &J, heights: &[u64]) {
+    funding(db, rows, data);
+    let view = db.view().unwrap();
+    let steps = data["steps"].as_array().unwrap();
+    let closings = data["closing"].as_array().unwrap();
+    let rewards = data["rewards"].as_array().unwrap();
+    assert_eq!(closings.len(), heights.len());
+    assert_eq!(rewards.len(), heights.len());
+    let mut observations = steps.iter();
+    for (index, &height) in heights.iter().enumerate() {
+        let start = rows
+            .iter()
+            .position(|r| r["height"] == height - 1 && r["kind"] == "key")
             .unwrap();
-        let after = view
-            .trees(hash(&reward["after_hash"]), Default::default())
+        let end = rows
+            .iter()
+            .position(|r| r["hash"] == closings[index])
             .unwrap();
+        let Block::Key(open) = block(&rows[start]) else {
+            panic!("opening key")
+        };
+        let Block::Key(close) = block(&rows[end]) else {
+            panic!("closing key")
+        };
+        assert_eq!(close.common.height, height);
+        assert_eq!(close.common.previous_key_hash, hash(&rows[start]["hash"]).0);
+        let mut fees = BigInt::ZERO;
+        let mut gas = BigInt::ZERO;
+        for row in &rows[start + 1..end] {
+            assert_eq!(row["kind"], "micro");
+            if row["hash"] == data["funding_hash"] {
+                fees += expected(&data["funding_fee"]);
+            } else {
+                let step = observations.next().unwrap();
+                assert_eq!(row["hash"], step["hash"]);
+                fees += expected(&step["deep_fee"]);
+                gas += expected(&step["gas_fee"]);
+            }
+            assert_eq!(expected(&row["fees"]), fees);
+        }
+        fees += gas;
+        let record = view.require_record(hash(&closings[index])).unwrap();
+        assert_eq!(int(&record.fees), fees);
+        assert!(record.roots.state.calls.is_none());
+        let reward = &rewards[index];
+        assert_eq!(reward["closing"], height);
+        assert_eq!(reward["height"], height + 180);
+        assert_eq!(expected(&reward["generation_fees"]), fees);
+        let paid = hash(&reward["after_hash"]);
+        assert_eq!(view.canonical_key(height + 180).unwrap(), Some(paid));
+        let prior = hash(&reward["before_hash"]);
+        assert_eq!(
+            view.require_header(paid).unwrap().common().previous_hash,
+            prior.0
+        );
+
+        let first = &fees * 4u32 / 10u32;
+        let second = &fees - &first + int(&ae_protocol::coinbase::mining_reward(&height.into()));
+        let mut credits = std::collections::BTreeMap::new();
+        // The opening protocol governs the split even at Iris → Ceres.
+        let shares = match open.common.version {
+            4 | 5 => 109u32,
+            6 => 0u32,
+            _ => panic!("unexpected opening protocol"),
+        };
+        let dev1 = &first * shares / 1000u32;
+        let dev2 = &second * shares / 1000u32;
+        credits.insert(open.beneficiary, first - &dev1);
+        credits.insert(close.beneficiary, second - &dev2);
+        if shares != 0 {
+            let developer: [u8; 32] =
+                hex::decode("acf180557468778fc56904c0e0cfc88ae6546f265921ef15c9b7b9d1133c6d88")
+                    .unwrap()
+                    .try_into()
+                    .unwrap();
+            credits.insert(developer, dev1 + dev2);
+        }
+        let before = view.trees(prior, Default::default()).unwrap();
+        let after = view.trees(paid, Default::default()).unwrap();
         for delta in reward["deltas"].as_array().unwrap() {
             let key = AccountPublicKey(hash(&delta["public"]).0);
-            let old = before.accounts.lookup(key).unwrap().unwrap();
-            let new = after.accounts.lookup(key).unwrap().unwrap();
-            assert_eq!(old.balance(), &number(&delta["before"]));
-            assert_eq!(new.balance(), &number(&delta["after"]));
-            assert_eq!(
-                int(new.balance()) - int(old.balance()),
-                expected(&delta["amount"])
-            );
+            let amount = credits.remove(&key.0).unwrap();
+            let a = before.accounts.lookup(key).unwrap().unwrap();
+            let b = after.accounts.lookup(key).unwrap().unwrap();
+            assert_eq!(a.balance(), &number(&delta["before"]));
+            assert_eq!(b.balance(), &number(&delta["after"]));
+            assert_eq!(amount, expected(&delta["amount"]));
+            assert_eq!(int(b.balance()) - int(a.balance()), amount);
         }
+        assert!(credits.is_empty());
     }
+    assert!(observations.next().is_none());
+}
+
+// The retained original callback returned transaction events in this order.
+// The separate Erlang conductor reverses the list for its event bus.
+pub(super) fn bind_events(rows: &mut [J], name: &str) {
+    let raw = include_str!("../fixtures/ga_canonical_insertion_events.json");
+    assert_eq!(
+        hex::encode(ae_crypto::blake2b_256(raw.as_bytes()).0),
+        "c6ca717ad7808eb805a3c2b79e91113fb71faac5543398f2cbbf59085b1e12dc"
+    );
+    let reference: J = serde_json::from_str(raw).unwrap();
+    let mut expected = reference[name].as_array().unwrap().iter();
+    for row in rows.iter_mut().filter(|r| r["kind"] == "micro") {
+        let entry = expected.next().unwrap();
+        assert_eq!(row["hash"], entry["block"]);
+        assert_eq!(
+            row["transaction_observations"][0]["transaction_hash"],
+            entry["transaction_hash"]
+        );
+        row["ga_insertion"] = entry.clone();
+    }
+    assert!(expected.next().is_none());
+}
+
+pub(super) fn insertion_events(payload: &ae_chain::publication::Payload, expected: &J) {
+    use ae_execution::{Event as Primitive, contracts};
+    let mut actual = Vec::new();
+    for effect in payload.effects() {
+        let Effect::Transaction {
+            event,
+            block,
+            origin,
+        } = effect
+        else {
+            continue;
+        };
+        assert_eq!(block.hash, hash(&expected["block"]));
+        assert_eq!(origin, Origin::Received);
+        assert_eq!(event.transaction_hash, hash(&expected["transaction_hash"]));
+        assert_eq!(
+            event.transaction_type.native_name(),
+            expected["transaction_type"].as_str().unwrap()
+        );
+        let (account, amount, debit, info) = match &event.value {
+            transactions::Event::Primitive(Primitive::Spend { from, to, amount }) => {
+                actual.push(
+                    json!({"kind":"spend","from":hex::encode(from.0),"to":hex::encode(to.0),
+                    "amount":int(amount).to_string(),"info":"Spend.amount"}),
+                );
+                continue;
+            }
+            transactions::Event::Primitive(Primitive::FeeDebit { account, amount }) => {
+                (account, amount, true, "Chain.fee")
+            }
+            transactions::Event::Primitive(Primitive::ContractDelta {
+                account,
+                amount,
+                debit,
+                info,
+            })
+            | transactions::Event::Contract(contracts::Event::Delta {
+                account,
+                amount,
+                debit,
+                info,
+            }) => (account, amount, *debit, *info),
+            other => panic!("unexpected authorization event {other:?}"),
+        };
+        let delta = if debit { -int(amount) } else { int(amount) };
+        actual.push(json!({"kind":"delta","account":hex::encode(account.0),"amount":delta.to_string(),"info":info}));
+    }
+    assert_eq!(J::Array(actual), expected["events"]);
 }

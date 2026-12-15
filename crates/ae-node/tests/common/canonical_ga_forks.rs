@@ -22,6 +22,7 @@ pub(super) fn fixture(fixtures: [(&str, &str); 2]) -> J {
     let added = tail["blocks"].as_array().unwrap();
     assert_eq!(added.len(), 202);
     rows.extend(added.iter().cloned());
+    generalized::bind_events(&mut rows[215..], "forks");
     assert_eq!(tail["metadata"].as_object().unwrap().len(), 5);
     for key in [
         "closing_height",
@@ -80,7 +81,6 @@ pub(super) fn verify(db: &ae_storage::Database, fixture: &J) {
     );
     let mut owner_balance = BigInt::from(1_000_000_000_000_000_000u64);
     let mut sponsor_balance = owner_balance.clone();
-    let mut charges = Vec::new();
     let network = fixture["network_id"].as_str().unwrap().as_bytes();
     for (index, step) in steps.iter().enumerate() {
         let row = rows.iter().find(|r| r["hash"] == step["hash"]).unwrap();
@@ -148,37 +148,21 @@ pub(super) fn verify(db: &ae_storage::Database, fixture: &J) {
                 ae_vm_fate::encoding::decode(&store[&vec![0, 1]], Default::default()).unwrap(),
                 Value::Integer((index - 1).into())
             );
+            assert_eq!(step["authorization"]["counter"], index - 1);
+            assert_eq!(step["authorization"]["auth_fun"], data["auth_fun"]);
+            if index == 1 {
+                assert!(!store.contains_key(&vec![0, 2]));
+            }
             if index >= 2 {
                 let meta = metas[0];
                 assert_eq!(meta.account, owner);
                 assert_eq!(meta.abi_version, 3.into());
                 assert_eq!(meta.gas, 50_000.into());
                 assert_eq!(meta.ttl, (index == 2).then(|| 0.into()));
-                let mut wire = network.to_vec();
-                let inner = tx.view().inner().unwrap();
-                let inner = if sponsored {
-                    inner.inner().unwrap()
-                } else {
-                    inner
-                };
-                wire.extend(inner.encode());
-                let old_hash = ae_crypto::blake2b_256(&wire);
-                let auth_hash = if row["protocol"].as_u64().unwrap() < 6 {
-                    old_hash
-                } else {
-                    let hash = ae_crypto::blake2b_256(&meta.serialize_auth_data(&wire));
-                    assert_ne!(hash, old_hash);
-                    hash
-                };
+                let auth_hash =
+                    generalized::authorization_hash(network, row, tx, (index - 1) as u64);
                 assert_eq!(auth_hash, hash(&step["auth_hash"]));
-                assert_eq!(
-                    ae_vm_fate::encoding::decode(&store[&vec![0, 2]], Default::default()).unwrap(),
-                    Value::Variant {
-                        arities: vec![0.into(), 1.into()],
-                        tag: 1,
-                        values: vec![Value::Bytes(auth_hash.0.to_vec())],
-                    }
-                );
+                generalized::check_hash_slot(&store[&vec![0, 2]], auth_hash);
                 let TransactionLeaf::Spend(spend) = tx.leaf() else {
                     panic!("GA Spend")
                 };
@@ -195,7 +179,7 @@ pub(super) fn verify(db: &ae_storage::Database, fixture: &J) {
             let id = hash(&receipt["id"]);
             assert_eq!(prefix, if index == 1 { contract } else { owner.0 });
             let call = trees.calls.lookup(&prefix, id.0).unwrap().unwrap();
-            assert_eq!(call.serialize().unwrap(), bytes(&receipt["encoded"]));
+            generalized::historical_receipt(db, row, receipt, &call, metas.first().copied());
             assert_eq!(call.contract, contract);
             assert_eq!(call.caller.value, owner.0);
             assert_eq!(call.height, number(&row["height"]));
@@ -215,7 +199,9 @@ pub(super) fn verify(db: &ae_storage::Database, fixture: &J) {
                 let TransactionLeaf::GaAttach(attach) = tx.leaf() else {
                     panic!("attachment")
                 };
-                assert_eq!(attach.version().vm, 5);
+                assert_eq!(attach.owner(), owner);
+                assert_eq!((attach.version().vm, attach.version().abi), (5, 3));
+                assert_eq!(attach.auth_fun(), bytes(&data["auth_fun"]));
                 assert_eq!(attach.nonce(), &1.into());
                 assert_eq!(id, call_id(owner.0, attach.nonce(), contract));
             } else {
@@ -247,42 +233,6 @@ pub(super) fn verify(db: &ae_storage::Database, fixture: &J) {
         }
         assert_eq!(int(account.balance()), owner_balance);
         assert_eq!(int(payer.balance()), sponsor_balance);
-        charges.push(charge);
     }
-    let groups = [0..3, 3..5, 5..6, 6..8, 8..9, 9..10];
-    for (index, closing) in data["closing"].as_array().unwrap().iter().enumerate() {
-        let row = rows.iter().find(|r| &r["hash"] == closing).unwrap();
-        let fees = charges[groups[index].clone()].iter().sum::<BigInt>()
-            + if index == 0 {
-                expected(&data["funding_fee"])
-            } else {
-                BigInt::ZERO
-            };
-        assert_eq!(expected(&row["fees"]), fees);
-        assert!(
-            row["snapshot"]["collections"]["calls"]
-                .as_array()
-                .unwrap()
-                .is_empty()
-        );
-    }
-    for reward in data["rewards"].as_array().unwrap() {
-        let before = view
-            .trees(hash(&reward["before_hash"]), Default::default())
-            .unwrap();
-        let after = view
-            .trees(hash(&reward["after_hash"]), Default::default())
-            .unwrap();
-        for delta in reward["deltas"].as_array().unwrap() {
-            let key = AccountPublicKey(hash(&delta["public"]).0);
-            let old = before.accounts.lookup(key).unwrap().unwrap();
-            let new = after.accounts.lookup(key).unwrap().unwrap();
-            assert_eq!(old.balance(), &number(&delta["before"]));
-            assert_eq!(new.balance(), &number(&delta["after"]));
-            assert_eq!(
-                int(new.balance()) - int(old.balance()),
-                expected(&delta["amount"])
-            );
-        }
-    }
+    generalized::cashflow(db, rows, data, &[193, 194, 197, 198, 200, 202]);
 }

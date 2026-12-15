@@ -544,6 +544,9 @@ async fn import(handle: &node::Handle, db: &ae_storage::Database, row: &J) -> re
     let batch = reader.after(&cursor, 8).unwrap();
     assert_eq!(batch.records.len(), 1);
     let event = &batch.records[0];
+    if let Some(expected) = row.get("ga_insertion") {
+        generalized::insertion_events(event, expected);
+    }
     if let Some(expected) = row.get("ga_channel_publication") {
         ga_channel::publication(event, expected);
     }
