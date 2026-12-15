@@ -2,6 +2,8 @@
 // Copyright (c) 2019, Aeternity Anstalt. ISC notice in repository LICENSE.
 mod arguments;
 pub use arguments::encode_arg;
+mod raw;
+pub use raw::{ConvertedArgument, encode_raw_arg};
 
 use crate::{
     Error, Limits,

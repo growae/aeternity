@@ -43,6 +43,13 @@ pub enum Term<'a> {
     Improper(Vec<Term<'a>>, Box<Term<'a>>),
     Map(Vec<(Term<'a>, Term<'a>)>),
 }
+impl Term<'_> {
+    pub(crate) fn check_input(&self, limits: Limits) -> Result<Limits, Error> {
+        let mut work = Work::new(limits);
+        work.input(self, 0)?;
+        Ok(work.remaining())
+    }
+}
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Style {
     Pretty,
