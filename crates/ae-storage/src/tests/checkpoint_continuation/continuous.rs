@@ -2,6 +2,8 @@ use super::*;
 use ae_tx::TransactionKind::*;
 use std::collections::{BTreeSet, HashMap};
 
+mod recovery;
+
 macro_rules! segment {
     ($file:literal, $digest:literal) => {
         (
@@ -11,7 +13,7 @@ macro_rules! segment {
     };
 }
 
-const SEGMENTS: [(&str, &str); 13] = [
+const SEGMENTS: [(&str, &str); 14] = [
     segment!(
         "erlang_mainnet_rewards",
         "96819f7daa555628d5b5119ce4559ce9b1777cf8e4921dd62520fbe7a826740d"
@@ -64,7 +66,21 @@ const SEGMENTS: [(&str, &str); 13] = [
         "mainnet_checkpoint_7013",
         "29298920cd393919dc936552ff03f4d4573f3609c8974ebcbe9157b77b14f822"
     ),
+    segment!(
+        "mainnet_checkpoint_7029",
+        "5f17375527a2b7267b9ee4b40be9a63677eb48cf6b96898da4fb26e85b3140a2"
+    ),
 ];
+
+fn limits() -> ledger::Limits {
+    ledger::Limits {
+        history: 512,
+        ancestry: 1024,
+        siblings: 16,
+        commit_bytes: 16 * 1024 * 1024,
+        ..Default::default()
+    }
+}
 
 fn check_stored(view: &repo::View<Snapshot<'_>>, row: &J, expected: &Block) {
     let id = hash(&row["hash"]);
@@ -104,7 +120,7 @@ fn check_stored(view: &repo::View<Snapshot<'_>>, row: &J, expected: &Block) {
 }
 
 #[test]
-fn roma_genesis_to_key_7013_commits_and_reopens_one_history_without_checkpoint_seeds() {
+fn roma_genesis_to_key_7029_commits_and_reopens_one_history_without_checkpoint_seeds() {
     let profile = NetworkProfile::mainnet();
     let genesis = genesis::header(Network::Mainnet).unwrap();
     let identity = Identity::new(&profile, genesis.hash().unwrap(), execution::fingerprint());
@@ -148,13 +164,7 @@ fn roma_genesis_to_key_7013_commits_and_reopens_one_history_without_checkpoint_s
                     use ae_chain::admission::PowError;
                     use ae_consensus::headers::{Error::FutureTimestamp, timestamp};
                     use ledger::InsertError;
-                    let limits = ledger::Limits {
-                        history: 512,
-                        ancestry: 1024,
-                        siblings: 16,
-                        commit_bytes: 16 * 1024 * 1024,
-                        ..Default::default()
-                    };
+                    let limits = limits();
                     // The native maximum timestamp is exclusive. Probe both
                     // sides using a separate synthetic clock for each header.
                     rules.admission.now_ms =
@@ -228,11 +238,11 @@ fn roma_genesis_to_key_7013_commits_and_reopens_one_history_without_checkpoint_s
         }
         db
     });
-    assert_eq!((keys, micros, txs.len()), (7014, 3796, 21248));
+    assert_eq!((keys, micros, txs.len()), (7030, 3806, 23471));
     assert_eq!(
         counts,
         HashMap::from([
-            (Spend, 21025),
+            (Spend, 23248),
             (NamePreclaim, 188),
             (NameClaim, 9),
             (NameUpdate, 9),
@@ -250,9 +260,18 @@ fn roma_genesis_to_key_7013_commits_and_reopens_one_history_without_checkpoint_s
     let mut seen = BTreeSet::new();
     let mut counts = [0usize; 8];
     let mut leaf_digest = [0u8; 32];
-    assert_eq!(view.status().revision, 10810);
-    assert_eq!(view.canonical_key(7013).unwrap(), view.status().tip);
-    for (raw, digest) in SEGMENTS {
+    assert_eq!(view.status().revision, 10836);
+    assert_eq!(view.canonical_key(7029).unwrap(), view.status().tip);
+    for (index, (raw, digest)) in SEGMENTS.into_iter().enumerate() {
+        if index == SEGMENTS.len() - 1 {
+            // Keep the previous public prefix independently checked.
+            assert_eq!(seen.len(), 10_782);
+            assert_eq!(counts, [10_229_341, 4, 1, 12, 995, 59, 1_400, 144]);
+            assert_eq!(
+                hex::encode(leaf_digest),
+                "8f70063aa9269e6a0a81c3e79afa2b7e5a2aeeeba6061f51b5d0f599d3f58ad6"
+            );
+        }
         let data = checked_json(raw, digest);
         for row in data["rows"].as_array().unwrap() {
             check_stored(&view, row, &block(row));
@@ -297,10 +316,16 @@ fn roma_genesis_to_key_7013_commits_and_reopens_one_history_without_checkpoint_s
         }
     }
 
-    assert_eq!(seen.len(), 10_782);
-    assert_eq!(counts, [10_229_341, 4, 1, 12, 995, 59, 1_400, 144]);
+    assert_eq!(seen.len(), 10_808);
+    assert_eq!(counts, [10_279_131, 4, 1, 12, 995, 59, 1_400, 144]);
     assert_eq!(
         hex::encode(leaf_digest),
-        "8f70063aa9269e6a0a81c3e79afa2b7e5a2aeeeba6061f51b5d0f599d3f58ad6"
+        "f26672caa077d1b64fe3cf87f94c964e91022969151caf34a092feada1a40189"
     );
+    let (raw, digest) = SEGMENTS.last().unwrap();
+    let tail = checked_json(raw, digest);
+    let rows = tail["rows"].as_array().unwrap();
+    recovery::check_accounts(&view, rows);
+    drop(view);
+    recovery::rollback_and_reapply(db, &directory, identity, rows);
 }
