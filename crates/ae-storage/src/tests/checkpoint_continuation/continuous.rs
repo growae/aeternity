@@ -124,7 +124,7 @@ fn roma_genesis_to_key_7013_commits_and_reopens_one_history_without_checkpoint_s
     let mut micros = 0;
     let mut txs = BTreeSet::new();
     let mut counts = HashMap::new();
-    let rules = execution::rules();
+    let mut rules = execution::rules();
     let db = execution::configured(|config| {
         let mut db = Database::open(&directory.0, identity.clone()).unwrap();
         for (raw, digest) in SEGMENTS {
@@ -145,22 +145,48 @@ fn roma_genesis_to_key_7013_commits_and_reopens_one_history_without_checkpoint_s
                         before.tip,
                         Some(Hash256(candidate.header().common().previous_hash))
                     );
-                    ledger::prepare(
-                        &view,
-                        &candidate,
-                        config,
-                        &rules,
-                        ledger::Limits {
-                            history: 512,
-                            ancestry: 1024,
-                            siblings: 16,
-                            commit_bytes: 16 * 1024 * 1024,
-                            ..Default::default()
+                    use ae_chain::admission::PowError;
+                    use ae_consensus::headers::{Error::FutureTimestamp, timestamp};
+                    use ledger::InsertError;
+                    let limits = ledger::Limits {
+                        history: 512,
+                        ancestry: 1024,
+                        siblings: 16,
+                        commit_bytes: 16 * 1024 * 1024,
+                        ..Default::default()
+                    };
+                    // The native maximum timestamp is exclusive. Probe both
+                    // sides using a separate synthetic clock for each header.
+                    rules.admission.now_ms =
+                        timestamp(&candidate.header()).checked_sub(540_000).unwrap();
+                    let Err(error) = ledger::prepare(&view, &candidate, config, &rules, limits)
+                    else {
+                        panic!("accepted future block {id:?}");
+                    };
+                    assert!(!error.is_operational());
+                    let future = match (&candidate, &error) {
+                        (Block::Key(_), InsertError::Key(e)) => matches!(
+                            e.as_ref(),
+                            ae_chain::key::Error::Admission(PowError::Header(FutureTimestamp))
+                        ),
+                        (Block::Micro(_), InsertError::Micro(e)) => matches!(
+                            e.as_ref(),
+                            ae_chain::execution::Error::Admission(PowError::Header(
+                                FutureTimestamp
+                            ))
+                        ),
+                        _ => false,
+                    };
+                    assert!(future, "{id:?}: {error:?}");
+                    let fresh = db.view().unwrap();
+                    assert_eq!(fresh.status(), before);
+                    assert!(fresh.block(id).unwrap().is_none());
+                    rules.admission.now_ms += 1;
+                    ledger::prepare(&fresh, &candidate, config, &rules, limits).unwrap_or_else(
+                        |error| {
+                            panic!("height {} {} {id:?}: {error:?}", row["height"], row["kind"])
                         },
                     )
-                    .unwrap_or_else(|error| {
-                        panic!("height {} {} {id:?}: {error:?}", row["height"], row["kind"])
-                    })
                 };
                 let committed = db.commit(update).unwrap();
                 let change = committed.change();
