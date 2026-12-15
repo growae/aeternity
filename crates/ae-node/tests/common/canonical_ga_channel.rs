@@ -75,6 +75,12 @@ pub(super) fn publication(payload: &ae_chain::publication::Payload, expected: &J
             } => {
                 assert_eq!(*transaction_hash, event.transaction_hash);
                 assert_eq!(*transaction_type, event.transaction_type);
+                // The native transaction stream places the channel event
+                // after every balance delta, including the outer payer's.
+                assert_eq!(
+                    deltas.len(),
+                    expected["delta_events"].as_array().unwrap().len()
+                );
                 channels.push(json!({"channel":hex::encode(channel),
                     "transaction_hash":hex::encode(transaction_hash.0),
                     "transaction_type":transaction_type.native_name()}));
@@ -124,6 +130,7 @@ fn check_state<S: NodeReader>(trees: &Trees<S, S>, fixture: &J, stage: &J) {
     } else {
         let ch = actual.unwrap();
         assert_eq!(ch.public_key, channel);
+        assert_eq!(ch.for_client().unwrap(), expected["public"]);
         assert_eq!(ch.peers(), [owner, responder]);
         assert_eq!(ch.serialize().unwrap(), bytes(&expected["encoded"]));
         assert_eq!(ch.object_version, 3);
