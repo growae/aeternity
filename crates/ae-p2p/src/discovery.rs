@@ -39,10 +39,26 @@ pub struct Peer {
     pub trusted: bool,
 }
 impl Peer {
+    pub fn alias(&self) -> String {
+        crate::address::peer_alias(self.id)
+    }
+
     pub fn socket(&self) -> SocketAddrV4 {
         SocketAddrV4::new(self.address, self.port)
     }
+
+    pub fn set_source(&mut self, source: Ipv4Addr) {
+        self.source = source;
+    }
 }
+
+impl std::fmt::Display for Peer {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        // The advertised host is retained separately for peer exchange.
+        std::fmt::Display::fmt(&self.socket(), f)
+    }
+}
+
 pub fn address_group(address: Ipv4Addr) -> [u8; 2] {
     let [a, b, _, _] = address.octets();
     [a, b]

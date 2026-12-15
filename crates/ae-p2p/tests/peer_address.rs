@@ -1,7 +1,10 @@
 use ae_codec::api::{self, ApiType, SafeDecodeError};
 use ae_p2p::address::{self, Address, Error, Limits, Port};
+use ae_p2p::discovery::{Config, Effect, Pool, Update};
+use ae_p2p::registry::Info;
 use ae_types::PeerPublicKey;
 use serde_json::{Value, json};
+use std::net::{Ipv4Addr, SocketAddrV4};
 fn generous() -> Limits {
     Limits {
         bytes: 65536,
@@ -18,6 +21,81 @@ fn key() -> PeerPublicKey {
 fn decode_hex(v: &Value) -> Vec<u8> {
     hex::decode(v.as_str().unwrap()).unwrap()
 }
+
+#[test]
+fn original_peer_descriptors_match_aliases_sockets_and_source_changes() {
+    let rows: Vec<Value> =
+        serde_json::from_str(include_str!("fixtures/erlang_peer_descriptors.json")).unwrap();
+    assert_eq!(rows.len(), 6);
+    for row in rows {
+        let ip = |field: &str| {
+            Ipv4Addr::from(serde_json::from_value::<[u8; 4]>(row[field].clone()).unwrap())
+        };
+        let info = Info {
+            id: PeerPublicKey::try_from(decode_hex(&row["id"]).as_slice()).unwrap(),
+            host: decode_hex(&row["host"]),
+            port: u16::try_from(row["port"].as_u64().unwrap()).unwrap(),
+        };
+        let advertised = Address {
+            id: info.id,
+            host: info.host.clone(),
+            port: Some(info.port.into()),
+        };
+        let alias = row["alias"].as_str().unwrap();
+        assert_eq!(address::peer_alias(info.id), alias);
+        assert_eq!(advertised.alias(), alias);
+        assert_eq!(info.alias(), alias);
+        let trusted = row["trusted"].as_bool().unwrap();
+        let address = ip("address");
+        let mut peer = info.clone().resolved(address, Some(ip("source")), trusted);
+        for field in ["source", "next"] {
+            if field == "next" {
+                peer.set_source(ip(field));
+            }
+            assert_eq!(peer.source, ip(field));
+            assert_eq!(peer.trusted, trusted);
+            assert_eq!(Info::from(&peer), info);
+            assert_eq!(peer.alias(), alias);
+            assert_eq!(peer.socket(), SocketAddrV4::new(address, info.port));
+            assert_eq!(peer.address.to_string(), row["ip"].as_str().unwrap());
+            assert_eq!(peer.to_string(), row["socket"].as_str().unwrap());
+        }
+        assert_eq!(info.resolved(address, None, trusted).source, address);
+    }
+}
+
+#[test]
+fn discovery_refresh_only_changes_and_persists_the_peer_source() {
+    let mut pool = Pool::with_seed(Config::default(), &[3; 32], [7; 32]).unwrap();
+    let mut original = Info {
+        id: key(),
+        host: b"Node.example".to_vec(),
+        port: 3015,
+    }
+    .resolved(Ipv4Addr::new(192, 0, 2, 1), None, false);
+    pool.update(1, original.clone()).unwrap();
+    let source = Ipv4Addr::new(203, 0, 113, 7);
+    let changed = Info {
+        id: original.id,
+        host: b"other.example".to_vec(),
+        port: 8080,
+    }
+    .resolved(original.address, Some(source), false);
+    let change = pool.update(2, changed).unwrap();
+    original.source = source;
+    assert_eq!(change.result, Update::Unverified);
+    assert_eq!(change.effects, vec![Effect::Persist(original.clone())]);
+    assert_eq!(pool.find(original.id), Some(&original));
+
+    for (address, trusted) in [(Ipv4Addr::LOCALHOST, false), (original.address, true)] {
+        let incompatible = Info::from(&original).resolved(address, None, trusted);
+        let change = pool.update(3, incompatible).unwrap();
+        assert_eq!(change.result, Update::Ignored);
+        assert!(change.effects.is_empty());
+        assert_eq!(pool.find(original.id), Some(&original));
+    }
+}
+
 fn compare(input: &[u8], expected: &Value) {
     let result = address::parse(input, generous());
     match expected["kind"].as_str().unwrap() {

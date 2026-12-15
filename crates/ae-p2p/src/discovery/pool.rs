@@ -121,7 +121,7 @@ impl Pool {
                         effects,
                     });
                 }
-                current.peer.source = peer.source;
+                current.peer.set_source(peer.source);
                 current.updated = now;
             }
             None => {

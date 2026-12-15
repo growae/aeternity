@@ -105,7 +105,19 @@ pub struct Address {
     pub host: Vec<u8>,
     pub port: Option<Port>,
 }
+
+// aec_peer:ppp/1 counts the pp_ prefix in the first ten characters. A
+// fixed-width key always yields more than 17 ASCII characters in Base58Check.
+pub fn peer_alias(id: PeerPublicKey) -> String {
+    let key = api::encode(ApiType::PeerPubkey, id.as_bytes());
+    format!("{}...{}", &key[..10], &key[key.len() - 7..])
+}
+
 impl Address {
+    pub fn alias(&self) -> String {
+        peer_alias(self.id)
+    }
+
     // The original parser's accepted map is broader than a usable endpoint.
     // This explicit adapter targets the current IPv4 registry, without
     // changing the lossless codec result or quietly truncating a native port.

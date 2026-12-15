@@ -168,7 +168,11 @@ impl From<&Peer> for Info {
     }
 }
 impl Info {
-    fn resolved(self, address: Ipv4Addr, source: Option<Ipv4Addr>, trusted: bool) -> Peer {
+    pub fn alias(&self) -> String {
+        crate::address::peer_alias(self.id)
+    }
+
+    pub fn resolved(self, address: Ipv4Addr, source: Option<Ipv4Addr>, trusted: bool) -> Peer {
         Peer {
             id: self.id,
             host: self.host,

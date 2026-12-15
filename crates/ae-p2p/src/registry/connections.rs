@@ -170,7 +170,7 @@ impl State {
         }
         let peer = match self.pool.find(id).cloned() {
             Some(mut old) if old.socket() == SocketAddrV4::new(pending.address, info.port) => {
-                old.source = pending.address;
+                old.set_source(pending.address);
                 old
             }
             Some(old) if old.trusted => return reject(Rejection::TrustedAddressChanged, effects),

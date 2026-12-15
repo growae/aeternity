@@ -106,7 +106,7 @@ impl State {
         match (self.sockets.get(&peer.socket()), existing) {
             (None, None) => self.start_probes()?,
             (Some(ids), Some(mut old)) if ids.contains(&id) => {
-                old.source = peer.source;
+                old.set_source(peer.source);
                 peer = old;
             }
             _ => return Ok(Outcome::Ignored),
