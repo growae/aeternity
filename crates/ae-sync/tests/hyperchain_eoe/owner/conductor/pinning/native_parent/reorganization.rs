@@ -25,6 +25,21 @@ pub(super) fn exercise(
     control: &mut Control,
     hash: &str,
 ) -> Value {
+    detach(node, c, control, hash).reinclude(node, c, control, hash)
+}
+
+pub(super) struct Detached {
+    before: Value,
+    expected: ae_hyperchain::block::Pin,
+    reorganization: Value,
+}
+
+pub(super) fn detach(
+    node: &Node,
+    c: &Conductor<Otp26>,
+    control: &mut Control,
+    hash: &str,
+) -> Detached {
     let before = observation(node, "parent-reorganization");
     let mut expected = ae_hyperchain::block::Pin {
         epoch: 1.into(),
@@ -53,24 +68,61 @@ pub(super) fn exercise(
     expected.parent_height = (-1).into();
     assert_eq!(lookup(c, hash, control.deadline), Some(expected.clone()));
     assert_eq!(observation(node, "parent-reorganization"), before);
-    let reincluded = control.command("reinclude", None);
-    assert_eq!(reincluded["before"], reorganization["requeued"]);
-    assert_eq!(reincluded["included"]["top"]["height"], 10);
-    assert_eq!(reincluded["closed"]["top"]["height"], 11);
-    assert_eq!(reincluded["included"]["lookup"]["body"]["block_height"], 10);
-    assert_eq!(reincluded["included"]["lookup"]["body"]["hash"], hash);
-    assert_eq!(
-        reincluded["included"]["account"],
-        reorganization["before"]["account"]
-    );
-    assert_eq!(
-        reincluded["closed"]["account"],
-        reorganization["before"]["account"]
-    );
-    assert_eq!(reincluded["closed"]["members"], json!([]));
-    expected.parent_height = 10.into();
-    assert_eq!(lookup(c, hash, control.deadline), Some(expected));
-    assert_eq!(observation(node, "parent-reorganization"), before);
-    json!({"reorganization":reorganization,"reincluded":reincluded,
+    Detached {
+        before,
+        expected,
+        reorganization,
+    }
+}
+
+impl Detached {
+    pub(super) fn verify_pending(
+        &self,
+        node: &Node,
+        c: &Conductor<Otp26>,
+        control: &Control,
+        hash: &str,
+        reopened: &Value,
+    ) {
+        assert_eq!(reopened["snapshot"], self.reorganization["requeued"]);
+        assert_eq!(
+            lookup(c, hash, control.deadline),
+            Some(self.expected.clone())
+        );
+        assert_eq!(observation(node, "parent-reorganization"), self.before);
+    }
+
+    pub(super) fn reinclude(
+        self,
+        node: &Node,
+        c: &Conductor<Otp26>,
+        control: &mut Control,
+        hash: &str,
+    ) -> Value {
+        let Self {
+            before,
+            mut expected,
+            reorganization,
+        } = self;
+        let reincluded = control.command("reinclude", None);
+        assert_eq!(reincluded["before"], reorganization["requeued"]);
+        assert_eq!(reincluded["included"]["top"]["height"], 10);
+        assert_eq!(reincluded["closed"]["top"]["height"], 11);
+        assert_eq!(reincluded["included"]["lookup"]["body"]["block_height"], 10);
+        assert_eq!(reincluded["included"]["lookup"]["body"]["hash"], hash);
+        assert_eq!(
+            reincluded["included"]["account"],
+            reorganization["before"]["account"]
+        );
+        assert_eq!(
+            reincluded["closed"]["account"],
+            reorganization["before"]["account"]
+        );
+        assert_eq!(reincluded["closed"]["members"], json!([]));
+        expected.parent_height = 10.into();
+        assert_eq!(lookup(c, hash, control.deadline), Some(expected));
+        assert_eq!(observation(node, "parent-reorganization"), before);
+        json!({"reorganization":reorganization,"reincluded":reincluded,
         "observed_parent_heights":[8,-1,10],"unchanged_child":before})
+    }
 }

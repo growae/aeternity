@@ -26,6 +26,7 @@ enum Scenario {
     Late,
     ParentRecovery,
     ParentReorg,
+    ProofReorg,
     SecondPin,
     ProcessRecovery,
 }
@@ -334,6 +335,12 @@ fn live_native_ae_parent_reorganization_updates_pin_location_without_duplicate_c
 
 #[test]
 #[ignore = "requires the pinned original AE parent owners and bounded localhost coordinator"]
+fn live_native_ae_parent_reorganization_holds_pin_pending_across_proof_reopen_and_finalizes_once() {
+    exercise(Scenario::ProofReorg);
+}
+
+#[test]
+#[ignore = "requires the pinned original AE parent owners and bounded localhost coordinator"]
 fn live_native_ae_parent_second_pin_pays_next_epoch_and_preserves_staking_rewards() {
     exercise(Scenario::SecondPin);
 }
@@ -368,6 +375,7 @@ fn exercise(scenario: Scenario) {
         Scenario::Accepted
             | Scenario::ParentRecovery
             | Scenario::ParentReorg
+            | Scenario::ProofReorg
             | Scenario::SecondPin
             | Scenario::ProcessRecovery
     ) {
@@ -515,7 +523,7 @@ fn exercise(scenario: Scenario) {
         Location::Pool
     );
     observations.push(observation(&node, "note-admitted"));
-    let parent_reorganization = if scenario == Scenario::ParentReorg {
+    let mut parent_reorganization = if scenario == Scenario::ParentReorg {
         let report = reorganization::exercise(&node, owner.live(), &mut control, &parent_hash);
         accepted = report["reincluded"].clone();
         actual_parent_height = accepted["included"]["top"]["height"].as_u64().unwrap();
@@ -609,6 +617,8 @@ fn exercise(scenario: Scenario) {
         .unwrap()
         .roots;
     observations.push(observation(&node, "proof-included"));
+    let detached = (scenario == Scenario::ProofReorg)
+        .then(|| reorganization::detach(&node, owner.live(), &mut control, &parent_hash));
     let weak = Arc::downgrade(&node.db);
     owner.join();
     node = node.reopen();
@@ -632,7 +642,29 @@ fn exercise(scenario: Scenario) {
     let final_parent = control.command("snapshot", None);
     assert_eq!(final_parent["posts"], 1);
     assert_eq!(final_parent["posted"], pending["posted"]);
-    assert_eq!(final_parent["snapshot"], restored["snapshot"]);
+    if let Some(detached) = detached {
+        let mut reopened = start_live(&node, &endpoint);
+        detached.verify_pending(
+            &node,
+            reopened.live(),
+            &control,
+            &parent_hash,
+            &final_parent,
+        );
+        let mut report = detached.reinclude(&node, reopened.live(), &mut control, &parent_hash);
+        reopened.join();
+        assert_eq!(report["reorganization"]["before"], restored["snapshot"]);
+        assert_eq!(proof_call(&node, proof, proof_block), executed_call);
+        assert_eq!(observation(&node, "second-reopen"), observations[5]);
+        actual_parent_height = report["reincluded"]["included"]["top"]["height"]
+            .as_u64()
+            .unwrap();
+        report["observed_parent_heights"] = json!([8, -1, -1, 10]);
+        report["pending_after_reopen"] = final_parent;
+        parent_reorganization = report;
+    } else {
+        assert_eq!(final_parent["snapshot"], restored["snapshot"]);
+    }
     let result = json!({"ok":true,"parent_transaction":parent_hash,
         "parent_wire":hex::encode(raw),"parent_fee":fee.to_u64().unwrap().to_string(),
         "parent_inclusion_height":actual_parent_height,"first_eoe":eoe,"proof_height":proof_height,

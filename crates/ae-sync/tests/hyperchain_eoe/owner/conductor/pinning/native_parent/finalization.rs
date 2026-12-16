@@ -47,6 +47,7 @@ pub(super) fn finish(
         Scenario::Accepted
             | Scenario::ParentRecovery
             | Scenario::ParentReorg
+            | Scenario::ProofReorg
             | Scenario::SecondPin
             | Scenario::ProcessRecovery
     );
@@ -87,6 +88,14 @@ pub(super) fn finish(
     assert_eq!(key.end_of_epoch, eoe);
     let journal = view.hyperchain_event(status.revision).unwrap().unwrap();
     if accepted {
+        assert_eq!(
+            journal
+                .events
+                .iter()
+                .filter(|event| matches!(event, Event::PinAccepted { .. }))
+                .count(),
+            1
+        );
         assert!(journal.events.contains(&Event::PinAccepted {
             reward: 14.into(),
             recipient: ObjectPayload::Bytes(key.beneficiary.to_vec()),
