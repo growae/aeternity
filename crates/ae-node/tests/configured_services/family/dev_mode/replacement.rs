@@ -118,19 +118,22 @@ async fn failure(h: &node::Handle, e: &emitter::Handle) -> emitter::Error {
 async fn idle_pool_replacement_keeps_settings_and_one_bootstrap_then_uses_new_pool() {
     for persist in [false, true] {
         let lab = Lab::new();
-        let p = prepared(
-            &lab,
-            persist,
-            json!({"keyblock_interval":5}),
-            ManualClock::new(),
-        );
+        let clock = ManualClock::new();
+        let p = prepared(&lab, persist, json!({"keyblock_interval":5}), clock.clone());
         let tx = transfer_with_nonce(p.configured(), 1);
         let db = p.configured().chain().database().clone();
         let r = p.launch(commands(&lab), || Ok(Default::default())).unwrap();
         let mut h = r.handle();
         ready(&mut h).await;
         let e = h.development_emitter().unwrap();
-        observe(&h, &e, |s| s.completed_commands == 1 && s.top_events == 1).await;
+        // The top event is counted before the emitter publishes its timers.
+        // Take the pre-restart snapshot only after both are visible.
+        observe(&h, &e, |s| {
+            s.completed_commands == 1
+                && s.top_events == 1
+                && s.key_deadline == Some(clock.base + Duration::from_secs(5))
+        })
+        .await;
         let before = e.status();
         let old = pool(&h);
         let command_generation = h.commands().unwrap().number;

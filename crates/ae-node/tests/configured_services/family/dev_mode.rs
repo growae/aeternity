@@ -276,6 +276,116 @@ async fn created_and_received_spends_trigger_actual_transaction_inclusion() {
 }
 
 #[tokio::test]
+async fn repeated_pool_admission_does_not_confirm_until_the_emitter_is_enabled() {
+    use ae_mempool::pool::{Error as PolicyError, Event, Location, PushOutcome};
+    use ae_storage::pool::{Failure, worker::Error as WorkerError};
+
+    // The native instant_tx_confirm_hook returns ok without producing a block,
+    // including after a forced call. Only the development emitter should mine.
+    for persist in [false, true] {
+        let lab = Lab::new();
+        let p = prepared(
+            &lab,
+            persist,
+            json!({"auto_emit_microblocks":false}),
+            ManualClock::new(),
+        );
+        let tx = transfer(p.configured());
+        let db = p.configured().chain().database().clone();
+        let r = p.launch(commands(&lab), || Ok(Default::default())).unwrap();
+        let mut h = r.handle();
+        ready(&mut h).await;
+        let e = h.development_emitter().unwrap();
+        observe(&h, &e, |s| s.completed_commands == 1).await;
+        let before = db.view().unwrap().status();
+        let client = pool(&h);
+        let accepted = client.receive(tx.clone()).unwrap().await.unwrap();
+        assert_eq!(
+            accepted.outcome,
+            PushOutcome::Accepted {
+                hash: tx.hash(),
+                inserted: true,
+                event: Event::Received
+            }
+        );
+        // Development mode omits the connection supervisor. A second
+        // receipt passes through to the pool, which knows the transaction.
+        assert_eq!(
+            client.gossip_cache().stats(),
+            Err(WorkerError::CacheUnavailable)
+        );
+        assert_eq!(
+            client.receive(tx.clone()).unwrap().await,
+            Err(WorkerError::Service(Failure::Policy(
+                PolicyError::AlreadyKnown
+            )))
+        );
+        // A caller that already observed a cache hit skips admission.
+        assert_eq!(
+            client
+                .push(tx.clone(), Event::Received, true)
+                .unwrap()
+                .await
+                .unwrap()
+                .outcome,
+            PushOutcome::Cached
+        );
+        assert_eq!(
+            client
+                .push(tx.clone(), Event::Created, false)
+                .unwrap()
+                .await,
+            Err(WorkerError::Service(Failure::Policy(
+                PolicyError::AlreadyKnown
+            )))
+        );
+        let forced = client.force_push(tx.clone()).unwrap().await.unwrap();
+        assert_eq!(
+            forced.outcome,
+            PushOutcome::Accepted {
+                hash: tx.hash(),
+                inserted: false,
+                event: Event::Created
+            }
+        );
+        observe(&h, &e, |s| s.pool_events == 2).await;
+        assert_eq!(db.view().unwrap().status(), before);
+        assert_eq!(
+            db.pool_view().unwrap().location(tx.hash()).unwrap(),
+            Location::Pool
+        );
+        assert_eq!(client.peek(10, None, None).unwrap().await.unwrap().len(), 1);
+        assert_eq!(e.status().admitted_commands, 1);
+        assert_eq!(e.status().transaction_commands, 0);
+
+        reply(&h, e.auto_emit_microblocks(true).unwrap()).await;
+        let id = db.view().unwrap().location(tx.hash()).unwrap().unwrap();
+        let ae_chain::block::Block::Micro(block) = db.view().unwrap().require_block(id).unwrap()
+        else {
+            panic!()
+        };
+        assert_eq!(block.transactions.len(), 1);
+        assert_eq!(block.transactions[0].encode(), tx.encode());
+        assert_eq!(
+            db.pool_view().unwrap().location(tx.hash()).unwrap(),
+            Location::Block(id)
+        );
+        assert!(
+            client
+                .peek(10, None, None)
+                .unwrap()
+                .await
+                .unwrap()
+                .is_empty()
+        );
+        assert_eq!(e.status().enable_commands, 1);
+        assert_eq!(e.status().pool_peeks, 1);
+        assert_eq!(e.status().pool_events, 2);
+        close(r, e).await;
+    }
+}
+
+#[tokio::test]
 async fn auto_enable_checks_existing_pool_but_startup_true_does_not_scan() {
     let lab = Lab::new();
     let p = prepared(&lab, true, json!({}), ManualClock::new());
