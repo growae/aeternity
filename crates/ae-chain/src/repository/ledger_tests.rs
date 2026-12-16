@@ -98,6 +98,165 @@ fn u(v: &J) -> Unsigned {
 fn data() -> J {
     serde_json::from_str(include_str!("../../tests/fixtures/erlang_chain_store.json")).unwrap()
 }
+
+#[test]
+fn bootstrap_ignores_superseded_account_nodes_at_the_exact_commit_budget() {
+    use ae_state::{
+        accounts::Account,
+        genesis::{self, Network},
+    };
+    let network = NetworkProfile::uat();
+    let header = genesis::header(Network::Uat).unwrap();
+    let hash = header.hash().unwrap();
+    let Header::Key(header) = header else {
+        panic!()
+    };
+    let mut db = Memory::default();
+    let kv = Arc::make_mut(&mut db.kv);
+    kv.insert(
+        IDENTITY.to_vec(),
+        Identity::new(&network, hash, Hash256::ZERO).encode(),
+    );
+    kv.insert(STATUS.to_vec(), Status::default().encode());
+    let view = View::load(db.clone()).unwrap();
+    let (accounts, roots) = genesis::state(Network::Uat).unwrap();
+    let mut trees = Trees {
+        accounts,
+        calls: Default::default(),
+        channels: Default::default(),
+        contracts: Default::default(),
+        names: Default::default(),
+        oracles: Default::default(),
+    };
+    let baseline = bootstrap(&view, &network, &header, &trees, Limits::default()).unwrap();
+    let bytes: usize = baseline
+        .writes()
+        .iter()
+        .map(|(k, v)| k.len() + v.as_ref().map_or(0, Vec::len))
+        .sum();
+    let (account, amount) = genesis::allocations(Network::Uat).unwrap().pop().unwrap();
+    trees
+        .accounts
+        .enter(&Account::new(account, amount.add(&1u64.into())))
+        .unwrap();
+    let stale = trees.accounts.root_hash().unwrap();
+    trees
+        .accounts
+        .enter(&Account::new(account, amount))
+        .unwrap();
+    assert!(trees.accounts.tree().store().nodes().contains_key(&stale));
+    assert_eq!(trees.roots(), roots);
+    let plan = |commit_bytes| {
+        bootstrap(
+            &view,
+            &network,
+            &header,
+            &trees,
+            Limits {
+                commit_bytes,
+                ..Default::default()
+            },
+        )
+    };
+    let update = plan(bytes).unwrap();
+    assert_eq!(update.writes(), baseline.writes());
+    assert!(!update.writes().contains_key(&key(NODES, stale.0)));
+    assert!(matches!(
+        plan(bytes - 1),
+        Err(InsertError::Repository(Error::ResourceLimit))
+    ));
+    db.apply(update.writes().clone());
+    let recovered = View::load(db)
+        .unwrap()
+        .trees(hash, Default::default())
+        .unwrap();
+    assert_eq!(recovered.roots(), roots);
+}
+
+#[test]
+fn staged_nodes_include_six_state_roots_and_both_expiry_caches_once() {
+    use ae_trie::{Nibbles, Trie};
+    let mut trie = Trie::default();
+    let mut roots = [None; 8];
+    for (i, root) in roots.iter_mut().enumerate() {
+        trie.put(&Nibbles::from_bytes(b"k"), Value::Bytes(vec![i as u8 + 1]))
+            .unwrap();
+        *root = trie.root_hash();
+    }
+    let state = StateRoots {
+        accounts: roots[0],
+        calls: roots[1],
+        channels: roots[2],
+        contracts: roots[3],
+        names: roots[4],
+        oracles: roots[5],
+    };
+    let mut writes = Writes::new();
+    let trees = Trees::from_roots_lazy(&state, roots[6], roots[7], trie.into_store());
+    let bytes = staged_nodes(&mut writes, &trees, MemoryStore::nodes, usize::MAX).unwrap();
+    assert_eq!(writes.len(), 8);
+    for hash in roots.into_iter().flatten() {
+        assert!(writes.contains_key(&key(NODES, hash.0)));
+    }
+    assert_eq!(
+        staged_nodes(&mut writes, &trees, MemoryStore::nodes, 0).unwrap(),
+        0
+    );
+    assert_eq!(
+        staged_nodes(&mut Writes::new(), &trees, MemoryStore::nodes, bytes - 1),
+        Err(Error::ResourceLimit)
+    );
+}
+
+#[test]
+fn staged_overlay_follows_cached_children_and_stops_before_backing_reads() {
+    use ae_trie::{Nibbles, NodeWriter, Trie, scan::inspect_node};
+    #[derive(Clone)]
+    struct NoReads;
+    impl NodeReader for NoReads {
+        fn node(&self, _: &Hash256) -> Result<Option<Vec<u8>>, ae_trie::Error> {
+            panic!("commit read backing storage");
+        }
+    }
+    let mut trie = Trie::default();
+    trie.put(&Nibbles::from_bytes(&[0xa1]), Value::Bytes(vec![1; 48]))
+        .unwrap();
+    let stale = trie.root_hash().unwrap();
+    trie.put(&Nibbles::from_bytes(&[0xaf]), Value::Bytes(vec![2; 48]))
+        .unwrap();
+    let root = trie.root_hash().unwrap();
+    let raw = trie.store().nodes();
+    let children = |hash| inspect_node(hash, &raw[&hash], Default::default()).unwrap();
+    let branch = children(root)[0];
+    let leaves = children(branch);
+    assert_eq!(leaves.len(), 2);
+    let mut cache = Overlay::new(NoReads, Default::default());
+    for hash in [root, branch, leaves[0], stale] {
+        cache.put_node(hash, raw[&hash].clone()).unwrap();
+    }
+    let state = StateRoots {
+        accounts: Some(root),
+        calls: Some(root),
+        ..Default::default()
+    };
+    let trees = Trees::from_roots_lazy(&state, None, None, cache.clone());
+    let mut writes = Writes::new();
+    let expected = [root, branch, leaves[0]];
+    let bytes = expected.iter().map(|h| 33 + raw[h].len()).sum::<usize>();
+    assert_eq!(
+        staged_nodes(&mut writes, &trees, Overlay::pending, bytes).unwrap(),
+        bytes
+    );
+    assert_eq!(writes.len(), 3);
+    for hash in expected {
+        assert_eq!(writes[&key(NODES, hash.0)].as_ref().unwrap(), &raw[&hash]);
+    }
+    let empty = Trees::from_roots_lazy(&StateRoots::default(), None, None, cache);
+    assert_eq!(
+        staged_nodes(&mut Writes::new(), &empty, Overlay::pending, 0).unwrap(),
+        0
+    );
+}
 fn seal_view(block: &Block, record: Vec<u8>) -> View<Memory> {
     let hash = block.hash().unwrap();
     let mut db = Memory::default();

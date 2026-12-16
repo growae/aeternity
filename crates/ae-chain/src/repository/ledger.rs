@@ -337,29 +337,60 @@ fn publish_consensus<S: Read>(
     }
     publish(update, limit)
 }
-fn raw_nodes(w: &mut Writes, nodes: &BTreeMap<Hash256, Vec<u8>>) -> Result<(), Error> {
-    for (h, b) in nodes {
-        if blake2b_256(b) != *h {
-            return Err(Error::Corrupt("pending node hash"));
-        }
-        put(w, key(NODES, h.0), b.clone());
-    }
-    Ok(())
-}
-fn stores<A, C>(t: &Trees<A, C>) -> [&C; 7]
-where
-    A: NodeReader,
-    C: NodeReader,
-{
+fn state_trees<S: NodeReader>(t: &Trees<S, S>) -> [&ae_trie::Trie<S>; 8] {
     [
-        t.calls.tree().store(),
-        t.contracts.tree().store(),
-        t.channels.tree().store(),
-        t.names.tree().store(),
-        t.names.cache().store(),
-        t.oracles.tree().store(),
-        t.oracles.cache().store(),
+        t.accounts.tree(),
+        t.calls.tree(),
+        t.contracts.tree(),
+        t.channels.tree(),
+        t.names.tree(),
+        t.names.cache(),
+        t.oracles.tree(),
+        t.oracles.cache(),
     ]
+}
+// aeu_mp_trees:commit_reachable_to_db/1 walks only cached paths below
+// the final roots. A cache miss stops at the existing database subtree.
+pub(super) fn staged_nodes<S: NodeReader>(
+    writes: &mut Writes,
+    trees: &Trees<S, S>,
+    cached: fn(&S) -> &BTreeMap<Hash256, Vec<u8>>,
+    limit: usize,
+) -> Result<usize, Error> {
+    let mut bytes = 0usize;
+    for tree in state_trees(trees) {
+        let Some(root) = tree.root_hash() else {
+            continue;
+        };
+        let cache = cached(tree.store());
+        // Each tree has its own cache. Only the physical writes are shared.
+        let mut seen = std::collections::BTreeSet::new();
+        let mut pending = vec![root];
+        while let Some(hash) = pending.pop() {
+            let Some(raw) = cache.get(&hash) else {
+                continue;
+            };
+            if !seen.insert(hash) {
+                continue;
+            }
+            pending.extend(ae_trie::scan::inspect_node(
+                hash,
+                raw,
+                tree.store().decode_limits(),
+            )?);
+            if let std::collections::btree_map::Entry::Vacant(entry) =
+                writes.entry(key(NODES, hash.0))
+            {
+                bytes = bytes
+                    .checked_add(entry.key().len())
+                    .and_then(|n| n.checked_add(raw.len()))
+                    .filter(|n| *n <= limit)
+                    .ok_or(Error::ResourceLimit)?;
+                entry.insert(Some(raw.clone()));
+            }
+        }
+    }
+    Ok(bytes)
 }
 pub fn bootstrap<S: Read>(
     view: &View<S>,
@@ -398,16 +429,7 @@ pub fn bootstrap<S: Read>(
     }
     // Root equality alone cannot prove that the supplied genesis is complete.
     // Traverse all trees before making a publishable update.
-    for tree in [
-        trees.accounts.tree(),
-        trees.calls.tree(),
-        trees.contracts.tree(),
-        trees.channels.tree(),
-        trees.names.tree(),
-        trees.names.cache(),
-        trees.oracles.tree(),
-        trees.oracles.cache(),
-    ] {
+    for tree in state_trees(trees) {
         for entry in tree.iter() {
             entry.map_err(Error::from)?;
         }
@@ -457,10 +479,7 @@ pub fn bootstrap<S: Read>(
         fork: hash,
     };
     let mut writes = Writes::new();
-    raw_nodes(&mut writes, trees.accounts.tree().store().nodes())?;
-    for s in stores(trees) {
-        raw_nodes(&mut writes, s.nodes())?;
-    }
+    staged_nodes(&mut writes, trees, MemoryStore::nodes, limits.commit_bytes)?;
     store_block(&mut writes, &block, &record, &view.config)?;
     put(&mut writes, key(CANONICAL, hash.0), vec![]);
     put(&mut writes, key(KEYS, 0u64.to_be_bytes()), hash.0.to_vec());
@@ -1085,10 +1104,7 @@ fn finish<S: Read>(
     let current = block.hash().map_err(|_| InsertError::Encoding)?;
     let header = block.header();
     let mut change = selection(view, block, &record, limits.ancestry)?;
-    raw_nodes(&mut writes, state.accounts.tree().store().pending())?;
-    for s in stores(&state) {
-        raw_nodes(&mut writes, s.pending())?;
-    }
+    staged_nodes(&mut writes, &state, Overlay::pending, limits.commit_bytes)?;
     store_block(&mut writes, block, &record, &view.config)?;
     if matches!(block, Block::Micro(_)) {
         put(

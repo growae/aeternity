@@ -283,34 +283,8 @@ fn finish<S: Read>(
     if actual != expected {
         return Err(Failure::StateHash { actual, expected });
     }
-    let stores = [
-        state.accounts.tree().store(),
-        state.calls.tree().store(),
-        state.contracts.tree().store(),
-        state.channels.tree().store(),
-        state.names.tree().store(),
-        state.names.cache().store(),
-        state.oracles.tree().store(),
-        state.oracles.cache().store(),
-    ];
     let mut writes = Writes::new();
-    let mut bytes = 0usize;
-    for store in stores {
-        for (hash, value) in store.pending() {
-            if blake2b_256(value) != *hash {
-                return Err(Error::Corrupt("repair node hash").into());
-            }
-            let key = key(NODES, hash.0);
-            if let std::collections::btree_map::Entry::Vacant(entry) = writes.entry(key) {
-                bytes = bytes
-                    .checked_add(entry.key().len())
-                    .and_then(|n| n.checked_add(value.len()))
-                    .filter(|n| *n <= limits.commit_bytes)
-                    .ok_or(Error::ResourceLimit)?;
-                entry.insert(Some(value.clone()));
-            }
-        }
-    }
+    let bytes = ledger::staged_nodes(&mut writes, &state, Overlay::pending, limits.commit_bytes)?;
     // Matching the six-root header is insufficient: an unchanged subtree or
     // an expiry-cache descendant may still be absent from the backing store.
     let staged = Staged {
