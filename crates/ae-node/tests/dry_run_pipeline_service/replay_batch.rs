@@ -1,7 +1,11 @@
 use super::*;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
+#[path = "replay_generation.rs"]
+mod generation;
+
 struct Sources {
+    micros: std::collections::VecDeque<(Hash256, Arc<View>)>,
     sources: Vec<Backend<'static>>,
     visits: Arc<Mutex<Vec<Hash256>>>,
     gate: Option<(usize, Arc<Gate>)>,
@@ -51,10 +55,14 @@ impl pipeline::replay::Source for Sources {
         p: Point,
     ) -> Result<Arc<View>, ae_chain::dry_run::Error<Self::SelectionError>> {
         use pipeline::Source;
-        let Point::Hash(h) = p else {
-            panic!("controlled key selection")
-        };
-        self.select(h)
+        match p {
+            Point::Hash(h) => self.select(h),
+            Point::InMicro(h) => {
+                let (expected, view) = self.micros.pop_front().expect("unexpected microblock");
+                assert_eq!(h, expected);
+                Ok(view)
+            }
+        }
     }
 }
 fn rows() -> Vec<&'static J> {
@@ -89,6 +97,7 @@ fn plans(rows: &[&'static J]) -> Vec<Plan> {
 }
 fn sources(rows: &[&'static J]) -> Sources {
     Sources {
+        micros: Default::default(),
         sources: rows.iter().map(|r| Backend::new(r)).collect(),
         visits: Arc::default(),
         gate: None,

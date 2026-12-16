@@ -14,6 +14,7 @@ pub struct Usage {
     pub operations: usize,
     pub bytes: usize,
 }
+pub(crate) const TRANSACTION_BYTES: usize = 512;
 struct Budget {
     bytes: usize,
     events: usize,
@@ -138,7 +139,7 @@ impl Budget {
         }
     }
     fn transaction(&mut self, hash: &[u8], operations: Vec<Value>) -> Result<Value, Error> {
-        self.charge(512)?;
+        self.charge(TRANSACTION_BYTES)?;
         Ok(
             json!({"transaction_identifier":{"hash":api::encode(ApiType::TxHash,hash)},"operations":operations}),
         )

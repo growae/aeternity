@@ -303,7 +303,7 @@ impl Service {
                 move |_| {
                     service
                         .capture(super::Profile::Internal)
-                        .map(|captured| (captured, input))
+                        .map(|captured| (captured.with_generation_replay(), input))
                 },
                 move |captured, input, control, budget| {
                     let selected = block::prepare(captured, input, control, budget, &rules)?;

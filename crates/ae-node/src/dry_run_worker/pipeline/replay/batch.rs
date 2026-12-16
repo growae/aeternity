@@ -66,11 +66,26 @@ impl<A: NodeReader, C: NodeReader> process::Broker for Meter<'_, A, C> {
         Ok(reply)
     }
 }
+impl<S> Captured<S> {
+    // aeapi:balance_change_events_in_block replays one microblock per
+    // invocation of format_txs. Only the composed generation opts in.
+    pub fn with_generation_replay(mut self) -> Self {
+        self.generation_replay = true;
+        self
+    }
+}
 impl Budget {
-    fn new(config: &Config, p: &super::super::Owned) -> Self {
+    fn new<S>(config: &Config, captured: &Captured<S>) -> Self {
+        let p = &captured.parameters;
         Self {
             work: p.preparation.work_bytes,
-            results: p.rendering.results,
+            // Each rendered transaction consumes at least this much JSON
+            // work. The same budget covers all children and synthetic effects.
+            results: if captured.generation_replay {
+                p.rendering.json_bytes / super::super::super::replay::TRANSACTION_BYTES
+            } else {
+                p.rendering.results
+            },
             output_limit: config.process.output_bytes,
             rendering: p.rendering,
             input: config.process.input_bytes,
@@ -86,7 +101,7 @@ impl Budget {
     }
     pub fn render_limits(&self) -> http::response::Limits {
         http::response::Limits {
-            results: self.results,
+            results: self.results.min(self.rendering.results),
             events: self.events.min(self.operations),
             json_bytes: self.json,
             ..self.rendering
@@ -183,7 +198,7 @@ impl Reservation {
                 if captured.parameters.preparation.work_bytes > self.config.work_bytes {
                     return Err(Error::Capacity);
                 }
-                let mut budget = Budget::new(&self.config, &captured.parameters);
+                let mut budget = Budget::new(&self.config, captured);
                 let prepared = prepare(captured, input, &control, &mut budget);
                 control.check().map_err(Error::Control)?;
                 let (plans, context) = match prepared {
@@ -248,8 +263,14 @@ fn replay<S: Source>(
         count = count
             .checked_add(plan.transactions.len())
             .ok_or(Error::Capacity)?;
-        if count > p.preparation.requests
-            || count > captured.options.max_transactions
+        let requests = if captured.generation_replay {
+            plan.transactions.len()
+        } else {
+            count
+        };
+        if requests > p.preparation.requests
+            || requests > captured.options.max_transactions
+            || requests > p.rendering.results
             || count > budget.results
         {
             return Err(Error::Capacity);

@@ -156,7 +156,7 @@ pub(in crate::http) fn prepare(
         let mut source = Reader {
             view: &view,
             limit: repo::serving::Limits {
-                items: budget.results.saturating_add(1),
+                items: budget.render_limits().results.saturating_add(1),
                 bytes: budget.work / 16,
             },
         };
