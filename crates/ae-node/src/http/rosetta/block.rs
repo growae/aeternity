@@ -197,4 +197,6 @@ pub(in crate::http) fn response(receipt: &mut Receipt) -> Response {
     }
 }
 #[cfg(test)]
+mod roma;
+#[cfg(test)]
 mod tests;
