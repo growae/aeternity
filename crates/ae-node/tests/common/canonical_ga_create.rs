@@ -39,6 +39,8 @@ pub(super) fn fixture(fixtures: [(&str, &str); 3]) -> J {
     result
 }
 
+#[path = "canonical_ga_limits.rs"]
+mod limits;
 #[path = "canonical_ga_rosetta.rs"]
 mod rosetta;
 
@@ -58,6 +60,9 @@ pub(super) async fn replay(lab: &Lab, specification: &Specification, fixture: &J
         observations,
     )
     .await;
+    if fixture.get("ga_limits").is_some() {
+        limits::verify_reopened(lab, specification, fixture);
+    }
     if fixture.get("rosetta").is_some() {
         rosetta::compare(lab, specification, fixture).await;
     }
