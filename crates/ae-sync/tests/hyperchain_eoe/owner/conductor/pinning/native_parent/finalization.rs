@@ -48,6 +48,7 @@ pub(super) fn finish(
             | Scenario::ParentRecovery
             | Scenario::ParentReorg
             | Scenario::ProofReorg
+            | Scenario::FinalizedReorg
             | Scenario::SecondPin
             | Scenario::ProcessRecovery
     );
@@ -219,6 +220,9 @@ pub(super) fn finish(
         "key_voted_finalization_flag":key.end_of_epoch,"retained_vote_record":voted});
     result["posts"] = json!(2);
     result["reopens"] = json!(3);
+    if scenario == Scenario::FinalizedReorg {
+        return reorganization::after_finalization(node, control, endpoint, drive, custody, result);
+    }
     if scenario == Scenario::SecondPin {
         return second_pin::finish(node, control, endpoint, drive, custody, result);
     }

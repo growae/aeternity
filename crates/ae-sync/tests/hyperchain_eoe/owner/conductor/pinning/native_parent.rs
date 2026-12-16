@@ -27,6 +27,7 @@ enum Scenario {
     ParentRecovery,
     ParentReorg,
     ProofReorg,
+    FinalizedReorg,
     SecondPin,
     ProcessRecovery,
 }
@@ -341,6 +342,12 @@ fn live_native_ae_parent_reorganization_holds_pin_pending_across_proof_reopen_an
 
 #[test]
 #[ignore = "requires the pinned original AE parent owners and bounded localhost coordinator"]
+fn live_native_ae_parent_reorganization_after_reward_preserves_child_and_accepts_next_note() {
+    exercise(Scenario::FinalizedReorg);
+}
+
+#[test]
+#[ignore = "requires the pinned original AE parent owners and bounded localhost coordinator"]
 fn live_native_ae_parent_second_pin_pays_next_epoch_and_preserves_staking_rewards() {
     exercise(Scenario::SecondPin);
 }
@@ -376,6 +383,7 @@ fn exercise(scenario: Scenario) {
             | Scenario::ParentRecovery
             | Scenario::ParentReorg
             | Scenario::ProofReorg
+            | Scenario::FinalizedReorg
             | Scenario::SecondPin
             | Scenario::ProcessRecovery
     ) {
