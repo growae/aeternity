@@ -318,9 +318,9 @@ impl<O: MapOrder> Context<O> {
         origin: ledger::Origin,
         expected: Insertion,
     ) -> Result<Accepted, Error> {
+        let hash = block.hash().map_err(|_| Error::Hash)?;
         let mut observation = None;
         let result = (|| {
-            let hash = block.hash().map_err(|_| Error::Hash)?;
             for attempt in 0..=self.config.conflicts {
                 self.check(cancel, client)?;
                 let view = self.db.view()?;
@@ -485,7 +485,14 @@ impl<O: MapOrder> Context<O> {
                 Err(Error::Storage(repository::Error::Missing(_)))
                     if observation.missing_context() =>
                 {
-                    observation.finish(false)
+                    observation.finish(false);
+                    // aec_conductor reports the orphan itself, not its missing ancestor.
+                    if !matches!(origin, ledger::Origin::Created)
+                        && let Some(log) = &self.config.orphan_log
+                    {
+                        let _ =
+                            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| log(hash)));
+                    }
                 }
                 // Runtime/resource stops and uncertain writes are not native
                 // returned consensus errors. Unfinished observations drop.

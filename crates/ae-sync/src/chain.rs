@@ -42,6 +42,8 @@ pub mod sync;
 mod tests;
 pub use generation::Direction;
 
+pub type OrphanLog = Arc<dyn Fn(Hash256) + Send + Sync>;
+
 #[derive(Clone)]
 pub struct Config {
     pub jobs: usize,
@@ -50,6 +52,7 @@ pub struct Config {
     pub conflicts: usize,
     pub timeout: Duration,
     pub ledger: ledger::Limits,
+    pub orphan_log: Option<OrphanLog>,
     pub gossip_height: Option<ae_chain::gossip::height::Binding>,
     pub messages: message::Limits,
 }
@@ -68,6 +71,7 @@ impl Default for Config {
                 },
                 ..Default::default()
             },
+            orphan_log: None,
             gossip_height: None,
             messages: Default::default(),
         }

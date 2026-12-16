@@ -225,3 +225,43 @@ async fn sync_admission_retains_only_accepted_prefix_across_full_close_and_io_fa
     // atomic-all-sinks durability guarantee is inferred from admission.
     assert_eq!(broken.records(Sink::Sync).len(), 1);
 }
+
+#[tokio::test]
+async fn received_orphans_use_original_general_log_and_live_info_filter() {
+    use ae_types::Hash256;
+    let dir = Directory::new();
+    let owner = Owner::with_console(
+        dir.settings(),
+        Limits::default(),
+        Box::new(Capture::default()),
+    )
+    .unwrap();
+    let log = owner.handle();
+    let output = log.orphan_output();
+    output(Hash256(std::array::from_fn(|i| i as u8)));
+    output(Hash256::ZERO);
+    let mut mixed = [0; 32];
+    mixed[..4].copy_from_slice(&[0, 9, 10, 255]);
+    mixed[28..].copy_from_slice(&[99, 100, 254, 255]);
+    output(Hash256(mixed));
+    let mut settings = dir.settings();
+    settings.level = Some(Level::Error);
+    log.configure(settings).unwrap();
+    output(Hash256::ZERO);
+    let done = within(owner.shutdown()).await.unwrap();
+    assert!(done.joined && !done.accepting);
+    assert_eq!((done.accepted, done.written, done.filtered), (3, 3, 1));
+    let rows = dir.records(Sink::General);
+    let expected = [
+        "Couldn't insert received block ({not_attached_to_chain, <<0,1,2,3,...,28,29,30,31>>})",
+        "Couldn't insert received block ({not_attached_to_chain, <<0,0,0,0,...,0,0,0,0>>})",
+        "Couldn't insert received block ({not_attached_to_chain, <<0,9,10,255,...,99,100,254,255>>})",
+    ];
+    assert_eq!(rows.len(), expected.len());
+    for (row, text) in rows.iter().zip(expected) {
+        assert_eq!(row["sink"], Sink::General.filename());
+        assert_eq!(row["level"], "info");
+        assert_eq!(row["message"], text);
+    }
+    assert!(dir.records(Sink::Sync).is_empty());
+}

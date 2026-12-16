@@ -26,6 +26,22 @@ impl ae_sync::observe::SyncLog for Output {
     }
 }
 impl Handle {
+    pub(crate) fn orphan_output(&self) -> ae_sync::chain::OrphanLog {
+        let log = self.clone();
+        Arc::new(move |hash| {
+            // aeu_debug:pp/1 abbreviates the 32-byte binary to four bytes at each end.
+            let h = hash.0;
+            let _ = log.record(
+                Sink::General,
+                Level::Info,
+                &format!(
+                    "Couldn't insert received block ({{not_attached_to_chain, <<{},{},{},{},...,{},{},{},{}>>}})",
+                    h[0],h[1],h[2],h[3],h[28],h[29],h[30],h[31]
+                ),
+            );
+        })
+    }
+
     pub(crate) fn sync_output(&self) -> Arc<dyn ae_sync::observe::SyncLog> {
         Arc::new(Output(self.clone()))
     }

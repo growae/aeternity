@@ -203,3 +203,49 @@ async fn uncertain_writes_and_panics_keep_strict_success_and_drop_outer_samples(
         importer.join().await;
     }
 }
+
+#[tokio::test]
+async fn orphan_report_identifies_each_received_block_and_excludes_local_and_present_blocks() {
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let recorder = Arc::clone(&seen);
+    let (_temp, importer) = setup(Config {
+        orphan_log: Some(Arc::new(move |hash| recorder.lock().unwrap().push(hash))),
+        ..Default::default()
+    });
+    let all = fixtures::blocks(&NetworkProfile::mainnet());
+    let incoming = &all[1];
+    let hash = incoming.hash().unwrap();
+    let bytes = incoming.encode().unwrap();
+    let local = created(&importer, incoming).await.unwrap_err();
+    assert!(matches!(
+        local.error,
+        Error::Storage(repository::Error::Missing(_))
+    ));
+    assert!(seen.lock().unwrap().is_empty());
+    for synced in [false, true] {
+        let ticket = if synced {
+            importer.import_synced_block(bytes.clone(), NOW)
+        } else {
+            importer.import_block(bytes.clone(), NOW)
+        }
+        .unwrap();
+        let failure = within(ticket.wait()).await.unwrap_err();
+        assert!(
+            matches!(failure.error, Error::Storage(repository::Error::Missing(_))),
+            "{failure:?}"
+        );
+    }
+    assert_eq!(*seen.lock().unwrap(), [hash, hash]);
+    assert_eq!(importer.context.db.view().unwrap().status().revision, 1);
+    created(&importer, &all[0]).await.unwrap();
+    within(importer.import_block(bytes.clone(), NOW).unwrap().wait())
+        .await
+        .unwrap();
+    within(importer.import_synced_block(bytes, NOW).unwrap().wait())
+        .await
+        .unwrap();
+    assert_eq!(*seen.lock().unwrap(), [hash, hash]);
+    assert_eq!(importer.context.db.view().unwrap().status().tip, Some(hash));
+    importer.stop();
+    importer.join().await;
+}
