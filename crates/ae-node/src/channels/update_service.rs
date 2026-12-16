@@ -1792,7 +1792,7 @@ impl Driver {
                         );
                         let eligible = state == State::Open && kind.is_some()
                             || state == State::AdjustmentHalf(adjustment) && (signed || rejection)
-                            || state == State::AdjustmentDepth(adjustment) && rejection
+                            || matches!(state, State::AdjustmentDepth(_)) && rejection
                             || state == State::AdjustmentLocked(adjustment) && locked;
                         if eligible {
                             if let Err(error) = self.session.receive(&frame, self.deadline()).await
@@ -1873,6 +1873,31 @@ impl Driver {
                     ) {
                         return Err(Error::ProtocolError);
                     }
+                    // The common conflict clause above is silent. Other late
+                    // peer errors use the discard callback and occupy history.
+                    let late_error = (state == State::Open || state.passive())
+                        && matches!(
+                            message,
+                            codec::Message::ShutdownError(_)
+                                | codec::Message::UpdateError(_)
+                                | codec::Message::DepositError(_)
+                                | codec::Message::WithdrawError(_)
+                        );
+                    let late_reestablish = state == State::Open
+                        && matches!(
+                            message,
+                            codec::Message::ChannelReestablish(_)
+                                | codec::Message::ChannelReestablishAck(_)
+                        );
+                    if late_error || late_reestablish {
+                        self.session
+                            .reports()
+                            .log_dropped_peer(&message)
+                            .map_err(|e| {
+                                Error::Round(Box::new(round::Error::Client(Box::new(e))))
+                            })?;
+                        continue;
+                    }
                     if state.passive() {
                         if matches!(message, codec::Message::ChannelReestablish(_))
                             && state == State::Closing
@@ -1887,25 +1912,8 @@ impl Driver {
                     }
                     if matches!(
                         message,
-                        codec::Message::ChannelReestablish(_)
-                            | codec::Message::ChannelReestablishAck(_)
-                    ) {
-                        self.session
-                            .reports()
-                            .log_dropped_peer(&message)
-                            .map_err(|e| {
-                                Error::Round(Box::new(round::Error::Client(Box::new(e))))
-                            })?;
-                        continue;
-                    }
-                    if matches!(
-                        message,
                         codec::Message::UpdateAck(_)
                             | codec::Message::ShutdownAck(_)
-                            | codec::Message::ShutdownError(_)
-                            | codec::Message::UpdateError(_)
-                            | codec::Message::DepositError(_)
-                            | codec::Message::WithdrawError(_)
                             | codec::Message::DepositSigned(_)
                             | codec::Message::WithdrawSigned(_)
                             | codec::Message::DepositLocked(_)

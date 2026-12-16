@@ -409,12 +409,19 @@ impl Session {
         deadline: Instant,
     ) -> Result<(), Error> {
         let p = self.adjustment.as_ref().ok_or(Error::Phase)?;
-        if kind != p.kind {
-            return Err(Error::Phase);
-        }
+        let peer = match kind {
+            Kind::Deposit => codec::Message::DepositError(message.clone()),
+            Kind::Withdraw => codec::Message::WithdrawError(message.clone()),
+        };
         if p.stage == Stage::Depth {
-            if message.error_code != 5.into() {
-                return Ok(());
+            // awaiting_locked handles both error tags before the generic
+            // straggler-conflict clause. Only the watched rejection recovers.
+            if kind != p.kind || message.error_code != 5.into() {
+                return self
+                    .established
+                    .reports
+                    .log_dropped_peer(&peer)
+                    .map_err(|e| Error::Client(Box::new(e)));
             }
             if kind == Kind::Deposit {
                 self.established.channel.depth_state.clear_watch();
@@ -423,17 +430,13 @@ impl Session {
                 .recover_kind(5, false, kind.peer_kind(), deadline)
                 .await;
         }
-        if p.stage != Stage::Half {
+        if kind != p.kind || p.stage != Stage::Half {
             return Err(Error::Phase);
         }
         if message.channel_id != self.channel {
             return self.fail_adjustment("chain_id_mismatch", deadline).await;
         }
         let code = u16::try_from(&message.error_code).map_err(|_| Error::Capacity)?;
-        let peer = match kind {
-            Kind::Deposit => codec::Message::DepositError(message.clone()),
-            Kind::Withdraw => codec::Message::WithdrawError(message.clone()),
-        };
         let logged = self
             .established
             .reports

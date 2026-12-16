@@ -204,7 +204,185 @@ pub(super) enum Failure {
     Updates,
     Lock(Change, bool),
     AssumeDepth(Change),
+    LateErrors(Change),
 }
+#[tokio::test]
+async fn late_peer_errors_preserve_deposit_depth_and_recover_on_matching_rejection() {
+    super::run(super::Case::AdjustmentFailure(Failure::LateErrors(
+        Change::Deposit,
+    )))
+    .await;
+}
+
+#[tokio::test]
+async fn late_peer_errors_preserve_withdraw_depth_and_recover_on_matching_rejection() {
+    super::run(super::Case::AdjustmentFailure(Failure::LateErrors(
+        Change::Withdraw,
+    )))
+    .await;
+}
+
+async fn error_history(handle: &service::Handle) -> ae_node::channels::client::HistorySnapshot {
+    let tags = [
+        "update_error",
+        "deposit_error",
+        "withdraw_error",
+        "shutdown_error",
+    ];
+    let query = ae_node::channels::client::HistoryQuery::new(
+        64,
+        None,
+        Some(tags.into_iter().map(String::from).collect()),
+    )
+    .unwrap();
+    let service::Reply::History(history) = handle
+        .history(query, deadline())
+        .unwrap()
+        .wait(deadline())
+        .await
+        .unwrap()
+    else {
+        panic!("error history")
+    };
+    history
+}
+
+async fn late_errors(
+    handle: &service::Handle,
+    client: &mut Receiver,
+    sender: &ae_channels::noise::session::Sender,
+    channel: &[u8; 32],
+    depth: Option<Change>,
+) {
+    use ae_channels::codec::{Message, Rejected};
+    use ae_node::channels::client::HistoryValue;
+    let previous = error_history(handle).await.entries().len();
+    let rejected = |code: u16| Rejected {
+        channel_id: channel,
+        round: 999.into(),
+        error_code: code.into(),
+    };
+    let mut other = *channel;
+    other[0] ^= 1;
+    let mut cases = vec![
+        (Message::UpdateError(rejected(2)), false),
+        (Message::DepositError(rejected(2)), depth.is_some()),
+        (Message::WithdrawError(rejected(2)), depth.is_some()),
+    ];
+    match depth {
+        None => cases.extend([
+            (
+                Message::UpdateError(Rejected {
+                    channel_id: &other,
+                    ..rejected(2)
+                }),
+                true,
+            ),
+            (Message::UpdateError(rejected(42)), true),
+            (Message::DepositError(rejected(5)), true),
+            (Message::WithdrawError(rejected(1)), true),
+            (Message::ShutdownError(rejected(2)), true),
+        ]),
+        Some(Change::Deposit) => cases.extend([
+            (Message::DepositError(rejected(42)), true),
+            (Message::WithdrawError(rejected(5)), true),
+        ]),
+        Some(Change::Withdraw) => cases.extend([
+            (Message::WithdrawError(rejected(42)), true),
+            (Message::DepositError(rejected(5)), true),
+        ]),
+    }
+    for (message, _) in &cases {
+        sender
+            .try_send(message, deadline())
+            .unwrap()
+            .wait()
+            .await
+            .unwrap();
+    }
+    // A message on the same ordered stream proves that every error was consumed.
+    sender
+        .try_send(
+            &Message::Inband {
+                channel_id: channel,
+                from: responder().public_key().as_ref(),
+                to: payer().public_key().as_ref(),
+                info: b"after late errors",
+            },
+            deadline(),
+        )
+        .unwrap()
+        .wait()
+        .await
+        .unwrap();
+    let barrier = client.recv(deadline()).await.unwrap();
+    assert!(
+        matches!(&barrier.message.info, Payload::Message{info,..} if info.as_ref() == b"after late errors")
+    );
+    assert_eq!(
+        handle.status().phase,
+        if depth.is_some() {
+            Phase::AdjustmentDepth
+        } else {
+            Phase::Open
+        }
+    );
+    assert_eq!(handle.status().round, 1.into());
+    let history = error_history(handle).await;
+    let expected: Vec<_> = cases
+        .iter()
+        .rev()
+        .filter_map(|(msg, logged)| logged.then_some(msg))
+        .collect();
+    assert_eq!(history.entries().len(), previous + expected.len());
+    for (actual, message) in history.entries().iter().zip(expected) {
+        assert_eq!(actual.entry.operation, "drop");
+        assert_eq!(actual.entry.tag, message.name());
+        let HistoryValue::Peer(peer) = actual.entry.value.as_ref() else {
+            panic!("peer error")
+        };
+        assert_eq!(&peer.message().unwrap(), message);
+        assert_eq!(
+            peer.encoded().unwrap(),
+            message.encode(Default::default()).unwrap()
+        );
+    }
+    // Native fold_history ignores drops after applying its query and count.
+    assert_eq!(history.json(4096).unwrap(), b"[]");
+}
+
+async fn matching_rejection(handle: &service::Handle, channel: &[u8; 32], kind: Change) {
+    use ae_channels::codec::{Message, Rejected};
+    use ae_node::channels::client::HistoryValue;
+    let expected = Rejected {
+        channel_id: channel,
+        round: 1.into(),
+        error_code: 5.into(),
+    };
+    let expected = match kind {
+        Change::Deposit => Message::DepositError(expected),
+        Change::Withdraw => Message::WithdrawError(expected),
+    };
+    let history = error_history(handle).await;
+    let first = &history.entries()[0].entry;
+    assert_eq!(first.operation, "snd");
+    assert_eq!(first.tag, expected.name());
+    let HistoryValue::Peer(peer) = first.value.as_ref() else {
+        panic!("recovery error")
+    };
+    assert_eq!(peer.message().unwrap(), expected);
+    assert_eq!(
+        peer.encoded().unwrap(),
+        expected.encode(Default::default()).unwrap()
+    );
+    let json: serde_json::Value = serde_json::from_slice(&history.json(4096).unwrap()).unwrap();
+    assert_eq!(json.as_array().unwrap().len(), 1);
+    assert_eq!(json[0]["type"], "send");
+    assert_eq!(json[0]["tag"], expected.name());
+    assert_eq!(json[0]["info"]["error_code"], 5);
+    assert_eq!(json[0]["info"]["round"], 1);
+}
+
 #[tokio::test]
 async fn assumed_deposit_after_peer_rejection_has_no_current_watch() {
     super::run(super::Case::AdjustmentFailure(Failure::AssumeDepth(
@@ -481,7 +659,16 @@ pub(super) async fn failure(
                 Err(service::Error::ProtocolError)
             ));
         }
-        Failure::Lock(kind, _) | Failure::AssumeDepth(kind) => {
+        Failure::Lock(kind, _) | Failure::AssumeDepth(kind) | Failure::LateErrors(kind) => {
+            if matches!(case, Failure::LateErrors(_)) {
+                a.handle
+                    .change_log_keep(64, deadline())
+                    .unwrap()
+                    .wait(deadline())
+                    .await
+                    .unwrap();
+                late_errors(&a.handle, &mut ac, &from_b, &channel, None).await;
+            }
             let wrong_channel = matches!(case, Failure::Lock(_, true));
             let r = prepare(&a.handle, &mut ac, kind, None).await;
             submit(&a.handle, kind.tag(), sign(&r, network, false)).await;
@@ -518,7 +705,10 @@ pub(super) async fn failure(
             )
             .await;
             phase(&a.handle, Phase::AdjustmentDepth).await;
-            if matches!(case, Failure::AssumeDepth(_)) {
+            if matches!(case, Failure::LateErrors(_)) {
+                late_errors(&a.handle, &mut ac, &from_b, &channel, Some(kind)).await;
+            }
+            if matches!(case, Failure::AssumeDepth(_) | Failure::LateErrors(_)) {
                 // The native depth-error callback clears a deposit watch but
                 // retains a withdrawal watch while recovering to Open.
                 let rejected = codec::Rejected {
@@ -538,6 +728,9 @@ pub(super) async fn failure(
                     .unwrap();
                 conflict(&mut ac, 5, 1).await;
                 update_service::open(&a.handle, 1).await;
+                if matches!(case, Failure::LateErrors(_)) {
+                    matching_rejection(&a.handle, &channel, kind).await;
+                }
                 let reply = a
                     .handle
                     .assume_minimum_depth(signed.hash(), deadline())

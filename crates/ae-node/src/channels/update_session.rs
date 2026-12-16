@@ -126,6 +126,22 @@ struct Recovery {
     reported: bool,
     closing: Option<bool>,
 }
+impl Recovery {
+    fn message<'a>(&self, channel: &'a [u8; 32]) -> codec::Message<'a> {
+        use checks::flow::PeerKind;
+        let rejection = codec::Rejected {
+            channel_id: channel,
+            round: self.round.clone(),
+            error_code: self.code.into(),
+        };
+        match self.kind {
+            PeerKind::Update => codec::Message::UpdateError(rejection),
+            PeerKind::Deposit => codec::Message::DepositError(rejection),
+            PeerKind::Withdraw => codec::Message::WithdrawError(rejection),
+            PeerKind::Shutdown => codec::Message::ShutdownError(rejection),
+        }
+    }
+}
 pub struct Session {
     parent: runtime::Handle,
     importer: Weak<ae_sync::chain::Importer>,
@@ -1301,27 +1317,9 @@ impl Session {
         self.check(deadline)?;
         let r = self.recovery.as_mut().ok_or(Error::Phase)?;
         if r.respond && !r.sent {
-            let round = r.round.clone();
-            let message = codec::Rejected {
-                channel_id: &self.channel,
-                round,
-                error_code: r.code.into(),
-            };
-            let message = match r.kind {
-                ae_channels::updates::flow::PeerKind::Shutdown => {
-                    codec::Message::ShutdownError(message)
-                }
-                ae_channels::updates::flow::PeerKind::Update => {
-                    codec::Message::UpdateError(message)
-                }
-                ae_channels::updates::flow::PeerKind::Deposit => {
-                    codec::Message::DepositError(message)
-                }
-                ae_channels::updates::flow::PeerKind::Withdraw => {
-                    codec::Message::WithdrawError(message)
-                }
-            };
-            self.established.channel.post(&message, deadline)?;
+            self.established
+                .channel
+                .post(&r.message(&self.channel), deadline)?;
             r.sent = true;
         }
         if !r.reported {
@@ -1344,11 +1342,7 @@ impl Session {
         let r = self.recovery.as_ref().unwrap();
         if !r.logged {
             if let Some(tag) = r.log_tag {
-                let message = codec::Message::UpdateError(codec::Rejected {
-                    channel_id: &self.channel,
-                    round: r.round.clone(),
-                    error_code: r.code.into(),
-                });
+                let message = r.message(&self.channel);
                 let logged = self
                     .established
                     .reports
