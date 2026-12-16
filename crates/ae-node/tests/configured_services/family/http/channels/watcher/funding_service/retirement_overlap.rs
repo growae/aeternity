@@ -22,6 +22,60 @@ async fn signed_open_reconnect_and_next_update_complete_before_old_output_finish
     super::run(Case::RetirementOverlap(false)).await;
 }
 
+pub(super) async fn close_responder(
+    handle: &node::Handle,
+    network: &ae_protocol::NetworkProfile,
+    binding: Binding,
+    initial: Arc<ae_execution::channels::state::State>,
+    responder_handle: &ae_node::channels::update_service::Handle,
+    client: &mut Receiver,
+) {
+    let request = handle
+        .prepare_channel_unilateral(
+            binding.chain,
+            Input {
+                kind: Unilateral::CloseSolo,
+                channel: binding.channel,
+                account: payer().public_key(),
+                participants: [payer().public_key(), responder().public_key()],
+                state: initial,
+                options: Options {
+                    pricing: ae_channels::funding::Options {
+                        fee: Some(100_000_000_000_000u64.into()),
+                        ..Default::default()
+                    },
+                    ..Default::default()
+                },
+                block: Block::Hash(Hash256::ZERO),
+            },
+            Default::default(),
+            deadline(),
+        )
+        .await
+        .unwrap();
+    let close = Arc::new(sign(&request, network, false));
+    admit(handle, close.clone()).await;
+    mine(handle, Kind::Micro).await;
+    assert_eq!(
+        client.recv(deadline()).await.unwrap().message.info,
+        Payload::OnChain {
+            transaction: close.encode().into(),
+            transaction_type: "channel_close_solo_tx".into(),
+            info: "solo_closing".into(),
+        }
+    );
+    assert_eq!(
+        client.recv(deadline()).await.unwrap().message.info,
+        Payload::Info("closing".into())
+    );
+    within(async {
+        while responder_handle.status().phase != Phase::Closing {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await;
+}
+
 pub(super) async fn run(
     handle: &node::Handle,
     network: &ae_protocol::NetworkProfile,
@@ -43,50 +97,7 @@ pub(super) async fn run(
     let mut a = a.updates(handle, Default::default()).unwrap();
     let mut b = handle.start_channel_updates(b, Default::default()).unwrap();
     if closing {
-        let request = handle
-            .prepare_channel_unilateral(
-                binding.chain,
-                Input {
-                    kind: Unilateral::CloseSolo,
-                    channel: binding.channel,
-                    account: payer().public_key(),
-                    participants: [payer().public_key(), responder().public_key()],
-                    state: initial.clone(),
-                    options: Options {
-                        pricing: ae_channels::funding::Options {
-                            fee: Some(100_000_000_000_000u64.into()),
-                            ..Default::default()
-                        },
-                        ..Default::default()
-                    },
-                    block: Block::Hash(Hash256::ZERO),
-                },
-                Default::default(),
-                deadline(),
-            )
-            .await
-            .unwrap();
-        let close = Arc::new(sign(&request, network, false));
-        admit(handle, close.clone()).await;
-        mine(handle, Kind::Micro).await;
-        assert_eq!(
-            client.recv(deadline()).await.unwrap().message.info,
-            Payload::OnChain {
-                transaction: close.encode().into(),
-                transaction_type: "channel_close_solo_tx".into(),
-                info: "solo_closing".into(),
-            }
-        );
-        assert_eq!(
-            client.recv(deadline()).await.unwrap().message.info,
-            Payload::Info("closing".into())
-        );
-        within(async {
-            while b.handle.status().phase != Phase::Closing {
-                tokio::task::yield_now().await;
-            }
-        })
-        .await;
+        close_responder(handle, network, binding, initial, &b.handle, &mut client).await;
     }
 
     let admission = Admission::new(2, 2);

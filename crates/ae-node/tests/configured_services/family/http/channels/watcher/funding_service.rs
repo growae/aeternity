@@ -15,6 +15,8 @@ mod history;
 mod inbox;
 #[path = "funding_service/leave.rs"]
 mod leave;
+#[path = "funding_service/live_reestablish.rs"]
+mod live_reestablish;
 #[path = "funding_service/mutual.rs"]
 mod mutual;
 #[path = "funding_service/onchain_inputs.rs"]
@@ -127,6 +129,7 @@ enum Case {
     Reconnect(reconnect::Case),
     Retained(retained::Case),
     RetirementOverlap(bool),
+    LiveReestablish(live_reestablish::Scenario),
     AdjustmentFlow,
     Leave(leave::Case),
     AdjustmentFailure(adjustment_flow::Failure),
@@ -688,6 +691,7 @@ async fn run(case: Case) {
             | Case::Reconnect(_)
             | Case::Retained(_)
             | Case::RetirementOverlap(_)
+            | Case::LiveReestablish(_)
             | Case::OnchainInputs
             | Case::AdjustmentPreparation
             | Case::Leave(_)
@@ -880,6 +884,8 @@ async fn run(case: Case) {
                     reconnect::run(which, &handle, &database, &network, a, b).await;
                 } else if let Case::Retained(which) = case {
                     retained::run(which, &handle, &network, a, b, b_client).await;
+                } else if let Case::LiveReestablish(scenario) = case {
+                    live_reestablish::run(scenario, &handle, &network, a, b, b_client).await;
                 } else if let Case::RetirementOverlap(closing) = case {
                     retirement_overlap::run(
                         &handle,

@@ -429,8 +429,10 @@ impl Session {
         }
         let code = u16::try_from(&message.error_code).map_err(|_| Error::Capacity)?;
         if phase == Phase::MutualClosing && code == 5 {
+            // Native mutual_closing uses DEP_SIGNED for this local recovery
+            // history entry. No rejection is sent back to the peer.
             return self
-                .recover_kind(5, false, PeerKind::Shutdown, deadline)
+                .recover_kind(5, false, PeerKind::Deposit, deadline)
                 .await;
         }
         let (sign, bytes) = message.round.to_bytes_be();

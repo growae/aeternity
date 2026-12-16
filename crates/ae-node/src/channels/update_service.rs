@@ -1873,23 +1873,29 @@ impl Driver {
                     ) {
                         return Err(Error::ProtocolError);
                     }
-                    // The common conflict clause above is silent. Other late
-                    // peer errors use the discard callback and occupy history.
-                    let late_error = (state == State::Open || state.passive())
+                    // Only the closing responder handles a reestablishment request.
+                    // Other late requests and acknowledgements use the same
+                    // discard history as non-conflict errors.
+                    if state == State::Closing
+                        && self.role == Role::Responder
+                        && matches!(message, codec::Message::ChannelReestablish(_))
+                    {
+                        self.session
+                            .reestablish_current(frame)
+                            .map_err(|e| Error::Round(Box::new(e)))?;
+                        continue;
+                    }
+                    if (state == State::Open || state.passive())
                         && matches!(
                             message,
                             codec::Message::ShutdownError(_)
                                 | codec::Message::UpdateError(_)
                                 | codec::Message::DepositError(_)
                                 | codec::Message::WithdrawError(_)
-                        );
-                    let late_reestablish = state == State::Open
-                        && matches!(
-                            message,
-                            codec::Message::ChannelReestablish(_)
+                                | codec::Message::ChannelReestablish(_)
                                 | codec::Message::ChannelReestablishAck(_)
-                        );
-                    if late_error || late_reestablish {
+                        )
+                    {
                         self.session
                             .reports()
                             .log_dropped_peer(&message)
@@ -1899,11 +1905,6 @@ impl Driver {
                         continue;
                     }
                     if state.passive() {
-                        if matches!(message, codec::Message::ChannelReestablish(_))
-                            && state == State::Closing
-                        {
-                            return Ok(Exit::Handoff(Reason::Event(funding::Event::Peer(frame))));
-                        }
                         continue;
                     }
                     if state != State::Open {

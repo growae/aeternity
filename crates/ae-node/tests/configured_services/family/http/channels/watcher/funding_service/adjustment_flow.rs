@@ -711,9 +711,16 @@ pub(super) async fn failure(
             if matches!(case, Failure::AssumeDepth(_) | Failure::LateErrors(_)) {
                 // The native depth-error callback clears a deposit watch but
                 // retains a withdrawal watch while recovering to Open.
+                // awaiting_locked selects the rejection by watched kind and code.
+                // Its recovery reports the local channel and stable round.
+                let late = matches!(case, Failure::LateErrors(_));
+                let mut reported_channel = channel;
+                if late {
+                    reported_channel[0] ^= 1;
+                }
                 let rejected = codec::Rejected {
-                    channel_id: &channel,
-                    round: 1.into(),
+                    channel_id: &reported_channel,
+                    round: if late { 999.into() } else { 1.into() },
                     error_code: 5.into(),
                 };
                 from_b

@@ -1,0 +1,240 @@
+use super::*;
+use ae_channels::{
+    codec::{Message, Reestablish},
+    noise::session,
+    opening::reconnect::Binding,
+};
+use ae_node::channels::{
+    client::{self, HistoryQuery, HistoryValue},
+    funding::Event,
+    funding_service::Established,
+    update_service as service,
+    update_session::{Phase, Session},
+};
+
+#[derive(Clone, Copy)]
+pub(super) enum Scenario {
+    Repeat,
+    WrongChain,
+    UnknownChannel,
+    Invalid,
+    Unsigned,
+}
+
+#[tokio::test]
+async fn closing_responder_reestablishes_twice_on_current_transport() {
+    super::run(Case::LiveReestablish(Scenario::Repeat)).await;
+}
+
+#[tokio::test]
+async fn closing_responder_checks_chain_before_lookup_or_decode() {
+    super::run(Case::LiveReestablish(Scenario::WrongChain)).await;
+}
+
+#[tokio::test]
+async fn closing_responder_checks_channel_before_decode() {
+    super::run(Case::LiveReestablish(Scenario::UnknownChannel)).await;
+}
+
+#[tokio::test]
+async fn closing_responder_reports_invalid_reestablish_on_current_transport() {
+    super::run(Case::LiveReestablish(Scenario::Invalid)).await;
+}
+
+#[tokio::test]
+async fn closing_responder_reports_missing_peer_signatures_on_current_transport() {
+    super::run(Case::LiveReestablish(Scenario::Unsigned)).await;
+}
+
+async fn receive(peer: &mut Session) -> session::Received {
+    loop {
+        match peer.next_event(deadline()).await.unwrap() {
+            Event::Peer(message) => return message,
+            Event::Chain(_) => (),
+            _ => panic!("unexpected event during reestablishment"),
+        }
+    }
+}
+
+async fn check_history(handle: &service::Handle, body: Reestablish<'_>) {
+    let query = HistoryQuery::new(
+        10,
+        None,
+        Some(vec![
+            "channel_reestablish".into(),
+            "channel_reest_ack".into(),
+        ]),
+    )
+    .unwrap();
+    let service::Reply::History(history) = handle
+        .history(query, deadline())
+        .unwrap()
+        .wait(deadline())
+        .await
+        .unwrap()
+    else {
+        panic!("reestablishment history")
+    };
+    assert_eq!(history.entries().len(), 4);
+    for (index, logged) in history.entries().iter().enumerate() {
+        let (op, expected) = if index % 2 == 0 {
+            ("snd", Message::ChannelReestablishAck(body.clone()))
+        } else {
+            ("rcv", Message::ChannelReestablish(body.clone()))
+        };
+        assert_eq!(logged.entry.operation, op);
+        assert_eq!(logged.entry.tag, expected.name());
+        let HistoryValue::Peer(peer) = logged.entry.value.as_ref() else {
+            panic!("peer frame")
+        };
+        assert_eq!(peer.message().unwrap(), expected);
+        assert_eq!(
+            peer.encoded().unwrap(),
+            expected.encode(Default::default()).unwrap()
+        );
+    }
+}
+
+pub(super) async fn run(
+    scenario: Scenario,
+    handle: &node::Handle,
+    network: &ae_protocol::NetworkProfile,
+    a: Established,
+    b: Established,
+    mut client: Receiver,
+) {
+    let binding = Binding {
+        chain: *b.channel.negotiation().chain_hash(),
+        channel: b.channel.id(),
+    };
+    let from_a = a.channel.sender().unwrap();
+    let from_b = b.channel.sender().unwrap();
+    let initial = b.channel.cache().fetch(deadline()).await.unwrap().state;
+    let signed = initial.latest_signed().unwrap().1;
+    let raw = signed.encode();
+    let unsigned = SignedTransaction::new(signed.transaction().clone(), vec![]).encode();
+    let mut a = a.updates(handle, Default::default()).unwrap();
+    let mut b = handle.start_channel_updates(b, Default::default()).unwrap();
+    retirement_overlap::close_responder(handle, network, binding, initial, &b.handle, &mut client)
+        .await;
+    let mut chain = binding.chain;
+    let mut channel = binding.channel;
+    let mut tx = raw.as_slice();
+    let error = match scenario {
+        Scenario::Repeat => None,
+        Scenario::WrongChain => {
+            chain[0] ^= 1;
+            channel[0] ^= 1;
+            tx = b"invalid";
+            Some("chain_hash_mismatch")
+        }
+        Scenario::UnknownChannel => {
+            channel[0] ^= 1;
+            tx = b"invalid";
+            Some("not_found")
+        }
+        Scenario::Invalid => {
+            tx = b"invalid";
+            Some("invalid_reestablish")
+        }
+        Scenario::Unsigned => {
+            tx = &unsigned;
+            Some("not_mutually_signed")
+        }
+    };
+    let body = Reestablish {
+        chain_hash: &chain,
+        channel_id: &channel,
+        tx,
+    };
+    let request = Message::ChannelReestablish(body.clone());
+    if let Some(reason) = error {
+        from_a
+            .try_send(&request, deadline())
+            .unwrap()
+            .wait()
+            .await
+            .unwrap();
+        let report = client.recv(deadline()).await.unwrap();
+        assert_eq!(report.message.tag, "error");
+        assert_eq!(report.message.info, Payload::Info(reason.into()));
+        let frame = receive(&mut a).await;
+        assert_eq!(frame.generation(), from_a.generation());
+        assert!(matches!(frame.message().unwrap(),Message::Error(m)
+            if m.channel_id==binding.channel && m.data==reason.as_bytes()));
+        drop(frame);
+        assert!(matches!(
+            b.finish(deadline()).await,
+            Err(service::Error::ProtocolError)
+        ));
+        assert_eq!(
+            client.recv(deadline()).await.unwrap().message.info,
+            Payload::Died(client::ExitReason::Error(reason.into()))
+        );
+    } else {
+        b.handle
+            .change_log_keep(64, deadline())
+            .unwrap()
+            .wait(deadline())
+            .await
+            .unwrap();
+        for _ in 0..2 {
+            from_a
+                .try_send(&request, deadline())
+                .unwrap()
+                .wait()
+                .await
+                .unwrap();
+            assert_eq!(
+                client.recv(deadline()).await.unwrap().message.info,
+                Payload::Info("channel_reestablished".into())
+            );
+            let frame = receive(&mut a).await;
+            assert_eq!(frame.generation(), from_a.generation());
+            assert_eq!(
+                frame.message().unwrap(),
+                Message::ChannelReestablishAck(body.clone())
+            );
+        }
+        // An ordered barrier must still travel over this same connection.
+        from_a
+            .try_send(
+                &Message::Inband {
+                    channel_id: &binding.channel,
+                    from: payer().public_key().as_ref(),
+                    to: responder().public_key().as_ref(),
+                    info: b"after acknowledgement",
+                },
+                deadline(),
+            )
+            .unwrap()
+            .wait()
+            .await
+            .unwrap();
+        let report = client.recv(deadline()).await.unwrap();
+        assert!(
+            matches!(&report.message.info,Payload::Message{info,..} if info.as_ref()==b"after acknowledgement")
+        );
+        check_history(&b.handle, body).await;
+        let status = b.handle.status();
+        assert_eq!(status.phase, Phase::Closing);
+        assert!(status.peer_connected && status.connected);
+        assert_eq!(status.round, 1u64.into());
+        assert!(from_a.is_running() && from_b.is_running());
+        assert_eq!(handle.channels().unwrap().retiring, 0);
+        b.stop();
+        assert!(matches!(
+            b.finish(deadline()).await,
+            Err(service::Error::Stopped)
+        ));
+        assert_eq!(
+            client.recv(deadline()).await.unwrap().message.info,
+            Payload::Died(client::ExitReason::Local("stopped".into()))
+        );
+    }
+    assert!(matches!(
+        client.recv(deadline()).await,
+        Err(client::Error::Closed)
+    ));
+    a.shutdown().await;
+}

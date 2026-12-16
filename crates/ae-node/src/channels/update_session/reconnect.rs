@@ -36,6 +36,35 @@ impl Session {
         }
         pending.close.as_ref().map(client::PeerClose::reason)
     }
+    // A closing responder may receive the request on its existing session.
+    // Retain the frame across retries without retiring the live transport.
+    pub(in crate::channels) fn reestablish_current(
+        &mut self,
+        first: session::Received,
+    ) -> Result<(), Error> {
+        if self.role() != Role::Responder || self.phase() != Phase::Closing {
+            return Err(Error::Phase);
+        }
+        if !self.current_frame(&first) {
+            return Err(Error::Binding);
+        }
+        self.reconnect = Some(Pending {
+            stage: Stage::Validate,
+            first: Some(first),
+            sending: None,
+            closing: true,
+            close: None,
+            base: self
+                .established
+                .channel
+                .cached_base
+                .clone()
+                .ok_or(Error::Binding)?,
+            state: self.state(),
+        });
+        Ok(())
+    }
+
     // The listener has routed the first encrypted frame. Attaching only binds
     // that transport; the retained work validates the signed state afterwards,
     // following the native attach reply / reestablish message ordering.
@@ -148,8 +177,11 @@ impl Session {
                             self.genesis,
                             reestablish::Input {
                                 mode: reestablish::Mode::Incoming,
-                                chain: self.genesis,
-                                channel: self.channel,
+                                chain: message.chain_hash.try_into().map_err(|_| Error::Binding)?,
+                                channel: message
+                                    .channel_id
+                                    .try_into()
+                                    .map_err(|_| Error::Binding)?,
                                 transaction: message.tx.into(),
                                 state: p.state.clone(),
                             },
@@ -159,7 +191,8 @@ impl Session {
                         .await;
                     match result {
                         Ok(checked) => {
-                            if checked.channel.initiator != self.other
+                            if message.channel_id != self.channel
+                                || checked.channel.initiator != self.other
                                 || checked.channel.responder != self.me
                             {
                                 return Err(Error::Binding);
@@ -181,6 +214,7 @@ impl Session {
                                 )
                                 .map_err(|e| Error::Client(Box::new(e)))?;
                             self.established.reports.commit_history(logged);
+                            self.peer_disconnected = false;
                             let p = self.reconnect.as_mut().unwrap();
                             p.first = None;
                             p.stage = Stage::Report;

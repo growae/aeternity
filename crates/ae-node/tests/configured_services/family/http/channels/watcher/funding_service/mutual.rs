@@ -78,6 +78,127 @@ async fn submit(h: &service::Handle, tag: Tag, s: SignedTransaction<ae_tx::Trans
         service::Reply::Done
     ));
 }
+
+async fn passive_drops(
+    handle: &service::Handle,
+    client: &mut Receiver,
+    sender: &ae_channels::noise::session::Sender,
+    channel: &[u8; 32],
+    expected: Phase,
+) {
+    use ae_channels::codec::{Message, Reestablish, Rejected};
+    use ae_node::channels::client::{HistoryQuery, HistoryValue};
+    handle
+        .change_log_keep(64, deadline())
+        .unwrap()
+        .wait(deadline())
+        .await
+        .unwrap();
+    let query = HistoryQuery::new(64, Some(vec!["drop".into()]), None).unwrap();
+    let service::Reply::History(before) = handle
+        .history(query.clone(), deadline())
+        .unwrap()
+        .wait(deadline())
+        .await
+        .unwrap()
+    else {
+        panic!("initial discard history")
+    };
+    let previous = before.entries().len();
+    drop(before);
+    let mut other = *channel;
+    other[0] ^= 1;
+    let conflict = Rejected {
+        channel_id: channel,
+        round: 999.into(),
+        error_code: 2.into(),
+    };
+    let reestablish = Reestablish {
+        channel_id: channel,
+        chain_hash: &[7; 32],
+        tx: b"late",
+    };
+    let cases = [
+        (Message::UpdateError(conflict.clone()), false),
+        (Message::DepositError(conflict.clone()), false),
+        (Message::WithdrawError(conflict.clone()), false),
+        (
+            Message::WithdrawError(Rejected {
+                channel_id: &other,
+                ..conflict.clone()
+            }),
+            true,
+        ),
+        (
+            Message::DepositError(Rejected {
+                error_code: 5.into(),
+                ..conflict.clone()
+            }),
+            true,
+        ),
+        (Message::ShutdownError(conflict), true),
+        (Message::ChannelReestablishAck(reestablish.clone()), true),
+        (Message::ChannelReestablish(reestablish), true),
+    ];
+    for (message, _) in &cases {
+        sender
+            .try_send(message, deadline())
+            .unwrap()
+            .wait()
+            .await
+            .unwrap();
+    }
+    // The ordered in-band message must still reach the original initiator.
+    sender
+        .try_send(
+            &Message::Inband {
+                channel_id: channel,
+                from: responder().public_key().as_ref(),
+                to: payer().public_key().as_ref(),
+                info: b"after passive drops",
+            },
+            deadline(),
+        )
+        .unwrap()
+        .wait()
+        .await
+        .unwrap();
+    let barrier = client.recv(deadline()).await.unwrap();
+    assert!(
+        matches!(&barrier.message.info,Payload::Message{info,..} if info.as_ref()==b"after passive drops")
+    );
+    assert_eq!(handle.status().phase, expected);
+    assert_eq!(handle.status().round, 1.into());
+    let service::Reply::History(history) = handle
+        .history(query, deadline())
+        .unwrap()
+        .wait(deadline())
+        .await
+        .unwrap()
+    else {
+        panic!("discard history")
+    };
+    let dropped: Vec<_> = cases
+        .iter()
+        .rev()
+        .filter_map(|(msg, logged)| logged.then_some(msg))
+        .collect();
+    assert_eq!(history.entries().len(), previous + dropped.len());
+    for (actual, message) in history.entries().iter().zip(dropped) {
+        assert_eq!(actual.entry.operation, "drop");
+        assert_eq!(actual.entry.tag, message.name());
+        let HistoryValue::Peer(peer) = actual.entry.value.as_ref() else {
+            panic!("dropped peer message")
+        };
+        assert_eq!(&peer.message().unwrap(), message);
+        assert_eq!(
+            peer.encoded().unwrap(),
+            message.encode(Default::default()).unwrap()
+        );
+    }
+    assert_eq!(history.json(4096).unwrap(), b"[]");
+}
+
 pub(super) async fn run(
     handle: &ae_node::runtime::Handle,
     network: &ae_protocol::NetworkProfile,
@@ -116,6 +237,7 @@ pub(super) async fn run(
         }
         phase(&a.handle, Phase::Closing).await;
         phase(&b.handle, Phase::Closing).await;
+        passive_drops(&a.handle, &mut ac, &peer, &channel, Phase::Closing).await;
     }
     if !closing {
         let r = request(&a.handle, &mut ac, None, 0).await;
@@ -148,22 +270,71 @@ pub(super) async fn run(
         conflict(&mut ac, 1).await;
         open(&a.handle, 1).await;
         open(&b.handle, 1).await;
-        // A rejected countersignature sends ShutdownError; the initiator cannot
-        // resubmit its singly signed transaction and returns to the stable state.
-        let r = request(&a.handle, &mut ac, None, 0).await;
-        submit(&a.handle, Tag::Shutdown, sign(&r, network, false)).await;
-        info(&mut bc, "shutdown").await;
-        let _ = signing(&mut bc, Tag::ShutdownAck).await;
-        b.handle
-            .reject_signature(Tag::ShutdownAck, 1, deadline())
-            .unwrap()
-            .wait(deadline())
-            .await
-            .unwrap();
-        conflict(&mut bc, 1).await;
-        conflict(&mut ac, 1).await;
-        open(&a.handle, 1).await;
-        open(&b.handle, 1).await;
+        // A rejected countersignature reaches the initiator as ShutdownError.
+        // Code 5 has its own native callback and synthetic deposit_error entry.
+        for code in [1, 5] {
+            let r = request(&a.handle, &mut ac, None, 0).await;
+            submit(&a.handle, Tag::Shutdown, sign(&r, network, false)).await;
+            info(&mut bc, "shutdown").await;
+            let _ = signing(&mut bc, Tag::ShutdownAck).await;
+            b.handle
+                .reject_signature(Tag::ShutdownAck, code, deadline())
+                .unwrap()
+                .wait(deadline())
+                .await
+                .unwrap();
+            conflict(&mut bc, code).await;
+            conflict(&mut ac, code).await;
+            open(&a.handle, 1).await;
+            open(&b.handle, 1).await;
+            if code == 5 {
+                use ae_node::channels::client::{HistoryQuery, HistoryValue};
+                for (owner, initiator) in [(&a.handle, true), (&b.handle, false)] {
+                    let query = HistoryQuery::new(
+                        1,
+                        Some(vec!["snd".into()]),
+                        Some(vec!["deposit_error".into(), "shutdown_error".into()]),
+                    )
+                    .unwrap();
+                    let service::Reply::History(history) = owner
+                        .history(query, deadline())
+                        .unwrap()
+                        .wait(deadline())
+                        .await
+                        .unwrap()
+                    else {
+                        panic!("error history")
+                    };
+                    let rejection = codec::Rejected {
+                        channel_id: &channel,
+                        round: 1.into(),
+                        error_code: 5.into(),
+                    };
+                    let expected = if initiator {
+                        codec::Message::DepositError(rejection)
+                    } else {
+                        codec::Message::ShutdownError(rejection)
+                    };
+                    assert_eq!(history.entries().len(), 1);
+                    let entry = &history.entries()[0].entry;
+                    assert_eq!(entry.operation, "snd");
+                    assert_eq!(entry.tag, expected.name());
+                    let HistoryValue::Peer(peer) = entry.value.as_ref() else {
+                        panic!("rejection")
+                    };
+                    assert_eq!(peer.message().unwrap(), expected);
+                    assert_eq!(
+                        peer.encoded().unwrap(),
+                        expected.encode(Default::default()).unwrap()
+                    );
+                    let json: serde_json::Value =
+                        serde_json::from_slice(&history.json(4096).unwrap()).unwrap();
+                    assert_eq!(json[0]["tag"], expected.name());
+                    assert_eq!(json[0]["info"]["error_code"], 5);
+                    assert_eq!(json[0]["info"]["round"], 1);
+                }
+            }
+        }
         // Both parties authenticate a bad nonce; rejection occurs at pool admission.
         let r = request(&a.handle, &mut ac, Some(99), 0).await;
         submit(&a.handle, Tag::Shutdown, sign(&r, network, false)).await;
@@ -240,6 +411,9 @@ pub(super) async fn run(
     }
     phase(&a.handle, Phase::Closed).await;
     phase(&b.handle, Phase::Closed).await;
+    if closing {
+        passive_drops(&a.handle, &mut ac, &peer, &channel, Phase::Closed).await;
+    }
     mine(handle, Kind::Key).await;
     for c in [&mut ac, &mut bc] {
         info(c, "closed_confirmed").await;
