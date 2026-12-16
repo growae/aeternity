@@ -13,7 +13,7 @@ macro_rules! segment {
     };
 }
 
-const SEGMENTS: [(&str, &str); 15] = [
+const SEGMENTS: [(&str, &str); 16] = [
     segment!(
         "erlang_mainnet_rewards",
         "96819f7daa555628d5b5119ce4559ce9b1777cf8e4921dd62520fbe7a826740d"
@@ -74,6 +74,10 @@ const SEGMENTS: [(&str, &str); 15] = [
         "mainnet_checkpoint_7045",
         "3c5eef45dff292fd245ea2cbd6bab8b109afb7afbda0bbd70fc5cb9bfac63f87"
     ),
+    segment!(
+        "mainnet_checkpoint_7061",
+        "c688c00854c4ff91edf93a9e5f48fe7074d32bdba025bede5e921b6a1aabd38f"
+    ),
 ];
 
 fn limits() -> ledger::Limits {
@@ -124,7 +128,7 @@ fn check_stored(view: &repo::View<Snapshot<'_>>, row: &J, expected: &Block) {
 }
 
 #[test]
-fn roma_genesis_to_key_7045_commits_and_reopens_one_history_without_checkpoint_seeds() {
+fn roma_genesis_to_key_7061_commits_and_reopens_one_history_without_checkpoint_seeds() {
     let profile = NetworkProfile::mainnet();
     let genesis = genesis::header(Network::Mainnet).unwrap();
     let identity = Identity::new(&profile, genesis.hash().unwrap(), execution::fingerprint());
@@ -242,16 +246,16 @@ fn roma_genesis_to_key_7045_commits_and_reopens_one_history_without_checkpoint_s
         }
         db
     });
-    assert_eq!((keys, micros, txs.len()), (7046, 3816, 23490));
+    assert_eq!((keys, micros, txs.len()), (7062, 3844, 25017));
     assert_eq!(
         counts,
         HashMap::from([
-            (Spend, 23267),
+            (Spend, 24793),
             (NamePreclaim, 188),
             (NameClaim, 9),
             (NameUpdate, 9),
             (ChannelCreate, 1),
-            (ContractCreate, 2),
+            (ContractCreate, 3),
             (ContractCall, 1),
             (OracleRegister, 3),
             (OracleExtend, 4),
@@ -264,10 +268,10 @@ fn roma_genesis_to_key_7045_commits_and_reopens_one_history_without_checkpoint_s
     let mut seen = BTreeSet::new();
     let mut counts = [0usize; 8];
     let mut leaf_digest = [0u8; 32];
-    assert_eq!(view.status().revision, 10862);
-    assert_eq!(view.canonical_key(7045).unwrap(), view.status().tip);
+    assert_eq!(view.status().revision, 10906);
+    assert_eq!(view.canonical_key(7061).unwrap(), view.status().tip);
     for (index, (raw, digest)) in SEGMENTS.into_iter().enumerate() {
-        if index == SEGMENTS.len() - 2 {
+        if index == SEGMENTS.len() - 3 {
             // Keep the previous public prefix independently checked.
             assert_eq!(seen.len(), 10_782);
             assert_eq!(counts, [10_229_341, 4, 1, 12, 995, 59, 1_400, 144]);
@@ -276,12 +280,20 @@ fn roma_genesis_to_key_7045_commits_and_reopens_one_history_without_checkpoint_s
                 "8f70063aa9269e6a0a81c3e79afa2b7e5a2aeeeba6061f51b5d0f599d3f58ad6"
             );
         }
-        if index == SEGMENTS.len() - 1 {
+        if index == SEGMENTS.len() - 2 {
             assert_eq!(seen.len(), 10_808);
             assert_eq!(counts, [10_279_131, 4, 1, 12, 995, 59, 1_400, 144]);
             assert_eq!(
                 hex::encode(leaf_digest),
                 "f26672caa077d1b64fe3cf87f94c964e91022969151caf34a092feada1a40189"
+            );
+        }
+        if index == SEGMENTS.len() - 1 {
+            assert_eq!(seen.len(), 10_834);
+            assert_eq!(counts, [10_328_921, 4, 1, 12, 995, 59, 1_400, 144]);
+            assert_eq!(
+                hex::encode(leaf_digest),
+                "b50e4c64736f5132d7b1efb03079dba17c5f95cc3da53283592d56ac53684dd0"
             );
         }
         let data = checked_json(raw, digest);
@@ -328,15 +340,15 @@ fn roma_genesis_to_key_7045_commits_and_reopens_one_history_without_checkpoint_s
         }
     }
 
-    assert_eq!(seen.len(), 10_834);
-    assert_eq!(counts, [10_328_921, 4, 1, 12, 995, 59, 1_400, 144]);
+    assert_eq!(seen.len(), 10_880);
+    assert_eq!(counts, [10_413_263, 5, 1, 24, 995, 59, 1_400, 144]);
     assert_eq!(
         hex::encode(leaf_digest),
-        "b50e4c64736f5132d7b1efb03079dba17c5f95cc3da53283592d56ac53684dd0"
+        "6cf4b1c14cb902ac431f6d6bf7b9e0fde47eb43161f06a893e217093f9f7a261"
     );
-    // Keep the 7019 rollback targets and replay across the 7029 boundary.
+    // Keep the 7019 rollback targets and replay through the 7048 contract creation.
     let mut tail = Vec::new();
-    for &(raw, digest) in &SEGMENTS[SEGMENTS.len() - 2..] {
+    for &(raw, digest) in &SEGMENTS[SEGMENTS.len() - 3..] {
         let mut data = checked_json(raw, digest);
         tail.append(data["rows"].as_array_mut().unwrap());
     }

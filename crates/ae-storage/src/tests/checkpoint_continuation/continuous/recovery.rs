@@ -17,6 +17,11 @@ pub(super) fn check_accounts(view: &repo::View<Snapshot<'_>>, rows: &[J]) {
             assert_eq!(Some(parent), view.canonical_key(7029).unwrap());
             assert_eq!((changes, touched.len()), (47, 15));
         }
+        if i == 52 {
+            assert_eq!(Some(parent), view.canonical_key(7045).unwrap());
+            assert_eq!((changes, touched.len()), (82, 21));
+            assert_eq!(accounts.len(), 1915);
+        }
         let id = hash(&row["hash"]);
         let header = view.require_header(id).unwrap();
         assert_eq!(header.common().previous_hash, parent.0);
@@ -38,8 +43,77 @@ pub(super) fn check_accounts(view: &repo::View<Snapshot<'_>>, rows: &[J]) {
         );
         parent = id;
     }
-    assert_eq!((rows.len(), changes, touched.len()), (52, 82, 21));
+    assert_eq!((rows.len(), changes, touched.len()), (96, 158, 27));
+    assert_eq!(accounts.len(), 1917);
+    check_creation(view, &rows[56], &rows[57]);
     assert_eq!(view.status().tip, Some(parent));
+}
+
+// The init call is only present before the next key prunes calls.
+// Recheck the historical microstate after each rollback and reopen.
+fn check_creation(view: &repo::View<Snapshot<'_>>, created: &J, next: &J) {
+    assert_eq!(created["height"], 7048);
+    assert_eq!(created["kind"], "micro");
+    assert_eq!(created["fees"], "1655760");
+    assert_eq!(next["height"], 7049);
+    assert_eq!(next["kind"], "key");
+    assert_eq!(next["fees"], "1655953");
+    let [receipt] = created["contract_receipts"].as_array().unwrap().as_slice() else {
+        panic!("expected one initialization receipt");
+    };
+    let tx = hash(&receipt["transaction_hash"]);
+    assert_eq!(view.location(tx).unwrap(), Some(hash(&created["hash"])));
+    let expected = &receipt["contract"];
+    let key = hash(&expected["pubkey"]).0;
+    let id = hash(&receipt["id"]).0;
+    for (row, pruned) in [(next, true), (created, false)] {
+        let state = view.trees(hash(&row["hash"]), Default::default()).unwrap();
+        let (loaded, code) = state
+            .contracts
+            .lookup_with_code(key, Default::default())
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            loaded.contract.serialize().unwrap(),
+            bytes(&expected["encoded"])
+        );
+        assert_eq!(loaded.contract.deposit, 4u64.into());
+        assert_eq!(
+            (loaded.contract.version.vm, loaded.contract.version.abi),
+            (1, 1)
+        );
+        assert_eq!(code, bytes(&expected["code"]));
+        let store = loaded.store.unwrap().contents().unwrap();
+        assert_eq!(store.len(), 2);
+        assert_eq!(
+            store.into_iter().collect::<continuation::Pairs>(),
+            continuation::pairs(&expected["store"])
+        );
+        let account = state
+            .accounts
+            .lookup(ae_types::AccountPublicKey(key))
+            .unwrap()
+            .unwrap();
+        assert_eq!(account.balance(), &Unsigned::from(1u64));
+        assert_eq!(account.nonce(), &Unsigned::from(0u64));
+        let call = state.calls.lookup(&key, id).unwrap();
+        if pruned {
+            assert!(call.is_none());
+            assert!(continuation::entries(state.calls.tree()).is_empty());
+        } else {
+            let call = call.unwrap();
+            assert_eq!(call.serialize().unwrap(), bytes(&receipt["encoded"]));
+            assert_eq!(call.id, id);
+            assert_eq!(call.contract, key);
+            assert_eq!(call.caller.value, loaded.contract.owner.0);
+            assert_eq!(call.nonce, 1u64.into());
+            assert_eq!(call.height, 7048u64.into());
+            assert_eq!(call.gas_used, 193u64.into());
+            assert_eq!(call.gas_price, 1u64.into());
+            assert_eq!(call.return_type, ae_state::calls::ReturnType::Ok);
+            assert!(call.return_value.is_empty() && call.log.is_empty());
+        }
+    }
 }
 
 pub(super) fn rollback_and_reapply(
@@ -73,9 +147,9 @@ fn round_trip(
     target: Target,
 ) -> Database {
     let (canonical, retained, discarded) = match target {
-        Target::Micro(_) => (8, 0, 1679),
-        Target::Height(_) => (7, 7, 22),
-        Target::Key(_) => (7, 0, 2028),
+        Target::Micro(_) => (8, 0, 3206),
+        Target::Height(_) => (7, 7, 1549),
+        Target::Key(_) => (7, 0, 3555),
     };
     let (keep, suffix) = rows.split_at(canonical);
     let (off_chain, removed) = suffix.split_at(retained);
@@ -174,7 +248,7 @@ fn round_trip(
         for row in keep {
             check_stored(&view, row, &block(row));
         }
-        for h in 7020..=7045 {
+        for h in 7020..=7061 {
             assert_eq!(view.canonical_key(h).unwrap(), None);
         }
         // The original height rollback leaves location rows pointing at
