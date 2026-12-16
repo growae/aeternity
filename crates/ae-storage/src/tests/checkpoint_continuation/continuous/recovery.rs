@@ -22,6 +22,11 @@ pub(super) fn check_accounts(view: &repo::View<Snapshot<'_>>, rows: &[J]) {
             assert_eq!((changes, touched.len()), (82, 21));
             assert_eq!(accounts.len(), 1915);
         }
+        if i == 96 {
+            assert_eq!(Some(parent), view.canonical_key(7061).unwrap());
+            assert_eq!((changes, touched.len()), (158, 27));
+            assert_eq!(accounts.len(), 1917);
+        }
         let id = hash(&row["hash"]);
         let header = view.require_header(id).unwrap();
         assert_eq!(header.common().previous_hash, parent.0);
@@ -43,7 +48,7 @@ pub(super) fn check_accounts(view: &repo::View<Snapshot<'_>>, rows: &[J]) {
         );
         parent = id;
     }
-    assert_eq!((rows.len(), changes, touched.len()), (96, 158, 27));
+    assert_eq!((rows.len(), changes, touched.len()), (128, 207, 29));
     assert_eq!(accounts.len(), 1917);
     check_creation(view, &rows[56], &rows[57]);
     assert_eq!(view.status().tip, Some(parent));
@@ -147,9 +152,9 @@ fn round_trip(
     target: Target,
 ) -> Database {
     let (canonical, retained, discarded) = match target {
-        Target::Micro(_) => (8, 0, 3206),
-        Target::Height(_) => (7, 7, 1549),
-        Target::Key(_) => (7, 0, 3555),
+        Target::Micro(_) => (8, 0, 3223),
+        Target::Height(_) => (7, 7, 1566),
+        Target::Key(_) => (7, 0, 3572),
     };
     let (keep, suffix) = rows.split_at(canonical);
     let (off_chain, removed) = suffix.split_at(retained);
@@ -248,7 +253,7 @@ fn round_trip(
         for row in keep {
             check_stored(&view, row, &block(row));
         }
-        for h in 7020..=7061 {
+        for h in 7020..=7077 {
             assert_eq!(view.canonical_key(h).unwrap(), None);
         }
         // The original height rollback leaves location rows pointing at
