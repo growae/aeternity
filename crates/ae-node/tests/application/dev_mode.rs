@@ -63,6 +63,14 @@ async fn full_development_application_exposes_the_suggested_public_beneficiary_a
         panic!("initial key")
     };
     assert_eq!(key.beneficiary, PATRON.0);
+    // The application reports its own release in a non-signalling key.
+    let metadata = ae_sync::peer::info::Metadata::current();
+    let version = std::str::from_utf8(&metadata.version).unwrap();
+    let core = version.split(['-', '+']).next().unwrap();
+    let digits = core.replace('.', "");
+    let release = digits.parse::<num_bigint::BigUint>().unwrap();
+    let info = release.to_u32_digits().first().copied().unwrap_or_default();
+    assert_eq!(key.info, Some(info.to_be_bytes()));
     drop(v);
     assert_eq!(e.status().settings, emitter::Settings::default());
     assert_eq!(e.status().bootstrap_commands, 1);

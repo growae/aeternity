@@ -10,6 +10,26 @@ use std::time::Duration;
 
 mod candidate;
 
+// aeu_info:block_info discards release suffixes and concatenates the three
+// decimal components. The header retains the low 32 bits of that integer.
+const RELEASE_INFO: u32 = {
+    let digits = concat!(
+        env!("CARGO_PKG_VERSION_MAJOR"),
+        env!("CARGO_PKG_VERSION_MINOR"),
+        env!("CARGO_PKG_VERSION_PATCH")
+    )
+    .as_bytes();
+    let mut value = 0_u32;
+    let mut i = 0;
+    while i < digits.len() {
+        value = value
+            .wrapping_mul(10)
+            .wrapping_add((digits[i] - b'0') as u32);
+        i += 1;
+    }
+    value
+};
+
 pub(super) struct Plan {
     candidate: candidate::Setting,
     beneficiary: Option<AccountPublicKey>,
@@ -192,6 +212,7 @@ impl Plan {
                 config.production.producer.strictly_follow_top = self.strict;
                 if let Some(beneficiary) = self.beneficiary {
                     let mut mining = producer::mining::Config::new(beneficiary);
+                    mining.release_info = RELEASE_INFO;
                     mining.attempt_timeout = Self::timeout(resolved)?;
                     let prepared = if family == runtime::Family::OnDemand {
                         configuration.prepare_on_demand(mining)
@@ -223,6 +244,7 @@ impl Plan {
                 let mut runtime = node.hyperchain().expect("checked family").runtime();
                 runtime.gossip = gossip;
                 runtime.producing = self.autostart;
+                runtime.production.release_info = RELEASE_INFO;
                 runtime.production.strictly_follow_top = self.strict;
                 runtime.production.timeout = self.candidate.timeout();
                 runtime::Settings::Hyperchain(Box::new(runtime::Hyperchain {
