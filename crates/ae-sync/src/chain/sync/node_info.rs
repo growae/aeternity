@@ -19,6 +19,8 @@ pub enum Failure {
     RequestTimeout,
     Timeout,
     NoConnection,
+    RequestAlreadyInProgress,
+    Disconnected,
     Refused(Vec<u8>),
     MalformedResponse,
     Runtime(net::Error),
@@ -51,8 +53,26 @@ impl Ticket {
 }
 struct Request {
     timeout: Duration,
+    deadline: Instant,
     reply: oneshot::Sender<Result<Report, Error>>,
     slot: OwnedSemaphorePermit,
+}
+impl Request {
+    fn respond(self, result: Result<Report, Error>) {
+        // A ticket can first be polled long after the gen_server call budget.
+        // Keep timely results, but never enqueue a late report or its credits.
+        let reply = if Instant::now() >= self.deadline {
+            drop(result);
+            drop(self.slot);
+            Err(Error::Timeout)
+        } else {
+            result.map(|mut report| {
+                report._slot = Some(self.slot);
+                report
+            })
+        };
+        let _ = self.reply.send(reply);
+    }
 }
 #[derive(Clone)]
 pub(super) struct Client {
@@ -61,8 +81,7 @@ pub(super) struct Client {
     maximum_timeout: Duration,
 }
 impl Client {
-    fn request(&self, timeout: Duration) -> Result<Ticket, Error> {
-        let deadline = deadline(timeout)?;
+    fn request(&self, timeout: Duration, deadline: Instant) -> Result<Ticket, Error> {
         if timeout > self.maximum_timeout {
             return Err(Error::Configuration);
         }
@@ -75,6 +94,7 @@ impl Client {
         self.send
             .try_send(Request {
                 timeout,
+                deadline,
                 reply,
                 slot,
             })
@@ -112,7 +132,7 @@ impl Handle {
             let _ = send.send(Ok(Report::default()));
             return Ok(Ticket { reply, deadline });
         }
-        self.node_info.request(timeout)
+        self.node_info.request(timeout, deadline)
     }
 }
 
@@ -171,7 +191,7 @@ impl Owner {
         self.requests.close();
         self.stop.send_replace(true);
         while let Ok(request) = self.requests.try_recv() {
-            let _ = request.reply.send(Err(Error::Closed));
+            request.respond(Err(Error::Closed));
         }
         while self.tasks.len() != 0 {
             self.tasks.next().await;
@@ -209,7 +229,7 @@ async fn batch(
     let lease = match lease {
         Ok(lease) => lease,
         Err(error) => {
-            let _ = request.reply.send(Err(error));
+            request.respond(Err(error));
             return;
         }
     };
@@ -228,11 +248,7 @@ async fn batch(
         Ok(_) => Err(Error::ResourceLimit),
         Err(error) => Err(error),
     };
-    let result = result.map(|mut report| {
-        report._slot = Some(request.slot);
-        report
-    });
-    let _ = request.reply.send(result);
+    request.respond(result);
     // Reply production, not receiver polling, ends the raw jobs callback.
     drop(lease);
 }
@@ -340,8 +356,12 @@ async fn query(
     result
 }
 fn runtime_failure(error: net::Error) -> Failure {
+    use ae_p2p::requests;
     match error {
-        net::Error::RequestFailed(ae_p2p::requests::Failure::Timeout) => Failure::RequestTimeout,
+        net::Error::RequestFailed(requests::Failure::Timeout) => Failure::RequestTimeout,
+        net::Error::Request(requests::Error::AlreadyPending) => Failure::RequestAlreadyInProgress,
+        net::Error::Request(requests::Error::Disconnected)
+        | net::Error::RequestFailed(requests::Failure::Disconnected) => Failure::Disconnected,
         net::Error::Closed => Failure::NoConnection,
         error => Failure::Runtime(error),
     }
