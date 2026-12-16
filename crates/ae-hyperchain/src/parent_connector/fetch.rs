@@ -83,6 +83,7 @@ pub trait Backend: Send + Sync + 'static {
         context: &Context,
     ) -> Result<Remote, BackendError>;
 }
+#[derive(Clone)]
 struct Task {
     id: u64,
     query: Arc<Query>,
@@ -101,20 +102,40 @@ struct Worker {
     busy: bool,
 }
 struct Batch {
-    id: u64,
-    deadline: Instant,
+    task: Task,
+    undispatched: usize,
     results: Vec<Option<Response<usize>>>,
     remaining: usize,
     fault: Option<Error>,
 }
 impl Batch {
+    fn dispatch(&mut self, worker: &mut Worker) -> Result<(), Error> {
+        debug_assert!(!worker.busy);
+        worker
+            .sender
+            .as_ref()
+            .ok_or(Error::Stopped)?
+            .try_send(self.task.clone())
+            .map_err(|_| Error::Stopped)?;
+        worker.busy = true;
+        self.undispatched -= 1;
+        Ok(())
+    }
     fn accept(&mut self, answer: Answer, workers: &mut [Worker]) {
-        workers[answer.host].busy = false;
-        if answer.id != self.id {
+        let worker = &mut workers[answer.host];
+        worker.busy = false;
+        if answer.id != self.task.id {
+            // A previous call's cleanup only releases this host. Ignore its
+            // outcome, then give the current query the remaining time.
+            if !self.task.context.cancelled()
+                && let Err(error) = self.dispatch(worker)
+            {
+                self.fault = Some(error);
+            }
             return;
         }
         self.remaining -= 1;
-        if answer.completed > self.deadline {
+        if answer.completed > self.task.context.deadline {
             return;
         }
         match answer.result {
@@ -218,29 +239,6 @@ impl Pool {
         while let Ok(answer) = answers.try_recv() {
             self.workers[answer.host].busy = false;
         }
-        // Cancelled jobs retain their fixed worker slot until the adapter
-        // returns. Give cooperative deadline cleanup time before declaring a
-        // local capacity stop; never spawn replacement threads without bounds.
-        let ready_deadline = Instant::now()
-            .checked_add(timeout)
-            .ok_or(Error::ResourceLimit)?;
-        while self.workers.iter().any(|w| w.busy) {
-            if self.stop.load(Ordering::Acquire) {
-                return Err(Error::Stopped);
-            }
-            if Instant::now() >= ready_deadline {
-                return Err(Error::Busy);
-            }
-            match answers.recv_timeout(
-                ready_deadline
-                    .saturating_duration_since(Instant::now())
-                    .min(Duration::from_millis(10)),
-            ) {
-                Ok(answer) => self.workers[answer.host].busy = false,
-                Err(RecvTimeoutError::Timeout) => {}
-                Err(RecvTimeoutError::Disconnected) => return Err(Error::Stopped),
-            }
-        }
         let id = self.next;
         self.next = self.next.checked_add(1).ok_or(Error::ResourceLimit)?;
         let deadline = Instant::now()
@@ -253,28 +251,25 @@ impl Pool {
             cancel: cancel.clone(),
             stop: self.stop.clone(),
         };
-        let query = Arc::new(query);
-        for worker in &mut self.workers {
-            worker
-                .sender
-                .as_ref()
-                .ok_or(Error::Stopped)?
-                .try_send(Task {
-                    id,
-                    query: query.clone(),
-                    seed,
-                    context: context.clone(),
-                })
-                .map_err(|_| Error::Stopped)?;
-            worker.busy = true;
-        }
         let mut batch = Batch {
-            id,
-            deadline,
+            task: Task {
+                id,
+                query: Arc::new(query),
+                seed,
+                context,
+            },
+            undispatched: self.workers.len(),
             results: vec![None; self.workers.len()],
             remaining: self.workers.len(),
             fault: None,
         };
+        // A previous timeout must not delay requests to the other parents.
+        // Keep one worker per host and one deadline for the entire new read.
+        for worker in &mut self.workers {
+            if !worker.busy {
+                batch.dispatch(worker)?;
+            }
+        }
         while batch.remaining > 0 && Instant::now() < deadline {
             if self.stop.load(Ordering::Acquire) {
                 batch.fault = Some(Error::Stopped);
@@ -306,7 +301,15 @@ impl Pool {
             return Err(e);
         }
         let good: Vec<_> = batch.results.into_iter().rev().flatten().collect();
-        super::consensus(&good, self.workers.len(), limits).map_err(|_| Error::ResourceLimit)
+        let outcome = super::consensus(&good, self.workers.len(), limits)
+            .map_err(|_| Error::ResourceLimit)?;
+        // A strict majority is decisive even while an old slot drains. If
+        // local capacity prevented polling everyone, preserve the retryable
+        // failure instead of claiming the parents themselves disagreed.
+        if batch.undispatched != 0 && matches!(outcome, Consensus::NoAgreement) {
+            return Err(Error::Busy);
+        }
+        Ok(outcome)
     }
 }
 impl Drop for Pool {

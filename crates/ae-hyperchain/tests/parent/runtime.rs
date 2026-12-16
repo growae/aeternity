@@ -650,3 +650,135 @@ fn panicked_connector_is_joined_and_its_old_client_stays_closed() {
     assert_eq!(backend.active.load(Ordering::SeqCst), 0);
     assert_eq!(client.check_top(), Err(Error::Closed));
 }
+
+// One adapter finishes retiring its previous request after its deadline.
+// Healthy adapters must get their next query before this slot is released.
+struct DelayedCleanup {
+    block: ParentBlock,
+    release: Mutex<std::sync::mpsc::Receiver<()>>,
+    on_height: Option<std::sync::mpsc::SyncSender<()>>,
+    calls: Mutex<Vec<(usize, Query, [u8; 16])>>,
+}
+impl Backend for DelayedCleanup {
+    fn fetch(
+        &self,
+        host: usize,
+        query: &Query,
+        seed: &[u8; 16],
+        _: &Context,
+    ) -> Result<Remote, BackendError> {
+        self.calls
+            .lock()
+            .unwrap()
+            .push((host, query.clone(), *seed));
+        match query {
+            Query::Top if host == 3 => {
+                self.release
+                    .lock()
+                    .unwrap()
+                    .recv_timeout(Duration::from_secs(4))
+                    .unwrap();
+                // A fault from a retired request must not stop its successor.
+                Err(BackendError::Unavailable)
+            }
+            Query::Top => Ok(Remote::NotFound),
+            Query::Height(_) => {
+                if host == 0
+                    && let Some(sender) = &self.on_height
+                {
+                    sender.try_send(()).unwrap();
+                }
+                Ok(Remote::Block(self.block.clone()))
+            }
+            Query::Hash(hash) if hash.as_slice() == [1] => Ok(Remote::NotFound),
+            Query::Hash(_) if host < 2 => Ok(Remote::NotFound),
+            Query::Hash(_) => Ok(Remote::OtherError),
+        }
+    }
+}
+fn delayed_pool(
+    release_on_height: bool,
+) -> (
+    fetch::Pool,
+    Arc<DelayedCleanup>,
+    std::sync::mpsc::SyncSender<()>,
+) {
+    let (sender, receiver) = std::sync::mpsc::sync_channel(1);
+    let backend = Arc::new(DelayedCleanup {
+        block: sample_block(),
+        release: Mutex::new(receiver),
+        on_height: release_on_height.then(|| sender.clone()),
+        calls: Mutex::new(vec![]),
+    });
+    let pool = fetch::Pool::spawn(backend.clone(), 4, 4, Arc::new(AtomicBool::new(false))).unwrap();
+    (pool, backend, sender)
+}
+
+#[test]
+fn released_parent_joins_the_current_batch_without_replaying_healthy_reads() {
+    let (mut pool, backend, _sender) = delayed_pool(true);
+    let limits = parent_connector::Limits::default();
+    let previous = pool.fetch(Query::Top, [1; 16], Duration::from_millis(200), 16, limits);
+    let height = Query::Height(10.into());
+    let current = pool.fetch(height.clone(), [2; 16], Duration::from_secs(1), 16, limits);
+    assert_eq!(previous, Ok(Consensus::NotFound));
+    assert_eq!(
+        current,
+        Ok(Consensus::Block {
+            block: backend.block.clone(),
+            node: 3
+        })
+    );
+    let calls = backend.calls.lock().unwrap();
+    for host in 0..4 {
+        let seen: Vec<_> = calls
+            .iter()
+            .filter(|(n, _, _)| *n == host)
+            .cloned()
+            .collect();
+        assert_eq!(
+            seen,
+            vec![(host, Query::Top, [1; 16]), (host, height.clone(), [2; 16])]
+        );
+    }
+}
+
+#[test]
+fn draining_parent_cannot_block_a_strict_quorum_or_reduce_its_denominator() {
+    let (mut pool, backend, release) = delayed_pool(false);
+    let limits = parent_connector::Limits::default();
+    let mut fetch = |q, seed| pool.fetch(q, [seed; 16], Duration::from_millis(200), 16, limits);
+    let previous = fetch(Query::Top, 1);
+    let block = fetch(Query::Height(10.into()), 2);
+    let missing = fetch(Query::Hash(vec![1]), 3);
+    // Two NotFound replies are a majority among three available slots,
+    // but only half the configured parents. The fourth host is unavailable.
+    let inconclusive = fetch(Query::Hash(vec![2]), 4);
+    release.try_send(()).unwrap();
+    let restored = fetch(Query::Height(11.into()), 5);
+    assert_eq!(previous, Ok(Consensus::NotFound));
+    assert_eq!(
+        block,
+        Ok(Consensus::Block {
+            block: backend.block.clone(),
+            node: 2
+        })
+    );
+    assert_eq!(missing, Ok(Consensus::NotFound));
+    assert_eq!(inconclusive, Err(fetch::Error::Busy));
+    assert_eq!(
+        restored,
+        Ok(Consensus::Block {
+            block: backend.block.clone(),
+            node: 3
+        })
+    );
+    let calls = backend.calls.lock().unwrap();
+    assert_eq!(calls.len(), 17);
+    let seeds: Vec<_> = calls
+        .iter()
+        .filter(|(n, _, _)| *n == 3)
+        .map(|(_, _, seed)| *seed)
+        .collect();
+    assert_eq!(seeds, [[1; 16], [5; 16]]);
+}
