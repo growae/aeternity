@@ -28,6 +28,8 @@ use std::{
 };
 #[path = "canonical_auctions.rs"]
 mod auctions;
+#[path = "canonical_fate_gas.rs"]
+mod fate_gas;
 #[path = "fork_presets.rs"]
 mod fork_presets;
 #[path = "canonical_ga_aevm.rs"]
@@ -955,8 +957,11 @@ async fn replay_checked(
     ends.push(rows.len() - 1);
     ends.dedup();
     if on_reopen.is_some() {
-        assert_eq!(end, Protocol::Lima);
-        assert_eq!(ends, [182, 185, 190, 195, 201, 208, 214]);
+        match end {
+            Protocol::Lima => assert_eq!(ends, [182, 185, 190, 195, 201, 208, 214]),
+            Protocol::Ceres => assert_eq!(ends, fate_gas::REOPENS),
+            _ => panic!("unexpected reopen protocol"),
+        }
     }
     if has_ga_history {
         assert_eq!(ends.len(), 34);
