@@ -115,6 +115,9 @@ fn prepared(db: &Database, target: Hash256) -> Plan {
     .unwrap()
 }
 fn database(directory: &Temp) -> Database {
+    database_after(directory, 3)
+}
+fn database_after(directory: &Temp, count: usize) -> Database {
     let db = Database::open(&directory.0, identity()).unwrap();
     let Header::Key(header) = genesis::header(Network::Mainnet).unwrap() else {
         panic!()
@@ -138,7 +141,7 @@ fn database(directory: &Temp) -> Database {
         .unwrap(),
     )
     .unwrap();
-    for block in blocks().iter().take(3) {
+    for block in blocks().iter().take(count) {
         db.commit(insertion(&db, block)).unwrap();
     }
     db
@@ -179,6 +182,103 @@ impl ae_chain::instrumentation::Sink for Observed {
         self.0.lock().unwrap().push(format!("{stage:?}"));
         None
     }
+}
+
+#[test]
+fn micro_commit_and_repair_stage_only_final_paths_during_sweep_and_reopen() {
+    use repo::retention::Phase;
+    fn staged(writes: &repo::Writes) -> BTreeMap<Hash256, Vec<u8>> {
+        writes
+            .iter()
+            .filter(|(k, _)| k.first() == Some(&repo::NODES))
+            .map(|(k, v)| (Hash256::try_from(&k[1..]).unwrap(), v.clone().unwrap()))
+            .collect()
+    }
+    let directory = Temp::new();
+    let mut db = database_after(&directory, 1);
+    let blocks = blocks();
+    let block = &blocks[1];
+    let target = block.hash().unwrap();
+    let parent = Hash256(block.header().common().previous_hash);
+    let old = nodes(&db, parent);
+    assert!(db.begin_gc(Default::default()).unwrap());
+    for _ in 0..1000 {
+        if db.gc_step(Default::default()).unwrap().phase == Phase::Sweep {
+            break;
+        }
+    }
+    assert_eq!(db.gc_state().unwrap().phase, Phase::Sweep);
+    let update = insertion(&db, block);
+    let changed = staged(update.writes());
+    let budget = crate::pool::write_bytes(update.writes()).unwrap();
+    let network = NetworkProfile::mainnet();
+    let prepare = |commit_bytes| {
+        ledger::prepare(
+            &db.view().unwrap(),
+            block,
+            &transactions::Config::primitives(&network),
+            &rules(),
+            ledger::Limits {
+                commit_bytes,
+                ..Default::default()
+            },
+        )
+    };
+    assert!(matches!(
+        prepare(budget - 1),
+        Err(ledger::InsertError::Repository(Error::ResourceLimit))
+    ));
+    let tight = prepare(budget).unwrap();
+    assert_eq!(tight.writes(), update.writes());
+    // The ledger fits exactly, but the active collector must also enqueue new paths.
+    let before = all(&db);
+    assert!(matches!(db.commit(tight), Err(Error::ResourceLimit)));
+    assert_eq!(all(&db), before);
+    db.commit(update).unwrap();
+    assert!(db.gc_state().unwrap().pending > 0);
+
+    let final_nodes = nodes(&db, target);
+    for (hash, raw) in &changed {
+        assert_eq!(final_nodes.get(hash), Some(raw));
+    }
+    for (hash, raw) in &final_nodes {
+        if !old.contains_key(hash) {
+            assert_eq!(changed.get(hash), Some(raw));
+        }
+    }
+    let lost = changed.keys().find(|h| !old.contains_key(*h)).unwrap();
+    db.db.delete(repo::key(repo::NODES, lost.0)).unwrap();
+    let plan = prepared(&db, target);
+    assert_eq!(staged(plan.writes()), changed);
+    let repair_bytes = crate::pool::write_bytes(plan.writes()).unwrap();
+    db.commit_repair(plan).unwrap();
+    for _ in 0..1000 {
+        if db.gc_step(Default::default()).unwrap().phase == Phase::Complete {
+            break;
+        }
+    }
+    assert_eq!(db.gc_state().unwrap().phase, Phase::Complete);
+    drop(db);
+    let mut db = Database::open(&directory.0, identity()).unwrap();
+    assert_eq!(nodes(&db, parent), old);
+    assert_eq!(nodes(&db, target), final_nodes);
+    let exact = repair::prepare(
+        &db.view().unwrap(),
+        target,
+        &transactions::Config::primitives(&network),
+        &rules(),
+        repair::Limits {
+            commit_bytes: repair_bytes,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let receipt = db.commit_repair(exact).unwrap();
+    assert_eq!(
+        (receipt.bytes, receipt.nodes),
+        (repair_bytes, changed.len())
+    );
+    assert_eq!(nodes(&db, target), final_nodes);
 }
 
 #[test]
