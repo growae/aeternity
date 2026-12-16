@@ -277,3 +277,8 @@ fn resource_exhaustion_retains_prior_effects_and_empty_pool_does_not_emit() {
         assert!(s.trace.is_empty());
     }
 }
+
+#[path = "common/ct_commands.rs"]
+mod ct_commands;
+#[path = "common/ct_script.rs"]
+mod ct_script;

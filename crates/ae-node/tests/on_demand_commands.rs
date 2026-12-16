@@ -787,3 +787,8 @@ fn conductor_height_initialization_follows_on_demand_owner_lifetime() {
     let _replacement = node.controller(runtime::Config::new(leader())).unwrap();
     assert_eq!(*sink.0.lock().unwrap(), vec![0, 1, 1]);
 }
+
+#[path = "on_demand_commands/common_tests.rs"]
+mod common_tests;
+#[path = "../../ae-sync/tests/common/ct_commands.rs"]
+mod ct_commands;
