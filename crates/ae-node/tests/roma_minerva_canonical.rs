@@ -487,3 +487,13 @@ async fn original_canonical_minerva_vm3_mutates_through_fortuna_lima_and_reopens
 async fn original_canonical_minerva_vm3_mutates_through_fortuna_lima_and_reopens_profile_1() {
     canonical::mutable::replay(1).await;
 }
+
+#[tokio::test]
+async fn original_canonical_aevm_gas_boundaries_after_reopen_profile_0() {
+    canonical::mutable::replay_gas(0).await;
+}
+
+#[tokio::test]
+async fn original_canonical_aevm_gas_boundaries_after_reopen_profile_1() {
+    canonical::mutable::replay_gas(1).await;
+}

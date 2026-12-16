@@ -738,7 +738,7 @@ async fn replay_value(fixture: J, end: Protocol, profile_index: usize) {
     replay_checked(fixture, end, profile_index, None).await;
 }
 
-type ReopenCheck = fn(&ae_storage::Database, &J, usize);
+type ReopenCheck = fn(&ae_storage::Database, &transactions::owned::Owned, &J, usize);
 
 async fn replay_checked(
     fixture: J,
@@ -992,7 +992,7 @@ async fn replay_checked(
             verify(&db, row);
         }
         if let Some(check) = on_reopen.filter(|_| start > 1) {
-            check(&db, &fixture, start - 1);
+            check(&db, &execution, &fixture, start - 1);
         }
         for (revision, change) in &changes {
             assert_eq!(
@@ -1065,7 +1065,12 @@ async fn replay_checked(
             verify(db, row);
         }
         if let Some(check) = on_reopen {
-            check(db, &fixture, rows.len() - 1);
+            check(
+                db,
+                final_open.configured().execution().execution(),
+                &fixture,
+                rows.len() - 1,
+            );
         }
         for (revision, change) in changes {
             assert_eq!(db.view().unwrap().event(revision).unwrap(), Some(change));

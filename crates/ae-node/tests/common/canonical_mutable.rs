@@ -58,7 +58,20 @@ pub async fn replay(profile_index: usize) {
     replay_checked(fixture(), Protocol::Lima, profile_index, Some(reopened)).await;
 }
 
-fn reopened(db: &ae_storage::Database, fixture: &J, last: usize) {
+#[path = "canonical_mutable_gas.rs"]
+mod gas;
+
+pub async fn replay_gas(profile_index: usize) {
+    replay_checked(
+        fixture(),
+        Protocol::Lima,
+        profile_index,
+        Some(gas::reopened),
+    )
+    .await;
+}
+
+fn reopened(db: &ae_storage::Database, _: &transactions::owned::Owned, fixture: &J, last: usize) {
     let view = db.view().unwrap();
     let rows = fixture["blocks"].as_array().unwrap();
     assert_eq!(view.status().tip, Some(hash(&rows[last]["hash"])));
