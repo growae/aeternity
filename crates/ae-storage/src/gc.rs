@@ -1,4 +1,5 @@
 use super::*;
+use ae_protocol::ConsensusAlgorithm;
 use repo::retention::{Config, Phase, Selection, State};
 use std::collections::BTreeMap;
 pub mod events;
@@ -205,12 +206,19 @@ impl Database {
         // Worker notifications may coalesce a selected key and its microblocks.
         // Resolve the currently selected generation while holding the writer.
         if generation_baseline.is_some() && matches!(header, ae_codec::headers::Header::Micro(_)) {
-            let height = header.common().height;
+            // HC micros precede the next key at their height. Both PoW
+            // algorithms emit micros at the height of the preceding key.
+            let micro_height = header.common().height;
+            let expected = match view.identity().algorithm_at(micro_height) {
+                ConsensusAlgorithm::Hyperchain => micro_height.checked_sub(1),
+                ConsensusAlgorithm::Cuckoo | ConsensusAlgorithm::OnDemand => Some(micro_height),
+            };
             top = Hash256(header.common().previous_key_hash);
             header = view.require_block(top)?.header();
+            let key_height = header.common().height;
             if !matches!(header, ae_codec::headers::Header::Key(_))
-                || header.common().height != height
-                || view.canonical_key(height)? != Some(top)
+                || Some(key_height) != expected
+                || view.canonical_key(key_height)? != Some(top)
             {
                 return Err(Error::Corrupt("GC selected generation"));
             }

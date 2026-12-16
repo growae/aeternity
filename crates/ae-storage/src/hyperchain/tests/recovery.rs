@@ -37,7 +37,8 @@ fn hc_commit_crash_worker() {
         &mut host,
     )
     .unwrap();
-    println!("AE_HC_COMMIT_READY");
+    // The single-threaded test runner prints its test name without a newline.
+    println!("\nAE_HC_COMMIT_READY");
     std::io::stdout().flush().unwrap();
     let mut line = String::new();
     std::io::stdin().lock().read_line(&mut line).unwrap();

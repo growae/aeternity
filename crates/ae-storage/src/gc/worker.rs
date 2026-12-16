@@ -476,6 +476,7 @@ fn run(db: Arc<Database>, shared: Arc<Shared>, config: Config, limits: Limits, b
             control.pending = false;
             (control.info.enabled, control.info.faulted)
         };
+        let discovery_turn = start_discovery;
         let result = observe(&db).and_then(|(status, state)| {
             {
                 let mut control = shared.lock();
@@ -494,7 +495,7 @@ fn run(db: Arc<Database>, shared: Arc<Shared>, config: Config, limits: Limits, b
                 discovery = None;
                 return Ok(false);
             }
-            if start_discovery {
+            if discovery_turn {
                 start_discovery = false;
                 if let Some(scan) = &mut scan {
                     scan.clear();
@@ -586,7 +587,9 @@ fn run(db: Arc<Database>, shared: Arc<Shared>, config: Config, limits: Limits, b
         match result.and_then(|page| observed.map(|_| page)) {
             Ok(page) => {
                 control.info.pages = control.info.pages.saturating_add(u64::from(page));
-                if !control.info.state.has_work() && !control.info.faulted {
+                // Discovery also runs between failed scheduling attempts. An
+                // empty scan queue there says nothing about the next retry.
+                if !discovery_turn && !control.info.state.has_work() && !control.info.faulted {
                     control.info.failures = 0;
                     control.info.last_error = None;
                 }

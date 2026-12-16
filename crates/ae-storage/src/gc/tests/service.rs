@@ -2,7 +2,7 @@ use super::*;
 use crate::gc::worker::{Info, Worker};
 use std::time::{Duration, Instant};
 
-fn until(worker: &Worker, predicate: impl Fn(&Info) -> bool) -> Info {
+pub(crate) fn until(worker: &Worker, predicate: impl Fn(&Info) -> bool) -> Info {
     let deadline = Instant::now() + Duration::from_secs(10);
     let mut info = worker.info();
     while !predicate(&info) {

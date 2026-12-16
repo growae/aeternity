@@ -1,4 +1,6 @@
 use super::*;
+use crate::gc::tests::service::until;
+use crate::gc::worker::{Info as GcInfo, Worker as GcWorker};
 use crate::tests::Temp;
 use ae_chain::repository::ledger::Origin;
 use ae_codec::headers::{Header, HeaderMode};
@@ -34,6 +36,7 @@ static FINALIZED: LazyLock<J> = LazyLock::new(|| {
 });
 mod guarded;
 mod recovery;
+mod retention;
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 struct Parent {
     reads: Vec<BigInt>,
@@ -201,6 +204,90 @@ fn setup_corpus(path: &Temp, corpus: &J, index: usize) -> (Arc<Database>, Config
         .unwrap();
     }
     (db, config)
+}
+
+fn hc_gc_worker(db: &Arc<Database>) -> (GcWorker, GcInfo) {
+    let config = repo::retention::Config {
+        enabled: true,
+        during_sync: true,
+        ..Default::default()
+    };
+    let worker = GcWorker::spawn(db.clone(), config, Default::default()).unwrap();
+    // On a fresh retention state the first turn only checks for unfinished
+    // scans. Wait through the first actual scheduling pass.
+    let info = until(&worker, |i| i.version >= 2);
+    (worker, info)
+}
+
+#[test]
+fn gc_worker_tracks_hc_micro_tips_across_key_changes_and_reopen() {
+    let path = Temp::new();
+    let (db, c) = setup(&path);
+    let owner = Owner::start(db.clone(), c.clone(), Parent::default()).unwrap();
+    let (worker, mut info) = hc_gc_worker(&db);
+    let rows = DATA["rows"][0]["rows"].as_array().unwrap();
+    // Micro 1 over genesis, key 1, micro 2 over key 1.
+    for row in &rows[..3] {
+        let b = block(row);
+        owner.insert(&b, 1_000_000, Origin::Gossip).unwrap();
+        let status = db.view().unwrap().status();
+        assert_eq!(status.tip, Some(b.hash().unwrap()));
+        let next = until(&worker, |i| i.version > info.version);
+        assert_eq!(next.observed_revision, status.revision);
+        assert!(next.running && next.enabled && !next.faulted, "{next:?}");
+        assert_eq!(next.last_error, None);
+        assert_eq!(next.failures, 0);
+        assert_eq!(next.state.epoch, 0);
+        info = next;
+    }
+    worker.shutdown().unwrap();
+    assert!(matches!(
+        db.begin_gc(Default::default()),
+        Err(repo::Error::UnsupportedBlock)
+    ));
+    drop(owner);
+    drop(db);
+    let db = Arc::new(Database::open_with_config(&path.0, c.identity, read_config()).unwrap());
+    let (worker, resumed) = hc_gc_worker(&db);
+    assert!(resumed.enabled && !resumed.faulted, "{resumed:?}");
+    assert_eq!(resumed.last_error, None);
+    assert_eq!(resumed.observed_revision, info.observed_revision);
+    assert_eq!(resumed.state, info.state);
+    worker.shutdown().unwrap();
+    db.view().unwrap().verify_tip().unwrap();
+}
+
+#[test]
+fn gc_worker_rejects_hc_micro_with_missing_canonical_key() {
+    let path = Temp::new();
+    let (db, c) = setup(&path);
+    let owner = Owner::start(db.clone(), c, Parent::default()).unwrap();
+    let b = block(&DATA["rows"][0]["rows"][0]);
+    owner.insert(&b, 1_000_000, Origin::Gossip).unwrap();
+    drop(owner);
+    let index = repo::key(repo::KEYS, 0u64.to_be_bytes());
+    let genesis = db.db.get(&index).unwrap().unwrap();
+    db.db.delete(&index).unwrap();
+    let (worker, _) = hc_gc_worker(&db);
+    let info = until(&worker, |i| i.faulted);
+    assert!(info.faulted && !info.enabled, "{info:?}");
+    assert_eq!(info.failures, 2);
+    assert_eq!(
+        info.last_error,
+        Some(format!(
+            "{:?}",
+            repo::Error::Corrupt("GC selected generation")
+        ))
+    );
+    assert_eq!(db.gc_state().unwrap().epoch, 0);
+    db.db.put(index, genesis).unwrap();
+    assert!(!worker.set_enabled(true));
+    let resumed = until(&worker, |i| i.last_error.is_none());
+    assert!(resumed.enabled && !resumed.faulted);
+    assert_eq!(resumed.failures, 0);
+    assert_eq!(resumed.last_error, None);
+    worker.shutdown().unwrap();
+    db.view().unwrap().verify_tip().unwrap();
 }
 
 #[test]
