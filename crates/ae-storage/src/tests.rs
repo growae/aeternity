@@ -69,6 +69,66 @@ pub(crate) fn plan(db: &Database) -> Update {
 }
 
 #[test]
+fn legacy_and_filtered_tables_preserve_snapshots_and_reopen_in_both_directions() {
+    fn filter_bytes(db: &DB) -> u64 {
+        db.property_value(rocksdb::properties::AGGREGATED_TABLE_PROPERTIES)
+            .unwrap()
+            .unwrap()
+            .split("; ")
+            .find_map(|field| field.strip_prefix("filter block size="))
+            .unwrap()
+            .parse()
+            .unwrap()
+    }
+
+    let dir = Temp::new();
+    let id = identity();
+    {
+        // Flush the previous writer's empty-chain metadata with default tables.
+        let mut options = Options::default();
+        options.create_if_missing(true);
+        let db = DB::open(&options, &dir.0).unwrap();
+        let mut batch = WriteBatch::default();
+        batch.put(repo::IDENTITY, id.encode());
+        batch.put(repo::STATUS, Status::default().encode());
+        db.write_opt(batch, &write_options()).unwrap();
+        db.flush().unwrap();
+        assert_eq!(filter_bytes(&db), 0);
+    }
+    let rows = {
+        let db = Database::open(&dir.0, id.clone()).unwrap();
+        let held = db.view().unwrap();
+        db.commit(plan(&db)).unwrap();
+        db.db.flush().unwrap();
+        assert!(filter_bytes(&db.db) > 0);
+        assert_eq!(
+            held.source().get(repo::STATUS).unwrap(),
+            Some(Status::default().encode())
+        );
+        assert!(held.block(id.genesis).unwrap().is_none());
+        let view = db.view().unwrap();
+        assert_eq!(view.status().tip, Some(id.genesis));
+        view.verify_tip().unwrap();
+        view.source().prefix(&[], 10_000).unwrap()
+    };
+    {
+        // A reader with no filter policy must see the same key/value pairs.
+        let db = DB::open(&Options::default(), &dir.0).unwrap();
+        for (key, value) in &rows {
+            assert_eq!(db.get(key).unwrap().as_ref(), Some(value));
+        }
+    }
+    let db = Database::open(&dir.0, id).unwrap();
+    let view = db.view().unwrap();
+    view.verify_tip().unwrap();
+    assert_eq!(view.source().prefix(&[], 10_000).unwrap(), rows);
+    for (key, value) in rows {
+        assert_eq!(view.source().get(&key).unwrap(), Some(value));
+    }
+    assert_eq!(view.canonical_key(1).unwrap(), None);
+}
+
+#[test]
 fn bounded_snapshot_reads_check_value_size_and_keep_snapshot_identity() {
     let dir = Temp::new();
     let db = Database::open(&dir.0, identity()).unwrap();

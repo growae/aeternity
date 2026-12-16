@@ -271,6 +271,13 @@ impl Database {
         o.set_max_background_jobs(2);
         if path.is_none() {
             o.set_env(&Env::mem_env().map_err(backend)?);
+        } else {
+            // Trie hashes span the key range of nearly every flushed table.
+            // Skip tables that cannot hold a requested key before reading
+            // their data blocks. Existing tables without filters remain valid.
+            let mut table = rocksdb::BlockBasedOptions::default();
+            table.set_bloom_filter(10.0, false);
+            o.set_block_based_table_factory(&table);
         }
         // rocksdb 0.24 calls std::fs::create_dir_all even with a memory Env.
         // Use the already-existing filesystem root as the virtual DB name,
