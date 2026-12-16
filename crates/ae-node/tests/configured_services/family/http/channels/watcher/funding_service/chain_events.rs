@@ -56,7 +56,7 @@ async fn command_signature(handle: &service::Handle, kind: Solo, signed: &Signed
         other => panic!("unexpected signature result: {other:?}"),
     }
 }
-async fn owned_unilateral(
+pub(super) async fn owned_unilateral(
     handle: &service::Handle,
     client: &mut Receiver,
     network: &ae_protocol::NetworkProfile,
@@ -80,7 +80,7 @@ async fn owned_unilateral(
     command_signature(handle, kind, &signed).await;
     signed
 }
-async fn pooled(handle: &node::Handle, hash: Hash256) -> bool {
+pub(super) async fn pooled(handle: &node::Handle, hash: Hash256) -> bool {
     handle
         .pow()
         .unwrap()
@@ -187,7 +187,7 @@ async fn complete(
     open(b, round).await;
     signed
 }
-async fn take(mut running: service::Running) -> service::Handoff {
+pub(super) async fn take(mut running: service::Running) -> service::Handoff {
     running
         .handle
         .handoff(deadline())
@@ -1456,7 +1456,7 @@ async fn force_request(
     request
 }
 
-async fn phase(handle: &service::Handle, expected: Phase) {
+pub(super) async fn phase(handle: &service::Handle, expected: Phase) {
     within(async {
         while handle.status().phase != expected {
             tokio::task::yield_now().await;

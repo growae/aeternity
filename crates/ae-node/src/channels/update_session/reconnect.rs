@@ -270,7 +270,15 @@ impl Session {
                             .try_send(&message, deadline)
                             .map_err(Error::Peer)?;
                         self.established.reports.commit_history(logged);
-                        self.reconnect.as_mut().unwrap().sending = Some(Box::pin(ticket.wait()));
+                        // send_reestablish_ack_msg clears the FSM operation. A
+                        // closing responder may still have a signed settlement
+                        // waiting for unlock. Its watcher remains registered, but
+                        // the later notification must no longer submit that tx.
+                        let pending = self.reconnect.as_mut().unwrap();
+                        if pending.closing {
+                            self.solo = None;
+                        }
+                        pending.sending = Some(Box::pin(ticket.wait()));
                     }
                     let result = tokio::time::timeout_at(
                         deadline,

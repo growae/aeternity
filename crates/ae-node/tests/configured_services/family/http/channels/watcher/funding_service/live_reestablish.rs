@@ -15,6 +15,7 @@ use ae_node::channels::{
 #[derive(Clone, Copy)]
 pub(super) enum Scenario {
     Repeat,
+    Settlement { reconnect: bool },
     WrongChain,
     UnknownChannel,
     Invalid,
@@ -24,6 +25,22 @@ pub(super) enum Scenario {
 #[tokio::test]
 async fn closing_responder_reestablishes_twice_on_current_transport() {
     super::run(Case::LiveReestablish(Scenario::Repeat)).await;
+}
+
+#[tokio::test]
+async fn closing_reestablish_ack_clears_the_pending_settlement_before_unlock() {
+    super::run(Case::LiveReestablish(Scenario::Settlement {
+        reconnect: true,
+    }))
+    .await;
+}
+
+#[tokio::test]
+async fn closing_without_reestablish_keeps_the_pending_settlement_until_unlock() {
+    super::run(Case::LiveReestablish(Scenario::Settlement {
+        reconnect: false,
+    }))
+    .await;
 }
 
 #[tokio::test]
@@ -121,7 +138,7 @@ pub(super) async fn run(
     let mut channel = binding.channel;
     let mut tx = raw.as_slice();
     let error = match scenario {
-        Scenario::Repeat => None,
+        Scenario::Repeat | Scenario::Settlement { .. } => None,
         Scenario::WrongChain => {
             chain[0] ^= 1;
             channel[0] ^= 1;
@@ -178,7 +195,24 @@ pub(super) async fn run(
             .wait(deadline())
             .await
             .unwrap();
-        for _ in 0..2 {
+        let pending = if let Scenario::Settlement { reconnect } = scenario {
+            let signed = chain_events::owned_unilateral(
+                &b.handle,
+                &mut client,
+                network,
+                ae_channels::unilateral::Kind::Settle,
+                true,
+                1,
+            )
+            .await;
+            chain_events::phase(&b.handle, Phase::Closing).await;
+            assert!(!chain_events::pooled(handle, signed.hash()).await);
+            Some((reconnect, signed))
+        } else {
+            None
+        };
+        let reconnect = !matches!(scenario, Scenario::Settlement { reconnect: false });
+        for _ in 0..if reconnect { 2 } else { 0 } {
             from_a
                 .try_send(&request, deadline())
                 .unwrap()
@@ -195,6 +229,24 @@ pub(super) async fn run(
                 frame.message().unwrap(),
                 Message::ChannelReestablishAck(body.clone())
             );
+        }
+        if pending.is_some() {
+            // Capture the actual unlock from the installed watcher and put
+            // it first in the resumed dispatcher. The following peer message
+            // cannot be observed before any resulting pool ticket completes.
+            let mut handoff = chain_events::take(b).await;
+            for _ in 0..3 {
+                mine(handle, Kind::Key).await;
+            }
+            let event = handoff.session.next_event(deadline()).await.unwrap();
+            assert!(matches!(&event,
+                Event::Chain(ae_node::channels::watcher::Notification::Unlocked(unlocked))
+                    if unlocked.channel_id == binding.channel
+            ));
+            handoff.reason = service::Reason::Event(event);
+            b = handle
+                .resume_channel_updates(handoff, Default::default())
+                .unwrap();
         }
         // An ordered barrier must still travel over this same connection.
         from_a
@@ -215,7 +267,29 @@ pub(super) async fn run(
         assert!(
             matches!(&report.message.info,Payload::Message{info,..} if info.as_ref()==b"after acknowledgement")
         );
-        check_history(&b.handle, body).await;
+        if reconnect {
+            check_history(&b.handle, body).await;
+        }
+        if let Some((acknowledged, signed)) = pending {
+            assert_eq!(
+                chain_events::pooled(handle, signed.hash()).await,
+                !acknowledged
+            );
+            if acknowledged {
+                // A fresh signature remains usable now that the lock expired.
+                let fresh = chain_events::owned_unilateral(
+                    &b.handle,
+                    &mut client,
+                    network,
+                    ae_channels::unilateral::Kind::Settle,
+                    true,
+                    1,
+                )
+                .await;
+                chain_events::phase(&b.handle, Phase::Closing).await;
+                assert!(chain_events::pooled(handle, fresh.hash()).await);
+            }
+        }
         let status = b.handle.status();
         assert_eq!(status.phase, Phase::Closing);
         assert!(status.peer_connected && status.connected);
