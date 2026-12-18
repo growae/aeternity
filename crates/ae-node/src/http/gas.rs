@@ -133,13 +133,28 @@ pub(super) async fn query(
             RENDER_BYTES,
             move |result| match result {
                 Err(error) => failure(error),
-                Ok(summaries) => match &information.gas_reporting {
-                    Err(_) => Response::internal(),
-                    Ok(reporting) => match body(summaries, reporting) {
+                Ok(summaries) => {
+                    // Project only after observing the chain. All four
+                    // windows share a single accepted configuration revision.
+                    let policy = match &information.configuration {
+                        Some(client) => match client.http_cache_policy() {
+                            Ok(policy) => Some(policy),
+                            Err(_) => return Response::unavailable(false),
+                        },
+                        None => None,
+                    };
+                    let reporting = match &policy {
+                        Some(policy) => policy.gas_reporting(),
+                        None => information.gas_reporting.as_deref(),
+                    };
+                    let Ok(reporting) = reporting else {
+                        return Response::internal();
+                    };
+                    match body(summaries, reporting) {
                         Ok(body) => finish(body, v3, strings),
                         Err(error) => error,
-                    },
-                },
+                    }
+                }
             },
         )
         .map_err(super::transport::failure)?;

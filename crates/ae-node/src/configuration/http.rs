@@ -34,12 +34,19 @@ pub struct GasReporting {
 }
 impl GasReporting {
     pub fn resolve(resolved: &Resolved<'_>) -> Result<Self, Error> {
-        let price = Input::select(resolved, Field::Price).positive_integer()?;
+        Self::from_inputs(&Input::select(resolved, Field::Price), || {
+            Input::select(resolved, Field::Utilization).integer()
+        })
+    }
+    fn from_inputs(
+        price: &Input,
+        utilization: impl FnOnce() -> Result<Option<BigInt>, Error>,
+    ) -> Result<Self, Error> {
+        let price = price.positive_integer()?;
         // Leaf selection is lazy; selected top-level setup expansion still
         // includes siblings, just as aeu_env:get_env does before key lookup.
         let utilization = if price.is_some() {
-            Input::select(resolved, Field::Utilization)
-                .integer()?
+            utilization()?
                 .filter(|n| *n >= BigInt::ZERO && *n <= BigInt::from(100))
                 .and_then(|n| u8::try_from(n).ok())
                 .unwrap_or(0)

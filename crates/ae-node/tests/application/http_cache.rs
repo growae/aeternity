@@ -202,3 +202,86 @@ async fn live_cache_policy_updates_and_joined_reload_preserve_signed_overrides_a
         }
     }
 }
+
+#[tokio::test]
+async fn live_gas_reporting_reads_accepted_updates_and_restores_previous_rows_after_rollback() {
+    async fn check(address: SocketAddr, price: u64, utilization: u64) {
+        let expected = json!([1, 5, 15, 60].map(|minutes| json!({
+            "minutes": minutes, "min_gas_price": price, "utilization": utilization,
+        })));
+        for path in ["/v2/recent-gas-prices", "/v3/recent-gas-prices"] {
+            let (status, rows) = within(super::staging::query(address, path)).await;
+            assert_eq!(status, 200, "{path}");
+            assert_eq!(rows, expected, "{path}");
+        }
+    }
+
+    let lab = lab(false);
+    let mut config = lab.config();
+    config["http"]["gas_price"] =
+        json!({"min_relay_gas_price":17,"reporting_utilization_override":41});
+    lab.write("node.json", &config);
+    let original = stage(&lab).unwrap();
+    let (running, address) = start(original.clone()).await;
+    check(address, 17, 41).await;
+    // An empty genesis has no observed gas or utilization. Changes affect
+    // reporting on the same listener without altering the observation cache.
+    for (fields, price, utilization) in [
+        (json!({"min_relay_gas_price":9}), 9, 41),
+        (json!({"min_relay_gas_price":0}), 0, 0),
+        (json!({}), 0, 0),
+        (json!({"min_relay_gas_price":17}), 17, 41),
+        (json!({"min_relay_gas_price":9}), 9, 41),
+    ] {
+        patch(&running, json!({"http":{"gas_price":fields}}));
+        check(address, price, utilization).await;
+    }
+    let storage = running.storage().clone();
+    let client = storage.configuration();
+    let mut transition = client.begin_transition().unwrap();
+    // The file changes utilization only. Its original price cannot replace
+    // the price that was accepted while the first listener was running.
+    config["http"]["gas_price"]["reporting_utilization_override"] = json!(73);
+    lab.write("node.json", &config);
+    let candidate = stage(&lab).unwrap();
+    let bound = candidate
+        .clone()
+        .bind_reload(&storage, &transition)
+        .unwrap();
+    stop(running).await;
+    let mut running = bound.activate().unwrap().launch().unwrap();
+    let address = within(running.start_http()).await.unwrap()[0]
+        .status()
+        .address;
+    check(address, 9, 41).await;
+    within(running.apply_reload(&original, &candidate, &mut transition))
+        .await
+        .unwrap();
+    check(address, 9, 73).await;
+    assert_eq!(
+        client.snapshot().unwrap().configuration.user_map()["http"]["gas_price"],
+        json!({"min_relay_gas_price":9,"reporting_utilization_override":73})
+    );
+    stop(running).await;
+    transition.prepare_rollback().unwrap();
+    let mut recovered = original
+        .bind_reload(&storage, &transition)
+        .unwrap()
+        .activate()
+        .unwrap()
+        .launch()
+        .unwrap();
+    let address = within(recovered.start_http()).await.unwrap()[0]
+        .status()
+        .address;
+    within(recovered.recover_reload(&mut transition))
+        .await
+        .unwrap();
+    transition.commit().unwrap();
+    check(address, 9, 41).await;
+    assert_eq!(
+        client.snapshot().unwrap().configuration.user_map()["http"]["gas_price"],
+        json!({"min_relay_gas_price":9,"reporting_utilization_override":41})
+    );
+    stop(recovered).await;
+}

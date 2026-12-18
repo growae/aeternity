@@ -1,6 +1,9 @@
 // aehttp_cache_{etag,expires} / aec_governance, aeternity fa2a6d7.
 // Copyright (c) Aeternity developers. ISC: repository LICENSE.
-use super::input::{Field, Input};
+use super::{
+    GasReporting,
+    input::{Field, Input},
+};
 use crate::configuration::{
     Configuration,
     resolution::{Context, Error, Resolved, Strategy},
@@ -42,16 +45,38 @@ const FIELDS: [(&[&str], &str, &[&str], u64); 5] = [
     ),
 ];
 
-// Projection preserves errors/values until their particular callback needs
-// them. In particular, disabled caching never parses unused age settings.
-#[derive(Debug, Clone, PartialEq, Eq)]
+const GAS_FIELDS: [Field; 2] = [Field::Price, Field::Utilization];
+
+// Retain the HTTP callbacks' raw inputs for per-field reload and rollback.
+// The recent-price response is independent of the cache-header enable flag.
+#[derive(Clone, PartialEq, Eq)]
 pub(crate) struct Policy {
     input: [Input; 5],
+    gas: [Input; 2],
+    reporting: Result<GasReporting, Error>,
+}
+impl std::fmt::Debug for Policy {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("HttpPolicy { .. }")
+    }
 }
 impl Policy {
-    pub(crate) fn resolve(resolved: &Resolved<'_>) -> Self {
+    fn new(input: [Input; 5], gas: [Input; 2]) -> Self {
+        // Defer errors to the gas callback. Do not resolve the utilization
+        // term if the effective price is absent or disabled.
+        let reporting = GasReporting::from_inputs(&gas[0], || gas[1].integer());
         Self {
-            input: std::array::from_fn(|i| {
+            input,
+            gas,
+            reporting,
+        }
+    }
+    pub(crate) fn gas_reporting(&self) -> Result<&GasReporting, &Error> {
+        self.reporting.as_ref()
+    }
+    pub(crate) fn resolve(resolved: &Resolved<'_>) -> Self {
+        Self::new(
+            std::array::from_fn(|i| {
                 if i < 3 {
                     return Input::select(
                         resolved,
@@ -85,7 +110,8 @@ impl Policy {
                         .and_then(|v| v.ok_or(Error::Field("http_cache"))),
                 )
             }),
-        }
+            GAS_FIELDS.map(|field| Input::select(resolved, field)),
+        )
     }
     pub(crate) fn enabled(&self) -> Result<bool, Error> {
         self.input[0].boolean("http_cache_enabled")
@@ -107,15 +133,30 @@ impl Policy {
         Ok(self.integer(if micro { 4 } else { 3 })? / 1000)
     }
     pub(crate) fn file_changes(before: &Self, after: &Self, current: &Self) -> Self {
-        Self {
-            input: std::array::from_fn(|i| {
-                if before.input[i] != after.input[i] {
-                    after.input[i].clone()
+        fn choose<const N: usize>(
+            before: &[Input; N],
+            after: &[Input; N],
+            current: &[Input; N],
+        ) -> [Input; N] {
+            std::array::from_fn(|i| {
+                if before[i] != after[i] {
+                    after[i].clone()
                 } else {
-                    current.input[i].clone()
+                    current[i].clone()
                 }
-            }),
+            })
         }
+        Self::new(
+            choose(&before.input, &after.input, &current.input),
+            choose(&before.gas, &after.gas, &current.gas),
+        )
+    }
+    fn fields(&self) -> impl Iterator<Item = (&'static [&'static str], &Input)> {
+        FIELDS
+            .into_iter()
+            .map(|field| field.0)
+            .zip(&self.input)
+            .chain(GAS_FIELDS.map(Field::path).into_iter().zip(&self.gas))
     }
     pub(crate) fn reflect(
         &self,
@@ -128,11 +169,11 @@ impl Policy {
         let before = Self::resolve(&resolved);
         let mut patch = json!({});
         let mut changed = false;
-        for (i, (path, _, _, _)) in FIELDS.iter().enumerate() {
-            if before.input[i] == self.input[i] {
+        for ((path, input), (_, prior)) in self.fields().zip(before.fields()) {
+            if prior == input {
                 continue;
             }
-            let value = self.input[i]
+            let value = input
                 .legacy()
                 .map_err(|e| CacheError::Publication(PublishError::Resolution(e)))?;
             let mut target = &mut patch;
@@ -142,7 +183,13 @@ impl Policy {
                 }
                 target = &mut target[*field];
             }
-            target[path[path.len() - 1]] = value.clone();
+            // An absent application price disables reporting. The user
+            // schema spells that value as zero, never null.
+            target[path[path.len() - 1]] = if path == Field::Price.path() && value.is_null() {
+                json!(0)
+            } else {
+                value.clone()
+            };
             changed = true;
         }
         if !changed {

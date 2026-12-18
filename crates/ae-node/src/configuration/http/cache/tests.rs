@@ -76,3 +76,105 @@ fn changed_file_fields_preserve_other_cache_overrides_and_raw_values() {
     assert_eq!(actual.aged_time().unwrap(), BigInt::from(-5));
     assert_eq!(actual.aged_cache_time().unwrap(), BigInt::from(-11));
 }
+
+#[test]
+fn reporting_keeps_lazy_errors_and_independent_price_overrides() {
+    let mut ctx = context();
+    ctx.set(
+        "aehttp".into(),
+        "gas_price".into(),
+        json!([
+            ["min_relay_gas_price", 173],
+            ["reporting_utilization_override", 79],
+        ]),
+    )
+    .unwrap();
+    let configure = |fields: serde_json::Value| {
+        Configuration::from_value(json!({"http":{"gas_price":fields}})).unwrap()
+    };
+    let mut config =
+        configure(json!({"min_relay_gas_price":17,"reporting_utilization_override":41}));
+    // The observed 1000/17 is unchanged. A zero price hides both overrides,
+    // but the configured utilization becomes visible again on reactivation.
+    let check = |config: &Configuration, ctx: &Context, price: i32, utilization: i32| {
+        let policy = Policy::resolve(&config.resolve(ctx).unwrap());
+        let mut summary = ae_chain::gas_prices::Summary {
+            minutes: 1,
+            minimum: 1000.into(),
+            utilization: 17.into(),
+        };
+        let reporting = policy.gas_reporting().unwrap();
+        reporting.apply(&mut summary);
+        assert_eq!(summary.minimum, BigInt::from(price));
+        assert_eq!(summary.utilization, BigInt::from(utilization));
+        assert_eq!(
+            reporting.apply_price(1000.into()),
+            BigInt::from(price.max(1000))
+        );
+    };
+    check(&config, &ctx, 17, 41);
+    for (patch, price, utilization) in [
+        (json!({"min_relay_gas_price":9}), 9, 41),
+        (json!({"min_relay_gas_price":0}), 1000, 17),
+        (json!({}), 1000, 17),
+        (json!({"min_relay_gas_price":17}), 17, 41),
+        (json!({"min_relay_gas_price":2000}), 2000, 41),
+        (json!({"reporting_utilization_override":0}), 2000, 17),
+        (
+            json!({"min_relay_gas_price":9,"reporting_utilization_override":41}),
+            9,
+            41,
+        ),
+    ] {
+        config = config
+            .update(configure(patch), false)
+            .unwrap()
+            .into_configuration();
+        check(&config, &ctx, price, utilization);
+        if price == 1000 {
+            assert_eq!(
+                config.user_map()["http"]["gas_price"],
+                json!({"min_relay_gas_price":0,"reporting_utilization_override":41})
+            );
+        }
+    }
+    let only = configure(json!({"min_relay_gas_price":9}));
+    check(&only, &ctx, 9, 79);
+    check(&only, &context(), 9, 17);
+    let empty = configure(json!({}));
+    check(&empty, &context(), 1000, 17);
+    let absent = Policy::resolve(&empty.resolve(&context()).unwrap());
+    let suppressed = absent.reflect(only, &context()).unwrap();
+    assert_eq!(
+        suppressed.user_map()["http"]["gas_price"]["min_relay_gas_price"],
+        0
+    );
+
+    ctx.set(
+        "aehttp".into(),
+        "gas_price".into(),
+        json!([
+            ["min_relay_gas_price", 17],
+            ["reporting_utilization_override"]
+        ]),
+    )
+    .unwrap();
+    let enabled = Configuration::from_value(json!({"http":{"cache":{"enabled":true}}})).unwrap();
+    let bad = Policy::resolve(&enabled.resolve(&ctx).unwrap());
+    assert!(bad.enabled().unwrap());
+    assert_eq!(bad.gas_reporting(), Err(&Error::Lookup));
+    let disabled = configure(json!({"min_relay_gas_price":0}));
+    let current = Policy::resolve(&disabled.resolve(&ctx).unwrap());
+    assert_eq!(current.gas_reporting().unwrap(), &GasReporting::default());
+    let chosen = Policy::file_changes(&bad, &bad, &current);
+    let reflected = chosen.reflect(enabled, &ctx).unwrap();
+    assert_eq!(
+        reflected.user_map()["http"]["gas_price"],
+        json!({"min_relay_gas_price":0})
+    );
+    assert!(
+        Policy::resolve(&reflected.resolve(&ctx).unwrap())
+            .gas_reporting()
+            .is_ok()
+    );
+}
