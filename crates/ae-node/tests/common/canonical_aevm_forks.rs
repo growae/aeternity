@@ -36,6 +36,8 @@ mod fork_presets;
 mod ga_aevm;
 #[path = "canonical_ga_channel.rs"]
 mod ga_channel;
+#[path = "canonical_ga_client.rs"]
+mod ga_client;
 #[path = "canonical_ga_create.rs"]
 mod ga_create;
 #[path = "canonical_ga_forks.rs"]
@@ -656,10 +658,24 @@ pub async fn replay_generalized(fixtures: [(&str, &str); 3], profile_index: usiz
     .await;
 }
 pub async fn replay_ga_aevm(fixtures: [(&str, &str); 2], profile_index: usize) {
-    replay_value(ga_aevm::fixture(fixtures), Protocol::Ceres, profile_index).await;
+    replay_phases(
+        ga_aevm::fixture(fixtures),
+        Protocol::Ceres,
+        profile_index,
+        None,
+        true,
+    )
+    .await;
 }
 pub async fn replay_ga_forks(fixtures: [(&str, &str); 2], profile_index: usize) {
-    replay_value(ga_forks::fixture(fixtures), Protocol::Ceres, profile_index).await;
+    replay_phases(
+        ga_forks::fixture(fixtures),
+        Protocol::Ceres,
+        profile_index,
+        None,
+        true,
+    )
+    .await;
 }
 pub async fn replay_ga_reorg(fixtures: [(&str, &str); 3], profile_index: usize) {
     replay_value(ga_reorg::fixture(fixtures), Protocol::Ceres, profile_index).await;
@@ -820,6 +836,15 @@ async fn replay_checked(
     end: Protocol,
     profile_index: usize,
     on_reopen: Option<ReopenCheck>,
+) {
+    replay_phases(fixture, end, profile_index, on_reopen, false).await;
+}
+async fn replay_phases(
+    fixture: J,
+    end: Protocol,
+    profile_index: usize,
+    on_reopen: Option<ReopenCheck>,
+    check_ga_client: bool,
 ) {
     let has_naming = fixture.get("naming").is_some();
     let has_auction = fixture.get("auction").is_some();
@@ -1029,10 +1054,11 @@ async fn replay_checked(
                 Some(change)
             );
         }
-        let running = prepared
+        let mut running = prepared
             .launch(settings, || Ok(Default::default()))
             .unwrap();
         let mut handle = running.handle();
+        let mut client = None;
         let outcome = AssertUnwindSafe(async {
             ready(&mut handle).await;
             assert!(handle.connections().is_none());
@@ -1063,9 +1089,18 @@ async fn replay_checked(
             }
             assert!(db.pool_view().unwrap().members(32).unwrap().is_empty());
             status = Some(db.view().unwrap().status());
+            if check_ga_client && phase_end + 1 == rows.len() {
+                assert_eq!(rows[start - 1]["height"], 381);
+                assert_eq!(rows[phase_end]["height"], 382);
+                client = Some(ga_client::check(&mut running, rows, &fixture[ga_key]).await);
+                assert_eq!(db.view().unwrap().status(), status.unwrap());
+            }
         }).catch_unwind().await;
         let exit = within(running.shutdown()).await.unwrap();
         let terminal = exit.status();
+        if let Some(listener) = client {
+            ga_client::joined(listener);
+        }
         let events = db.events();
         let cursor = events.cursor();
         drop((handle, exit, db, execution));
