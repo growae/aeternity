@@ -27,6 +27,118 @@ async fn info(c: &mut Receiver, expected: &str) {
         Payload::Info(expected.into())
     );
 }
+// The observer must see the exact message the other participant sent, once,
+// immediately before the client report. The raw history is newest first.
+async fn exchange_history(
+    sender: &service::Handle,
+    receiver: &service::Handle,
+    name: &str,
+    reply_tag: Option<Tag>,
+) {
+    use ae_channels::codec::Message;
+    use ae_codec::api::{ApiType, encode};
+    use ae_node::channels::client::{HistoryQuery, HistoryValue};
+    let query = HistoryQuery::new(
+        64,
+        Some(vec!["snd".into(), "rcv".into()]),
+        Some(vec![name.into(), "signed".into()]),
+    )
+    .unwrap();
+    let sent = read_history(sender, query).await;
+    let (i, sent_row) = sent
+        .entries()
+        .iter()
+        .enumerate()
+        .find(|(_, r)| r.entry.operation == "snd" && r.entry.tag == name)
+        .unwrap();
+    let HistoryValue::Peer(peer) = sent_row.entry.value.as_ref() else {
+        panic!("expected sent adjustment")
+    };
+    let message = peer.message().unwrap();
+    if let Some(tag) = reply_tag {
+        let local = &sent.entries()[i + 1].entry;
+        assert_eq!(
+            (local.operation.as_str(), local.tag.as_str()),
+            ("rcv", "signed")
+        );
+        let HistoryValue::Signature {
+            tag: actual,
+            transaction,
+        } = local.value.as_ref()
+        else {
+            panic!("expected the local reply before the send")
+        };
+        assert_eq!(*actual, tag);
+        let tx = match &message {
+            Message::DepositCreated(m) | Message::WithdrawCreated(m) => {
+                assert_eq!(m.updates.len(), 2);
+                m.tx
+            }
+            Message::DepositSigned(m) | Message::WithdrawSigned(m) => m.tx,
+            _ => panic!("unexpected adjustment message"),
+        };
+        assert_eq!(transaction.as_ref(), tx);
+        assert_eq!(
+            sent.entries()
+                .iter()
+                .filter(|row| row.entry.value == local.value)
+                .count(),
+            1
+        );
+    }
+    let query = HistoryQuery::new(
+        64,
+        Some(vec!["rcv".into(), "rpt".into()]),
+        Some(vec![name.into(), "info".into(), "on_chain_tx".into()]),
+    )
+    .unwrap();
+    let received = read_history(receiver, query).await;
+    let mut exact = received.entries().iter().enumerate().filter(|(_, row)| {
+        row.entry.operation == "rcv"
+            && row.entry.tag == name
+            && matches!(row.entry.value.as_ref(), HistoryValue::Peer(other) if other == peer)
+    });
+    let (index, _) = exact
+        .next()
+        .expect("accepted adjustment in receive history");
+    assert!(exact.next().is_none());
+    let report = received.entries()[index - 1]
+        .entry
+        .value
+        .as_report()
+        .unwrap();
+    match &message {
+        Message::DepositSigned(m) | Message::WithdrawSigned(m) => {
+            assert!(
+                matches!(&report.info, Payload::OnChain { transaction, info, .. }
+                if info == name && transaction.as_ref() == m.tx)
+            );
+        }
+        _ => assert_eq!(report.info, Payload::Info(name.into())),
+    }
+    let from: serde_json::Value = serde_json::from_slice(&sent.json(1 << 20).unwrap()).unwrap();
+    let to: serde_json::Value = serde_json::from_slice(&received.json(1 << 20).unwrap()).unwrap();
+    assert_eq!(from[i]["type"], "send");
+    assert_eq!(to[index]["type"], "receive");
+    assert_eq!(to[index]["tag"], name);
+    assert_eq!(to[index]["info"], from[i]["info"]);
+    let twice = |kind, bytes: &[u8]| encode(kind, encode(kind, bytes).as_bytes());
+    let data = &to[index]["info"]["data"];
+    match message {
+        Message::DepositCreated(m) | Message::WithdrawCreated(m) => {
+            assert_eq!(data["tx"], twice(ApiType::Transaction, m.tx));
+            assert_eq!(data["updates"].as_array().unwrap().len(), m.updates.len());
+        }
+        Message::DepositSigned(m) | Message::WithdrawSigned(m) => {
+            assert_eq!(data["tx"], twice(ApiType::Transaction, m.tx));
+        }
+        Message::DepositLocked(m) | Message::WithdrawLocked(m) => {
+            assert_eq!(data["tx_hash"], twice(ApiType::TxHash, m.data));
+        }
+        _ => panic!("unexpected adjustment history"),
+    }
+}
+
 pub(super) async fn run(
     handle: &ae_node::runtime::Handle,
     network: &ae_protocol::NetworkProfile,
@@ -37,6 +149,14 @@ pub(super) async fn run(
 ) {
     let a = handle.start_channel_updates(a, Default::default()).unwrap();
     let b = handle.start_channel_updates(b, Default::default()).unwrap();
+    for owner in [&a.handle, &b.handle] {
+        owner
+            .change_log_keep(64, deadline())
+            .unwrap()
+            .wait(deadline())
+            .await
+            .unwrap();
+    }
     for (index, (change, first)) in [
         (Change::Deposit, true),
         (Change::Withdraw, true),
@@ -113,6 +233,13 @@ pub(super) async fn run(
         )
         .await;
         let request = signing(rc, change.created_tag()).await;
+        exchange_history(
+            sender,
+            recipient,
+            change.created_tag().name(),
+            Some(change.tag()),
+        )
+        .await;
         let signed = sign(&request, network, true);
         let held = handle
             .importer()
@@ -157,6 +284,13 @@ pub(super) async fn run(
         .await;
         phase(sender, Phase::AdjustmentDepth).await;
         phase(recipient, Phase::AdjustmentDepth).await;
+        exchange_history(
+            recipient,
+            sender,
+            &format!("{}_signed", change.name()),
+            Some(change.created_tag()),
+        )
+        .await;
         assert_eq!(sender.status().round, (round - 1).into());
         assert_eq!(recipient.status().round, (round - 1).into());
         mine(handle, Kind::Micro).await;
@@ -193,6 +327,9 @@ pub(super) async fn run(
         }
         update_service::open(sender, round).await;
         update_service::open(recipient, round).await;
+        let locked = format!("{}_locked", change.name());
+        exchange_history(sender, recipient, &locked, None).await;
+        exchange_history(recipient, sender, &locked, None).await;
     }
     update_service::finish(a, b, 5).await;
 }
@@ -399,6 +536,77 @@ async fn late_errors(
     }
     // Native fold_history ignores drops after applying its query and count.
     assert_eq!(history.json(4096).unwrap(), b"[]");
+}
+
+async fn pool_rejection_history(owner: &service::Handle, other: &service::Handle, kind: Change) {
+    use ae_node::channels::client::{Event, HistoryFormatError, HistoryQuery, HistoryValue};
+    let error = format!("{}_error", kind.name());
+    let ack = format!("{}_signed", kind.name());
+    let query = HistoryQuery::new(
+        4,
+        Some(vec!["snd".into(), "rcv".into(), "rpt".into()]),
+        Some(vec![ack.clone(), error.clone(), "conflict".into()]),
+    )
+    .unwrap();
+    let log = read_history(owner, query).await;
+    let rows = log.entries();
+    assert_eq!(
+        rows.iter()
+            .map(|row| (row.entry.operation.as_str(), row.entry.tag.as_str()))
+            .collect::<Vec<_>>(),
+        [
+            ("snd", error.as_str()),
+            ("rpt", "conflict"),
+            ("rcv", error.as_str()),
+            ("rcv", ack.as_str()),
+        ]
+    );
+    assert!(matches!(
+        rows[3].entry.value.as_ref(),
+        HistoryValue::Peer(_)
+    ));
+    assert_eq!(
+        rows[2].entry.value.as_ref(),
+        &HistoryValue::Event(Event::AdjustmentRejected(kind))
+    );
+    assert!(matches!(
+        log.json(1 << 20),
+        Err(HistoryFormatError::NativeCase)
+    ));
+    drop(log);
+
+    // Excluding the received atom lets the ordinary sent map render.
+    let sent = HistoryQuery::from_params(&serde_json::json!({"n": 1, "type": ["snd"]})).unwrap();
+    let log = read_history(owner, sent).await;
+    let json: serde_json::Value = serde_json::from_slice(&log.json(4096).unwrap()).unwrap();
+    assert_eq!(json[0]["type"], "send");
+    assert_eq!(json[0]["tag"], error);
+    assert_eq!(json[0]["info"]["error_code"], 5);
+    assert_eq!(json[0]["info"]["round"], 1);
+    drop(log);
+
+    // The counterparty sees a peer rejection while waiting for depth.
+    // Its conflict and recovery map have no local pool failure between them
+    // and its earlier on-chain report.
+    let query = HistoryQuery::new(
+        3,
+        Some(vec!["snd".into(), "rcv".into(), "rpt".into()]),
+        Some(vec![error.clone(), "conflict".into(), "on_chain_tx".into()]),
+    )
+    .unwrap();
+    let log = read_history(other, query).await;
+    assert_eq!(
+        log.entries()
+            .iter()
+            .map(|row| (row.entry.operation.as_str(), row.entry.tag.as_str()))
+            .collect::<Vec<_>>(),
+        [
+            ("snd", error.as_str()),
+            ("rpt", "conflict"),
+            ("rpt", "on_chain_tx")
+        ]
+    );
+    log.json(1 << 20).unwrap();
 }
 
 async fn matching_rejection(handle: &service::Handle, channel: &[u8; 32], kind: Change) {
@@ -617,6 +825,7 @@ pub(super) async fn failure(
             conflict(&mut bc, 5, 1).await;
             update_service::open(&a.handle, 1).await;
             update_service::open(&b.handle, 1).await;
+            pool_rejection_history(&a.handle, &b.handle, kind).await;
         }
         // Inject an arbitrary peer fallback round last: the real recipient's
         // later rejection must not race the next adjustment's Half phase.
@@ -764,6 +973,29 @@ pub(super) async fn failure(
             )
             .await;
             phase(&a.handle, Phase::AdjustmentDepth).await;
+            // This peer reports a different block hash from our local request.
+            // The receive log must preserve the received bytes.
+            let query = ae_node::channels::client::HistoryQuery::new(
+                2,
+                Some(vec!["rcv".into()]),
+                Some(vec![format!("{}_signed", kind.name())]),
+            )
+            .unwrap();
+            let log = read_history(&a.handle, query).await;
+            assert_eq!(log.entries().len(), 1);
+            let ae_node::channels::client::HistoryValue::Peer(message) =
+                log.entries()[0].entry.value.as_ref()
+            else {
+                panic!("received adjustment reply")
+            };
+            let received = match message.message().unwrap() {
+                codec::Message::DepositSigned(m) | codec::Message::WithdrawSigned(m) => m,
+                _ => panic!("expected signed adjustment"),
+            };
+            assert_eq!(received.channel_id, channel);
+            assert_eq!(received.block_hash, &[255; 32]);
+            assert_eq!(received.tx, bytes.as_slice());
+            drop(log);
             if matches!(case, Failure::LateErrors(_)) {
                 late_errors(&a.handle, &mut ac, &from_b, &channel, Some(kind)).await;
             }
@@ -881,6 +1113,13 @@ pub(super) async fn failure(
                 )
                 .unwrap();
             quiet(&mut ac).await;
+            let query = ae_node::channels::client::HistoryQuery::new(
+                1,
+                Some(vec!["rcv".into()]),
+                Some(vec![format!("{}_locked", kind.name())]),
+            )
+            .unwrap();
+            assert!(read_history(&a.handle, query).await.entries().is_empty());
             assert_eq!(a.handle.status().phase, Phase::AdjustmentDepth);
             assert_eq!(a.handle.status().round, 1.into());
             mine(handle, Kind::Micro).await;

@@ -368,6 +368,13 @@ impl Session {
             .await?;
         let request = signing::Request::new(kind.created_tag(), &signed, &input.updates, hash.0)
             .map_err(|_| Error::Capacity)?;
+        self.log_peer(
+            client::Direction::Received,
+            &match kind {
+                Kind::Deposit => codec::Message::DepositCreated(message.clone()),
+                Kind::Withdraw => codec::Message::WithdrawCreated(message.clone()),
+            },
+        )?;
         self.pending = None;
         self.solo = None;
         self.mutual = None;
@@ -397,6 +404,13 @@ impl Session {
         core::expected(kind, &signed, p.signed.as_ref().unwrap()).map_err(Error::Validation)?;
         self.adjustment_auth(signed.clone(), self.other, true, deadline)
             .await?;
+        self.log_peer(
+            client::Direction::Received,
+            &match kind {
+                Kind::Deposit => codec::Message::DepositSigned(message.clone()),
+                Kind::Withdraw => codec::Message::WithdrawSigned(message.clone()),
+            },
+        )?;
         let p = self.adjustment.as_mut().unwrap();
         p.signed = Some(signed);
         p.stage = Stage::Push;
@@ -473,6 +487,13 @@ impl Session {
                 )
                 .await;
         }
+        self.log_peer(
+            client::Direction::Received,
+            &match kind {
+                Kind::Deposit => codec::Message::DepositLocked(message.clone()),
+                Kind::Withdraw => codec::Message::WithdrawLocked(message.clone()),
+            },
+        )?;
         self.adjustment.as_mut().unwrap().stage = Stage::PeerReport;
         self.resume_adjustment(deadline).await
     }
@@ -561,7 +582,8 @@ impl Session {
                 Stage::Signing | Stage::Half | Stage::Depth | Stage::Locked => return Ok(()),
                 Stage::SendCreated | Stage::SendSigned => {
                     let p = self.adjustment.as_ref().unwrap();
-                    let bytes = p.signed.as_ref().unwrap().encode();
+                    let local = p.signed.as_deref().unwrap();
+                    let bytes = local.encode();
                     let encoded: Vec<_> = p.input.updates.iter().map(Update::encode).collect();
                     let created = codec::Created {
                         channel_id: &self.channel,
@@ -584,7 +606,22 @@ impl Session {
                         (Kind::Deposit, _) => codec::Message::DepositSigned(signed),
                         (Kind::Withdraw, _) => codec::Message::WithdrawSigned(signed),
                     };
-                    history::post(&mut self.established, &message, deadline)?;
+                    // Both callbacks log the local reply before sending the peer
+                    // message. Reserve the pair together so a retried post cannot
+                    // leave a duplicate or a partial history entry.
+                    let reports = &mut self.established.reports;
+                    let logged = reports
+                        .prepare_signature(p.request.tag, local)
+                        .and_then(|previous| {
+                            reports.prepare_peer_after(
+                                Some(previous),
+                                client::Direction::Sent,
+                                &message,
+                            )
+                        })
+                        .map_err(|e| Error::Client(Box::new(e)))?;
+                    self.established.channel.post(&message, deadline)?;
+                    reports.commit_history(logged);
                     let p = self.adjustment.as_mut().unwrap();
                     p.stage = if stage == Stage::SendCreated {
                         Stage::Half
@@ -602,7 +639,16 @@ impl Session {
                 Stage::Push => match self.adjustment_push(deadline).await? {
                     Ok(_) => self.adjustment.as_mut().unwrap().stage = Stage::Watch,
                     Err(e) if !e.is_operational() => {
-                        return self.recover_kind(5, true, kind.peer_kind(), deadline).await;
+                        // try_to_push_to_mempool logs the local rejection before
+                        // recovery. Commit it once on leaving the push stage.
+                        let logged = self
+                            .established
+                            .reports
+                            .prepare_adjustment_rejection(kind)
+                            .map_err(|e| Error::Client(Box::new(e)))?;
+                        self.stage_recovery(5, true, kind.peer_kind(), deadline)?;
+                        self.established.reports.commit_history(logged);
+                        return self.resume_recovery(deadline).await;
                     }
                     Err(e) => return Err(pool_error(e)),
                 },

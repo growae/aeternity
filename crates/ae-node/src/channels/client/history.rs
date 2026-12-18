@@ -18,6 +18,9 @@ pub enum Event {
     CloseError(String),
     CloseAtom(String),
     CloseTimeout(String),
+    // The local pool rejected a co-signed adjustment. Native history
+    // records the error atom, separate from any recovery message.
+    AdjustmentRejected(ae_channels::adjustment::Kind),
     PeerDisconnected,
     ClientDisconnected(ClientId),
 }
@@ -259,6 +262,21 @@ impl Session {
             "rcv",
             "unknown",
             HistoryValue::SignatureError { tag, code },
+            256,
+        )
+    }
+    pub(in crate::channels) fn prepare_adjustment_rejection(
+        &self,
+        kind: ae_channels::adjustment::Kind,
+    ) -> Result<Prepared, Error> {
+        let tag = match kind {
+            ae_channels::adjustment::Kind::Deposit => "deposit_error",
+            ae_channels::adjustment::Kind::Withdraw => "withdraw_error",
+        };
+        self.prepare_history(
+            "rcv",
+            tag,
+            HistoryValue::Event(Event::AdjustmentRejected(kind)),
             256,
         )
     }
