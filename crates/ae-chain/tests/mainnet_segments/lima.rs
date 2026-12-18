@@ -15,6 +15,9 @@ use ae_trie::MemoryStore;
 use ae_tx::{SignedTransaction, Transaction};
 use ae_types::{AccountPublicKey, Hash256, Unsigned};
 
+#[path = "lima/reward.rs"]
+mod reward;
+
 // Independent roots of the cumulative calls trie after each FATE transaction.
 const CALL_ROOTS: [&str; 8] = [
     "912964d0dca50cf950a87908ec38a703f2a81cb5d28f3411e8ae31e4672bf10e",
@@ -65,30 +68,8 @@ fn close_generation(g: &Value, parent: Parent<'_>, state: &Trees) {
         next.common.previous_hash,
         parent.headers.previous.hash().unwrap().0
     );
-    let network = NetworkProfile::mainnet();
-    let config = transactions::Config::primitives(&network);
-    let mut policy = transition::Rules::new(rules(next.time), Hash256::ZERO);
-    let prepare = |policy: &transition::Rules| {
-        transition::prepare(state, &next, &parent, &Default::default(), &config, policy)
-    };
     let roots = state.roots();
-    // Only the calls tree is reconstructed. Default reward processing still
-    // requires historical keys outside this fixture.
-    assert!(matches!(prepare(&policy), Err(transition::Error::Rewards(
-        rewards::Error::HistoryMissing(hash)
-    )) if hash.0 == next.common.previous_key_hash));
-    // Isolate fee collection and pruning by deferring rewards in this test.
-    policy.reward_delay = next.common.height;
-    policy.max_calls = 7;
-    assert!(matches!(
-        prepare(&policy),
-        Err(transition::Error::GasFees(
-            transition::GasFeesError::ResourceLimit
-        ))
-    ));
-    policy.max_calls = 8;
-    let prepared = prepare(&policy).unwrap();
-    assert!(prepared.reward().is_none());
+    let prepared = reward::settle(state, &parent, &next);
     let debit = balances(&g["seed"]) - balances(&g["public_accounts_after"]);
     assert_eq!(debit, BigInt::from(12_017_168_000_000_000u64));
     assert_eq!(&debit - parent.fees, BigInt::from(23_628_000_000_000u64));
