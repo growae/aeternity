@@ -182,6 +182,77 @@ fn event(e: &Json) -> Event {
 }
 
 #[test]
+fn auction_settlement_and_overbids_across_iris_and_ceres_match_erlang() {
+    use ae_state::names::hashing;
+
+    let corpus: Json =
+        serde_json::from_str(include_str!("fixtures/erlang_auction_transitions.json")).unwrap();
+    let network = ae_protocol::NetworkProfile::mainnet();
+    let cases = corpus.as_array().unwrap();
+    // Settlement uses the protocol at the next block, even for a Lima bid.
+    // The Iris auction keeps its old deadline through an early Ceres bid.
+    let expected = [
+        (441_443u64, 491_442u64, 5),
+        (441_444, 621_443, 5),
+        (942_441, 1_122_440, 10),
+    ];
+    assert_eq!(cases.len(), expected.len());
+    for (case, (settlement, expiry, count)) in cases.iter().zip(expected) {
+        let mut accounts = Accounts::default();
+        let mut names = Names::default();
+        for actor in [1, 2] {
+            let mut owner = AccountPublicKey::ZERO;
+            owner.0[31] = actor;
+            let balance = Unsigned::from_decimal("1000000000000000000000000000000").unwrap();
+            accounts.enter(&Account::new(owner, balance)).unwrap();
+        }
+        let hash = hashing::name_hash(case["name"].as_str().unwrap().as_bytes()).0;
+        let auction = hashing::auction_hash(hash);
+        let steps = case["steps"].as_array().unwrap();
+        assert_eq!(steps.len(), count);
+        assert_eq!(steps.last().unwrap()["height"], settlement);
+        for step in steps {
+            let height = step["height"].as_u64().unwrap();
+            let protocol = network.protocol_at(height).unwrap();
+            assert_eq!(step["protocol"], protocol as u32);
+            let events = match step.get("transaction") {
+                Some(raw) => {
+                    let tx = NameTransaction::decode(&bytes(raw)).unwrap();
+                    assert_eq!(tx.encode(), bytes(raw));
+                    let ctx = Context::transaction(height, protocol);
+                    names::process(&tx, &mut accounts, &mut names, &ctx)
+                        .unwrap()
+                        .events
+                }
+                None => names::prune(&mut accounts, &mut names, height, protocol).unwrap(),
+            };
+            assert_eq!(
+                snapshot(&accounts, &names),
+                step["state"],
+                "height {height}"
+            );
+            assert_eq!(
+                events,
+                step["events"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(event)
+                    .collect::<Vec<_>>(),
+                "height {height}"
+            );
+            if let Some(deadline) = step["auction_expires"].as_u64() {
+                let bid = names.auction(auction).unwrap().unwrap();
+                assert_eq!(bid.expires_by, deadline.into());
+                assert_eq!(bid.bid, number(&step["bid"]));
+            }
+        }
+        assert!(names.auction(auction).unwrap().is_none());
+        assert_eq!(names.name(hash).unwrap().unwrap().expires_by, expiry.into());
+    }
+}
+
+#[test]
 fn configured_auction_overrides_match_native_policy_transactions_events_and_roots() {
     let corpus: Json =
         serde_json::from_str(include_str!("fixtures/erlang_auction_override.json")).unwrap();

@@ -39,14 +39,14 @@ fn signer(n: u8) -> Ed25519SecretKey {
 fn prepared(lab: &Lab, protocol: u32) -> node::Prepared {
     let cfg = Configuration::from_value(json!({
         "fork_management":{"network_id":"ae_name_resolution"},
-        "system":{"dev_mode":true,"custom_prefunded_accs_file":"alloc.json"},
+        "system":{"dev_mode":true},
         "chain":{"hard_forks":{"1":0,protocol.to_string():1},"consensus":{"0":{"type":"on_demand"}}},
         "http":{"internal":{"debug_endpoints":true}}
     }))
     .unwrap();
     let context = Context::new(Directories {
         home: lab.0.display().to_string(),
-        data: "data".into(),
+        data: lab.0.join("data").display().to_string(),
         log: "log".into(),
     })
     .unwrap();
@@ -311,6 +311,7 @@ async fn run(protocol: u32) {
     let rows = case["steps"].as_array().unwrap();
     assert_eq!(rows.len(), 13);
     let lab = Lab::new();
+    fork_presets::write(&lab.0.join("data"), b"ae_name_resolution");
     let mut allocations = serde_json::Map::new();
     for n in 1..=3 {
         assert_eq!(
@@ -322,7 +323,10 @@ async fn run(protocol: u32) {
             json!(10_000_000_000_000_000_000u64),
         );
     }
-    lab.write("alloc.json", serde_json::to_vec(&allocations).unwrap());
+    lab.write(
+        "data/aecore/.genesis/accounts_test.json",
+        serde_json::to_vec(&allocations).unwrap(),
+    );
     let mut locations = vec![];
     let mut last_top = None;
     for (stage, range) in [0..6, 6..11, 11..13].into_iter().enumerate() {
