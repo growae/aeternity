@@ -130,9 +130,27 @@ pub(super) fn prepared_with_forks_and_reward_delay(
     hard_forks: Value,
     reward_delay: Option<u64>,
 ) -> node::Prepared {
+    // A custom prefund file is also applied at numeric allocation forks.
+    // Seed only genesis for histories that cross Minerva, Fortuna or Lima.
+    let mut system = json!({"dev_mode":true});
+    if ["2", "3", "4"]
+        .iter()
+        .any(|version| hard_forks.get(*version).is_some())
+    {
+        let genesis = "data/aecore/.genesis/accounts_test.json";
+        let initial = std::fs::read(lab.0.join("alloc.json")).unwrap();
+        if lab.0.join(genesis).exists() {
+            assert_eq!(std::fs::read(lab.0.join(genesis)).unwrap(), initial);
+        } else {
+            fork_presets::write(&lab.0.join("data"), b"ae_configured_services");
+            lab.write(genesis, initial);
+        }
+    } else {
+        system["custom_prefunded_accs_file"] = json!("alloc.json");
+    }
     let mut settings = json!({
         "fork_management":{"network_id":"ae_configured_services"},
-        "system":{"dev_mode":true,"custom_prefunded_accs_file":"alloc.json"},
+        "system":system,
         "chain":{"persist":persist,"hard_forks":hard_forks,"consensus":{"0":{"type":"on_demand"}}},
         "http":{"internal":{"debug_endpoints":debug}}
     });
