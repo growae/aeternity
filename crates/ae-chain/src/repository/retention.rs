@@ -265,7 +265,8 @@ impl<S: Read> View<S> {
         key_block: bool,
         limits: OverlayLimits,
     ) -> Result<Trees<Overlay<S>, Overlay<S>>, Error> {
-        let height = self.require_block(parent)?.header().common().height;
+        let header = self.require_block(parent)?.header();
+        let height = header.common().height;
         let floor = self
             .retention()?
             .height
@@ -273,6 +274,6 @@ impl<S: Read> View<S> {
         if height < floor {
             return Err(Error::Pruned { height, floor });
         }
-        self.load_trees(parent, limits)
+        self.load_record_trees(&header, self.require_record(parent)?, limits)
     }
 }

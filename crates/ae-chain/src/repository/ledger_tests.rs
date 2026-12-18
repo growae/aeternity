@@ -2,9 +2,11 @@ use super::*;
 use crate::block::DecodeConfig;
 use serde_json::{Value as J, json};
 use std::{collections::BTreeSet, sync::Arc};
+type ReadTrace = Arc<std::sync::Mutex<Vec<Vec<u8>>>>;
 #[derive(Clone, Debug, Default)]
 struct Memory {
     kv: Arc<BTreeMap<Vec<u8>, Vec<u8>>>,
+    reads: Option<ReadTrace>,
 }
 impl NodeReader for Memory {
     fn node(&self, h: &Hash256) -> Result<Option<Vec<u8>>, ae_trie::Error> {
@@ -44,6 +46,9 @@ impl Read for Memory {
         1
     }
     fn get(&self, k: &[u8]) -> Result<Option<Vec<u8>>, Error> {
+        if let Some(reads) = &self.reads {
+            reads.lock().unwrap().push(k.to_vec());
+        }
         Ok(self.kv.get(k).cloned())
     }
     fn prefix(&self, p: &[u8], limit: usize) -> Result<Entries, Error> {
@@ -1168,6 +1173,8 @@ mod forks_tests;
 mod rollback_tests;
 #[path = "scan_tests.rs"]
 mod scan_tests;
+#[path = "tree_read_tests.rs"]
+mod tree_read_tests;
 
 #[test]
 fn captured_height_policy_reads_only_non_sync_and_keeps_errors_operational() {

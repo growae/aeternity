@@ -91,6 +91,9 @@ fn setup(row: &J) -> Memory {
     db.apply(writes);
     db
 }
+pub(super) fn chain_before_rollback() -> Memory {
+    setup(&ROLLBACK["rows"][0])
+}
 fn set(v: &J) -> BTreeSet<Hash256> {
     v.as_array().unwrap().iter().map(h).collect()
 }

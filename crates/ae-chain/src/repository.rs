@@ -786,28 +786,21 @@ impl<S: Read> View<S> {
         h: Hash256,
         limits: OverlayLimits,
     ) -> Result<Option<OverlayTrees<S>>, Error> {
-        self.require_retained(self.require_block(h)?.header().common().height)?;
+        let header = self.require_block(h)?.header();
+        self.require_retained(header.common().height)?;
         let Some(record) = self.record(h)? else {
             return Ok(None);
         };
-        self.load_record_trees(h, record, limits).map(Some)
+        self.load_record_trees(&header, record, limits).map(Some)
     }
-    fn load_trees(
-        &self,
-        h: Hash256,
-        limits: OverlayLimits,
-    ) -> Result<Trees<Overlay<S>, Overlay<S>>, Error> {
-        let record = self.require_record(h)?;
-        self.load_record_trees(h, record, limits)
-    }
+    // Both callers already validated the full block on this immutable view.
     fn load_record_trees(
         &self,
-        h: Hash256,
+        header: &ae_codec::headers::Header,
         r: Record,
         limits: OverlayLimits,
     ) -> Result<Trees<Overlay<S>, Overlay<S>>, Error> {
-        let b = self.require_block(h)?;
-        if r.roots.state.hash().0 != b.header().common().state_hash {
+        if r.roots.state.hash().0 != header.common().state_hash {
             return Err(Error::Corrupt("state binding"));
         }
         r.roots.load(Overlay::new(self.source.clone(), limits))
