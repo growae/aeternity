@@ -197,6 +197,36 @@ async fn passive_drops(
         );
     }
     assert_eq!(history.json(4096).unwrap(), b"[]");
+
+    let code = if expected == Phase::Closing { 43 } else { 44 };
+    handle
+        .reject_signature(Tag::Shutdown, code, deadline())
+        .unwrap()
+        .wait(deadline())
+        .await
+        .unwrap();
+    let drops =
+        HistoryQuery::new(1, Some(vec!["drop".into()]), Some(vec!["unknown".into()])).unwrap();
+    let service::Reply::History(log) = handle
+        .history(drops, deadline())
+        .unwrap()
+        .wait(deadline())
+        .await
+        .unwrap()
+    else {
+        panic!("passive signing error history")
+    };
+    assert_eq!(log.entries().len(), 1);
+    assert_eq!(
+        log.entries()[0].entry.value.as_ref(),
+        &HistoryValue::SignatureError {
+            tag: Tag::Shutdown,
+            code,
+        }
+    );
+    assert_eq!(log.json(4096).unwrap(), b"[]");
+    assert_eq!(handle.status().phase, expected);
+    assert_eq!(handle.status().round, 1.into());
 }
 
 pub(super) async fn run(

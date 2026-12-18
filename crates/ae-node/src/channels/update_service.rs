@@ -831,7 +831,11 @@ impl Driver {
                         .into(),
                     ),
                     Error::PeerClosed => client::ExitReason::Atom("disconnect".into()),
-                    Error::ProtocolError => match self.session.failed_reconnect_reason() {
+                    Error::ProtocolError => match self
+                        .session
+                        .failed_reconnect_reason()
+                        .or_else(|| self.session.failed_leave_reason())
+                    {
                         Some(reason) => client::ExitReason::Error(reason.into()),
                         None => client::ExitReason::Atom("protocol_error".into()),
                     },
@@ -1156,6 +1160,14 @@ impl Driver {
                         .map_err(|e| Error::Round(Box::new(e)))?,
                     flow::Timeout::Keep => tokio::task::yield_now().await,
                     flow::Timeout::Close => {
+                        if state == State::AwaitingLeaveAck {
+                            self.session
+                                .reports()
+                                .log_close_timeout(&name)
+                                .map_err(|e| {
+                                    Error::Round(Box::new(round::Error::Client(Box::new(e))))
+                                })?;
+                        }
                         self.report("info", client::Payload::Info("timeout".into()))
                             .await?;
                         return Err(Error::EventTimeout(name));
@@ -1174,15 +1186,11 @@ impl Driver {
                     ) {
                         let _ = command.reply.send(Err(FundingCommandError::Protocol));
                         return Err(Error::ProtocolError);
-                    } else if matches!(state, State::Open | State::Closing | State::Closed) {
+                    } else if let Some(history_tag) = dropped_signature_tag(state) {
                         self.session
                             .reports()
                             .log_dropped_signature(
-                                if state == State::Open {
-                                    "signed"
-                                } else {
-                                    "unknown"
-                                },
+                                history_tag,
                                 signatures::tag(command.tag),
                                 &command.signed,
                             )
@@ -1495,18 +1503,10 @@ impl Driver {
                                 Self::answer(command, Ok(Reply::Done));
                                 return Err(Error::ProtocolError);
                             }
-                            if matches!(state, State::Open | State::Closing | State::Closed) {
+                            if let Some(history_tag) = dropped_signature_tag(state) {
                                 self.session
                                     .reports()
-                                    .log_dropped_signature(
-                                        if state == State::Open {
-                                            "signed"
-                                        } else {
-                                            "unknown"
-                                        },
-                                        *tag,
-                                        signed,
-                                    )
+                                    .log_dropped_signature(history_tag, *tag, signed)
                                     .map_err(|e| {
                                         Error::Round(Box::new(round::Error::Client(Box::new(e))))
                                     })?;
@@ -1545,7 +1545,13 @@ impl Driver {
                                 Self::answer(command, Ok(Reply::Done));
                                 return Err(Error::ProtocolError);
                             }
-                            if matches!(state, State::Open | State::Closing | State::Closed) {
+                            if let Some(history_tag) = dropped_signature_tag(state) {
+                                self.session
+                                    .reports()
+                                    .log_dropped_signature_error(history_tag, *tag, *code)
+                                    .map_err(|e| {
+                                        Error::Round(Box::new(round::Error::Client(Box::new(e))))
+                                    })?;
                                 Self::answer(command, Ok(Reply::Done));
                             } else if state.signing_tag() != Some(*tag) {
                                 self.postpone(state, Input::Command(command))?;
@@ -1667,7 +1673,13 @@ impl Driver {
                     if matches!(state, State::Open | State::AwaitingLeaveAck) {
                         let leave = match &message {
                             codec::Message::Leave { channel_id } => Some((false, *channel_id)),
-                            codec::Message::LeaveAck { channel_id } => Some((true, *channel_id)),
+                            // Open has no leave_ack clause. Its discard path retains
+                            // the original acknowledgement even for another ID.
+                            codec::Message::LeaveAck { channel_id }
+                                if state == State::AwaitingLeaveAck =>
+                            {
+                                Some((true, *channel_id))
+                            }
                             _ => None,
                         };
                         if let Some((ack, channel)) = leave {
@@ -1894,6 +1906,7 @@ impl Driver {
                                 | codec::Message::UpdateError(_)
                                 | codec::Message::DepositError(_)
                                 | codec::Message::WithdrawError(_)
+                                | codec::Message::LeaveAck { .. }
                                 | codec::Message::ChannelReestablish(_)
                                 | codec::Message::ChannelReestablishAck(_)
                         )
@@ -1970,6 +1983,15 @@ fn retryable(error: &round::Error) -> bool {
             matches!(e.as_ref(), super::authentication::Error::Timeout)
         }
         _ => false,
+    }
+}
+// open/3 logs signed casts explicitly. The passive states use msg_type/1,
+// which classifies the same cast as unknown regardless of its payload.
+fn dropped_signature_tag(state: State) -> Option<&'static str> {
+    match state {
+        State::Open => Some("signed"),
+        State::Closing | State::Closed => Some("unknown"),
+        _ => None,
     }
 }
 fn signing_kind(tag: signing::Tag) -> PeerKind {

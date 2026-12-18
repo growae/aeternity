@@ -230,6 +230,21 @@ impl Session {
         self.commit_history(prepared);
         Ok(())
     }
+    pub(in crate::channels) fn log_dropped_signature_error(
+        &mut self,
+        history_tag: &str,
+        tag: signing::Tag,
+        code: u16,
+    ) -> Result<(), Error> {
+        let prepared = self.prepare_history(
+            "drop",
+            history_tag,
+            HistoryValue::SignatureError { tag, code },
+            256,
+        )?;
+        self.commit_history(prepared);
+        Ok(())
+    }
     pub(in crate::channels) fn prepare_signature_error(
         &self,
         tag: signing::Tag,

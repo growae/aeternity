@@ -3,10 +3,12 @@ use ae_channels::leave::{self as policy, Peer};
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Stage {
     AwaitAck,
-    Ack,
+    Receive { acknowledge: bool, awaiting: bool },
+    Ack { retain: bool },
     Report,
     Cache,
     Complete,
+    Reject,
     Fail,
 }
 type ErrorSend =
@@ -39,6 +41,10 @@ impl Pending {
     }
 }
 impl Session {
+    pub(in crate::channels) fn failed_leave_reason(&self) -> Option<&'static str> {
+        let p = self.leave.as_ref()?;
+        (p.stage == Stage::Fail && p.error_sent).then_some("channel_id_mismatch")
+    }
     pub(in crate::channels) fn begin_leave(&mut self, deadline: Instant) -> Result<(), Error> {
         self.check(deadline)?;
         if self.phase() != Phase::Open {
@@ -66,25 +72,25 @@ impl Session {
         if !matches!(self.phase(), Phase::Open | Phase::AwaitingLeaveAck) {
             return Err(Error::Phase);
         }
+        let awaiting = self.phase() == Phase::AwaitingLeaveAck;
         match policy::incoming(
-            self.phase() == Phase::AwaitingLeaveAck,
+            awaiting,
             acknowledgement,
             channel == self.channel,
             self.role(),
             keep_running,
         ) {
             Peer::Ignore => (),
-            Peer::WrongChannel => self.leave = Some(Pending::new(Stage::Fail, false, false)),
+            Peer::WrongChannel => self.leave = Some(Pending::new(Stage::Reject, false, false)),
             Peer::Finish {
                 acknowledge,
                 keep_open,
                 notice,
             } => {
                 self.leave = Some(Pending::new(
-                    if acknowledge {
-                        Stage::Ack
-                    } else {
-                        Stage::Report
+                    Stage::Receive {
+                        acknowledge,
+                        awaiting,
                     },
                     keep_open,
                     notice,
@@ -102,14 +108,40 @@ impl Session {
             let p = self.leave.as_ref().ok_or(Error::Phase)?;
             match p.stage {
                 Stage::AwaitAck => return Ok(()),
-                Stage::Ack => {
-                    history::post(
-                        &mut self.established,
-                        &codec::Message::LeaveAck {
-                            channel_id: &self.channel,
-                        },
-                        deadline,
-                    )?;
+                Stage::Receive {
+                    acknowledge,
+                    awaiting,
+                } => {
+                    // Only accepted frames reach this stage. The matching channel
+                    // ID is sufficient to resume after history backpressure.
+                    let channel = self.channel;
+                    let message = if acknowledge {
+                        codec::Message::Leave {
+                            channel_id: &channel,
+                        }
+                    } else {
+                        codec::Message::LeaveAck {
+                            channel_id: &channel,
+                        }
+                    };
+                    self.log_peer(client::Direction::Received, &message)?;
+                    self.leave.as_mut().unwrap().stage = if acknowledge {
+                        Stage::Ack { retain: awaiting }
+                    } else {
+                        Stage::Report
+                    };
+                }
+                Stage::Ack { retain } => {
+                    let message = codec::Message::LeaveAck {
+                        channel_id: &self.channel,
+                    };
+                    // aesc_fsm:open sends the ack but continues with D1. Only
+                    // awaiting_leave_ack retains the returned send history.
+                    if retain {
+                        history::post(&mut self.established, &message, deadline)?;
+                    } else {
+                        self.established.channel.post(&message, deadline)?;
+                    }
                     self.leave.as_mut().unwrap().stage = Stage::Report;
                 }
                 Stage::Report => {
@@ -150,12 +182,22 @@ impl Session {
                     self.leave.as_mut().unwrap().stage = Stage::Complete;
                 }
                 Stage::Complete => {
-                    let keep = p.keep_open;
-                    self.leave = None;
-                    if !keep {
+                    if !p.keep_open {
+                        self.established
+                            .reports
+                            .log_close_atom("leave")
+                            .map_err(|e| Error::Client(Box::new(e)))?;
                         self.lifecycle = chain::Lifecycle::Stopped(Stop::Leave);
                     }
+                    self.leave = None;
                     return Ok(());
+                }
+                Stage::Reject => {
+                    self.established
+                        .reports
+                        .log_close_error("channel_id_mismatch")
+                        .map_err(|e| Error::Client(Box::new(e)))?;
+                    self.leave.as_mut().unwrap().stage = Stage::Fail;
                 }
                 Stage::Fail => {
                     // Native close reports the error before sending it to the peer.

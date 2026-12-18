@@ -251,6 +251,10 @@ async fn leave_keep_running_responder_persists_latest_chain_change() {
     run(Case::Leave(leave::Case::KeepResponder)).await;
 }
 #[tokio::test]
+async fn leave_history_capacity_resumes_accepted_frame_before_ack() {
+    run(Case::Leave(leave::Case::HistoryCapacity)).await;
+}
+#[tokio::test]
 async fn leave_timeout_reports_without_generic_peer_error() {
     run(Case::Leave(leave::Case::Timeout)).await;
 }
@@ -500,7 +504,18 @@ async fn run(case: Case) {
     let initiator_sender = initiator.sender();
     let responder = responder.unwrap();
     let mut config = Config::default();
-    if matches!(case, Case::Termination(_) | Case::FundingTermination(_)) {
+    if matches!(
+        case,
+        Case::Termination(_)
+            | Case::FundingTermination(_)
+            | Case::Leave(
+                leave::Case::Pair(_)
+                    | leave::Case::Simultaneous
+                    | leave::Case::WrongAck(_)
+                    | leave::Case::Timeout
+                    | leave::Case::AfterUpdate
+            )
+    ) {
         config.reports.flags.set("debug", true).unwrap();
         config.reports.log_keep = 64;
     }
@@ -534,8 +549,9 @@ async fn run(case: Case) {
     }
     if matches!(
         case,
-        Case::Leave(leave::Case::KeepResponder | leave::Case::Pair(false))
-            | Case::RetirementOverlap(false)
+        Case::Leave(
+            leave::Case::KeepResponder | leave::Case::HistoryCapacity | leave::Case::Pair(false)
+        ) | Case::RetirementOverlap(false)
             | Case::Reconnect(reconnect::Case::Owned(reconnect::owned::Case::PeerLossOpen))
             | Case::Retained(
                 retained::Case::Pair

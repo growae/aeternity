@@ -39,6 +39,19 @@ fn query() -> ae_node::channels::client::HistoryQuery {
     )
     .unwrap()
 }
+async fn dropped(owner: &service::Handle) -> ae_node::channels::client::HistorySnapshot {
+    let service::Reply::History(history) = owner
+        .history(query(), deadline())
+        .unwrap()
+        .wait(deadline())
+        .await
+        .unwrap()
+    else {
+        panic!("drop history")
+    };
+    assert_eq!(history.json(4096).unwrap(), b"[]");
+    history
+}
 async fn transfer(
     network: &ae_protocol::NetworkProfile,
     a: &service::Handle,
@@ -168,6 +181,7 @@ pub(super) async fn run(
             .await
             .unwrap();
         let request = signing(&mut ac, Tag::Update).await;
+        let sent = signed.encode();
         let mut funding = funding_handle
             .submit_signature(SignTag::Create, signed, deadline())
             .unwrap();
@@ -209,12 +223,32 @@ pub(super) async fn run(
                 .await,
             Err(service::CommandError::Timeout)
         ));
+        assert!(dropped(&original).await.entries().is_empty());
         transfer(network, &original, &b.handle, &mut ac, &mut bc, request).await;
         funding.wait(deadline()).await.unwrap();
         assert!(matches!(
             rejection.wait(deadline()).await,
             Ok(service::Reply::Done)
         ));
+        // The two earlier casts replay in mailbox order after entering open.
+        // History returns the newest first, preserving the original payloads.
+        use ae_node::channels::client::HistoryValue;
+        let log = dropped(&original).await;
+        assert_eq!(log.entries().len(), 2);
+        assert_eq!(
+            log.entries()[0].entry.value.as_ref(),
+            &HistoryValue::SignatureError {
+                tag: Tag::Create,
+                code: 42,
+            }
+        );
+        assert_eq!(
+            log.entries()[1].entry.value.as_ref(),
+            &HistoryValue::Signature {
+                tag: Tag::Create,
+                transaction: sent.into(),
+            }
+        );
         update_service::finish(a, b, 2).await;
     }
     assert!(matches!(

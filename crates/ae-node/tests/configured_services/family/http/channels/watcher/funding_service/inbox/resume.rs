@@ -88,9 +88,9 @@ pub(super) async fn capacity(
         .unwrap();
     let request = signing(&mut ac, Tag::Update).await;
     let mut receipts = Vec::new();
-    for _ in 0..32 {
+    for code in 100..132 {
         let mut ticket = original
-            .reject_signature(Tag::Create, 42, deadline())
+            .reject_signature(Tag::Create, code, deadline())
             .unwrap();
         assert!(matches!(
             ticket.wait(Instant::now() + Duration::from_millis(2)).await,
@@ -126,6 +126,17 @@ pub(super) async fn capacity(
             ticket.wait(deadline()).await,
             Ok(service::Reply::Done)
         ))
+    }
+    let log = dropped(&original).await;
+    assert_eq!(log.entries().len(), 32);
+    for (logged, code) in log.entries().iter().zip((100..132).rev()) {
+        assert_eq!(
+            logged.entry.value.as_ref(),
+            &ae_node::channels::client::HistoryValue::SignatureError {
+                tag: Tag::Create,
+                code,
+            }
+        );
     }
     assert_eq!(original.status(), a.handle.status());
     update_service::finish(a, b, 2).await;
