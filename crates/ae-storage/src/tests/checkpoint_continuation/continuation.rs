@@ -208,7 +208,7 @@ pub(super) fn verify_boundary(db: &Database, floor: u64) {
 #[test]
 fn checked_mainnet_anchor_continues_every_original_block_through_key_4132() {
     let expected = checked_json(
-        include_str!("../../../tests/fixtures/mainnet_checkpoint_continuation.json"),
+        "tests/fixtures/mainnet_checkpoint_continuation.json",
         "c6832a7f19bdf14f40428582bb3201ae50c3ec0e12a5547747c87416739b18c4",
     );
     assert_eq!(expected["network"], "ae_mainnet");
@@ -235,7 +235,7 @@ fn checked_mainnet_anchor_continues_every_original_block_through_key_4132() {
             <= 10_000
     );
     let raw = checked_json(
-        include_str!("../../../../ae-state/tests/fixtures/mainnet_key4051_raw_trees.json"),
+        "../ae-state/tests/fixtures/mainnet_key4051_raw_trees.json",
         "901137c1b366828166f8c1fd1f0ea7e90a153111bca18e1c8057c7b2b24f56aa",
     );
     let mut accounts: BTreeMap<_, _> = pairs(&raw["trees"]["accounts"]).into_iter().collect();

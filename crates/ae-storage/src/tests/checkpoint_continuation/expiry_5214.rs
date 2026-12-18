@@ -225,7 +225,7 @@ fn verify_expiry(view: &repo::View<Snapshot<'_>>, row: &J, expected: &J) {
 #[test]
 fn checked_mainnet_4714_anchor_expires_closed_query_through_key_5214() {
     let expected = checked_json(
-        include_str!("../../../tests/fixtures/mainnet_checkpoint_5214.json"),
+        "tests/fixtures/mainnet_checkpoint_5214.json",
         "f5003bfee0d16ec0e3dc48546b1aa58a5b405acc7126e11441c1e1a81741fb2d",
     );
     assert_eq!(expected["network"], "ae_mainnet");
@@ -257,7 +257,7 @@ fn checked_mainnet_4714_anchor_expires_closed_query_through_key_5214() {
             <= 10_000
     );
     let raw = checked_json(
-        include_str!("../../../tests/fixtures/mainnet_checkpoint_4714_anchor.json"),
+        "tests/fixtures/mainnet_checkpoint_4714_anchor.json",
         "e7c33ffde6db88d103de0d4f116210e9bace52570fa8d9efcf0630762b6a5bc0",
     );
     let mut accounts: BTreeMap<_, _> = pairs(&raw["raw"]["trees"]["accounts"])

@@ -16,7 +16,7 @@ use std::sync::Arc;
 
 fn profile() -> J {
     checked_json(
-        include_str!("../../../tests/fixtures/mainnet_checkpoint_vm_profile.json"),
+        "tests/fixtures/mainnet_checkpoint_vm_profile.json",
         "b54014a993cbf205e18f94275594cea06e478a37bf24970e5230533628fd3214",
     )
 }

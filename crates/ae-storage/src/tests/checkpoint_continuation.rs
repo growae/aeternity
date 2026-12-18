@@ -43,12 +43,17 @@ fn hash(value: &J) -> Hash256 {
 fn number(value: &J) -> Unsigned {
     Unsigned::from_decimal(value.as_str().unwrap()).unwrap()
 }
-fn checked_json(raw: &str, digest: &str) -> J {
+// Read the pinned replay data on demand to keep it out of the test executable.
+fn checked_json(relative_path: &str, digest: &str) -> J {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(relative_path);
+    let raw = std::fs::read(&path).unwrap_or_else(|error| panic!("{}: {error}", path.display()));
     assert_eq!(
-        hex::encode(ae_crypto::blake2b_256(raw.as_bytes()).0),
-        digest
+        hex::encode(ae_crypto::blake2b_256(&raw).0),
+        digest,
+        "{}",
+        path.display()
     );
-    serde_json::from_str(raw).unwrap()
+    serde_json::from_slice(&raw).unwrap()
 }
 fn roots(row: &J) -> Roots {
     let values: [Option<Hash256>; 8] = row["roots"]

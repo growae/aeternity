@@ -2,6 +2,8 @@ use super::*;
 use ae_chain::publication::{Effect, Origin};
 use repo::rollback::{Failure, Target};
 
+const THROUGH_7150: usize = 807;
+
 // The native continuation records only the changed accounts. Check the
 // complete account tree after each step against the previous tree plus
 // those changes, including the delayed rewards on otherwise empty keys.
@@ -69,6 +71,10 @@ pub(super) fn check_accounts<'db>(
             assert_eq!((changes, touched.len()), (2554, 42));
             assert_eq!(accounts.len(), 1923);
         }
+        if i == THROUGH_7150 {
+            assert_eq!(Some(parent), view.canonical_key(7150).unwrap());
+            assert_eq!((changes, touched.len(), accounts.len()), (2680, 106, 1948));
+        }
         let id = hash(&row["hash"]);
         let header = view.require_header(id).unwrap();
         assert_eq!(header.common().previous_hash, parent.0);
@@ -94,8 +100,33 @@ pub(super) fn check_accounts<'db>(
         before = after;
         parent = id;
     }
-    assert_eq!((rows.len(), changes, touched.len()), (807, 2680, 106));
-    assert_eq!(accounts.len(), 1948);
+    if rows.len() == THROUGH_7150 {
+        assert_eq!((rows.len(), changes, touched.len()), (807, 2680, 106));
+        assert_eq!(accounts.len(), 1948);
+    } else {
+        assert_eq!((rows.len(), changes, touched.len()), (882, 2813, 136));
+        assert_eq!(accounts.len(), 1961);
+        let mut fees = Unsigned::from(0u64);
+        let mut rewards = Unsigned::from(0u64);
+        for key in rows[THROUGH_7150..].iter().filter(|r| r["kind"] == "key") {
+            fees = fees.add(&number(&key["fees"]));
+            for delta in key["accounts"].as_array().unwrap() {
+                let prior = if delta["before"].is_null() {
+                    Unsigned::from(0u64)
+                } else {
+                    number(&delta["before"]["balance"])
+                };
+                let current = number(&delta["after_state"]["balance"]);
+                rewards = rewards.add(&current.checked_sub(&prior).unwrap());
+            }
+        }
+        assert_eq!(fees, 84_304_328u64.into());
+        // Each key pays the reward due 180 generations earlier.
+        let issuance = Unsigned::from(470u64)
+            .mul_u64(1_000_000_000_000_000_000)
+            .mul_u64(32);
+        assert_eq!(rewards, issuance.add(&6_366_148u64.into()));
+    }
     // The same Roma owner creates three distinct contracts. Only the
     // second constructor follows another micro in its generation.
     check_creation(view, rows, 56, 7048, 1, 193, 0);
@@ -116,7 +147,7 @@ pub(super) fn check_accounts<'db>(
         assert_eq!(rows[i]["height"], height);
         assert_eq!(number(&rows[i]["fees"]), fees.into());
     }
-    for row in [&rows[788], &rows[789], &rows[790], rows.last().unwrap()] {
+    for row in [&rows[788], &rows[789], &rows[790], &rows[THROUGH_7150 - 1]] {
         check_call_state(view, rows, row);
     }
     receipts::check(view);
@@ -419,6 +450,61 @@ fn check_call_state(view: &repo::View<Snapshot<'_>>, rows: &[J], row: &J) {
     }
 }
 
+// At 7151 six accounts each send and receive 464 identical payments. Their
+// amounts cancel, leaving the fees and the per-sender nonce increments.
+fn check_spend_cycle(view: &repo::View<Snapshot<'_>>, rows: &[J], blocks: &[Block]) {
+    use ae_types::{AccountPublicKey, IdTag};
+
+    let mut counts = BTreeMap::<AccountPublicKey, (usize, usize)>::new();
+    for (index, block) in blocks[808..=815].iter().enumerate() {
+        let Block::Micro(micro) = block else { panic!() };
+        assert_eq!(micro.header.common.height, 7151);
+        assert_eq!(micro.transactions.len(), if index == 7 { 342 } else { 349 });
+        for (i, tx) in micro.transactions.iter().enumerate() {
+            let ae_tx::TransactionLeaf::Spend(payment) = tx.transaction().view().leaf() else {
+                panic!("expected spend")
+            };
+            if (index, i) == (7, 0) {
+                assert_eq!(payment.fee(), &17_000u64.into());
+                continue;
+            }
+            assert_eq!(payment.recipient().tag, IdTag::Account);
+            assert_eq!(payment.amount(), &20_000u64.into());
+            assert_eq!(payment.fee(), &30_000u64.into());
+            counts.entry(payment.sender()).or_default().0 += 1;
+            let recipient = AccountPublicKey(payment.recipient().value);
+            counts.entry(recipient).or_default().1 += 1;
+        }
+    }
+    assert_eq!(counts.len(), 6);
+    let accounts = |i: usize| {
+        view.trees(hash(&rows[i]["hash"]), Default::default())
+            .unwrap()
+            .accounts
+    };
+    let before = accounts(807);
+    let after = accounts(815);
+    for (key, payments) in counts {
+        assert_eq!(payments, (464, 464));
+        let start = before.lookup(key).unwrap().unwrap();
+        let end = after.lookup(key).unwrap().unwrap();
+        assert_eq!(start.nonce().add(&464u64.into()), *end.nonce());
+        assert_eq!(end.balance().add(&13_920_000u64.into()), *start.balance());
+    }
+    for (i, fees) in [
+        (814, 73_290_000u64),
+        (815, 83_537_000),
+        (816, 83_557_000),
+        (817, 83_557_000),
+        (818, 20_000),
+        (819, 57_000),
+        (840, 477_000),
+        (841, 477_000),
+    ] {
+        assert_eq!(number(&rows[i]["fees"]), fees.into());
+    }
+}
+
 pub(super) fn rollback_and_reapply(
     mut db: Database,
     directory: &Temp,
@@ -428,6 +514,60 @@ pub(super) fn rollback_and_reapply(
     // Only the expected fixture is shared. Each database view still
     // decodes and compares the blocks and transactions it reads.
     let blocks: Vec<_> = rows.iter().map(block).collect();
+    check_spend_cycle(&db.view().unwrap(), rows, &blocks);
+    // The second micro at 7152 includes two spends. Its generation has 23
+    // micros containing 24 spends, and another 11 spends follow it.
+    let key = hash(&rows[817]["hash"]);
+    let micro = hash(&rows[819]["hash"]);
+    let Block::Micro(selected) = &blocks[819] else {
+        panic!()
+    };
+    assert_eq!(selected.header.common.height, 7152);
+    assert_eq!(selected.header.common.previous_key_hash, key.0);
+    assert_eq!(selected.transactions.len(), 2);
+    for (target, expected) in [
+        (Target::Micro(micro), (820, 0, 32)),
+        (Target::Height(7152), (818, 23, 11)),
+        (Target::Key(key), (818, 0, 35)),
+    ] {
+        let (rolled, change) = rollback(
+            db, directory, &identity, rows, &blocks, target, expected, 35,
+        );
+        db = reapply(rolled, directory, &identity, rows, &blocks, &change);
+    }
+    // Restore the precise 7150 tip for the historical boundary checks. In
+    // particular, the 7147 micro target keeps seven blocks and detaches three.
+    let (db, extension) = rollback(
+        db,
+        directory,
+        &identity,
+        rows,
+        &blocks,
+        Target::Height(7150),
+        (THROUGH_7150, 0, 2821),
+        2821,
+    );
+    let db = earlier_cases(
+        db,
+        directory,
+        &identity,
+        &rows[..THROUGH_7150],
+        &blocks[..THROUGH_7150],
+    );
+    assert_eq!(
+        db.view().unwrap().status().revision,
+        extension.revision + 36 + 12_350
+    );
+    reapply(db, directory, &identity, rows, &blocks, &extension);
+}
+
+fn earlier_cases(
+    mut db: Database,
+    directory: &Temp,
+    identity: &Identity,
+    rows: &[J],
+    blocks: &[Block],
+) -> Database {
     // Cross ten spend generations, the second create and a later call.
     // Key and micro hash targets scan the entire target height. Height
     // targets keep those micros on disk but detach them from the chain.
@@ -489,21 +629,23 @@ pub(super) fn rollback_and_reapply(
             ),
             (Target::Key(key), (key_index + 1, 0, key_discard)),
         ] {
-            db = round_trip(
+            let (rolled, change) = rollback(
                 db,
                 directory,
-                &identity,
+                identity,
                 rows,
-                &blocks,
+                blocks,
                 target,
                 expected,
                 key_discard,
             );
+            db = reapply(rolled, directory, identity, rows, blocks, &change);
         }
     }
+    db
 }
 
-fn round_trip(
+fn rollback(
     db: Database,
     directory: &Temp,
     identity: &Identity,
@@ -512,7 +654,7 @@ fn round_trip(
     target: Target,
     (canonical, retained, discarded): (usize, usize, usize),
     transaction_budget: usize,
-) -> Database {
+) -> (Database, repo::Change) {
     assert_eq!(rows.len(), blocks.len());
     let (kept_blocks, suffix_blocks) = blocks.split_at(canonical);
     let (off_chain_blocks, removed_blocks) = suffix_blocks.split_at(retained);
@@ -635,7 +777,8 @@ fn round_trip(
         for (row, expected) in keep.iter().zip(kept_blocks) {
             check_stored(&view, row, expected);
         }
-        for h in key["height"].as_u64().unwrap() + 1..=7150 {
+        let tip_height = rows.last().unwrap()["height"].as_u64().unwrap();
+        for h in key["height"].as_u64().unwrap() + 1..=tip_height {
             assert_eq!(view.canonical_key(h).unwrap(), None);
         }
         if key["height"] == 7125 {
@@ -704,6 +847,24 @@ fn round_trip(
         }
     }
     continuation::verify_history(&db, 0);
+    (db, change.clone())
+}
+
+fn reapply(
+    db: Database,
+    directory: &Temp,
+    identity: &Identity,
+    rows: &[J],
+    blocks: &[Block],
+    change: &repo::Change,
+) -> Database {
+    let rolled = db.view().unwrap().status();
+    assert_eq!(rolled.tip, Some(change.new_tip));
+    let canonical = rows.len() - change.detached.len();
+    let first_removed = rows.len() - change.removed.len();
+    let off_chain = &rows[canonical..first_removed];
+    let removed = &rows[first_removed..];
+    let removed_blocks = &blocks[first_removed..];
     execution::configured(|config| {
         let rules = execution::rules();
         let mut expected = off_chain
@@ -738,10 +899,10 @@ fn round_trip(
         view.status().revision,
         rolled.revision + removed.len() as u64
     );
-    assert_eq!(view.status().tip, original.tip);
-    assert_eq!(view.event(rolled.revision).unwrap().as_ref(), Some(change));
+    assert_eq!(view.status().tip, change.old_tip);
+    assert_eq!(view.event(change.revision).unwrap().as_ref(), Some(change));
     assert_eq!(db.events().info().status, view.status());
-    assert_eq!(view.chain_ends(2).unwrap(), [original.tip.unwrap()]);
+    assert_eq!(view.chain_ends(2).unwrap(), [change.old_tip.unwrap()]);
     view.verify_tip().unwrap();
     continuation::verify_history(&db, 0);
     let checked = rows

@@ -38,15 +38,15 @@ struct Original {
 
 fn prefix() -> BTreeMap<Hash256, Original> {
     let rewards = checked_json(
-        include_str!("../../../tests/fixtures/erlang_mainnet_rewards.json"),
+        "tests/fixtures/erlang_mainnet_rewards.json",
         "96819f7daa555628d5b5119ce4559ce9b1777cf8e4921dd62520fbe7a826740d",
     );
     let names = checked_json(
-        include_str!("../../../tests/fixtures/erlang_mainnet_naming.json"),
+        "tests/fixtures/erlang_mainnet_naming.json",
         "09653cd839303f2aecda14154ca1409913930de8671ca4badfa5e31744f1370c",
     );
     let channels = checked_json(
-        include_str!("../../../tests/fixtures/erlang_mainnet_channel_prefix.json"),
+        "tests/fixtures/erlang_mainnet_channel_prefix.json",
         "37928167e01b86e64424b31e1568f90c4debefc69704664abaa03ac59f165b2f",
     );
     let mut result = BTreeMap::new();
@@ -198,11 +198,11 @@ fn anchor_nodes(raw: &J, expected: &Roots, counts: [usize; 8]) -> BTreeMap<Hash2
 impl Checked {
     pub(super) fn fixture() -> Self {
         let context = checked_json(
-            include_str!("../../../tests/fixtures/mainnet_checkpoint_context.json"),
+            "tests/fixtures/mainnet_checkpoint_context.json",
             "7091fa2d6c35c8b272d4335cb0239a8f7c64a9fb146ee6347a0585a1b49ce0d5",
         );
         let raw = checked_json(
-            include_str!("../../../../ae-state/tests/fixtures/mainnet_key4051_raw_trees.json"),
+            "../ae-state/tests/fixtures/mainnet_key4051_raw_trees.json",
             "901137c1b366828166f8c1fd1f0ea7e90a153111bca18e1c8057c7b2b24f56aa",
         );
         let original = prefix();
@@ -569,7 +569,7 @@ impl Checked {
 impl Checked {
     pub(super) fn fixture_4132() -> Self {
         let captured = checked_json(
-            include_str!("../../../tests/fixtures/mainnet_checkpoint_4132.json"),
+            "tests/fixtures/mainnet_checkpoint_4132.json",
             "490c4c1fa84043861cfd8b14d1ea0a55d8a387db91d5e42940fa5f17c0563918",
         );
         assert_eq!(
@@ -591,7 +591,7 @@ impl Checked {
         // continuation. It is not a general checkpoint-authentication scheme,
         // and does not parse or execute the whole genesis prefix again.
         let prior = checked_json(
-            include_str!("../../../tests/fixtures/mainnet_checkpoint_continuation.json"),
+            "tests/fixtures/mainnet_checkpoint_continuation.json",
             "c6832a7f19bdf14f40428582bb3201ae50c3ec0e12a5547747c87416739b18c4",
         );
         assert_eq!(prior["source_commit"], captured["source_commit"]);
@@ -894,42 +894,42 @@ impl Checked {
         };
         let captured = if height == 6998 {
             checked_json(
-                include_str!("../../../tests/fixtures/mainnet_checkpoint_6998_anchor.json"),
+                "tests/fixtures/mainnet_checkpoint_6998_anchor.json",
                 "a803e286b44c792b00534ace95e08e730296fe3fd37a847a120c86252799daf7",
             )
         } else if height == 6614 {
             checked_json(
-                include_str!("../../../tests/fixtures/mainnet_checkpoint_6614_anchor.json"),
+                "tests/fixtures/mainnet_checkpoint_6614_anchor.json",
                 "177ac6df0c8a1cd4912c9fc0875dd6e18e01c47970bc8f08d2a494bc7719aa6d",
             )
         } else if height == 6114 {
             checked_json(
-                include_str!("../../../tests/fixtures/mainnet_checkpoint_6114_anchor.json"),
+                "tests/fixtures/mainnet_checkpoint_6114_anchor.json",
                 "8d41f8e0fef1458eacee33d9cfcbb8706c321995e3bce868e64b276f9e67a879",
             )
         } else if height == 5714 {
             checked_json(
-                include_str!("../../../tests/fixtures/mainnet_checkpoint_5714_anchor.json"),
+                "tests/fixtures/mainnet_checkpoint_5714_anchor.json",
                 "da4c040b1a5736f0c6e0e4e6e21d290253d22091f74bcb8e670fb398996f4136",
             )
         } else if height == 5214 {
             checked_json(
-                include_str!("../../../tests/fixtures/mainnet_checkpoint_5214_anchor.json"),
+                "tests/fixtures/mainnet_checkpoint_5214_anchor.json",
                 "6e4bc579d444ff7d5ed01182bcdddc8649548e38a6f99791a6ad2f448e2a60d2",
             )
         } else if height == 4714 {
             checked_json(
-                include_str!("../../../tests/fixtures/mainnet_checkpoint_4714_anchor.json"),
+                "tests/fixtures/mainnet_checkpoint_4714_anchor.json",
                 "e7c33ffde6db88d103de0d4f116210e9bace52570fa8d9efcf0630762b6a5bc0",
             )
         } else if height == 4214 {
             checked_json(
-                include_str!("../../../tests/fixtures/mainnet_checkpoint_4214.json"),
+                "tests/fixtures/mainnet_checkpoint_4214.json",
                 "eac8575ae5493401a5e66466766efb79e9724c189302bafe380e5244467215d0",
             )
         } else {
             checked_json(
-                include_str!("../../../tests/fixtures/mainnet_checkpoint_4188.json"),
+                "tests/fixtures/mainnet_checkpoint_4188.json",
                 "1e867456902aa9b159c7235b01856313ad9bd75730b3bc25de6f5855cfced4b8",
             )
         };
@@ -967,7 +967,7 @@ impl Checked {
             let (mut prior, expected_snapshots) = if height == 6998 {
                 (
                     checked_json(
-                        include_str!("../../../tests/fixtures/mainnet_checkpoint_6998.json"),
+                        "tests/fixtures/mainnet_checkpoint_6998.json",
                         "a105c46367922c95cb0963b18c92a8fe98b244f1a27ee49962a59e6a5efde206",
                     ),
                     3,
@@ -975,7 +975,7 @@ impl Checked {
             } else if height == 6614 {
                 (
                     checked_json(
-                        include_str!("../../../tests/fixtures/mainnet_checkpoint_6614.json"),
+                        "tests/fixtures/mainnet_checkpoint_6614.json",
                         "bc1570bb7962be8706cbdcdbc8d393af6ca8f058f5300e131f25f873d6bbce08",
                     ),
                     21,
@@ -983,7 +983,7 @@ impl Checked {
             } else if height == 6114 {
                 (
                     checked_json(
-                        include_str!("../../../tests/fixtures/mainnet_checkpoint_6114.json"),
+                        "tests/fixtures/mainnet_checkpoint_6114.json",
                         "a8b2ff3d8048348e436414837ad0fd73dd2f45690de74e5c46dd4d4ec8339bb7",
                     ),
                     10,
@@ -991,7 +991,7 @@ impl Checked {
             } else if height == 5714 {
                 (
                     checked_json(
-                        include_str!("../../../tests/fixtures/mainnet_checkpoint_5714.json"),
+                        "tests/fixtures/mainnet_checkpoint_5714.json",
                         "b5cbe2128d18d14adb45d8f094eb7052f0d75abd73f3c71d81f6a41e3c72b2cd",
                     ),
                     5,
@@ -999,7 +999,7 @@ impl Checked {
             } else if height == 5214 {
                 (
                     checked_json(
-                        include_str!("../../../tests/fixtures/mainnet_checkpoint_5214.json"),
+                        "tests/fixtures/mainnet_checkpoint_5214.json",
                         "f5003bfee0d16ec0e3dc48546b1aa58a5b405acc7126e11441c1e1a81741fb2d",
                     ),
                     4,
@@ -1007,7 +1007,7 @@ impl Checked {
             } else {
                 (
                     checked_json(
-                        include_str!("../../../tests/fixtures/mainnet_checkpoint_4714.json"),
+                        "tests/fixtures/mainnet_checkpoint_4714.json",
                         "4ac85a5af68c932373188153da69acbe1064ea39cc002f1337fd56eb520e7795",
                     ),
                     15,
@@ -1027,7 +1027,7 @@ impl Checked {
             prior
         } else {
             checked_json(
-                include_str!("../../../tests/fixtures/mainnet_checkpoint_aevm.json"),
+                "tests/fixtures/mainnet_checkpoint_aevm.json",
                 "55c063c196b90986a4411806e26e71dc5da657eb86a3a3e1b934c58fcbe1a14c",
             )
         };
@@ -1035,7 +1035,7 @@ impl Checked {
         assert_eq!(prior["network"], context["network"]);
         let oracle_prior = (height == 4214).then(|| {
             checked_json(
-                include_str!("../../../tests/fixtures/mainnet_checkpoint_oracles.json"),
+                "tests/fixtures/mainnet_checkpoint_oracles.json",
                 "4043855e056a8149d086180f5d6c959ee781f75764fea3900660b2c5ff2b97f6",
             )
         });

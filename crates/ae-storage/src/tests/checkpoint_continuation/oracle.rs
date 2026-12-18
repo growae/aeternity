@@ -164,7 +164,7 @@ fn verify_special(view: &repo::View<Snapshot<'_>>, row: &J, target: &J, observed
 #[test]
 fn checked_mainnet_4188_anchor_executes_query_response_through_key_4214() {
     let expected = checked_json(
-        include_str!("../../../tests/fixtures/mainnet_checkpoint_oracles.json"),
+        "tests/fixtures/mainnet_checkpoint_oracles.json",
         "4043855e056a8149d086180f5d6c959ee781f75764fea3900660b2c5ff2b97f6",
     );
     assert_eq!(expected["network"], "ae_mainnet");
@@ -195,7 +195,7 @@ fn checked_mainnet_4188_anchor_executes_query_response_through_key_4214() {
             <= 10_000
     );
     let raw = checked_json(
-        include_str!("../../../tests/fixtures/mainnet_checkpoint_4188.json"),
+        "tests/fixtures/mainnet_checkpoint_4188.json",
         "1e867456902aa9b159c7235b01856313ad9bd75730b3bc25de6f5855cfced4b8",
     );
     let mut accounts: BTreeMap<_, _> = pairs(&raw["raw"]["trees"]["accounts"])

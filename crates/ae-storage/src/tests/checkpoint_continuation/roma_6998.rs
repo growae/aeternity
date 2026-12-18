@@ -74,7 +74,7 @@ fn verify_pruning(view: &repo::View<Snapshot<'_>>, row: &J) {
 #[test]
 fn checked_mainnet_6614_anchor_preserves_fees_through_key_6998() {
     let expected = checked_json(
-        include_str!("../../../tests/fixtures/mainnet_checkpoint_6998.json"),
+        "tests/fixtures/mainnet_checkpoint_6998.json",
         "a105c46367922c95cb0963b18c92a8fe98b244f1a27ee49962a59e6a5efde206",
     );
     assert_eq!(expected["network"], "ae_mainnet");
@@ -105,7 +105,7 @@ fn checked_mainnet_6614_anchor_preserves_fees_through_key_6998() {
     assert!(978 + rows.len() <= 5500);
     assert_eq!(expected["counts"]["continuation_transactions"], 1883);
     let raw = checked_json(
-        include_str!("../../../tests/fixtures/mainnet_checkpoint_6614_anchor.json"),
+        "tests/fixtures/mainnet_checkpoint_6614_anchor.json",
         "177ac6df0c8a1cd4912c9fc0875dd6e18e01c47970bc8f08d2a494bc7719aa6d",
     );
     let mut accounts: BTreeMap<_, _> = pairs(&raw["raw"]["trees"]["accounts"])

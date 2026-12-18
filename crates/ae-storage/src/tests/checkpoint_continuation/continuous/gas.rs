@@ -71,8 +71,8 @@ fn roma_recent_gas_uses_real_headers_transactions_and_inclusive_http_windows() {
     let mut keys = HashMap::new();
     let mut previous = None;
     // Two contiguous fixtures spanning the 60-minute window at either tip.
-    for &(raw, digest) in &SEGMENTS[22..=23] {
-        let data = checked_json(raw, digest);
+    for &(path, digest) in &SEGMENTS[22..=23] {
+        let data = checked_json(path, digest);
         for row in data["rows"].as_array().unwrap() {
             let candidate = block(row);
             let hash = hash(&row["hash"]);

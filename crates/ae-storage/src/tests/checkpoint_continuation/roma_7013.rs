@@ -206,7 +206,7 @@ fn verify_contract_events(
 #[test]
 fn checked_mainnet_6998_anchor_executes_aevm_create_and_call_through_key_7013() {
     let expected = checked_json(
-        include_str!("../../../tests/fixtures/mainnet_checkpoint_7013.json"),
+        "tests/fixtures/mainnet_checkpoint_7013.json",
         "29298920cd393919dc936552ff03f4d4573f3609c8974ebcbe9157b77b14f822",
     );
     assert_eq!(expected["network"], "ae_mainnet");
@@ -246,7 +246,7 @@ fn checked_mainnet_6998_anchor_executes_aevm_create_and_call_through_key_7013() 
     assert_eq!(target["micro_index"], 4);
     assert_eq!(target["transaction_index"], 0);
     let raw = checked_json(
-        include_str!("../../../tests/fixtures/mainnet_checkpoint_6998_anchor.json"),
+        "tests/fixtures/mainnet_checkpoint_6998_anchor.json",
         "a803e286b44c792b00534ace95e08e730296fe3fd37a847a120c86252799daf7",
     );
     let mut accounts: BTreeMap<_, _> = pairs(&raw["raw"]["trees"]["accounts"])
