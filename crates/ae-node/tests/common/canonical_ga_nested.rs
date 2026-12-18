@@ -369,28 +369,32 @@ pub(super) fn ga_info(reply: Reply) -> J {
     };
     ae_node::http::transaction::calls::ga(&call, &inner, Default::default()).unwrap()
 }
-async fn transaction_lookup(handle: &node::Handle, step: &J) {
+pub(super) fn signed_lookup(reply: Reply) -> J {
     use ae_node::http::transaction::{self, Location as ClientLocation};
+    let Reply::Transaction {
+        transaction,
+        header: Some(header),
+    } = reply
+    else {
+        panic!("included GA transaction: {reply:?}")
+    };
+    let location = ClientLocation::Mined {
+        height: header.common().height,
+        block: header.hash().unwrap(),
+    };
+    let body = transaction::signed(&transaction, location, Default::default()).unwrap();
+    json!({"status": 200, "body": body})
+}
+async fn transaction_lookup(handle: &node::Handle, step: &J) {
     let ticket = handle
         .importer()
         .unwrap()
         .transaction_query(8 << 20)
         .unwrap()
-        .submit(Request::Hash(hash(&step["transaction_hash"])), |reply| {
-            let Reply::Transaction {
-                transaction,
-                header: Some(header),
-            } = reply
-            else {
-                panic!("included GA transaction: {reply:?}")
-            };
-            let location = ClientLocation::Mined {
-                height: header.common().height,
-                block: header.hash().unwrap(),
-            };
-            let body = transaction::signed(&transaction, location, Default::default()).unwrap();
-            json!({"status": 200, "body": body})
-        })
+        .submit(
+            Request::Hash(hash(&step["transaction_hash"])),
+            signed_lookup,
+        )
         .unwrap();
     assert_eq!(within(ticket.wait()).await.unwrap(), step["lookup"]);
     if let Some(info) = step.get("info") {
@@ -415,7 +419,6 @@ pub(super) async fn replay(lab: &Lab, specification: &Specification, fixture: &J
     )
     .await;
 }
-// Both GA continuations share the same seed and reward schedule.
 pub(super) async fn replay_tail(
     lab: &Lab,
     specification: &Specification,
@@ -425,8 +428,20 @@ pub(super) async fn replay_tail(
     observe: fn(&ae_storage::Database, &J),
 ) {
     let rows = data["blocks"].as_array().unwrap();
-    let stages = data["stages"].as_array().unwrap();
     let steps = data["steps"].as_array().unwrap();
+    // Reopen at the three reward boundaries, or at every key and micro
+    // in the short continuation after those payouts.
+    let (prior, stages, reopen_keys) = match data["closing_height"].as_u64() {
+        Some(568) => (
+            &fixture["blocks"],
+            data["stages"].as_array().unwrap(),
+            [563, 565, 567],
+        ),
+        Some(571) => (&fixture["ga_create"]["blocks"], steps, [569, 570, 571]),
+        other => panic!("unexpected GA continuation end {other:?}"),
+    };
+    let prior = prior.as_array().unwrap();
+    assert_eq!(rows[0]["previous"], prior.last().unwrap()["hash"]);
     assert_eq!(rows.len(), block_count);
     assert_eq!(stages.len(), stage_count);
     assert_eq!(steps.len(), step_count);
@@ -434,7 +449,7 @@ pub(super) async fn replay_tail(
         .iter()
         .map(|step| rows.iter().position(|r| r["hash"] == step["hash"]).unwrap())
         .collect();
-    for height in [563, 565, 567] {
+    for height in reopen_keys {
         ends.push(
             rows.iter()
                 .position(|r| r["kind"] == "key" && r["height"] == height)
@@ -449,7 +464,8 @@ pub(super) async fn replay_tail(
     let mut status = None;
     let mut checked = 0;
     let mut transactions_checked = 0;
-    let create = fixture.get("ga_create").is_some();
+    // The named-call captures cover transaction helpers without a listener.
+    let check_http = fixture.get("ga_create").is_some() && fixture.get("ga_named").is_none();
     let mut lookups = 0;
     let mut old_events: Option<(ae_storage::events::Reader, ae_storage::events::Cursor)> = None;
     for end in ends {
@@ -468,12 +484,7 @@ pub(super) async fn replay_tail(
         }
         assert_eq!(db.events().info().records, 0);
         db.view().unwrap().verify_tip().unwrap();
-        for row in fixture["blocks"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .chain(rows[..start].iter())
-        {
+        for row in prior.iter().chain(rows[..start].iter()) {
             verify(&db, row);
         }
         for (revision, change) in &changes {
@@ -492,7 +503,8 @@ pub(super) async fn replay_tail(
             ready(&mut handle).await;
             assert!(handle.connections().is_none());
             let revisit = end + 1 == rows.len();
-            if create && (revisit || steps.iter().any(|step| step["hash"] == rows[end]["hash"])) {
+            if check_http && (revisit || steps.iter().any(|step| step["hash"] == rows[end]["hash"]))
+            {
                 http = Some(
                     within(running.listen_http(ae_node::http::Config {
                         listen: ([127, 0, 0, 1], 0).into(),
@@ -563,7 +575,7 @@ pub(super) async fn replay_tail(
                 }
                 for step in steps.iter().filter(|s| s["hash"] == row["hash"]) {
                     transaction_lookup(&handle, step).await;
-                    if create {
+                    if check_http {
                         ga_create::transaction_info(http.as_ref().unwrap(), step).await;
                         lookups += 1;
                     }
@@ -571,7 +583,7 @@ pub(super) async fn replay_tail(
                 }
             }
             assert!(db.pool_view().unwrap().members(4).unwrap().is_empty());
-            if create && revisit {
+            if check_http && revisit {
                 for step in steps {
                     ga_create::transaction_info(http.as_ref().unwrap(), step).await;
                     lookups += 1;
@@ -624,17 +636,12 @@ pub(super) async fn replay_tail(
     }
     assert_eq!(checked, stage_count);
     assert_eq!(transactions_checked, step_count);
-    assert_eq!(lookups, if create { 2 * step_count } else { 0 });
+    assert_eq!(lookups, if check_http { 2 * step_count } else { 0 });
     assert_eq!(changes.len(), block_count);
     let (opened, _) = prepared(lab, Protocol::Ceres, specification);
     let db = opened.configured().chain().database();
     assert_eq!(db.view().unwrap().status(), status.unwrap());
-    for row in fixture["blocks"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .chain(rows.iter())
-    {
+    for row in prior.iter().chain(rows) {
         verify(db, row);
     }
     for (revision, change) in changes {

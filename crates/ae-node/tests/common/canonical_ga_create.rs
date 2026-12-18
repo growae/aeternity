@@ -41,6 +41,8 @@ pub(super) fn fixture(fixtures: [(&str, &str); 3]) -> J {
 
 #[path = "canonical_ga_limits.rs"]
 mod limits;
+#[path = "canonical_ga_named.rs"]
+mod named;
 #[path = "canonical_ga_rosetta.rs"]
 mod rosetta;
 
@@ -60,6 +62,17 @@ pub(super) async fn replay(lab: &Lab, specification: &Specification, fixture: &J
         observations,
     )
     .await;
+    if let Some(data) = fixture.get("ga_named") {
+        ga_nested::replay_tail(
+            lab,
+            specification,
+            fixture,
+            data,
+            [9, 6, 6],
+            named::observations,
+        )
+        .await;
+    }
     if fixture.get("ga_limits").is_some() {
         limits::verify_reopened(lab, specification, fixture);
     }
