@@ -3,6 +3,7 @@ use ae_chain::publication::{Effect, Origin};
 use repo::rollback::{Failure, Target};
 
 const THROUGH_7150: usize = 807;
+const THROUGH_7182: usize = 882;
 
 // The native continuation records only the changed accounts. Check the
 // complete account tree after each step against the previous tree plus
@@ -75,6 +76,10 @@ pub(super) fn check_accounts<'db>(
             assert_eq!(Some(parent), view.canonical_key(7150).unwrap());
             assert_eq!((changes, touched.len(), accounts.len()), (2680, 106, 1948));
         }
+        if i == THROUGH_7182 {
+            assert_eq!(Some(parent), view.canonical_key(7182).unwrap());
+            assert_eq!((changes, touched.len(), accounts.len()), (2813, 136, 1961));
+        }
         let id = hash(&row["hash"]);
         let header = view.require_header(id).unwrap();
         assert_eq!(header.common().previous_hash, parent.0);
@@ -103,29 +108,22 @@ pub(super) fn check_accounts<'db>(
     if rows.len() == THROUGH_7150 {
         assert_eq!((rows.len(), changes, touched.len()), (807, 2680, 106));
         assert_eq!(accounts.len(), 1948);
-    } else {
+    } else if rows.len() == THROUGH_7182 {
         assert_eq!((rows.len(), changes, touched.len()), (882, 2813, 136));
         assert_eq!(accounts.len(), 1961);
-        let mut fees = Unsigned::from(0u64);
-        let mut rewards = Unsigned::from(0u64);
-        for key in rows[THROUGH_7150..].iter().filter(|r| r["kind"] == "key") {
-            fees = fees.add(&number(&key["fees"]));
-            for delta in key["accounts"].as_array().unwrap() {
-                let prior = if delta["before"].is_null() {
-                    Unsigned::from(0u64)
-                } else {
-                    number(&delta["before"]["balance"])
-                };
-                let current = number(&delta["after_state"]["balance"]);
-                rewards = rewards.add(&current.checked_sub(&prior).unwrap());
-            }
-        }
-        assert_eq!(fees, 84_304_328u64.into());
-        // Each key pays the reward due 180 generations earlier.
-        let issuance = Unsigned::from(470u64)
-            .mul_u64(1_000_000_000_000_000_000)
-            .mul_u64(32);
-        assert_eq!(rewards, issuance.add(&6_366_148u64.into()));
+    } else {
+        assert_eq!((rows.len(), changes, touched.len()), (919, 2858, 140));
+        assert_eq!(accounts.len(), 1962);
+        check_rewards(view, &rows[THROUGH_7182..], 87_610, 3_000_177_197_745);
+        check_preclaim_expiry(view);
+    }
+    if rows.len() >= THROUGH_7182 {
+        check_rewards(
+            view,
+            &rows[THROUGH_7150..THROUGH_7182],
+            84_304_328,
+            6_366_148,
+        );
     }
     // The same Roma owner creates three distinct contracts. Only the
     // second constructor follows another micro in its generation.
@@ -151,6 +149,74 @@ pub(super) fn check_accounts<'db>(
         check_call_state(view, rows, row);
     }
     receipts::check(view);
+}
+
+// Each window covers 32 keys at 470 AE per key. Current generation fees
+// and fees paid out from 180 generations ago follow separate ledgers.
+fn check_rewards(view: &repo::View<Snapshot<'_>>, rows: &[J], charged: u64, delayed: u64) {
+    let coinbase = Unsigned::from(470u64).mul_u64(1_000_000_000_000_000_000);
+    let mut fees = Unsigned::from(0u64);
+    let mut rewards = Unsigned::from(0u64);
+    for key in rows.iter().filter(|r| r["kind"] == "key") {
+        fees = fees.add(&number(&key["fees"]));
+        let mut credit = Unsigned::from(0u64);
+        for delta in key["accounts"].as_array().unwrap() {
+            let prior = if delta["before"].is_null() {
+                Unsigned::from(0u64)
+            } else {
+                number(&delta["before"]["balance"])
+            };
+            let current = number(&delta["after_state"]["balance"]);
+            credit = credit.add(&current.checked_sub(&prior).unwrap());
+        }
+        let height = key["height"].as_u64().unwrap();
+        let due = view.canonical_key(height - 180).unwrap().unwrap();
+        let settled = view.require_record(due).unwrap().fees;
+        if height == 7193 {
+            // The last micro at 7012 carries the fees. Key 7013 adds
+            // 193 gas for the constructor and 192 for the subsequent call.
+            let previous = Hash256(view.require_header(due).unwrap().common().previous_hash);
+            let carried = view.require_record(previous).unwrap().fees;
+            assert_eq!(carried, 63_831_360u64.into());
+            assert_eq!(settled, carried.add(&385u64.into()));
+        }
+        assert_eq!(credit, coinbase.add(&settled), "reward at {height}");
+        rewards = rewards.add(&credit);
+    }
+    assert_eq!(fees, charged.into());
+    assert_eq!(rewards, coinbase.mul_u64(32).add(&delayed.into()));
+}
+
+// The 6898 preclaim is the only naming change between these two pairs
+// of keys. Expiration returns both roots to previously visited values.
+fn check_preclaim_expiry(view: &repo::View<Snapshot<'_>>) {
+    let id: [u8; 32] =
+        hex::decode("cf55dc15dca553556e053f1494e503b4e7b5d51be102256a1341c16a14a9a3cd")
+            .unwrap()
+            .try_into()
+            .unwrap();
+    let names = |height| {
+        let key = view.canonical_key(height).unwrap().unwrap();
+        view.trees(key, Default::default()).unwrap().names
+    };
+    let before = names(7198);
+    let after = names(7199);
+    let entry = before.commitment(id).unwrap().unwrap();
+    assert_eq!(entry.created, 6898u64.into());
+    assert_eq!(entry.expires_by, 7198u64.into());
+    assert!(after.commitment(id).unwrap().is_none());
+    assert_ne!(before.tree().root_hash(), after.tree().root_hash());
+    assert_ne!(before.cache().root_hash(), after.cache().root_hash());
+    for (current, original, records, expiries) in [(&before, 6899, 10, 19), (&after, 6898, 9, 18)] {
+        let historical = names(original);
+        assert_eq!(current.tree().root_hash(), historical.tree().root_hash());
+        assert_eq!(current.cache().root_hash(), historical.cache().root_hash());
+        let objects = continuation::entries(current.tree());
+        let cache = continuation::entries(current.cache());
+        assert_eq!((objects.len(), cache.len()), (records, expiries));
+        assert_eq!(objects, continuation::entries(historical.tree()));
+        assert_eq!(cache, continuation::entries(historical.cache()));
+    }
 }
 
 // The init call is only present before the next key prunes calls.
@@ -505,16 +571,141 @@ fn check_spend_cycle(view: &repo::View<Snapshot<'_>>, rows: &[J], blocks: &[Bloc
     }
 }
 
-pub(super) fn rollback_and_reapply(
-    mut db: Database,
-    directory: &Temp,
-    identity: Identity,
-    rows: &[J],
-) {
+fn check_transfers(view: &repo::View<Snapshot<'_>>, rows: &[J], blocks: &[Block]) {
+    use ae_types::{AccountPublicKey, IdTag};
+
+    let mut directions = Vec::new();
+    for (i, height, nonce, amount, fee, ttl, accumulated) in [
+        (
+            882usize,
+            7182u64,
+            1u64,
+            "10000000000000000000",
+            17_000u64,
+            9_007_199_254_740_991u64,
+            17_000u64,
+        ),
+        (887, 7186, 5, "13370000000000000", 17_870, 10_000, 17_870),
+        (
+            891,
+            7189,
+            3,
+            "6039700000000000000000",
+            17_870,
+            10_000,
+            17_870,
+        ),
+        (892, 7189, 1, "18000", 17_000, 9_007_199_254_740_991, 34_870),
+        (905, 7201, 4, "12120000000000000", 17_870, 10_000, 17_870),
+    ] {
+        let Block::Micro(micro) = &blocks[i] else {
+            panic!()
+        };
+        assert_eq!(micro.header.common.height, height);
+        let [tx] = micro.transactions.as_slice() else {
+            panic!()
+        };
+        let ae_tx::TransactionLeaf::Spend(payment) = tx.transaction().view().leaf() else {
+            panic!("expected spend")
+        };
+        assert_eq!(payment.recipient().tag, IdTag::Account);
+        assert_eq!(payment.nonce(), &nonce.into());
+        assert_eq!(payment.amount(), &Unsigned::from_decimal(amount).unwrap());
+        assert_eq!(payment.fee(), &fee.into());
+        assert_eq!(payment.ttl(), &ttl.into());
+        assert!(payment.payload().is_empty());
+        assert_eq!(number(&rows[i]["fees"]), accumulated.into());
+        if height == 7186 || height == 7201 {
+            directions.push((
+                payment.sender(),
+                AccountPublicKey(payment.recipient().value),
+            ));
+        }
+    }
+    // The two participants reverse roles fifteen heights later. Both
+    // advance their nonce once and pay 17,870 on their own transfer.
+    let (a, b) = directions[0];
+    assert_ne!(a, b);
+    assert_eq!(directions[1], (b, a));
+    let before = view
+        .trees(hash(&rows[886]["hash"]), Default::default())
+        .unwrap()
+        .accounts;
+    let after = view
+        .trees(hash(&rows[905]["hash"]), Default::default())
+        .unwrap()
+        .accounts;
+    for key in [a, b] {
+        let first = before.lookup(key).unwrap().unwrap();
+        let last = after.lookup(key).unwrap().unwrap();
+        assert_eq!(first.nonce().add(&1u64.into()), *last.nonce());
+        if key == a {
+            assert_eq!(
+                last.balance().add(&1_250_000_000_017_870u64.into()),
+                *first.balance()
+            );
+        } else {
+            assert_eq!(
+                first.balance().add(&1_249_999_999_982_130u64.into()),
+                *last.balance()
+            );
+        }
+    }
+}
+
+pub(super) fn rollback_and_reapply(db: Database, directory: &Temp, identity: Identity, rows: &[J]) {
     // Only the expected fixture is shared. Each database view still
     // decodes and compares the blocks and transactions it reads.
     let blocks: Vec<_> = rows.iter().map(block).collect();
     check_spend_cycle(&db.view().unwrap(), rows, &blocks);
+    check_transfers(&db.view().unwrap(), rows, &blocks);
+    // Both 7189 micros remain client-visible, while the later spend at
+    // 7201 disappears. The transaction limit must account for all three.
+    let (rolled, change) = rollback(
+        db,
+        directory,
+        &identity,
+        rows,
+        &blocks,
+        Target::Height(7189),
+        (891, 2, 1),
+        3,
+    );
+    let db = reapply(rolled, directory, &identity, rows, &blocks, &change);
+    // Key 7182 now has a microblock. Roll back by key hash to remove it
+    // before repeating the previous 40 controls from the original boundary.
+    let (db, extension) = rollback(
+        db,
+        directory,
+        &identity,
+        rows,
+        &blocks,
+        Target::Key(hash(&rows[THROUGH_7182 - 1]["hash"])),
+        (THROUGH_7182, 0, 5),
+        5,
+    );
+    let db = through_7182(
+        db,
+        directory,
+        &identity,
+        &rows[..THROUGH_7182],
+        &blocks[..THROUGH_7182],
+    );
+    assert_eq!(
+        db.view().unwrap().status().revision,
+        extension.revision + 40 + 12_592
+    );
+    let db = reapply(db, directory, &identity, rows, &blocks, &extension);
+    assert_eq!(db.view().unwrap().status().revision, 24_426);
+}
+
+fn through_7182(
+    mut db: Database,
+    directory: &Temp,
+    identity: &Identity,
+    rows: &[J],
+    blocks: &[Block],
+) -> Database {
     // The second micro at 7152 includes two spends. Its generation has 23
     // micros containing 24 spends, and another 11 spends follow it.
     let key = hash(&rows[817]["hash"]);
@@ -530,19 +721,18 @@ pub(super) fn rollback_and_reapply(
         (Target::Height(7152), (818, 23, 11)),
         (Target::Key(key), (818, 0, 35)),
     ] {
-        let (rolled, change) = rollback(
-            db, directory, &identity, rows, &blocks, target, expected, 35,
-        );
-        db = reapply(rolled, directory, &identity, rows, &blocks, &change);
+        let (rolled, change) =
+            rollback(db, directory, identity, rows, blocks, target, expected, 35);
+        db = reapply(rolled, directory, identity, rows, blocks, &change);
     }
     // Restore the precise 7150 tip for the historical boundary checks. In
     // particular, the 7147 micro target keeps seven blocks and detaches three.
     let (db, extension) = rollback(
         db,
         directory,
-        &identity,
+        identity,
         rows,
-        &blocks,
+        blocks,
         Target::Height(7150),
         (THROUGH_7150, 0, 2821),
         2821,
@@ -550,7 +740,7 @@ pub(super) fn rollback_and_reapply(
     let db = earlier_cases(
         db,
         directory,
-        &identity,
+        identity,
         &rows[..THROUGH_7150],
         &blocks[..THROUGH_7150],
     );
@@ -558,7 +748,7 @@ pub(super) fn rollback_and_reapply(
         db.view().unwrap().status().revision,
         extension.revision + 36 + 12_350
     );
-    reapply(db, directory, &identity, rows, &blocks, &extension);
+    reapply(db, directory, identity, rows, blocks, &extension)
 }
 
 fn earlier_cases(
@@ -905,6 +1095,15 @@ fn reapply(
     assert_eq!(db.events().info().status, view.status());
     assert_eq!(view.chain_ends(2).unwrap(), [change.old_tip.unwrap()]);
     view.verify_tip().unwrap();
+    // Canonical lookup takes precedence. Check the retained index itself
+    // after reopening, only for transactions reattached from kept blocks.
+    for block in &blocks[canonical..first_removed] {
+        let Block::Micro(m) = block else { panic!() };
+        for tx in &m.transactions {
+            let key = repo::key(repo::RETAINED_LOCATIONS, tx.hash().0);
+            assert!(view.source().get(&key).unwrap().is_none());
+        }
+    }
     continuation::verify_history(&db, 0);
     let checked = rows
         .iter()
