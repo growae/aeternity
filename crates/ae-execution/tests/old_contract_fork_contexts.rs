@@ -11,12 +11,7 @@ use ae_execution::{
     transactions,
 };
 use ae_protocol::NetworkProfile;
-use ae_state::{
-    Trees,
-    accounts::Accounts,
-    calls::{Calls, ReturnType},
-    contracts::Contracts,
-};
+use ae_state::{Trees, accounts::Accounts, calls::Calls, contracts::Contracts};
 use ae_trie::{Nibbles, NodeReader, Trie, Value};
 use ae_tx::{SignedTransaction, Transaction};
 use ae_types::{AccountPublicKey, Unsigned};
@@ -27,8 +22,13 @@ use ae_vm_fate::{
 use serde_json::{Value as J, json};
 use std::sync::{Arc, LazyLock};
 
+#[path = "support/historical_receipt.rs"]
+mod historical_receipt;
+#[path = "support/mixed_old_calls.rs"]
+mod mixed_old_calls;
 #[path = "../../ae-vm-fate/tests/support/otp_order.rs"]
 mod otp_order;
+
 static DATA: LazyLock<J> = LazyLock::new(|| {
     serde_json::from_str(include_str!("fixtures/old_contract_fork_contexts.json")).unwrap()
 });
@@ -106,7 +106,11 @@ fn sorted_snapshot(row: &J) -> J {
     }
     row
 }
-fn execute(row: &J, profile: &J, t: &mut Trees, step: &J) {
+fn configured<T>(
+    row: &J,
+    profile: &J,
+    run: impl FnOnce(&Context, &transactions::Config<'_>) -> T,
+) -> T {
     let network = NetworkProfile::mainnet();
     let height = row["height"].as_u64().unwrap();
     let protocol = network.scheduled_protocol_at(height);
@@ -172,6 +176,10 @@ fn execute(row: &J, profile: &J, t: &mut Trees, step: &J) {
     let mut config = transactions::Config::primitives(&network);
     config.fate = Some(&fate);
     config.aevm = Some(&aevm);
+    run(&context, &config)
+}
+
+fn decode_signed(step: &J) -> SignedTransaction<Transaction> {
     let signed = SignedTransaction::<Transaction>::decode(&bytes(&step["signed"])).unwrap();
     assert_eq!(
         signed.encode(),
@@ -186,85 +194,21 @@ fn execute(row: &J, profile: &J, t: &mut Trees, step: &J) {
         signed.hash().0.as_slice(),
         api::decode_as(ApiType::TxHash, step["public_hash"].as_str().unwrap()).unwrap()
     );
-    let receipt = transactions::execute_signed(&signed, t, &context, &config).unwrap();
-    assert_eq!(receipt.gas, number(&step["used_gas"]));
+    signed
+}
+
+fn execute(row: &J, profile: &J, t: &mut Trees, step: &J) {
+    let signed = decode_signed(step);
+    let receipt = configured(row, profile, |context, config| {
+        transactions::execute_signed(&signed, t, context, config).unwrap()
+    });
+    historical_receipt::check_receipt(&receipt, step);
     assert_eq!(
         snapshot(t),
         sorted_snapshot(&step["after_state"]),
         "protocol {}",
         row["protocol"]
     );
-    if step["call"].is_null() {
-        assert!(receipt.call.is_none());
-        return;
-    }
-    let call = receipt.call.unwrap();
-    let public = &step["call"]["public"];
-    assert_eq!(
-        hex::encode(call.serialize().unwrap()),
-        step["call"]["encoded"]
-    );
-    assert_eq!(hex::encode(call.id), step["call"]["id"]);
-    assert_eq!(
-        call.caller.value.as_slice(),
-        api::decode_as(
-            ApiType::AccountPubkey,
-            public["caller_id"].as_str().unwrap()
-        )
-        .unwrap()
-    );
-    assert_eq!(
-        call.contract.as_slice(),
-        api::decode_as(
-            ApiType::ContractPubkey,
-            public["contract_id"].as_str().unwrap()
-        )
-        .unwrap()
-    );
-    assert_eq!(call.gas_used, number(&public["gas_used"]));
-    assert_eq!(call.gas_price, number(&public["gas_price"]));
-    assert_eq!(call.nonce, number(&public["caller_nonce"]));
-    assert_eq!(call.height, number(&public["height"]));
-    assert_eq!(call.return_type, ReturnType::Ok);
-    assert_eq!(public["return_type"], "ok");
-    assert_eq!(
-        call.return_value,
-        api::decode_as(
-            ApiType::ContractBytearray,
-            public["return_value"].as_str().unwrap()
-        )
-        .unwrap()
-    );
-    let logs = public["log"].as_array().unwrap();
-    assert_eq!(call.log.len(), logs.len());
-    for (actual, expected) in call.log.iter().zip(logs) {
-        assert_eq!(
-            actual.address,
-            api::decode_as(
-                ApiType::ContractPubkey,
-                expected["address"].as_str().unwrap()
-            )
-            .unwrap()
-        );
-        assert_eq!(
-            actual.data,
-            api::decode_as(
-                ApiType::ContractBytearray,
-                expected["data"].as_str().unwrap()
-            )
-            .unwrap()
-        );
-        let topics = expected["topics"].as_array().unwrap();
-        assert_eq!(actual.topics.len(), topics.len());
-        for (actual, expected) in actual.topics.iter().zip(topics) {
-            let number = number(expected);
-            let raw = number.as_bytes();
-            assert!(raw.len() <= 32);
-            let mut word = [0; 32];
-            word[32 - raw.len()..].copy_from_slice(raw);
-            assert_eq!(actual, &word);
-        }
-    }
 }
 
 fn context(row: &J) {
