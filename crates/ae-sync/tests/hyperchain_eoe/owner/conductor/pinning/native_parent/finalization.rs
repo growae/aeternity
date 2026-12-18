@@ -52,6 +52,7 @@ pub(super) fn finish(
             | Scenario::ReplacementEntropy
             | Scenario::LiveElection
             | Scenario::LivePayout
+            | Scenario::FourthPin
             | Scenario::SecondPin
             | Scenario::ProcessRecovery
     );
@@ -229,6 +230,7 @@ pub(super) fn finish(
             | Scenario::ReplacementEntropy
             | Scenario::LiveElection
             | Scenario::LivePayout
+            | Scenario::FourthPin
     ) {
         return reorganization::after_finalization(
             node, control, endpoint, drive, custody, result, scenario,

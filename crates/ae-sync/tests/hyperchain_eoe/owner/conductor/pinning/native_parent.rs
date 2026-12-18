@@ -31,6 +31,7 @@ enum Scenario {
     ReplacementEntropy,
     LiveElection,
     LivePayout,
+    FourthPin,
     SecondPin,
     ProcessRecovery,
 }
@@ -77,7 +78,7 @@ impl Control {
     }
     fn command(&mut self, operation: &str, hash: Option<&str>) -> Value {
         self.sequence += 1;
-        assert!(self.sequence < 16);
+        assert!(self.sequence <= 16);
         self.write(
             &format!("command-{}.json", self.sequence),
             &json!({"sequence":self.sequence,"operation":operation,"hash":hash}),
@@ -371,6 +372,12 @@ fn live_native_ae_parent_key_twelve_distributes_the_second_pin_after_a_fork() {
 }
 
 #[test]
+#[ignore = "requires the pinned original AE parent with the second fork command"]
+fn live_native_ae_parent_fourth_pin_survives_a_fork_after_seed_selection() {
+    exercise(Scenario::FourthPin);
+}
+
+#[test]
 #[ignore = "requires the pinned original AE parent owners and bounded localhost coordinator"]
 fn live_native_ae_parent_second_pin_pays_next_epoch_and_preserves_staking_rewards() {
     exercise(Scenario::SecondPin);
@@ -411,6 +418,7 @@ fn exercise(scenario: Scenario) {
             | Scenario::ReplacementEntropy
             | Scenario::LiveElection
             | Scenario::LivePayout
+            | Scenario::FourthPin
             | Scenario::SecondPin
             | Scenario::ProcessRecovery
     ) {

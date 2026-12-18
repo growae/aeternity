@@ -1,6 +1,6 @@
 use super::*;
 
-fn lookup(
+pub(super) fn lookup(
     c: &Conductor<Otp26>,
     hash: &str,
     deadline: Instant,
@@ -194,10 +194,16 @@ pub(super) fn after_finalization(
     check_parent(owner.live(), &confirmed["entropy"]);
     let continue_to_nine = matches!(
         scenario,
-        Scenario::ReplacementEntropy | Scenario::LiveElection | Scenario::LivePayout
+        Scenario::ReplacementEntropy
+            | Scenario::LiveElection
+            | Scenario::LivePayout
+            | Scenario::FourthPin
     );
-    let continuity = matches!(scenario, Scenario::LiveElection | Scenario::LivePayout)
-        .then(|| second_pin::Continuity::capture(owner.live(), &journal, scenario));
+    let continuity = matches!(
+        scenario,
+        Scenario::LiveElection | Scenario::LivePayout | Scenario::FourthPin
+    )
+    .then(|| second_pin::Continuity::capture(owner.live(), &journal, scenario));
     // Direct connector fetches do not populate the live cache. Pin the
     // same client across the fork and read its previously eligible key.
     let cache = owner.live().parent();

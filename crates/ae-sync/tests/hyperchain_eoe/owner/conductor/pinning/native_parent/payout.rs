@@ -6,6 +6,7 @@ pub(super) fn distribution(node: &Node, height: u64) -> BigInt {
     let (pin, expected) = match height {
         9 => (14, 3_000_005_784_896_000_014u64),
         12 => (7, 3_000_005_785_436_000_007u64),
+        15 => (7, 3_000_005_785_628_000_007u64),
         _ => unreachable!("fixture payout height"),
     };
     let view = node.db.view().unwrap();
@@ -55,7 +56,7 @@ fn check_seeds(node: &Node, prior: &Value, sixth: Option<&str>) {
     assert_eq!(info.seed.as_deref(), sixth.map(str::as_bytes));
 }
 
-fn check_rewards(node: &Node) {
+pub(super) fn check_rewards(node: &Node, latest: u64) {
     let view = node.db.view().unwrap();
     let mut rewards = vec![];
     for revision in 1..=view.status().revision {
@@ -80,7 +81,11 @@ fn check_rewards(node: &Node) {
             }
         }
     }
-    assert_eq!(rewards, [(6, 14.into()), (9, 7.into()), (12, 7.into())]);
+    let mut expected = vec![(6, 14.into()), (9, 7.into()), (12, 7.into())];
+    if latest == 15 {
+        expected.push((15, 7.into()));
+    }
+    assert_eq!(rewards, expected);
 }
 
 pub(super) fn finish(
@@ -89,7 +94,7 @@ pub(super) fn finish(
     control: &mut Control,
     drive: &mut Drive,
     mut result: Value,
-    parent: Value,
+    (parent, continuation): (Value, Option<&parent_pins::Node>),
     previous: &[durable::Record],
 ) -> Value {
     let post = &result["second_pin"]["parent_after"]["posted"][2];
@@ -191,7 +196,7 @@ pub(super) fn finish(
     let (balance, after_state) = staking(&node, 5);
     let distributed = balance - before;
     assert_eq!(distributed, distribution(&node, 12));
-    check_rewards(&node);
+    check_rewards(&node, 12);
     check_seeds(&node, &prior, Some(&sixth));
 
     let next = control.command("snapshot", None);
@@ -219,7 +224,7 @@ pub(super) fn finish(
             .unwrap(),
         Some(journal.clone())
     );
-    check_rewards(&node);
+    check_rewards(&node, 12);
     check_seeds(&node, &prior, Some(&sixth));
     assert_eq!(staking(&node, 5).1, after_state);
     assert_eq!(records(&node), custody);
@@ -234,6 +239,9 @@ pub(super) fn finish(
         "epoch6_seed":sixth, "events":format!("{:?}",journal.events), "after":after,
         "staking_before":before_state,"staking_after":after_state,"distributed":distributed.to_string()
     });
+    if let Some(endpoint) = continuation {
+        return fourth::finish(node, control, endpoint, drive, result, &custody);
+    }
     result["posts"] = json!(4);
     result["selected_tip"] = json!(hex::encode(hash.0));
     result["history"] = history::write(&node, control);
