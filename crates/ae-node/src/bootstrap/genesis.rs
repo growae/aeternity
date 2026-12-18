@@ -3,7 +3,7 @@ use super::{Config, Opened};
 use crate::configuration::{
     chain::Settings,
     consensus::Kind,
-    presets::{self, Plan},
+    presets::{self, GenesisSources},
     resolution::Resolved,
 };
 use ae_execution::transactions::owned::Owned;
@@ -103,7 +103,7 @@ impl Prepared {
         {
             return Err(Error::Binding);
         }
-        let plan = Plan::resolve(resolved, &settings, limits).map_err(Error::Presets)?;
+        let sources = GenesisSources::resolve(resolved, &settings).map_err(Error::Presets)?;
         let mut inputs = vec![];
         let mut read = |source: &presets::Source| -> Result<Vec<u8>, Error> {
             let bytes = source.read_at(cwd, limits.bytes).map_err(Error::Presets)?;
@@ -114,10 +114,15 @@ impl Prepared {
             });
             Ok(bytes)
         };
-        let accounts =
-            presets::parse_accounts(&read(&plan.accounts)?, limits).map_err(Error::Presets)?;
-        let accounts = presets::merge_accounts(accounts, plan.configured_accounts, limits)
+        // aec_fork_block_settings:genesis_accounts/0 decodes the preset before
+        // inline addresses. The consensus transform follows account insertion.
+        let primary = sources.accounts().map_err(Error::Presets)?;
+        let accounts = presets::parse_accounts(&read(&primary)?, limits).map_err(Error::Presets)?;
+        let overrides = sources
+            .overrides(resolved, limits)
             .map_err(Error::Presets)?;
+        let accounts =
+            presets::merge_accounts(accounts, overrides, limits).map_err(Error::Presets)?;
         let mut trees = initial.clone();
         for a in accounts {
             let value = presets::balance(&a.amount).map_err(Error::Presets)?;
@@ -126,14 +131,11 @@ impl Prepared {
                 .enter(&Account::new(a.public_key, value))
                 .map_err(Error::Account)?;
         }
-        if settings.consensus().genesis().kind() == Kind::Hyperchain {
+        if let Some(contracts) = sources.contracts().map_err(Error::Presets)? {
             let spec =
                 presets::hyperchain::Settings::resolve(resolved, limits).map_err(Error::Presets)?;
             let spec = spec
-                .plan(
-                    &read(plan.contracts.as_ref().ok_or(Error::Binding)?)?,
-                    limits,
-                )
+                .plan(&read(&contracts)?, limits)
                 .map_err(Error::Presets)?;
             let raw = settings.genesis_header(Hash256([0; 32]));
             trees = execution

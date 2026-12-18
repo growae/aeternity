@@ -175,11 +175,18 @@ pub fn source(
         custom_prefunded: false,
     })
 }
-impl Plan {
-    pub fn resolve(
-        resolved: &Resolved<'_>,
-        settings: &Settings,
-        limits: Limits,
+pub(crate) struct GenesisSources<'a> {
+    data: PathBuf,
+    network: &'a [u8],
+    pos: bool,
+    protocol: u32,
+    forks: Option<Value>,
+    custom: Option<&'a Value>,
+}
+impl<'a> GenesisSources<'a> {
+    pub(crate) fn resolve(
+        resolved: &'a Resolved<'_>,
+        settings: &'a Settings,
     ) -> Result<Self, Error> {
         let data = resolved
             .data_directory("aecore")
@@ -206,35 +213,56 @@ impl Plan {
         let custom = resolved
             .get(&["system", "custom_prefunded_accs_file"])
             .map_err(Error::Resolution)?;
-        let accounts = source(
-            &data,
+        Ok(Self {
+            data,
             network,
             pos,
             protocol,
-            Asset::Accounts,
-            forks.as_ref(),
+            forks,
             custom,
-        )?;
-        let contracts = pos
-            .then(|| {
-                source(
-                    &data,
-                    network,
-                    pos,
-                    protocol,
-                    Asset::Contracts,
-                    forks.as_ref(),
-                    custom,
-                )
-            })
-            .transpose()?;
-        let configured_accounts = configured_accounts(
-            network,
+        })
+    }
+    fn select(&self, asset: Asset) -> Result<Source, Error> {
+        source(
+            &self.data,
+            self.network,
+            self.pos,
+            self.protocol,
+            asset,
+            self.forks.as_ref(),
+            self.custom,
+        )
+    }
+    pub(crate) fn accounts(&self) -> Result<Source, Error> {
+        self.select(Asset::Accounts)
+    }
+    pub(crate) fn contracts(&self) -> Result<Option<Source>, Error> {
+        self.pos.then(|| self.select(Asset::Contracts)).transpose()
+    }
+    pub(crate) fn overrides(
+        &self,
+        resolved: &Resolved<'_>,
+        limits: Limits,
+    ) -> Result<Vec<Account>, Error> {
+        configured_accounts(
+            self.network,
             resolved
                 .get(&["chain", "genesis_accounts"])
                 .map_err(Error::Resolution)?,
             limits,
-        )?;
+        )
+    }
+}
+impl Plan {
+    pub fn resolve(
+        resolved: &Resolved<'_>,
+        settings: &Settings,
+        limits: Limits,
+    ) -> Result<Self, Error> {
+        let sources = GenesisSources::resolve(resolved, settings)?;
+        let accounts = sources.accounts()?;
+        let contracts = sources.contracts()?;
+        let configured_accounts = sources.overrides(resolved, limits)?;
         Ok(Self {
             accounts,
             contracts,

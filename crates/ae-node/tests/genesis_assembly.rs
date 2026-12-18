@@ -280,6 +280,67 @@ fn execution_binding_and_hyperchain_input_limits_fail_before_publication() {
     }
 }
 #[test]
+fn genesis_preset_errors_precede_inline_addresses_and_missing_hyperchain_contracts() {
+    use bootstrap::genesis::Error::Presets;
+    use presets::Error;
+
+    for (network, protocol, consensus) in [
+        (b"ae_dev".as_slice(), "1", ConsensusType::Pow),
+        (b"ae_hc_reference".as_slice(), "6", ConsensusType::Pos),
+    ] {
+        let tmp = Temp::new();
+        let ctx = tmp.context();
+        let mut input = json!({"chain": {
+            "hard_forks": {protocol: {"height": 0, "accounts_file": "missing.json"}},
+            "genesis_accounts": {"ak_bad": 1}
+        }});
+        if consensus == ConsensusType::Pos {
+            input["chain"]["consensus"] = json!({"0":{"type":"hyperchain","config":{}}});
+        }
+        let cfg = Configuration::from_value(input.clone()).unwrap();
+        let settings = settings(&cfg, &ctx, network);
+        let execution = execution_fixture::execution_with_consensus(settings.profile(), consensus);
+        let prepare = |cfg: &Configuration| {
+            Prepared::load(
+                &cfg.resolve(&ctx).unwrap(),
+                Some(network),
+                &empty(),
+                &execution,
+                fingerprint(),
+                &6_000_000.into(),
+                Limits::default(),
+            )
+        };
+        let file = "aecore/missing.json";
+        assert!(matches!(
+            prepare(&cfg),
+            Err(Presets(Error::Io { path, kind: std::io::ErrorKind::NotFound }))
+                if path == tmp.0.join(file)
+        ));
+        tmp.write(file, b"{");
+        assert!(matches!(prepare(&cfg), Err(Presets(Error::Json))));
+        tmp.write(file, b"{}");
+        assert!(matches!(prepare(&cfg), Err(Presets(Error::Address))));
+        input["chain"]["genesis_accounts"] = json!({ak(1): 1});
+        let fixed = Configuration::from_value(input).unwrap();
+        if consensus == ConsensusType::Pos {
+            assert!(matches!(
+                prepare(&fixed),
+                Err(Presets(Error::MissingConfiguration))
+            ));
+        } else {
+            let prepared = prepare(&fixed).unwrap();
+            let account = prepared
+                .trees()
+                .accounts
+                .lookup(AccountPublicKey([1; 32]))
+                .unwrap()
+                .unwrap();
+            assert_eq!(account.balance(), &1.into());
+        }
+    }
+}
+#[test]
 fn file_selection_distinguishes_custom_empty_missing_invalid_and_bounded_assets() {
     use presets::{Asset, Error};
     let tmp = Temp::new();
