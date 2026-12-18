@@ -192,6 +192,12 @@ pub(super) fn after_finalization(
     let mut owner = start_live(&node, endpoint);
     finalization::poll_top(owner.live());
     check_parent(owner.live(), &confirmed["entropy"]);
+    let continue_to_nine = matches!(
+        scenario,
+        Scenario::ReplacementEntropy | Scenario::LiveElection
+    );
+    let continuity = (scenario == Scenario::LiveElection)
+        .then(|| second_pin::Continuity::capture(owner.live(), &journal));
     // Direct connector fetches do not populate the live cache. Pin the
     // same client across the fork and read its previously eligible key.
     let cache = owner.live().parent();
@@ -203,7 +209,7 @@ pub(super) fn after_finalization(
             api::encode(ApiType::KeyBlockHash, &raw).as_bytes()
         );
     };
-    if scenario == Scenario::ReplacementEntropy {
+    if continue_to_nine {
         cached_eleven(&confirmed["entropy"]);
     }
     verify_pins(owner.live(), [8, -1], control.deadline);
@@ -218,7 +224,7 @@ pub(super) fn after_finalization(
         confirmed["entropy"]["11"]["hash"]
     );
     finalization::poll_top(owner.live());
-    if scenario == Scenario::ReplacementEntropy {
+    if continue_to_nine {
         assert!(cache.same_runtime(&owner.live().parent()));
         cached_eleven(&fork["entropy"]);
     }
@@ -226,10 +232,12 @@ pub(super) fn after_finalization(
     check_parent(owner.live(), &fork["entropy"]);
     verify_pins(owner.live(), [-1, -1], control.deadline);
     assert_eq!(observation(&node, "third-reopen"), before);
-    let weak = Arc::downgrade(&node.db);
-    owner.join();
-    node = node.reopen();
-    assert!(weak.upgrade().is_none());
+    if continuity.is_none() {
+        let weak = Arc::downgrade(&node.db);
+        owner.join();
+        node = node.reopen();
+        assert!(weak.upgrade().is_none());
+    }
     assert_eq!(observation(&node, "third-reopen"), before);
     assert_eq!(
         finalization::epoch_state(&node, 3, 7, 0),
@@ -241,9 +249,11 @@ pub(super) fn after_finalization(
         pending["posted"],
         result["finalization"]["parent_after"]["posted"]
     );
-    owner = start_live(&node, endpoint);
-    finalization::poll_top(owner.live());
-    check_parent(owner.live(), &fork["entropy"]);
+    if continuity.is_none() {
+        owner = start_live(&node, endpoint);
+        finalization::poll_top(owner.live());
+        check_parent(owner.live(), &fork["entropy"]);
+    }
     verify_pins(owner.live(), [-1, -1], control.deadline);
     let included = control.command("reinclude-pins", None);
     assert_eq!(included["before"], fork["requeued"]);
@@ -287,13 +297,29 @@ pub(super) fn after_finalization(
     let parent_after = control.command("snapshot", None);
     assert_eq!(parent_after["posted"], pending["posted"]);
     assert_eq!(parent_after["snapshot"], included["closed"]);
-    result["reopens"] = json!(4);
+    if continuity.is_none() {
+        result["reopens"] = json!(4);
+    }
     result["parent_reorganization"] = json!({"confirmed":confirmed,"reorganization":fork,
-        "pending_after_reopen":pending,"reincluded":included,"unchanged_child":before,
+        "reincluded":included,"unchanged_child":before,
         "parent_after":parent_after,"second_transaction":second,
         "observed_parent_heights":[[8,-1,-1,14],[-1,-1,-1,14]]});
-    if scenario == Scenario::ReplacementEntropy {
-        return second_pin::finish(node, control, endpoint, drive, custody, result, Some(owner));
+    let pending_stage = if continuity.is_some() {
+        "pending_while_live"
+    } else {
+        "pending_after_reopen"
+    };
+    result["parent_reorganization"][pending_stage] = pending;
+    if continue_to_nine {
+        return second_pin::finish(
+            node,
+            control,
+            endpoint,
+            drive,
+            custody,
+            result,
+            Some((owner, continuity)),
+        );
     }
     let continued = observation(&node, "next-epoch-key");
     let last = node.db.view().unwrap().status();

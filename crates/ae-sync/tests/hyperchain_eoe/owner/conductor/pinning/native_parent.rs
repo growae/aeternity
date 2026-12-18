@@ -29,6 +29,7 @@ enum Scenario {
     ProofReorg,
     FinalizedReorg,
     ReplacementEntropy,
+    LiveElection,
     SecondPin,
     ProcessRecovery,
 }
@@ -195,6 +196,9 @@ impl Drive {
     }
     fn key(&mut self, node: &Node, c: &mut Conductor<Otp26>) -> (u64, bool) {
         c.start_production().unwrap();
+        self.finish_key(node, c)
+    }
+    fn finish_key(&mut self, node: &Node, c: &mut Conductor<Otp26>) -> (u64, bool) {
         loop {
             let (_, done) = self.step(c);
             if let Some(done) = done {
@@ -355,6 +359,12 @@ fn live_native_ae_parent_reorganization_uses_replacement_entropy_at_key_nine() {
 
 #[test]
 #[ignore = "requires the pinned original AE parent owners and bounded localhost coordinator"]
+fn live_native_ae_parent_reorganization_keeps_cache_through_key_nine_election() {
+    exercise(Scenario::LiveElection);
+}
+
+#[test]
+#[ignore = "requires the pinned original AE parent owners and bounded localhost coordinator"]
 fn live_native_ae_parent_second_pin_pays_next_epoch_and_preserves_staking_rewards() {
     exercise(Scenario::SecondPin);
 }
@@ -392,6 +402,7 @@ fn exercise(scenario: Scenario) {
             | Scenario::ProofReorg
             | Scenario::FinalizedReorg
             | Scenario::ReplacementEntropy
+            | Scenario::LiveElection
             | Scenario::SecondPin
             | Scenario::ProcessRecovery
     ) {

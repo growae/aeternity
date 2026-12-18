@@ -75,6 +75,60 @@ fn parent_key(block: &Value, height: u64) -> String {
     api::encode(ApiType::KeyBlockHash, &hash)
 }
 
+pub(super) struct Continuity {
+    cache: cache::Client,
+    eoe: live::Client,
+    session: u64,
+    payout: repo::hyperchain::journal::Record,
+}
+
+impl Continuity {
+    pub(super) fn capture(
+        owner: &Conductor<Otp26>,
+        payout: &repo::hyperchain::journal::Record,
+    ) -> Self {
+        Self {
+            cache: owner.parent(),
+            eoe: owner.eoe(),
+            session: owner.status().session_generation,
+            payout: payout.clone(),
+        }
+    }
+
+    fn check(&self, owner: &Conductor<Otp26>, expected: &str) {
+        assert!(self.cache.same_runtime(&owner.parent()) && !self.cache.is_closed());
+        assert!(self.eoe.same_runtime(&owner.eoe()) && !self.eoe.is_closed());
+        assert_eq!(owner.status().session_generation, self.session);
+        // Observe the exact snapshot used by production without causing a fetch.
+        let snapshot = self.cache.snapshot();
+        assert_eq!(snapshot.cache.top_height(), &15.into());
+        let block = snapshot.cache.lookup(&11.into()).unwrap();
+        assert_eq!(block.hash, expected.as_bytes());
+    }
+
+    fn payouts(&self, node: &Node, second: u64) {
+        let view = node.db.view().unwrap();
+        let first = self.payout.revision;
+        assert_eq!(
+            view.canonical_key(6).unwrap(),
+            Some(self.payout.context.block.unwrap().hash)
+        );
+        assert_eq!(
+            view.hyperchain_event(first).unwrap().as_ref(),
+            Some(&self.payout)
+        );
+        let mut rewards = vec![];
+        for revision in first..=view.status().revision {
+            for event in view.hyperchain_event(revision).unwrap().unwrap().events {
+                if let Event::PinAccepted { reward, .. } = event {
+                    rewards.push((revision, reward));
+                }
+            }
+        }
+        assert_eq!(rewards, [(first, 14.into()), (second, 7.into())]);
+    }
+}
+
 pub(super) fn finish(
     mut node: Node,
     control: &mut Control,
@@ -82,7 +136,7 @@ pub(super) fn finish(
     drive: &mut Drive,
     previous: &[durable::Record],
     mut result: Value,
-    after_reorganization: Option<Owned>,
+    after_reorganization: Option<(Owned, Option<Continuity>)>,
 ) -> Value {
     let post = result["finalization"]["next_pin"].clone();
     let second =
@@ -94,11 +148,11 @@ pub(super) fn finish(
         ae_hyperchain::block::pin_interval(&node.config.rules.consensus, &pin.epoch);
     assert_eq!((&minimum, &maximum), (&12.into(), &18.into()));
     let reincluded = after_reorganization.is_some();
-    let (parent, mut owner) = if let Some(owner) = after_reorganization {
+    let (parent, mut owner, continuity) = if let Some((owner, continuity)) = after_reorganization {
         let parent = result["parent_reorganization"]["reincluded"].clone();
         assert_eq!(parent["included"]["lookup"]["body"]["block_height"], 14);
         assert_eq!(parent["included"]["lookup"]["body"]["hash"], parent_hash);
-        (parent, owner)
+        (parent, owner, continuity)
     } else {
         let parent = control.command("include-next", Some(post["hash"].as_str().unwrap()));
         assert_eq!(parent["included"]["lookup"]["body"]["block_height"], 13);
@@ -119,7 +173,7 @@ pub(super) fn finish(
         finalization::poll_top(owner.live());
         drive.settle(&node, owner.live());
         assert_eq!(drive.key(&node, owner.live()), (7, false));
-        (parent, owner)
+        (parent, owner, None)
     };
     let noted = records(&node);
     assert_eq!(noted.len(), 3);
@@ -138,16 +192,27 @@ pub(super) fn finish(
             .unwrap(),
         Location::Pool
     );
-    node = reopen(
-        node,
-        &mut owner,
-        "second-note-admitted-reopened",
-        &mut result,
-    );
+    if let Some(live) = &continuity {
+        let fork = &result["parent_reorganization"]["reorganization"]["entropy"];
+        live.check(owner.live(), &parent_key(&fork["11"], 11));
+        result["observations"]
+            .as_array_mut()
+            .unwrap()
+            .push(observation(&node, "second-note-admitted-live"));
+    } else {
+        node = reopen(
+            node,
+            &mut owner,
+            "second-note-admitted-reopened",
+            &mut result,
+        );
+    }
     assert_eq!(records(&node), noted);
-    owner = start_live(&node, endpoint);
-    finalization::poll_top(owner.live());
-    drive.settle(&node, owner.live());
+    if continuity.is_none() {
+        owner = start_live(&node, endpoint);
+        finalization::poll_top(owner.live());
+        drive.settle(&node, owner.live());
+    }
     assert_eq!(drive.key(&node, owner.live()), (8, false));
     let custody = records(&node);
     assert_eq!(custody.len(), 4);
@@ -180,28 +245,50 @@ pub(super) fn finish(
         }
         if progress == Progress::Production(production::Progress::Accepted(production::Kind::Micro))
         {
-            owner.live().stop_production().unwrap();
+            if continuity.is_none() {
+                owner.live().stop_production().unwrap();
+            }
             break;
         }
     }
-    drive.settle(&node, owner.live());
+    if continuity.is_none() {
+        drive.settle(&node, owner.live());
+    }
     let proof_block = included(&node, &proof);
     let call = proof_call(&node, &proof, proof_block);
     assert_eq!(node.db.view().unwrap().canonical_key(9).unwrap(), None);
     let before = finalization::epoch_state(&node, 3, 7, 0);
     let (staking_before_balance, staking_before) = staking(&node, 3);
-    node = reopen(
-        node,
-        &mut owner,
-        "second-proof-included-reopened",
-        &mut result,
-    );
+    if continuity.is_some() {
+        // Let the separate pinning worker commit its cursor before observing
+        // the proof. Do not tick the conductor past the in-flight micro.
+        let revision = node.db.view().unwrap().status().revision;
+        let pinning = owner.live().pinning().unwrap();
+        while pinning.status().cursor.revision() < revision {
+            assert!(Instant::now() < drive.deadline, "proof checkpoint stalled");
+            assert!(pinning.status().failure.is_none());
+            thread::sleep(Duration::from_millis(1));
+        }
+        result["observations"]
+            .as_array_mut()
+            .unwrap()
+            .push(observation(&node, "second-proof-included-live"));
+    } else {
+        node = reopen(
+            node,
+            &mut owner,
+            "second-proof-included-reopened",
+            &mut result,
+        );
+    }
     assert_eq!(records(&node), custody);
     assert_eq!(proof_call(&node, &proof, proof_block), call);
     assert_eq!(staking(&node, 3).1, staking_before);
-    owner = start_live(&node, endpoint);
-    finalization::poll_top(owner.live());
-    drive.settle(&node, owner.live());
+    if continuity.is_none() {
+        owner = start_live(&node, endpoint);
+        finalization::poll_top(owner.live());
+        drive.settle(&node, owner.live());
+    }
     let (fourth, fifth) = seeds(&node);
     assert!(fifth.is_none());
     let expected = if reincluded {
@@ -215,8 +302,16 @@ pub(super) fn finish(
     } else {
         parent_key(&parent["prefix"][1]["block"], 11)
     };
+    if let Some(live) = &continuity {
+        // Finish the same attempt that admitted the proof and the fork vote.
+        // A new attempt would lose its end-of-epoch flag.
+        live.check(owner.live(), &expected);
+        assert_eq!(drive.finish_key(&node, owner.live()), (9, true));
+        live.check(owner.live(), &expected);
+    } else {
+        assert_eq!(drive.key(&node, owner.live()), (9, false));
+    }
     let expected_seeds = (fourth, Some(expected));
-    assert_eq!(drive.key(&node, owner.live()), (9, false));
     let observed = seeds(&node);
     assert_eq!(observed, expected_seeds);
     if reincluded {
@@ -228,6 +323,32 @@ pub(super) fn finish(
     let Block::Key(key) = view.require_block(key_hash).unwrap() else {
         panic!("key 9")
     };
+    let roots = view.require_record(key_hash).unwrap().roots.array();
+    if let Some(live) = &continuity {
+        assert!(key.end_of_epoch);
+        assert_eq!(key.common.previous_hash, proof_block.0);
+        assert_eq!(
+            key.common.previous_key_hash,
+            view.canonical_key(8).unwrap().unwrap().0
+        );
+        assert_eq!(key.target, 9);
+        ae_hyperchain::signing::verify_key(&key).unwrap();
+        let reader = node
+            .config
+            .reader(view.clone(), node.config.profile.clone())
+            .unwrap();
+        let vote = reader
+            .finalize_info(&RunEnv::Hash(proof_block.0.to_vec()))
+            .unwrap()
+            .unwrap();
+        assert_eq!(vote.epoch, Fate::Integer(3.into()));
+        assert_eq!(
+            vote.fork.as_deref(),
+            Some(key.common.previous_key_hash.as_slice())
+        );
+        assert_eq!(vote.producer, ObjectPayload::Bytes(key.miner.to_vec()));
+        live.payouts(&node, status.revision);
+    }
     let journal = view.hyperchain_event(status.revision).unwrap().unwrap();
     assert!(journal.events.contains(&Event::PinAccepted {
         reward: 7.into(),
@@ -269,6 +390,17 @@ pub(super) fn finish(
         "third-epoch-finalized-reopened",
         &mut result,
     );
+    let reopened = node.db.view().unwrap();
+    assert_eq!(reopened.canonical_key(9).unwrap(), Some(key_hash));
+    assert_eq!(
+        reopened.require_record(key_hash).unwrap().roots.array(),
+        roots
+    );
+    drop(reopened);
+    if let Some(live) = &continuity {
+        assert!(live.cache.is_closed() && live.eoe.is_closed());
+        live.payouts(&node, status.revision);
+    }
     assert_eq!(seeds(&node), expected_seeds);
     assert_eq!(finalization::epoch_state(&node, 4, 7, 0), after);
     assert_eq!(staking(&node, 4).1, staking_after);
@@ -288,6 +420,11 @@ pub(super) fn finish(
     finalization::poll_top(owner.live());
     drive.settle(&node, owner.live());
     assert_eq!(drive.key(&node, owner.live()), (10, false));
+    if let Some(live) = &continuity {
+        assert!(!live.cache.same_runtime(&owner.live().parent()));
+        assert!(!live.eoe.same_runtime(&owner.live().eoe()));
+        live.payouts(&node, status.revision);
+    }
     assert_eq!(seeds(&node), expected_seeds);
     assert_eq!(records(&node), custody);
     let mut unchanged = control.command("snapshot", None);
@@ -304,6 +441,9 @@ pub(super) fn finish(
         "height":9,"key":hex::encode(key_hash.0),"events":format!("{:?}",journal.events),
         "before":before,"after":after,"staking_before":staking_before,"staking_after":staking_after,
         "distributed":distributed.to_string(),"parent_after":parent_after,"next_height":10});
+    if continuity.is_some() {
+        result["second_pin"]["key_voted_finalization_flag"] = json!(key.end_of_epoch);
+    }
     result["posts"] = json!(3);
     result["selected_tip"] = json!(hex::encode(node.db.view().unwrap().status().tip.unwrap().0));
     let weak = Arc::downgrade(&node.db);
