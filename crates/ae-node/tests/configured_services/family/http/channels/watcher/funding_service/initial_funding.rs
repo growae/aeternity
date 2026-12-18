@@ -134,3 +134,89 @@ pub(super) fn after_open(initiator: &Established, responder: &Established) {
         );
     }
 }
+
+#[tokio::test]
+async fn signed_funding_consumes_matching_conflicts_before_open_handoff() {
+    for role in [Role::Initiator, Role::Responder] {
+        super::run(Case::SignedFundingErrors(role)).await;
+    }
+}
+
+// True means the frame must be postponed to the next owner.
+fn signed_errors(channel: &[u8; 32]) -> [(Message<'_>, bool); 7] {
+    let error = |code: u16| Rejected {
+        channel_id: channel,
+        round: 999.into(),
+        error_code: code.into(),
+    };
+    assert_ne!(channel, &[9; 32]);
+    [
+        (Message::UpdateError(error(2)), false),
+        (Message::WithdrawError(error(5)), true),
+        (Message::DepositError(error(2)), false),
+        (
+            Message::DepositError(Rejected {
+                channel_id: &[9; 32],
+                ..error(2)
+            }),
+            true,
+        ),
+        (Message::WithdrawError(error(2)), false),
+        (Message::UpdateError(error(42)), true),
+        (Message::ShutdownError(error(2)), true),
+    ]
+}
+
+pub(super) async fn signed_wait(
+    node: &node::Handle,
+    role: Role,
+    sender: &Sender,
+    signed: &ae_execution::channels::state::Signed,
+) {
+    let channel = ae_execution::channels::channel_key(signed).unwrap();
+    let owner = node.channel_by_role(channel, role).unwrap().unwrap();
+    let reply = owner
+        .commands
+        .assume_minimum_depth(signed.hash(), deadline())
+        .unwrap()
+        .wait(deadline())
+        .await
+        .unwrap();
+    assert!(matches!(reply, Reply::Done));
+    // This command runs after the injected depth callback. The other
+    // participant still needs the next key before it can send its lock.
+    let query = HistoryQuery::new(
+        1,
+        Some(vec!["snd".into()]),
+        Some(vec!["funding_locked".into()]),
+    )
+    .unwrap();
+    let Reply::History(history) = owner
+        .commands
+        .history(query, deadline())
+        .unwrap()
+        .wait(deadline())
+        .await
+        .unwrap()
+    else {
+        panic!("signed funding history")
+    };
+    assert_eq!(history.entries().len(), 1);
+    // The peer's actual lock will follow these frames on the same stream.
+    for (frame, _) in signed_errors(&channel) {
+        send(sender, &frame).await;
+    }
+}
+
+pub(super) fn signed_handoff(owner: &mut Established) {
+    let channel = owner.channel.id();
+    let frames = signed_errors(&channel);
+    let tags: Vec<_> = frames.iter().map(|(m, _)| m.name().to_owned()).collect();
+    assert!(owner.reports.history(64, None, Some(&tags)).is_empty());
+    assert_eq!(owner.pending_inputs(), 4);
+    for (expected, _) in frames.into_iter().filter(|(_, postponed)| *postponed) {
+        let frame = owner.take_postponed_peer().unwrap().unwrap();
+        assert_eq!(frame.message().unwrap(), expected);
+    }
+    assert_eq!(owner.pending_inputs(), 0);
+}

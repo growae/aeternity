@@ -114,6 +114,7 @@ enum Case {
     Termination(termination::Case),
     Complete,
     InitialFundingErrors,
+    SignedFundingErrors(ae_channels::noise::Role),
     FundingHistoryBackpressure,
     FundingTimer(timers::Case),
     Opening(opening_service::Case),
@@ -506,6 +507,11 @@ async fn run(case: Case) {
     let initiator = initiator.unwrap();
     let initiator_sender = initiator.sender();
     let responder = responder.unwrap();
+    let responder_sender = matches!(
+        case,
+        Case::SignedFundingErrors(ae_channels::noise::Role::Initiator)
+    )
+    .then(|| responder.sender());
     let mut config = Config::default();
     if matches!(
         case,
@@ -548,6 +554,7 @@ async fn run(case: Case) {
         case,
         Case::Complete
             | Case::InitialFundingErrors
+            | Case::SignedFundingErrors(_)
             | Case::FundingHistoryBackpressure
             | Case::SignatureMailbox
             | Case::Inbox(_)
@@ -712,6 +719,7 @@ async fn run(case: Case) {
             | Case::Termination(_)
             | Case::Complete
             | Case::InitialFundingErrors
+            | Case::SignedFundingErrors(_)
             | Case::FundingHistoryBackpressure
             | Case::UpdateTimeout
             | Case::ChainEvents
@@ -823,15 +831,36 @@ async fn run(case: Case) {
                     initial_funding::awaiting_locked(&handle, &initiator_sender, &signed).await;
                 }
                 mine(&handle, Kind::Micro).await;
+                if let Case::SignedFundingErrors(role) = case {
+                    let (sender, client) = match role {
+                        ae_channels::noise::Role::Initiator => {
+                            (responder_sender.as_ref().unwrap(), &mut a_client)
+                        }
+                        ae_channels::noise::Role::Responder => (&initiator_sender, &mut b_client),
+                    };
+                    assert_eq!(
+                        transaction_report(client, "channel_changed").await,
+                        signed.encode()
+                    );
+                    initial_funding::signed_wait(&handle, role, sender, &signed).await;
+                }
                 mine(&handle, Kind::Key).await;
                 let (a, b) =
                     tokio::join!(initiator.finish(deadline()), responder.finish(deadline()));
-                let a = a.unwrap();
-                let b = b.unwrap();
+                let mut a = a.unwrap();
+                let mut b = b.unwrap();
+                if let Case::SignedFundingErrors(role) = case {
+                    let owner = match role {
+                        ae_channels::noise::Role::Initiator => &mut a,
+                        ae_channels::noise::Role::Responder => &mut b,
+                    };
+                    initial_funding::signed_handoff(owner);
+                }
                 if matches!(
                     case,
                     Case::Complete
                         | Case::InitialFundingErrors
+                        | Case::SignedFundingErrors(_)
                         | Case::FundingHistoryBackpressure
                         | Case::SignatureMailbox
                         | Case::Inbox(_)
@@ -913,7 +942,9 @@ async fn run(case: Case) {
                     update_service::run(&handle, &network, a, b, a_client, b_client).await;
                 } else if matches!(
                     case,
-                    Case::FundingHistoryBackpressure | Case::InitialFundingErrors
+                    Case::FundingHistoryBackpressure
+                        | Case::InitialFundingErrors
+                        | Case::SignedFundingErrors(_)
                 ) {
                     if matches!(case, Case::InitialFundingErrors) {
                         initial_funding::after_open(&a, &b);

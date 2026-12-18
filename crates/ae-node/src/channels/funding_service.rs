@@ -989,19 +989,27 @@ impl Driver {
                             .map_err(|e| Error::Client(Box::new(e)))?;
                         return Ok(());
                     }
-                    // aesc_fsm:awaiting_locked discards adjustment errors during
-                    // initial funding, even for an on-chain rejection.
-                    if phase == Phase::AwaitingLocked
-                        && matches!(
-                            message,
-                            codec::Message::DepositError(_) | codec::Message::WithdrawError(_)
-                        )
-                    {
-                        self.reports
-                            .log_dropped_peer(&message)
-                            .map_err(|e| Error::Client(Box::new(e)))?;
-                    } else {
-                        self.postpone(phase, Input::Peer(frame))?;
+                    match &message {
+                        // awaiting_locked handles these before common conflict handling.
+                        codec::Message::DepositError(_) | codec::Message::WithdrawError(_)
+                            if phase == Phase::AwaitingLocked =>
+                        {
+                            self.reports
+                                .log_dropped_peer(&message)
+                                .map_err(|e| Error::Client(Box::new(e)))?;
+                        }
+                        // signed has the on-chain ID. A straggling conflict on
+                        // this channel is consumed without a drop or replay.
+                        codec::Message::UpdateError(m)
+                        | codec::Message::DepositError(m)
+                        | codec::Message::WithdrawError(m)
+                            if phase == Phase::Signed
+                                && m.error_code == 2.into()
+                                && funding
+                                    .exchange()
+                                    .channel()
+                                    .is_some_and(|id| m.channel_id == id) => {}
+                        _ => self.postpone(phase, Input::Peer(frame))?,
                     }
                     funding
                         .client_event()
