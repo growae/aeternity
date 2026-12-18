@@ -816,9 +816,8 @@ fn rollback(
                 check_call_state(&view, rows, &rows[789]);
             }
         }
-        // The original height rollback leaves location rows pointing at
-        // detached micros. Rust keeps the signed bytes and clears the
-        // canonical locations until the branch is selected again.
+        // Height rollback keeps the client-visible location from the
+        // original database without counting a detached block as canonical.
         for (row, candidate) in off_chain.iter().zip(off_chain_blocks) {
             let h = hash(&row["hash"]);
             assert!(!view.is_canonical(h).unwrap());
@@ -830,6 +829,7 @@ fn rollback(
             let Block::Micro(m) = candidate else { panic!() };
             for tx in &m.transactions {
                 assert!(view.location(tx.hash()).unwrap().is_none());
+                assert_eq!(view.client_location(tx.hash()).unwrap(), Some(h));
                 assert_eq!(
                     view.transaction(tx.hash()).unwrap().unwrap().encode(),
                     tx.encode()
@@ -843,6 +843,7 @@ fn rollback(
         }
         for tx in removed_transactions {
             assert!(view.location(tx).unwrap().is_none());
+            assert!(view.client_location(tx).unwrap().is_none());
             assert!(view.transaction(tx).unwrap().is_none());
         }
     }

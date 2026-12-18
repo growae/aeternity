@@ -142,7 +142,7 @@ impl<S: Read> Stored<S> {
         let Some(bytes) = (if from_chain { chain } else { read(RECORDS)? }) else {
             return Ok(None);
         };
-        let location = if let Some(block) = self.chain.location(hash)? {
+        let location = if let Some(block) = self.chain.client_location(hash)? {
             Location::Block(block)
         } else if member(
             self.chain
@@ -164,6 +164,17 @@ impl<S: Read> Stored<S> {
         if let Some(block) = self.chain.location(hash)? {
             return Ok(Location::Block(block));
         }
+        self.unconfirmed_location(hash)
+    }
+    // aec_tx_pool checks the recorded block before ordinary admission and
+    // inspection. Restoration still uses canonical membership.
+    fn client_location(&self, hash: Hash256) -> Result<Location, Error> {
+        if let Some(block) = self.chain.client_location(hash)? {
+            return Ok(Location::Block(block));
+        }
+        self.unconfirmed_location(hash)
+    }
+    fn unconfirmed_location(&self, hash: Hash256) -> Result<Location, Error> {
         let present = member(self.chain.source().get(&repo::key(MEMBERS, hash.0))?)?;
         let known = self.transaction(hash)?.is_some();
         match (present, known) {
@@ -191,7 +202,7 @@ impl<S: Read> Stored<S> {
         {
             return Err(Error::TransactionMetadataConflict);
         }
-        if !matches!(self.location(hash)?, Location::Block(_)) {
+        if !matches!(self.client_location(hash)?, Location::Block(_)) {
             writes.insert(
                 repo::key(RECORDS, hash.0),
                 Some(ae_tx::storage::encode(

@@ -501,3 +501,130 @@ fn prepared_received_keeps_canonical_records_and_rechecks_only_server_capacity()
         Location::Unknown
     );
 }
+
+#[test]
+fn retained_microblocks_prevent_readmission_without_restoring_pool_membership() {
+    use crate::pool::tests::{blocks, prepare};
+    for memory in [false, true] {
+        let directory = Temp::new();
+        let db = database_mode(&directory, memory);
+        let network = NetworkProfile::mainnet();
+        let transaction = tx();
+        let hash = transaction.hash();
+        let chain = blocks();
+        for block in &chain[..3] {
+            db.commit(prepare(&db, block)).unwrap();
+        }
+        let height = chain[0].header().common().height;
+        db.rollback(repo::rollback::Target::Height(height), Default::default())
+            .unwrap();
+        let mut service = Service::start(db.clone(), network.clone(), config()).unwrap();
+        let before = db.pool_view().unwrap();
+        assert_eq!(before.location(hash).unwrap(), Location::Deleted);
+        assert_eq!(before.chain().location(hash).unwrap(), None);
+        assert!(matches!(
+            Service::prepare_received(&db, &network, &config(), transaction.clone()),
+            Err(Failure::Policy(policy::Error::AlreadyAccepted))
+        ));
+        for event in [policy::Event::Created, policy::Event::Received] {
+            assert_eq!(
+                service.push(transaction.clone(), event, false),
+                Err(Failure::Policy(policy::Error::AlreadyAccepted))
+            );
+        }
+        assert!(matches!(
+            service.inspect(hash),
+            Err(Failure::Policy(policy::Error::AlreadyAccepted))
+        ));
+        assert_eq!(
+            service.delete(hash),
+            Err(Failure::Policy(policy::Error::AlreadyAccepted))
+        );
+        assert!(service.peek(10, None, None).unwrap().is_empty());
+        let after = db.pool_view().unwrap();
+        assert_eq!(after.chain().status(), before.chain().status());
+        assert_eq!(after.members(1).unwrap(), Vec::<Hash256>::new());
+        assert_eq!(after.revision(), before.revision());
+    }
+}
+
+#[test]
+fn retained_location_keeps_forced_and_prechecked_submissions_out_of_durable_membership() {
+    use crate::pool::tests::{blocks, prepare};
+    for (forced, remove) in [(false, false), (true, false), (false, true), (true, true)] {
+        let directory = Temp::new();
+        let db = database(&directory);
+        let network = NetworkProfile::mainnet();
+        let transaction = tx();
+        let hash = transaction.hash();
+        let mut service = Service::start(db.clone(), network.clone(), config()).unwrap();
+        let captured =
+            Service::prepare_received(&db, &network, &config(), transaction.clone()).unwrap();
+        let chain = blocks();
+        for block in &chain[..2] {
+            db.commit(prepare(&db, block)).unwrap();
+        }
+        db.rollback(
+            repo::rollback::Target::Height(chain[0].header().common().height),
+            Default::default(),
+        )
+        .unwrap();
+        // The server runs an already accepted command. The original add_tx
+        // still refuses to persist a member if the location was retained.
+        let result = if forced {
+            service.force_push(transaction.clone())
+        } else {
+            service.submit_prepared(captured)
+        };
+        assert!(matches!(
+            result.unwrap().outcome,
+            policy::PushOutcome::Accepted { inserted: true, .. }
+        ));
+        assert_eq!(
+            service.peek(2, None, None).unwrap(),
+            vec![transaction.clone()]
+        );
+        let view = db.pool_view().unwrap();
+        assert!(view.members(1).unwrap().is_empty());
+        assert_eq!(
+            view.find_transaction(hash).unwrap(),
+            Some((
+                Location::Block(chain[1].hash().unwrap()),
+                (*transaction).clone()
+            ))
+        );
+        assert_eq!(
+            service.inspect_bounded(hash, 0),
+            Err(Failure::Policy(policy::Error::AlreadyAccepted))
+        );
+        if remove {
+            db.rollback(
+                repo::rollback::Target::Key(chain[0].hash().unwrap()),
+                Default::default(),
+            )
+            .unwrap();
+            assert_eq!(
+                db.pool_view().unwrap().find_transaction(hash).unwrap(),
+                None
+            );
+            for limit in [0, usize::MAX] {
+                assert_eq!(
+                    service.inspect_bounded(hash, limit),
+                    Err(Failure::Policy(policy::Error::NotFound))
+                );
+            }
+            assert_eq!(
+                service.delete(hash),
+                Err(Failure::Policy(policy::Error::NotFound))
+            );
+            assert_eq!(
+                service.peek(2, None, None).unwrap(),
+                vec![transaction.clone()]
+            );
+            assert!(db.pool_view().unwrap().members(1).unwrap().is_empty());
+        }
+        drop(service);
+        let mut restarted = Service::start(db.clone(), network, config()).unwrap();
+        assert!(restarted.peek(2, None, None).unwrap().is_empty());
+    }
+}

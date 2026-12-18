@@ -64,6 +64,9 @@ pub const GC_SCOPES: u8 = 27;
 pub const GC_SCOPES_PENDING: u8 = 28;
 // Execution-derived channel effects, committed atomically with each microblock.
 pub const CHANNEL_EVENTS: u8 = 29;
+// Only the former selected location of a micro retained by height rollback.
+// Canonical membership and pool restoration do not consult this index.
+pub const RETAINED_LOCATIONS: u8 = 30;
 pub const GC_SCAN_CURSOR: &[u8] = b"\0gc-scan-cursor";
 // 16..=18 belong to the storage pool and peer repositories; 20 to parent posts; 21 to child pins.
 pub const HC_EVENTS: u8 = 19;
@@ -202,15 +205,30 @@ impl Identity {
         self.network == network.network_id() && self.protocols == protocols(network)
     }
     pub fn encode(&self) -> Vec<u8> {
-        // Version 24 binds every activation. Older writers must reject mixed
-        // databases rather than applying the genesis rules at every height.
+        // Older writers would leave retained transaction locations behind
+        // when a block is reattached or removed. Keep their field layouts.
         self.encode_version(if self.consensus_schedule.len() > 1 {
-            24
+            27
         } else if self.algorithm == ConsensusAlgorithm::OnDemand {
-            23
+            26
         } else {
-            21
+            25
         })
+    }
+    fn layout_version(version: u64) -> u64 {
+        match version {
+            25 => 21,
+            26 => 23,
+            27 => 24,
+            legacy => legacy,
+        }
+    }
+    // Offline HC parent facts used exactly the v21 writer identity before
+    // retained locations. Archive bindings and other capabilities don't match.
+    pub fn matches_hyperchain_repair_identity(&self, bytes: &[u8]) -> bool {
+        self.consensus == ConsensusType::Pos
+            && self.consensus_schedule.len() == 1
+            && (bytes == self.encode() || bytes == self.encode_version(21))
     }
     // Archive ownership was introduced with version 7. Bind the identity
     // fields using that stable layout, independently of writer capabilities.
@@ -233,6 +251,7 @@ impl Identity {
         }
     }
     fn encode_version(&self, version: u64) -> Vec<u8> {
+        let layout = Self::layout_version(version);
         let mut fields = vec![
             number(version),
             binary(&self.network),
@@ -240,16 +259,16 @@ impl Identity {
             binary(self.protocols.0),
             binary(self.execution_profile.0),
         ];
-        if version >= 10 {
+        if layout >= 10 {
             fields.push(number(match self.consensus {
                 ConsensusType::Pow => 0,
                 ConsensusType::Pos => 1,
             }));
         }
-        if version >= 22 {
+        if layout >= 22 {
             fields.push(number(consensus::tag(self.algorithm)));
         }
-        if version >= 24 {
+        if layout >= 24 {
             fields.push(list(
                 self.consensus_schedule
                     .iter()
@@ -268,22 +287,23 @@ impl Identity {
         let v = decode(bytes)?;
         let all = items(&v)?;
         let version = integer(all.first().ok_or(Error::Corrupt("identity fields"))?)?;
-        if !matches!(version, 1..=24) {
+        if !matches!(version, 1..=27) {
             return Err(Error::Corrupt("schema version"));
         }
+        let layout = Self::layout_version(version);
         let a = fields(
             &v,
-            if version >= 24 {
+            if layout >= 24 {
                 8
-            } else if version >= 22 {
+            } else if layout >= 22 {
                 7
-            } else if version >= 10 {
+            } else if layout >= 10 {
                 6
             } else {
                 5
             },
         )?;
-        let consensus = if version < 10 {
+        let consensus = if layout < 10 {
             ConsensusType::Pow
         } else {
             match integer(&a[5])? {
@@ -296,9 +316,9 @@ impl Identity {
         if network.is_empty() || network.len() > 1024 {
             return Err(Error::Identity);
         }
-        let algorithm = if version >= 24 {
+        let algorithm = if layout >= 24 {
             consensus::algorithm(&a[6])?
-        } else if version >= 22 {
+        } else if layout >= 22 {
             if consensus != ConsensusType::Pow
                 || integer(&a[6])? != 1
                 || matches!(network.as_slice(), b"ae_mainnet" | b"ae_uat")
@@ -321,7 +341,7 @@ impl Identity {
             execution_profile: hash(&a[4])?,
             consensus_schedule: vec![(0.into(), algorithm)],
         };
-        if version >= 24 {
+        if layout >= 24 {
             let schedule = items(&a[7])?;
             if !(2..=consensus::MAX_ACTIVATIONS).contains(&schedule.len()) {
                 return Err(Error::Corrupt("identity schedule length"));
@@ -810,6 +830,20 @@ impl<S: Read> View<S> {
             .get(&key(LOCATIONS, h.0))?
             .map(|b| fixed_hash(&b))
             .transpose()
+    }
+    fn retained_location(&self, h: Hash256) -> Result<Option<Hash256>, Error> {
+        self.source
+            .get_bounded(&key(RETAINED_LOCATIONS, h.0), 32)?
+            .map(|b| fixed_hash(&b))
+            .transpose()
+    }
+    // aec_db:find_tx_with_location reports even retained noncanonical
+    // micros after rollback(Height). Unselected side blocks do not count.
+    pub fn client_location(&self, h: Hash256) -> Result<Option<Hash256>, Error> {
+        match self.location(h)? {
+            Some(block) => Ok(Some(block)),
+            None => self.retained_location(h),
+        }
     }
     pub fn canonical_key(&self, h: u64) -> Result<Option<Hash256>, Error> {
         self.source

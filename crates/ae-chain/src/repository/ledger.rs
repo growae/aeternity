@@ -738,8 +738,14 @@ fn canonical<S: Read>(
             Block::Key(k) => put(w, key(KEYS, k.common.height.to_be_bytes()), h.0.to_vec()),
             Block::Micro(m) => {
                 for t in &m.transactions {
-                    put(w, key(LOCATIONS, t.hash().0), h.0.to_vec());
-                    change.confirm.push((t.hash(), *h));
+                    // Reattaching a retained micro or confirming the same
+                    // transaction elsewhere supersedes its rollback location.
+                    let tx = t.hash();
+                    if v.retained_location(tx)?.is_some() {
+                        w.insert(key(RETAINED_LOCATIONS, tx.0), None);
+                    }
+                    put(w, key(LOCATIONS, tx.0), h.0.to_vec());
+                    change.confirm.push((tx, *h));
                 }
             }
         }

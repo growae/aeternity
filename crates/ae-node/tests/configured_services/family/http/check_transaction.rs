@@ -191,3 +191,92 @@ async fn pool_check_http_shares_dry_run_capacity_and_works_without_commands() {
     .await;
     assert!(within(running.shutdown()).await.unwrap().status().joined);
 }
+
+#[tokio::test]
+async fn height_rollback_keeps_retained_micro_visible_to_http_clients() {
+    use ae_chain::repository::rollback::Target as Rollback;
+    let lab = Lab::new();
+    let p = super::internal::prepared(&lab, false, true);
+    let tx = spend(p.configured(), 1);
+    let hash = tx.hash();
+    let encoded = api::encode(ApiType::TxHash, hash.as_ref());
+    let submission = json!({"tx":api::encode(ApiType::Transaction,&tx.encode())}).to_string();
+    let db = p.configured().chain().database().clone();
+    let mut running = p.launch(commands(&lab), || Ok(Default::default())).unwrap();
+    let mut h = running.handle();
+    ready(&mut h).await;
+    info::mine(&h, 1, Kind::Key).await;
+    let key = db.view().unwrap().status().tip.unwrap();
+    let pool = h
+        .pow()
+        .unwrap()
+        .workers()
+        .unwrap()
+        .bindings()
+        .admission
+        .current()
+        .unwrap()
+        .client;
+    pool.force_push(tx).unwrap().await.unwrap();
+    info::mine(&h, 1, Kind::Micro).await;
+    let micro = db.view().unwrap().location(hash).unwrap().unwrap();
+    let height = db
+        .view()
+        .unwrap()
+        .require_header(micro)
+        .unwrap()
+        .common()
+        .height;
+    let mut external = config();
+    external.groups.insert("transaction".into());
+    external.groups.insert("external".into());
+    let listeners = running
+        .listen_http_group(vec![external, internal()], Some(worker()))
+        .await
+        .unwrap();
+    let public = listeners[0].status().address;
+    let operator = listeners[1].status().address;
+    let (code, _, mined) = get(public, &format!("/v3/transactions/{encoded}")).await;
+    assert_eq!(code, 200);
+    assert_eq!(mined["block_height"], height);
+    assert_eq!(
+        mined["block_hash"],
+        api::encode(ApiType::MicroBlockHash, micro.as_ref())
+    );
+    db.rollback(Rollback::Height(height), Default::default())
+        .unwrap();
+    assert_eq!(db.view().unwrap().status().tip, Some(key));
+    assert_eq!(db.view().unwrap().location(hash).unwrap(), None);
+    for version in ["v2", "v3"] {
+        let uri = format!("/{version}/transactions/{encoded}");
+        let (code, _, body) = get(public, &uri).await;
+        assert_eq!(code, 200);
+        assert_eq!(body, mined);
+        let (code, _, body) = get(public, &format!("{uri}/info")).await;
+        assert_eq!((code, body), (400, json!({"reason":"Tx has no info"})));
+        let (code, _, body) = get(operator, &path(hash, version == "v3")).await;
+        assert_eq!((code, body), (200, json!({"status":"included"})));
+        assert_eq!(
+            super::post::post(public, version, &submission, false).await,
+            (
+                400,
+                json!({"reason":"Invalid tx","error_code":"already_accepted"})
+            )
+        );
+        let pending = get(operator, &format!("/{version}/debug/transactions/pending")).await;
+        assert_eq!((pending.0, pending.2), (200, json!({"transactions":[]})));
+    }
+    let deletion = format!("/v3/node/operator/mempool/hash/{encoded}");
+    let (code, _, body) = super::delete_transaction::delete(operator, &deletion).await;
+    assert_eq!((code, body), (404, json!({"reason":"included"})));
+    assert_eq!(db.view().unwrap().location(hash).unwrap(), None);
+    db.rollback(Rollback::Key(key), Default::default()).unwrap();
+    assert_eq!(
+        get(public, &format!("/v3/transactions/{encoded}")).await.0,
+        404
+    );
+    assert_eq!(get(operator, &path(hash, true)).await.0, 404);
+    let (code, _, body) = super::delete_transaction::delete(operator, &deletion).await;
+    assert_eq!((code, body), (404, json!({"reason":"not_found"})));
+    assert!(within(running.shutdown()).await.unwrap().status().joined);
+}

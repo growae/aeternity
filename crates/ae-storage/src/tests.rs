@@ -359,7 +359,7 @@ fn on_demand_seal_presence_upgrade_preserves_legacy_records_and_archive_binding(
     let Value::List(mut fields) = Value::decode(&id.encode()).unwrap() else {
         panic!()
     };
-    assert_eq!(fields[0], Value::Bytes(vec![23]));
+    assert_eq!(fields[0], Value::Bytes(vec![26]));
     fields[0] = Value::Bytes(vec![22]);
     let legacy = Value::List(fields).encode();
     assert_eq!(id.binding(), legacy);
@@ -410,6 +410,71 @@ fn on_demand_seal_presence_upgrade_preserves_legacy_records_and_archive_binding(
         );
         assert_eq!(view.require_block(hash).unwrap().encode().unwrap(), wire);
         assert_eq!(db.db.get(block_key).unwrap(), Some(record));
+    }
+}
+
+#[test]
+fn retained_location_upgrade_preserves_each_writer_layout_and_binding() {
+    use ae_protocol::ConsensusAlgorithm::{Cuckoo, Hyperchain, OnDemand};
+    use ae_trie::Value::{self, Bytes, List};
+    let network = NetworkProfile::custom(
+        b"location_upgrade".to_vec(),
+        NetworkProfile::uat().activations().to_vec(),
+    )
+    .unwrap();
+    let single = |algorithm| {
+        Identity::for_algorithm(&network, Hash256([1; 32]), Hash256([2; 32]), algorithm)
+    };
+    let mixed = single(Cuckoo)
+        .with_consensus_schedule(vec![(0.into(), Cuckoo), (2.into(), OnDemand)])
+        .unwrap();
+    for (id, old, current, count, binding) in [
+        (single(Cuckoo), 21, 25, 6, 7),
+        (single(Hyperchain), 21, 25, 6, 10),
+        (single(OnDemand), 23, 26, 7, 22),
+        (mixed, 24, 27, 8, 24),
+    ] {
+        let List(mut fields) = Value::decode(&id.encode()).unwrap() else {
+            panic!()
+        };
+        assert_eq!(fields.len(), count);
+        assert_eq!(fields[0], Bytes(vec![current]));
+        let mut archive = fields.clone();
+        archive[0] = Bytes(vec![binding]);
+        if binding == 7 {
+            archive.truncate(5);
+        }
+        let archive = List(archive).encode();
+        assert_eq!(id.binding(), archive);
+        assert_eq!(Identity::decode(&archive).unwrap(), id);
+        for wrong in [25, 26, 27, 28] {
+            if wrong != current {
+                fields[0] = Bytes(vec![wrong]);
+                assert!(Identity::decode(&List(fields.clone()).encode()).is_err());
+            }
+        }
+        fields[0] = Bytes(vec![old]);
+        let legacy = List(fields).encode();
+        assert_eq!(Identity::decode(&legacy).unwrap(), id);
+        let dir = Temp::new();
+        let config = ReadConfig {
+            mode: id.header_mode(),
+            ..Default::default()
+        };
+        let open = || Database::open_with_config(&dir.0, id.clone(), config.clone()).unwrap();
+        let db = open();
+        let expected = db.view().unwrap().source().prefix(&[], 32).unwrap();
+        db.db.put(repo::IDENTITY, legacy).unwrap();
+        drop(db);
+        for _ in 0..2 {
+            let db = open();
+            assert_eq!(db.db.get(repo::IDENTITY).unwrap(), Some(id.encode()));
+            assert_eq!(db.view().unwrap().identity().binding(), archive);
+            assert_eq!(
+                db.view().unwrap().source().prefix(&[], 32).unwrap(),
+                expected
+            );
+        }
     }
 }
 
@@ -757,16 +822,7 @@ fn finalized_record_corruption_and_future_schema_never_reinitialize_storage() {
     let List(mut fields) = ae_trie::Value::decode(&id.encode()).unwrap() else {
         panic!()
     };
-    let Bytes(version) = &fields[0] else { panic!() };
-    let version = ae_types::Unsigned::from_field_bytes(version)
-        .unwrap()
-        .to_u64()
-        .unwrap();
-    fields[0] = Bytes(
-        ae_types::Unsigned::from(version.checked_add(1).unwrap())
-            .as_bytes()
-            .to_vec(),
-    );
+    fields[0] = Bytes(vec![28]);
     let encoded = List(fields).encode();
     db.db.put(repo::IDENTITY, &encoded).unwrap();
     drop(db);

@@ -243,6 +243,22 @@ pub fn prepare<S: Read>(view: &View<S>, target: Target, limits: Limits) -> Resul
     let mut transactions = BTreeSet::new();
     let mut end_candidates = BTreeSet::new();
     let mut writes = Writes::new();
+    for h in &detached {
+        remove(&mut writes, CANONICAL, h.0);
+        match view.require_block(*h)? {
+            Block::Key(k) => remove(&mut writes, KEYS, k.common.height.to_be_bytes()),
+            Block::Micro(m) => {
+                for tx in m.transactions {
+                    if view.location(tx.hash())? == Some(*h) {
+                        remove(&mut writes, LOCATIONS, tx.hash().0);
+                        if by_height && !removed.contains_key(h) {
+                            writes.insert(key(RETAINED_LOCATIONS, tx.hash().0), Some(h.0.to_vec()));
+                        }
+                    }
+                }
+            }
+        }
+    }
     for (h, b) in &removed {
         for prefix in [
             BLOCKS,
@@ -274,6 +290,14 @@ pub fn prepare<S: Read>(view: &View<S>, target: Target, limits: Limits) -> Resul
                     if view.location(*tx)? == Some(*h) {
                         remove(&mut writes, LOCATIONS, tx.0);
                     }
+                    // remove_tx deletes the native location even when the
+                    // same transaction survives on a retained side branch.
+                    // Keep the separate canonical repair below intact.
+                    let retained = key(RETAINED_LOCATIONS, tx.0);
+                    writes.remove(&retained);
+                    if view.retained_location(*tx)?.is_some() {
+                        writes.insert(retained, None);
+                    }
                 }
             }
         }
@@ -301,19 +325,6 @@ pub fn prepare<S: Read>(view: &View<S>, target: Target, limits: Limits) -> Resul
     for tx in &transactions {
         remove(&mut writes, TRANSACTIONS, tx.0);
         remove(&mut writes, LOCATIONS, tx.0);
-    }
-    for h in &detached {
-        remove(&mut writes, CANONICAL, h.0);
-        match view.require_block(*h)? {
-            Block::Key(k) => remove(&mut writes, KEYS, k.common.height.to_be_bytes()),
-            Block::Micro(m) => {
-                for tx in m.transactions {
-                    if view.location(tx.hash())? == Some(*h) {
-                        remove(&mut writes, LOCATIONS, tx.hash().0);
-                    }
-                }
-            }
-        }
     }
     for h in end_candidates {
         if removed.contains_key(&h) {

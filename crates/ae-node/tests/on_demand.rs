@@ -163,28 +163,19 @@ fn algorithm_identity_preserves_existing_bindings_and_rejects_cross_open() {
     let id = opened.identity().clone();
     assert_eq!(id.algorithm, ConsensusAlgorithm::OnDemand);
     assert_eq!(id.consensus, ConsensusType::Pow);
-    for (algorithm, schema, binding) in [
-        (ConsensusAlgorithm::Cuckoo, 21, 7),
-        (ConsensusAlgorithm::Hyperchain, 21, 10),
-        (ConsensusAlgorithm::OnDemand, 23, 22),
+    for (algorithm, writer, binding) in [
+        (ConsensusAlgorithm::Cuckoo, (25, 6), (7, 5)),
+        (ConsensusAlgorithm::Hyperchain, (25, 6), (10, 6)),
+        (ConsensusAlgorithm::OnDemand, (26, 7), (22, 7)),
     ] {
         let i = Identity::for_algorithm(s.profile(), id.genesis, fingerprint(), algorithm);
         assert_eq!(Identity::decode(&i.encode()).unwrap(), i);
-        for (bytes, version) in [(i.encode(), schema), (i.binding(), binding)] {
+        for (bytes, (version, count)) in [(i.encode(), writer), (i.binding(), binding)] {
             let List(fields) = Value::decode(&bytes).unwrap() else {
                 panic!()
             };
             assert_eq!(fields[0], Bytes(vec![version]));
-            assert_eq!(
-                fields.len(),
-                if version < 10 {
-                    5
-                } else if version < 22 {
-                    6
-                } else {
-                    7
-                }
-            );
+            assert_eq!(fields.len(), count);
         }
     }
     let List(fields) = Value::decode(&id.encode()).unwrap() else {

@@ -343,7 +343,7 @@ fn maintenance_open_preserves_structural_validation_and_refuses_invalid_metadata
                 let Value::List(mut fields) = Value::decode(&id.encode()).unwrap() else {
                     panic!()
                 };
-                fields[0] = Value::Bytes(vec![25]);
+                fields[0] = Value::Bytes(vec![28]);
                 db.db
                     .put(repo::IDENTITY, Value::List(fields).encode())
                     .unwrap();

@@ -109,7 +109,8 @@ impl Facts {
     ) -> Result<Self, Failure> {
         let row = fields(value, 6)?;
         if row[0].as_u64() != Some(1)
-            || bytes(&row[1], identity.encode().len())? != identity.encode()
+            || !identity
+                .matches_hyperchain_repair_identity(&bytes(&row[1], identity.encode().len())?)
             || Target::parse(text(&row[2])?)? != target
         {
             return Err(preflight("parent facts child binding"));

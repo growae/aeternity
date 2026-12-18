@@ -27,7 +27,7 @@ fn path(hash: ae_types::Hash256) -> String {
         api::encode(ApiType::TxHash, hash.as_ref())
     )
 }
-async fn delete(
+pub(super) async fn delete(
     address: SocketAddr,
     path: &str,
 ) -> (u16, std::collections::BTreeMap<String, String>, Value) {

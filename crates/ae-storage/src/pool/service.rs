@@ -640,7 +640,7 @@ impl Service {
             Some((_, config)) => self.plan_inner(&stored, config)?,
             None => self.plan(&stored)?,
         };
-        let mut location = stored.location(tx.hash())?;
+        let mut location = stored.client_location(tx.hash())?;
         if location == Location::Pool
             && plan.writes.get(&repo::key(MEMBERS, tx.hash().0)) == Some(&None)
         {
@@ -727,10 +727,8 @@ impl Service {
         let db = self.db.clone();
         let stored = db.pool_view()?;
         let plan = self.plan(&stored)?;
-        let location = stored.location(hash)?;
-        if !matches!(location, policy::Location::Block(_))
-            && plan.live.pool.expiry_size(hash)? > maximum_bytes
-        {
+        let location = stored.client_location(hash)?;
+        if location == Location::Pool && plan.live.pool.expiry_size(hash)? > maximum_bytes {
             return Err(policy::Error::ResourceLimit.into());
         }
         let value = plan.live.pool.inspect(hash, location)?;

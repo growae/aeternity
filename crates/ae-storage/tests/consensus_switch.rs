@@ -438,7 +438,6 @@ fn activation_identity_rejects_ambiguous_encodings_and_preserves_historical_layo
     let case = &data["cases"][0];
     let id = identity(case, 2);
     assert_eq!(Identity::decode(&id.encode()).unwrap(), id);
-    assert_eq!(id.binding(), id.encode());
     assert_eq!(id.algorithm, Algorithm::Cuckoo);
     assert_eq!(id.algorithm_at(1), Algorithm::Cuckoo);
     assert_eq!(id.algorithm_at(2), Algorithm::OnDemand);
@@ -446,7 +445,11 @@ fn activation_identity_rejects_ambiguous_encodings_and_preserves_historical_layo
         panic!()
     };
     assert_eq!(fields.len(), 8);
-    assert_eq!(fields[0], Bytes(vec![24]));
+    assert_eq!(fields[0], Bytes(vec![27]));
+    let mut legacy = fields.clone();
+    legacy[0] = Bytes(vec![24]);
+    assert_eq!(id.binding(), List(legacy).encode());
+    assert_eq!(Identity::decode(&id.binding()).unwrap(), id);
     let List(schedule) = &fields[7] else { panic!() };
     for bad in [
         vec![],
@@ -477,6 +480,8 @@ fn activation_identity_rejects_ambiguous_encodings_and_preserves_historical_layo
     }
     for (index, value) in [
         (0, Bytes(vec![25])),
+        (0, Bytes(vec![26])),
+        (0, Bytes(vec![28])),
         (5, Bytes(vec![1])),
         (6, Bytes(vec![1])),
         (1, Bytes(b"ae_mainnet".to_vec())),
@@ -502,9 +507,9 @@ fn activation_identity_rejects_ambiguous_encodings_and_preserves_historical_layo
     assert_ne!(future.binding(), base.binding());
     assert_ne!(id.binding(), identity(case, 4).binding());
     for (algorithm, writer, binding) in [
-        (Algorithm::Cuckoo, 21, 7),
-        (Algorithm::Hyperchain, 21, 10),
-        (Algorithm::OnDemand, 23, 22),
+        (Algorithm::Cuckoo, 25, 7),
+        (Algorithm::Hyperchain, 25, 10),
+        (Algorithm::OnDemand, 26, 22),
     ] {
         let single =
             Identity::for_algorithm(&network(case), id.genesis, id.execution_profile, algorithm);

@@ -1,6 +1,11 @@
 use super::*;
 
-async fn post(address: SocketAddr, version: &str, body: &str, chunked: bool) -> (u16, Value) {
+pub(super) async fn post(
+    address: SocketAddr,
+    version: &str,
+    body: &str,
+    chunked: bool,
+) -> (u16, Value) {
     let raw = if chunked {
         let split = body.len() / 2;
         format!(

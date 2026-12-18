@@ -3,7 +3,7 @@ use ae_chain::repository::Roots;
 
 #[test]
 fn maintenance_preserves_legacy_capabilities_until_normal_reopening() {
-    for schema in [1, 9, 20] {
+    for schema in [1, 9, 20, 21] {
         let directory = Temp::new();
         let db = database(&directory);
         let target = db.view().unwrap().status().tip.unwrap();

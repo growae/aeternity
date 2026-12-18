@@ -122,7 +122,7 @@ fn client_transaction_visibility_and_read_order_match_native_location_cases() {
                     repo::TRANSACTIONS => Some("aec_signed_tx"),
                     repo::LOCATIONS => Some("aec_tx_location"),
                     MEMBERS => Some("aec_tx_pool"),
-                    RECORDS => None,
+                    RECORDS | repo::RETAINED_LOCATIONS => None,
                     _ => panic!("unexpected lookup"),
                 })
                 .collect();
@@ -218,4 +218,85 @@ fn client_lookup_keeps_one_snapshot_across_pool_delete_mining_and_rollback() {
         mined.find_transaction(hash).unwrap(),
         Some((Location::Block(_), _))
     ));
+}
+
+#[test]
+fn height_rollback_retains_only_client_location_until_removal_or_reattachment() {
+    use repo::rollback::Target;
+    let blocks = blocks();
+    let tx = (*tx()).clone();
+    let hash = tx.hash();
+    let key = blocks[0].hash().unwrap();
+    let micro = blocks[1].hash().unwrap();
+    let height = blocks[0].header().common().height;
+    let mined = Some((Location::Block(micro), tx.clone()));
+    for reattach in [true, false] {
+        let temp = Temp::new();
+        let db = database(&temp);
+        for b in &blocks[..3] {
+            db.commit(prepare(&db, b)).unwrap();
+        }
+        db.rollback(Target::Height(height), Default::default())
+            .unwrap();
+        drop(db);
+        let db = database(&temp);
+        let retained = db.pool_view().unwrap();
+        assert_eq!(retained.chain().status().tip, Some(key));
+        assert!(!retained.chain().is_canonical(micro).unwrap());
+        assert_eq!(retained.chain().location(hash).unwrap(), None);
+        assert_eq!(retained.location(hash).unwrap(), Location::Deleted);
+        assert_eq!(retained.find_transaction(hash).unwrap(), mined);
+        if reattach {
+            db.commit(prepare(&db, &blocks[2])).unwrap();
+            let current = db.pool_view().unwrap();
+            assert_eq!(current.chain().location(hash).unwrap(), Some(micro));
+            assert_eq!(current.find_transaction(hash).unwrap(), mined);
+        } else {
+            db.rollback(Target::Key(key), Default::default()).unwrap();
+            let current = db.pool_view().unwrap();
+            assert_eq!(current.find_transaction(hash).unwrap(), None);
+            assert!(current.chain().block(micro).unwrap().is_none());
+        }
+        assert_eq!(
+            db.view()
+                .unwrap()
+                .source()
+                .get(&repo::key(repo::RETAINED_LOCATIONS, hash.0))
+                .unwrap(),
+            None
+        );
+        assert_eq!(retained.find_transaction(hash).unwrap(), mined);
+    }
+}
+
+#[test]
+fn client_location_prioritizes_canonical_then_retained_before_pool() {
+    let tx = (*tx()).clone();
+    let hash = tx.hash();
+    let retained = Hash256([7; 32]);
+    let canonical = Hash256([8; 32]);
+    let mut values = BTreeMap::from([
+        (
+            repo::key(repo::RETAINED_LOCATIONS, hash.0),
+            retained.0.to_vec(),
+        ),
+        (repo::key(MEMBERS, hash.0), MEMBER.to_vec()),
+    ]);
+    let read = |items: &BTreeMap<Vec<u8>, Vec<u8>>, fault| {
+        probe(items.clone(), fault, Default::default()).find_transaction(hash)
+    };
+    assert_eq!(read(&values, Some(repo::RETAINED_LOCATIONS)), Ok(None));
+    values.insert(
+        repo::key(repo::TRANSACTIONS, hash.0),
+        ae_tx::storage::encode(&tx, Default::default()).unwrap(),
+    );
+    assert_eq!(
+        read(&values, Some(MEMBERS)),
+        Ok(Some((Location::Block(retained), tx.clone())))
+    );
+    values.insert(repo::key(repo::LOCATIONS, hash.0), canonical.0.to_vec());
+    assert_eq!(
+        read(&values, Some(repo::RETAINED_LOCATIONS)),
+        Ok(Some((Location::Block(canonical), tx)))
+    );
 }

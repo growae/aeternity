@@ -311,12 +311,24 @@ async fn configured_offline_hc_repair_reopens_micro_and_eoe_using_only_local_fac
     let pin = repo::ledger::hyperchain_pin_request(&view, &eoe, &hc).unwrap();
     let micro_facts = facts(&lab, &identity, &micro, None);
     let eoe_facts = facts(&lab, &identity, &eoe, pin);
+    let ae_trie::Value::List(mut fields) = ae_trie::Value::decode(&identity.encode()).unwrap()
+    else {
+        panic!()
+    };
+    assert_eq!(fields[0], ae_trie::Value::Bytes(vec![25]));
+    fields[0] = ae_trie::Value::Bytes(vec![21]);
+    let mut legacy_facts = eoe_facts.clone();
+    legacy_facts[1] = json!(hex::encode(ae_trie::Value::List(fields).encode()));
     let before = view.source().prefix(&[], 100_000).unwrap();
     let checkpoint = view.hyperchain_checkpoint().unwrap();
     drop(view);
     drop(db);
     drop(parent);
-    for (block, facts) in [(&micro, &micro_facts), (&eoe, &eoe_facts)] {
+    for (block, facts) in [
+        (&micro, &micro_facts),
+        (&eoe, &eoe_facts),
+        (&eoe, &legacy_facts),
+    ] {
         let receipt = run(&lab, block, facts).unwrap_or_else(|error| {
             panic!(
                 "repair {} at height {}: {error:?}",
@@ -344,6 +356,7 @@ async fn configured_offline_hc_repair_reopens_micro_and_eoe_using_only_local_fac
     assert!(error.detail().contains("Leader(NotInCache)"), "{error}");
     for (name, index, value) in [
         ("foreign-child", 1, json!(hex::encode([0u8; 32]))),
+        ("archive-binding", 1, json!(hex::encode(identity.binding()))),
         (
             "foreign-target-kind",
             2,

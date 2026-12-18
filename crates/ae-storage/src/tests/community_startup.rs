@@ -235,6 +235,7 @@ impl Fixture {
         assert_eq!(change.detached, detached);
         let mut transactions = BTreeMap::new();
         let mut locations = BTreeMap::new();
+        let mut client_locations = BTreeMap::new();
         let mut all_transactions = BTreeSet::new();
         for (hash, block) in &self.blocks {
             let survives = self.survivors.contains(hash);
@@ -267,6 +268,9 @@ impl Fixture {
                     if survives {
                         transactions.insert(tx.hash(), tx.clone());
                     }
+                    if survives && self.selected.contains(hash) {
+                        client_locations.insert(tx.hash(), *hash);
+                    }
                     if canonical {
                         locations.insert(tx.hash(), *hash);
                     }
@@ -279,6 +283,10 @@ impl Fixture {
                 transactions.get(hash).cloned()
             );
             assert_eq!(view.location(*hash).unwrap(), locations.get(hash).copied());
+            assert_eq!(
+                view.client_location(*hash).unwrap(),
+                client_locations.get(hash).copied()
+            );
         }
         assert_eq!(
             change.discarded.iter().copied().collect::<BTreeSet<_>>(),
@@ -360,6 +368,45 @@ fn persisted_startup_recovery_preserves_native_height_boundaries_and_indexes() {
             }
         }
     }
+}
+
+#[test]
+fn writer_upgrade_precedes_community_recovery_and_retained_locations_survive_reopen() {
+    use ae_trie::Value;
+    let fixture = Fixture::new(true, false, "m31");
+    let dir = Temp::new();
+    let expected = fixture.seed(&dir.0);
+    let id = &fixture.identity;
+    let Value::List(mut fields) = Value::decode(&id.encode()).unwrap() else {
+        panic!()
+    };
+    assert_eq!(fields[0], Value::Bytes(vec![25]));
+    fields[0] = Value::Bytes(vec![21]);
+    let raw = DB::open_default(&dir.0).unwrap();
+    raw.put(repo::IDENTITY, Value::List(fields).encode())
+        .unwrap();
+    drop(raw);
+    // The capability upgrade commits first. A failed recovery cannot expose
+    // new locations under the old writer or partially detach the chain.
+    let limits = rollback::Limits {
+        transactions: 0,
+        ..Default::default()
+    };
+    assert!(matches!(
+        Database::open_with_recovery_limits(&dir.0, id.clone(), Default::default(), limits),
+        Err(Error::ResourceLimit)
+    ));
+    let raw = DB::open_default(&dir.0).unwrap();
+    assert_eq!(rows(&raw), expected);
+    drop(raw);
+    let db = Database::open(&dir.0, id.clone()).unwrap();
+    fixture.check_recovered(&db);
+    let recovered = rows(&db.db);
+    assert!(recovered.keys().any(|k| k[0] == repo::RETAINED_LOCATIONS));
+    drop(db);
+    let db = Database::open(&dir.0, id.clone()).unwrap();
+    fixture.check_recovered(&db);
+    assert_eq!(rows(&db.db), recovered);
 }
 
 #[test]
@@ -472,6 +519,16 @@ fn shared_rollback_rows(
         assert_eq!(
             image.remove(&repo::key(repo::LOCATIONS, tx(n).0)),
             Some(names[n].0.to_vec())
+        );
+    }
+    for name in ["m21", "m22"] {
+        assert!(
+            image
+                .insert(
+                    repo::key(repo::RETAINED_LOCATIONS, tx(name).0),
+                    names[name].0.to_vec()
+                )
+                .is_none()
         );
     }
     // s31 shares m11's transaction. m21 and m22 survive at the checkpoint

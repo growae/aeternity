@@ -217,10 +217,23 @@ fn original_rollback_boundaries_match_and_surviving_shared_transactions_remain_r
                 assert!(!current.is_canonical(hash).unwrap());
             }
         }
+        let native: BTreeMap<_, _> = row["after"]["locations"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|p| (h(&p[0]), h(&p[1])))
+            .collect();
         for pair in row["before"]["locations"].as_array().unwrap() {
             let block = h(&pair[1]);
             let expected = (after.contains(&block) && !detached.contains(&block)).then_some(block);
-            assert_eq!(current.location(h(&pair[0])).unwrap(), expected);
+            let tx = h(&pair[0]);
+            assert_eq!(current.location(tx).unwrap(), expected);
+            // Native shared-value deletion may drop an otherwise canonical
+            // record. Preserve the existing canonical repair in that case.
+            assert_eq!(
+                current.client_location(tx).unwrap(),
+                expected.or_else(|| native.get(&tx).copied())
+            );
         }
         assert_eq!(current.event(2).unwrap(), Some(plan.change));
         accepted += 1;

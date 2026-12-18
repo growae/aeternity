@@ -682,6 +682,10 @@ fn admission_cache_reentry_force_and_reconfiguration_preserve_pool_semantics() {
         p.delete(bad.hash(), Location::Block(Hash256([9; 32]))),
         Err(pool::Error::AlreadyAccepted)
     );
+    for missing in [Location::Unknown, Location::Deleted] {
+        assert_eq!(p.inspect(bad.hash(), missing), Err(pool::Error::NotFound));
+    }
+    assert_eq!(snapshot(&p, account), before);
     p.delete(bad.hash(), Location::Pool).unwrap();
     p.force_push(t.clone(), Default::default()).unwrap();
     assert_eq!(

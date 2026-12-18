@@ -12,7 +12,7 @@ impl Service {
         let config = db.pool_policy(&fallback.policy)?;
         let pool = policy::Pool::new(config, fallback.limits, 0);
         let stored = db.pool_view()?;
-        let location = stored.location(tx.hash())?;
+        let location = stored.client_location(tx.hash())?;
         let (hash, header) = tip(&stored)?;
         let trees = stored.chain.trees(hash, fallback.overlay)?;
         let prepared = pool.prepare_push_observed(
@@ -85,7 +85,7 @@ impl Service {
         // admission, just as the existing forced/server path does. The local
         // callback still produces the accepted event, including duplicate keys.
         stored.retain(tx, &mut plan.writes)?;
-        if !matches!(stored.location(tx.hash())?, Location::Block(_)) {
+        if !matches!(stored.client_location(tx.hash())?, Location::Block(_)) {
             plan.live.members.insert(tx.hash());
         }
         #[cfg(test)]

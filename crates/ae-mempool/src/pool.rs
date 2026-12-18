@@ -347,8 +347,12 @@ impl Pool {
         out
     }
     pub fn inspect(&self, hash: Hash256, location: Location) -> Result<Inspection, Error> {
-        if matches!(location, Location::Block(_)) {
-            return Err(Error::AlreadyAccepted);
+        // The native failures_cnt lookup requires a recorded pool member
+        // before it consults the live tables, even after a forced push.
+        match location {
+            Location::Block(_) => return Err(Error::AlreadyAccepted),
+            Location::Unknown | Location::Deleted => return Err(Error::NotFound),
+            Location::Pool => (),
         }
         let (expires, key) = self.gc.get(&hash).ok_or(Error::NotFound)?;
         let (visited, e) = self.entry(key).ok_or(Error::NotFound)?;
