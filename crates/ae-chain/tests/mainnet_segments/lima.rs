@@ -15,6 +15,8 @@ use ae_trie::MemoryStore;
 use ae_tx::{SignedTransaction, Transaction};
 use ae_types::{AccountPublicKey, Hash256, Unsigned};
 
+#[path = "lima/lookup.rs"]
+mod lookup;
 #[path = "lima/reward.rs"]
 mod reward;
 
@@ -81,12 +83,31 @@ fn close_generation(g: &Value, parent: Parent<'_>, state: &Trees) {
     assert_eq!(state.roots(), roots);
 }
 
-#[test]
-fn public_bodies_preserve_reservations_receipts_and_generation_fees() {
-    let g: Value = serde_json::from_slice(include_bytes!(
+fn generation() -> Value {
+    serde_json::from_slice(include_bytes!(
         "../../../ae-execution/tests/fixtures/mainnet_lima_generation.json"
     ))
-    .unwrap();
+    .unwrap()
+}
+
+fn body(micro: &ae_codec::headers::MicroHeader, steps: &[Value]) -> MicroBlock {
+    MicroBlock {
+        header: micro.clone(),
+        transactions: steps
+            .iter()
+            .map(|step| {
+                let wire =
+                    api::decode_as(ApiType::Transaction, step["tx"].as_str().unwrap()).unwrap();
+                SignedTransaction::<Transaction>::decode(&wire).unwrap()
+            })
+            .collect(),
+        proof: None,
+    }
+}
+
+#[test]
+fn public_bodies_preserve_reservations_receipts_and_generation_fees() {
+    let g = generation();
     let network = NetworkProfile::mainnet();
     let leader = key(&g["key"]);
     let height = Unsigned::from(leader.common.height);
@@ -102,18 +123,7 @@ fn public_bodies_preserve_reservations_receipts_and_generation_fees() {
             panic!("expected microblock")
         };
         let steps = row["steps"].as_array().unwrap();
-        let body = MicroBlock {
-            header: micro.clone(),
-            transactions: steps
-                .iter()
-                .map(|step| {
-                    let wire =
-                        api::decode_as(ApiType::Transaction, step["tx"].as_str().unwrap()).unwrap();
-                    SignedTransaction::<Transaction>::decode(&wire).unwrap()
-                })
-                .collect(),
-            proof: None,
-        };
+        let body = body(micro, steps);
         let policy = rules(micro.time);
         admission::validate_pow_micro(&body, &network, Some(&previous), &policy).unwrap();
         headers::validate_context(
