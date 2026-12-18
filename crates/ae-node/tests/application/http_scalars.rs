@@ -161,6 +161,7 @@ async fn captured_http_settings_reach_owned_listeners_and_worker_without_json_co
     .await;
     let prices = request(external, "/v3/recent-gas-prices", None).await;
     let metadata = request(external, "/v3/node-settings", None).await;
+    let string_metadata = request(external, "/v3/node-settings?int-as-string=true", None).await;
     let cache = request(external, "/v3/key-blocks/current", None).await;
     stop(running).await;
     assert!(parent.status().joined);
@@ -168,10 +169,12 @@ async fn captured_http_settings_reach_owned_listeners_and_worker_without_json_co
     assert_eq!((public.code, public.body), (200, json!({"results":[]})));
     assert_eq!((trusted.code, trusted.body), (200, json!({"results":[]})));
     assert_eq!(prices.code, 200);
-    assert_eq!(
-        metadata.code, 500,
-        "metadata facade rejects the raw non-UTF8 limit while public preflight accepts its native term domain"
-    );
+    // JSX replaces malformed binary bytes at emission. The strict getter
+    // above still rejects this term and the worker compares the native limit.
+    for reply in [metadata, string_metadata] {
+        assert_eq!(reply.code, 200);
+        assert_eq!(reply.body["dry_run_gas_limit"], "\u{fffd}");
+    }
     let rows = prices.body.as_array().unwrap();
     assert!(!rows.is_empty());
     for row in rows {
@@ -240,54 +243,52 @@ async fn captured_cache_rejects_incoherent_replacement_and_recovers_original_sou
     assert_eq!(cached(&reply, -7), tag);
 }
 
-#[tokio::test]
-async fn live_dry_run_price_uses_current_public_floor_and_keeps_internal_calls_unchanged() {
+fn roma_creation_body() -> String {
     use ae_codec::api::{self, ApiType};
-    use ae_node::configuration::Configuration;
     use ae_tx::{CanonicalTransaction, ContractTransaction};
 
-    fn body() -> String {
-        fn resolve<'a>(mut value: &'a Value, pool: &'a Value) -> &'a Value {
-            while let Some(index) = value.get("$ref").and_then(Value::as_u64) {
-                value = &pool[index as usize];
-            }
-            value
+    fn resolve<'a>(mut value: &'a Value, pool: &'a Value) -> &'a Value {
+        while let Some(index) = value.get("$ref").and_then(Value::as_u64) {
+            value = &pool[index as usize];
         }
-        let fixture: Value = serde_json::from_str(include_str!(
-            "../../../ae-execution/tests/fixtures/erlang_aevm_create_preparation.json"
-        ))
+        value
+    }
+    let fixture: Value = serde_json::from_str(include_str!(
+        "../../../ae-execution/tests/fixtures/erlang_aevm_create_preparation.json"
+    ))
+    .unwrap();
+    let pool = &fixture["values"];
+    let row = resolve(&fixture["root"]["runs"], pool)
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|row| resolve(row, pool))
+        .find(|row| row["protocol"] == 1 && row["case_name"] == "return" && row["dry_run"] == true)
         .unwrap();
-        let pool = &fixture["values"];
-        let row = resolve(&fixture["root"]["runs"], pool)
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|row| resolve(row, pool))
-            .find(|row| {
-                row["protocol"] == 1 && row["case_name"] == "return" && row["dry_run"] == true
-            })
-            .unwrap();
-        let encoded = resolve(&row["transaction"], pool);
-        let mut tx =
-            ContractTransaction::decode(&hex::decode(encoded[1].as_str().unwrap()).unwrap())
-                .unwrap();
-        // The captured AEVM initializer costs 69 gas at 1,000,000. Keep
-        // its owner and payload, but fund a fresh account on the Roma genesis.
-        assert_eq!(tx.nonce(), &6u64.into());
-        assert_eq!(tx.gas_price(), &1_000_000u64.into());
-        tx.set_nonce(1.into());
-        json!({
-            "accounts":[{"pub_key":api::encode(ApiType::AccountPubkey, &tx.actor().value),
-                         "amount":1_000_000_000_000_000u64}],
-            "txs":[{"tx":api::encode(ApiType::Transaction, &tx.encode())}]
-        })
-        .to_string()
-    }
+    let encoded = resolve(&row["transaction"], pool);
+    let mut tx =
+        ContractTransaction::decode(&hex::decode(encoded[1].as_str().unwrap()).unwrap()).unwrap();
+    // The captured AEVM initializer costs 69 gas at 1,000,000. Keep
+    // its owner and payload, but fund a fresh account on the Roma genesis.
+    assert_eq!(tx.nonce(), &6u64.into());
+    assert_eq!(tx.gas_price(), &1_000_000u64.into());
+    tx.set_nonce(1.into());
+    json!({
+        "accounts":[{"pub_key":api::encode(ApiType::AccountPubkey, &tx.actor().value),
+                     "amount":1_000_000_000_000_000u64}],
+        "txs":[{"tx":api::encode(ApiType::Transaction, &tx.encode())}]
+    })
+    .to_string()
+}
 
-    async fn listeners(running: &mut application::Running) -> [SocketAddr; 2] {
-        let handles = within(running.start_http()).await.unwrap();
-        [handles[0].status().address, handles[1].status().address]
-    }
+async fn dry_run_listeners(running: &mut application::Running) -> [SocketAddr; 2] {
+    let handles = within(running.start_http()).await.unwrap();
+    [handles[0].status().address, handles[1].status().address]
+}
+
+#[tokio::test]
+async fn live_dry_run_price_uses_current_public_floor_and_keeps_internal_calls_unchanged() {
+    use ae_node::configuration::Configuration;
 
     async fn check([external, internal]: [SocketAddr; 2], body: &str, version: &str, price: u64) {
         let trusted = request(
@@ -314,7 +315,7 @@ async fn live_dry_run_price_uses_current_public_floor_and_keeps_internal_calls_u
         assert_eq!(public.body, expected, "{version} reported price {price}");
     }
 
-    let body = body();
+    let body = roma_creation_body();
     let lab = lab();
     let mut config = lab.config();
     config["http"]["internal"]["debug_endpoints"] = json!(true);
@@ -323,7 +324,7 @@ async fn live_dry_run_price_uses_current_public_floor_and_keeps_internal_calls_u
     lab.write("node.json", &config);
     let original = super::staging::stage(&lab).unwrap();
     let mut running = original.clone().open().unwrap().launch().unwrap();
-    let addresses = listeners(&mut running).await;
+    let addresses = dry_run_listeners(&mut running).await;
     let storage = running.storage().clone();
     let client = storage.configuration();
     check(addresses, &body, "v2", 1_000_000).await;
@@ -352,7 +353,7 @@ async fn live_dry_run_price_uses_current_public_floor_and_keeps_internal_calls_u
         .unwrap();
     stop(running).await;
     let mut running = bound.activate().unwrap().launch().unwrap();
-    let addresses = listeners(&mut running).await;
+    let addresses = dry_run_listeners(&mut running).await;
     // The candidate file is staged. The previous live setting remains in
     // effect until publication, and must return on joined recovery.
     check(addresses, &body, "v3", 2_000_000).await;
@@ -369,11 +370,159 @@ async fn live_dry_run_price_uses_current_public_floor_and_keeps_internal_calls_u
         .unwrap()
         .launch()
         .unwrap();
-    let addresses = listeners(&mut recovered).await;
+    let addresses = dry_run_listeners(&mut recovered).await;
     within(recovered.recover_reload(&mut transition))
         .await
         .unwrap();
     transition.commit().unwrap();
     check(addresses, &body, "v2", 2_000_000).await;
     stop(recovered).await;
+}
+
+#[tokio::test]
+async fn live_external_gas_limit_matches_node_settings_and_public_admission_at_equality() {
+    use ae_node::configuration::Configuration;
+
+    // Roma creation admission charges the whole gas allowance and the 861
+    // encoded bytes. The initializer's actual use of 69 gas comes later.
+    const LIMIT: u64 = 5 * 15_000 + 861 * 20 + 100_000;
+    let body = roma_creation_body();
+    let lab = lab();
+    let mut config = lab.config();
+    config["http"]["internal"]["debug_endpoints"] = json!(true);
+    config["http"]["external"]["gas_limit"] = json!(LIMIT);
+    lab.write("node.json", &config);
+    let plan = super::staging::stage(&lab).unwrap();
+    let mut running = plan.open().unwrap().launch().unwrap();
+    let [external, internal] = dry_run_listeners(&mut running).await;
+    let client = running.storage().configuration();
+    let mut settings = vec![];
+    let mut calls = vec![];
+    for (index, limit) in [LIMIT, LIMIT - 1, LIMIT].into_iter().enumerate() {
+        if index != 0 {
+            let patch = Configuration::from_value(json!({"http":{"external":{"gas_limit":limit}}}))
+                .unwrap();
+            client.update(patch, false, None, || true).unwrap();
+        }
+        let numeric = request(external, "/v3/node-settings", None).await;
+        let strings = request(external, "/v3/node-settings?int-as-string=true", None).await;
+        settings.push((limit, numeric, strings));
+        for version in ["v2", "v3"] {
+            let public = request(external, &format!("/{version}/dry-run"), Some(&body)).await;
+            let trusted = request(
+                internal,
+                &format!("/{version}/debug/transactions/dry-run"),
+                Some(&body),
+            )
+            .await;
+            calls.push((limit, version, public, trusted));
+        }
+    }
+    stop(running).await;
+
+    let block_limit = settings[0].1.body["block_gas_limit"].as_u64().unwrap();
+    for (limit, numeric, strings) in settings {
+        assert_eq!((numeric.code, strings.code), (200, 200));
+        assert_eq!(numeric.body["dry_run_gas_limit"], limit);
+        assert_eq!(strings.body["dry_run_gas_limit"], limit.to_string());
+        assert_eq!(numeric.body["block_gas_limit"], block_limit);
+        assert_eq!(strings.body["block_gas_limit"], block_limit.to_string());
+    }
+    for (limit, version, public, trusted) in calls {
+        assert_eq!(trusted.code, 200, "{version} internal at {limit}");
+        let result = &trusted.body["results"][0];
+        assert_eq!(result["result"], "ok", "{result}");
+        assert_eq!(result["call_obj"]["gas_used"], 69);
+        let expected = if limit == LIMIT {
+            (200, trusted.body)
+        } else {
+            (403, json!({"reason":"Over the gas limit"}))
+        };
+        assert_eq!(
+            (public.code, public.body),
+            expected,
+            "{version} public at {limit}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn live_external_gas_limit_keeps_admission_independent_of_metadata_range() {
+    use ae_node::configuration::Configuration;
+
+    // The configuration accepts integers beyond the numeric response schema.
+    // Preserve the exact decimal representation of 2^200 across the update.
+    const HUGE: &str = "1606938044258990275541962092341162602522202993782792835301376";
+    let lab = lab();
+    let mut config = lab.config();
+    config["http"]["internal"]["debug_endpoints"] = json!(true);
+    lab.write("node.json", &config);
+    std::fs::write(
+        lab.0.join("http.config"),
+        "[{aehttp,[{external,[{gas_limit,192219},{gas_limit,192221}]}]}].",
+    )
+    .unwrap();
+    let original = stage(&lab, &capture(&lab));
+    let mut running = original.open().unwrap().launch().unwrap();
+    let [external, internal] = dry_run_listeners(&mut running).await;
+    let client = running.storage().configuration();
+    let body = roma_creation_body();
+    let mut replies = Vec::new();
+    // The first duplicate application property wins until a user update.
+    for (index, (text, admitted, numeric_ok)) in [
+        ("192219", false, true),
+        ("192221", true, true),
+        ("0", false, true),
+        ("-1", false, false),
+        ("192220", true, true),
+        (HUGE, true, false),
+        ("6000000", true, true),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let limit: Value = serde_json::from_str(text).unwrap();
+        if index != 0 {
+            let patch = Configuration::from_value(json!({"http":{"external":{"gas_limit":limit}}}))
+                .unwrap();
+            client.update(patch, false, None, || true).unwrap();
+        }
+        let numeric = request(external, "/v3/node-settings", None).await;
+        let strings = request(external, "/v3/node-settings?int-as-string=true", None).await;
+        let public = request(external, "/v3/dry-run", Some(&body)).await;
+        let trusted = request(internal, "/v3/debug/transactions/dry-run", Some(&body)).await;
+        replies.push((
+            text, limit, admitted, numeric_ok, numeric, strings, public, trusted,
+        ));
+    }
+    stop(running).await;
+
+    let success = json!({"results":[{
+        "type":"contract_create","result":"ok","call_obj":{
+            "caller_id":"ak_1111111111111111111111111111111237x6p1","caller_nonce":1,
+            "contract_id":"ct_pAjYKeBMfXpNpyxjGT6tFiHbTC1vmjoP8QpNX23UasmPjuN1",
+            "gas_price":1_000_000,"gas_used":69,"height":0,"log":[],
+            "return_type":"ok","return_value":"cb_Xfbg4g=="
+        }
+    }]});
+    for (text, limit, admitted, numeric_ok, numeric, strings, public, trusted) in replies {
+        if numeric_ok {
+            assert_eq!(numeric.code, 200, "numeric limit {text}");
+            assert_eq!(numeric.body["dry_run_gas_limit"], limit);
+        } else {
+            assert_eq!(numeric.code, 500, "numeric limit {text}");
+            assert_eq!(numeric.headers["content-length"], "0");
+            assert_eq!(numeric.body, Value::Null);
+        }
+        assert_eq!(strings.code, 200, "string limit {text}");
+        assert_eq!(strings.body["dry_run_gas_limit"], text);
+        assert_eq!(trusted.code, 200, "internal at {text}");
+        assert_eq!(trusted.body, success);
+        let expected = if admitted {
+            (200, success.clone())
+        } else {
+            (403, json!({"reason":"Over the gas limit"}))
+        };
+        assert_eq!((public.code, public.body), expected, "public at {text}");
+    }
 }

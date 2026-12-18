@@ -4,11 +4,17 @@ use super::{
     Config,
     response::{self, Response},
 };
-use crate::runtime;
+use crate::{
+    configuration::{
+        application_input::Term,
+        http::input::{self, Selected},
+    },
+    runtime,
+};
 use ae_storage::pool::{PolicySettings, worker};
 use ae_sync::chain::{self, query::Retained};
 use serde_json::{Value, json};
-use std::sync::Arc;
+use std::{borrow::Cow, sync::Arc};
 
 pub(super) struct Reply {
     pub response: Response,
@@ -24,17 +30,33 @@ pub(super) fn finish(mut body: Value, strings: bool) -> Response {
         Response::invalid_response()
     }
 }
-fn body(policy: PolicySettings, information: &runtime::Information) -> Result<Value, Response> {
-    let dry = information
-        .dry_run_gas_limit
-        .as_ref()
-        .map_err(|_| Response::internal())?;
+fn body(
+    policy: PolicySettings,
+    information: &runtime::Information,
+    dry: &Selected,
+) -> Result<Value, Response> {
+    const LIMIT_BYTES: usize = 1 << 20;
+    // The node-settings schema accepts integers and binaries. JSX cleans
+    // binary text at emission without changing the native admission term.
+    let dry = match dry {
+        Selected::Legacy(value) => Cow::Borrowed(value),
+        Selected::Native(term @ Term::Integer(_)) => {
+            Cow::Owned(input::native_json(term).map_err(|_| Response::internal())?)
+        }
+        Selected::Native(Term::Bits { bytes, length }) if length.is_multiple_of(8) => {
+            if bytes.len() > LIMIT_BYTES {
+                return Err(Response::unavailable(true));
+            }
+            Cow::Owned(Value::String(super::text::binary(bytes)))
+        }
+        Selected::Native(_) => return Err(Response::invalid_response()),
+    };
     let length = match dry.as_ref() {
         Value::String(s) => s.len(),
         Value::Number(n) => n.as_str().len(),
         _ => return Err(Response::invalid_response()),
     };
-    if length > 1 << 20 {
+    if length > LIMIT_BYTES {
         return Err(Response::unavailable(true));
     }
     let mut work = 64usize << 20;
@@ -108,10 +130,14 @@ pub(super) async fn query(
         .map_err(super::transport::failure)?;
     let information = parent.information.clone();
     // Native reads this configuration before the pool getter values.
-    information
-        .dry_run_gas_limit
-        .as_ref()
-        .map_err(|_| Response::internal())?;
+    let dry = match &information.configuration {
+        Some(client) => client
+            .http_cache_policy()
+            .map_err(|_| Response::unavailable(false))?
+            .node_settings_limit(),
+        None => information.http_cache.node_settings_limit(),
+    }
+    .map_err(|_| Response::internal())?;
     let pool = parent
         .worker_bindings()
         .and_then(|b| b.admission.current())
@@ -125,7 +151,7 @@ pub(super) async fn query(
             .map_err(failure)?;
         let ticket = permit
             .submit(move || {
-                let response = match body(policy.value, &information) {
+                let response = match body(policy.value, &information, &dry) {
                     Ok(v) => finish(v, strings),
                     Err(r) => r,
                 };

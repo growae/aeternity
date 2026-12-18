@@ -132,6 +132,24 @@ type TimeoutPolicy = Box<
 enum GasPolicy {
     Legacy(Box<dyn FnOnce() -> Result<Value, crate::configuration::resolution::Error> + Send>),
     Captured(Arc<configuration::Settings>),
+    Live(crate::configuration::updates::Client),
+}
+impl GasPolicy {
+    fn read(
+        self,
+    ) -> Result<crate::configuration::http::input::Selected, crate::configuration::resolution::Error>
+    {
+        use crate::configuration::{http::input::Selected, resolution::Error};
+        match self {
+            Self::Legacy(read) => read().map(Selected::Legacy),
+            Self::Captured(settings) => settings.selected_gas_limit(),
+            Self::Live(client) => client
+                .http_cache_policy()
+                .map_err(|_| Error::Lookup)?
+                .dry_run_gas_limit()
+                .selected(),
+        }
+    }
 }
 impl<S> Captured<S> {
     // Call inside the admitted capture closure, from one owner/configuration
@@ -195,6 +213,11 @@ impl<S> Captured<S> {
         read: impl FnOnce() -> Result<Value, crate::configuration::resolution::Error> + Send + 'static,
     ) -> Self {
         self.gas_limit = Some(GasPolicy::Legacy(Box::new(read)));
+        self
+    }
+    // Read the accepted limit only after the public helper has summed all gas.
+    pub fn with_gas_limit_owner(mut self, client: crate::configuration::updates::Client) -> Self {
+        self.gas_limit = Some(GasPolicy::Live(client));
         self
     }
     pub fn with_store_read_metering(
@@ -492,13 +515,10 @@ fn run<S: Source>(
                 .check()
                 .map_err(|e| http::Error::Source(ReadError::Control(e)))?;
             let value = match gas_policy {
-                Some(GasPolicy::Legacy(read)) => http::GasLimit::Native(
-                    read().map_err(|e| http::Error::Source(ReadError::Configuration(e)))?,
-                ),
-                Some(GasPolicy::Captured(settings)) => {
+                Some(policy) => {
                     use crate::configuration::http::input::Selected;
-                    match settings
-                        .selected_gas_limit()
+                    match policy
+                        .read()
                         .map_err(|e| http::Error::Source(ReadError::Configuration(e)))?
                     {
                         Selected::Legacy(value) => http::GasLimit::Native(value),

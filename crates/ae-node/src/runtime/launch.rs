@@ -223,7 +223,6 @@ impl Prepared {
             protocol_parameters: http::parameters::Bound::capture(&self),
             hyperchain_contracts: self.hyperchain().map(|p| p.execution().profile.contracts),
             block_gas_limit: self.configured().execution().effective_gas_limit().clone(),
-            dry_run_gas_limit: self.configured().external_dry_run_gas_limit().clone(),
             currency: self.configured().currency().clone(),
             started: std::time::Instant::now(),
             build: ae_sync::peer::info::Metadata::current(),

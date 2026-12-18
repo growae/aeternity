@@ -203,7 +203,7 @@ impl Service {
         let profile = request.profile;
         let executor = tokio::runtime::Handle::current();
         let (admission, parent) = dispatch;
-        let reporting = parent.information.configuration.clone();
+        let configuration = parent.information.configuration.clone();
         reservation
             .with_dispatch(Box::new(move |control| {
                 control.check()?;
@@ -231,8 +231,10 @@ impl Service {
             }))
             .submit(request, move |_| {
                 let captured = service.capture(profile)?;
-                Ok(match (profile, reporting) {
-                    (super::Profile::Public, Some(owner)) => captured.with_reporting_owner(owner),
+                Ok(match (profile, configuration) {
+                    (super::Profile::Public, Some(owner)) => captured
+                        .with_gas_limit_owner(owner.clone())
+                        .with_reporting_owner(owner),
                     _ => captured,
                 })
             })

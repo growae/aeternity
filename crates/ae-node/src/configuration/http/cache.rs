@@ -1,6 +1,6 @@
 // aehttp_cache_{etag,expires} / aec_governance, aeternity fa2a6d7.
 // Copyright (c) Aeternity developers. ISC: repository LICENSE.
-use super::input::{Field, Input};
+use super::input::{Field, Input, Selected};
 use crate::configuration::{
     Configuration,
     resolution::{Context, Error, Resolved, Strategy},
@@ -8,6 +8,7 @@ use crate::configuration::{
 };
 use num_bigint::BigInt;
 use serde_json::json;
+use std::sync::Arc;
 
 const FIELDS: [(&[&str], &str, &[&str], u64); 5] = [
     (
@@ -42,15 +43,16 @@ const FIELDS: [(&[&str], &str, &[&str], u64); 5] = [
     ),
 ];
 
-const GAS_FIELDS: [Field; 2] = [Field::Price, Field::Utilization];
+const GAS_FIELDS: [Field; 3] = [Field::Price, Field::Utilization, Field::GasLimit];
 
 // Retain the HTTP callbacks' raw inputs for per-field reload and rollback.
 // The recent-price response is independent of the cache-header enable flag.
 #[derive(Clone, PartialEq, Eq)]
 pub(crate) struct Policy {
     input: [Input; 5],
-    gas: [Input; 2],
+    gas: [Input; GAS_FIELDS.len()],
     price: Result<Option<BigInt>, Error>,
+    settings_limit: Result<Arc<Selected>, Error>,
 }
 impl std::fmt::Debug for Policy {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -58,10 +60,18 @@ impl std::fmt::Debug for Policy {
     }
 }
 impl Policy {
-    fn new(input: [Input; 5], gas: [Input; 2]) -> Self {
-        // Price and utilization are separate callbacks. Dry runs only use price.
+    fn new(input: [Input; 5], gas: [Input; GAS_FIELDS.len()]) -> Self {
+        // Neither the external limit nor utilization is needed to report a price.
         let price = gas[0].positive_integer();
-        Self { input, gas, price }
+        // Store the metadata result, including any lookup failure, so settings
+        // requests never expand application terms on the async listener.
+        let settings_limit = gas[2].selected().map(Arc::new);
+        Self {
+            input,
+            gas,
+            price,
+            settings_limit,
+        }
     }
     pub(crate) fn gas_price(&self) -> Result<Option<&BigInt>, Error> {
         self.price
@@ -74,6 +84,13 @@ impl Policy {
     }
     pub(crate) fn utilization(&self) -> Result<Option<BigInt>, Error> {
         self.gas[1].integer()
+    }
+    // Public admission compares the native term. Only node settings need JSON.
+    pub(crate) fn dry_run_gas_limit(&self) -> &Input {
+        &self.gas[2]
+    }
+    pub(crate) fn node_settings_limit(&self) -> Result<Arc<Selected>, Error> {
+        self.settings_limit.clone()
     }
     pub(crate) fn resolve(resolved: &Resolved<'_>) -> Self {
         Self::new(
