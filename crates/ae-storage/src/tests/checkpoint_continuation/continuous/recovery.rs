@@ -32,6 +32,11 @@ pub(super) fn check_accounts(view: &repo::View<Snapshot<'_>>, rows: &[J]) {
             assert_eq!((changes, touched.len()), (207, 29));
             assert_eq!(accounts.len(), 1917);
         }
+        if i == 157 {
+            assert_eq!(Some(parent), view.canonical_key(7093).unwrap());
+            assert_eq!((changes, touched.len()), (253, 33));
+            assert_eq!(accounts.len(), 1919);
+        }
         let id = hash(&row["hash"]);
         let header = view.require_header(id).unwrap();
         assert_eq!(header.common().previous_hash, parent.0);
@@ -53,8 +58,8 @@ pub(super) fn check_accounts(view: &repo::View<Snapshot<'_>>, rows: &[J]) {
         );
         parent = id;
     }
-    assert_eq!((rows.len(), changes, touched.len()), (157, 253, 33));
-    assert_eq!(accounts.len(), 1919);
+    assert_eq!((rows.len(), changes, touched.len()), (243, 575, 39));
+    assert_eq!(accounts.len(), 1921);
     check_creation(view, &rows[56], &rows[57]);
     assert_eq!(view.status().tip, Some(parent));
 }
@@ -132,11 +137,14 @@ pub(super) fn rollback_and_reapply(
     identity: Identity,
     rows: &[J],
 ) {
-    // The first rollback group crosses contract creation at 7048. The
-    // second stops inside a batch of eight full micros and a shorter ninth.
-    for (key_index, height, micro_index, micro_discard, height_discard, key_discard) in [
-        (6, 7019, 7, 6230, 4573, 6579),
-        (127, 7077, 135, 215, 4, 3007),
+    // Cross contract creation and stop within four dense spend generations.
+    // Key and micro hash targets scan the entire target height. Height
+    // targets keep those micros on disk but detach them from the chain.
+    for (key_index, height, micro_index, micro_discard, height_discard, key_discard, retained) in [
+        (6, 7019, 7, 12367, 10710, 12716, 7),
+        (127, 7077, 135, 6352, 6141, 9144, 9),
+        (159, 7096, 162, 5090, 3628, 6137, 39),
+        (203, 7101, 209, 1534, 0, 3628, 38),
     ] {
         let key = hash(&rows[key_index]["hash"]);
         let micro = hash(&rows[micro_index]["hash"]);
@@ -150,7 +158,6 @@ pub(super) fn rollback_and_reapply(
         );
         assert_eq!(selected.header.common.previous_key_hash, key.0);
         assert_eq!(selected.transactions.len(), 349);
-        let retained = if height == 7019 { 7 } else { 9 };
         for (target, expected) in [
             (Target::Micro(micro), (micro_index + 1, 0, micro_discard)),
             (
@@ -159,7 +166,15 @@ pub(super) fn rollback_and_reapply(
             ),
             (Target::Key(key), (key_index + 1, 0, key_discard)),
         ] {
-            db = round_trip(db, directory, &identity, rows, target, expected);
+            db = round_trip(
+                db,
+                directory,
+                &identity,
+                rows,
+                target,
+                expected,
+                key_discard,
+            );
         }
     }
 }
@@ -171,6 +186,7 @@ fn round_trip(
     rows: &[J],
     target: Target,
     (canonical, retained, discarded): (usize, usize, usize),
+    transaction_budget: usize,
 ) -> Database {
     let (keep, suffix) = rows.split_at(canonical);
     let (off_chain, removed) = suffix.split_at(retained);
@@ -191,23 +207,30 @@ fn round_trip(
     let (old, cursor) = db.event_snapshot().unwrap();
     let reader = db.events();
     let original = old.status();
-    let short = repo::rollback::Limits {
-        ancestry: suffix.len() - 1,
-        ..Default::default()
-    };
-    assert!(matches!(
-        db.rollback(target, short),
-        Err(Failure::Repository(Error::ResourceLimit))
-    ));
-    assert_eq!(db.view().unwrap().status(), original);
-    assert_eq!(reader.cursor(), cursor);
-    assert!(reader.after(&cursor, 1).unwrap().records.is_empty());
-
+    for short in [
+        repo::rollback::Limits {
+            ancestry: suffix.len() - 1,
+            ..Default::default()
+        },
+        repo::rollback::Limits {
+            transactions: transaction_budget - 1,
+            ..Default::default()
+        },
+    ] {
+        assert!(matches!(
+            db.rollback(target, short),
+            Err(Failure::Repository(Error::ResourceLimit))
+        ));
+        assert_eq!(db.view().unwrap().status(), original);
+        assert_eq!(reader.cursor(), cursor);
+        assert!(reader.after(&cursor, 1).unwrap().records.is_empty());
+    }
     let outcome = db
         .rollback(
             target,
             repo::rollback::Limits {
                 ancestry: suffix.len(),
+                transactions: transaction_budget,
                 ..Default::default()
             },
         )
@@ -270,7 +293,7 @@ fn round_trip(
         for row in keep {
             check_stored(&view, row, &block(row));
         }
-        for h in key["height"].as_u64().unwrap() + 1..=7093 {
+        for h in key["height"].as_u64().unwrap() + 1..=7102 {
             assert_eq!(view.canonical_key(h).unwrap(), None);
         }
         // The original height rollback leaves location rows pointing at
