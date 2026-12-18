@@ -1285,12 +1285,6 @@ impl Driver {
                         Self::answer(command, result);
                         continue;
                     }
-                    if state == State::AwaitingLeaveAck
-                        && matches!(command.kind, Kind::Mutual { .. })
-                    {
-                        self.postpone(state, Input::Command(command))?;
-                        continue;
-                    }
                     match &command.kind {
                         Kind::AssumeDepth(hash) => {
                             use ae_channels::assume_depth::Action;
@@ -1377,6 +1371,14 @@ impl Driver {
                                 Self::answer(command, Err(CommandError::UnknownRequest))
                             }
                         },
+                        // Retain the caller of a local shutdown through each
+                        // transition until the FSM can answer the request.
+                        Kind::Mutual { .. } if state.postpones_unhandled_call() => {
+                            self.postpone(state, Input::Command(command))?
+                        }
+                        Kind::Mutual { .. } if !matches!(state, State::Open | State::Closing) => {
+                            Self::answer(command, Err(CommandError::UnknownRequest))
+                        }
                         Kind::Mutual { options, block } => {
                             let result = self
                                 .session

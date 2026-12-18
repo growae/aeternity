@@ -147,6 +147,18 @@ impl State {
             _ => LocalUpdate::UnknownRequest,
         }
     }
+    // aesc_fsm postpones otherwise unhandled calls while a transition
+    // is in progress. Updates with their own conflict rules are handled first.
+    pub fn postpones_unhandled_call(self) -> bool {
+        self.signing_tag().is_some()
+            || matches!(
+                self,
+                Self::AwaitingAck
+                    | Self::AwaitingLeaveAck
+                    | Self::AdjustmentDepth(_)
+                    | Self::MutualClosing
+            )
+    }
     pub fn signing_tag(self) -> Option<Tag> {
         match self {
             Self::SigningTransfer | Self::SigningContract => Some(Tag::Update),

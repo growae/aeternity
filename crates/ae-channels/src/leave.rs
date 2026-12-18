@@ -41,15 +41,7 @@ pub fn incoming(
 pub fn command(state: State) -> LocalUpdate {
     if state == State::Open {
         LocalUpdate::Begin
-    } else if state.signing_tag().is_some()
-        || matches!(
-            state,
-            State::AwaitingAck
-                | State::AdjustmentDepth(_)
-                | State::MutualClosing
-                | State::AwaitingLeaveAck
-        )
-    {
+    } else if state.postpones_unhandled_call() {
         LocalUpdate::Postpone
     } else {
         LocalUpdate::UnknownRequest

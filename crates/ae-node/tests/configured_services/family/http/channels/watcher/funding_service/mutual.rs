@@ -427,6 +427,57 @@ pub(super) async fn run(
     }
 }
 
+async fn still_waiting(owner: &service::Handle, ticket: &mut service::Ticket) {
+    // Completing a later command on the same mailbox proves that the
+    // actor has already handled the second shutdown request.
+    owner
+        .change_log_keep(32, deadline())
+        .unwrap()
+        .wait(deadline())
+        .await
+        .unwrap();
+    assert!(matches!(
+        ticket.wait(Instant::now()).await,
+        Err(service::CommandError::Timeout)
+    ));
+}
+
+pub(super) async fn queued(
+    handle: &ae_node::runtime::Handle,
+    network: &ae_protocol::NetworkProfile,
+    a: Established,
+    b: Established,
+    mut ac: Receiver,
+    mut bc: Receiver,
+) {
+    let a = handle.start_channel_updates(a, Default::default()).unwrap();
+    let b = handle.start_channel_updates(b, Default::default()).unwrap();
+    let first = request(&a.handle, &mut ac, None, 0).await;
+    let mut second = a
+        .handle
+        .mutual_close(Default::default(), Block::Hash(Hash256::ZERO), deadline())
+        .unwrap();
+    still_waiting(&a.handle, &mut second).await;
+    submit(&a.handle, Tag::Shutdown, sign(&first, network, false)).await;
+    info(&mut bc, "shutdown").await;
+    let ack = signing(&mut bc, Tag::ShutdownAck).await;
+    phase(&a.handle, Phase::MutualClosing).await;
+    still_waiting(&a.handle, &mut second).await;
+    let signed = sign(&ack, network, true);
+    submit(&b.handle, Tag::ShutdownAck, signed.clone()).await;
+    for client in [&mut ac, &mut bc] {
+        onchain(client, "close_mutual", &signed).await;
+        info(client, "closing").await;
+    }
+    phase(&a.handle, Phase::MutualClosed).await;
+    phase(&b.handle, Phase::MutualClosed).await;
+    assert!(matches!(
+        second.wait(deadline()).await,
+        Err(service::CommandError::UnknownRequest)
+    ));
+    super::update_service::finish(a, b, 1).await;
+}
+
 pub(super) async fn wrong_channel(
     handle: &ae_node::runtime::Handle,
     a: Established,

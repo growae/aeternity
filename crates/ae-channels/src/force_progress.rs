@@ -61,17 +61,7 @@ pub fn command(state: crate::updates::flow::State) -> crate::updates::flow::Loca
     use crate::updates::flow::{LocalUpdate, State};
     match state {
         State::Open | State::Closing => LocalUpdate::Begin,
-        State::SigningTransfer
-        | State::SigningContract
-        | State::SigningAck
-        | State::SigningSolo(_)
-        | State::SigningAdjustment(_, _)
-        | State::SigningShutdown
-        | State::SigningShutdownAck
-        | State::AwaitingAck
-        | State::AwaitingLeaveAck
-        | State::AdjustmentDepth(_)
-        | State::MutualClosing => LocalUpdate::Postpone,
+        _ if state.postpones_unhandled_call() => LocalUpdate::Postpone,
         _ => LocalUpdate::UnknownRequest,
     }
 }
