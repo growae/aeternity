@@ -426,3 +426,199 @@ fn startup_recovery_keeps_durable_revision_when_transient_notification_is_too_sm
     assert_eq!(reopened.events().info().unretained, 0);
     assert_eq!(reopened.events().cursor().revision(), 2);
 }
+
+// Derive the complete revision-2 image from the shared m31 graph, independently
+// of rollback::prepare and the commit path being faulted.
+fn shared_rollback_rows(
+    fixture: &Fixture,
+    mut image: BTreeMap<Vec<u8>, Vec<u8>>,
+) -> BTreeMap<Vec<u8>, Vec<u8>> {
+    let names = &fixture.names;
+    let tx = |name: &str| {
+        let Block::Micro(m) = &fixture.blocks[&names[name]] else {
+            panic!("micro")
+        };
+        assert_eq!(m.transactions.len(), 1);
+        m.transactions[0].hash()
+    };
+    assert_eq!(tx("m11"), tx("s31"));
+    let detached = ["m31", "k3", "m22", "m21"].map(|n| names[n]);
+    let mut removed = ["k3", "m31", "s3", "s31", "future999", "future1000"].map(|n| names[n]);
+    removed.sort();
+    for hash in removed {
+        let header = fixture.blocks[&hash].header();
+        let mut height = header.common().height.to_be_bytes().to_vec();
+        height.extend(hash.0);
+        let mut child = header.common().previous_hash.to_vec();
+        child.extend(hash.0);
+        for key in [
+            repo::key(repo::BLOCKS, hash.0),
+            repo::key(repo::RECORDS, hash.0),
+            repo::key(repo::HEIGHTS, height),
+            repo::key(repo::CHILDREN, child),
+        ] {
+            assert!(image.remove(&key).is_some());
+        }
+    }
+    for hash in detached {
+        assert!(image.remove(&repo::key(repo::CANONICAL, hash.0)).is_some());
+    }
+    let height = (rollback::COMMUNITY_FORK_HEIGHT + 1).to_be_bytes();
+    assert_eq!(
+        image.remove(&repo::key(repo::KEYS, height)),
+        Some(names["k3"].0.to_vec())
+    );
+    for n in ["m31", "m22", "m21"] {
+        assert_eq!(
+            image.remove(&repo::key(repo::LOCATIONS, tx(n).0)),
+            Some(names[n].0.to_vec())
+        );
+    }
+    // s31 shares m11's transaction. m21 and m22 survive at the checkpoint
+    // height without canonical locations. Only m31 loses its transaction.
+    let discarded = tx("m31");
+    assert!(
+        image
+            .remove(&repo::key(repo::TRANSACTIONS, discarded.0))
+            .is_some()
+    );
+    // Discard also advances the previously empty pool's revision. Its
+    // independent on-disk encoding is the RLP list [version 1, revision 1].
+    assert!(
+        image
+            .insert(pool::REVISION.to_vec(), vec![0xc2, 1, 1])
+            .is_none()
+    );
+    for n in ["s3", "future999", "future1000"] {
+        assert!(image.remove(&repo::key(repo::ENDS, names[n].0)).is_some());
+    }
+    let target = names["k2"];
+    image.insert(repo::key(repo::ENDS, target.0), vec![]);
+    image.insert(
+        repo::STATUS.to_vec(),
+        Status {
+            revision: 2,
+            tip: Some(target),
+        }
+        .encode(),
+    );
+    let change = Change {
+        revision: 2,
+        inserted: None,
+        old_tip: Some(fixture.top),
+        new_tip: target,
+        ancestor: Some(target),
+        detached: detached.to_vec(),
+        attached: vec![],
+        removed: removed.to_vec(),
+        discarded: vec![discarded],
+        requeue: vec![],
+        confirm: vec![],
+    };
+    image.insert(repo::key(repo::EVENTS, 2u64.to_be_bytes()), change.encode());
+    image
+}
+
+#[test]
+fn community_height_rollback_reconciles_uncertain_writes_once_on_reopen() {
+    let fixture = Fixture::new(false, true, "m31");
+    let target = rollback::Target::Height(rollback::COMMUNITY_FORK_HEIGHT);
+    for mode in [1, 2] {
+        let dir = Temp::new();
+        let original = fixture.seed(&dir.0);
+        let recovered = shared_rollback_rows(&fixture, original.clone());
+        let open = || Database::open(&dir.0, fixture.identity.clone()).unwrap();
+        // The non-mainnet identity disables automatic startup rollback, so
+        // reopening shows exactly what the uncertain write made durable.
+        let db = open();
+        assert_eq!(rows(&db.db), original);
+        let chain = db.events();
+        let gc = db.gc_events();
+        let prior = db.event_snapshot().unwrap().1;
+        let gc_prior = db.gc_event_snapshot().unwrap().1;
+        assert_eq!(prior.revision(), 1);
+        db.event_write_failure.store(mode, Ordering::Relaxed);
+        assert!(matches!(
+            db.rollback(target, Default::default()),
+            Err(rollback::Failure::Repository(Error::Backend(_)))
+        ));
+        assert!(chain.info().closed && gc.info().closed);
+        assert_eq!(chain.info().status.revision, 1);
+        assert_eq!(chain.info().status.tip, Some(fixture.top));
+        assert_eq!((chain.info().records, gc.info().records), (0, 0));
+        assert_eq!(
+            chain.after(&prior, 1).unwrap_err(),
+            events::Error::Failed(events::Failure::UncertainWrite)
+        );
+        assert_eq!(
+            gc.after(&gc_prior, 1).unwrap_err(),
+            gc::events::Error::Failed(gc::events::Failure::UncertainWrite)
+        );
+        assert!(db.event_snapshot().is_err());
+        assert!(db.gc_event_snapshot().is_err());
+        let durable = if mode == 1 { &original } else { &recovered };
+        assert_eq!(&rows(&db.db), durable);
+        drop(db);
+
+        let db = open();
+        assert_eq!(&rows(&db.db), durable);
+        let live = db.events();
+        let cursor = db.event_snapshot().unwrap().1;
+        assert_eq!(live.info().records, 0);
+        assert_eq!(
+            live.after(&prior, 1).unwrap_err(),
+            events::Error::WrongSource
+        );
+        assert_eq!(
+            db.gc_events().after(&gc_prior, 1).unwrap_err(),
+            gc::events::Error::WrongSource
+        );
+        if mode == 1 {
+            assert_eq!(cursor.revision(), 1);
+            assert!(db.view().unwrap().event(2).unwrap().is_none());
+            assert_eq!(db.pool_view().unwrap().revision(), 0);
+            let committed = db.rollback(target, Default::default()).unwrap();
+            let batch = live.after(&cursor, 2).unwrap();
+            assert_eq!(batch.records.len(), 1);
+            assert_eq!(batch.cursor.revision(), 2);
+            let payload = &batch.records[0];
+            assert_eq!(payload.context().origin, Origin::Rollback);
+            assert_eq!(payload.change(), committed.change());
+            assert_eq!(
+                payload.effects().collect::<Vec<_>>(),
+                [Effect::Reverted(committed.change())]
+            );
+        } else {
+            assert_eq!(cursor.revision(), 2);
+            // The journal survived acknowledgment loss. The reopened live
+            // stream starts at that revision, without a synthetic replay.
+            assert_eq!(
+                live.after(&live.at_revision(1).unwrap(), 1).unwrap_err(),
+                events::Error::Gap {
+                    missed: 1,
+                    resume: cursor.clone()
+                }
+            );
+        }
+        fixture.check_recovered(&db);
+        assert_eq!(rows(&db.db), recovered);
+        assert_eq!(db.pool_view().unwrap().revision(), 1);
+        let ends = db.view().unwrap().chain_ends(20).unwrap();
+        assert_eq!(
+            ends.into_iter().collect::<BTreeSet<_>>(),
+            ["s1", "f2", "k2", "future1001"]
+                .map(|n| fixture.names[n])
+                .into_iter()
+                .collect::<BTreeSet<_>>()
+        );
+        assert!(live.after(&live.cursor(), 1).unwrap().records.is_empty());
+        assert!(db.view().unwrap().event(3).unwrap().is_none());
+        drop(db);
+
+        let stable = open();
+        fixture.check_recovered(&stable);
+        assert_eq!(rows(&stable.db), recovered);
+        assert_eq!(stable.events().info().records, 0);
+        assert_eq!(stable.events().cursor().revision(), 2);
+    }
+}
