@@ -2,6 +2,7 @@ use super::*;
 use ae_tx::TransactionKind::*;
 use std::collections::{BTreeSet, HashMap};
 
+mod gas;
 mod receipts;
 mod recovery;
 
