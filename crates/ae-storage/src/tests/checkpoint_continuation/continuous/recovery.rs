@@ -27,6 +27,11 @@ pub(super) fn check_accounts(view: &repo::View<Snapshot<'_>>, rows: &[J]) {
             assert_eq!((changes, touched.len()), (158, 27));
             assert_eq!(accounts.len(), 1917);
         }
+        if i == 128 {
+            assert_eq!(Some(parent), view.canonical_key(7077).unwrap());
+            assert_eq!((changes, touched.len()), (207, 29));
+            assert_eq!(accounts.len(), 1917);
+        }
         let id = hash(&row["hash"]);
         let header = view.require_header(id).unwrap();
         assert_eq!(header.common().previous_hash, parent.0);
@@ -48,8 +53,8 @@ pub(super) fn check_accounts(view: &repo::View<Snapshot<'_>>, rows: &[J]) {
         );
         parent = id;
     }
-    assert_eq!((rows.len(), changes, touched.len()), (128, 207, 29));
-    assert_eq!(accounts.len(), 1917);
+    assert_eq!((rows.len(), changes, touched.len()), (157, 253, 33));
+    assert_eq!(accounts.len(), 1919);
     check_creation(view, &rows[56], &rows[57]);
     assert_eq!(view.status().tip, Some(parent));
 }
@@ -127,20 +132,35 @@ pub(super) fn rollback_and_reapply(
     identity: Identity,
     rows: &[J],
 ) {
-    // There are seven micros in generation 7019. Rolling back to the
-    // height retains them off the canonical path. A key hash removes them
-    // and a micro hash retains only the path ending at that micro.
-    let key = hash(&rows[6]["hash"]);
-    let micro = hash(&rows[7]["hash"]);
-    let Block::Micro(first) = block(&rows[7]) else {
-        panic!()
-    };
-    assert_eq!(first.header.common.height, 7019);
-    assert_eq!(first.header.common.previous_hash, key.0);
-    assert_eq!(first.header.common.previous_key_hash, key.0);
-    assert_eq!(first.transactions.len(), 349);
-    for target in [Target::Micro(micro), Target::Height(7019), Target::Key(key)] {
-        db = round_trip(db, directory, &identity, rows, target);
+    // The first rollback group crosses contract creation at 7048. The
+    // second stops inside a batch of eight full micros and a shorter ninth.
+    for (key_index, height, micro_index, micro_discard, height_discard, key_discard) in [
+        (6, 7019, 7, 6230, 4573, 6579),
+        (127, 7077, 135, 215, 4, 3007),
+    ] {
+        let key = hash(&rows[key_index]["hash"]);
+        let micro = hash(&rows[micro_index]["hash"]);
+        let Block::Micro(selected) = block(&rows[micro_index]) else {
+            panic!()
+        };
+        assert_eq!(selected.header.common.height, height);
+        assert_eq!(
+            selected.header.common.previous_hash,
+            hash(&rows[micro_index - 1]["hash"]).0
+        );
+        assert_eq!(selected.header.common.previous_key_hash, key.0);
+        assert_eq!(selected.transactions.len(), 349);
+        let retained = if height == 7019 { 7 } else { 9 };
+        for (target, expected) in [
+            (Target::Micro(micro), (micro_index + 1, 0, micro_discard)),
+            (
+                Target::Height(height),
+                (key_index + 1, retained, height_discard),
+            ),
+            (Target::Key(key), (key_index + 1, 0, key_discard)),
+        ] {
+            db = round_trip(db, directory, &identity, rows, target, expected);
+        }
     }
 }
 
@@ -150,12 +170,8 @@ fn round_trip(
     identity: &Identity,
     rows: &[J],
     target: Target,
+    (canonical, retained, discarded): (usize, usize, usize),
 ) -> Database {
-    let (canonical, retained, discarded) = match target {
-        Target::Micro(_) => (8, 0, 3223),
-        Target::Height(_) => (7, 7, 1566),
-        Target::Key(_) => (7, 0, 3572),
-    };
     let (keep, suffix) = rows.split_at(canonical);
     let (off_chain, removed) = suffix.split_at(retained);
     let id = hash(&keep.last().unwrap()["hash"]);
@@ -248,12 +264,13 @@ fn round_trip(
             Err(crate::events::Error::WrongSource)
         ));
         assert_eq!(db.events().info().status, rolled);
-        assert_eq!(view.chain_ends(2).unwrap(), [hash(&rows[6]["hash"])]);
+        let key = keep.iter().rev().find(|r| r["kind"] == "key").unwrap();
+        assert_eq!(view.chain_ends(2).unwrap(), [hash(&key["hash"])]);
         view.verify_tip().unwrap();
         for row in keep {
             check_stored(&view, row, &block(row));
         }
-        for h in 7020..=7077 {
+        for h in key["height"].as_u64().unwrap() + 1..=7093 {
             assert_eq!(view.canonical_key(h).unwrap(), None);
         }
         // The original height rollback leaves location rows pointing at
