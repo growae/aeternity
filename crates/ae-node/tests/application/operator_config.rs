@@ -115,6 +115,69 @@ fn command_loaded_environment_is_retained_across_staging_and_refreshed_per_gener
     assert!(!lab.0.join("keys").exists());
 }
 
+#[test]
+fn operator_mempool_levels_follow_the_captured_sampler_list() {
+    assert!(tokio::runtime::Handle::try_current().is_err());
+    let lab = Lab::new("on_demand", false);
+    let mut config = lab.config();
+    config["system"]["dev_mode"] = json!(false);
+    config["system"]["offline_mode"] = json!(true);
+    config["mining"]["strictly_follow_top"] = json!(true);
+    config["chain"]["persist"] = json!(false);
+    // The schema accepts named keys, but this particular callback requires
+    // an integer threshold. Inactive callbacks must never parse the field.
+    config["load_levels"] = json!({"mempool":{"size":"pending:1"}});
+    lab.write("node.json", &config);
+    let args = arguments(&lab);
+    let env = BTreeMap::from([(OsString::from("HOME"), lab.0.as_os_str().into())]);
+    let executable = Path::new(env!("CARGO_BIN_EXE_ae-node"));
+    let file = lab.0.join("first.config");
+    std::fs::write(
+        lab.0.join("second.config"),
+        "[{jobs,[{sample_interval,60000}]}].",
+    )
+    .unwrap();
+    let pool = r#"{<<"mempool.size">>,aec_sampler_tx_pool,[]}"#;
+    let cpu = "{cpu,jobs_sampler_cpu,[]}";
+    let write = |items: &str| {
+        std::fs::write(&file, format!("[{{jobs,[{{samplers,[{items}]}}]}}].")).unwrap();
+    };
+    write("");
+    let disabled = args.capture_operator(&lab.0, &env, executable).unwrap();
+    let reload = || {
+        args.clone()
+            .stage_with_operator(&lab.0, &env, executable, &disabled)
+            .and_then(|plan| plan.open())
+    };
+    drop(reload().unwrap());
+    write(cpu);
+    drop(args.clone().prepare(&lab.0, &env, executable).unwrap());
+
+    for (items, phase) in [
+        (format!("{pool},{cpu}"), "CPU sampler configuration"),
+        (format!("{cpu},{pool}"), "CPU sampler configuration"),
+        (pool.to_owned(), "transaction pool sampler"),
+    ] {
+        write(&items);
+        let error = args
+            .clone()
+            .prepare(&lab.0, &env, executable)
+            .err()
+            .expect("active threshold");
+        assert_eq!(error.phase, phase, "{items}");
+        assert!(
+            error.detail().contains("Scalar(Native(Badarg))"),
+            "{error:?}"
+        );
+    }
+    // Reload keeps the original callback list despite the changed file.
+    drop(reload().unwrap());
+    config["load_levels"]["mempool"]["size"] = json!("100:1,200:2");
+    lab.write("node.json", &config);
+    drop(args.prepare(&lab.0, &env, executable).unwrap());
+    assert!(!lab.0.join("chain").exists());
+}
+
 #[tokio::test]
 async fn operator_files_activate_positive_timing_and_disabled_sampling_with_joined_queue() {
     for enabled in [true, false] {

@@ -7,7 +7,7 @@ use ae_sync::{
         self,
         scalar::{Bounds, Indicator, Thresholds},
     },
-    tx_pool_feedback::Config,
+    tx_pool_feedback::{Config, Sampling},
 };
 use num_bigint::{BigInt, Sign};
 
@@ -150,9 +150,7 @@ fn resolve_inner(
     if let Some(cpu) = provider.or_else(|| prior.and_then(|prior| prior.cpu.as_ref())) {
         if matches!(
             config.sampling,
-            ae_sync::tx_pool_feedback::Sampling::Cpu
-                | ae_sync::tx_pool_feedback::Sampling::MempoolCpu
-                | ae_sync::tx_pool_feedback::Sampling::CpuMempool
+            Sampling::Cpu | Sampling::MempoolCpu | Sampling::CpuMempool
         ) && let Some(levels) = resolved.jobs_cpu_levels()
         {
             if levels.len() > bounds.entries
@@ -193,21 +191,25 @@ fn resolve_inner(
     config.feedback.counter_modifiers =
         modifier(config.policy.counter.is_some(), "counter_modifiers")?;
     config.feedback.rate_modifiers = modifier(config.policy.rate.is_some(), "rate_modifiers")?;
-    let path = ["load_levels", "mempool", "size"];
-    config.thresholds = match resolved
-        .get(&path)
-        .map_err(|_| Error::Configuration)?
-        .or_else(|| schema_default(&path))
-    {
-        Some(value) => Thresholds::parse_ascii(
-            value.as_str().ok_or(Error::Configuration)?.as_bytes(),
-            bounds,
-        )
-        .map_err(Error::Scalar)?
-        .pairs()
-        .to_vec(),
-        None => (1..=10).map(|n| ((n * 1000).into(), n.into())).collect(),
-    };
+    // Only aec_sampler_tx_pool:init/2 reads load_levels.mempool.size.
+    // The admission queue and its modifiers are configured independently.
+    if !matches!(config.sampling, Sampling::Disabled | Sampling::Cpu) {
+        let path = ["load_levels", "mempool", "size"];
+        config.thresholds = match resolved
+            .get(&path)
+            .map_err(|_| Error::Configuration)?
+            .or_else(|| schema_default(&path))
+        {
+            Some(value) => Thresholds::parse_ascii(
+                value.as_str().ok_or(Error::Configuration)?.as_bytes(),
+                bounds,
+            )
+            .map_err(Error::Scalar)?
+            .pairs()
+            .to_vec(),
+            None => (1..=10).map(|n| ((n * 1000).into(), n.into())).collect(),
+        };
+    }
     config.timing = timing(resolved, prior.map(|prior| prior.timing))?;
     config.validate().map_err(Error::Owner)?;
     Ok(config)
