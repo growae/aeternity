@@ -1,4 +1,62 @@
 use super::*;
+
+#[test]
+fn supervised_child_preserves_aecore_group_boundaries_and_runtime_values() {
+    let args = Arguments::parse(
+        [
+            "-aecore",
+            "name_claim_bid_timeout",
+            "17",
+            "--watchdog-timeout",
+            "1000",
+            "--execution-profile",
+            "profile.json",
+            "-aecore",
+            "alias",
+            "0",
+            "ignored",
+            "--control-socket",
+            "parent/control",
+            "-config",
+            "release",
+            "-aecore",
+            "--admin-socket",
+            "parent/admin",
+            "--config",
+            "--control-socket",
+            "-aecore",
+            "second",
+            "2",
+        ]
+        .map(OsString::from),
+    )
+    .unwrap();
+    assert_eq!(args.policy.watchdog, Duration::from_secs(1));
+    assert_eq!(
+        args.child_args().cloned().collect::<Vec<_>>(),
+        [
+            "-aecore",
+            "name_claim_bid_timeout",
+            "17",
+            "--execution-profile",
+            "profile.json",
+            "-aecore",
+            "alias",
+            "0",
+            "ignored",
+            "-config",
+            "release",
+            "-aecore",
+            "--config",
+            "--control-socket",
+            "-aecore",
+            "second",
+            "2",
+        ]
+        .map(OsString::from)
+    );
+}
+
 #[test]
 fn supervision_options_are_bounded_and_runtime_arguments_remain_strict() {
     let base = [

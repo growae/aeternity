@@ -52,11 +52,14 @@ impl Resolved<'_> {
         })
     }
     pub fn network_id(&self, command_line: Option<&[u8]>) -> Result<Vec<u8>, Error> {
-        if let Some(bytes) = command_line {
+        fn bounded(bytes: &[u8]) -> Result<Vec<u8>, Error> {
             if bytes.len() > 65536 {
                 return Err(Error::Limit);
             }
-            return Ok(bytes.to_vec());
+            Ok(bytes.to_vec())
+        }
+        if let Some(bytes) = command_line {
+            return bounded(bytes);
         }
         if let Some(v) = self.find(
             &["fork_management", "network_id"],
@@ -69,10 +72,14 @@ impl Resolved<'_> {
             ],
         )? {
             let s = v.as_str().ok_or(Error::Field("network_id"))?;
-            if s.len() > 65536 {
-                return Err(Error::Limit);
-            }
-            return Ok(s.as_bytes().to_vec());
+            return bounded(s.as_bytes());
+        }
+        // aec_governance accepts a binary (including non-UTF8), never a
+        // character list. Only the user setting participates in dev inference.
+        if let Some(value) = typed::application_term(self.context, "aecore", &["network_id"])?
+            && value.atom() != Some("undefined")
+        {
+            return bounded(value.binary().ok_or(Error::Field("network_id"))?);
         }
         Ok(if self.mode()?.development {
             b"ae_dev".to_vec()

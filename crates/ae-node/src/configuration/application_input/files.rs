@@ -8,7 +8,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-const MAX_FILES: usize = 64;
+pub(super) const MAX_FILES: usize = 64;
 #[path = "preprocessing.rs"]
 mod preprocessing;
 pub(super) fn select(

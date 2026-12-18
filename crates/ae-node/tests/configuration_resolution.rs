@@ -8,6 +8,8 @@ use std::{fs, path::PathBuf};
 
 #[path = "configuration_resolution/miners.rs"]
 mod miners;
+#[path = "configuration_resolution/network_id.rs"]
+mod network_id;
 
 fn context() -> Context {
     Context::new(Directories {

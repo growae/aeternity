@@ -64,11 +64,7 @@ impl Process {
             .arg("__supervised-child")
             .arg("--notify")
             .arg(&bound.path.path);
-        for pair in arguments.raw.chunks_exact(2) {
-            if pair[0] != "--control-socket" && pair[0] != "--admin-socket" {
-                command.args(pair);
-            }
-        }
+        command.args(arguments.child_args());
         command
             .arg("--control-socket")
             .arg(directory.path.join("c"));

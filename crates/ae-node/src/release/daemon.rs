@@ -1,5 +1,5 @@
 //! Detached startup with an owned child and a private readiness handoff.
-use crate::application::command::{Arguments as Runtime, Command};
+use crate::application::command::{Arguments as Runtime, Command, runtime_options};
 use std::{ffi::OsString, io, path::PathBuf, time::Duration};
 
 #[cfg(unix)]
@@ -33,14 +33,19 @@ fn runtime(raw: Vec<OsString>) -> io::Result<Box<Runtime>> {
 }
 impl Arguments {
     pub fn parse(args: impl IntoIterator<Item = OsString>) -> io::Result<Self> {
-        let mut args = args.into_iter();
+        let args: Vec<_> = args.into_iter().collect();
         let mut raw = Vec::new();
         let mut log = None;
         let mut timeout = None;
         let mut supervised = None;
-        while let Some(option) = args.next() {
-            let value = args
-                .next()
+        for group in runtime_options(&args) {
+            let option = &group[0];
+            if option == "-aecore" {
+                raw.extend_from_slice(group);
+                continue;
+            }
+            let value = group
+                .get(1)
                 .filter(|v| !v.is_empty())
                 .ok_or_else(|| invalid("missing daemon option value"))?;
             if option == "--supervise" {
@@ -70,7 +75,7 @@ impl Arguments {
                     return Err(invalid("invalid startup timeout"));
                 }
             } else {
-                raw.extend([option, value]);
+                raw.extend_from_slice(group);
             }
         }
         let supervised = supervised.unwrap_or(false);

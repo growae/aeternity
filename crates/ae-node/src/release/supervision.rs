@@ -1,5 +1,5 @@
 //! Optional process supervision. These controls do not alter consensus rules.
-use crate::application::command::{Arguments as Runtime, Command};
+use crate::application::command::{Arguments as Runtime, Command, runtime_options};
 use std::{collections::VecDeque, ffi::OsString, io, time::Duration};
 use tokio::time::Instant;
 
@@ -47,10 +47,15 @@ impl Arguments {
         let mut policy = Policy::default();
         let mut raw = Vec::new();
         let mut seen = std::collections::BTreeSet::new();
-        let mut args = args.into_iter();
-        while let Some(option) = args.next() {
-            let value = args
-                .next()
+        let args: Vec<_> = args.into_iter().collect();
+        for group in runtime_options(&args) {
+            let option = &group[0];
+            if option == "-aecore" {
+                raw.extend_from_slice(group);
+                continue;
+            }
+            let value = group
+                .get(1)
                 .filter(|v| !v.is_empty())
                 .ok_or_else(|| invalid("missing supervision option value"))?;
             let key = option.to_str().unwrap_or("");
@@ -60,7 +65,7 @@ impl Arguments {
                 "--restart-window" => (1000, 3_600_000),
                 "--restart-backoff" | "--stop-timeout" | "--startup-timeout" => (0, 60_000),
                 _ => {
-                    raw.extend([option, value]);
+                    raw.extend_from_slice(group);
                     continue;
                 }
             };
@@ -105,6 +110,11 @@ impl Arguments {
             policy,
             raw,
         })
+    }
+    fn child_args(&self) -> impl Iterator<Item = &OsString> {
+        runtime_options(&self.raw)
+            .filter(|group| group[0] != "--control-socket" && group[0] != "--admin-socket")
+            .flatten()
     }
 }
 struct Budget {

@@ -361,6 +361,8 @@ fn foreground_reload_retains_operator_file_selection_and_restart_recaptures_it()
     assert!(!control.exists());
 }
 
+#[path = "operator_config/aecore.rs"]
+mod aecore;
 #[path = "operator_config/http.rs"]
 mod http;
 

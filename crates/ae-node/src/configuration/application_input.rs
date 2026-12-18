@@ -60,10 +60,56 @@ impl Environment {
     pub fn get(&self, app: &str, key: &str) -> Option<&Term> {
         self.applications.get(app)?.get(key)
     }
-    /// The native per-application argument fold, exposed separately from file
-    /// discovery. This API does not imply that the node CLI accepts -APP flags.
+    /// Apply all argument groups together in their original command-line order.
+    /// Repeated keys depend on both the group boundaries and the file order.
     pub fn with_arguments(&self, application: &str, groups: &[Vec<String>]) -> Result<Self, Error> {
         files::overlay(self, application, groups)
+    }
+}
+
+/// Ordered -aecore groups. Bound the argument copies before the term parser
+/// applies its shared file and argument budgets.
+#[derive(Clone, Default)]
+pub struct AecoreArguments {
+    groups: Vec<Vec<String>>,
+    words: usize,
+    bytes: usize,
+}
+impl fmt::Debug for AecoreArguments {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("AecoreArguments")
+            .field("groups", &self.groups.len())
+            .field("words", &self.words)
+            .finish()
+    }
+}
+impl AecoreArguments {
+    pub fn push(&mut self, group: &[OsString]) -> Result<(), Error> {
+        if self.groups.len() >= files::MAX_FILES {
+            return Err(Error::Limit);
+        }
+        let words = self
+            .words
+            .checked_add(group.len())
+            .filter(|n| *n <= super::MAX_NODES)
+            .ok_or(Error::Limit)?;
+        let bytes = group.iter().try_fold(self.bytes, |sum, word| {
+            sum.checked_add(word.len())
+                .and_then(|n| n.checked_add(1))
+                .filter(|n| *n <= super::MAX_BYTES)
+                .ok_or(Error::Limit)
+        })?;
+        // OTP application_controller:conv/1 only scans complete pairs.
+        // An unmatched word must never consume the next flag or its key.
+        let paired = &group[..group.len() - group.len() % 2];
+        let values = paired
+            .iter()
+            .map(|word| word.to_str().map(str::to_owned).ok_or(Error::Encoding))
+            .collect::<Result<Vec<_>, _>>()?;
+        self.groups.push(values);
+        self.words = words;
+        self.bytes = bytes;
+        Ok(())
     }
 }
 
@@ -94,14 +140,34 @@ impl Snapshot {
         release: &Path,
         env: &BTreeMap<OsString, OsString>,
     ) -> Result<Self, Error> {
+        Self::capture_with_aecore(explicit, cwd, release, env, &AecoreArguments::default())
+    }
+    /// Fold after selecting and merging files, before projecting settings such
+    /// as aecore.config. The resulting snapshot can be reused on JSON reload.
+    pub fn capture_with_aecore(
+        explicit: &[PathBuf],
+        cwd: &Path,
+        release: &Path,
+        env: &BTreeMap<OsString, OsString>,
+        arguments: &AecoreArguments,
+    ) -> Result<Self, Error> {
         let paths = files::select(explicit, cwd, release, env)?;
-        if paths.is_empty() {
+        let has_pairs = arguments.groups.iter().any(|group| !group.is_empty());
+        if paths.is_empty() && !has_pairs {
             return Ok(Self::default());
         }
-        let environment = Arc::new(files::load(&paths, cwd)?);
-        let projection = Projection::from_environment(&environment)?;
+        let mut environment = files::load(&paths, cwd)?;
+        if has_pairs {
+            environment = environment.with_arguments("aecore", &arguments.groups)?;
+        }
+        let mut projection = Projection::from_environment(&environment)?;
+        // Missing jobs.samplers in a loaded operator file selects Disabled.
+        // Bare -aecore arguments must leave the original sampler choice alone.
+        if paths.is_empty() {
+            projection.sampling = None;
+        }
         Ok(Self {
-            environment: Some(environment),
+            environment: Some(Arc::new(environment)),
             projection,
         })
     }
@@ -158,6 +224,7 @@ impl Snapshot {
                     ) | (
                         "aecore",
                         "config"
+                            | "network_id"
                             | "persist"
                             | "sync_port"
                             | "ext_sync_port"

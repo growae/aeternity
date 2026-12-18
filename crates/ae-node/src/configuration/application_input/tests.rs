@@ -138,8 +138,7 @@ fn original_file_compositions_and_separate_typed_argument_overlay_match() {
         let mut actual = actual.unwrap();
         let argv = row["application_argv"].as_array().unwrap();
         if !argv.is_empty() {
-            // This one accepted native row covers the real ordered typed API,
-            // not the executable -APP interface (which is still unsupported).
+            // The CLI supports -aecore. Exercise -jobs through the typed API.
             assert_eq!(row["id"], "ordered_configs_and_cli");
             assert_eq!(argv[0], "-jobs");
             let group = argv[1..]
@@ -182,6 +181,50 @@ fn original_file_compositions_and_separate_typed_argument_overlay_match() {
         .unwrap();
     assert_eq!(overlaid.get("jobs", "a"), Some(&Term::Integer(2.into())));
     assert_eq!(overlaid.get("jobs", "b"), Some(&Term::Integer(1.into())));
+}
+
+#[test]
+fn aecore_only_arguments_preserve_sampling_and_follow_release_file_precedence() {
+    use ae_sync::tx_pool_feedback::Sampling;
+    let lab = Lab::new();
+    let mut args = AecoreArguments::default();
+    args.push(&["config".into(), r#""user.json""#.into(), "dangling".into()])
+        .unwrap();
+    let capture =
+        || Snapshot::capture_with_aecore(&[], &lab.0, &lab.0, &BTreeMap::new(), &args).unwrap();
+    let bare = capture();
+    assert_eq!(bare.projection.sampling, None);
+    assert_eq!(bare.application_config(), Some(Path::new("user.json")));
+    lab.write(
+        "sys.config",
+        br#"[{aecore,[{config,"from_file.json"},{blocks,17}]}]."#,
+    );
+    let selected = capture();
+    assert_eq!(selected.application_config(), Some(Path::new("user.json")));
+    assert_eq!(selected.projection.sampling, Some(Sampling::Disabled));
+    assert_eq!(
+        selected.environment().unwrap().get("aecore", "blocks"),
+        Some(&Term::Integer(17.into()))
+    );
+    assert_eq!(bare.environment().unwrap().get("aecore", "blocks"), None);
+}
+
+#[test]
+fn aecore_argument_word_and_byte_limits_are_cumulative() {
+    let pair = ["k".into(), "1".into()];
+    let mut words = AecoreArguments {
+        words: super::super::MAX_NODES - 2,
+        ..Default::default()
+    };
+    words.push(&pair).unwrap();
+    assert_eq!(words.push(&pair), Err(Error::Limit));
+    let mut bytes = AecoreArguments {
+        bytes: super::super::MAX_BYTES - 4,
+        ..Default::default()
+    };
+    bytes.push(&pair).unwrap();
+    assert_eq!(bytes.push(&pair), Err(Error::Limit));
+    assert_eq!(bytes.groups.len(), 1);
 }
 
 #[test]
