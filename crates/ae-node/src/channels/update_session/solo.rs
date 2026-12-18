@@ -610,6 +610,12 @@ impl Session {
                         .map_err(|e| Error::Observation(Box::new(e)))?;
                     self.check(deadline)?;
                     let Some(channel) = observed.channel else {
+                        // close({error, not_found}, D) logs before the report
+                        // and generic peer error. Neither retry repeats the close.
+                        self.established
+                            .reports
+                            .log_close_error("not_found")
+                            .map_err(|e| Error::Client(Box::new(e)))?;
                         self.solo.as_mut().unwrap().stage = Stage::Missing;
                         continue;
                     };

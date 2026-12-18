@@ -283,7 +283,7 @@ pub(super) async fn run(
             })
             .await
         }
-        Case::Closed | Case::ClosedZombie => {
+        Case::Closed | Case::ClosedZombie | Case::MissingAtSignature(_) => {
             boxed_case(|| {
                 closed(
                     handle,
@@ -295,7 +295,7 @@ pub(super) async fn run(
                     &mut a_client,
                     &mut b_client,
                     database,
-                    matches!(case, Case::ClosedZombie),
+                    case,
                 )
             })
             .await
@@ -1433,6 +1433,68 @@ async fn cancelled_settlement(
         signed,
     )
 }
+async fn missing_at_signature(
+    handle: &node::Handle,
+    network: &ae_protocol::NetworkProfile,
+    a: service::Running,
+    b: service::Running,
+    client: &mut Receiver,
+    close: Arc<Signed>,
+    report_error: bool,
+) {
+    use ae_node::channels::client::{Event, HistoryValue};
+
+    let request = command_request(&a.handle, client, Solo::CloseSolo).await;
+    let signed = sign(&request, network, false);
+    // Hold the owners across inclusion so the signature is handled before
+    // the queued watcher cast, while the channel is already gone on chain.
+    let mut a = take(a).await.session;
+    let b = take(b).await.session;
+    assert_eq!(a.phase(), Phase::AwaitingSignature);
+    admit(handle, close).await;
+    mine(handle, Kind::Micro).await;
+    a.submit_signature(Tag::CloseSolo, signed.clone(), deadline())
+        .await
+        .unwrap();
+    assert_eq!(a.phase(), Phase::Stopped);
+    assert!(!pooled(handle, signed.hash()).await);
+    let expected = [("rpt", "error"), ("evt", "close"), ("rcv", "signed")];
+    let offset = usize::from(!report_error);
+    let rows = a
+        .reports()
+        .history((expected.len() - offset) as i64, None, None);
+    assert_eq!(
+        rows.iter()
+            .map(|r| (r.entry.operation.as_str(), r.entry.tag.as_str()))
+            .collect::<Vec<_>>(),
+        &expected[offset..]
+    );
+    if report_error {
+        let error = client.recv(deadline()).await.unwrap().message;
+        assert_eq!(error.tag, "error");
+        assert_eq!(error.info, Payload::Info("not_found".into()));
+        assert_eq!(rows[0].entry.value.as_report(), Some(&error));
+    } else {
+        assert!(matches!(
+            client
+                .recv(Instant::now() + Duration::from_millis(10))
+                .await,
+            Err(ae_node::channels::client::Error::Timeout)
+        ));
+    }
+    assert_eq!(
+        rows[1 - offset].entry.value.as_ref(),
+        &HistoryValue::Event(Event::CloseError("not_found".into()))
+    );
+    assert!(matches!(
+        rows[2-offset].entry.value.as_ref(),
+        HistoryValue::Signature { tag: Tag::CloseSolo, transaction }
+            if transaction.as_ref() == signed.encode().as_slice()
+    ));
+    a.shutdown().await;
+    b.shutdown().await;
+}
+
 #[allow(clippy::too_many_arguments)]
 async fn closed(
     handle: &node::Handle,
@@ -1444,8 +1506,9 @@ async fn closed(
     a_client: &mut Receiver,
     b_client: &mut Receiver,
     database: &Arc<ae_storage::Database>,
-    zombie: bool,
+    case: Case,
 ) {
+    let zombie = matches!(case, Case::ClosedZombie);
     let created = database
         .view()
         .unwrap()
@@ -1468,6 +1531,11 @@ async fn closed(
         },
         true,
     );
+    if let Case::MissingAtSignature(report_error) = case {
+        boxed_case(|| missing_at_signature(handle, network, a, b, a_client, close, report_error))
+            .await;
+        return;
+    }
     admit(handle, close.clone()).await;
     mine(handle, Kind::Micro).await;
     report(a_client, "channel_closed", &close).await;

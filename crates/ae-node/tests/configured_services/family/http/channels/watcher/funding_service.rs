@@ -124,6 +124,7 @@ enum Case {
     ForceProgressClosing,
     Closed,
     ClosedZombie,
+    MissingAtSignature(bool),
     UnilateralPreparation,
     AdjustmentPreparation,
     OnchainInputs,
@@ -368,6 +369,11 @@ async fn update_service_registers_close_confirmation_before_handoff() {
     run(Case::Closed).await;
 }
 #[tokio::test]
+async fn late_solo_reply_records_missing_channel_before_error_report() {
+    run(Case::MissingAtSignature(true)).await;
+    run(Case::MissingAtSignature(false)).await;
+}
+#[tokio::test]
 async fn update_service_terminates_zombie_channel_after_real_rollback() {
     run(Case::ClosedZombie).await;
 }
@@ -559,6 +565,10 @@ async fn run_inner(case: Case) {
             )
     ) {
         config.reports.flags.set("debug", true).unwrap();
+        config.reports.log_keep = 64;
+    }
+    if let Case::MissingAtSignature(report_error) = case {
+        config.reports.flags.set("error", report_error).unwrap();
         config.reports.log_keep = 64;
     }
     config.create.fee = Some(100_000_000_000_000u64.into());
@@ -773,6 +783,7 @@ async fn run_inner(case: Case) {
             | Case::ForceProgressClosing
             | Case::Closed
             | Case::ClosedZombie
+            | Case::MissingAtSignature(_)
             | Case::ReestablishChecks
             | Case::RecoveryHalf(_)
             | Case::RecoveryReplay
@@ -808,9 +819,18 @@ async fn run_inner(case: Case) {
                         .await,
                     Err(CommandError::Signature(_))
                 ));
-                let error = a_client.recv(deadline()).await.unwrap();
-                assert_eq!(error.message.tag, "error");
-                assert_eq!(error.message.info, Payload::Info("bad_signature".into()));
+                if matches!(case, Case::MissingAtSignature(false)) {
+                    assert!(matches!(
+                        a_client
+                            .recv(Instant::now() + Duration::from_millis(10))
+                            .await,
+                        Err(ae_node::channels::client::Error::Timeout)
+                    ));
+                } else {
+                    let error = a_client.recv(deadline()).await.unwrap();
+                    assert_eq!(error.message.tag, "error");
+                    assert_eq!(error.message.info, Payload::Info("bad_signature".into()));
+                }
                 if matches!(case, Case::FundingHistoryBackpressure) {
                     for _ in 0..32 {
                         let invalid =
