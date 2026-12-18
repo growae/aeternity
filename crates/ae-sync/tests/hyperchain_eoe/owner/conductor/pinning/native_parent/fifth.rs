@@ -1,14 +1,13 @@
 use super::*;
 use ae_hyperchain::parent_connector::{Consensus, fetch::Query};
 
-// P16 was replaced after its value had been committed to epoch 6.
-// The replacement nominates different leaders for the first two slots.
 fn schedule(
     node: &Node,
+    number: u64,
     original: &str,
-    replacement: &str,
-    seventh: &str,
-    eighth: Option<&str>,
+    replacement: Option<&str>,
+    next: &str,
+    upcoming: Option<&str>,
 ) -> Vec<String> {
     let view = node.db.view().unwrap();
     let env = RunEnv::Hash(view.status().tip.unwrap().0.to_vec());
@@ -21,12 +20,15 @@ fn schedule(
             .epoch_info_for_epoch(&env, Fate::Integer(n.into()))
             .unwrap()
     };
-    let info = epoch(6);
+    let info = epoch(number);
     assert_eq!(info.seed.as_deref(), Some(original.as_bytes()));
-    assert_eq!(info.first, BigInt::from(16));
+    assert_eq!(info.first, BigInt::from(3 * number - 2));
     assert_eq!(info.length, BigInt::from(3));
-    assert_eq!(epoch(7).seed.as_deref(), Some(seventh.as_bytes()));
-    assert_eq!(epoch(8).seed.as_deref(), eighth.map(str::as_bytes));
+    assert_eq!(epoch(number + 1).seed.as_deref(), Some(next.as_bytes()));
+    assert_eq!(
+        epoch(number + 2).seed.as_deref(),
+        upcoming.map(str::as_bytes)
+    );
     let validators = info.validators.unwrap();
     let leaders = |seed: &str| {
         reader
@@ -47,26 +49,29 @@ fn schedule(
             .collect::<Vec<_>>()
     };
     let selected = leaders(original);
-    let displaced = leaders(replacement);
     assert_eq!(selected.len(), 3);
-    assert_eq!(displaced.len(), 3);
-    assert_ne!(selected[0], displaced[0]);
-    assert_ne!(selected[1], displaced[1]);
-    assert_eq!(selected[2], displaced[2]);
+    if let Some(replacement) = replacement {
+        // P16 was replaced after its value had been committed to epoch 6.
+        let displaced = leaders(replacement);
+        assert_eq!(displaced.len(), 3);
+        assert_ne!(selected[0], displaced[0]);
+        assert_ne!(selected[1], displaced[1]);
+        assert_eq!(selected[2], displaced[2]);
+    }
     selected
 }
 
-fn check_leaders(node: &Node, expected: &[String]) {
+fn check_leaders(node: &Node, first: u64, expected: &[String]) {
     let view = node.db.view().unwrap();
     for (i, account) in expected.iter().enumerate() {
-        let height = 16 + i as u64;
+        let height = first + i as u64;
         let hash = view.canonical_key(height).unwrap().unwrap();
         let Block::Key(key) = view.require_block(hash).unwrap() else {
-            panic!("missing epoch-6 key")
+            panic!("missing key {height}")
         };
         assert_eq!(&hex::encode(key.miner), account);
         assert_eq!(key.miner, key.beneficiary);
-        assert_eq!(key.end_of_epoch, height == 18);
+        assert_eq!(key.end_of_epoch, height == first + 2);
         assert_eq!(
             key.common.previous_key_hash,
             view.canonical_key(height - 1).unwrap().unwrap().0
@@ -74,73 +79,116 @@ fn check_leaders(node: &Node, expected: &[String]) {
     }
 }
 
-pub(super) fn finish(
+// The fifth and sixth inclusions use the same live parent. Reopen the
+// child at each boundary before continuing to the next pending post.
+fn advance(
     mut node: Node,
     control: &mut Control,
     endpoint: &parent_pins::Node,
     drive: &mut Drive,
-    mut result: Value,
+    result: &mut Value,
     previous: &[durable::Record],
-) -> Value {
-    let prior = &result["fourth_pin"];
-    let original = prior["epoch6_seed"].as_str().unwrap().to_owned();
-    let replacement = prior["replacement16"].as_str().unwrap().to_owned();
-    let seventh = prior["epoch7_seed"].as_str().unwrap().to_owned();
-    let selected = schedule(&node, &original, &replacement, &seventh, None);
+    number: u64,
+) -> (Node, Vec<durable::Record>) {
+    let (prior_name, name, reloaded, inclusion) = match number {
+        5 => (
+            "fourth_pin",
+            "fifth",
+            "sixth-epoch-finalized-reopened",
+            28u64,
+        ),
+        6 => ("fifth_pin", "sixth", "seventh-epoch-finalized-reopened", 33),
+        _ => unreachable!("fixture pin"),
+    };
+    let epoch = number + 1;
+    let height = 3 * epoch;
+    let first = height - 2;
+    let prior = &result[prior_name];
+    let seed = |n: u64| prior[format!("epoch{n}_seed")].as_str().unwrap().to_owned();
+    let original = seed(epoch);
+    let replacement = (number == 5).then(|| prior["replacement16"].as_str().unwrap().to_owned());
+    let next_seed = seed(epoch + 1);
+    let selected = schedule(
+        &node,
+        epoch,
+        &original,
+        replacement.as_deref(),
+        &next_seed,
+        None,
+    );
+    if number == 6 {
+        assert_eq!(
+            selected,
+            [
+                validators::RECIPIENT,
+                validators::PRODUCER,
+                validators::PRODUCER
+            ]
+        );
+        validators::check(&node, 7);
+    }
     let pending = &prior["parent_after"];
-    let post = &pending["posted"][4];
+    let post = &pending["posted"][number as usize - 1];
     let signed =
         SignedTransaction::<Spend>::decode(&hex::decode(post["wire"].as_str().unwrap()).unwrap())
             .unwrap();
     let parent_hash = api::encode(ApiType::TxHash, &signed.hash().0);
     let pin = ae_hyperchain::pin::decode_parent(signed.transaction().payload(), 4096).unwrap();
-    assert_eq!(pin.epoch, BigInt::from(5));
-    assert_eq!(pin.height, BigInt::from(15));
+    assert_eq!(pin.epoch, BigInt::from(number));
+    assert_eq!(pin.height, BigInt::from(3 * number));
     assert_eq!(
         pin.block_hash,
         node.db
             .view()
             .unwrap()
-            .canonical_key(15)
+            .canonical_key(3 * number)
             .unwrap()
             .unwrap()
             .0
     );
     assert_eq!(
         ae_hyperchain::block::pin_interval(&node.config.rules.consensus, &pin.epoch),
-        (27.into(), 33.into())
+        ((inclusion - 1).into(), (inclusion + 5).into())
     );
-    let parent = control.command("include-fifth", Some(post["hash"].as_str().unwrap()));
+    let parent = control.command(
+        &format!("include-{name}"),
+        Some(post["hash"].as_str().unwrap()),
+    );
     assert_eq!(parent["before"], pending["snapshot"]);
     assert_eq!(parent["advanced"]["members"], json!([post["hash"]]));
     assert_eq!(parent["included"]["lookup"]["body"]["hash"], parent_hash);
-    assert_eq!(parent["included"]["lookup"]["body"]["block_height"], 28);
-    assert_eq!(parent["included"]["account"]["nonce"], 5);
+    assert_eq!(
+        parent["included"]["lookup"]["body"]["block_height"],
+        inclusion
+    );
+    assert_eq!(parent["included"]["account"]["nonce"], number);
     assert_eq!(parent["included"]["fees"], post["fee"]);
     assert_eq!(parent["closed"]["lookup"], parent["included"]["lookup"]);
-    assert_eq!(parent["closed"]["top"]["height"], 29);
+    assert_eq!(parent["closed"]["top"]["height"], inclusion + 1);
     assert_eq!(parent["closed"]["members"], json!([]));
-    let eighth = parent_key(&parent["prefix"][1]["block"], 26);
+    let upcoming = parent_key(&parent["prefix"][1]["block"], inclusion - 2);
 
     let mut owner = start_live(&node, endpoint);
     finalization::poll_top(owner.live());
     drive.settle(&node, owner.live());
-    let Consensus::Block { block, .. } = owner
-        .live()
-        .connector()
-        .fetch(Query::Height(16.into()))
-        .unwrap()
-    else {
-        panic!("replacement parent key")
-    };
-    assert_eq!(block.hash, replacement.as_bytes());
+    if let Some(replacement) = &replacement {
+        let Consensus::Block { block, .. } = owner
+            .live()
+            .connector()
+            .fetch(Query::Height(16.into()))
+            .unwrap()
+        else {
+            panic!("replacement parent key")
+        };
+        assert_eq!(block.hash, replacement.as_bytes());
+    }
     assert_eq!(
         reorganization::lookup(owner.live(), &parent_hash, control.deadline),
         Some(ae_hyperchain::block::Pin {
             epoch: pin.epoch,
             child_height: pin.height,
             child_hash: pin.block_hash,
-            parent_height: 28.into()
+            parent_height: inclusion.into()
         })
     );
     let (note_block, custody, proof) = fourth::admit(
@@ -148,28 +196,38 @@ pub(super) fn finish(
         &mut owner,
         drive,
         previous,
-        &mut result,
+        result,
         &parent_hash,
-        5,
+        number,
     );
-    check_leaders(&node, &selected[..2]);
-    let (before, before_state) = staking(&node, 6);
-    assert_eq!(before_state, result["fourth_pin"]["staking_after"]);
+    check_leaders(&node, first, &selected[..2]);
+    // At key 19 the producer differs from the last leader. Both child
+    // transactions must use the last leader selected for this epoch.
+    let note = custody
+        .iter()
+        .find(|r| {
+            r.intent.parent_hash == parent_hash.as_bytes() && r.intent.kind == durable::Kind::Note
+        })
+        .unwrap();
+    assert_eq!(hex::encode(note.intent.leader.0), selected[2]);
+    assert_eq!(proof.intent.leader, note.intent.leader);
+    let (before, before_state) = staking(&node, epoch);
+    assert_eq!(before_state, result[prior_name]["staking_after"]);
     result["observations"]
         .as_array_mut()
         .unwrap()
-        .push(observation(&node, "fifth-proof-admitted"));
+        .push(observation(&node, &format!("{name}-proof-admitted")));
 
-    assert_eq!(drive.key(&node, owner.live()), (18, true));
-    check_leaders(&node, &selected);
+    assert_eq!(drive.key(&node, owner.live()), (height, true));
+    check_leaders(&node, first, &selected);
     let proof_block = included(&node, &proof);
     let call = proof_call(&node, &proof, proof_block);
     let view = node.db.view().unwrap();
     let status = view.status();
-    let hash = view.canonical_key(18).unwrap().unwrap();
+    let hash = view.canonical_key(height).unwrap().unwrap();
     assert_eq!(status.tip, Some(hash));
     let Block::Key(key) = view.require_block(hash).unwrap() else {
-        panic!("key 18")
+        panic!("missing epoch boundary {height}")
     };
     assert_eq!(key.common.previous_hash, proof_block.0);
     let vote = node
@@ -179,7 +237,7 @@ pub(super) fn finish(
         .finalize_info(&RunEnv::Hash(proof_block.0.to_vec()))
         .unwrap()
         .unwrap();
-    assert_eq!(vote.epoch, Fate::Integer(6.into()));
+    assert_eq!(vote.epoch, Fate::Integer(epoch.into()));
     assert_eq!(vote.parent_hash, original.as_bytes());
     assert_eq!(
         vote.fork.as_deref(),
@@ -191,40 +249,64 @@ pub(super) fn finish(
     assert!(journal.events.contains(&Event::PinAccepted {
         reward: 7.into(),
         recipient: ObjectPayload::Bytes(key.beneficiary.to_vec()),
-        epoch: Fate::Integer(6.into()),
-        height: 18.into(),
+        epoch: Fate::Integer(epoch.into()),
+        height: height.into(),
     }));
     assert!(!journal.events.contains(&Event::IncorrectPin));
     assert!(!journal.events.contains(&Event::NoPin));
-    assert!(journal.events.iter().any(|event|matches!(event,Event::NewEpoch(info) if info.epoch==Fate::Integer(7.into()) && info.seed.as_deref()==Some(seventh.as_bytes()))));
+    assert!(journal.events.iter().any(|event| matches!(event,
+        Event::NewEpoch(info) if info.epoch == Fate::Integer((epoch + 1).into())
+            && info.seed.as_deref() == Some(next_seed.as_bytes())
+    )));
     drop(view);
-    let after = finalization::epoch_state(&node, 7, 7, 0);
+    let after = finalization::epoch_state(&node, epoch + 1, 7, 0);
     assert_eq!(after["pin"], "None");
-    let (balance, after_state) = staking(&node, 7);
+    let (balance, after_state) = staking(&node, epoch + 1);
     let distributed = balance - before;
-    assert_eq!(distributed, payout::distribution(&node, 18));
-    payout::check_rewards(&node, 18);
-    assert_eq!(
-        schedule(&node, &original, &replacement, &seventh, Some(&eighth)),
-        selected
-    );
+    assert_eq!(distributed, payout::distribution(&node, height));
+    let check = |node: &Node| {
+        payout::check_rewards(node, height);
+        assert_eq!(
+            schedule(
+                node,
+                epoch,
+                &original,
+                replacement.as_deref(),
+                &next_seed,
+                Some(&upcoming)
+            ),
+            selected
+        );
+        if number == 6 {
+            assert_eq!(after_state["balance"], "18000032716991006042");
+            validators::check(node, 8);
+            let leaders = schedule(node, 8, &next_seed, None, &upcoming, None);
+            assert_eq!(
+                leaders,
+                [
+                    validators::PRODUCER,
+                    validators::RECIPIENT,
+                    validators::PRODUCER
+                ]
+            );
+            Some(leaders)
+        } else {
+            None
+        }
+    };
+    let next_leaders = check(&node);
 
     let next = control.command("snapshot", None);
-    assert_eq!(next["posts"], 6);
-    let post = &next["posted"][5];
-    assert_eq!(post["nonce"], 6);
-    assert_eq!(post["pin"]["epoch"], 6);
-    assert_eq!(post["pin"]["height"], 18);
+    assert_eq!(next["posts"], epoch);
+    let post = &next["posted"][number as usize];
+    assert_eq!(post["nonce"], epoch);
+    assert_eq!(post["pin"]["epoch"], epoch);
+    assert_eq!(post["pin"]["height"], height);
     assert_eq!(post["pin"]["block_hash"], hex::encode(hash.0));
     assert_eq!(next["snapshot"]["lookup"]["body"]["block_height"], -1);
     assert_eq!(next["snapshot"]["account"], parent["closed"]["account"]);
     assert_eq!(next["snapshot"]["members"], json!([post["hash"]]));
-    node = reopen(
-        node,
-        &mut owner,
-        "sixth-epoch-finalized-reopened",
-        &mut result,
-    );
+    node = reopen(node, &mut owner, reloaded, result);
     assert_eq!(
         node.db
             .view()
@@ -233,30 +315,56 @@ pub(super) fn finish(
             .unwrap(),
         Some(journal.clone())
     );
-    payout::check_rewards(&node, 18);
-    check_leaders(&node, &selected);
-    assert_eq!(
-        schedule(&node, &original, &replacement, &seventh, Some(&eighth)),
-        selected
-    );
-    assert_eq!(staking(&node, 7).1, after_state);
+    assert_eq!(check(&node), next_leaders);
+    check_leaders(&node, first, &selected);
+    assert_eq!(staking(&node, epoch + 1).1, after_state);
     assert_eq!(records(&node), custody);
     for record in &custody {
         included(&node, record);
     }
     assert_eq!(proof_call(&node, &proof, proof_block), call);
-    result["fifth_pin"] = json!({
+    let mut report = json!({
         "parent":parent,"parent_after":next,"parent_transaction":parent_hash,
-        "epoch6_seed":original,"replacement16":replacement,"epoch7_seed":seventh,"epoch8_seed":eighth,
         "leaders":selected,"note_block":hex::encode(note_block.0),"proof_block":hex::encode(proof_block.0),
-        "proof_call":hex::encode(call.serialize().unwrap()),"height":18,"key":hex::encode(hash.0),
+        "proof_call":hex::encode(call.serialize().unwrap()),"height":height,"key":hex::encode(hash.0),
         "events":format!("{:?}",journal.events),"after":after,"staking_before":before_state,
         "staking_after":after_state,"distributed":distributed.to_string(),
     });
-    result["posts"] = json!(6);
+    if let Some(replacement) = replacement {
+        report["replacement16"] = json!(replacement);
+    }
+    if let Some(leaders) = next_leaders {
+        report["epoch8_leaders"] = json!(leaders);
+    }
+    for (i, seed) in [original, next_seed, upcoming].into_iter().enumerate() {
+        report[format!("epoch{}_seed", epoch + i as u64)] = json!(seed);
+    }
+    result[format!("{name}_pin")] = report;
+    result["posts"] = json!(epoch);
     result["selected_tip"] = json!(hex::encode(hash.0));
+    (node, custody)
+}
+
+pub(super) fn finish(
+    node: Node,
+    control: &mut Control,
+    endpoint: &parent_pins::Node,
+    drive: &mut Drive,
+    mut result: Value,
+    previous: &[durable::Record],
+    scenario: Scenario,
+) -> Value {
+    let (node, custody) = advance(node, control, endpoint, drive, &mut result, previous, 5);
+    let (node, blocks) = if scenario == Scenario::SixthPin {
+        (
+            advance(node, control, endpoint, drive, &mut result, &custody, 6).0,
+            35,
+        )
+    } else {
+        (node, 30)
+    };
     result["history"] = history::write(&node, control);
-    assert_eq!(result["history"]["blocks"], 30);
+    assert_eq!(result["history"]["blocks"], blocks);
     assert_eq!(result["history"]["selected_tip"], result["selected_tip"]);
     let weak = Arc::downgrade(&node.db);
     drop(node);

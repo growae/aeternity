@@ -31,6 +31,7 @@ pub(super) fn admit(
     let name = match pin {
         4 => "fourth",
         5 => "fifth",
+        6 => "sixth",
         _ => unreachable!("fixture pin"),
     };
     assert_eq!(previous.len() as u64, 2 * (pin - 1));
@@ -271,8 +272,8 @@ pub(super) fn finish(
         "events":format!("{:?}",journal.events),"after":after,
         "staking_before":before_state,"staking_after":after_state,"distributed":distributed.to_string(),
     });
-    if scenario == Scenario::FifthPin {
-        return fifth::finish(node, control, endpoint, drive, result, &custody);
+    if matches!(scenario, Scenario::FifthPin | Scenario::SixthPin) {
+        return fifth::finish(node, control, endpoint, drive, result, &custody, scenario);
     }
     result["posts"] = json!(5);
     result["selected_tip"] = json!(hex::encode(hash.0));

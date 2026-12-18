@@ -8,6 +8,8 @@ mod fifth;
 mod fourth;
 #[path = "payout.rs"]
 mod payout;
+#[path = "validators.rs"]
+mod validators;
 
 fn staking(node: &Node, epoch: u64) -> (BigInt, Value) {
     let view = node.db.view().unwrap();
@@ -433,7 +435,10 @@ pub(super) fn finish(
         .filter(|live| {
             matches!(
                 live.scenario,
-                Scenario::LivePayout | Scenario::FourthPin | Scenario::FifthPin
+                Scenario::LivePayout
+                    | Scenario::FourthPin
+                    | Scenario::FifthPin
+                    | Scenario::SixthPin
             )
         })
         .map(|live| {

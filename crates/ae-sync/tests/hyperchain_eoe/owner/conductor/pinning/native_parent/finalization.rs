@@ -54,6 +54,7 @@ pub(super) fn finish(
             | Scenario::LivePayout
             | Scenario::FourthPin
             | Scenario::FifthPin
+            | Scenario::SixthPin
             | Scenario::SecondPin
             | Scenario::ProcessRecovery
     );
@@ -233,6 +234,7 @@ pub(super) fn finish(
             | Scenario::LivePayout
             | Scenario::FourthPin
             | Scenario::FifthPin
+            | Scenario::SixthPin
     ) {
         return reorganization::after_finalization(
             node, control, endpoint, drive, custody, result, scenario,
