@@ -30,6 +30,7 @@ enum Scenario {
     FinalizedReorg,
     ReplacementEntropy,
     LiveElection,
+    LivePayout,
     SecondPin,
     ProcessRecovery,
 }
@@ -364,6 +365,12 @@ fn live_native_ae_parent_reorganization_keeps_cache_through_key_nine_election() 
 }
 
 #[test]
+#[ignore = "requires the pinned original AE parent with the third pin inclusion command"]
+fn live_native_ae_parent_key_twelve_distributes_the_second_pin_after_a_fork() {
+    exercise(Scenario::LivePayout);
+}
+
+#[test]
 #[ignore = "requires the pinned original AE parent owners and bounded localhost coordinator"]
 fn live_native_ae_parent_second_pin_pays_next_epoch_and_preserves_staking_rewards() {
     exercise(Scenario::SecondPin);
@@ -403,6 +410,7 @@ fn exercise(scenario: Scenario) {
             | Scenario::FinalizedReorg
             | Scenario::ReplacementEntropy
             | Scenario::LiveElection
+            | Scenario::LivePayout
             | Scenario::SecondPin
             | Scenario::ProcessRecovery
     ) {

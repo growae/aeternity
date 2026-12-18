@@ -2,6 +2,9 @@ use super::*;
 use ae_hyperchain::{block::Event, chain::RunEnv, consensus_contract::Contract};
 use ae_vm_fate::value::{ObjectPayload, Value as Fate};
 
+#[path = "payout.rs"]
+mod payout;
+
 fn staking(node: &Node, epoch: u64) -> (BigInt, Value) {
     let view = node.db.view().unwrap();
     let status = view.status();
@@ -76,6 +79,7 @@ fn parent_key(block: &Value, height: u64) -> String {
 }
 
 pub(super) struct Continuity {
+    scenario: Scenario,
     cache: cache::Client,
     eoe: live::Client,
     session: u64,
@@ -86,8 +90,10 @@ impl Continuity {
     pub(super) fn capture(
         owner: &Conductor<Otp26>,
         payout: &repo::hyperchain::journal::Record,
+        scenario: Scenario,
     ) -> Self {
         Self {
+            scenario,
             cache: owner.parent(),
             eoe: owner.eoe(),
             session: owner.status().session_generation,
@@ -369,7 +375,7 @@ pub(super) fn finish(
     assert_eq!(after["pin"], "None");
     let (staking_after_balance, staking_after) = staking(&node, 4);
     let distributed = staking_after_balance - staking_before_balance;
-    assert!(distributed > 14.into());
+    assert_eq!(distributed, payout::distribution(&node, 9));
     assert_eq!(records(&node), custody);
     let parent_after = control.command("snapshot", None);
     assert_eq!(parent_after["posts"], 3);
@@ -416,6 +422,12 @@ pub(super) fn finish(
     for record in &custody {
         included(&node, record);
     }
+    // Advance the parent only in the longer run. The next child key samples
+    // the third transaction's location and admits its note if it is included.
+    let advance = continuity
+        .as_ref()
+        .filter(|live| live.scenario == Scenario::LivePayout)
+        .map(|_| payout::include(control, &parent_after));
     owner = start_live(&node, endpoint);
     finalization::poll_top(owner.live());
     drive.settle(&node, owner.live());
@@ -426,10 +438,12 @@ pub(super) fn finish(
         live.payouts(&node, status.revision);
     }
     assert_eq!(seeds(&node), expected_seeds);
-    assert_eq!(records(&node), custody);
-    let mut unchanged = control.command("snapshot", None);
-    unchanged["sequence"] = parent_after["sequence"].clone();
-    assert_eq!(unchanged, parent_after);
+    if advance.is_none() {
+        assert_eq!(records(&node), custody);
+        let mut unchanged = control.command("snapshot", None);
+        unchanged["sequence"] = parent_after["sequence"].clone();
+        assert_eq!(unchanged, parent_after);
+    }
     result["observations"]
         .as_array_mut()
         .unwrap()
@@ -443,6 +457,9 @@ pub(super) fn finish(
         "distributed":distributed.to_string(),"parent_after":parent_after,"next_height":10});
     if continuity.is_some() {
         result["second_pin"]["key_voted_finalization_flag"] = json!(key.end_of_epoch);
+    }
+    if let Some(parent) = advance {
+        return payout::finish(node, owner, control, drive, result, parent, &custody);
     }
     result["posts"] = json!(3);
     result["selected_tip"] = json!(hex::encode(node.db.view().unwrap().status().tip.unwrap().0));

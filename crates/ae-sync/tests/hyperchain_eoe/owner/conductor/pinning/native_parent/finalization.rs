@@ -51,6 +51,7 @@ pub(super) fn finish(
             | Scenario::FinalizedReorg
             | Scenario::ReplacementEntropy
             | Scenario::LiveElection
+            | Scenario::LivePayout
             | Scenario::SecondPin
             | Scenario::ProcessRecovery
     );
@@ -224,7 +225,10 @@ pub(super) fn finish(
     result["reopens"] = json!(3);
     if matches!(
         scenario,
-        Scenario::FinalizedReorg | Scenario::ReplacementEntropy | Scenario::LiveElection
+        Scenario::FinalizedReorg
+            | Scenario::ReplacementEntropy
+            | Scenario::LiveElection
+            | Scenario::LivePayout
     ) {
         return reorganization::after_finalization(
             node, control, endpoint, drive, custody, result, scenario,
