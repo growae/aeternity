@@ -43,6 +43,8 @@ pub(super) fn fixture(fixtures: [(&str, &str); 3]) -> J {
 mod limits;
 #[path = "canonical_ga_named.rs"]
 mod named;
+#[path = "canonical_ga_named_http.rs"]
+mod named_http;
 #[path = "canonical_ga_rosetta.rs"]
 mod rosetta;
 
@@ -72,6 +74,7 @@ pub(super) async fn replay(lab: &Lab, specification: &Specification, fixture: &J
             named::observations,
         )
         .await;
+        Box::pin(named_http::recovery(lab, specification, fixture)).await;
     }
     if fixture.get("ga_limits").is_some() {
         limits::verify_reopened(lab, specification, fixture);
