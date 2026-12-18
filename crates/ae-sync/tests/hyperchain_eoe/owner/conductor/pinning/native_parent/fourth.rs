@@ -17,6 +17,69 @@ fn check_seeds(node: &Node, fifth: &str, sixth: &str, seventh: Option<&str>) {
     }
 }
 
+// Once the parent has included a pin, its child note and proof must be
+// admitted on successive keys without replacing earlier custody records.
+pub(super) fn admit(
+    node: &Node,
+    owner: &mut Owned,
+    drive: &mut Drive,
+    previous: &[durable::Record],
+    result: &mut Value,
+    parent_hash: &str,
+    pin: u64,
+) -> (Hash256, Vec<durable::Record>, durable::Record) {
+    let name = match pin {
+        4 => "fourth",
+        5 => "fifth",
+        _ => unreachable!("fixture pin"),
+    };
+    assert_eq!(previous.len() as u64, 2 * (pin - 1));
+    assert_eq!(drive.key(node, owner.live()), (pin * 3 + 1, false));
+    let noted = records(node);
+    assert_eq!(noted.len(), previous.len() + 1);
+    assert!(previous.iter().all(|r| noted.contains(r)));
+    let note = noted
+        .iter()
+        .find(|r| r.intent.parent_hash == parent_hash.as_bytes())
+        .unwrap();
+    assert_eq!(note.intent.kind, durable::Kind::Note);
+    assert_eq!(
+        node.db
+            .pool_view()
+            .unwrap()
+            .location(note.signed().unwrap().hash())
+            .unwrap(),
+        Location::Pool
+    );
+    result["observations"]
+        .as_array_mut()
+        .unwrap()
+        .push(observation(node, &format!("{name}-note-admitted")));
+
+    assert_eq!(drive.key(node, owner.live()), (pin * 3 + 2, false));
+    let note_block = included(node, note);
+    let custody = records(node);
+    assert_eq!(custody.len(), previous.len() + 2);
+    assert!(noted.iter().all(|r| custody.contains(r)));
+    let proof = custody
+        .iter()
+        .find(|r| {
+            r.intent.parent_hash == parent_hash.as_bytes()
+                && matches!(r.intent.kind, durable::Kind::Proof(_))
+        })
+        .unwrap();
+    assert_eq!(
+        node.db
+            .pool_view()
+            .unwrap()
+            .location(proof.signed().unwrap().hash())
+            .unwrap(),
+        Location::Pool
+    );
+    let proof = proof.clone();
+    (note_block, custody, proof)
+}
+
 pub(super) fn finish(
     mut node: Node,
     control: &mut Control,
@@ -24,6 +87,7 @@ pub(super) fn finish(
     drive: &mut Drive,
     mut result: Value,
     previous: &[durable::Record],
+    scenario: Scenario,
 ) -> Value {
     let pending = &result["third_pin"]["parent_after"];
     let post = &pending["posted"][3];
@@ -108,47 +172,14 @@ pub(super) fn finish(
     check_seeds(&node, &fifth, &sixth, None);
     payout::check_rewards(&node, 12);
 
-    assert_eq!(drive.key(&node, owner.live()), (13, false));
-    let noted = records(&node);
-    assert_eq!(noted.len(), 7);
-    assert!(previous.iter().all(|r| noted.contains(r)));
-    let note = noted
-        .iter()
-        .find(|r| r.intent.parent_hash == parent_hash.as_bytes())
-        .unwrap();
-    assert_eq!(note.intent.kind, durable::Kind::Note);
-    assert_eq!(
-        node.db
-            .pool_view()
-            .unwrap()
-            .location(note.signed().unwrap().hash())
-            .unwrap(),
-        Location::Pool
-    );
-    result["observations"]
-        .as_array_mut()
-        .unwrap()
-        .push(observation(&node, "fourth-note-admitted"));
-
-    assert_eq!(drive.key(&node, owner.live()), (14, false));
-    let note_block = included(&node, note);
-    let custody = records(&node);
-    assert_eq!(custody.len(), 8);
-    assert!(noted.iter().all(|r| custody.contains(r)));
-    let proof = custody
-        .iter()
-        .find(|r| {
-            r.intent.parent_hash == parent_hash.as_bytes()
-                && matches!(r.intent.kind, durable::Kind::Proof(_))
-        })
-        .unwrap();
-    assert_eq!(
-        node.db
-            .pool_view()
-            .unwrap()
-            .location(proof.signed().unwrap().hash())
-            .unwrap(),
-        Location::Pool
+    let (note_block, custody, proof) = admit(
+        &node,
+        &mut owner,
+        drive,
+        previous,
+        &mut result,
+        &parent_hash,
+        4,
     );
     let (balance, before_state) = staking(&node, 5);
     assert_eq!(before_state, result["third_pin"]["staking_after"]);
@@ -159,8 +190,8 @@ pub(super) fn finish(
         .push(observation(&node, "fourth-proof-admitted"));
 
     assert_eq!(drive.key(&node, owner.live()), (15, true));
-    let proof_block = included(&node, proof);
-    let call = proof_call(&node, proof, proof_block);
+    let proof_block = included(&node, &proof);
+    let call = proof_call(&node, &proof, proof_block);
     let view = node.db.view().unwrap();
     let status = view.status();
     let hash = view.canonical_key(15).unwrap().unwrap();
@@ -230,7 +261,7 @@ pub(super) fn finish(
     for r in &custody {
         included(&node, r);
     }
-    assert_eq!(proof_call(&node, proof, proof_block), call);
+    assert_eq!(proof_call(&node, &proof, proof_block), call);
     result["fourth_pin"] = json!({
         "parent":parent, "parent_after":next, "parent_transaction":parent_hash,
         "observed_heights":[[18,-1],[23,23]], "epoch6_seed":sixth,
@@ -240,6 +271,9 @@ pub(super) fn finish(
         "events":format!("{:?}",journal.events),"after":after,
         "staking_before":before_state,"staking_after":after_state,"distributed":distributed.to_string(),
     });
+    if scenario == Scenario::FifthPin {
+        return fifth::finish(node, control, endpoint, drive, result, &custody);
+    }
     result["posts"] = json!(5);
     result["selected_tip"] = json!(hex::encode(hash.0));
     result["history"] = history::write(&node, control);

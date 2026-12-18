@@ -2,6 +2,8 @@ use super::*;
 use ae_hyperchain::{block::Event, chain::RunEnv, consensus_contract::Contract};
 use ae_vm_fate::value::{ObjectPayload, Value as Fate};
 
+#[path = "fifth.rs"]
+mod fifth;
 #[path = "fourth.rs"]
 mod fourth;
 #[path = "payout.rs"]
@@ -428,11 +430,16 @@ pub(super) fn finish(
     // the third transaction's location and admits its note if it is included.
     let advance = continuity
         .as_ref()
-        .filter(|live| matches!(live.scenario, Scenario::LivePayout | Scenario::FourthPin))
+        .filter(|live| {
+            matches!(
+                live.scenario,
+                Scenario::LivePayout | Scenario::FourthPin | Scenario::FifthPin
+            )
+        })
         .map(|live| {
             (
                 payout::include(control, &parent_after),
-                (live.scenario == Scenario::FourthPin).then_some(endpoint),
+                (live.scenario != Scenario::LivePayout).then_some((endpoint, live.scenario)),
             )
         });
     owner = start_live(&node, endpoint);

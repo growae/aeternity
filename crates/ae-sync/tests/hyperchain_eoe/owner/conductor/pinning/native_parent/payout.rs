@@ -7,6 +7,7 @@ pub(super) fn distribution(node: &Node, height: u64) -> BigInt {
         9 => (14, 3_000_005_784_896_000_014u64),
         12 => (7, 3_000_005_785_436_000_007u64),
         15 => (7, 3_000_005_785_628_000_007u64),
+        18 => (7, 3_000_005_796_154_000_007u64),
         _ => unreachable!("fixture payout height"),
     };
     let view = node.db.view().unwrap();
@@ -82,8 +83,8 @@ pub(super) fn check_rewards(node: &Node, latest: u64) {
         }
     }
     let mut expected = vec![(6, 14.into()), (9, 7.into()), (12, 7.into())];
-    if latest == 15 {
-        expected.push((15, 7.into()));
+    for height in (15..=latest).step_by(3) {
+        expected.push((height, 7.into()));
     }
     assert_eq!(rewards, expected);
 }
@@ -94,7 +95,7 @@ pub(super) fn finish(
     control: &mut Control,
     drive: &mut Drive,
     mut result: Value,
-    (parent, continuation): (Value, Option<&parent_pins::Node>),
+    (parent, continuation): (Value, Option<(&parent_pins::Node, Scenario)>),
     previous: &[durable::Record],
 ) -> Value {
     let post = &result["second_pin"]["parent_after"]["posted"][2];
@@ -239,8 +240,8 @@ pub(super) fn finish(
         "epoch6_seed":sixth, "events":format!("{:?}",journal.events), "after":after,
         "staking_before":before_state,"staking_after":after_state,"distributed":distributed.to_string()
     });
-    if let Some(endpoint) = continuation {
-        return fourth::finish(node, control, endpoint, drive, result, &custody);
+    if let Some((endpoint, scenario)) = continuation {
+        return fourth::finish(node, control, endpoint, drive, result, &custody, scenario);
     }
     result["posts"] = json!(4);
     result["selected_tip"] = json!(hex::encode(hash.0));
