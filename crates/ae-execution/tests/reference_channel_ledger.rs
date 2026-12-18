@@ -536,3 +536,6 @@ mod ga_operations;
 mod ga_closing_force;
 #[path = "channels/ga_unilateral.rs"]
 mod ga_unilateral;
+
+#[path = "channels/ledger_forks.rs"]
+mod ledger_forks;
