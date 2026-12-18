@@ -5,7 +5,7 @@ use crate::{
     configuration::{
         self, Configuration,
         execution::Specification,
-        resolution::{Context, Snapshot},
+        resolution::{ApplicationMode, Context, Snapshot},
     },
     http, runtime,
 };
@@ -19,6 +19,11 @@ pub mod repair;
 mod storage;
 pub use plan::{Plan, Rebind};
 pub use storage::Storage;
+
+// aecore.app.src selects aehttp for active, nosync and dev, never basic alone.
+fn runs_http(mode: ApplicationMode) -> bool {
+    mode != ApplicationMode::Maintenance
+}
 
 #[derive(Debug)]
 pub struct Error {
@@ -247,8 +252,8 @@ impl Prepared {
                 Error::at(phase, e.error)
             })?;
         // A staged replacement has not published its service inputs yet. New
-        // channel admission uses its captured configuration until HTTP binding
-        // and cache installation succeed, then follows live updates.
+        // channel admission uses its captured configuration until service
+        // startup and cache installation succeed, then follows live updates.
         node.handle()
             .channel_live_policy(self.cache_inputs.is_none());
         let plugins = crate::plugins::Owner::prepare(
@@ -260,6 +265,7 @@ impl Prepared {
         )
         .map_err(|e| Error::at("plugin owner", e))?;
         Ok(Running {
+            services_started: false,
             plugins,
             publication: self.publication,
             cache_inputs: self.cache_inputs,
@@ -271,6 +277,8 @@ impl Prepared {
     }
 }
 pub struct Running {
+    // Maintenance completes the same activation barrier without a listener.
+    services_started: bool,
     publication: PublicationBinding,
     cache_inputs: Option<(Configuration, Arc<Context>)>,
     node: runtime::Running,
@@ -318,7 +326,10 @@ impl Running {
     }
     fn configuration_client(&self) -> Result<ae_sync::resilience::Client, Error> {
         let handle = self.handle();
-        if !handle.status().ready || handle.http().is_none() {
+        if !self.services_started
+            || !handle.status().ready
+            || (runs_http(handle.mode()) && handle.http().is_none())
+        {
             return Err(Error::at("configuration notification", "runtime not ready"));
         }
         let binding = handle
@@ -363,11 +374,16 @@ impl Running {
                 .await
                 .map_err(|e| Error::at("runtime readiness", e))?;
         }
-        let listeners = self
-            .node
-            .listen_configured_http(self.http.clone(), self.dry_run.clone())
-            .await
-            .map_err(|e| Error::at("HTTP bind", e))?;
+        // Maintenance has no HTTP or channel WebSocket owner. The generation
+        // must still publish service inputs and activate its live policies.
+        let listeners = if runs_http(handle.mode()) {
+            self.node
+                .listen_configured_http(self.http.clone(), self.dry_run.clone())
+                .await
+                .map_err(|e| Error::at("HTTP bind", e))?
+        } else {
+            Vec::new()
+        };
         if let Some((configuration, context)) = &self.cache_inputs {
             self.storage
                 .install_service_inputs(configuration.clone(), context.clone())?;
@@ -380,6 +396,7 @@ impl Running {
                 .activate_service_inputs()
                 .map_err(|e| Error::at("monitor publication activation", e))?;
         }
+        self.services_started = true;
         Ok(listeners)
     }
     pub fn plugins(&self) -> crate::plugins::Handle {

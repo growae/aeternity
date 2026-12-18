@@ -103,15 +103,25 @@ impl Plan {
             configuration::stratum::Plan::resolve(&resolved, b"", &stratum_directory)
                 .map_err(|e| Error::at("Stratum configuration", e))?
                 .is_some();
-        // Validate HTTP before opening storage or starting any runtime owner.
-        configuration::http::startup::Startup::resolve(&resolved)
-            .map_err(|e| Error::at("HTTP configuration", e))?
-            .configs(&options.http)
-            .map_err(|e| Error::at("HTTP limits", e))?;
-        configuration::http::startup::channel::Startup::resolve(&resolved)
-            .map_err(|e| Error::at("channel WebSocket configuration", e))?
-            .config(&options.http)
-            .map_err(|e| Error::at("channel WebSocket limits", e))?;
+        // aehttp_app:check_env runs in every mode. Only an active aehttp
+        // application reads the four HTTP and channel WebSocket listeners.
+        let mode = resolved
+            .mode()
+            .map_err(|e| Error::at("application mode", e))?
+            .application();
+        if runs_http(mode) {
+            configuration::http::startup::Startup::resolve(&resolved)
+                .map_err(|e| Error::at("HTTP configuration", e))?
+                .configs(&options.http)
+                .map_err(|e| Error::at("HTTP limits", e))?;
+            configuration::http::startup::channel::Startup::resolve(&resolved)
+                .map_err(|e| Error::at("channel WebSocket configuration", e))?
+                .config(&options.http)
+                .map_err(|e| Error::at("channel WebSocket limits", e))?;
+        } else {
+            configuration::http::startup::groups(&resolved)
+                .map_err(|e| Error::at("HTTP configuration", e))?;
+        }
         configuration::channels::Plan::resolve(&resolved)
             .map_err(|e| Error::at("channel listener configuration", format!("{e:?}")))?;
         crate::channels::websocket::jobs::Owner::new(

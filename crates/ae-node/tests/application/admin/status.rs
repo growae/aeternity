@@ -28,6 +28,7 @@ fn mode_status_follows_active_generation_through_cache_updates_and_reload() {
         .arg(&release);
     let mut process = Process::spawn(&lab, cmd, "mode-status");
     let initial = ready(&process);
+    assert_eq!(addresses(&initial).len(), 5);
     modes(&path, true, false);
     for args in [
         vec!["offline", "status", "-t", "0"],
@@ -62,10 +63,18 @@ fn mode_status_follows_active_generation_through_cache_updates_and_reload() {
         true
     );
     modes(&path, true, false);
+    // The next generation may select maintenance even while its configured
+    // external HTTP port belongs to an unrelated listener.
+    let occupied = TcpListener::bind("127.0.0.1:0").unwrap();
+    let external = occupied.local_addr().unwrap();
+    config["http"]["external"]["port"] = json!(external.port());
     config["system"]["maintenance_mode"] = json!(true);
     lab.write("node.json", &config);
     assert_eq!(control(&release, "reload")["result"], "applied");
-    assert_eq!(ready(&process)["genesis"], initial["genesis"]);
+    let maintenance = ready(&process);
+    assert_eq!(maintenance["genesis"], initial["genesis"]);
+    assert!(addresses(&maintenance).is_empty());
+    assert!(maintenance["sync"].is_null());
     modes(&path, false, true);
     let mut rejected = config.clone();
     rejected["system"]["maintenance_mode"] = json!(false);
@@ -76,10 +85,72 @@ fn mode_status_follows_active_generation_through_cache_updates_and_reload() {
     config["system"]["maintenance_mode"] = json!(false);
     config["system"]["offline_mode"] = json!(false);
     lab.write("node.json", &config);
+    // Re-enabling HTTP now requires that same port. A failed activation
+    // must recover maintenance and its admin owner without any listeners.
+    assert_eq!(control(&release, "reload")["result"], "recovered");
+    let restored = ready(&process);
+    assert_eq!(restored["genesis"], initial["genesis"]);
+    assert!(addresses(&restored).is_empty());
+    modes(&path, false, true);
+    drop(occupied);
     assert_eq!(control(&release, "reload")["result"], "applied");
-    assert_eq!(ready(&process)["genesis"], initial["genesis"]);
+    let resumed = ready(&process);
+    assert_eq!(resumed["genesis"], initial["genesis"]);
+    assert_eq!(addresses(&resumed).len(), 5);
+    assert!(addresses(&resumed).contains(&external));
+    let (code, _) = request(
+        external,
+        "GET /v3/status HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n",
+    );
+    assert_eq!(code, 200);
     modes(&path, false, false);
     assert_eq!(control(&release, "stop")["ok"], true);
+    process.wait(true);
+}
+
+#[test]
+fn maintenance_start_checks_endpoint_groups_and_defers_inactive_listener_settings() {
+    use crate::reload::{control, ready};
+    let lab = Lab::new("on_demand", true);
+    let mut config = lab.config();
+    config["chain"]["persist"] = json!(false);
+    config["system"]["maintenance_mode"] = json!(true);
+    // Both are schema-valid integers but invalid for an active listener.
+    config["http"]["internal"]["acceptors"] = json!(0);
+    config["websocket"]["channel"]["acceptors"] = json!(0);
+    lab.write("node.json", &config);
+    let directory = socket::Directory::new();
+    let path = directory.path();
+    let release = path.with_file_name("control");
+    let mut cmd = lab.command();
+    cmd.arg("--admin-socket")
+        .arg(&path)
+        .arg("--control-socket")
+        .arg(&release);
+    let mut process = Process::spawn(&lab, cmd, "maintenance");
+    let initial = ready(&process);
+    assert!(addresses(&initial).is_empty());
+    modes(&path, false, true);
+    let before = control(&release, "ping");
+    // The endpoint group check still runs. The schema accepts a boolean,
+    // but the original group's obsolete-list subtraction requires a list.
+    let mut bad_groups = config.clone();
+    bad_groups["http"]["endpoints"]["obsolete"] = json!(false);
+    lab.write("node.json", &bad_groups);
+    assert_eq!(control(&release, "reload")["result"], "rejected");
+    assert_eq!(control(&release, "ping"), before);
+    config["system"]["maintenance_mode"] = json!(false);
+    lab.write("node.json", &config);
+    assert_eq!(control(&release, "reload")["result"], "rejected");
+    config["http"]["internal"]["acceptors"] = json!(1);
+    lab.write("node.json", &config);
+    assert_eq!(control(&release, "reload")["result"], "rejected");
+    assert_eq!(control(&release, "ping"), before);
+    modes(&path, false, true);
+    assert_eq!(control(&release, "stop")["ok"], true);
+    let stopped = process.event("stopped");
+    assert_eq!(stopped["joined"], true);
+    assert_eq!(stopped["failed"], false);
     process.wait(true);
 }
 
