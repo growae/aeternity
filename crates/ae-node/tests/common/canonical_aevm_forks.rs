@@ -46,6 +46,8 @@ mod ga_nested;
 mod ga_oracles;
 #[path = "canonical_ga_reorg.rs"]
 mod ga_reorg;
+#[path = "canonical_ga_switch.rs"]
+pub mod ga_switch;
 #[path = "canonical_ga.rs"]
 mod generalized;
 #[path = "canonical_mutable.rs"]
@@ -508,19 +510,28 @@ fn refused(db: &ae_storage::Database, execution: &transactions::owned::Owned, ne
     );
 }
 async fn import(handle: &node::Handle, db: &ae_storage::Database, row: &J) -> repo::Change {
+    let origin = if row["kind"] == "key" {
+        Origin::Synced
+    } else {
+        Origin::Received
+    };
+    import_as(handle, db, row, origin).await
+}
+async fn import_as(
+    handle: &node::Handle,
+    db: &ae_storage::Database,
+    row: &J,
+    origin: Origin,
+) -> repo::Change {
     while handle.try_output().is_some() {}
     let actual = block(row);
+    assert_eq!(matches!(actual, Block::Key(_)), row["kind"] == "key");
     let id = actual.hash().unwrap();
     let wire = actual.encode().unwrap();
     let now = ae_consensus::headers::timestamp(&actual.header());
     let reader = db.events();
     let cursor = reader.cursor();
     let old_tip = db.view().unwrap().status().tip;
-    let origin = if matches!(actual, Block::Key(_)) {
-        Origin::Synced
-    } else {
-        Origin::Received
-    };
     let importer = handle.importer().unwrap();
     let ticket = if origin == Origin::Synced {
         importer.import_synced_block(wire, now)
@@ -548,7 +559,15 @@ async fn import(handle: &node::Handle, db: &ae_storage::Database, row: &J) -> re
     let batch = reader.after(&cursor, 8).unwrap();
     assert_eq!(batch.records.len(), 1);
     let event = &batch.records[0];
-    if let Some(expected) = row.get("ga_insertion") {
+    // aec_conductor:maybe_publish_events suppresses transaction events for
+    // synced blocks, even when the ledger returned nonempty insertion events.
+    if origin == Origin::Synced {
+        assert!(
+            !event
+                .effects()
+                .any(|e| matches!(e, Effect::Transaction { .. }))
+        );
+    } else if let Some(expected) = row.get("ga_insertion") {
         generalized::insertion_events(event, expected);
     }
     if let Some(expected) = row.get("ga_channel_publication") {
@@ -573,8 +592,9 @@ async fn import(handle: &node::Handle, db: &ae_storage::Database, row: &J) -> re
             .count(),
         0
     );
-    assert_eq!(event.effects().filter(|e|matches!(e,Effect::BlockToPublish{block,origin:Propagation::Received}if *block==info)).count(),usize::from(origin==Origin::Received));
-    assert_eq!(event.body().is_some(), origin == Origin::Received);
+    let published = origin == Origin::Received && old_tip != Some(expected_top);
+    assert_eq!(event.effects().filter(|e|matches!(e,Effect::BlockToPublish{block,origin:Propagation::Received}if *block==info)).count(),usize::from(published));
+    assert_eq!(event.body().is_some(), published);
     assert_eq!(
         db.view().unwrap().event(revision).unwrap().as_ref(),
         Some(event.change())
@@ -742,53 +762,7 @@ async fn replay_value(fixture: J, end: Protocol, profile_index: usize) {
 
 type ReopenCheck = fn(&ae_storage::Database, &transactions::owned::Owned, &J, usize);
 
-async fn replay_checked(
-    fixture: J,
-    end: Protocol,
-    profile_index: usize,
-    on_reopen: Option<ReopenCheck>,
-) {
-    let has_naming = fixture.get("naming").is_some();
-    let has_auction = fixture.get("auction").is_some();
-    let has_shared_maps = fixture.get("shared_map").is_some();
-    let has_generalized = fixture.get("generalized").is_some();
-    let has_ga_aevm = fixture.get("ga_aevm").is_some();
-    let ga_key = if has_ga_aevm { "ga_aevm" } else { "ga_forks" };
-    let has_ga_history = fixture.get(ga_key).is_some();
-    let specification = if end >= Protocol::Lima {
-        let profiles = fixture["fate_profiles"].as_array().unwrap();
-        assert_eq!(profiles.len(), 2);
-        assert_ne!(profiles[0], profiles[1]);
-        profile::specification(&profiles[profile_index])
-    } else {
-        assert_eq!(profile_index, 0);
-        Specification::from_value(&profile::default_value()).unwrap()
-    };
-    let rows = fixture["blocks"].as_array().unwrap();
-    assert_eq!(
-        rows.len(),
-        match end {
-            Protocol::Minerva => 190,
-            Protocol::Fortuna => 200,
-            Protocol::Lima => 215,
-            Protocol::Ceres =>
-                if has_ga_history {
-                    417
-                } else if has_generalized {
-                    632
-                } else if has_shared_maps {
-                    439
-                } else if has_auction {
-                    2931
-                } else if has_naming {
-                    266
-                } else {
-                    249
-                },
-            _ => unreachable!(),
-        }
-    );
-    assert_eq!(fixture["assets"]["count"], 325);
+fn lab_for(fixture: &J, end: Protocol) -> Lab {
     let lab = Lab::new();
     fork_presets::write(&lab.0.join("data"), b"ae_rust_minerva");
     lab.write(
@@ -839,6 +813,56 @@ async fn replay_checked(
             lab.write(&format!("data/aecore/.lima/{name}_test.json"), contents);
         }
     }
+    lab
+}
+async fn replay_checked(
+    fixture: J,
+    end: Protocol,
+    profile_index: usize,
+    on_reopen: Option<ReopenCheck>,
+) {
+    let has_naming = fixture.get("naming").is_some();
+    let has_auction = fixture.get("auction").is_some();
+    let has_shared_maps = fixture.get("shared_map").is_some();
+    let has_generalized = fixture.get("generalized").is_some();
+    let has_ga_aevm = fixture.get("ga_aevm").is_some();
+    let ga_key = if has_ga_aevm { "ga_aevm" } else { "ga_forks" };
+    let has_ga_history = fixture.get(ga_key).is_some();
+    let specification = if end >= Protocol::Lima {
+        let profiles = fixture["fate_profiles"].as_array().unwrap();
+        assert_eq!(profiles.len(), 2);
+        assert_ne!(profiles[0], profiles[1]);
+        profile::specification(&profiles[profile_index])
+    } else {
+        assert_eq!(profile_index, 0);
+        Specification::from_value(&profile::default_value()).unwrap()
+    };
+    let rows = fixture["blocks"].as_array().unwrap();
+    assert_eq!(
+        rows.len(),
+        match end {
+            Protocol::Minerva => 190,
+            Protocol::Fortuna => 200,
+            Protocol::Lima => 215,
+            Protocol::Ceres =>
+                if has_ga_history {
+                    417
+                } else if has_generalized {
+                    632
+                } else if has_shared_maps {
+                    439
+                } else if has_auction {
+                    2931
+                } else if has_naming {
+                    266
+                } else {
+                    249
+                },
+            _ => unreachable!(),
+        }
+    );
+    assert_eq!(fixture["assets"]["count"], 325);
+    let lab = lab_for(&fixture, end);
     let mut negatives = vec![&fixture["negative"]];
     if end >= Protocol::Fortuna {
         let extra = fixture["additional_negatives"].as_array().unwrap();

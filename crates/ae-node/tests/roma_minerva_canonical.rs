@@ -497,3 +497,23 @@ async fn original_canonical_aevm_gas_boundaries_after_reopen_profile_0() {
 async fn original_canonical_aevm_gas_boundaries_after_reopen_profile_1() {
     canonical::mutable::replay_gas(1).await;
 }
+
+#[tokio::test]
+async fn original_canonical_ga_switch_restores_fate_across_iris_and_ceres_profile_0() {
+    canonical::ga_switch::replay(0).await;
+}
+
+#[tokio::test]
+async fn original_canonical_ga_switch_restores_fate_across_iris_and_ceres_profile_1() {
+    canonical::ga_switch::replay(1).await;
+}
+
+#[tokio::test]
+async fn original_canonical_ga_switch_restores_aevm_across_iris_and_ceres_profile_0() {
+    canonical::ga_switch::replay(2).await;
+}
+
+#[tokio::test]
+async fn original_canonical_ga_switch_restores_aevm_across_iris_and_ceres_profile_1() {
+    canonical::ga_switch::replay(3).await;
+}

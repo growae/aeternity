@@ -475,6 +475,7 @@ pub(super) fn bind_events(rows: &mut [J], name: &str) {
 
 pub(super) fn insertion_events(payload: &ae_chain::publication::Payload, expected: &J) {
     use ae_execution::{Event as Primitive, contracts};
+    assert_eq!(payload.context().origin, Origin::Received);
     let mut actual = Vec::new();
     for effect in payload.effects() {
         let Effect::Transaction {
