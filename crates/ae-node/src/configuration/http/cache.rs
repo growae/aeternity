@@ -1,9 +1,6 @@
 // aehttp_cache_{etag,expires} / aec_governance, aeternity fa2a6d7.
 // Copyright (c) Aeternity developers. ISC: repository LICENSE.
-use super::{
-    GasReporting,
-    input::{Field, Input},
-};
+use super::input::{Field, Input};
 use crate::configuration::{
     Configuration,
     resolution::{Context, Error, Resolved, Strategy},
@@ -53,7 +50,7 @@ const GAS_FIELDS: [Field; 2] = [Field::Price, Field::Utilization];
 pub(crate) struct Policy {
     input: [Input; 5],
     gas: [Input; 2],
-    reporting: Result<GasReporting, Error>,
+    price: Result<Option<BigInt>, Error>,
 }
 impl std::fmt::Debug for Policy {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -62,17 +59,21 @@ impl std::fmt::Debug for Policy {
 }
 impl Policy {
     fn new(input: [Input; 5], gas: [Input; 2]) -> Self {
-        // Defer errors to the gas callback. Do not resolve the utilization
-        // term if the effective price is absent or disabled.
-        let reporting = GasReporting::from_inputs(&gas[0], || gas[1].integer());
-        Self {
-            input,
-            gas,
-            reporting,
-        }
+        // Price and utilization are separate callbacks. Dry runs only use price.
+        let price = gas[0].positive_integer();
+        Self { input, gas, price }
     }
-    pub(crate) fn gas_reporting(&self) -> Result<&GasReporting, &Error> {
-        self.reporting.as_ref()
+    pub(crate) fn gas_price(&self) -> Result<Option<&BigInt>, Error> {
+        self.price
+            .as_ref()
+            .map(Option::as_ref)
+            .map_err(Clone::clone)
+    }
+    pub(crate) fn reporting_floor(&self) -> Result<Option<ae_types::Unsigned>, Error> {
+        Ok(super::floor(self.gas_price()?))
+    }
+    pub(crate) fn utilization(&self) -> Result<Option<BigInt>, Error> {
+        self.gas[1].integer()
     }
     pub(crate) fn resolve(resolved: &Resolved<'_>) -> Self {
         Self::new(

@@ -1,5 +1,10 @@
 use super::*;
+use crate::configuration::http::GasReporting;
 use crate::configuration::resolution::Directories;
+
+fn reporting(policy: &Policy) -> Result<GasReporting, Error> {
+    GasReporting::from_price(policy.gas_price()?.cloned(), || policy.utilization())
+}
 
 fn context() -> Context {
     Context::new(Directories {
@@ -103,7 +108,7 @@ fn reporting_keeps_lazy_errors_and_independent_price_overrides() {
             minimum: 1000.into(),
             utilization: 17.into(),
         };
-        let reporting = policy.gas_reporting().unwrap();
+        let reporting = reporting(&policy).unwrap();
         reporting.apply(&mut summary);
         assert_eq!(summary.minimum, BigInt::from(price));
         assert_eq!(summary.utilization, BigInt::from(utilization));
@@ -162,19 +167,17 @@ fn reporting_keeps_lazy_errors_and_independent_price_overrides() {
     let enabled = Configuration::from_value(json!({"http":{"cache":{"enabled":true}}})).unwrap();
     let bad = Policy::resolve(&enabled.resolve(&ctx).unwrap());
     assert!(bad.enabled().unwrap());
-    assert_eq!(bad.gas_reporting(), Err(&Error::Lookup));
+    assert_eq!(reporting(&bad), Err(Error::Lookup));
+    assert_eq!(bad.reporting_floor().unwrap(), Some(17u64.into()));
     let disabled = configure(json!({"min_relay_gas_price":0}));
     let current = Policy::resolve(&disabled.resolve(&ctx).unwrap());
-    assert_eq!(current.gas_reporting().unwrap(), &GasReporting::default());
+    assert_eq!(reporting(&current).unwrap(), GasReporting::default());
+    assert_eq!(current.reporting_floor().unwrap(), None);
     let chosen = Policy::file_changes(&bad, &bad, &current);
     let reflected = chosen.reflect(enabled, &ctx).unwrap();
     assert_eq!(
         reflected.user_map()["http"]["gas_price"],
         json!({"min_relay_gas_price":0})
     );
-    assert!(
-        Policy::resolve(&reflected.resolve(&ctx).unwrap())
-            .gas_reporting()
-            .is_ok()
-    );
+    assert!(reporting(&Policy::resolve(&reflected.resolve(&ctx).unwrap())).is_ok());
 }

@@ -230,9 +230,17 @@ impl<S> Captured<S> {
         self.heap = Some(Box::new(read));
         self
     }
-    // Resolve after successful public core execution and result/event
-    // serialization. The closure must
-    // remain bound to this captured owner/configuration, not a replacement.
+    // Keep the original owner's weak handle. Sample its accepted price only
+    // after public results and events have been serialized.
+    pub fn with_reporting_owner(self, client: crate::configuration::updates::Client) -> Self {
+        self.with_reporting_floor(move || {
+            client
+                .http_cache_policy()
+                .map_err(|_| crate::configuration::resolution::Error::Lookup)?
+                .reporting_floor()
+        })
+    }
+    // Resolve after successful public core execution and result/event serialization.
     pub fn with_reporting_floor(
         mut self,
         read: impl FnOnce()

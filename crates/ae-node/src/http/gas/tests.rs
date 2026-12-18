@@ -37,7 +37,7 @@ fn original_recent_gas_dispatcher_reporting_matches_all_configuration_rows() {
                 .map(|n| n.as_str().parse().unwrap()),
             utilization: value["utilization"].as_u64().unwrap() as u8,
         };
-        let actual = body(summaries(), &reporting).unwrap();
+        let actual = body(summaries(), || Ok(Reporting::Fixed(&reporting))).unwrap();
         assert_eq!(actual, row["first"]["body"], "{}", row["name"]);
         assert_eq!(actual, row["second"]["body"], "{}", row["name"]);
         count += 1;
@@ -46,16 +46,91 @@ fn original_recent_gas_dispatcher_reporting_matches_all_configuration_rows() {
 }
 
 #[test]
+fn each_window_uses_the_reporting_settings_at_that_callback() {
+    use crate::configuration::{
+        Configuration,
+        resolution::{Context, Directories},
+    };
+    let context = Context::new(Directories {
+        home: "/release".into(),
+        data: "data".into(),
+        log: "log".into(),
+    })
+    .unwrap();
+    let settings = |price: u64, utilization: u8| {
+        let config = Configuration::from_value(json!({"http":{"gas_price":{
+            "min_relay_gas_price":price, "reporting_utilization_override":utilization
+        }}}))
+        .unwrap();
+        Arc::new(Policy::resolve(&config.resolve(&context).unwrap()))
+    };
+    let a = settings(17, 41);
+    let b = settings(9, 41);
+    let c = settings(2000, 41);
+    let off = settings(0, 41);
+    let changed = settings(9, 73);
+    // The original dispatcher can observe publication between any two
+    // getters, even between the price and utilization of the first row.
+    for (sequence, expected) in [
+        (
+            vec![&a, &a, &b, &b, &c, &c, &off],
+            [(17, 41), (9, 41), (2000, 41), (1000, 17)],
+        ),
+        (
+            vec![
+                &a, &changed, &changed, &changed, &changed, &changed, &changed, &changed,
+            ],
+            [(17, 73), (9, 73), (9, 73), (9, 73)],
+        ),
+    ] {
+        let mut reads = sequence.into_iter();
+        let result = body(summaries(), || {
+            Ok(Reporting::Live(reads.next().unwrap().clone()))
+        })
+        .unwrap();
+        assert!(reads.next().is_none());
+        for (index, (price, utilization)) in expected.into_iter().enumerate() {
+            assert_eq!(
+                result[index],
+                json!({"minutes":([1,5,15,60][index]),"min_gas_price":price,"utilization":utilization})
+            );
+        }
+    }
+    let mut reads = [
+        Ok(Reporting::Live(off)),
+        Ok(Reporting::Live(a)),
+        Err(Response::unavailable(false)),
+    ]
+    .into_iter();
+    assert_eq!(
+        body(summaries(), || reads.next().unwrap())
+            .unwrap_err()
+            .status,
+        503
+    );
+    assert!(reads.next().is_none());
+}
+
+#[test]
 fn gas_response_bounds_errors_and_owner_close_preserve_distinct_failures() {
     let reporting = GasReporting {
         price: Some(BigInt::from(1u8) << (INTEGER_BYTES * 8)),
         utilization: 90,
     };
-    assert_eq!(body(summaries(), &reporting).unwrap_err().status, 503);
+    assert_eq!(
+        body(summaries(), || Ok(Reporting::Fixed(&reporting)))
+            .unwrap_err()
+            .status,
+        503
+    );
     let mut rows = summaries();
     rows[2].utilization = BigInt::from(1u8) << (INTEGER_BYTES * 8);
     assert_eq!(
-        body(rows, &GasReporting::default()).unwrap_err().status,
+        body(rows, || panic!(
+            "reject invalid observations before reading policy"
+        ))
+        .unwrap_err()
+        .status,
         503
     );
     let mut response = failure(QueryError::Observation(gas::Error::MissingHeader(

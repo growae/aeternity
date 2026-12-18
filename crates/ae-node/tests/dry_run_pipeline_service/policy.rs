@@ -351,6 +351,118 @@ async fn blocked_policy_callbacks_keep_settings_and_credits_until_work_really_fi
 }
 
 #[tokio::test]
+async fn accepted_public_floor_is_sampled_after_worker_start_and_bound_to_one_owner() {
+    use ae_node::configuration::{resolution::Error, runtime, updates::Owner};
+    use ae_sync::resilience;
+
+    let rows = FIXTURE["rows"].as_array().unwrap();
+    let public = rows
+        .iter()
+        .find(|r| {
+            r["input"]["name"] == "floor"
+                && r["input"]["protocol"] == 6
+                && r["operation"] == "ProtectedDryRunTxs"
+        })
+        .unwrap();
+    let internal = rows
+        .iter()
+        .find(|r| {
+            r["input"] == public["input"]
+                && r["operation"] == "DryRunTxs"
+                && r["module"] == public["module"]
+                && r["query"] == public["query"]
+        })
+        .unwrap();
+    let mut context = Context::new(Directories {
+        home: "/release".into(),
+        data: "data".into(),
+        log: "log".into(),
+    })
+    .unwrap();
+    context
+        .set(
+            "aehttp".into(),
+            "gas_price".into(),
+            json!([
+                ["min_relay_gas_price", 2_000_000],
+                ["reporting_utilization_override"]
+            ]),
+        )
+        .unwrap();
+    let initial = Configuration::empty();
+    let db = ae_storage::Database::open_in_memory(
+        ae_chain::repository::Identity::new(
+            &ae_protocol::NetworkProfile::mainnet(),
+            Hash256::ZERO,
+            Hash256::ZERO,
+        ),
+        Default::default(),
+        Default::default(),
+    )
+    .unwrap();
+    let parent = resilience::Parent::new(
+        Arc::new(db),
+        resilience::Config {
+            initial: runtime::resilience(&initial.resolve(&context).unwrap()).unwrap(),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let mut owner = Some(Owner::new(initial, Arc::new(context), parent.source()).unwrap());
+    let settings = owner.as_ref().unwrap().client();
+    let c = config();
+    let (client, pool) = pool(&c);
+    for (row, floor, expected) in [
+        (public, Some(0), Some(internal)),
+        (public, Some(2_000_000), Some(public)),
+        (public, None, None),
+        (internal, None, Some(internal)),
+    ] {
+        let closing = if floor.is_none() { owner.take() } else { None };
+        let settings = settings.clone();
+        let ticket = c
+            .reserve(&client, Timeout::After(Duration::from_secs(10)))
+            .unwrap()
+            .submit(request(row), move |_| {
+                Ok(capture(Backend::new(row), row, &FIXTURE["profile"])
+                    .with_reporting_owner(settings.clone())
+                    .with_store_read_metering(move || {
+                        // The worker has selected and funded its state. Change the
+                        // price after capture, before it requests the public floor.
+                        if let Some(price) = floor {
+                            let patch = Configuration::from_value(json!({
+                                "http":{"gas_price":{"min_relay_gas_price":price}}
+                            }))
+                            .unwrap();
+                            settings.update(patch, false, None, || true).unwrap();
+                        }
+                        drop(closing);
+                        Ok(true)
+                    }))
+            })
+            .unwrap();
+        let held = ticket.wait_retained().await.unwrap();
+        if let Some(expected) = expected {
+            let response = held.value.response.as_ref().unwrap();
+            assert_eq!(response.status, 200);
+            assert_eq!(
+                serde_json::from_slice::<J>(&response.body).unwrap(),
+                expected["result"]["response"]["body"]
+            );
+        } else {
+            assert!(matches!(
+                &held.value.response,
+                Err(pipeline::Error::Process(process::Error::Broker(
+                    worker::ReadError::Reporting(Error::Lookup)
+                )))
+            ));
+        }
+        drop(held);
+    }
+    pool.shutdown().await;
+}
+
+#[tokio::test]
 async fn failed_funding_skips_metering_and_internal_execution_skips_public_policy() {
     let c = config();
     let (client, owner) = pool(&c);

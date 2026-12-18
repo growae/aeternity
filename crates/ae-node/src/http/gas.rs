@@ -4,7 +4,10 @@ use super::{
     Config,
     response::{self, Response},
 };
-use crate::{configuration::http::GasReporting, runtime};
+use crate::{
+    configuration::http::{GasReporting, cache::Policy},
+    runtime,
+};
 use ae_chain::gas_prices::{self as gas, Summary};
 use ae_sync::chain::{
     self,
@@ -38,34 +41,49 @@ fn bounded(value: &BigInt) -> Result<(), Response> {
         Ok(())
     }
 }
-fn body(mut summaries: [Summary; 4], reporting: &GasReporting) -> Result<Value, Response> {
+enum Reporting<'a> {
+    Live(Arc<Policy>),
+    Fixed(&'a GasReporting),
+}
+fn body<'a>(
+    mut summaries: [Summary; 4],
+    mut read: impl FnMut() -> Result<Reporting<'a>, Response>,
+) -> Result<Value, Response> {
     // Check borrowed configuration before cloning an override into each row.
     // Integer conversion/schema parsing is also bounded here, inside the
     // already-reserved worker. Eight 4 KiB integers need well under 8 MiB of
     // overlapping numeric, JSON, string-mode and serialized response storage.
-    if let Some(price) = &reporting.price {
-        bounded(price)?;
-    }
     for row in &summaries {
         bounded(&row.minimum)?;
         bounded(&row.utilization)?;
     }
     let mut work = 64usize << 20;
-    for row in &summaries {
-        for n in [
-            reporting.price.as_ref().unwrap_or(&row.minimum),
-            &row.utilization,
-        ] {
+    for row in &mut summaries {
+        // The dispatcher reads price for each window. A positive price
+        // triggers a second lookup, which can see a later accepted update.
+        let settings = read()?;
+        let price = match &settings {
+            Reporting::Live(policy) => policy.gas_price().map_err(|_| Response::internal())?,
+            Reporting::Fixed(reporting) => reporting.price.as_ref(),
+        };
+        if let Some(value) = price {
+            bounded(value)?;
+        }
+        for n in [price.unwrap_or(&row.minimum), &row.utilization] {
             let bytes = n.bits().div_ceil(8) as usize;
             work = bytes
                 .checked_mul(bytes)
                 .and_then(|n| work.checked_sub(n))
                 .ok_or_else(|| Response::unavailable(true))?;
         }
+        let reporting = GasReporting::from_price(price.cloned(), || match read()? {
+            Reporting::Live(policy) => policy.utilization().map_err(|_| Response::internal()),
+            Reporting::Fixed(reporting) => Ok(Some(reporting.utilization.into())),
+        })?;
+        reporting.apply(row);
     }
     let mut rows = Vec::with_capacity(4);
-    for row in &mut summaries {
-        reporting.apply(row);
+    for row in &summaries {
         let number = |n: &BigInt| {
             serde_json::from_str::<Value>(&n.to_string()).map_err(|_| Response::internal())
         };
@@ -114,8 +132,7 @@ pub(super) async fn query(
     }
     let importer = captured.ok_or_else(|| Response::unavailable(false))?;
     let information = parent.information.clone();
-    // Only this small bounded governance argument is copied before submission;
-    // reporting overrides remain borrowed through the captured Arc until render.
+    // Only this small bounded governance argument is copied before submission.
     let gas = information.block_gas_limit.as_bytes();
     if gas.len() > INTEGER_BYTES {
         return Err(Response::unavailable(true));
@@ -134,23 +151,18 @@ pub(super) async fn query(
             move |result| match result {
                 Err(error) => failure(error),
                 Ok(summaries) => {
-                    // Project only after observing the chain. All four
-                    // windows share a single accepted configuration revision.
-                    let policy = match &information.configuration {
-                        Some(client) => match client.http_cache_policy() {
-                            Ok(policy) => Some(policy),
-                            Err(_) => return Response::unavailable(false),
-                        },
-                        None => None,
+                    let read = || match &information.configuration {
+                        Some(client) => client
+                            .http_cache_policy()
+                            .map(Reporting::Live)
+                            .map_err(|_| Response::unavailable(false)),
+                        None => information
+                            .gas_reporting
+                            .as_deref()
+                            .map(Reporting::Fixed)
+                            .map_err(|_| Response::internal()),
                     };
-                    let reporting = match &policy {
-                        Some(policy) => policy.gas_reporting(),
-                        None => information.gas_reporting.as_deref(),
-                    };
-                    let Ok(reporting) = reporting else {
-                        return Response::internal();
-                    };
-                    match body(summaries, reporting) {
+                    match body(summaries, read) {
                         Ok(body) => finish(body, v3, strings),
                         Err(error) => error,
                     }

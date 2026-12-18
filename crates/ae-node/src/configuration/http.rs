@@ -20,11 +20,13 @@ pub fn internal_debug_endpoints(resolved: &Resolved<'_>) -> Result<bool, Error> 
 
 // The scalar dry-run getter must never read reporting_utilization_override.
 pub fn reporting_floor(resolved: &Resolved<'_>) -> Result<Option<ae_types::Unsigned>, Error> {
-    Ok(Input::select(resolved, Field::Price)
-        .positive_integer()?
-        .map(|n| {
-            ae_types::Unsigned::from_field_bytes(&n.to_bytes_be().1).expect("positive integer")
-        }))
+    let price = Input::select(resolved, Field::Price).positive_integer()?;
+    Ok(floor(price.as_ref()))
+}
+fn floor(price: Option<&BigInt>) -> Option<ae_types::Unsigned> {
+    price.map(|n| {
+        ae_types::Unsigned::from_field_bytes(&n.to_bytes_be().1).expect("positive integer")
+    })
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -34,15 +36,15 @@ pub struct GasReporting {
 }
 impl GasReporting {
     pub fn resolve(resolved: &Resolved<'_>) -> Result<Self, Error> {
-        Self::from_inputs(&Input::select(resolved, Field::Price), || {
+        let price = Input::select(resolved, Field::Price).positive_integer()?;
+        Self::from_price(price, || {
             Input::select(resolved, Field::Utilization).integer()
         })
     }
-    fn from_inputs(
-        price: &Input,
-        utilization: impl FnOnce() -> Result<Option<BigInt>, Error>,
-    ) -> Result<Self, Error> {
-        let price = price.positive_integer()?;
+    pub(crate) fn from_price<E>(
+        price: Option<BigInt>,
+        utilization: impl FnOnce() -> Result<Option<BigInt>, E>,
+    ) -> Result<Self, E> {
         // Leaf selection is lazy; selected top-level setup expansion still
         // includes siblings, just as aeu_env:get_env does before key lookup.
         let utilization = if price.is_some() {
