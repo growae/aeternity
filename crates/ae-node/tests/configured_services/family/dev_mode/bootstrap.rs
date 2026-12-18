@@ -300,3 +300,126 @@ async fn failed_bootstrap_preparation_is_visible_and_joins_without_retry() {
     assert_eq!(height(&db), 0);
     assert!(h.status().joined);
 }
+
+async fn bootstrap_with_closed_intake(shutdown: bool) {
+    let lab = Lab::new();
+    let p = prepared(&lab, false, json!({}), ManualClock::new());
+    let db = p.configured().chain().database().clone();
+    let (gate, waiting, release) = start_gate(db.clone());
+    let mut settings = commands(&lab);
+    let node::Settings::OnDemand(s) = &mut settings else {
+        unreachable!()
+    };
+    s.clock = gate;
+    let r = p.launch(settings, || Ok(Default::default())).unwrap();
+    let mut h = r.handle();
+    ready(&mut h).await;
+    let e = h.development_emitter().unwrap();
+    within(waiting).await.unwrap();
+    observe(&h, &e, |s| {
+        s.last_command_id.is_some() && s.command_in_flight
+    })
+    .await;
+    let id = e.status().last_command_id.unwrap();
+    let commands = h.commands().unwrap().client;
+    let importer = h.importer().unwrap();
+
+    // One accepted job holds drain_intake before production is stopped.
+    // An unused permit would not keep the drain open.
+    let (entered, waiting) = tokio::sync::oneshot::channel();
+    let (unblock, blocked) = std::sync::mpsc::channel();
+    let job = importer
+        .service_work(256)
+        .unwrap()
+        .submit(move || {
+            let _ = entered.send(());
+            blocked.recv_timeout(Duration::from_secs(20)).is_ok()
+        })
+        .unwrap();
+    within(waiting).await.unwrap();
+    if shutdown {
+        h.request_shutdown();
+        // On this single-thread runtime finish publishes Stopping and
+        // closes intake without yielding between those two operations.
+        within(async {
+            while !matches!(h.status().details, node::Details::OnDemand(s) if s.phase == root::Phase::Stopping) {
+                tokio::task::yield_now().await;
+            }
+        }).await;
+    } else {
+        // The same importer failure while the parent remains active must
+        // still surface a bootstrap failure, without replay.
+        importer.close_intake();
+        assert!(
+            matches!(h.status().details, node::Details::OnDemand(s) if s.phase == root::Phase::Running)
+        );
+    }
+    assert!(commands.status().accepting);
+    release.send(()).unwrap();
+    let completion = within(async {
+        loop {
+            // A running root can already have collected the command.
+            if let Some(done) = commands.front() {
+                break done;
+            }
+            if let Some(node::Output::OnDemand(root::Output::Command { completion, .. })) =
+                h.try_output()
+            {
+                break completion;
+            }
+            tokio::task::yield_now().await;
+        }
+    })
+    .await;
+    unblock.send(()).unwrap();
+    assert!(within(job.wait()).await.unwrap());
+    let outcome = within(r.wait()).await;
+    assert_eq!(completion.accepted.id, id);
+    assert_eq!(completion.accepted.command, control::Command::Key);
+    no_side_effects(&completion);
+    let result = &completion.result.as_ref().unwrap().command.result;
+    assert!(
+        matches!(
+            result,
+            Err(control::Error::Host(command::Error::AdmissionStart(
+                ae_sync::chain::Error::Closed
+            )))
+        ),
+        "{result:?}"
+    );
+    let status = e.status();
+    assert!(status.joined && !status.running && !status.command_in_flight);
+    assert_eq!(
+        (
+            status.bootstrap_commands,
+            status.admitted_commands,
+            status.completed_commands,
+            status.unsuccessful_commands
+        ),
+        (1, 1, 1, 1)
+    );
+    assert_eq!(height(&db), 0);
+    assert!(h.status().joined);
+    if shutdown {
+        assert!(outcome.unwrap().status().joined);
+        assert!(status.failure.is_none(), "{status:?}");
+    } else {
+        assert!(matches!(outcome, Err(node::Error::Development(
+            emitter::Error::BootstrapFailed { command_id }
+        )) if command_id == id));
+        assert_eq!(
+            status.failure,
+            Some(emitter::Error::BootstrapFailed { command_id: id })
+        );
+    }
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn bootstrap_intake_closed_during_shutdown_joins_with_original_receipt() {
+    bootstrap_with_closed_intake(true).await;
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn bootstrap_intake_closed_with_open_parent_remains_a_failure() {
+    bootstrap_with_closed_intake(false).await;
+}

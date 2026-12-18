@@ -708,20 +708,30 @@ impl Engine {
         {
             return Ok(());
         }
-        let retry = matches!(&completion.accepted.command, Command::Key)
-            && completion.result.as_ref().is_ok_and(|report| {
-                matches!(
-                    &report.command.result,
-                    Err(control::Error::Host(command::Error::AdmissionStart(
-                        ae_sync::chain::Error::Busy
-                    )))
-                ) && report.command.produced.is_empty()
-                    && report.admissions.is_empty()
-                    && report.promotions.is_empty()
-                    && report.cancelled_packing.is_none()
-                    && !report.recovery_required
-            });
-        if retry {
+        let admission_error = completion.result.as_ref().ok().and_then(|report| {
+            if matches!(&completion.accepted.command, Command::Key)
+                && report.command.produced.is_empty()
+                && report.admissions.is_empty()
+                && report.promotions.is_empty()
+                && report.cancelled_packing.is_none()
+                && !report.recovery_required
+                && let Err(control::Error::Host(command::Error::AdmissionStart(error))) =
+                    &report.command.result
+            {
+                Some(error)
+            } else {
+                None
+            }
+        });
+        // Shutdown closes the emitter before importer intake. A key already
+        // being prepared can reach admission in between intake close and
+        // producer stop. Keep its unsuccessful receipt, with no new intent.
+        if matches!(admission_error, Some(ae_sync::chain::Error::Closed))
+            && self.state.closing.load(Ordering::Acquire)
+        {
+            return Ok(());
+        }
+        if matches!(admission_error, Some(ae_sync::chain::Error::Busy)) {
             // This accepted command is already terminal, with no accepted
             // import or other observed side effect. Keep one bounded intent;
             // ordinary dispatch still fences activation and requested close.
