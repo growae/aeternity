@@ -48,6 +48,33 @@ fn reopen(mut node: Node, owner: &mut Owned, phase: &str, result: &mut Value) ->
     node
 }
 
+// Read the election contract at the selected child state. A connector
+// response alone cannot prove which parent hash step_eoe actually used.
+fn seeds(node: &Node) -> (String, Option<String>) {
+    let view = node.db.view().unwrap();
+    let status = view.status();
+    let env = RunEnv::Hash(status.tip.unwrap().0.to_vec());
+    let reader = node
+        .config
+        .reader(view, node.config.profile.clone())
+        .unwrap();
+    let [fourth, fifth] = [4, 5].map(|epoch| {
+        reader
+            .epoch_info_for_epoch(&env, Fate::Integer(epoch.into()))
+            .unwrap()
+            .seed
+            .map(|s| String::from_utf8(s).unwrap())
+    });
+    assert_eq!(node.db.view().unwrap().status(), status);
+    (fourth.unwrap(), fifth)
+}
+
+fn parent_key(block: &Value, height: u64) -> String {
+    assert_eq!(block["height"], height);
+    let hash = hex::decode(block["hash"].as_str().unwrap()).unwrap();
+    api::encode(ApiType::KeyBlockHash, &hash)
+}
+
 pub(super) fn finish(
     mut node: Node,
     control: &mut Control,
@@ -55,6 +82,7 @@ pub(super) fn finish(
     drive: &mut Drive,
     previous: &[durable::Record],
     mut result: Value,
+    after_reorganization: Option<Owned>,
 ) -> Value {
     let post = result["finalization"]["next_pin"].clone();
     let second =
@@ -65,25 +93,34 @@ pub(super) fn finish(
     let (minimum, maximum) =
         ae_hyperchain::block::pin_interval(&node.config.rules.consensus, &pin.epoch);
     assert_eq!((&minimum, &maximum), (&12.into(), &18.into()));
-    let parent = control.command("include-next", Some(post["hash"].as_str().unwrap()));
-    assert_eq!(parent["included"]["lookup"]["body"]["block_height"], 13);
-    assert_eq!(parent["included"]["lookup"]["body"]["hash"], parent_hash);
-    assert_eq!(parent["included"]["account"]["nonce"], 2);
-    assert_eq!(parent["included"]["fees"], post["fee"]);
-    assert_eq!(parent["included"]["members"], json!([]));
-    assert_eq!(parent["closed"]["lookup"], parent["included"]["lookup"]);
-    assert_eq!(parent["closed"]["account"], parent["included"]["account"]);
-    assert_eq!(parent["closing"]["block"]["height"], 14);
-    let balance = |v: &Value| v.as_str().unwrap().parse::<BigInt>().unwrap();
-    assert_eq!(
-        balance(&parent["before"]["account"]["balance"])
-            - balance(&parent["included"]["account"]["balance"]),
-        balance(&post["fee"])
-    );
-    let mut owner = start_live(&node, endpoint);
-    finalization::poll_top(owner.live());
-    drive.settle(&node, owner.live());
-    assert_eq!(drive.key(&node, owner.live()), (7, false));
+    let reincluded = after_reorganization.is_some();
+    let (parent, mut owner) = if let Some(owner) = after_reorganization {
+        let parent = result["parent_reorganization"]["reincluded"].clone();
+        assert_eq!(parent["included"]["lookup"]["body"]["block_height"], 14);
+        assert_eq!(parent["included"]["lookup"]["body"]["hash"], parent_hash);
+        (parent, owner)
+    } else {
+        let parent = control.command("include-next", Some(post["hash"].as_str().unwrap()));
+        assert_eq!(parent["included"]["lookup"]["body"]["block_height"], 13);
+        assert_eq!(parent["included"]["lookup"]["body"]["hash"], parent_hash);
+        assert_eq!(parent["included"]["account"]["nonce"], 2);
+        assert_eq!(parent["included"]["fees"], post["fee"]);
+        assert_eq!(parent["included"]["members"], json!([]));
+        assert_eq!(parent["closed"]["lookup"], parent["included"]["lookup"]);
+        assert_eq!(parent["closed"]["account"], parent["included"]["account"]);
+        assert_eq!(parent["closing"]["block"]["height"], 14);
+        let balance = |v: &Value| v.as_str().unwrap().parse::<BigInt>().unwrap();
+        assert_eq!(
+            balance(&parent["before"]["account"]["balance"])
+                - balance(&parent["included"]["account"]["balance"]),
+            balance(&post["fee"])
+        );
+        let mut owner = start_live(&node, endpoint);
+        finalization::poll_top(owner.live());
+        drive.settle(&node, owner.live());
+        assert_eq!(drive.key(&node, owner.live()), (7, false));
+        (parent, owner)
+    };
     let noted = records(&node);
     assert_eq!(noted.len(), 3);
     assert!(previous.iter().all(|r| noted.contains(r)));
@@ -165,7 +202,26 @@ pub(super) fn finish(
     owner = start_live(&node, endpoint);
     finalization::poll_top(owner.live());
     drive.settle(&node, owner.live());
+    let (fourth, fifth) = seeds(&node);
+    assert!(fifth.is_none());
+    let expected = if reincluded {
+        let report = &result["parent_reorganization"];
+        let current = &report["reorganization"]["entropy"];
+        let displaced = parent_key(&report["confirmed"]["entropy"]["11"], 11);
+        assert_eq!(fourth, parent_key(&current["6"], 6));
+        let replacement = parent_key(&current["11"], 11);
+        assert_ne!(replacement, displaced);
+        replacement
+    } else {
+        parent_key(&parent["prefix"][1]["block"], 11)
+    };
+    let expected_seeds = (fourth, Some(expected));
     assert_eq!(drive.key(&node, owner.live()), (9, false));
+    let observed = seeds(&node);
+    assert_eq!(observed, expected_seeds);
+    if reincluded {
+        result["election_seeds"] = json!({"epoch4":observed.0,"epoch5":observed.1});
+    }
     let view = node.db.view().unwrap();
     let status = view.status();
     let key_hash = view.canonical_key(9).unwrap().unwrap();
@@ -213,6 +269,7 @@ pub(super) fn finish(
         "third-epoch-finalized-reopened",
         &mut result,
     );
+    assert_eq!(seeds(&node), expected_seeds);
     assert_eq!(finalization::epoch_state(&node, 4, 7, 0), after);
     assert_eq!(staking(&node, 4).1, staking_after);
     assert_eq!(
@@ -231,6 +288,7 @@ pub(super) fn finish(
     finalization::poll_top(owner.live());
     drive.settle(&node, owner.live());
     assert_eq!(drive.key(&node, owner.live()), (10, false));
+    assert_eq!(seeds(&node), expected_seeds);
     assert_eq!(records(&node), custody);
     let mut unchanged = control.command("snapshot", None);
     unchanged["sequence"] = parent_after["sequence"].clone();
