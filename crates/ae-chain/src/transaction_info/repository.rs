@@ -1,3 +1,4 @@
+use crate::repository::retention::Reachability;
 // aec_chain:get_contract_call/get_ga_call, aeternity fa2a6d7.
 // Copyright (c) 2017-2026, Aeternity developers. ISC: repository LICENSE.
 use super::{Error, Ga, Lookup};
@@ -18,11 +19,22 @@ mod tests;
 pub struct Reader<S> {
     view: View<Meter<S>>,
     limits: Limits,
+    reachability: Option<Reachability>,
 }
 impl<S: Read> Reader<S> {
     pub fn new(view: &View<S>, limits: Limits) -> Result<Self, Error> {
         let view = point::view(view, limits)?;
-        Ok(Self { view, limits })
+        Ok(Self {
+            view,
+            limits,
+            reachability: Some(Reachability::from(true)),
+        })
+    }
+    // Standalone readers respect the durable floor. A runtime supplies its
+    // current switch. An unavailable worker only affects contract lookups.
+    pub fn with_reachability(mut self, access: Option<Reachability>) -> Self {
+        self.reachability = access;
+        self
     }
     fn record(&self, block: Hash256) -> Result<Record, Error> {
         let bytes = self
@@ -69,9 +81,14 @@ impl<S: Read> Reader<S> {
 impl<S: Read> Lookup for Reader<S> {
     fn contract(&mut self, contract: [u8; 32], id: Hash256, block: Hash256) -> Result<Call, Error> {
         let header = self.view.require_header(block)?;
-        match self.view.require_retained(header.common().height) {
-            Err(repo::Error::Pruned { .. }) => return Err(Error::GarbageCollected),
-            r => r?,
+        // aec_db_gc:state_at_height_still_reachable/1 skips last_gc when
+        // disabled. A previous switch may have collected only other trees.
+        if !self
+            .reachability
+            .ok_or(Error::GcUnavailable)?
+            .allows(&self.view, u128::from(header.common().height))?
+        {
+            return Err(Error::GarbageCollected);
         }
         let record = self.record(block)?;
         if record.roots.state.hash().0 != header.common().state_hash {

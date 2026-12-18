@@ -226,6 +226,137 @@ async fn chain_reads_use_generation_closing_state_and_previous_key_status_in_bot
 }
 
 #[tokio::test]
+async fn gc_startup_floor_is_temporary_across_account_supply_and_rosetta_reads() {
+    let lab = Lab::new();
+    let owner = api::encode(ApiType::AccountPubkey, payer().public_key().as_ref());
+    let base = json!({
+        "network_identifier":{"blockchain":"aeternity","network":"ae_configured_services"},
+        "account_identifier":{"address":owner}
+    });
+    let mut tip = None;
+    let mut original = Vec::new();
+    for enabled in [None, Some(true), Some(false)] {
+        let prepared = internal::prepared(&lab, true, true);
+        let db = prepared.configured().chain().database().clone();
+        let mut settings = commands(&lab);
+        let node::Settings::OnDemand(s) = &mut settings else {
+            unreachable!()
+        };
+        match enabled {
+            None => s.config.workers.gc = None,
+            Some(value) => s.config.workers.gc.as_mut().unwrap().policy.enabled = value,
+        }
+        let mut running = prepared
+            .launch(settings, || Ok(Default::default()))
+            .unwrap();
+        let mut handle = running.handle();
+        ready(&mut handle).await;
+        let workers = handle.pow().unwrap().workers().unwrap();
+        assert_eq!(
+            workers
+                .bindings()
+                .gc
+                .map(|b| b.current().unwrap().info().unwrap().enabled),
+            enabled
+        );
+        if enabled.is_none() {
+            mine(&handle, 2, Kind::Key).await;
+            tip = Some(db.view().unwrap().canonical_key(2).unwrap().unwrap());
+        }
+        assert_eq!(db.view().unwrap().status().tip, tip);
+        let listeners = [
+            (Target::External, "account"),
+            (Target::Internal, "debug"),
+            (Target::Rosetta, "Account"),
+        ]
+        .map(|(target, group)| Config {
+            target,
+            groups: [group.into()].into(),
+            ..config()
+        });
+        let servers = running
+            .listen_http_group(listeners.into(), None)
+            .await
+            .unwrap();
+        let accounts = servers[0].status().address;
+        let supply = servers[1].status().address;
+        let rosetta = servers[2].status().address;
+
+        // With no recorded collection, the enabled owner starts at the tip.
+        let restricted = enabled == Some(true);
+        for height in 0..=2 {
+            let (account_code, _, account) =
+                get(accounts, &format!("/v3/accounts/{owner}/height/{height}")).await;
+            let (supply_code, _, tokens) =
+                get(supply, &format!("/v3/debug/token-supply/height/{height}")).await;
+            if restricted && height < 2 {
+                let reason = "State data at the requested height has been garbage-collected";
+                assert_eq!(
+                    (account_code, account),
+                    (
+                        410,
+                        json!({"reason":reason,"error_code":"garbage_collected"})
+                    )
+                );
+                assert_eq!((supply_code, tokens), (410, json!({"reason":reason})));
+            } else {
+                assert_eq!(
+                    (account_code, supply_code),
+                    (200, 200),
+                    "{account} {tokens}"
+                );
+                assert_eq!(account["balance"], 1_000_000_000_000_000_000u64);
+                assert_eq!(tokens["accounts"], account["balance"]);
+                if enabled.is_none() {
+                    original.push((account, tokens));
+                } else {
+                    assert_eq!((account, tokens), original[height]);
+                }
+            }
+        }
+
+        // Rosetta resolves a selected generation at the next key's state.
+        for index in 0..=1 {
+            let key = db.view().unwrap().canonical_key(index).unwrap().unwrap();
+            let hash = api::encode(ApiType::KeyBlockHash, key.as_ref());
+            let expected = if restricted && index == 0 {
+                (
+                    500,
+                    json!({"code":6,"message":"Invalid account format","retriable":false}),
+                )
+            } else {
+                (
+                    200,
+                    json!({
+                        "block_identifier":{"index":index,"hash":hash},
+                        "balances":[{"value":"1000000000000000000","currency":{"symbol":"AE","decimals":18}}]
+                    }),
+                )
+            };
+            for selector in [json!({"index":index}), json!({"hash":hash})] {
+                let mut selected = base.clone();
+                selected["block_identifier"] = selector;
+                assert_eq!(
+                    post_height(rosetta, "/account/balance", &selected, Some("2")).await,
+                    expected
+                );
+            }
+            if index == 1 {
+                assert_eq!(
+                    post_height(rosetta, "/account/balance", &base, Some("2")).await,
+                    expected
+                );
+            }
+        }
+        let state = db.gc_state().unwrap();
+        assert_eq!((state.epoch, state.height, state.removed), (0, 0, 0));
+        assert_eq!(db.view().unwrap().status().tip, tip);
+        assert!(within(running.shutdown()).await.unwrap().status().joined);
+        assert!(servers.iter().all(|server| server.status().joined));
+    }
+}
+
+#[tokio::test]
 async fn network_status_uses_live_peer_order_and_replacement_network_in_both_stores() {
     use ae_p2p::{noise, ping, runtime as net};
     let fixture: Value = serde_json::from_str(include_str!(

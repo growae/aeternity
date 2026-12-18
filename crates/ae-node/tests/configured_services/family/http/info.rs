@@ -202,3 +202,93 @@ async fn http_transaction_info_executes_contract_and_survives_worker_replacement
     assert!(within(running.shutdown()).await.unwrap().status().joined);
     assert!(http.status().joined);
 }
+
+#[tokio::test]
+async fn historical_contract_receipts_follow_gc_switch_after_reopen() {
+    use ae_chain::repository::retention::{Selection, Tree};
+    let lab = Lab::new();
+    let mut receipt = None;
+    for (stage, enabled) in [(0, true), (1, true), (2, false), (3, true)] {
+        let p = prepare(lab.services("on_demand", json!({"dev_mode":true}), Default::default()));
+        let db = p.configured().chain().database().clone();
+        let tx = contract(p.configured());
+        let hash = api::encode(ApiType::TxHash, tx.hash().as_ref());
+        let path = format!("/v3/transactions/{hash}/info");
+        let mut settings = commands(&lab);
+        if let node::Settings::OnDemand(s) = &mut settings {
+            s.config.workers.gc.as_mut().unwrap().policy.enabled = enabled;
+        }
+        let mut running = p.launch(settings, || Ok(Default::default())).unwrap();
+        let mut h = running.handle();
+        ready(&mut h).await;
+        let mut cfg = config();
+        cfg.groups.insert("transaction".into());
+        let http = running.listen_http(cfg).await.unwrap();
+        let address = http.status().address;
+        if stage == 0 {
+            mine(&h, 1, Kind::Key).await;
+            let workers = h.pow().unwrap().workers().unwrap();
+            workers
+                .bindings()
+                .admission
+                .current()
+                .unwrap()
+                .client
+                .push(tx.clone(), ae_mempool::pool::Event::Created, false)
+                .unwrap()
+                .await
+                .unwrap();
+            mine(&h, 2, Kind::Any).await;
+            mine(&h, 1, Kind::Key).await;
+            let (code, _, body) = get(address, &path).await;
+            assert_eq!(code, 200, "{body}");
+            assert_eq!(body["call_info"]["return_type"], "ok");
+            receipt = Some(body);
+        }
+        // Reopen enabled before any physical switch. The saved receipt
+        // now lies below the worker's startup height.
+        if stage == 1 {
+            assert_eq!(db.gc_state().unwrap().epoch, 0);
+            let (status, _, body) = get(address, &path).await;
+            assert_eq!(status, 410, "{body}");
+            assert!(
+                db.begin_gc(Selection::new(&[Tree::Accounts]).unwrap())
+                    .unwrap()
+            );
+            for _ in 0..64 {
+                if !db.gc_step(Default::default()).unwrap().active() {
+                    break;
+                }
+            }
+        }
+        let state = db.gc_state().unwrap();
+        assert!(!state.active());
+        let expected = receipt.as_ref().unwrap();
+        if stage > 0 {
+            assert!(state.height > expected["call_info"]["height"].as_u64().unwrap());
+        }
+        assert_eq!(state.floors[1], 0);
+        if enabled && stage > 0 {
+            let (code, _, body) = get(address, &path).await;
+            assert_eq!(
+                (code, body),
+                (
+                    410,
+                    json!({"reason":"State data at the requested height has been garbage-collected"})
+                )
+            );
+            let (code, _, body) = request(address, &format!("GET /v2/transactions/{hash}/info HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")).await;
+            assert_eq!(code, 500);
+            assert!(body.is_empty());
+        } else {
+            for version in ["v2", "v3"] {
+                let (code, _, body) =
+                    get(address, &format!("/{version}/transactions/{hash}/info")).await;
+                assert_eq!(code, 200, "{body}");
+                assert_eq!(&body, expected);
+            }
+        }
+        assert!(within(running.shutdown()).await.unwrap().status().joined);
+        assert!(http.status().joined);
+    }
+}

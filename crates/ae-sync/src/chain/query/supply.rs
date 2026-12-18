@@ -1,4 +1,5 @@
 use super::*;
+use ae_chain::repository::retention::Reachability;
 use ae_chain::supply;
 use std::time::Instant;
 
@@ -27,12 +28,13 @@ impl<O: MapOrder + Send + Sync + 'static> Permit<'_, O> {
     pub fn submit<T: Send + 'static>(
         self,
         height: u128,
-        gc_enabled: bool,
+        gc_enabled: impl Into<Reachability>,
         timeout: Duration,
         render: impl FnOnce(Result<supply::Reply, supply::Error>) -> T + Send + 'static,
     ) -> Result<Ticket<T>, Error> {
         self.importer.check_open()?;
         let context = self.importer.context.clone();
+        let gc_enabled = gc_enabled.into();
         let timeout = timeout.min(context.config.timeout);
         let deadline = Instant::now()
             .checked_add(timeout)

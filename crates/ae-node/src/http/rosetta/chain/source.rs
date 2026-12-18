@@ -128,19 +128,10 @@ impl Live {
         self.check()?;
         result.map_err(|_| Error::Native)?
     }
-    fn gc_enabled(&mut self) -> Result<bool> {
-        let Some(binding) = self.parent.worker_bindings().and_then(|b| b.gc) else {
-            return Ok(false);
-        };
-        let client = binding
-            .current()
-            .ok_or_else(|| Error::Operational(Response::unavailable(false)))?;
-        let info = client
-            .info()
-            .filter(|i| i.running)
-            .ok_or_else(|| Error::Operational(Response::unavailable(false)))?;
-        self.fence.gc = Some(client);
-        Ok(info.enabled)
+    fn reachability(&mut self) -> Result<repo::retention::Reachability> {
+        let (gc, access) = crate::http::reachability::capture(&self.parent);
+        self.fence.gc = gc;
+        access.ok_or_else(|| Error::Operational(Response::unavailable(false)))
     }
 }
 fn repository(error: repo::Error) -> Error {
@@ -206,9 +197,12 @@ impl Source for Live {
         let (selection, gc) = match selection {
             Selection::Height(h) => (
                 account::Selection::Height(h.to_u128().ok_or(Error::Native)?),
-                self.gc_enabled()?,
+                self.reachability()?,
             ),
-            Selection::Hash(h) => (account::Selection::Hash(h), false),
+            Selection::Hash(h) => (
+                account::Selection::Hash(h),
+                repo::retention::Reachability::Disabled,
+            ),
         };
         self.read(|state| {
             account::repository::Reader::new(state, chain::query::accounts::limits(), gc)

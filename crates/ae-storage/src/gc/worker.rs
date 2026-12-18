@@ -1,4 +1,5 @@
 use super::*;
+use ae_chain::repository::retention::Reachability;
 use std::{
     sync::Condvar,
     thread::{self, JoinHandle},
@@ -166,6 +167,7 @@ struct Control {
     stop: bool,
 }
 pub(crate) struct Shared {
+    reachability: Reachability,
     admission: Option<Arc<dyn ScanAdmission>>,
     control: Mutex<Control>,
     changed: Condvar,
@@ -208,6 +210,13 @@ impl Client {
     }
     pub fn uses_database(&self, db: &Arc<Database>) -> bool {
         self.database.ptr_eq(&Arc::downgrade(db))
+    }
+    // aec_db_gc caches reachability on init. Runtime scheduling changes
+    // do not rewrite this switch until a new worker takes ownership.
+    pub fn reachability(&self) -> Option<Reachability> {
+        let shared = self.shared.upgrade()?;
+        let running = shared.lock().info.running;
+        running.then_some(shared.reachability)
     }
     pub fn info(&self) -> Option<Info> {
         self.shared.upgrade().map(|s| s.lock().info.clone())
@@ -259,8 +268,8 @@ impl Worker {
         let view = db.view_locked(&policy)?;
         let state = view.retention()?;
         // The native first startup starts its history interval at the current
-        // height when no collection has ever been recorded. This is scheduling
-        // state only: it must not claim that history has already been removed.
+        // height when no collection has ever been recorded. Use this for
+        // scheduling and client reads without advancing physical retention.
         let baseline = schedule_baseline(
             &state,
             view.status()
@@ -270,6 +279,13 @@ impl Worker {
                 .unwrap_or(0),
         );
         let shared = Arc::new(Shared {
+            reachability: if config.enabled {
+                Reachability::Enabled {
+                    initial_height: baseline,
+                }
+            } else {
+                Reachability::Disabled
+            },
             admission,
             control: Mutex::new(Control {
                 info: Info {

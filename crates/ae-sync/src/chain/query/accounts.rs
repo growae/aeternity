@@ -1,5 +1,6 @@
 use super::*;
 use ae_chain::account::{self, Selection};
+use ae_chain::repository::retention::Reachability;
 use ae_mempool::pool::Signed;
 use ae_mempool::pool::accounts::{Limits as PoolLimits, Strategy};
 use ae_storage::pool::worker;
@@ -70,13 +71,14 @@ impl<O: MapOrder + Send + Sync + 'static> Permit<'_, O> {
     pub fn submit<T: Send + 'static>(
         self,
         request: Request,
-        gc_enabled: bool,
+        gc_enabled: impl Into<Reachability>,
         pool: Option<worker::Client>,
         pool_timeout: Duration,
         render: impl FnOnce(Reply) -> T + Send + 'static,
     ) -> Result<Ticket<Rendered<T>>, Error> {
         self.importer.check_open()?;
         let context = self.importer.context.clone();
+        let gc_enabled = gc_enabled.into();
         let limits = self.limits;
         let pending = self.reservation.submit(move |cancel| {
             context.check(&cancel, None)?;

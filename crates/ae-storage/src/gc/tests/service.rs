@@ -1,5 +1,6 @@
 use super::*;
 use crate::gc::worker::{Info, Worker};
+use ae_chain::repository::retention::Reachability;
 use std::time::{Duration, Instant};
 
 pub(crate) fn until(worker: &Worker, predicate: impl Fn(&Info) -> bool) -> Info {
@@ -142,6 +143,16 @@ fn gc_client_is_weak_and_never_redirects_to_a_replacement_worker() {
     let foreign = Arc::new(setup(&foreign_temp.0).0);
     let worker = Worker::spawn(db.clone(), config(), Limits::default()).unwrap();
     let client = worker.client();
+    assert!(matches!(
+        client.reachability(),
+        Some(Reachability::Enabled { .. })
+    ));
+    assert!(worker.set_enabled(false));
+    assert!(matches!(
+        client.reachability(),
+        Some(Reachability::Enabled { .. })
+    ));
+    assert!(!worker.set_enabled(true));
     assert!(client.uses_database(&db));
     assert!(!client.uses_database(&foreign));
     assert!(client.on_sync_done(false));
@@ -149,7 +160,19 @@ fn gc_client_is_weak_and_never_redirects_to_a_replacement_worker() {
     drop(worker);
     assert_eq!(Arc::strong_count(&db), 1);
     assert!(client.info().is_none());
-    let worker = Worker::spawn(db.clone(), config(), Limits::default()).unwrap();
+    assert_eq!(client.reachability(), None);
+    let worker = Worker::spawn(
+        db.clone(),
+        Config {
+            enabled: false,
+            ..config()
+        },
+        Limits::default(),
+    )
+    .unwrap();
+    assert_eq!(worker.client().reachability(), Some(Reachability::Disabled));
+    assert!(!worker.set_enabled(true));
+    assert_eq!(worker.client().reachability(), Some(Reachability::Disabled));
     assert!(!client.on_sync_done(false));
     assert!(!worker.info().synced);
     assert!(worker.client().on_sync_done(true));
@@ -179,6 +202,10 @@ fn first_start_uses_current_height_without_claiming_pruned_history() {
         // startup scheduling attempt. A missing baseline would collect at 500.
         until(&worker, |i| i.version > 0);
         assert_eq!(db.gc_state().unwrap(), State::default());
+        let access = worker.client().reachability().unwrap();
+        let view = db.view().unwrap();
+        assert_eq!(access.allows(&view, 499).unwrap(), !enabled);
+        assert!(access.allows(&view, 500).unwrap());
         let status = advance(&db, 549, false);
         until(&worker, |i| i.observed_revision == status.revision);
         assert_eq!(db.gc_state().unwrap().epoch, 0);
@@ -191,6 +218,11 @@ fn first_start_uses_current_height_without_claiming_pruned_history() {
         until(&worker, |i| {
             i.state.height == 550 && i.state.phase == Phase::Complete
         });
+        assert_eq!(worker.client().reachability(), Some(access));
+        let switched = db.view().unwrap();
+        assert_eq!(access.allows(&switched, 549).unwrap(), !enabled);
+        assert!(access.allows(&switched, 550).unwrap());
+        assert!(access.allows(&view, 500).unwrap());
         worker.shutdown().unwrap();
     }
 }

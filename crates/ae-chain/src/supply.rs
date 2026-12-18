@@ -1,3 +1,4 @@
+use crate::repository::retention::Reachability;
 // aec_chain:sum_tokens_at_height, aeternity fa2a6d7. ISC: repository LICENSE.
 use crate::repository::{self as repo, Read, Record, View, point};
 use ae_codec::{headers::Header, rlp};
@@ -8,8 +9,8 @@ use ae_types::{Hash256, Unsigned};
 use std::cell::{Cell, RefCell};
 
 #[derive(Debug, Clone)]
-pub struct Rules {
-    pub gc_enabled: bool,
+pub struct Rules<G = bool> {
+    pub gc_enabled: G,
     pub reward_delay: u64,
     // None selects the native PoW schedule. Some selects the active
     // Hyperchain's fixed reward, including when inspecting older headers.
@@ -127,7 +128,7 @@ fn bounded(value: &Unsigned, limits: Limits) -> Result<(), Error> {
 pub fn at_height<S: Read>(
     source: &View<S>,
     height: u128,
-    rules: &Rules,
+    rules: &Rules<impl Into<Reachability> + Copy>,
     limits: Limits,
     check: impl FnMut() -> Result<(), Error>,
 ) -> Result<Reply, Error> {
@@ -158,7 +159,7 @@ pub fn at_height<S: Read>(
             point::source(guarded, limits.reads),
             source.config().clone(),
         )?;
-        if rules.gc_enabled && height < u128::from(view.retention()?.height) {
+        if !rules.gc_enabled.into().allows(&view, height)? {
             return Err(Error::GarbageCollected);
         }
         let height = u64::try_from(height).map_err(|_| Error::HeightNotAvailable)?;

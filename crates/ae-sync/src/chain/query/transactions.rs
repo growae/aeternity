@@ -1,3 +1,4 @@
+use ae_chain::repository::retention::Reachability;
 // aec_db:find_tx_with_location / aehttp_dispatch_ext, aeternity fa2a6d7.
 // Copyright (c) Aeternity developers. ISC: repository LICENSE.
 use super::*;
@@ -34,6 +35,14 @@ pub enum Reply {
 }
 
 pub fn read<S: Read>(view: View<S>, request: Request) -> Result<Reply, repository::Error> {
+    read_with_gc(view, request, Some(Reachability::from(true)))
+}
+
+fn read_with_gc<S: Read>(
+    view: View<S>,
+    request: Request,
+    reachability: Option<Reachability>,
+) -> Result<Reply, repository::Error> {
     let hash = match request {
         Request::Hash(hash) | Request::Info(hash) => {
             let stored = Stored::load(view)?;
@@ -47,7 +56,8 @@ pub fn read<S: Read>(view: View<S>, request: Request) -> Result<Reply, repositor
                         use ae_chain::transaction_info as info;
                         let result =
                             info::repository::Reader::new(stored.chain(), Default::default())
-                                .and_then(|mut provider| {
+                                .and_then(|provider| {
+                                    let mut provider = provider.with_reachability(reachability);
                                     info::select(
                                         &transaction,
                                         block,
@@ -108,6 +118,7 @@ pub fn read<S: Read>(view: View<S>, request: Request) -> Result<Reply, repositor
 pub struct Permit<'a, O> {
     importer: &'a Importer<O>,
     reservation: blocking::Reservation,
+    reachability: Option<Reachability>,
 }
 impl<O: MapOrder + Send + Sync + 'static> Importer<O> {
     // Rendering executes on the same joined worker as the database read.
@@ -126,10 +137,15 @@ impl<O: MapOrder + Send + Sync + 'static> Importer<O> {
         Ok(Permit {
             importer: self,
             reservation: self.jobs.reserve(weight)?,
+            reachability: Some(Reachability::from(true)),
         })
     }
 }
 impl<O: MapOrder + Send + Sync + 'static> Permit<'_, O> {
+    pub fn with_reachability(mut self, access: Option<Reachability>) -> Self {
+        self.reachability = access;
+        self
+    }
     pub fn submit<T: Send + 'static>(
         self,
         request: Request,
@@ -137,9 +153,10 @@ impl<O: MapOrder + Send + Sync + 'static> Permit<'_, O> {
     ) -> Result<Ticket<T>, Error> {
         self.importer.check_open()?;
         let context = self.importer.context.clone();
+        let reachability = self.reachability;
         let pending = self.reservation.submit(move |cancel| {
             context.check(&cancel, None)?;
-            let reply = read(context.db.view()?, request)?;
+            let reply = read_with_gc(context.db.view()?, request, reachability)?;
             context.check(&cancel, None)?;
             let result = render(reply);
             context.check(&cancel, None)?;

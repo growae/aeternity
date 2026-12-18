@@ -20,6 +20,7 @@ pub enum Error {
     NoStateTrees,
     CallNotFound,
     GarbageCollected,
+    GcUnavailable,
     InvalidObject,
     ResourceLimit,
     Backend(crate::repository::Error),

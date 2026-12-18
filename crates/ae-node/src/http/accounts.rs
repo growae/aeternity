@@ -283,20 +283,15 @@ pub(super) async fn query(
         .map_err(super::transport::failure)?;
     let request = operation.request(v3)?;
     let bindings = parent.worker_bindings();
-    let gc_enabled = if matches!(operation, Operation::Height { .. }) {
-        match bindings.as_ref().and_then(|b| b.gc.as_ref()) {
-            None => false,
-            Some(b) => {
-                b.current()
-                    .and_then(|c| c.info())
-                    .filter(|i| i.running)
-                    .ok_or_else(|| Response::unavailable(false))?
-                    .enabled
-            }
-        }
+    let (gc, access) = if matches!(operation, Operation::Height { .. }) {
+        super::reachability::capture(parent)
     } else {
-        false
+        (
+            None,
+            Some(ae_chain::repository::retention::Reachability::Disabled),
+        )
     };
+    let access = access.ok_or_else(|| Response::unavailable(false))?;
     let pool = bindings
         .and_then(|b| b.admission.current())
         .map(|b| b.client);
@@ -304,7 +299,7 @@ pub(super) async fn query(
     let ticket = permit
         .submit(
             request,
-            gc_enabled,
+            access,
             pool.clone(),
             config.timeout,
             move |reply| render(&op, reply, v3, strings),
@@ -319,6 +314,9 @@ pub(super) async fn query(
             .importer()
             .is_none_or(|live| !Arc::ptr_eq(&live, importer))
     {
+        return Err(Response::unavailable(false));
+    }
+    if super::reachability::replaced(parent, gc.as_ref()) {
         return Err(Response::unavailable(false));
     }
     if reply.value.pool_credits.is_some()

@@ -1,4 +1,5 @@
 use super::{Error, Info, Limits, Selection, authentication_name};
+use crate::repository::retention::Reachability;
 use crate::repository::{
     self as repo, Read, Record, View,
     point::{self, Meter},
@@ -17,14 +18,18 @@ mod tests;
 pub struct Reader<S> {
     view: View<Meter<S>>,
     limits: Limits,
-    gc_enabled: bool,
+    access: Reachability,
 }
 impl<S: Read> Reader<S> {
-    pub fn new(view: &View<S>, limits: Limits, gc_enabled: bool) -> Result<Self, Error> {
+    pub fn new(
+        view: &View<S>,
+        limits: Limits,
+        access: impl Into<Reachability>,
+    ) -> Result<Self, Error> {
         Ok(Self {
             view: point::view(view, limits.reads)?,
             limits,
-            gc_enabled,
+            access: access.into(),
         })
     }
     pub fn account(&self, key: AccountPublicKey, selection: Selection) -> Result<Account, Error> {
@@ -34,7 +39,7 @@ impl<S: Read> Reader<S> {
             Selection::Height(height) => {
                 // Native reachability precedes canonical-height lookup, and is
                 // disabled when GC is disabled even if a previous floor exists.
-                if self.gc_enabled && height < u128::from(self.view.retention()?.height) {
+                if !self.access.allows(&self.view, height)? {
                     return Err(Error::GarbageCollected);
                 }
                 let height = u64::try_from(height).map_err(|_| Error::HeightNotAvailable)?;

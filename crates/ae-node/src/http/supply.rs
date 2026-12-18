@@ -62,22 +62,10 @@ pub(super) async fn query(
     let permit = importer
         .token_supply_query(RENDER_BYTES)
         .map_err(super::transport::failure)?;
-    let binding = parent.worker_bindings().and_then(|b| b.gc);
-    let gc = match binding {
-        None => None,
-        Some(b) => Some(b.current().ok_or_else(|| Response::unavailable(false))?),
-    };
-    let enabled = match &gc {
-        None => false,
-        Some(c) => {
-            c.info()
-                .filter(|i| i.running)
-                .ok_or_else(|| Response::unavailable(false))?
-                .enabled
-        }
-    };
+    let (gc, access) = super::reachability::capture(parent);
+    let access = access.ok_or_else(|| Response::unavailable(false))?;
     let ticket = permit
-        .submit(height, enabled, config.timeout, move |r| {
+        .submit(height, access, config.timeout, move |r| {
             let response = r
                 .map_err(error)
                 .and_then(body)
@@ -103,14 +91,7 @@ pub(super) async fn query(
     {
         return Err(Response::unavailable(false));
     }
-    if gc.as_ref().is_some_and(|old| {
-        old.info().is_none_or(|i| !i.running)
-            || parent
-                .worker_bindings()
-                .and_then(|b| b.gc)
-                .and_then(|b| b.current())
-                .is_none_or(|live| !old.same_worker(&live))
-    }) {
+    if super::reachability::replaced(parent, gc.as_ref()) {
         return Err(Response::unavailable(false));
     }
     Ok((held, update))

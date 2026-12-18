@@ -298,6 +298,93 @@ fn native_header_gc_state_and_call_absences_keep_their_read_order() {
     );
 }
 #[test]
+fn disabled_gc_preserves_contract_lookup_below_an_earlier_accounts_floor() {
+    let mut f = fixture();
+    let selection = retention::Selection::new(&[retention::Tree::Accounts]).unwrap();
+    let state = |height| {
+        retention::State::default()
+            .start(height, selection)
+            .unwrap()
+            .encode()
+    };
+    let id = Hash256(f.call.id);
+    let startup = Reachability::Enabled { initial_height: 78 };
+    let mut first =
+        f.db.reader(Default::default())
+            .with_reachability(Some(startup));
+    assert_eq!(
+        first.contract(f.call.contract, id, f.block),
+        Err(Error::GarbageCollected)
+    );
+    f.db.put(repo::GC_STATE.to_vec(), state(77));
+    let mut switched =
+        f.db.reader(Default::default())
+            .with_reachability(Some(startup));
+    assert_eq!(
+        switched.contract(f.call.contract, id, f.block),
+        Ok(f.call.clone())
+    );
+    assert_eq!(
+        f.db.reader(Default::default())
+            .contract(f.call.contract, id, f.block),
+        Ok(f.call.clone())
+    );
+    f.db.put(repo::GC_STATE.to_vec(), state(78));
+    assert_eq!(
+        f.db.reader(Default::default())
+            .contract(f.call.contract, id, f.block),
+        Err(Error::GarbageCollected)
+    );
+    let mut unavailable = f.db.reader(Default::default()).with_reachability(None);
+    assert_eq!(
+        unavailable.contract(f.call.contract, id, f.block),
+        Err(Error::GcUnavailable)
+    );
+    assert_eq!(
+        unavailable.ga(f.owner, f.auth, f.block),
+        Ga::from_call(f.ga)
+    );
+    let mut reader =
+        f.db.reader(Default::default())
+            .with_reachability(Some(Reachability::Disabled));
+    assert_eq!(
+        reader.contract(f.call.contract, id, f.block),
+        Ok(f.call.clone())
+    );
+    assert_eq!(
+        reader.contract(f.call.contract, Hash256::ZERO, f.block),
+        Err(Error::CallNotFound)
+    );
+    assert!(!f.db.trace.borrow().iter().any(|k| k == repo::GC_STATE));
+
+    // Disabling the height gate cannot bring back a removed trie node.
+    let root = View::load(f.db.clone())
+        .unwrap()
+        .require_record(f.block)
+        .unwrap()
+        .roots
+        .state
+        .calls
+        .unwrap();
+    f.db.remove(&repo::key(repo::NODES, root.0));
+    let mut reader =
+        f.db.reader(Default::default())
+            .with_reachability(Some(Reachability::Disabled));
+    assert!(matches!(
+        reader.contract(f.call.contract, id, f.block),
+        Err(Error::Backend(_))
+    ));
+    f.db.remove(&repo::key(repo::RECORDS, f.block.0));
+    let mut reader =
+        f.db.reader(Default::default())
+            .with_reachability(Some(Reachability::Disabled));
+    assert_eq!(
+        reader.contract(f.call.contract, id, f.block),
+        Err(Error::NoStateTrees)
+    );
+}
+
+#[test]
 fn call_reads_enforce_shared_credit_before_copy_and_reject_corrupt_nodes() {
     let f = fixture();
     let baseline =

@@ -174,6 +174,7 @@ fn info_error(error: ae_chain::transaction_info::Error) -> Response {
         Error::WithoutInfo => (400, "Tx has no info"),
         Error::NoStateTrees => (400, "no_state_trees"),
         Error::CallNotFound => (400, "call_not_found"),
+        Error::GcUnavailable => return Response::unavailable(false),
         Error::GarbageCollected => (
             410,
             "State data at the requested height has been garbage-collected",
@@ -227,6 +228,15 @@ pub(super) async fn query(
         .transaction_query(limits().json_bytes * 2)
         .map_err(super::transport::failure)?;
     let request = operation.request()?;
+    let (gc, permit) = if matches!(request, Request::Info(_)) {
+        let (gc, access) = super::reachability::capture(parent);
+        (
+            gc.filter(|_| access.is_some()),
+            permit.with_reachability(access),
+        )
+    } else {
+        (None, permit)
+    };
     let operation = operation.clone();
     let ticket = permit
         .submit(request, move |reply| render(&operation, reply, v3, strings))
@@ -240,6 +250,9 @@ pub(super) async fn query(
             .importer()
             .is_none_or(|live| !Arc::ptr_eq(&live, importer))
     {
+        return Err(Response::unavailable(false));
+    }
+    if super::reachability::replaced(parent, gc.as_ref()) {
         return Err(Response::unavailable(false));
     }
     Ok(result)

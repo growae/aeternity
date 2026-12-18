@@ -2,6 +2,40 @@ use super::*;
 mod scans;
 pub use scans::{Retiring, Scans};
 
+// aec_db_gc:state_at_height_still_reachable/1 uses the worker's startup
+// setting. Before its first switch the cutoff is the height at startup.
+// The durable retention record still governs physical deletion independently.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Reachability {
+    Disabled,
+    Enabled { initial_height: u64 },
+}
+
+impl From<bool> for Reachability {
+    fn from(enabled: bool) -> Self {
+        if enabled {
+            Self::Enabled { initial_height: 0 }
+        } else {
+            Self::Disabled
+        }
+    }
+}
+
+impl Reachability {
+    pub fn allows<S: Read>(self, view: &View<S>, height: u128) -> Result<bool, Error> {
+        let Self::Enabled { initial_height } = self else {
+            return Ok(true);
+        };
+        let state = view.retention()?;
+        let cutoff = if state.epoch == 0 {
+            initial_height
+        } else {
+            state.height
+        };
+        Ok(height >= u128::from(cutoff))
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Tree {
     Accounts,
