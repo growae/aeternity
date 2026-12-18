@@ -186,6 +186,17 @@ pub(super) fn application_term(
     let value = State::new(context)?.expand(app, raw, &[], 0)?;
     Ok(lookup(&value, rest)?.cloned())
 }
+pub(super) fn auction_timeout(context: &Context) -> Result<Option<Value>, Error> {
+    let Some(value) = application_term(context, "aecore", &["name_claim_bid_timeout"])? else {
+        return Ok(None);
+    };
+    // Governance selects the protocol table for undefined. Zero instead
+    // bypasses auctions. The execution reader validates the numeric domain.
+    if value.atom() == Some("undefined") {
+        return Ok(None);
+    }
+    value::getter(&value).map(Some)
+}
 pub(super) fn application_path(
     context: &Context,
     app: &str,

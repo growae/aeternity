@@ -297,6 +297,8 @@ impl Context {
                 typed::registry_scalar(self, app, key)
             } else if typed::pool_policy_key(app, key) {
                 typed::pool_policy(self, app, key)
+            } else if (app, key) == ("aecore", "name_claim_bid_timeout") {
+                typed::auction_timeout(self)
             } else if (typed::sync_listener_key(app, key) && key != "sync_max_inbound_hard")
                 || typed::metrics_key(app, key)
                 || (app == "aecore"

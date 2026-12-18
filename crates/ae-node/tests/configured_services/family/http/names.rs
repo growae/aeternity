@@ -43,21 +43,39 @@ async fn admit(h: &node::Handle, tx: Arc<SignedTransaction<Transaction>>) {
 
 #[tokio::test]
 async fn configured_auction_timeout_changes_mined_state_and_binds_database_reopen() {
-    for timeout in [0, 17] {
+    use ae_node::configuration::application_input::Snapshot;
+
+    for (timeout, from_file) in [(0u64, false), (17, false), (0, true), (17, true)] {
         let lab = Lab::new();
         lab.write("alloc.json",serde_json::to_vec(&json!({api::encode(ApiType::AccountPubkey,payer().public_key().as_ref()):10_000_000_000_000_000_000u64})).unwrap());
-        let load = |value: Option<u64>| {
+        lab.write(
+            "auction.config",
+            r#"[{aecore,[{auction_blocks,BLOCKS},{name_claim_bid_timeout,{'$value',"$env(auction_blocks)"}}]}]."#
+                .replace("BLOCKS", &timeout.to_string()),
+        );
+        let snapshot = Snapshot::capture(
+            &["auction.config".into()],
+            &lab.0,
+            &lab.0,
+            &Default::default(),
+        )
+        .unwrap();
+        assert_eq!(snapshot.retained_only(), vec![("aecore", "auction_blocks")]);
+        let load = |value: Option<u64>, captured: bool| {
             let mut value_json = json!({"fork_management":{"network_id":"ae_auction_override"},"system":{"dev_mode":true,"custom_prefunded_accs_file":"alloc.json"},"chain":{"hard_forks":{"1":0,"6":1},"consensus":{"0":{"type":"on_demand"}}}});
             if let Some(value) = value {
                 value_json["mining"] = json!({"name_claim_bid_timeout":value});
             }
             let cfg = Configuration::from_value(value_json).unwrap();
-            let ctx = Context::new(Directories {
+            let mut ctx = Context::new(Directories {
                 home: lab.0.display().to_string(),
                 data: "data".into(),
                 log: "log".into(),
             })
             .unwrap();
+            if captured {
+                snapshot.apply(&mut ctx).unwrap();
+            }
             configured::Prepared::load(
                 &cfg.resolve(&ctx).unwrap(),
                 None,
@@ -71,9 +89,13 @@ async fn configured_auction_timeout_changes_mined_state_and_binds_database_reope
             )
             .unwrap()
         };
-        let opened = load(Some(timeout))
+        let opened = load((!from_file).then_some(timeout), from_file)
             .open("chain", Default::default())
             .unwrap();
+        assert_eq!(
+            opened.execution().name_claim_bid_timeout(),
+            Some(&Unsigned::from(timeout))
+        );
         let identity = opened.chain().identity().clone();
         let db = opened.chain().database().clone();
         let name = b"auctionquery.chain";
@@ -117,10 +139,22 @@ async fn configured_auction_timeout_changes_mined_state_and_binds_database_reope
         let mut h = running.handle();
         ready(&mut h).await;
         let mut cfg = config();
-        cfg.groups = ["name_service".into()].into();
+        cfg.groups = ["name_service".into(), "external".into()].into();
         let http = running.listen_http(cfg).await.unwrap();
         let address = http.status().address;
         info::mine(&h, 1, Kind::Key).await;
+        let parameters = get(address, "/v3/protocol-parameters").await;
+        assert_eq!(parameters.0, 200, "{}", parameters.2);
+        assert_eq!(parameters.2["current_protocol_version"], 6);
+        let ceres = &parameters.2["protocols"][0];
+        assert_eq!(ceres["version"], 6);
+        let table = ceres["name_auction_timeouts"].as_array().unwrap();
+        assert_eq!(table.len(), 12);
+        for (index, row) in table.iter().enumerate() {
+            assert_eq!(row["length"], index + 1);
+            assert_eq!(row["bid_timeout"], timeout);
+            assert_eq!(row["bid_extension"], 240);
+        }
         admit(&h, claim.clone()).await;
         info::mine(&h, 1, Kind::Micro).await;
         assert!(db.view().unwrap().location(claim.hash()).unwrap().is_some());
@@ -172,9 +206,13 @@ async fn configured_auction_timeout_changes_mined_state_and_binds_database_reope
         let exit = within(running.shutdown()).await.unwrap();
         assert!(exit.status().joined && exit.status().failure.is_none());
         drop((exit, h, http, workers, db));
-        for changed in [None, Some(timeout + 1)] {
+        for (changed, captured) in [
+            (None, false),
+            (Some(timeout + 1), false),
+            (Some(timeout + 1), true),
+        ] {
             assert!(matches!(
-                load(changed).open("chain", Default::default()),
+                load(changed, captured).open("chain", Default::default()),
                 Err(configured::Error::Genesis(
                     ae_node::bootstrap::genesis::Error::Database(
                         ae_node::bootstrap::Error::Repository(
@@ -184,14 +222,16 @@ async fn configured_auction_timeout_changes_mined_state_and_binds_database_reope
                 ))
             ));
         }
-        let reopened = load(Some(timeout))
-            .open("chain", Default::default())
-            .unwrap();
-        assert_eq!(reopened.chain().identity(), &identity);
-        assert_eq!(
-            reopened.chain().database().view().unwrap().status().tip,
-            top
-        );
+        for (value, captured) in [(Some(timeout), false), (None, true)] {
+            let reopened = load(value, captured)
+                .open("chain", Default::default())
+                .unwrap();
+            assert_eq!(reopened.chain().identity(), &identity);
+            assert_eq!(
+                reopened.chain().database().view().unwrap().status().tip,
+                top
+            );
+        }
     }
 }
 #[tokio::test]

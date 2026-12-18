@@ -45,8 +45,6 @@ fn captured_micro_cycle_preserves_user_embedding_snapshot_and_default_precedence
         micro_block_cycle(&empty.resolve(&context).unwrap()).unwrap(),
         json!(17)
     );
-    // The mine-rate successor deliberately adds its own captured bridge;
-    // unrelated governance settings still have no captured-input alias.
     assert_eq!(
         Settings::resolve(&empty.resolve(&context).unwrap(), None)
             .unwrap()
@@ -60,7 +58,7 @@ fn captured_micro_cycle_preserves_user_embedding_snapshot_and_default_precedence
         context
             .application("aecore", "name_claim_bid_timeout")
             .unwrap(),
-        None
+        Some(json!(41))
     );
     context
         .set("aecore".into(), "micro_block_cycle".into(), json!(31))
@@ -82,6 +80,87 @@ fn captured_micro_cycle_preserves_user_embedding_snapshot_and_default_precedence
     assert_eq!(
         micro_block_cycle(&user.resolve(&failed).unwrap()).unwrap(),
         json!(47)
+    );
+}
+
+#[test]
+fn captured_auction_timeout_preserves_governance_defaults_and_input_precedence() {
+    use crate::configuration::execution::name_claim_bid_timeout;
+    use ae_types::Unsigned;
+
+    let empty = Configuration::empty();
+    let read = |c: &Context| name_claim_bid_timeout(&empty.resolve(c).unwrap()).unwrap();
+    assert_eq!(read(&captured(&[])), None);
+    for (term, expected) in [
+        ("undefined", None),
+        ("0", Some(0.into())),
+        ("17", Some(17.into())),
+        (
+            "18446744073709551616",
+            Some(Unsigned::from_decimal("18446744073709551616").unwrap()),
+        ),
+    ] {
+        assert_eq!(
+            read(&captured(&[("name_claim_bid_timeout", term)])),
+            expected
+        );
+        let expanded = captured(&[
+            ("auction_blocks", term),
+            (
+                "name_claim_bid_timeout",
+                r#"{'$value',"$env(auction_blocks)"}"#,
+            ),
+        ]);
+        assert_eq!(read(&expanded), expected);
+    }
+    let mut context = captured(&[("name_claim_bid_timeout", "41")]);
+    context
+        .set("aecore".into(), "name_claim_bid_timeout".into(), json!(23))
+        .unwrap();
+    assert_eq!(read(&context), Some(23.into()));
+    let user = Configuration::from_value(json!({"mining":{"name_claim_bid_timeout":0}})).unwrap();
+    assert_eq!(
+        name_claim_bid_timeout(&user.resolve(&context).unwrap()).unwrap(),
+        Some(0.into())
+    );
+}
+
+#[test]
+fn captured_auction_timeout_validates_only_the_selected_value() {
+    use crate::configuration::execution::{Error as ExecutionError, name_claim_bid_timeout};
+
+    let empty = Configuration::empty();
+    let user = Configuration::from_value(json!({"mining":{"name_claim_bid_timeout":17}})).unwrap();
+    for term in ["-1", "17.0", r#"<<"17">>"#] {
+        let context = captured(&[("name_claim_bid_timeout", term)]);
+        assert_eq!(
+            name_claim_bid_timeout(&empty.resolve(&context).unwrap()),
+            Err(ExecutionError::Field("name_claim_bid_timeout")),
+            "{term}"
+        );
+        assert_eq!(
+            name_claim_bid_timeout(&user.resolve(&context).unwrap()).unwrap(),
+            Some(17.into())
+        );
+    }
+    let mut cycle = captured(&[(
+        "name_claim_bid_timeout",
+        r#"{'$value',"$env(name_claim_bid_timeout)"}"#,
+    )]);
+    assert!(matches!(
+        name_claim_bid_timeout(&empty.resolve(&cycle).unwrap()),
+        Err(ExecutionError::Resolution(_))
+    ));
+    assert_eq!(
+        name_claim_bid_timeout(&user.resolve(&cycle).unwrap()).unwrap(),
+        Some(17.into())
+    );
+    cycle
+        .set("aecore".into(), "name_claim_bid_timeout".into(), json!(0))
+        .unwrap();
+    assert_eq!(
+        name_claim_bid_timeout(&empty.resolve(&cycle).unwrap()).unwrap(),
+        Some(0.into())
     );
 }
 

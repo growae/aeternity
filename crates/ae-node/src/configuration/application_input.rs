@@ -194,6 +194,7 @@ impl Snapshot {
                             | "micro_block_candidate_timeout"
                             | "beneficiary_reward_delay"
                             | "expected_mine_rate"
+                            | "name_claim_bid_timeout"
                             | "blocked_peers"
                             | "mainnet_peers"
                             | "testnet_peers"
