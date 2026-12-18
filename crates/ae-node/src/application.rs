@@ -306,6 +306,19 @@ impl Running {
         self.settle_client(client).await?;
         self.publication.ready(transition)
     }
+    /// A mode change publishes readiness without installing file settings
+    /// or replacing the application's live cache and policy revisions.
+    pub async fn settle_mode(
+        &self,
+        transition: &configuration::updates::Transition,
+    ) -> Result<(), Error> {
+        transition
+            .check_owner(&self.storage.configuration())
+            .map_err(|e| Error::at("configuration binding", e))?;
+        self.publication.pending(transition, false)?;
+        self.settle_configuration().await?;
+        self.publication.ready(transition)
+    }
     pub async fn recover_reload(
         &self,
         transition: &mut configuration::updates::Transition,

@@ -20,14 +20,14 @@ use std::{ffi::OsString, io, path::PathBuf, time::Duration};
 #[cfg(unix)]
 mod unix;
 #[cfg(unix)]
-pub use unix::{Listener, Server, execute};
+pub use unix::{Listener, ModeChange, Server, execute};
 #[cfg(not(unix))]
 mod unsupported;
 #[cfg(not(unix))]
-pub use unsupported::{Listener, Server, execute};
+pub use unsupported::{Listener, ModeChange, Server, execute};
 
 pub const USAGE: &str = concat!(
-    "ae-node admin --socket PATH offline status [-t MILLISECONDS]\n       ae-node admin --socket PATH maintenance status [-t MILLISECONDS]\nPrint on if the running node is in the requested mode, otherwise off. Maintenance takes precedence over offline. The mode change timeout is accepted for compatibility and does not affect status reads.\n       ",
+    "ae-node admin --socket PATH offline on|off|status [-t MILLISECONDS]\n       ae-node admin --socket PATH maintenance on|off|status [-t MILLISECONDS]\nOn selects the requested mode. Off selects normal. Status prints on or off. Changes restart services over retained storage and keep live settings. The timeout defaults to 10000 ms and applies only to waiting for changes. A change can finish after timeout.\n       ",
     "ae-node admin --socket PATH split-check rewards|balance-mainnet|balance-testnet|run-mainnet|run-testnet HEIGHT [-t MILLISECONDS]\n       ae-node admin --socket PATH split-check balance HEIGHT IDENTIFIER [-t MILLISECONDS]\nHistorical reward diagnostic: uses one selected snapshot, recorded fees and the fixed 109/1000 split, not the current developer reward policy. Named operations choose an account, not another network. The range is Fortuna+1 through HEIGHT-reward_delay; every current/previous fraud flag must be false. Limits: 2,000,000 rows, 20,000,000 point reads, 64 GiB cumulative input, 1 MiB per node/record and 4096-byte integers. Unavailable/pruned state, reported fraud, exhausted budgets or cancellation fail without a partial sum. Default timeout 10000 ms, maximum 60000 ms; no chain mutation.\n       ",
     "ae-node admin --socket PATH channels trace start [--records N] [--bytes N] [--event-bytes N] [-t MILLISECONDS]\n       ae-node admin --socket PATH channels trace status | stop | clear [-t MILLISECONDS]\n       ae-node admin --socket PATH channels trace marker TEXT | save PATH [-t MILLISECONDS]\nRecord peer events on existing and new channel connections. Defaults: 4096 records, 8 MiB logical retained bytes, 256 KiB per event. Limits stop capture while retaining its prefix. Stop before saving, and clear before starting another capture. Save creates a new file on the node host, never overwrites, and retains the recording on success or failure. Versioned NDJSON preserves logical fields, decimal integers, hexadecimal binaries, connection identities and monotonic elapsed time; a final complete record marks the full export. Export is limited to 64 MiB. A failed export may leave a partial new file. Node shutdown stops capture; cold restart does not retain it. A lost command response does not authorize automatic retries.\n       ",
     "ae-node admin --socket PATH logging console SELECTOR [-t MILLISECONDS]\nSet the running node's General and Sync console filters and print the previous lowest enabled level. SELECTOR accepts a level, =LEVEL, <LEVEL, >LEVEL, <=LEVEL, >=LEVEL (also =< and =>), and leading ! complements. Quote shell operators. The selector is limited to 8192 UTF-8 bytes. File and Database output policies are unchanged. A committed configuration reload resets this temporary override. The timeout defaults to 10000 ms and is limited to 60000 ms. A lost response may follow a completed change; do not retry automatically.\n       ",
@@ -60,6 +60,7 @@ enum Operation {
     Configuration(configuration::Operation),
     Interactive(crate::cli::Plan),
     ModeStatus(crate::configuration::resolution::ApplicationMode),
+    Switch(crate::configuration::resolution::ApplicationMode),
     Status,
     Forks(ae_chain::repository::forks::Request),
     Whitelist(ae_sync::chain::query::whitelist::Request),
@@ -78,7 +79,11 @@ impl Operation {
     fn mutates(&self) -> bool {
         matches!(
             self,
-            Self::Console(_) | Self::Delete(_) | Self::Push { .. } | Self::SetMinerGasPrice(_)
+            Self::Switch(_)
+                | Self::Console(_)
+                | Self::Delete(_)
+                | Self::Push { .. }
+                | Self::SetMinerGasPrice(_)
         ) || matches!(self, Self::Peer(operation) if operation.mutates())
             || matches!(self, Self::Recording(operation) if operation.mutates())
             || matches!(self, Self::Interactive(plan) if plan.mutates())
@@ -87,7 +92,9 @@ impl Operation {
     }
     #[cfg(unix)]
     fn outcome(&self) -> &'static str {
-        if matches!(self, Self::Recording(_)) {
+        if matches!(self, Self::Switch(_)) {
+            "mode change"
+        } else if matches!(self, Self::Recording(_)) {
             "channel trace command"
         } else if matches!(self, Self::Console(_)) {
             "console filter change"
@@ -369,6 +376,7 @@ impl Response {
 }
 #[cfg(unix)]
 enum Pending {
+    Switch(crate::configuration::resolution::ApplicationMode),
     Reply(Response),
     Interactive(interactive::Pending),
     Status(Box<status::Pending>),
@@ -415,6 +423,7 @@ impl Pending {
     }
     async fn finish(self, cpu: &ae_sync::blocking::Pool) -> Completed {
         let result = match self {
+            Self::Switch(_) => unreachable!("mode changes belong to the release owner"),
             Self::Reply(response) => return response.into(),
             Self::Plugin(ticket) => return plugins::finish(ticket).await,
             Self::Interactive(pending) => return pending.finish(cpu).await,

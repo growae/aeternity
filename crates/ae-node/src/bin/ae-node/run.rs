@@ -281,6 +281,14 @@ async fn generation<F: Future<Output = ()>>(
                                 }
                             } else { requested=action; break; }
                         },
+                        Some(change) = active.next_mode_change() => {
+                            let mut transition = Transition { launch, owner, control, progress, shutdown: shutdown.as_mut() };
+                            match transition.switch(&mut active, &mut plan, change).await {
+                                Ok(true)=>handle=active.running.as_ref().unwrap().handle(),
+                                Ok(false)=>{requested=Some(control::Action::Stop);break;},
+                                Err(error)=>{failure=Some(error);break;},
+                            }
+                        },
                         result = handle.changed() => { if result.is_err() { break; } },
                         _ = tokio::time::sleep(Duration::from_millis(20)) => (),
                     }

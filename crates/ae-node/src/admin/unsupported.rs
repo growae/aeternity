@@ -15,6 +15,9 @@ impl Listener {
     pub fn path(&self) -> &Path {
         unreachable!("unsupported listener")
     }
+    pub fn with_mode_changes(self) -> Self {
+        self
+    }
     pub fn with_logging(self, _: Option<crate::operational_log::Handle>) -> Self {
         self
     }
@@ -37,8 +40,24 @@ impl Listener {
         unreachable!("unsupported listener")
     }
 }
+pub struct ModeChange {
+    pub target: crate::configuration::resolution::ApplicationMode,
+    pub timeout: Duration,
+    _private: (),
+}
+impl ModeChange {
+    pub async fn respond(self, _: bool) {
+        unreachable!("unsupported listener")
+    }
+    pub async fn timed_out(self) {
+        unreachable!("unsupported listener")
+    }
+}
 pub struct Server;
 impl Server {
+    pub async fn next_mode_change(&mut self) -> Option<ModeChange> {
+        None
+    }
     pub fn stop_accepting(&self) {}
     pub fn is_finished(&self) -> bool {
         true

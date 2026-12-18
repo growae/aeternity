@@ -202,6 +202,7 @@ pub struct Owner {
     requests: mpsc::Receiver<Request>,
     stops: mpsc::Receiver<Request>,
     reload: Option<oneshot::Sender<serde_json::Value>>,
+    changing_mode: bool,
 }
 impl Default for Owner {
     fn default() -> Self {
@@ -226,6 +227,7 @@ impl Owner {
             requests,
             stops,
             reload: None,
+            changing_mode: false,
         }
     }
     pub fn handle(&self) -> Handle {
@@ -247,7 +249,7 @@ impl Owner {
             .checked_add(1)
             .ok_or_else(|| io::Error::other("release generation exhausted"))?;
         state.phase = "ready";
-        state.busy = self.reload.is_some() || !self.requests.is_empty();
+        state.busy = self.changing_mode || self.reload.is_some() || !self.requests.is_empty();
         Ok(())
     }
     pub async fn next(&mut self) -> Option<Action> {
@@ -297,6 +299,18 @@ impl Owner {
             .reply
             .send(self.handle.state.lock().unwrap().reply(true));
     }
+    /// Reserve the same replacement slot used by a file reload. Stop keeps
+    /// priority throughout activation, including readiness notification.
+    pub fn begin_mode_change(&mut self) -> bool {
+        let mut state = self.handle.state.lock().unwrap();
+        if state.stopping || state.busy || state.phase != "ready" {
+            return false;
+        }
+        self.changing_mode = true;
+        state.busy = true;
+        state.phase = "validating";
+        true
+    }
     pub fn reloading(&mut self, recovering: bool) {
         let mut state = self.handle.state.lock().unwrap();
         if !state.stopping {
@@ -308,6 +322,7 @@ impl Owner {
         }
     }
     pub fn finish_reload(&mut self, result: ReloadResult) {
+        self.changing_mode = false;
         let mut state = self.handle.state.lock().unwrap();
         let result = if state.stopping {
             ReloadResult::Stopped

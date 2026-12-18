@@ -184,6 +184,17 @@ impl Prepared {
             dry_run_gas_limit,
         })
     }
+    pub(crate) fn set_application_mode(
+        &mut self,
+        target: crate::configuration::resolution::ApplicationMode,
+    ) {
+        use crate::configuration::resolution::ApplicationMode;
+        self.mode = Mode {
+            maintenance: target == ApplicationMode::Maintenance,
+            offline: target == ApplicationMode::Offline,
+            development: target == ApplicationMode::Development,
+        };
+    }
     pub fn genesis(&self) -> &genesis::Prepared {
         &self.genesis
     }
@@ -255,13 +266,33 @@ impl Prepared {
 pub(crate) fn persistence(
     resolved: &Resolved<'_>,
 ) -> Result<Persistence, crate::configuration::resolution::Error> {
-    Ok(
-        if resolved.get(&["chain", "persist"])? == Some(&serde_json::Value::Bool(false)) {
-            Persistence::Memory
-        } else {
-            Persistence::Disk
-        },
-    )
+    use crate::configuration::resolution::Error::Field;
+
+    // aecore_env checks the backend once before applying chain.persist.
+    // aec_db reads the raw application value, without setup expansion.
+    let application = if let Some(value) = resolved.raw_application("aecore", "persist") {
+        value.as_bool().ok_or(Field("aecore.persist"))?
+    } else if let Some(term) = resolved
+        .operator_environment()
+        .and_then(|env| env.get("aecore", "persist"))
+    {
+        match term.atom() {
+            Some("true") => true,
+            Some("false") => false,
+            _ => return Err(Field("aecore.persist")),
+        }
+    } else {
+        true
+    };
+    let persist = match resolved.get(&["chain", "persist"])? {
+        Some(value) => value.as_bool().ok_or(Field("chain.persist"))?,
+        None => application,
+    };
+    Ok(if persist {
+        Persistence::Disk
+    } else {
+        Persistence::Memory
+    })
 }
 impl Open {
     pub(crate) fn dry_run(

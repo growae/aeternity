@@ -109,19 +109,7 @@ impl Plan {
             .mode()
             .map_err(|e| Error::at("application mode", e))?
             .application();
-        if runs_http(mode) {
-            configuration::http::startup::Startup::resolve(&resolved)
-                .map_err(|e| Error::at("HTTP configuration", e))?
-                .configs(&options.http)
-                .map_err(|e| Error::at("HTTP limits", e))?;
-            configuration::http::startup::channel::Startup::resolve(&resolved)
-                .map_err(|e| Error::at("channel WebSocket configuration", e))?
-                .config(&options.http)
-                .map_err(|e| Error::at("channel WebSocket limits", e))?;
-        } else {
-            configuration::http::startup::groups(&resolved)
-                .map_err(|e| Error::at("HTTP configuration", e))?;
-        }
+        Self::check_listeners(&resolved, &options, mode)?;
         configuration::channels::Plan::resolve(&resolved)
             .map_err(|e| Error::at("channel listener configuration", format!("{e:?}")))?;
         crate::channels::websocket::jobs::Owner::new(
@@ -187,6 +175,37 @@ impl Plan {
         })
     }
 
+    fn check_listeners(
+        resolved: &configuration::resolution::Resolved<'_>,
+        options: &Options,
+        mode: ApplicationMode,
+    ) -> Result<(), Error> {
+        if runs_http(mode) {
+            configuration::http::startup::Startup::resolve(resolved)
+                .map_err(|e| Error::at("HTTP configuration", e))?
+                .configs(&options.http)
+                .map_err(|e| Error::at("HTTP limits", e))?;
+            configuration::http::startup::channel::Startup::resolve(resolved)
+                .map_err(|e| Error::at("channel WebSocket configuration", e))?
+                .config(&options.http)
+                .map_err(|e| Error::at("channel WebSocket limits", e))?;
+        } else {
+            configuration::http::startup::groups(resolved)
+                .map_err(|e| Error::at("HTTP configuration", e))?;
+        }
+        Ok(())
+    }
+    /// Change only the selected runtime role. Keep the original startup
+    /// snapshot, genesis, execution profile and configured mode flags intact.
+    pub fn with_application_mode(mut self, target: ApplicationMode) -> Result<Self, Error> {
+        Self::check_listeners(
+            &self.assembly.snapshot.resolved(),
+            &self.assembly.options,
+            target,
+        )?;
+        self.bootstrap.set_application_mode(target);
+        Ok(self)
+    }
     pub fn genesis(&self) -> &bootstrap::genesis::Prepared {
         self.bootstrap.genesis()
     }
@@ -357,8 +376,12 @@ impl Assembly {
             .map_err(|e| Error::at("consensus preparation", e.error))?;
         // The native dev role owns a separate aedevmode application. Lower-
         // level runtime embeddings omit that app unless explicitly configured.
-        node.configure_development_emitter()
-            .map_err(|e| Error::at("development emitter configuration", e))?;
+        let mode = node.configured().mode().application();
+        if mode == ApplicationMode::Development {
+            node.configure_development_emitter()
+                .map_err(|e| Error::at("development emitter configuration", e))?;
+        }
+        let stratum_enabled = stratum_enabled && mode == ApplicationMode::Normal;
         // Native conductor options precede mode-specific reward-key effects.
         // Instance configuration is consumed after mode setup in settings().
         let production = production::Plan::resolve(&resolved, node.family(), stratum_enabled)?;

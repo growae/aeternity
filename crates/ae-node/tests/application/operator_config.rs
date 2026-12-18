@@ -363,3 +363,180 @@ fn foreground_reload_retains_operator_file_selection_and_restart_recaptures_it()
 
 #[path = "operator_config/http.rs"]
 mod http;
+
+fn persistence_lab() -> Lab {
+    let lab = Lab::new("on_demand", true);
+    let mut config = lab.config();
+    config["system"]["offline_mode"] = json!(true);
+    config["mining"]["strictly_follow_top"] = json!(true);
+    assert!(config["chain"].get("persist").is_none());
+    lab.write("node.json", &config);
+    std::fs::write(lab.0.join("second.config"), "[].").unwrap();
+    lab
+}
+
+#[test]
+fn operator_persistence_default_and_application_user_environment_precedence() {
+    for (application, user, environment, expected) in [
+        (None, None, None, true),
+        (Some(false), None, None, false),
+        (Some(true), None, None, true),
+        (Some(false), Some(true), None, true),
+        (Some(true), Some(false), None, false),
+        (Some(true), Some(true), Some("false"), false),
+        (Some(false), Some(false), Some("true"), true),
+    ] {
+        let lab = persistence_lab();
+        let first = application.map_or_else(
+            || "[].".to_owned(),
+            |value| format!("[{{aecore,[{{persist,{value}}}]}}]."),
+        );
+        std::fs::write(lab.0.join("first.config"), first).unwrap();
+        if let Some(persist) = user {
+            let mut config = lab.config();
+            config["chain"]["persist"] = json!(persist);
+            lab.write("node.json", &config);
+        }
+        let mut env = BTreeMap::from([(OsString::from("HOME"), lab.0.as_os_str().into())]);
+        if let Some(value) = environment {
+            env.insert("AE__CHAIN__PERSIST".into(), OsString::from(value));
+        }
+        let args = arguments(&lab);
+        let executable = Path::new(env!("CARGO_BIN_EXE_ae-node"));
+        let captured = args.capture_operator(&lab.0, &env, executable).unwrap();
+        assert!(!captured.retained_only().contains(&("aecore", "persist")));
+        let prepared = args
+            .stage_with_operator(&lab.0, &env, executable, &captured)
+            .unwrap()
+            .open()
+            .unwrap();
+        assert_eq!(
+            prepared.storage().database().is_persistent(),
+            expected,
+            "application {application:?}, user {user:?}, environment {environment:?}"
+        );
+        assert_eq!(lab.0.join("chain").exists(), expected);
+    }
+}
+
+#[test]
+fn operator_persistence_checks_raw_booleans_before_applying_user_override() {
+    let lab = persistence_lab();
+    let args = arguments(&lab);
+    let executable = Path::new(env!("CARGO_BIN_EXE_ae-node"));
+    let env = BTreeMap::from([(OsString::from("HOME"), lab.0.as_os_str().into())]);
+    let mut config = lab.config();
+    for explicit in [false, true] {
+        if explicit {
+            config["chain"]["persist"] = json!(true);
+            lab.write("node.json", &config);
+        }
+        for term in [
+            "invalid",
+            "0",
+            r#""false""#,
+            r#"<<"true">>"#,
+            r#"{'$value',"$env(use_disk)"}"#,
+        ] {
+            std::fs::write(
+                lab.0.join("first.config"),
+                format!("[{{aecore,[{{use_disk,false}},{{persist,{term}}}]}}]."),
+            )
+            .unwrap();
+            let error = args
+                .clone()
+                .stage(&lab.0, &env, executable)
+                .err()
+                .expect("nonboolean raw persist value");
+            assert_eq!(error.phase, "storage configuration", "{term}: {error:?}");
+            assert!(error.detail().contains("aecore.persist"));
+            assert!(!lab.0.join("chain").exists());
+        }
+    }
+}
+
+#[test]
+fn operator_persistence_survives_reload_and_restart_recaptures_the_application_file() {
+    use super::reload::{control, ready};
+
+    let lab = persistence_lab();
+    let file = lab.0.join("first.config");
+    std::fs::write(&file, "[{aecore,[{persist,false}]}].").unwrap();
+    let directory = super::admin::socket::Directory::new();
+    let path = directory.path();
+    let mut cmd = lab.command();
+    cmd.args(["-config", "first", "--control-socket"])
+        .arg(&path);
+    let mut process = Process::spawn(&lab, cmd, "persistence");
+    let first = ready(&process);
+    assert!(!lab.0.join("chain").exists());
+
+    std::fs::write(&file, "[{aecore,[{persist,true}]}].").unwrap();
+    assert_eq!(control(&path, "reload")["result"], "applied");
+    assert_eq!(ready(&process)["genesis"], first["genesis"]);
+    assert!(!lab.0.join("chain").exists());
+
+    let original = lab.config();
+    let mut changed = original.clone();
+    changed["chain"]["persist"] = json!(true);
+    lab.write("node.json", &changed);
+    let before = control(&path, "ping");
+    assert_eq!(control(&path, "reload")["result"], "rejected");
+    assert_eq!(control(&path, "ping"), before);
+    assert!(!lab.0.join("chain").exists());
+
+    lab.write("node.json", &original);
+    assert_eq!(control(&path, "restart")["ok"], true);
+    assert_eq!(ready(&process)["genesis"], first["genesis"]);
+    assert!(lab.0.join("chain").exists());
+    assert_eq!(control(&path, "stop")["ok"], true);
+    assert_eq!(process.event("stopped")["joined"], true);
+    process.wait(true);
+}
+
+#[test]
+fn operator_persistence_embedding_reads_raw_boolean_without_setup_expansion() {
+    use ae_node::{
+        application::{Options, Plan},
+        configuration::{
+            Configuration,
+            execution::Specification,
+            resolution::{Context, Directories},
+        },
+    };
+    let lab = persistence_lab();
+    let config = Configuration::from_value(lab.config()).unwrap();
+    let mut context = Context::new(Directories {
+        home: lab.0.to_str().unwrap().into(),
+        data: lab.0.join("resources").to_str().unwrap().into(),
+        log: lab.0.join("logs").to_str().unwrap().into(),
+    })
+    .unwrap();
+    let profile = Specification::from_value(&profile::default_value()).unwrap();
+    let options = Options::new(
+        lab.0.clone(),
+        lab.0.join("chain"),
+        ae_node::http::DryRunConfig::new(
+            PathBuf::from(env!("CARGO_BIN_EXE_ae-dry-run-worker")),
+            lab.0.join("dry-run"),
+        ),
+    );
+    let mut stage = |value| {
+        context
+            .set("aecore".into(), "persist".into(), value)
+            .unwrap();
+        Plan::load(
+            &config,
+            std::sync::Arc::new(context.clone()),
+            &profile,
+            options.clone(),
+        )
+    };
+    assert_eq!(
+        stage(json!("false")).err().unwrap().phase,
+        "storage configuration"
+    );
+    let prepared = stage(json!(false)).unwrap().open().unwrap();
+    assert!(!prepared.storage().database().is_persistent());
+    assert!(!lab.0.join("chain").exists());
+}

@@ -9,6 +9,7 @@ pub(super) fn start_admin(
     running: &application::Running,
 ) -> ae_node::admin::Server {
     listener
+        .with_mode_changes()
         .with_logging(launch.logging.get().cloned())
         .start_with_plugins(
             running.handle(),

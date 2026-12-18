@@ -130,10 +130,13 @@ async fn initialized(active: &Active) {
 
 #[tokio::test]
 async fn release_restart_and_stop_log_each_joined_development_application_once() {
-    let (fixture, launch, _) = setup();
+    let (_fixture, launch, _) = setup();
     let mut logger = None;
     let mut owner = control::Owner::new();
-    let path = fixture.0.join("control");
+    // The runtime fixture can be below a long TMPDIR. Keep the socket
+    // in the same short private directory used by other release tests.
+    let socket_dir = admin_socket::Directory::new();
+    let path = socket_dir.path();
     let server = control::Server::bind(&path, owner.handle()).unwrap();
     let progress = Progress::default();
     let mut notification = None;

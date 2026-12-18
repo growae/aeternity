@@ -6,11 +6,41 @@ use std::path::Path;
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
     net::{UnixListener, UnixStream},
-    sync::watch,
+    sync::{mpsc, watch},
     task::{JoinHandle, JoinSet},
 };
 
+// The owner joins the outgoing admin listener during a switch. Transfer
+// this one response socket to the owner so the listener can finish first.
+pub struct ModeChange {
+    pub target: crate::configuration::resolution::ApplicationMode,
+    pub timeout: Duration,
+    socket: UnixStream,
+}
+impl ModeChange {
+    pub async fn respond(mut self, success: bool) {
+        let response = if success {
+            Response::ok(String::new())
+        } else {
+            Response::error("Application mode change failed")
+        };
+        write_response(&mut self.socket, response).await;
+    }
+    pub async fn timed_out(mut self) {
+        write_response(
+            &mut self.socket,
+            Response::error("Mode change wait timed out. Check mode status before retrying."),
+        )
+        .await;
+    }
+}
+#[derive(Clone)]
+struct Services {
+    logging: Option<crate::operational_log::Handle>,
+    changes: Option<mpsc::Sender<ModeChange>>,
+}
 pub struct Listener {
+    mode_changes: bool,
     listener: UnixListener,
     path: SocketPath,
     cpu: blocking::Pool,
@@ -28,11 +58,17 @@ impl Listener {
             path,
             cpu,
             logging: None,
+            mode_changes: false,
         })
     }
     /// Bind the application-owned logger without transferring its shutdown owner.
     pub fn with_logging(mut self, logging: Option<crate::operational_log::Handle>) -> Self {
         self.logging = logging;
+        self
+    }
+    /// Only enable when the process owner polls Server::next_mode_change.
+    pub fn with_mode_changes(mut self) -> Self {
+        self.mode_changes = true;
         self
     }
     pub fn path(&self) -> &Path {
@@ -63,9 +99,15 @@ impl Listener {
         plugins: Option<crate::plugins::Handle>,
     ) -> Server {
         let (stop, stopped) = watch::channel(false);
+        let (tx, changes) = mpsc::channel(1);
+        let services = Services {
+            logging: self.logging.clone(),
+            changes: self.mode_changes.then_some(tx),
+        };
         Server {
+            changes,
             stop,
-            task: tokio::spawn(self.run(parent, configuration, plugins, stopped)),
+            task: tokio::spawn(self.run(parent, configuration, plugins, services, stopped)),
         }
     }
     async fn run(
@@ -73,6 +115,7 @@ impl Listener {
         parent: runtime::Handle,
         configuration: Option<crate::configuration::updates::Client>,
         plugins: Option<crate::plugins::Handle>,
+        services: Services,
         mut stopped: watch::Receiver<bool>,
     ) -> io::Result<()> {
         let mut clients = JoinSet::new();
@@ -90,7 +133,7 @@ impl Listener {
                     if !peer_uid(&socket).is_ok_and(|uid| uid == rustix::process::geteuid().as_raw()) {
                         continue;
                     }
-                    clients.spawn(serve(socket, parent.clone(), configuration.clone(), plugins.clone(), self.logging.clone(), stopped.clone(), self.cpu.clone()));
+                    clients.spawn(serve(socket, parent.clone(), configuration.clone(), plugins.clone(), services.clone(), stopped.clone(), self.cpu.clone()));
                 }
             }
         };
@@ -110,18 +153,26 @@ impl Listener {
     }
 }
 pub struct Server {
+    changes: mpsc::Receiver<ModeChange>,
     stop: watch::Sender<bool>,
     task: JoinHandle<io::Result<()>>,
 }
 impl Server {
+    pub async fn next_mode_change(&mut self) -> Option<ModeChange> {
+        self.changes.recv().await
+    }
     pub fn stop_accepting(&self) {
         self.stop.send_replace(true);
     }
     pub fn is_finished(&self) -> bool {
         self.task.is_finished()
     }
-    pub async fn join(self) -> io::Result<()> {
+    pub async fn join(mut self) -> io::Result<()> {
         self.stop_accepting();
+        self.changes.close();
+        while let Some(change) = self.changes.recv().await {
+            change.respond(false).await;
+        }
         self.task.await.map_err(io::Error::other)?
     }
 }
@@ -156,7 +207,7 @@ async fn serve(
     parent: runtime::Handle,
     configuration: Option<crate::configuration::updates::Client>,
     plugins: Option<crate::plugins::Handle>,
-    logging: Option<crate::operational_log::Handle>,
+    services: Services,
     mut stopped: watch::Receiver<bool>,
     cpu: blocking::Pool,
 ) {
@@ -174,6 +225,7 @@ async fn serve(
     };
     // The reservation covers JSON, API/RLP/state decoding, storage-record
     // preflight and retained output. Client capacity also retains raw frames.
+    let Services { logging, changes } = services;
     let job = cpu
         .reserve((64 << 20) + bytes.len() * 24)
         .and_then(|reservation| {
@@ -190,7 +242,10 @@ async fn serve(
                     "Configuration cache unavailable"
                 } else if matches!(request.operation, Operation::Peer(_)) {
                     "Peer network unavailable"
-                } else if matches!(request.operation, Operation::ModeStatus(_)) {
+                } else if matches!(
+                    request.operation,
+                    Operation::ModeStatus(_) | Operation::Switch(_)
+                ) {
                     "Application mode unavailable"
                 } else if matches!(request.operation, Operation::Status) {
                     "Status not available {error,unavailable}"
@@ -230,6 +285,9 @@ async fn serve(
                 }
                 if *stopped.borrow() || !parent.status().ready || cancel.cancelled() {
                     return Err(Response::error(unavailable));
+                }
+                if let Operation::Switch(target) = request.operation {
+                    return Ok((Pending::Switch(target), request.timeout, mutates, outcome));
                 }
                 if let Operation::ModeStatus(expected) = request.operation {
                     // Cached settings can change independently of a live generation.
@@ -390,6 +448,21 @@ async fn serve(
             return;
         }
     };
+    if let Pending::Switch(target) = pending {
+        let change = ModeChange {
+            target,
+            timeout,
+            socket,
+        };
+        if let Some(changes) = changes {
+            if let Err(error) = changes.try_send(change) {
+                error.into_inner().respond(false).await;
+            }
+        } else {
+            change.respond(false).await;
+        }
+        return;
+    }
     let maximum = if matches!(pending, Pending::Whitelist(_)) {
         whitelist::MAX_RESPONSE_BYTES
     } else {

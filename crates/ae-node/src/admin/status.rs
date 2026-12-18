@@ -13,17 +13,38 @@ pub(super) fn mode(
     expected: crate::configuration::resolution::ApplicationMode,
 ) -> io::Result<Request> {
     if arguments.len() > 4 || arguments.iter().map(String::len).sum::<usize>() > 64 {
-        return Err(invalid("invalid mode status command"));
+        return Err(invalid("invalid mode command"));
     }
-    let options = match &arguments[1..] {
-        [cmd, options @ ..] if cmd == "status" => options,
-        [options @ .., cmd] if cmd == "status" => options,
-        _ => return Err(invalid("expected mode status")),
+    let (cmd, options) = match &arguments[1..] {
+        [cmd, options @ ..] if matches!(cmd.as_str(), "status" | "on" | "off") => (cmd, options),
+        [options @ .., cmd] => (cmd, options),
+        _ => return Err(invalid("expected mode on, off or status")),
     };
-    timeout_argument(options, "10000")?;
+    let millis = timeout_argument(options, "10000")?;
+    let (operation, timeout) = if cmd == "status" {
+        (Operation::ModeStatus(expected), Duration::from_secs(10))
+    } else {
+        let target = match cmd.as_str() {
+            "on" => expected,
+            "off" => crate::configuration::resolution::ApplicationMode::Normal,
+            _ => return Err(invalid("expected mode on, off or status")),
+        };
+        let timeout = Duration::from_millis(
+            millis
+                .parse()
+                .map_err(|_| invalid("invalid mode timeout"))?,
+        );
+        if std::time::Instant::now()
+            .checked_add(timeout + Duration::from_secs(10))
+            .is_none()
+        {
+            return Err(invalid("invalid mode timeout"));
+        }
+        (Operation::Switch(target), timeout)
+    };
     Ok(Request {
-        operation: Operation::ModeStatus(expected),
-        timeout: Duration::from_secs(10),
+        operation,
+        timeout,
         arguments,
     })
 }

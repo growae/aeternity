@@ -23,6 +23,7 @@ pub(super) fn decode(operation: Operation) -> Result<Decoded, Response> {
         | Operation::Peer(_)
         | Operation::Configuration(_)
         | Operation::ModeStatus(_)
+        | Operation::Switch(_)
         | Operation::Status
         | Operation::Forks(_)
         | Operation::Whitelist(_)

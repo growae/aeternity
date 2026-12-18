@@ -19,6 +19,12 @@ impl Active {
             runtime_joined: false,
         }
     }
+    pub async fn next_mode_change(&mut self) -> Option<admin::ModeChange> {
+        match self.admin.as_mut() {
+            Some(server) => server.next_mode_change().await,
+            None => std::future::pending().await,
+        }
+    }
     pub fn accepted(&mut self, launch: &Launch) {
         let development = self.running.as_ref().unwrap().handle().mode()
             == ae_node::configuration::resolution::ApplicationMode::Development;
@@ -37,6 +43,10 @@ impl Active {
             );
         }
     }
+}
+enum Input<'a> {
+    Files(&'a ae_node::configuration::application_input::Snapshot),
+    Mode(ae_node::configuration::resolution::ApplicationMode),
 }
 pub(super) struct Transition<'a, F> {
     pub launch: &'a Launch,
@@ -210,11 +220,60 @@ impl<F: Future<Output = ()>> Transition<'_, F> {
         previous: &mut application::Plan,
         operator: &ae_node::configuration::application_input::Snapshot,
     ) -> Result<bool> {
-        let operator = operator.clone();
-        let arguments = self.launch.arguments.clone();
-        let cwd = self.launch.cwd.clone();
-        let environment = self.launch.environment.clone();
-        let executable = self.launch.executable.clone();
+        self.replace(active, previous, Input::Files(operator)).await
+    }
+    pub async fn switch(
+        &mut self,
+        active: &mut Active,
+        previous: &mut application::Plan,
+        request: admin::ModeChange,
+    ) -> Result<bool> {
+        let target = request.target;
+        if !self.owner.begin_mode_change() {
+            request.respond(false).await;
+            return Ok(!self.owner.is_stopping());
+        }
+        if active.running.as_ref().unwrap().handle().mode() == target {
+            self.owner.finish_reload(control::ReloadResult::Applied);
+            if request.timeout.is_zero() {
+                request.timed_out().await;
+            } else {
+                request.respond(true).await;
+            }
+            return Ok(!self.owner.is_stopping());
+        }
+        // app_ctrl selects first, then waits. Even a zero wait or a client
+        // disconnect must leave the owner responsible for joined recovery.
+        let result = {
+            let change = self.replace(active, previous, Input::Mode(target));
+            tokio::pin!(change);
+            if request.timeout.is_zero() {
+                request.timed_out().await;
+                return change.await;
+            }
+            match tokio::time::timeout(request.timeout, &mut change).await {
+                Ok(result) => result,
+                Err(_) => {
+                    request.timed_out().await;
+                    return change.await;
+                }
+            }
+        };
+        let applied = matches!(result, Ok(true))
+            && active
+                .running
+                .as_ref()
+                .is_some_and(|running| running.handle().mode() == target);
+        request.respond(applied).await;
+        result
+    }
+    async fn replace(
+        &mut self,
+        active: &mut Active,
+        previous: &mut application::Plan,
+        input: Input<'_>,
+    ) -> Result<bool> {
+        let mode_change = matches!(&input, Input::Mode(_));
         let running = active.running.as_ref().unwrap();
         let storage = running.storage().clone();
         let mut configuration = match storage.configuration().begin_transition() {
@@ -225,16 +284,32 @@ impl<F: Future<Output = ()>> Transition<'_, F> {
             }
             Err(error) => return Err(error.into()),
         };
-        let staged = self
-            .work(
-                tokio::task::spawn_blocking(move || {
-                    arguments.stage_with_operator(&cwd, &environment, &executable, &operator)
-                }),
-                Some(running.handle()),
-            )
-            .await?;
-        let Some(staged) = staged else {
-            return Ok(false);
+        let staged = match input {
+            Input::Mode(target) => previous.clone().with_application_mode(target),
+            Input::Files(operator) => {
+                let operator = operator.clone();
+                let arguments = self.launch.arguments.clone();
+                let cwd = self.launch.cwd.clone();
+                let environment = self.launch.environment.clone();
+                let executable = self.launch.executable.clone();
+                let staged = self
+                    .work(
+                        tokio::task::spawn_blocking(move || {
+                            arguments.stage_with_operator(
+                                &cwd,
+                                &environment,
+                                &executable,
+                                &operator,
+                            )
+                        }),
+                        Some(running.handle()),
+                    )
+                    .await?;
+                let Some(staged) = staged else {
+                    return Ok(false);
+                };
+                staged
+            }
         };
         let candidate = match staged {
             Ok(candidate) => candidate,
@@ -291,7 +366,10 @@ impl<F: Future<Output = ()>> Transition<'_, F> {
             tokio::select! { biased;
                 _=self.shutdown.as_mut()=>{self.owner.quiesce(false);return Ok(false);},
                 _=self.owner.receive_stop()=>return Ok(false),
-                result=running.apply_reload(previous, &candidate, &mut configuration)=>result?,
+                result=async {
+                    if mode_change { running.settle_mode(&configuration).await }
+                    else { running.apply_reload(previous, &candidate, &mut configuration).await }
+                }=>result?,
             }
             self.announce(readiness).await
         }
@@ -303,7 +381,7 @@ impl<F: Future<Output = ()>> Transition<'_, F> {
                 // Candidate readiness alone cannot stop/start the application.
                 // The outgoing logger policy owns the stop event at commit.
                 active.accepted(self.launch);
-                if let Some(log) = self.launch.logging.get() {
+                if !mode_change && let Some(log) = self.launch.logging.get() {
                     log.configure(log_settings)?;
                 }
                 logging::activated(
@@ -330,7 +408,12 @@ impl<F: Future<Output = ()>> Transition<'_, F> {
                     return Ok(false);
                 }
                 self.owner.reloading(true);
-                configuration.prepare_rollback()?;
+                // A failed mode activation never installed new inputs.
+                // Rebinding retires its publication permit without issuing
+                // a spurious cache revision or policy notification.
+                if !mode_change {
+                    configuration.prepare_rollback()?;
+                }
                 let original = previous.clone().bind_reload(&storage, &configuration)?;
                 let Some(readiness) = self.activate(original, active).await? else {
                     return Ok(false);
@@ -338,7 +421,11 @@ impl<F: Future<Output = ()>> Transition<'_, F> {
                 tokio::select! { biased;
                     _=self.shutdown.as_mut()=>{self.owner.quiesce(false);return Ok(false);},
                     _=self.owner.receive_stop()=>return Ok(false),
-                    result=active.running.as_ref().unwrap().recover_reload(&mut configuration)=>result?,
+                    result=async {
+                        let running = active.running.as_ref().unwrap();
+                        if mode_change { running.settle_mode(&configuration).await }
+                        else { running.recover_reload(&mut configuration).await }
+                    }=>result?,
                 }
                 if !self.announce(readiness).await? {
                     return Ok(false);

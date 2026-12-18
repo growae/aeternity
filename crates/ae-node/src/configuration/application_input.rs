@@ -158,6 +158,7 @@ impl Snapshot {
                     ) | (
                         "aecore",
                         "config"
+                            | "persist"
                             | "sync_port"
                             | "ext_sync_port"
                             | "sync_listen_address"
