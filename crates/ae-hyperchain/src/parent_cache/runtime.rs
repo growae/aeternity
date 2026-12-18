@@ -137,6 +137,7 @@ enum Task {
     Event {
         event: Event,
         reply: Option<ReplySender>,
+        reset_branch: bool,
     },
     Barrier(SyncSender<()>),
 }
@@ -236,11 +237,16 @@ impl Client {
         self.submit(Task::Event {
             event,
             reply: Some(reply),
+            reset_branch: false,
         })?;
         Ok(Call { receiver })
     }
     pub fn cast(&self, event: Event) -> Result<(), Error> {
-        self.submit(Task::Event { event, reply: None })
+        self.submit(Task::Event {
+            event,
+            reply: None,
+            reset_branch: false,
+        })
     }
     pub fn post_block(&self, block: ParentBlock) -> Result<(), Error> {
         self.cast(Event::PostBlock(block))
@@ -357,6 +363,11 @@ impl Client {
 pub struct PostSink(Client);
 impl connector::Sink for PostSink {
     fn post(&mut self, block: &ParentBlock) -> Result<(), connector::SinkError> {
+        self.deliver(block, false)
+    }
+}
+impl PostSink {
+    fn deliver(&self, block: &ParentBlock, reset_branch: bool) -> Result<(), connector::SinkError> {
         // gen_server:cast to an absent cache is accepted and discarded.
         if !self.0.control.alive.load(Ordering::Acquire)
             || self.0.control.stop.load(Ordering::Acquire)
@@ -374,7 +385,11 @@ impl connector::Sink for PostSink {
         )
         .map_err(|_| connector::SinkError::ResourceLimit)?;
         self.0
-            .post_block(block.clone())
+            .submit(Task::Event {
+                event: Event::PostBlock(block.clone()),
+                reply: None,
+                reset_branch,
+            })
             .or_else(|e| if e == Error::Closed { Ok(()) } else { Err(e) })
             .map_err(|e| match e {
                 Error::Full => connector::SinkError::Full,
@@ -763,6 +778,7 @@ fn run<T: Targets>(
             startup = false;
             Task::Event {
                 event: Event::Initialize,
+                reset_branch: false,
                 reply: None,
             }
         } else {
@@ -781,6 +797,7 @@ fn run<T: Targets>(
                 timers.remove(0);
                 Task::Event {
                     event: Event::Initialize,
+                    reset_branch: false,
                     reply: None,
                 }
             } else if let Some(item) = pending.take() {
@@ -798,7 +815,12 @@ fn run<T: Targets>(
                 continue;
             }
         };
-        let Task::Event { event, reply } = task else {
+        let Task::Event {
+            event,
+            reply,
+            reset_branch,
+        } = task
+        else {
             if let Task::Barrier(s) = task {
                 let _ = s.try_send(());
             }
@@ -806,6 +828,13 @@ fn run<T: Targets>(
         };
         let current = {
             let mut s = control.state.lock().expect("cache state");
+            if reset_branch {
+                // This mailbox item follows every old connector post. Drop
+                // both indices and the old finality watermark before staging
+                // the new tip. A failed post must not revive old entropy.
+                let fresh = Cache::new(s.cache.config().clone(), s.cache.child_top().clone());
+                s.cache = Arc::new(fresh);
+            }
             s.processed_events = s.processed_events.saturating_add(1);
             if matches!(event, Event::Get(_)) {
                 s.lookup_calls = s.lookup_calls.saturating_add(1);

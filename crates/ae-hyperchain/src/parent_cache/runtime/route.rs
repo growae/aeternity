@@ -24,4 +24,25 @@ impl connector::Sink for Route {
             None => Ok(()),
         }
     }
+    fn post_top(
+        &mut self,
+        previous: Option<&ParentBlock>,
+        block: &ParentBlock,
+    ) -> Result<(), connector::SinkError> {
+        let Some(client) = self.current() else {
+            return Ok(());
+        };
+        // A sparse height cache cannot prove ancestry across a skipped
+        // poll. Revalidate on demand unless the new tip is the same key or
+        // a direct extension. Query replies never take this path.
+        let reset_branch = previous.is_some_and(|old| {
+            if block.height == old.height {
+                block.hash != old.hash
+            } else {
+                block.height != old.height.add(&1.into())
+                    || block.previous_hash.as_ref() != Some(&old.hash)
+            }
+        });
+        PostSink(client).deliver(block, reset_branch)
+    }
 }

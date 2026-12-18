@@ -27,6 +27,15 @@ pub enum SinkError {
 // not duplicate a post that the sink already accepted.
 pub trait Sink: Send + 'static {
     fn post(&mut self, block: &ParentBlock) -> Result<(), SinkError>;
+    // A selected tip carries continuity information that an ordinary
+    // height/hash request cannot supply. Native trace sinks just post it.
+    fn post_top(
+        &mut self,
+        _previous: Option<&ParentBlock>,
+        block: &ParentBlock,
+    ) -> Result<(), SinkError> {
+        self.post(block)
+    }
 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Error {
@@ -414,14 +423,14 @@ fn run(
             let _ = sender.try_send(());
             continue;
         }
-        let completed = loop {
+        let (completed, previous_top) = loop {
             let state = control
                 .state
                 .lock()
                 .expect("parent connector state")
                 .clone();
             match execute(&mut pool, &job, &state, config) {
-                Ok(done) => break done,
+                Ok(done) => break (done, state.top),
                 Err(e) => {
                     if !wait_retry(&control, e) {
                         break 'service;
@@ -434,7 +443,11 @@ fn run(
                 if control.stop.load(Ordering::Acquire) {
                     break 'service;
                 }
-                match sink.post(block) {
+                let delivered = match &job {
+                    Job::CheckTop { .. } => sink.post_top(previous_top.as_ref(), block),
+                    _ => sink.post(block),
+                };
+                match delivered {
                     Ok(()) => break,
                     Err(SinkError::Full) => {
                         status(&control, Health::Backpressure);

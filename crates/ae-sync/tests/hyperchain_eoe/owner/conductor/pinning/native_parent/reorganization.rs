@@ -192,6 +192,20 @@ pub(super) fn after_finalization(
     let mut owner = start_live(&node, endpoint);
     finalization::poll_top(owner.live());
     check_parent(owner.live(), &confirmed["entropy"]);
+    // Direct connector fetches do not populate the live cache. Pin the
+    // same client across the fork and read its previously eligible key.
+    let cache = owner.live().parent();
+    let cached_eleven = |expected: &Value| {
+        let got = cache.get_block(11.into(), 1000.into()).unwrap().unwrap();
+        let raw = hex::decode(expected["11"]["hash"].as_str().unwrap()).unwrap();
+        assert_eq!(
+            got.hash,
+            api::encode(ApiType::KeyBlockHash, &raw).as_bytes()
+        );
+    };
+    if scenario == Scenario::ReplacementEntropy {
+        cached_eleven(&confirmed["entropy"]);
+    }
     verify_pins(owner.live(), [8, -1], control.deadline);
     let fork = control.command("reorg-finalized", None);
     assert_eq!(fork["before"], confirmed["snapshot"]);
@@ -204,6 +218,11 @@ pub(super) fn after_finalization(
         confirmed["entropy"]["11"]["hash"]
     );
     finalization::poll_top(owner.live());
+    if scenario == Scenario::ReplacementEntropy {
+        assert!(cache.same_runtime(&owner.live().parent()));
+        cached_eleven(&fork["entropy"]);
+    }
+    drop(cache);
     check_parent(owner.live(), &fork["entropy"]);
     verify_pins(owner.live(), [-1, -1], control.deadline);
     assert_eq!(observation(&node, "third-reopen"), before);

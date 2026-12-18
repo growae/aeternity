@@ -714,3 +714,134 @@ fn failure_retention_admission_and_shutdown_stay_bounded() {
     ));
     pair.parent.shutdown().unwrap();
 }
+
+#[test]
+fn routed_tip_refreshes_cached_entropy_after_fork_without_restarting() {
+    // The hundreds digit identifies the branch. A height query snapshots
+    // its reply before the gate so it can overlap a change of parent tip.
+    struct Branch {
+        tip: AtomicU64,
+        unavailable: AtomicBool,
+        reads: AtomicU64,
+        gate: AtomicBool,
+        entered: AtomicBool,
+    }
+    impl Backend for Branch {
+        fn fetch(
+            &self,
+            _: usize,
+            query: &Query,
+            _: &[u8; 16],
+            ctx: &Context,
+        ) -> Result<Remote, BackendError> {
+            let tip = self.tip.load(Ordering::SeqCst);
+            let Query::Height(height) = query else {
+                assert_eq!(query, &Query::Top);
+                return Ok(Remote::Block(parent(tip % 100, tip)));
+            };
+            let height: u64 = height.try_into().unwrap();
+            if height == 11 {
+                let missing = self.unavailable.load(Ordering::SeqCst);
+                self.reads.fetch_add(1, Ordering::SeqCst);
+                if missing {
+                    return Ok(Remote::NotFound);
+                }
+                if self.gate.load(Ordering::SeqCst) {
+                    self.entered.store(true, Ordering::SeqCst);
+                    while self.gate.load(Ordering::SeqCst) && !ctx.cancelled() {
+                        thread::sleep(Duration::from_millis(1));
+                    }
+                }
+            }
+            Ok(Remote::Block(parent(height, tip / 100 * 100 + height)))
+        }
+    }
+    let backend = Arc::new(Branch {
+        tip: AtomicU64::new(12),
+        unavailable: AtomicBool::new(false),
+        reads: AtomicU64::new(0),
+        gate: AtomicBool::new(false),
+        entered: AtomicBool::new(false),
+    });
+    let seed = initial();
+    let mut cfg = seed.config().clone();
+    cfg.retry_interval = 0.into();
+    let mailbox = Mailbox::new(
+        Cache::new(cfg, seed.child_top().clone()),
+        Default::default(),
+    )
+    .unwrap();
+    let c = mailbox.client();
+    let route = runtime::Route::new(c.clone());
+    let connector =
+        connector::Runtime::spawn(backend.clone(), 1, [0; 16], route.clone(), parent_config())
+            .unwrap();
+    let pc = connector.client();
+    let cache = mailbox
+        .spawn(
+            Source::new(Kind::Normal),
+            ConnectorLink::new(pc.clone()),
+            otp_order::profile(&DATA["profile"]),
+        )
+        .unwrap();
+    ready(&c);
+    let drain = || {
+        pc.barrier(Duration::from_secs(3)).unwrap();
+        c.barrier(Duration::from_secs(3)).unwrap();
+    };
+    let poll = |tip| {
+        backend.tip.store(tip, Ordering::SeqCst);
+        pc.check_top().unwrap();
+        drain();
+    };
+    let read = || c.get_block(11.into(), 1000.into()).unwrap().unwrap();
+    poll(12);
+    poll(13);
+    assert_eq!(read(), parent(11, 11));
+    // The old response is already in flight when the competing tip wins.
+    backend.gate.store(true, Ordering::SeqCst);
+    pc.request(Query::Height(11.into())).unwrap();
+    wait(|| backend.entered.load(Ordering::SeqCst));
+    backend.unavailable.store(true, Ordering::SeqCst);
+    backend.tip.store(114, Ordering::SeqCst);
+    pc.check_top().unwrap();
+    backend.gate.store(false, Ordering::SeqCst);
+    drain();
+    assert!(
+        !c.snapshot()
+            .cache
+            .hash_index()
+            .contains_key(&parent(11, 11).hash)
+    );
+    let calls = backend.reads.load(Ordering::SeqCst);
+    assert_eq!(c.get_once(11.into()).unwrap(), Err(LookupError::NotInCache));
+    wait(|| backend.reads.load(Ordering::SeqCst) > calls);
+    drain();
+    assert!(!has(&c, 11));
+    backend.unavailable.store(false, Ordering::SeqCst);
+    assert_eq!(read(), parent(11, 111));
+    let calls = backend.reads.load(Ordering::SeqCst);
+    poll(114);
+    poll(115);
+    assert_eq!(read(), parent(11, 111));
+    assert_eq!(backend.reads.load(Ordering::SeqCst), calls);
+
+    // An ordinary skipped poll rechecks lazily. The new branch can also
+    // replace a tip at the same height or retract its finality watermark.
+    poll(117);
+    assert_eq!(read(), parent(11, 111));
+    assert!(backend.reads.load(Ordering::SeqCst) > calls);
+    poll(217);
+    assert_eq!(read(), parent(11, 211));
+    poll(212);
+    assert_eq!(c.get_once(11.into()).unwrap(), Err(LookupError::NotInCache));
+    wait(|| has(&c, 11));
+    assert_eq!(c.get_once(11.into()).unwrap(), Err(LookupError::NotFinal));
+    poll(213);
+    assert_eq!(read(), parent(11, 211));
+    assert!(route.current().unwrap().same_runtime(&c));
+    assert_eq!(c.snapshot().cache.child_top(), seed.child_top());
+    assert!(c.take_failure().is_none());
+    assert!(cache.shutdown().unwrap().reason.is_none());
+    connector.shutdown().unwrap();
+}
