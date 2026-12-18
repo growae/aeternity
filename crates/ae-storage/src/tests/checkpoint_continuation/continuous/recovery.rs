@@ -42,6 +42,11 @@ pub(super) fn check_accounts(view: &repo::View<Snapshot<'_>>, rows: &[J]) {
             assert_eq!((changes, touched.len()), (575, 39));
             assert_eq!(accounts.len(), 1921);
         }
+        if i == 402 {
+            assert_eq!(Some(parent), view.canonical_key(7106).unwrap());
+            assert_eq!((changes, touched.len()), (1196, 39));
+            assert_eq!(accounts.len(), 1921);
+        }
         let id = hash(&row["hash"]);
         let header = view.require_header(id).unwrap();
         assert_eq!(header.common().previous_hash, parent.0);
@@ -63,7 +68,7 @@ pub(super) fn check_accounts(view: &repo::View<Snapshot<'_>>, rows: &[J]) {
         );
         parent = id;
     }
-    assert_eq!((rows.len(), changes, touched.len()), (402, 1196, 39));
+    assert_eq!((rows.len(), changes, touched.len()), (597, 1965, 39));
     assert_eq!(accounts.len(), 1921);
     check_creation(view, &rows[56], &rows[57]);
     assert_eq!(view.status().tip, Some(parent));
@@ -142,15 +147,17 @@ pub(super) fn rollback_and_reapply(
     identity: Identity,
     rows: &[J],
 ) {
-    // Cross contract creation and stop within five dense spend generations.
+    // Cross contract creation and stop within seven dense spend generations.
     // Key and micro hash targets scan the entire target height. Height
     // targets keep those micros on disk but detach them from the chain.
     for (key_index, height, micro_index, micro_discard, height_discard, key_discard, retained) in [
-        (6, 7019, 7, 20183, 18526, 20532, 7),
-        (127, 7077, 135, 14168, 13957, 16960, 9),
-        (159, 7096, 162, 12906, 11444, 13953, 39),
-        (203, 7101, 209, 9350, 7816, 11444, 38),
-        (242, 7102, 247, 6071, 0, 7816, 155),
+        (6, 7019, 7, 31283, 29626, 31632, 7),
+        (127, 7077, 135, 25268, 25057, 28060, 9),
+        (159, 7096, 162, 24006, 22544, 25053, 39),
+        (203, 7101, 209, 20450, 18916, 22544, 38),
+        (242, 7102, 247, 17171, 11100, 18916, 155),
+        (401, 7106, 408, 8657, 2452, 11100, 154),
+        (556, 7107, 558, 1754, 0, 2452, 39),
     ] {
         let key = hash(&rows[key_index]["hash"]);
         let micro = hash(&rows[micro_index]["hash"]);
@@ -299,7 +306,7 @@ fn round_trip(
         for row in keep {
             check_stored(&view, row, &block(row));
         }
-        for h in key["height"].as_u64().unwrap() + 1..=7106 {
+        for h in key["height"].as_u64().unwrap() + 1..=7108 {
             assert_eq!(view.canonical_key(h).unwrap(), None);
         }
         // The original height rollback leaves location rows pointing at
