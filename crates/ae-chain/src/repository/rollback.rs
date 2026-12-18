@@ -14,6 +14,9 @@ pub enum Target {
 pub struct Limits {
     pub blocks: usize,
     pub ancestry: usize,
+    // Count occurrences in the indexed range before filtering, plus
+    // same-height micros detached by a height rollback. Shared references
+    // and chain-end lookups have separate scan bounds.
     pub transactions: usize,
     pub reference_scan: usize,
     pub commit_bytes: usize,
@@ -143,6 +146,7 @@ pub fn prepare<S: Read>(view: &View<S>, target: Target, limits: Limits) -> Resul
         return Err(Error::Corrupt("rollback target state").into());
     }
     record.roots.load(view.source.clone())?;
+    let mut remaining_transactions = limits.transactions;
     let mut detached = vec![];
     let mut cursor = old;
     let mut seen = BTreeSet::new();
@@ -156,6 +160,16 @@ pub fn prepare<S: Read>(view: &View<S>, target: Target, limits: Limits) -> Resul
         let b = view.require_block(cursor)?;
         if cursor == view.identity.genesis || b.header().common().height < height {
             return Err(Failure::NotCanonical);
+        }
+        // A height rollback starts its indexed scan at height + 1. Its
+        // detached micros at height are kept but lose canonical locations.
+        if by_height
+            && let Block::Micro(m) = &b
+            && m.header.common.height == height
+        {
+            remaining_transactions = remaining_transactions
+                .checked_sub(m.transactions.len())
+                .ok_or(Error::ResourceLimit)?;
         }
         detached.push(cursor);
         cursor = previous(&b);
@@ -215,7 +229,7 @@ pub fn prepare<S: Read>(view: &View<S>, target: Target, limits: Limits) -> Resul
             first,
             top_height.saturating_add(1000),
             limits.blocks,
-            limits.transactions,
+            remaining_transactions,
         )?
         .into_iter()
         .filter(|(h, _)| !kept_generation.contains(h))

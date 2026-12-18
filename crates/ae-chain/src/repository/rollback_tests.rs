@@ -95,6 +95,40 @@ fn set(v: &J) -> BTreeSet<Hash256> {
     v.as_array().unwrap().iter().map(h).collect()
 }
 #[test]
+fn height_budget_includes_detached_retained_micros() {
+    // Height 2 keeps two detached micros and scans two more (one
+    // noncanonical). Height 3 keeps one and scans no later transactions.
+    for (height, required) in [(2, 4), (3, 1)] {
+        let row = &ROLLBACK["rows"][height];
+        assert_eq!(row["mode"], "height");
+        assert_eq!(row["height"], height);
+        let view = View::load(setup(row)).unwrap();
+        let target = Target::Height(height as u64);
+        let prepare = |transactions| {
+            rollback::prepare(
+                &view,
+                target,
+                rollback::Limits {
+                    transactions,
+                    ..Default::default()
+                },
+            )
+        };
+        let before = view.status();
+        assert_eq!(
+            prepare(required - 1).unwrap_err(),
+            Failure::Repository(Error::ResourceLimit)
+        );
+        assert_eq!(view.status(), before);
+        view.verify_tip().unwrap();
+        let exact = prepare(required).unwrap();
+        let unrestricted = rollback::prepare(&view, target, Default::default()).unwrap();
+        assert_eq!(exact.change.new_tip, h(&row["after"]["top"]));
+        assert_eq!(exact.change, unrestricted.change);
+        assert_eq!(exact.writes, unrestricted.writes);
+    }
+}
+#[test]
 fn original_rollback_boundaries_match_and_surviving_shared_transactions_remain_readable() {
     let mut accepted = 0;
     let mut native_dangling = 0;
