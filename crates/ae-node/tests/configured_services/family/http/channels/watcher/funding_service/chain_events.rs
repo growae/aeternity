@@ -230,53 +230,62 @@ pub(super) async fn run(
     let b = handle.start_channel_updates(b, Default::default()).unwrap();
     match case {
         Case::SoloRejections => {
-            solo_rejections(handle, network, channel, a, b, &mut a_client, &mut b_client).await;
+            boxed_case(|| {
+                solo_rejections(handle, network, channel, a, b, &mut a_client, &mut b_client)
+            })
+            .await;
         }
         Case::UnilateralPreparation => {
-            preparation(handle, database, network, channel, initial).await;
+            boxed_case(|| preparation(handle, database, network, channel, initial)).await;
             take(a).await.session.shutdown().await;
             take(b).await.session.shutdown().await;
         }
         Case::ChainEvents | Case::ImmediateSettlement | Case::CancelledSettlement => {
-            snapshot_close(
-                handle,
-                network,
-                database.view().unwrap().identity().genesis.0,
-                channel,
-                a,
-                b,
-                &mut a_client,
-                &mut b_client,
-                case,
-            )
+            boxed_case(|| {
+                snapshot_close(
+                    handle,
+                    network,
+                    database.view().unwrap().identity().genesis.0,
+                    channel,
+                    a,
+                    b,
+                    &mut a_client,
+                    &mut b_client,
+                    case,
+                )
+            })
             .await
         }
         Case::ForceProgress | Case::ForceProgressClosing => {
-            force(
-                handle,
-                network,
-                database.view().unwrap().identity().genesis,
-                a,
-                b,
-                &mut a_client,
-                &mut b_client,
-                matches!(case, Case::ForceProgressClosing),
-            )
+            boxed_case(|| {
+                force(
+                    handle,
+                    network,
+                    database.view().unwrap().identity().genesis,
+                    a,
+                    b,
+                    &mut a_client,
+                    &mut b_client,
+                    matches!(case, Case::ForceProgressClosing),
+                )
+            })
             .await
         }
         Case::Closed | Case::ClosedZombie => {
-            closed(
-                handle,
-                network,
-                channel,
-                initial,
-                a,
-                b,
-                &mut a_client,
-                &mut b_client,
-                database,
-                matches!(case, Case::ClosedZombie),
-            )
+            boxed_case(|| {
+                closed(
+                    handle,
+                    network,
+                    channel,
+                    initial,
+                    a,
+                    b,
+                    &mut a_client,
+                    &mut b_client,
+                    database,
+                    matches!(case, Case::ClosedZombie),
+                )
+            })
             .await
         }
         _ => unreachable!(),
@@ -1450,7 +1459,7 @@ async fn force(
     }
     assert_eq!(a.session.state().hash(), b.session.state().hash());
     if closing {
-        super::recovery::forced(handle, a.session, b.session).await;
+        boxed_case(|| super::recovery::forced(handle, a.session, b.session)).await;
         return;
     }
     let a = start(handle, a);
