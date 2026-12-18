@@ -139,6 +139,92 @@ impl History {
         }
     }
 
+    fn historical_calls(
+        &self,
+        db: &ae_storage::Database,
+        stage: usize,
+        primary: &J,
+        alternate: &J,
+    ) {
+        use ae_chain::transaction_info::{Error, Ga, Info, repository::Reader, select};
+        use ae_state::calls::Call;
+
+        let fixtures = [primary, alternate];
+        let branches = fixtures.map(|f| f.get("ga_forks").unwrap_or(&f["ga_aevm"]));
+        let view = db.view().unwrap();
+        let tip = index(&self.trace["tips"][stage]);
+        let current = branches[usize::from((FIRST_ALTERNATE..RESUME).contains(&tip))];
+        // aec_chain:get_ga_call uses the current account, then the requested
+        // block's calls. The authorization function changes at each switch.
+        let owner = AccountPublicKey(hash(&current["owner"]).0);
+        let top = view.trees(self.ids[tip], Default::default()).unwrap();
+        let account = top.accounts.lookup(owner).unwrap().unwrap();
+        let auth = account.authorization().unwrap();
+        assert_eq!(auth.contract.value, hash(&current["contract"]).0);
+        assert_eq!(auth.function, bytes(&current["auth_fun"]));
+
+        let mut reader = Reader::new(&view, Default::default()).unwrap();
+        // The ninth call on each branch is the resumed spend at height 201.
+        let count = if stage < 38 { 8 } else { 9 };
+        for k in 0..count {
+            let pair = [&self.txs[k], &self.txs[9 + k]];
+            for side in 0..2 {
+                let (row, tx) = pair[side];
+                let (_, other) = pair[1 - side];
+                let step = &branches[side]["steps"][k + 1];
+                assert!(*row <= stage);
+                let block = self.ids[*row];
+                assert_eq!(block, hash(&step["hash"]));
+                let receipt = &step["calls"][0];
+                let id = hash(&receipt["id"]);
+                let encoded = bytes(&receipt["encoded"]);
+                let call = Call::deserialize(id.0, &encoded).unwrap();
+                assert_eq!(call.serialize().unwrap(), encoded);
+                assert_eq!(
+                    ae_node::http::transaction::calls::call(&call, Default::default()).unwrap(),
+                    receipt["public"]
+                );
+                let expected = if k == 0 {
+                    // Same attachment ID on both branches, different gas.
+                    assert_eq!(id, hash(&branches[1 - side]["steps"][1]["calls"][0]["id"]));
+                    let gas = if fixtures[side].get("ga_forks").is_some() {
+                        56u64
+                    } else {
+                        74
+                    };
+                    assert_eq!(call.gas_used, gas.into());
+                    Info::Call(Box::new(call))
+                } else {
+                    // aec_chain:get_ga_call projects the stored receipt. Both
+                    // successful and failed inner spends expose only the type.
+                    Info::Ga {
+                        call: Ga {
+                            caller: call.caller,
+                            call_id: id,
+                            height: call.height,
+                            gas_price: call.gas_price,
+                            gas_used: call.gas_used,
+                            return_type: call.return_type,
+                            return_value: call.return_value,
+                        },
+                        inner: Box::new(Info::Type(TransactionKind::Spend)),
+                    }
+                };
+                let actual = select(tx, block, &mut reader, Default::default()).unwrap();
+                assert_eq!(actual, expected, "stage {stage} row {row}");
+                // Either attachment resolves by the same ID at this block.
+                // The other branch's meta transaction has a different auth ID.
+                let crossed = select(other, block, &mut reader, Default::default());
+                let wanted = if k == 0 {
+                    Ok(expected)
+                } else {
+                    Err(Error::CallNotFound)
+                };
+                assert_eq!(crossed, wanted, "stage {stage} row {row}");
+            }
+        }
+    }
+
     fn change(&self, i: usize, c: &repo::Change) {
         let mut detached = vec![];
         let mut attached = vec![];
@@ -277,6 +363,9 @@ pub async fn replay(run: usize) {
         if let Some(previous) = status {
             assert_eq!(db.view().unwrap().status(), previous);
             history.observe(&db, start - 1);
+            if matches!(start - 1, 34 | 35 | 38 | 39) {
+                history.historical_calls(&db, start - 1, &primary, &alternate);
+            }
             for change in &changes {
                 assert_eq!(
                     db.view().unwrap().event(change.revision).unwrap().as_ref(),
