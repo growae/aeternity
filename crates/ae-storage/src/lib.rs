@@ -14,6 +14,7 @@ use std::{
 };
 static NEXT_SOURCE: AtomicU64 = AtomicU64::new(1);
 pub mod channel_cache;
+pub mod error_store;
 pub mod events;
 pub mod gc;
 pub mod hyperchain;
