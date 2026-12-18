@@ -606,22 +606,13 @@ impl Session {
                         (Kind::Deposit, _) => codec::Message::DepositSigned(signed),
                         (Kind::Withdraw, _) => codec::Message::WithdrawSigned(signed),
                     };
-                    // Both callbacks log the local reply before sending the peer
-                    // message. Reserve the pair together so a retried post cannot
-                    // leave a duplicate or a partial history entry.
-                    let reports = &mut self.established.reports;
-                    let logged = reports
-                        .prepare_signature(p.request.tag, local)
-                        .and_then(|previous| {
-                            reports.prepare_peer_after(
-                                Some(previous),
-                                client::Direction::Sent,
-                                &message,
-                            )
-                        })
-                        .map_err(|e| Error::Client(Box::new(e)))?;
-                    self.established.channel.post(&message, deadline)?;
-                    reports.commit_history(logged);
+                    history::post_signed(
+                        &mut self.established,
+                        p.request.tag,
+                        local,
+                        &message,
+                        deadline,
+                    )?;
                     let p = self.adjustment.as_mut().unwrap();
                     p.stage = if stage == Stage::SendCreated {
                         Stage::Half

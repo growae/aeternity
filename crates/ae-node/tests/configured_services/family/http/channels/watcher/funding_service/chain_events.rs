@@ -15,11 +15,20 @@ async fn command_request(
     client: &mut Receiver,
     kind: Solo,
 ) -> Arc<ae_channels::signing::Request> {
+    command_request_with_nonce(handle, client, kind, None).await
+}
+async fn command_request_with_nonce(
+    handle: &service::Handle,
+    client: &mut Receiver,
+    kind: Solo,
+    nonce: Option<u64>,
+) -> Arc<ae_channels::signing::Request> {
     let reply = handle
         .unilateral(
             kind,
             ae_channels::unilateral::Options {
                 pricing: ae_channels::funding::Options {
+                    nonce: nonce.map(Into::into),
                     fee: Some(100_000_000_000_000u64.into()),
                     ..Default::default()
                 },
@@ -674,6 +683,126 @@ async fn conflict(client: &mut Receiver, code: u16, round: u64) {
         matches!(&client.recv(deadline()).await.unwrap().message.info, Payload::Conflict { code: actual, round: actual_round, .. } if *actual == code && actual_round == &round.into())
     );
 }
+async fn solo_history(
+    owner: &service::Handle,
+    n: i64,
+    operations: &[&str],
+    tags: &[&str],
+) -> ae_node::channels::client::HistorySnapshot {
+    let strings = |items: &[&str]| Some(items.iter().map(|s| (*s).to_owned()).collect());
+    let query = ae_node::channels::client::HistoryQuery::new(n, strings(operations), strings(tags))
+        .unwrap();
+    let service::Reply::History(log) = owner
+        .history(query, deadline())
+        .unwrap()
+        .wait(deadline())
+        .await
+        .unwrap()
+    else {
+        panic!("unilateral history")
+    };
+    log
+}
+
+async fn signed_history(owner: &service::Handle, tag: Tag, signed: &Signed, expected: bool) {
+    use ae_codec::api::{ApiType, encode};
+    use ae_node::channels::client::HistoryValue;
+    let log = solo_history(owner, 10, &["rcv"], &["signed"]).await;
+    let raw = signed.encode();
+    let matching = log
+        .entries()
+        .iter()
+        .filter(|row| {
+            matches!(row.entry.value.as_ref(), HistoryValue::Signature { tag: t, transaction }
+            if *t == tag && transaction.as_ref() == raw.as_slice())
+        })
+        .count();
+    assert_eq!(matching, usize::from(expected), "reply count for {tag:?}");
+    if expected {
+        // The original history formatter applies encode_info twice.
+        let json: serde_json::Value = serde_json::from_slice(&log.json(1 << 20).unwrap()).unwrap();
+        let tx = encode(ApiType::Transaction, &raw);
+        assert_eq!(json[0]["type"], "receive");
+        assert_eq!(json[0]["tag"], "signed");
+        assert_eq!(json[0]["info"]["tx_type"], tag.name());
+        assert_eq!(
+            json[0]["info"]["tx"],
+            encode(ApiType::Transaction, tx.as_bytes())
+        );
+    }
+}
+
+async fn rejected_history(owner: &service::Handle, tag: Tag, signed: &Signed, error: &'static str) {
+    use ae_node::channels::client::{Event, HistoryFormatError, HistoryValue};
+    let reply = tag != Tag::Slash;
+    let mut expected = vec![("snd", "update_error"), ("rpt", "conflict"), ("rcv", error)];
+    if reply {
+        expected.push(("rcv", "signed"));
+    }
+    let log = solo_history(
+        owner,
+        expected.len() as i64,
+        &["snd", "rpt", "rcv"],
+        &["signed", error, "conflict", "update_error"],
+    )
+    .await;
+    let rows = log.entries();
+    assert_eq!(
+        rows.iter()
+            .map(|r| (r.entry.operation.as_str(), r.entry.tag.as_str()))
+            .collect::<Vec<_>>(),
+        expected
+    );
+    assert_eq!(
+        rows[2].entry.value.as_ref(),
+        &HistoryValue::Event(Event::PoolRejected(error))
+    );
+    assert!(matches!(
+        log.json(1 << 20),
+        Err(HistoryFormatError::NativeCase)
+    ));
+    drop(log);
+    // Solo recovery records an outgoing map even without a peer response.
+    let sent = solo_history(owner, 1, &["snd"], &["update_error"]).await;
+    let json: serde_json::Value = serde_json::from_slice(&sent.json(4096).unwrap()).unwrap();
+    assert_eq!(json[0]["info"]["error_code"], 5);
+    drop(sent);
+    signed_history(owner, tag, signed, reply).await;
+}
+
+// An ordinary client-supplied nonce of zero reaches the local pool with
+// the expected operation and participant. A fresh request can then proceed.
+async fn reject_nonce(
+    owner: &service::Handle,
+    client: &mut Receiver,
+    network: &ae_protocol::NetworkProfile,
+    kind: Solo,
+    round: u64,
+) {
+    let request = command_request_with_nonce(owner, client, kind, Some(0)).await;
+    assert_eq!(request.signed().transaction().view().nonce(), 0.into());
+    let tx = request.signed().transaction().clone();
+    let mut bytes = network.signing_prefix(false);
+    bytes.extend(tx.encode());
+    let closing = matches!(kind, Solo::Slash | Solo::Settle);
+    let signature = if closing {
+        responder().sign(&bytes)
+    } else {
+        payer().sign(&bytes)
+    };
+    let signed = Signed::new(tx, vec![signature]);
+    command_signature(owner, kind, &signed).await;
+    conflict(client, 5, round).await;
+    phase(owner, if closing { Phase::Closing } else { Phase::Open }).await;
+    rejected_history(
+        owner,
+        kind.tag(),
+        &signed,
+        if closing { "error" } else { "snapshot_error" },
+    )
+    .await;
+}
+
 #[allow(clippy::too_many_arguments)]
 async fn solo_rejections(
     handle: &node::Handle,
@@ -708,6 +837,7 @@ async fn solo_rejections(
             .await,
         Err(ae_node::channels::client::Error::Timeout)
     ));
+    reject_nonce(&a.handle, a_client, network, Solo::SnapshotSolo, 2).await;
     let close = command_request(&a.handle, a_client, Solo::CloseSolo).await;
     command_signature(&a.handle, Solo::CloseSolo, close.signed()).await;
     conflict(a_client, 5, 2).await;
@@ -721,6 +851,7 @@ async fn solo_rejections(
     conflict(a_client, 5, 2).await;
     open(&a.handle, 2).await;
     assert!(!pooled(handle, bad_nonce.hash()).await);
+    rejected_history(&a.handle, Tag::CloseSolo, &bad_nonce, "close_solo_error").await;
     let _close = command_request(&a.handle, a_client, Solo::CloseSolo).await;
     let mut postponed = a
         .handle
@@ -823,6 +954,7 @@ async fn snapshot_close(
     let snapshot =
         owned_unilateral(&a.handle, a_client, network, Solo::SnapshotSolo, false, 2).await;
     open(&a.handle, 2).await;
+    signed_history(&a.handle, Tag::SnapshotSolo, &snapshot, true).await;
     a.handle
         .update(transfer(), Block::Hash(Hash256::ZERO), deadline())
         .unwrap()
@@ -882,6 +1014,7 @@ async fn snapshot_close(
     // Native close_solo accepts a different signed template. Keep the stale
     // state to exercise the peer's actual slash path through its own command.
     command_signature(&a.handle, Solo::CloseSolo, &close).await;
+    signed_history(&a.handle, Tag::CloseSolo, &close, true).await;
     mine(handle, Kind::Micro).await;
     for client in [&mut *a_client, &mut *b_client] {
         report(client, "can_slash", &latest).await;
@@ -927,7 +1060,11 @@ async fn snapshot_close(
     // Native watcher history orders equal-height microblocks by block hash.
     // A new generation makes the slash the unambiguous latest transaction.
     mine(handle, Kind::Key).await;
+    if matches!(case, Case::ImmediateSettlement) {
+        reject_nonce(&b.handle, b_client, network, Solo::Slash, 3).await;
+    }
     let slash = owned_unilateral(&b.handle, b_client, network, Solo::Slash, true, 1).await;
+    signed_history(&b.handle, Tag::Slash, &slash, true).await;
     mine(handle, Kind::Micro).await;
     report(b_client, "solo_closing", &slash).await;
     // No repeated closing entry report; a disconnected peer cannot interrupt
@@ -936,6 +1073,9 @@ async fn snapshot_close(
         for _ in 0..3 {
             mine(handle, Kind::Key).await;
         }
+    }
+    if matches!(case, Case::ImmediateSettlement) {
+        reject_nonce(&b.handle, b_client, network, Solo::Settle, 3).await;
     }
     let settle = if matches!(case, Case::CancelledSettlement) {
         let (resumed, signed) = cancelled_settlement(handle, network, b, b_client).await;
@@ -946,6 +1086,7 @@ async fn snapshot_close(
     };
     phase(&b.handle, Phase::Closing).await;
     assert_eq!(pooled(handle, settle.hash()).await, immediate);
+    signed_history(&b.handle, Tag::Settle, &settle, true).await;
     if !immediate {
         // A handoff while waiting retains the exact signed settlement and its
         // installed unlock request, including after the caller's timed-out wait.
@@ -963,6 +1104,7 @@ async fn snapshot_close(
         })
         .await
         .unwrap();
+        signed_history(&b.handle, Tag::Settle, &settle, true).await;
     }
     mine(handle, Kind::Micro).await;
     report(b_client, "channel_closed", &settle).await;
@@ -1378,6 +1520,13 @@ async fn force(
         .unwrap();
     conflict(a_client, 5, 2).await;
     open(&a.handle, 2).await;
+    rejected_history(
+        &a.handle,
+        Tag::ForceProgress,
+        &rejected,
+        "force_progress_error",
+    )
+    .await;
     let request = force_request(&a.handle, a_client, call.clone(), pin).await;
     let forced = Arc::new(sign(&request, network, false));
     assert!(
@@ -1389,6 +1538,7 @@ async fn force(
         .wait(deadline())
         .await
         .unwrap();
+    signed_history(&a.handle, Tag::ForceProgress, &forced, true).await;
     let mut postponed = None;
     if closing {
         phase(&a.handle, Phase::Closing).await;

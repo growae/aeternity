@@ -77,7 +77,7 @@ impl runtime::Handle {
                 if let Query::Location(hash) = query {
                     let location = ae_storage::pool::Stored::load(view)
                         .map_err(Error::Storage)?
-                        .location(hash)
+                        .client_location(hash)
                         .map_err(Error::Storage)?;
                     return Ok(Answer::Location(location));
                 }

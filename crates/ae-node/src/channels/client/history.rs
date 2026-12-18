@@ -21,6 +21,7 @@ pub enum Event {
     // The local pool rejected a co-signed adjustment. Native history
     // records the error atom, separate from any recovery message.
     AdjustmentRejected(ae_channels::adjustment::Kind),
+    PoolRejected(&'static str),
     PeerDisconnected,
     ClientDisconnected(ClientId),
 }
@@ -59,7 +60,7 @@ pub enum HistoryValue {
         closed_at: Option<Box<ae_chain::channel::report::ClosedAt>>,
         transaction: Arc<[u8]>,
     },
-    // Terminal debug snapshot. Keep the watcher's channel object and
+    // Keep the watcher's channel object and
     // signed transaction as their canonical bytes, independent of the tip.
     ChannelChanged {
         channel_id: [u8; 32],
@@ -279,6 +280,19 @@ impl Session {
             256,
         )
     }
+    pub(in crate::channels) fn prepare_pool_rejection(
+        &self,
+        tag: &'static str,
+    ) -> Result<Prepared, Error> {
+        // A local pool rejection is a bare atom. A peer rejection with
+        // the same tag carries a channel, round and error code instead.
+        self.prepare_history(
+            "rcv",
+            tag,
+            HistoryValue::Event(Event::PoolRejected(tag)),
+            256,
+        )
+    }
     pub(in crate::channels) fn prepare_adjustment_rejection(
         &self,
         kind: ae_channels::adjustment::Kind,
@@ -414,19 +428,21 @@ impl Session {
         }
     }
 
-    fn zombie_change(change: &ae_chain::channel::report::Change) -> Option<(HistoryValue, usize)> {
-        let Payload::Signed(transaction) = signed_payload(&change.latest.transaction).ok()? else {
+    fn watcher_change(
+        change: &ae_chain::channel::report::Change,
+    ) -> Result<(HistoryValue, usize), Error> {
+        let Payload::Signed(transaction) = signed_payload(&change.latest.transaction)? else {
             unreachable!()
         };
         if change.channel.state_hash.len() > MESSAGE {
-            return None;
+            return Err(Error::Capacity);
         }
-        let channel = change.channel.serialize().ok()?;
+        let channel = change.channel.serialize().map_err(|_| Error::Binding)?;
         let bytes = 512 + transaction.len() + channel.len();
         if bytes > MESSAGE {
-            return None;
+            return Err(Error::Capacity);
         }
-        Some((
+        Ok((
             HistoryValue::ChannelChanged {
                 channel_id: change.channel_id,
                 channel: channel.into(),
@@ -438,6 +454,22 @@ impl Session {
         ))
     }
 
+    pub(in crate::channels) fn log_channel_change(
+        &mut self,
+        change: &ae_chain::channel::report::Change,
+    ) -> Result<(), Error> {
+        use ae_chain::channel::report::ChangeKind;
+        self.check_owner()?;
+        let (value, bytes) = Self::watcher_change(change)?;
+        let tag = match change.kind {
+            ChangeKind::Changed => "channel_changed",
+            ChangeKind::Closing => "channel_closing",
+        };
+        let row = self.prepare_history("rcv", tag, value, bytes)?;
+        self.commit_history(row);
+        Ok(())
+    }
+
     pub(in crate::channels) fn log_zombie_channel(
         &mut self,
         change: &ae_chain::channel::report::Change,
@@ -446,7 +478,7 @@ impl Session {
         let reason = "zombie_channel";
         // The info report is already in history and may still be in the
         // mailbox. Even an oversized watcher row must not prevent the exit.
-        let received = Self::zombie_change(change);
+        let received = Self::watcher_change(change).ok();
         let event = 256 + reason.len();
         let info = if self.policy.flags.enabled("info") {
             256 + "info".len() + reason.len()

@@ -24,7 +24,7 @@ async fn candidate(socket: &mut Client, method: &str, ttl: u64, nonce: u64) -> C
     assert_eq!(report["params"]["data"]["updates"], json!([]));
     tx.as_ref().clone()
 }
-async fn submit(
+pub(super) async fn submit(
     socket: &mut Client,
     method: &str,
     tx: ChannelTransaction,
@@ -49,12 +49,130 @@ async fn submit(
     assert_eq!(reply["result"], "ok", "{reply}");
     signed
 }
-async fn report(socket: &mut Client, name: &str) -> Value {
-    eprintln!("waiting for solo chain report {name}");
-    let report = event(socket, "channels.on_chain_tx").await;
-    assert_eq!(report["params"]["data"]["info"], name, "{report}");
-    report
+pub(super) fn encoded(tx: &Signed) -> String {
+    api::encode(ApiType::Transaction, &tx.encode())
 }
+
+pub(super) async fn received_signature(socket: &mut Client, tag: &str, tx: &Signed) {
+    // signed is not an allowed JSON tag filter. Ask for the newest receive
+    // before mining, excluding earlier unrenderable snapshot_solo atoms.
+    let reply = request(
+        socket,
+        "channels.history.fetch",
+        json!({"n":1,"type":["rcv"]}),
+    )
+    .await;
+    let rows = reply["result"].as_array().unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0]["type"], "receive");
+    assert_eq!(rows[0]["tag"], "signed");
+    assert_eq!(
+        rows[0]["info"],
+        json!({"tx_type":tag,"tx":api::encode(ApiType::Transaction,encoded(tx).as_bytes())})
+    );
+}
+
+pub(super) async fn report(
+    socket: &mut Client,
+    channel: &str,
+    name: &str,
+    kind: &str,
+    tx: &str,
+    handle: &node::Handle,
+    mined: &Signed,
+) {
+    // Do not skip an intervening report. A stale close reports the latest
+    // jointly signed state, while the watcher received the stale transaction.
+    let data = json!({"tx":tx,"type":kind,"info":name});
+    assert_eq!(
+        next(socket).await,
+        json!({"jsonrpc":"2.0","version":1,"method":"channels.on_chain_tx",
+            "params":{"channel_id":channel,"data":data}})
+    );
+    if name == "can_slash" {
+        assert_eq!(
+            next(socket).await,
+            json!({"jsonrpc":"2.0","version":1,"method":"channels.info",
+                "params":{"channel_id":channel,"data":{"event":"closing"}}})
+        );
+    }
+    let reply = request(
+        socket,
+        "channels.history.fetch",
+        json!({"n":2,"type":["rpt"],"tag":["on_chain_tx"]}),
+    )
+    .await;
+    let rows = reply["result"].as_array().unwrap();
+    let mut expected = data;
+    expected["tx"] = json!(api::encode(ApiType::Transaction, tx.as_bytes()));
+    assert_eq!(rows[0]["type"], "report");
+    assert_eq!(rows[0]["tag"], "on_chain_tx");
+    assert_eq!(rows[0]["info"], expected);
+    assert_eq!(rows.iter().filter(|row| row["info"] == expected).count(), 1);
+
+    // Read the callback and its report together, newest first. Public filters
+    // allow the on_chain_tx report tag but not the raw watcher tags.
+    let closing = name == "can_slash";
+    let index = usize::from(closing);
+    let reply = request(
+        socket,
+        "channels.history.fetch",
+        json!({"n":index + 2,"type":["rpt","rcv"]}),
+    )
+    .await;
+    let entries = reply["result"].as_array().unwrap();
+    assert_eq!(entries.len(), index + 2);
+    if closing {
+        assert_eq!(entries[0]["tag"], "info");
+        assert_ne!(encoded(mined), tx);
+    }
+    assert_eq!(entries[index], rows[0]);
+    let received = &entries[index + 1];
+    let tag = match name {
+        "can_slash" | "solo_closing" => "channel_closing",
+        "channel_closed" => "channel_closed",
+        _ => "channel_changed",
+    };
+    assert_eq!(received["type"], "receive");
+    assert_eq!(received["tag"], tag);
+
+    // The controlled chain stays at this micro until both clients finish.
+    let id = api::decode_as(ApiType::Channel, channel).unwrap();
+    let observation = handle
+        .channel_closing_observation(id.try_into().unwrap(), Default::default(), deadline())
+        .await
+        .unwrap();
+    let twice = |kind, bytes: &[u8]| api::encode(kind, api::encode(kind, bytes).as_bytes());
+    let body = &received["info"];
+    assert_eq!(body["tx"], twice(ApiType::Transaction, &mined.encode()));
+    assert_eq!(body["tx_hash"], twice(ApiType::TxHash, &mined.hash().0));
+    assert_eq!(
+        body["block_hash"],
+        twice(ApiType::MicroBlockHash, &observation.tip.0)
+    );
+    if tag == "channel_closed" {
+        assert!(observation.channel.is_none());
+        assert_eq!(body["height"], observation.height);
+        assert_eq!(body["tx_type"], kind);
+    } else {
+        let state = observation.channel.unwrap();
+        assert_eq!(
+            body["chan_id"],
+            api::encode(ApiType::Channel, channel.as_bytes())
+        );
+        assert_eq!(body["channel"]["id"], channel);
+        assert_eq!(body["channel"]["round"], state.round.to_u64().unwrap());
+        assert_eq!(
+            body["channel"]["state_hash"],
+            api::encode(ApiType::State, &state.state_hash)
+        );
+        assert_eq!(
+            body["channel"]["locked_until"],
+            state.locked_until.to_u64().unwrap()
+        );
+    }
+}
+
 pub(super) async fn transfer(world: &mut World) -> Value {
     transfer_at(world, None).await
 }
@@ -190,7 +308,7 @@ async fn pooled(h: &node::Handle, hash: ae_types::Hash256) -> bool {
         .iter()
         .any(|tx| tx.hash() == hash)
 }
-async fn wait_for_pool(h: &node::Handle, hash: ae_types::Hash256) {
+pub(super) async fn wait_for_pool(h: &node::Handle, hash: ae_types::Hash256) {
     // Native signed responses acknowledge the cast, before the actor finishes
     // authentication and pool admission. Observe admission before mining.
     timeout_at(deadline(), async {
@@ -281,9 +399,19 @@ async fn solo_websocket_snapshot_stale_close_slash_and_delayed_settle_complete_a
     .await;
     let h = world.running.handle();
     wait_for_pool(&h, snapshot.hash()).await;
+    received_signature(&mut world.a, "snapshot_solo_tx", &snapshot).await;
     mine(&h, Kind::Micro).await;
     for socket in [&mut world.a, &mut world.b] {
-        report(socket, "channel_changed").await;
+        report(
+            socket,
+            &world.channel,
+            "channel_changed",
+            "channel_snapshot_solo_tx",
+            &encoded(&snapshot),
+            &h,
+            &snapshot,
+        )
+        .await;
     }
     mine(&h, Kind::Key).await;
     let depth = loop {
@@ -357,11 +485,19 @@ async fn solo_websocket_snapshot_stale_close_slash_and_delayed_settle_complete_a
     )
     .await;
     wait_for_pool(&h, close.hash()).await;
+    received_signature(&mut world.a, "close_solo_tx", &close).await;
     mine(&h, Kind::Micro).await;
     for socket in [&mut world.a, &mut world.b] {
-        let r = report(socket, "can_slash").await;
-        assert_eq!(r["params"]["data"]["tx"], latest);
-        notice(socket, "closing").await;
+        report(
+            socket,
+            &world.channel,
+            "can_slash",
+            "channel_offchain_tx",
+            latest.as_str().unwrap(),
+            &h,
+            &close,
+        )
+        .await;
     }
     for method in ["channels.close_solo", "channels.snapshot_solo"] {
         assert_eq!(
@@ -394,9 +530,19 @@ async fn solo_websocket_snapshot_stale_close_slash_and_delayed_settle_complete_a
     )
     .await;
     wait_for_pool(&h, slash.hash()).await;
+    received_signature(&mut world.b, "slash_tx", &slash).await;
     mine(&h, Kind::Micro).await;
     for socket in [&mut world.a, &mut world.b] {
-        report(socket, "solo_closing").await;
+        report(
+            socket,
+            &world.channel,
+            "solo_closing",
+            "channel_slash_tx",
+            &encoded(&slash),
+            &h,
+            &slash,
+        )
+        .await;
     }
     let before_abort = state(&mut world.b).await;
     assert_eq!(
@@ -423,13 +569,23 @@ async fn solo_websocket_snapshot_stale_close_slash_and_delayed_settle_complete_a
         !pooled(&h, settle.hash()).await,
         "settlement waits for unlock"
     );
+    received_signature(&mut world.b, "settle_tx", &settle).await;
     for _ in 0..6 {
         mine(&h, Kind::Key).await;
     }
     wait_for_pool(&h, settle.hash()).await;
     mine(&h, Kind::Micro).await;
     for socket in [&mut world.a, &mut world.b] {
-        report(socket, "channel_closed").await;
+        report(
+            socket,
+            &world.channel,
+            "channel_closed",
+            "channel_settle_tx",
+            &encoded(&settle),
+            &h,
+            &settle,
+        )
+        .await;
     }
     mine(&h, Kind::Key).await;
     for socket in [&mut world.a, &mut world.b] {

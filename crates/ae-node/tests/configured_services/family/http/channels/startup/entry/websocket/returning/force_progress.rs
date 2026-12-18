@@ -37,8 +37,8 @@ async fn websocket_force_progress_signs_submits_and_applies_after_live_takeover(
         "ok"
     );
     let report = event(&mut world.a, "channels.sign.force_progress_tx").await;
-    let unsigned = unsigned(&report);
-    let TransactionLeaf::Channel(tx) = unsigned.transaction().leaf() else {
+    let first = unsigned(&report);
+    let TransactionLeaf::Channel(tx) = first.transaction().leaf() else {
         panic!()
     };
     assert_eq!(tx.ttl(), &0.into());
@@ -72,22 +72,34 @@ async fn websocket_force_progress_signs_submits_and_applies_after_live_takeover(
         request(&mut world.a, "channels.force_progress", call).await["result"],
         "ok"
     );
-    sign(
+    let retry = unsigned(&event(&mut world.a, "channels.sign.force_progress_tx").await);
+    let TransactionLeaf::Channel(tx) = retry.transaction().leaf() else {
+        panic!()
+    };
+    let forced = super::solo::submit(
         &mut world.a,
-        "channels.sign.force_progress_tx",
         "channels.force_progress_tx",
+        tx.as_ref().clone(),
         &world.profile,
         false,
     )
     .await;
+    let handle = world.running.handle();
+    super::solo::wait_for_pool(&handle, forced.hash()).await;
+    super::solo::received_signature(&mut world.a, "force_progress_tx", &forced).await;
     assert_eq!(state(&mut world.a).await, before);
-    mine(&world.running.handle(), Kind::Micro).await;
+    mine(&handle, Kind::Micro).await;
     for socket in [&mut world.a, &mut world.b] {
-        let report = event(socket, "channels.on_chain_tx").await;
-        assert_eq!(
-            report["params"]["data"]["info"], "consumed_forced_progress",
-            "{report}"
-        );
+        super::solo::report(
+            socket,
+            &world.channel,
+            "consumed_forced_progress",
+            "channel_force_progress_tx",
+            &super::solo::encoded(&forced),
+            &handle,
+            &forced,
+        )
+        .await;
     }
     let after = state(&mut world.a).await;
     assert_ne!(after, before);

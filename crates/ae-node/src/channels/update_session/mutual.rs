@@ -33,6 +33,11 @@ struct PeerError {
     open: bool,
     reported: bool,
 }
+impl PeerError {
+    fn round_number(&self) -> num_bigint::BigInt {
+        num_bigint::BigInt::from_bytes_be(num_bigint::Sign::Plus, self.round.as_bytes())
+    }
+}
 pub(super) struct Pending {
     pub active: bool,
     pub request: Arc<signing::Request>,
@@ -501,6 +506,16 @@ impl Session {
         p.pushed = Some(result.clone());
         Ok(result)
     }
+    fn log_shutdown_error(&mut self) -> Result<(), Error> {
+        let e = self.mutual.as_ref().unwrap().error.as_ref().unwrap();
+        let channel = e.channel;
+        let message = codec::Message::ShutdownError(codec::Rejected {
+            channel_id: &channel,
+            round: e.round_number(),
+            error_code: e.code.into(),
+        });
+        self.log_peer(client::Direction::Received, &message)
+    }
     fn mutual_error_report(&mut self, open: bool, notice: Option<&'static str>) {
         let p = self.mutual.as_mut().unwrap();
         let e = p.error.as_mut().unwrap();
@@ -546,7 +561,13 @@ impl Session {
                         } else {
                             codec::Message::ShutdownAck(m)
                         };
-                        history::post(&mut self.established, &m, deadline)?;
+                        history::post_signed(
+                            &mut self.established,
+                            p.request.tag,
+                            p.signed.as_deref().unwrap(),
+                            &m,
+                            deadline,
+                        )?;
                         p.sent = true;
                     }
                     if !p.signature_finished {
@@ -565,9 +586,14 @@ impl Session {
                 Stage::Submit => match self.mutual_push(deadline).await? {
                     Ok(_) => self.mutual.as_mut().unwrap().stage = Stage::Report,
                     Err(e) if !e.is_operational() => {
-                        return self
-                            .recover_kind(5, true, PeerKind::Shutdown, deadline)
-                            .await;
+                        let logged = self
+                            .established
+                            .reports
+                            .prepare_pool_rejection("shutdown_error")
+                            .map_err(|e| Error::Client(Box::new(e)))?;
+                        self.stage_recovery(5, true, PeerKind::Shutdown, deadline)?;
+                        self.established.reports.commit_history(logged);
+                        return self.resume_recovery(deadline).await;
                     }
                     Err(e) => return Err(pool_error(e)),
                 },
@@ -621,7 +647,12 @@ impl Session {
                         Location::Unknown => {
                             self.mutual.as_mut().unwrap().stage = Stage::ErrorCheck
                         }
-                        Location::Deleted => self.mutual_error_report(true, None),
+                        Location::Deleted => {
+                            // A known rejection accepts the peer message before
+                            // reporting the conflict and returning to open.
+                            self.log_shutdown_error()?;
+                            self.mutual_error_report(true, None);
+                        }
                     }
                 }
                 Stage::ErrorCheck => {
@@ -647,6 +678,7 @@ impl Session {
                 },
                 Stage::ErrorSubmit => match self.mutual_push(deadline).await? {
                     Ok(_) => {
+                        self.log_shutdown_error()?;
                         let p = self.mutual.as_mut().unwrap();
                         p.stage = p.error.take().unwrap().restore;
                     }
@@ -662,10 +694,7 @@ impl Session {
                                 "conflict",
                                 client::Payload::Conflict {
                                     channel: e.channel,
-                                    round: num_bigint::BigInt::from_bytes_be(
-                                        num_bigint::Sign::Plus,
-                                        e.round.as_bytes(),
-                                    ),
+                                    round: e.round_number(),
                                     code: e.code,
                                 },
                                 e.notice.map(Into::into),
@@ -686,6 +715,9 @@ impl Session {
                         self.enter_lifecycle(false, deadline).await?;
                         self.mutual = None;
                     } else {
+                        // Ignored peer errors retain the notice first. The
+                        // reported flag prevents duplicates when resuming.
+                        self.log_shutdown_error()?;
                         let p = self.mutual.as_mut().unwrap();
                         p.stage = p.error.take().unwrap().restore;
                     }

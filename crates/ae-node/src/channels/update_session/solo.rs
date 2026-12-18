@@ -333,10 +333,19 @@ impl Session {
             if p.stage != Stage::Signing {
                 return Err(Error::Phase);
             }
+            // Native close, snapshot and force progress record the reply
+            // before checking the current channel. Settle and slash log later.
+            let logged = (!matches!(tag, signing::Tag::Slash | signing::Tag::Settle))
+                .then(|| self.established.reports.prepare_signature(tag, &signed))
+                .transpose()
+                .map_err(|e| Error::Client(Box::new(e)))?;
             self.established
                 .reports
                 .finish_signing(&p.request)
                 .map_err(|e| Error::Client(Box::new(e)))?;
+            if let Some(logged) = logged {
+                self.established.reports.commit_history(logged);
+            }
             let p = self.solo.as_mut().unwrap();
             p.signed = Some(Arc::new(signed));
             p.stage = Stage::Precheck;
@@ -459,7 +468,22 @@ impl Session {
         signed: &Signed,
         deadline: Instant,
     ) -> Result<(), Error> {
-        // Semantic result is known. Operational/lost replies never reach here.
+        // aesc_fsm selects the received atom by the submitted inner type
+        // and the intended success state, before reporting the conflict.
+        use ae_tx::TransactionKind as Tx;
+        let target_closing = self.solo.as_ref().ok_or(Error::Phase)?.closing;
+        let tag = match (flow::inner(signed).kind(), target_closing) {
+            (Tx::ChannelCloseSolo, false) => "close_solo_error",
+            (Tx::ChannelSnapshotSolo, false) => "snapshot_error",
+            (Tx::ChannelForceProgress, _) => "force_progress_error",
+            (Tx::ChannelSlash | Tx::ChannelSettle, true) => "error",
+            _ => "undefined",
+        };
+        let logged = self
+            .established
+            .reports
+            .prepare_pool_rejection(tag)
+            .map_err(|e| Error::Client(Box::new(e)))?;
         let previous = self.solo.take();
         if let Err(error) = self.stage_recovery(
             5,
@@ -470,6 +494,7 @@ impl Session {
             self.solo = previous;
             return Err(error);
         }
+        self.established.reports.commit_history(logged);
         self.recovery.as_mut().unwrap().closing = Some(closing);
         Ok(())
     }
@@ -550,6 +575,16 @@ impl Session {
                             Err(e) => return Err(Error::Authentication(Box::new(e))),
                         }
                     }
+                    if tag == signing::Tag::Settle {
+                        // A locked settlement logs once here. Unlock submits
+                        // the retained transaction without another reply.
+                        let logged = self
+                            .established
+                            .reports
+                            .prepare_signature(tag, &signed)
+                            .map_err(|e| Error::Client(Box::new(e)))?;
+                        self.established.reports.commit_history(logged);
+                    }
                     self.solo.as_mut().unwrap().stage = if tag == signing::Tag::Slash {
                         Stage::Authenticate
                     } else {
@@ -605,19 +640,30 @@ impl Session {
                         Err(e) => return Err(Error::Authentication(Box::new(e))),
                     }
                 }
-                Stage::Submit => match self.solo_push(signed.clone(), deadline).await? {
-                    Ok(_) => {
-                        self.solo.as_mut().unwrap().stage = if tag == signing::Tag::Settle {
-                            Stage::Watch(false)
-                        } else {
-                            Stage::Finish(closing)
+                Stage::Submit => {
+                    // Slash logs only on successful insertion. Reserve space
+                    // before posting and commit once when the receipt arrives.
+                    let logged = (tag == signing::Tag::Slash)
+                        .then(|| self.established.reports.prepare_signature(tag, &signed))
+                        .transpose()
+                        .map_err(|e| Error::Client(Box::new(e)))?;
+                    match self.solo_push(signed.clone(), deadline).await? {
+                        Ok(_) => {
+                            if let Some(logged) = logged {
+                                self.established.reports.commit_history(logged);
+                            }
+                            self.solo.as_mut().unwrap().stage = if tag == signing::Tag::Settle {
+                                Stage::Watch(false)
+                            } else {
+                                Stage::Finish(closing)
+                            }
                         }
+                        Err(e) if !e.is_operational() => {
+                            return self.solo_rejected(failure_closing, &signed, deadline);
+                        }
+                        Err(e) => return Err(pool_error(e)),
                     }
-                    Err(e) if !e.is_operational() => {
-                        return self.solo_rejected(failure_closing, &signed, deadline);
-                    }
-                    Err(e) => return Err(pool_error(e)),
-                },
+                }
                 Stage::Watch(unlock) => {
                     self.solo_watch(&signed, unlock, deadline).await?;
                     self.enter_lifecycle(true, deadline).await?;

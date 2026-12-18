@@ -171,6 +171,27 @@ impl Session {
 }
 
 // Prepare history before accepting the cast, and commit only after admission.
+// Keep a signing reply and its outgoing peer message together across
+// retries. A failed post must not leave a partial pair in the log.
+pub(super) fn post_signed(
+    established: &mut Established,
+    tag: signing::Tag,
+    signed: &Signed,
+    message: &codec::Message<'_>,
+    deadline: Instant,
+) -> Result<(), Error> {
+    let reports = &mut established.reports;
+    let logged = reports
+        .prepare_signature(tag, signed)
+        .and_then(|previous| {
+            reports.prepare_peer_after(Some(previous), client::Direction::Sent, message)
+        })
+        .map_err(|error| Error::Client(Box::new(error)))?;
+    established.channel.post(message, deadline)?;
+    reports.commit_history(logged);
+    Ok(())
+}
+
 pub(super) fn post(
     established: &mut Established,
     message: &codec::Message<'_>,

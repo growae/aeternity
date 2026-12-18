@@ -587,6 +587,11 @@ fn retained_location_keeps_forced_and_prechecked_submissions_out_of_durable_memb
         let view = db.pool_view().unwrap();
         assert!(view.members(1).unwrap().is_empty());
         assert_eq!(
+            view.client_location(hash).unwrap(),
+            Location::Block(chain[1].hash().unwrap())
+        );
+        assert!(!matches!(view.location(hash).unwrap(), Location::Block(_)));
+        assert_eq!(
             view.find_transaction(hash).unwrap(),
             Some((
                 Location::Block(chain[1].hash().unwrap()),
@@ -607,6 +612,10 @@ fn retained_location_keeps_forced_and_prechecked_submissions_out_of_durable_memb
                 db.pool_view().unwrap().find_transaction(hash).unwrap(),
                 None
             );
+            assert!(!matches!(
+                db.pool_view().unwrap().client_location(hash).unwrap(),
+                Location::Block(_)
+            ));
             for limit in [0, usize::MAX] {
                 assert_eq!(
                     service.inspect_bounded(hash, limit),

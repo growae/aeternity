@@ -448,7 +448,29 @@ impl Session {
             .clone();
         if self.chain_pending.as_ref().unwrap().step == 0 {
             let hash = match &self.chain_pending.as_ref().unwrap().event {
-                watcher::Notification::Change(c) => Some(c.transaction_hash().0),
+                watcher::Notification::Change(c) => {
+                    // Closed-state duplicates are silent. A zombie records its
+                    // change after reporting. Unexpected changes discard the
+                    // tentative receive, and a postponed force is not consumed.
+                    let closed = matches!(self.lifecycle, Lifecycle::Closed(_))
+                        && c.kind == ChangeKind::Changed;
+                    if !closed
+                        && !matches!(
+                            plan,
+                            Plan::Stop(Stop::UnexpectedTransaction)
+                                | Plan::Force {
+                                    decision: policy::Force::Postpone,
+                                    ..
+                                }
+                        )
+                    {
+                        self.established
+                            .reports
+                            .log_channel_change(c)
+                            .map_err(|e| Error::Client(Box::new(e)))?;
+                    }
+                    Some(c.transaction_hash().0)
+                }
                 watcher::Notification::Closed { report, .. } => {
                     Some(report.fields.transaction_hash.0)
                 }

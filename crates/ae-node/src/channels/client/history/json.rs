@@ -498,7 +498,9 @@ pub(super) fn entry(logged: &Logged, work: &mut usize) -> Result<Option<Value>, 
             "rcv",
             HistoryValue::ClientReconnect(_)
             | HistoryValue::SnapshotSolo
-            | HistoryValue::Event(Event::PeerDisconnected | Event::AdjustmentRejected(_)),
+            | HistoryValue::Event(
+                Event::PeerDisconnected | Event::AdjustmentRejected(_) | Event::PoolRejected(_),
+            ),
         ) => {
             return Err(FormatError::NativeCase);
         }

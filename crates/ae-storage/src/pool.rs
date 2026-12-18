@@ -166,9 +166,9 @@ impl<S: Read> Stored<S> {
         }
         self.unconfirmed_location(hash)
     }
-    // aec_tx_pool checks the recorded block before ordinary admission and
-    // inspection. Restoration still uses canonical membership.
-    fn client_location(&self, hash: Hash256) -> Result<Location, Error> {
+    // Match aec_db:find_tx_location for admission, inspection and channel
+    // shutdown checks. Restoration still uses canonical membership.
+    pub fn client_location(&self, hash: Hash256) -> Result<Location, Error> {
         if let Some(block) = self.chain.client_location(hash)? {
             return Ok(Location::Block(block));
         }

@@ -283,6 +283,13 @@ async fn close_history(
         Some(tags.iter().map(|s| (*s).into()).collect()),
     )
     .unwrap();
+    read_close_history(owner, query).await
+}
+
+async fn read_close_history(
+    owner: &service::Handle,
+    query: ae_node::channels::client::HistoryQuery,
+) -> ae_node::channels::client::HistorySnapshot {
     let service::Reply::History(history) = owner
         .history(query, deadline())
         .unwrap()
@@ -293,6 +300,111 @@ async fn close_history(
         panic!("close history")
     };
     history
+}
+
+async fn signed_close(
+    owner: &service::Handle,
+    tag: Tag,
+    expected: codec::Message<'_>,
+    bytes: &[u8],
+) {
+    use ae_codec::api::{ApiType, encode};
+    use ae_node::channels::client::{HistoryQuery, HistoryValue};
+    let query = HistoryQuery::new(
+        8,
+        Some(vec!["rcv".into(), "snd".into()]),
+        Some(vec![expected.name().into(), "signed".into()]),
+    )
+    .unwrap();
+    let history = read_close_history(owner, query).await;
+    let rows = history.entries();
+    assert!(rows.len() >= 2, "missing signed close reply");
+    assert_eq!(rows[0].entry.operation, "snd");
+    let HistoryValue::Peer(peer) = rows[0].entry.value.as_ref() else {
+        panic!("sent shutdown")
+    };
+    assert_eq!(peer.message().unwrap(), expected);
+    assert_eq!(rows[1].entry.operation, "rcv");
+    assert_eq!(rows[1].entry.tag, "signed");
+    assert_eq!(
+        rows[1].entry.value.as_ref(),
+        &HistoryValue::Signature {
+            tag,
+            transaction: bytes.into()
+        }
+    );
+    assert_eq!(
+        rows.iter()
+            .filter(|r| r.entry.value == rows[1].entry.value)
+            .count(),
+        1
+    );
+    let json: serde_json::Value = serde_json::from_slice(&history.json(1 << 20).unwrap()).unwrap();
+    assert_eq!(json[1]["type"], "receive");
+    assert_eq!(json[1]["info"]["tx_type"], tag.name());
+    assert_eq!(
+        json[1]["info"]["tx"],
+        encode(
+            ApiType::Transaction,
+            encode(ApiType::Transaction, bytes).as_bytes()
+        )
+    );
+}
+
+async fn pool_rejection(
+    owner: &service::Handle,
+    other: &service::Handle,
+    expected: codec::Message<'_>,
+) {
+    use ae_node::channels::client::{HistoryFormatError, HistoryQuery, HistoryValue};
+    let query = HistoryQuery::new(
+        4,
+        Some(vec!["snd".into(), "rcv".into(), "rpt".into()]),
+        Some(vec![
+            "shutdown_error".into(),
+            "shutdown_ack".into(),
+            "conflict".into(),
+        ]),
+    )
+    .unwrap();
+    let history = read_close_history(owner, query).await;
+    let rows = history.entries();
+    assert_eq!(
+        rows.iter()
+            .map(|r| (r.entry.operation.as_str(), r.entry.tag.as_str()))
+            .collect::<Vec<_>>(),
+        [
+            ("snd", "shutdown_error"),
+            ("rpt", "conflict"),
+            ("rcv", "shutdown_error"),
+            ("rcv", "shutdown_ack")
+        ]
+    );
+    let HistoryValue::Peer(peer) = rows[3].entry.value.as_ref() else {
+        panic!("received shutdown acknowledgement")
+    };
+    assert_eq!(peer.message().unwrap(), expected);
+    assert!(matches!(
+        rows[2].entry.value.as_ref(),
+        HistoryValue::Event(ae_node::channels::client::Event::PoolRejected(
+            "shutdown_error"
+        ))
+    ));
+    assert!(matches!(
+        history.json(1 << 20),
+        Err(HistoryFormatError::NativeCase)
+    ));
+    drop(history);
+    let sent = HistoryQuery::from_params(&serde_json::json!({"n":1,"type":["snd"]})).unwrap();
+    let history = read_close_history(owner, sent).await;
+    let json: serde_json::Value = serde_json::from_slice(&history.json(4096).unwrap()).unwrap();
+    assert_eq!(json[0]["tag"], "shutdown_error");
+    assert_eq!(json[0]["info"]["round"], 1);
+    assert_eq!(json[0]["info"]["error_code"], 5);
+    // A failed peer re-submission returns to open without recording a local rejection.
+    let history = close_history(other, &["shutdown_error", "conflict", "on_chain_tx"]).await;
+    assert_eq!(history.entries()[0].entry.tag, "conflict");
+    assert_eq!(history.entries()[1].entry.tag, "on_chain_tx");
 }
 
 async fn received_close(owner: &service::Handle, expected: codec::Message<'_>, report: Payload) {
@@ -492,6 +604,19 @@ pub(super) async fn run(
         conflict(&mut ac, 1).await;
         open(&a.handle, 1).await;
         open(&b.handle, 1).await;
+        assert!(
+            !close_history(&a.handle, &["signed"])
+                .await
+                .entries()
+                .iter()
+                .any(|r| matches!(
+                    r.entry.value.as_ref(),
+                    ae_node::channels::client::HistoryValue::Signature {
+                        tag: Tag::Shutdown,
+                        ..
+                    }
+                ))
+        );
         let _ = request(&a.handle, &mut ac, None, 0).await;
         a.handle
             .reject_signature(Tag::Shutdown, 1, deadline())
@@ -593,6 +718,16 @@ pub(super) async fn run(
         info(&mut bc, "open").await;
         open(&a.handle, 1).await;
         open(&b.handle, 1).await;
+        pool_rejection(
+            &a.handle,
+            &b.handle,
+            codec::Message::ShutdownAck(codec::Signed {
+                channel_id: &channel,
+                block_hash: r.block_hash(),
+                tx: &bad.encode(),
+            }),
+        )
+        .await;
     }
     let r = request(&a.handle, &mut ac, None, 0).await;
     assert_eq!(
@@ -645,6 +780,28 @@ pub(super) async fn run(
     phase(&a.handle, Phase::MutualClosed).await;
     phase(&b.handle, Phase::MutualClosed).await;
     if matches!(case, Case::MutualDepthTimeout) {
+        signed_close(
+            &a.handle,
+            Tag::Shutdown,
+            codec::Message::Shutdown(codec::Signed {
+                channel_id: &channel,
+                block_hash: r.block_hash(),
+                tx: &half.encode(),
+            }),
+            &half.encode(),
+        )
+        .await;
+        signed_close(
+            &b.handle,
+            Tag::ShutdownAck,
+            codec::Message::ShutdownAck(codec::Signed {
+                channel_id: &channel,
+                block_hash: r.block_hash(),
+                tx: &signed.encode(),
+            }),
+            &signed.encode(),
+        )
+        .await;
         received_close(
             &b.handle,
             codec::Message::Shutdown(codec::Signed {
@@ -689,6 +846,31 @@ pub(super) async fn run(
         );
         assert_eq!(m.message.notice.as_deref(), Some(notice));
         phase(&a.handle, Phase::MutualClosed).await;
+        let history = close_history(&a.handle, &["shutdown_error", "conflict"]).await;
+        let rows = history.entries();
+        assert_eq!(rows[0].entry.tag, "shutdown_error");
+        assert_eq!(rows[0].entry.operation, "rcv");
+        let ae_node::channels::client::HistoryValue::Peer(error) = rows[0].entry.value.as_ref()
+        else {
+            panic!("shutdown error")
+        };
+        assert_eq!(
+            error.message().unwrap(),
+            codec::Message::ShutdownError(codec::Rejected {
+                channel_id: &id,
+                round: 999.into(),
+                error_code: 42.into()
+            })
+        );
+        assert_eq!(rows[1].entry.tag, "conflict");
+        assert_eq!(
+            rows[1].entry.value.as_report().unwrap().info,
+            m.message.info
+        );
+        assert_eq!(
+            rows[1].entry.value.as_report().unwrap().notice.as_deref(),
+            Some(notice)
+        );
     }
     mine(handle, Kind::Micro).await;
     for c in [&mut ac, &mut bc] {

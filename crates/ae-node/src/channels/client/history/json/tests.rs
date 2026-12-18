@@ -456,6 +456,64 @@ fn zombie_history_encodes_the_watcher_fields_twice_and_channel_map_once() {
     assert_eq!(session.history_bytes.available_permits(), BYTES);
 }
 
+#[test]
+fn watcher_history_preserves_disabled_reports_and_rejects_oversized_rows_atomically() {
+    use ae_chain::channel::report::ChangeKind;
+    for kind in [ChangeKind::Changed, ChangeKind::Closing] {
+        let (mut change, body) = restored_channel();
+        change.kind = kind;
+        let mut policy = Policy::default();
+        policy.flags.set("on_chain_tx", false).unwrap();
+        let (mut session, _receiver) = Session::new(policy, None).unwrap();
+        session.change_log_keep(4).unwrap();
+        let (_, weight) = Session::watcher_change(&change).unwrap();
+        session.log.add(Logged {
+            entry: Entry {
+                operation: "evt".into(),
+                tag: "prior".into(),
+                timestamp: (1, 0, 0),
+                value: Arc::new(HistoryValue::Event(Event::PeerDisconnected)),
+            },
+            bytes: BYTES - weight + 1,
+        });
+        assert!(matches!(
+            session.log_channel_change(&change),
+            Err(Error::Capacity)
+        ));
+        assert_eq!(session.log.len(), 1);
+        let mut prior = session.log.pop().unwrap();
+        assert_eq!(prior.entry.tag, "prior");
+        prior.bytes -= 1;
+        session.log.add(prior);
+        session.log_channel_change(&change).unwrap();
+        assert_eq!(session.log.len(), 2);
+        let received = Query::new(1, Some(vec!["rcv".into()]), None).unwrap();
+        let row = session.history_snapshot(&received).unwrap();
+        assert_eq!(row.entries().len(), 1);
+        let raw = row.json(65536).unwrap();
+        let result: Value = serde_json::from_slice(&raw).unwrap();
+        let tag = match kind {
+            ChangeKind::Changed => "channel_changed",
+            ChangeKind::Closing => "channel_closing",
+        };
+        assert_eq!(result[0]["type"], "receive");
+        assert_eq!(result[0]["tag"], tag);
+        assert_eq!(result[0]["info"]["channel"], body);
+        // A new row that is too large must leave both entries intact.
+        drop(row);
+        Arc::make_mut(&mut change.channel)
+            .state_hash
+            .resize(MESSAGE + 1, 0);
+        assert!(matches!(
+            session.log_channel_change(&change),
+            Err(Error::Capacity)
+        ));
+        assert_eq!(session.log.len(), 2);
+        let after = session.history_snapshot(&received).unwrap();
+        assert_eq!(after.json(65536).unwrap(), raw);
+    }
+}
+
 #[tokio::test]
 async fn closed_watch_reports_survive_full_history_and_oversized_changes() {
     use ae_channels::lifecycle::Stop;
@@ -480,7 +538,7 @@ async fn closed_watch_reports_survive_full_history_and_oversized_changes() {
         let reserve = if info {
             0
         } else {
-            let (_, received) = Session::zombie_change(&restored_channel().0).unwrap();
+            let (_, received) = Session::watcher_change(&restored_channel().0).unwrap();
             received + 256 + stop.report().len() + 256 + "debug".len() + 64
         };
         for i in 0..2 {
@@ -509,7 +567,10 @@ async fn closed_watch_reports_survive_full_history_and_oversized_changes() {
                 Arc::make_mut(&mut change.channel)
                     .state_hash
                     .resize(MESSAGE, 0);
-                assert!(Session::zombie_change(&change).is_none());
+                assert!(matches!(
+                    Session::watcher_change(&change),
+                    Err(Error::Capacity)
+                ));
                 Arc::make_mut(&mut change.channel).state_hash.push(0);
             }
             session.log_zombie_channel(&change).unwrap();
