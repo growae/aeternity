@@ -1,4 +1,6 @@
 use super::*;
+use crate::configuration::updates::publication::Permit;
+use crate::monitor::continuity::Parent;
 use conductor::runtime::supervision;
 
 pub struct Automatic {
@@ -51,24 +53,41 @@ impl supervision::Factory for Clocks {
         self.0.clock(generation)
     }
 }
+enum Launch {
+    Embedded,
+    Application {
+        permit: Permit,
+        continuity: Option<Parent>,
+    },
+}
 impl Prepared {
     pub fn launch<F>(self, settings: Settings, outputs: F) -> Result<Running, Box<StartError>>
     where
         F: FnMut() -> Result<observe::Outputs, observe::Error> + Send + 'static,
     {
-        self.launch_with_monitor_publication(
-            settings,
-            outputs,
-            crate::configuration::updates::publication::Permit::immediate(),
-            None,
-        )
+        self.launch_inner(settings, outputs, Launch::Embedded)
     }
     pub(crate) fn launch_with_monitor_publication<F>(
         self,
         settings: Settings,
         outputs: F,
-        permit: crate::configuration::updates::publication::Permit,
-        continuity: Option<crate::monitor::continuity::Parent>,
+        permit: Permit,
+        continuity: Option<Parent>,
+    ) -> Result<Running, Box<StartError>>
+    where
+        F: FnMut() -> Result<observe::Outputs, observe::Error> + Send + 'static,
+    {
+        self.launch_inner(
+            settings,
+            outputs,
+            Launch::Application { permit, continuity },
+        )
+    }
+    fn launch_inner<F>(
+        self,
+        settings: Settings,
+        outputs: F,
+        launch: Launch,
     ) -> Result<Running, Box<StartError>>
     where
         F: FnMut() -> Result<observe::Outputs, observe::Error> + Send + 'static,
@@ -83,7 +102,23 @@ impl Prepared {
                 settings,
             }));
         }
-        let monitor_settings = match self.configured().dry_run().monitoring() {
+        let mode = self.configured().mode().application();
+        // The application selects aemon via the active and nosync roles.
+        // Embedded callers select the monitor directly through its settings.
+        let (permit, continuity, selected) = match launch {
+            Launch::Embedded => (Permit::immediate(), None, true),
+            Launch::Application { permit, continuity } => (
+                permit,
+                continuity,
+                matches!(mode, ApplicationMode::Normal | ApplicationMode::Offline),
+            ),
+        };
+        let monitor = if selected {
+            self.configured().dry_run().monitoring()
+        } else {
+            Ok(None)
+        };
+        let monitor_settings = match monitor {
             Ok(settings) => settings,
             Err(error) => {
                 return Err(Box::new(StartError {
@@ -206,7 +241,6 @@ impl Prepared {
                     .clone()
             }),
         });
-        let mode = self.configured().mode().application();
         let prefix = match &settings {
             Settings::Cuckoo(s) | Settings::OnDemandAutomatic(s) => {
                 &s.config.connections.observer.prefix

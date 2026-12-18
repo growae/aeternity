@@ -105,6 +105,161 @@ async fn publish(running: &application::Running) -> Spend {
 }
 
 #[tokio::test]
+async fn effective_mode_selects_the_monitor_without_disabling_metrics() {
+    use ae_node::configuration::resolution::ApplicationMode::*;
+    use ae_sync::{
+        observe::{registry, reporter::Points},
+        routing::Part,
+    };
+
+    let posted = ["ae", "epoch", "aemon", "publisher", "post_tx", "success"]
+        .into_iter()
+        .map(Part::atom)
+        .collect();
+    let point = Part::atom("value");
+    let points = Points::One(point.clone());
+    for (mode, dev, offline, maintenance) in [
+        (Normal, false, false, false),
+        (Development, true, false, false),
+        (Offline, false, true, false),
+        (Offline, true, true, false),
+        (Maintenance, false, false, true),
+        (Maintenance, true, false, true),
+        (Maintenance, false, true, true),
+        (Maintenance, true, true, true),
+    ] {
+        let lab = lab(false);
+        let mut config = lab.config();
+        config["system"]["dev_mode"] = json!(dev);
+        config["system"]["offline_mode"] = json!(offline);
+        config["system"]["maintenance_mode"] = json!(maintenance);
+        let selected = matches!(mode, Normal | Offline);
+        config["monitoring"]["publisher"]["autostart"] = json!(!selected);
+        lab.write("node.json", &config);
+
+        let running = stage(&lab).unwrap().open().unwrap().launch().unwrap();
+        let handle = running.handle();
+        until(|| handle.status().ready).await;
+        assert_eq!(handle.mode(), mode);
+        assert_eq!(handle.development_emitter().is_some(), mode == Development);
+        let registry = handle.metrics().unwrap().registry().unwrap();
+        assert!(registry.info().running);
+        assert!(matches!(
+            registry.get_value(&registry::predefined::name("tx_pool.push"), &points),
+            Ok(registry::Reading::Values(_))
+        ));
+        let monitor = handle.monitoring();
+        assert_eq!(monitor.is_some(), selected);
+        if let Some(monitor) = &monitor {
+            until(|| monitor.status().revision.is_some()).await;
+            fields(&publish(&running).await, 20_000, INITIAL_FEE, 10, 1);
+            assert_eq!(monitor.status().submitted, 1);
+            assert_eq!(
+                registry.get_value(&posted, &points),
+                Ok(registry::Reading::Values(vec![(
+                    point.clone(),
+                    registry::Value::Integer(1.into())
+                )]))
+            );
+        } else {
+            patch(&running, json!({"monitoring":{"publisher":{"amount":37}}}));
+            let state = running.storage().configuration().snapshot().unwrap();
+            let monitoring = &state.configuration.user_map()["monitoring"];
+            assert_eq!(monitoring["active"], true);
+            assert_eq!(monitoring["publisher"]["amount"], 37);
+            assert!(handle.monitoring().is_none());
+            assert_eq!(
+                registry.get_value(&posted, &points),
+                Err(registry::Error::NotFound)
+            );
+            assert!(
+                within(pool(&running).peek(10, None, None).unwrap())
+                    .await
+                    .unwrap()
+                    .is_empty()
+            );
+        }
+        stop(running).await;
+        assert!(registry.info().joined);
+        if let Some(monitor) = monitor {
+            assert!(monitor.status().joined);
+        }
+    }
+}
+
+#[tokio::test]
+async fn dormant_monitor_skips_the_publisher_timer_until_its_role_is_selected() {
+    for (dev, offline, maintenance) in [
+        (true, false, false),
+        (true, true, true),
+        (true, true, false),
+        (false, false, false),
+    ] {
+        let lab = lab(false);
+        let mut config = lab.config();
+        config["system"]["dev_mode"] = json!(dev);
+        config["system"]["offline_mode"] = json!(offline);
+        config["system"]["maintenance_mode"] = json!(maintenance);
+        // A valid configuration integer outside the publisher timer's u64 domain.
+        config["monitoring"]["publisher"]["interval"] =
+            serde_json::from_str("18446744073709551616").unwrap();
+        lab.write("node.json", &config);
+        let result = stage(&lab).unwrap().open().unwrap().launch();
+        if maintenance || (dev && !offline) {
+            let running = result.unwrap();
+            until(|| running.handle().status().ready).await;
+            assert!(running.handle().monitoring().is_none());
+            stop(running).await;
+        } else {
+            let error = result.err().unwrap();
+            assert_eq!(error.phase, "runtime launch");
+            assert!(error.detail().contains("monitoring_publisher_interval"));
+        }
+    }
+}
+
+#[tokio::test]
+async fn joined_maintenance_resets_monitor_tracking_and_keeps_the_pool_entry() {
+    use ae_node::monitor::Continuity;
+    let lab = lab(false);
+    let original = stage(&lab).unwrap();
+    let running = launch(&original).await;
+    let storage = running.storage().clone();
+    let monitor = running.handle().monitoring().unwrap();
+    let hash = within(monitor.single_transaction()).await.unwrap();
+    assert_eq!(monitor.status().queued, 1);
+    let mut config = lab.config();
+    config["system"]["maintenance_mode"] = json!(true);
+    lab.write("node.json", &config);
+    let bound = stage(&lab).unwrap().bind(&storage).unwrap();
+    stop(running).await;
+    let mut dormant = bound.activate().unwrap().launch().unwrap();
+    until(|| dormant.handle().status().ready).await;
+    assert!(within(dormant.settle_configuration()).await.is_err());
+    assert!(within(dormant.start_http()).await.unwrap().is_empty());
+    within(dormant.settle_configuration()).await.unwrap();
+    assert!(dormant.handle().monitoring().is_none());
+    stop(dormant).await;
+    let mut resumed = original
+        .bind(&storage)
+        .unwrap()
+        .activate()
+        .unwrap()
+        .launch()
+        .unwrap();
+    within(resumed.start_http()).await.unwrap();
+    let monitor = resumed.handle().monitoring().unwrap();
+    until(|| monitor.status().revision.is_some()).await;
+    assert_eq!(
+        monitor.status().continuity,
+        Continuity::ResetDisabled { discarded: 1 }
+    );
+    assert_eq!(monitor.status().queued, 0);
+    fields(&spend(&resumed, hash).await, 20_000, INITIAL_FEE, 10, 1);
+    stop(resumed).await;
+}
+
+#[tokio::test]
 async fn monitoring_configuration_notify_false_updates_next_spend_without_starting_periodic_posts()
 {
     for persist in [false, true] {

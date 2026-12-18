@@ -75,7 +75,7 @@ async fn failed_final_announcement_cannot_activate_monitor_publication() {
     fixture.write("profile.json", &profile::default_value());
     let mut config = json!({
         "fork_management":{"network_id":"ae_application_tests"},
-        "system":{"dev_mode":true,"custom_prefunded_accs_file":"alloc.json"},
+        "system":{"dev_mode":true,"offline_mode":true,"custom_prefunded_accs_file":"alloc.json"},
         "chain":{"persist":false,"hard_forks":{"1":0,"6":1},"consensus":{"0":{"type":"on_demand"}}},
         "mining":{"autostart":false,"beneficiary":a.clone(),"cuckoo":{"miners":[]}},
         "keys":{"dir":"keys","peer_password":"local-test"},"include_default_peers":false,
@@ -149,7 +149,9 @@ async fn failed_final_announcement_cannot_activate_monitor_publication() {
 
     // Exercise the actual announcement's ordinary notification-write failure.
     // The owned local peer performs the normal handshake, then disconnects.
-    let socket_path = fixture.0.join("notify");
+    // The host temporary directory may exceed the Unix socket path limit.
+    let notify_dir = admin_socket::Directory::new();
+    let socket_path = notify_dir.path();
     let listener = UnixListener::bind(&socket_path).unwrap();
     let accept = async {
         let (mut peer, _) = listener.accept().await.unwrap();
