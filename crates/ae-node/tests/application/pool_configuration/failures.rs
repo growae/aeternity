@@ -76,10 +76,27 @@ async fn application_owned_failure_snapshot_survives_workers_reload_rollback_and
             config["mempool"] = json!({"nonce_offset":100,"tx_failures":{"spend_tx":{"fallback":native["after_patch"]}}});
             lab.write("node.json", &config);
             let original = stage(&lab).unwrap();
-            let running = launch(&original).await;
-            let storage = running.storage().clone();
-            let source = storage.configuration();
+            // The original utility application warms this table before any
+            // admission worker exists. A discarded preparation must release it.
+            let abandoned = original.clone().open().unwrap();
+            let stale = abandoned.storage().configuration();
+            let first_snapshot = stale.failure_settings().unwrap().unwrap();
+            drop(abandoned);
+            assert_eq!(stale.failure_settings(), Err(ConfigurationError::Closed));
+
+            let prepared = original.clone().open().unwrap();
+            let source = prepared.storage().configuration();
             let snapshot = source.failure_settings().unwrap().unwrap();
+            assert!(!Arc::ptr_eq(&first_snapshot, &snapshot));
+            assert_eq!(first_snapshot, snapshot);
+            let mut running = prepared.launch().unwrap();
+            running.start_http().await.unwrap();
+            let storage = running.storage().clone();
+            assert!(Arc::ptr_eq(
+                &snapshot,
+                &storage.configuration().failure_settings().unwrap().unwrap()
+            ));
+            assert_eq!(stale.failure_settings(), Err(ConfigurationError::Closed));
             let before = storage.database().view().unwrap().status();
             let first = transaction(&payer, 1);
             let client = pool(&running);
