@@ -36,6 +36,11 @@ enum Plan {
     Depth {
         transaction: Hash256,
     },
+    DropDepth {
+        channel: [u8; 32],
+        transaction: Option<Hash256>,
+        tag: String,
+    },
     AssumedDepth {
         transaction: Hash256,
         tag: String,
@@ -306,6 +311,12 @@ impl Session {
                     transaction.filter(|h| self.established.channel.depth_state.take_assumed(*h))
                 {
                     Plan::AssumedDepth { transaction, tag }
+                } else if matches!(self.lifecycle, Lifecycle::Closed(_)) {
+                    Plan::DropDepth {
+                        channel,
+                        transaction,
+                        tag,
+                    }
                 } else {
                     Plan::Ignore
                 }
@@ -451,10 +462,10 @@ impl Session {
             // close(closed_confirmed, D) logs the atom before the info
             // report. Advance the stage before awaiting mailbox capacity so
             // resuming a pending confirmation cannot append it twice.
-            if matches!(plan, Plan::Stop(Stop::ClosedConfirmed)) {
+            if let Plan::Stop(reason @ (Stop::ClosedConfirmed | Stop::ZombieChannel)) = plan {
                 self.established
                     .reports
-                    .log_close_atom(Stop::ClosedConfirmed.report())
+                    .begin_closed_stop(reason)
                     .map_err(|e| Error::Client(Box::new(e)))?;
             }
             self.chain_pending.as_mut().unwrap().step = 1;
@@ -619,6 +630,16 @@ impl Session {
                     .await
                     .map_err(|e| Error::Client(Box::new(e)))?;
             }
+            Plan::DropDepth {
+                channel,
+                transaction,
+                tag,
+            } => {
+                self.established
+                    .reports
+                    .log_dropped_depth(channel, transaction, tag)
+                    .map_err(|e| Error::Client(Box::new(e)))?;
+            }
             Plan::Ignore => (),
             Plan::Stop(reason) => {
                 if self.chain_pending.as_ref().unwrap().step == 1 {
@@ -636,6 +657,20 @@ impl Session {
                         )
                         .await
                         .map_err(|e| Error::Client(Box::new(e)))?;
+                    // channel_closed/3 reports the conflict first. Finish
+                    // both terminal rows synchronously after report delivery
+                    // so a pending mailbox retry cannot duplicate them.
+                    if reason == Stop::ZombieChannel {
+                        let watcher::Notification::Change(change) =
+                            &self.chain_pending.as_ref().unwrap().event
+                        else {
+                            unreachable!("zombie_channel requires a changed channel")
+                        };
+                        self.established
+                            .reports
+                            .log_zombie_channel(change)
+                            .map_err(|e| Error::Client(Box::new(e)))?;
+                    }
                     self.chain_pending.as_mut().unwrap().step = 2;
                 }
                 if reason == Stop::UnexpectedTransaction {

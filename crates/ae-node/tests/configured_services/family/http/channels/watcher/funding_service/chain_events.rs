@@ -1141,16 +1141,75 @@ async fn closed(
         Stop::ClosedConfirmed
     };
     for client in [a_client, b_client] {
-        assert_eq!(
-            client.recv(deadline()).await.unwrap().message.info,
-            Payload::Info(reason.report().into())
-        );
+        use ae_node::channels::client::{Event, HistoryValue};
+        let info = client.recv(deadline()).await.unwrap().message;
+        assert_eq!(info.channel, Some(channel));
+        assert_eq!(info.info, Payload::Info(reason.report().into()));
         assert_eq!(
             client.recv(deadline()).await.unwrap().message.info,
             Payload::Died(ae_node::channels::client::ExitReason::Atom(
                 if zombie { "zombie_channel" } else { "normal" }.into()
             ))
         );
+        let debug = client.recv(deadline()).await.unwrap().message;
+        assert_eq!(debug.tag, "debug");
+        assert_eq!(debug.channel, Some(channel));
+        let Payload::Log(entries) = &debug.info else {
+            panic!("missing terminal debug history")
+        };
+        let rows: Vec<_> = entries.iter().map(|row| &row.entry).collect();
+        let expected: &[(&str, &str)] = if zombie {
+            &[
+                ("evt", "close"),
+                ("rcv", "channel_changed"),
+                ("rpt", "info"),
+            ]
+        } else {
+            &[("rpt", "info"), ("evt", "close")]
+        };
+        assert_eq!(
+            rows.iter()
+                .take(expected.len())
+                .map(|row| (row.operation.as_str(), row.tag.as_str()))
+                .collect::<Vec<_>>(),
+            expected
+        );
+        let (close_index, info_index) = if zombie { (0, 2) } else { (1, 0) };
+        assert_eq!(
+            rows[close_index].value.as_ref(),
+            &HistoryValue::Event(Event::CloseAtom(reason.report().into()))
+        );
+        assert_eq!(rows[info_index].value.as_report(), Some(&info));
+        assert_eq!(rows.iter().filter(|row| row.tag == "close").count(), 1);
+        assert_eq!(
+            rows.iter()
+                .filter(|row| row.tag == "channel_changed")
+                .count(),
+            usize::from(zombie)
+        );
+        if zombie {
+            let HistoryValue::ChannelChanged {
+                channel_id,
+                channel: raw,
+                block,
+                transaction_hash,
+                transaction,
+            } = rows[1].value.as_ref()
+            else {
+                panic!("missing rollback watcher payload")
+            };
+            let prior = state.latest_signed().unwrap().1;
+            assert_eq!(*channel_id, channel);
+            assert_eq!(*block, created);
+            assert_eq!(*transaction_hash, prior.hash());
+            assert_eq!(transaction.as_ref(), prior.encode());
+            let view = database.view().unwrap();
+            let restored = ae_chain::channel::Reader::new(&view, Default::default())
+                .unwrap()
+                .query_at(channel, created)
+                .unwrap();
+            assert_eq!(raw.as_ref(), restored.serialize().unwrap());
+        }
         assert!(matches!(
             client.recv(deadline()).await,
             Err(ae_node::channels::client::Error::Closed)

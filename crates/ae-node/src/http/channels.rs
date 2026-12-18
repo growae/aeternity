@@ -46,6 +46,13 @@ fn failure(error: Error) -> Response {
     Response::json(404, json!({"reason":"Channel not found","error_code":code}))
 }
 fn body(c: Channel) -> Result<Value, Response> {
+    let mut work = INTEGER_WORK;
+    channel_body(c, &mut work)
+}
+pub(crate) fn history_channel(c: Channel, work: &mut usize) -> Option<Value> {
+    channel_body(c, work).ok()
+}
+fn channel_body(c: Channel, work: &mut usize) -> Result<Value, Response> {
     let count = match (&c.delegates, c.object_version) {
         (Delegates::Shared(ids), 1 | 2) => ids.len(),
         (
@@ -64,7 +71,6 @@ fn body(c: Channel) -> Result<Value, Response> {
         .saturating_mul(160)
         .saturating_add(c.state_hash.len().saturating_mul(2))
         .saturating_add(2048);
-    let mut work = INTEGER_WORK;
     // Bound the complete response before decimal conversion or allocating the
     // encoded delegate lists. Decoding policy stays in the historical object.
     for n in [
@@ -78,7 +84,7 @@ fn body(c: Channel) -> Result<Value, Response> {
         &c.locked_until,
     ] {
         let len = n.as_bytes().len();
-        work = len
+        *work = len
             .checked_mul(len)
             .and_then(|n| work.checked_sub(n))
             .ok_or_else(|| Response::unavailable(true))?;

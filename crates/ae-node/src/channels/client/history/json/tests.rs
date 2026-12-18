@@ -335,6 +335,221 @@ async fn history_snapshots_retain_byte_credits_and_filter_before_formatting() {
 }
 
 #[test]
+fn unmatched_closed_depth_preserves_the_discarded_cast_only_in_raw_history() {
+    use ae_channels::lifecycle::{ClosedEvent, closed_depth};
+    let native: Value = serde_json::from_str(include_str!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../ae-channels/tests/fixtures/erlang_channel_lifecycle.json"
+    )))
+    .unwrap();
+    let expected = Hash256(key(42));
+    let mut dropped = 0;
+    for row in native["closed"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|row| row["event"] == "depth")
+    {
+        let channel_id = key(row["channel"].as_u64().unwrap().try_into().unwrap());
+        let tag = row["tag"].as_str().unwrap().to_owned();
+        let transaction = Some(if row["same"] == true {
+            expected
+        } else {
+            Hash256(key(123))
+        });
+        if closed_depth(expected, transaction, channel_id == key(9), &tag) != ClosedEvent::Keep {
+            assert_eq!(row["result"]["next"], "normal");
+            continue;
+        }
+        let (mut session, _receiver) = Session::new(Policy::default(), None).unwrap();
+        session
+            .log_dropped_depth(channel_id, transaction, tag.clone())
+            .unwrap();
+        assert_eq!(row["result"]["messages"], serde_json::json!([]));
+        let snapshot = session.history_snapshot(&Query::default()).unwrap();
+        let [entry] = snapshot.entries() else {
+            panic!("one dropped notification")
+        };
+        assert_eq!(entry.entry.operation, "drop");
+        assert_eq!(
+            serde_json::json!([entry.entry.tag]),
+            row["result"]["log_tags"]
+        );
+        assert_eq!(
+            entry.entry.value.as_ref(),
+            &HistoryValue::DroppedDepth {
+                channel_id,
+                transaction,
+                tag
+            }
+        );
+        assert_eq!(snapshot.json(256).unwrap(), b"[]");
+        dropped += 1;
+    }
+    assert_eq!(dropped, 7);
+}
+
+fn restored_channel() -> (ae_chain::channel::report::Change, Value) {
+    use ae_chain::channel::{
+        Channel,
+        report::{Change, ChangeKind, Latest},
+    };
+    // Exercise formatting with the captured native channel and signed
+    // transaction objects. The service test covers a real rollback.
+    let native: Value = serde_json::from_str(include_str!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../ae-chain/tests/fixtures/erlang_http_channels.json"
+    )))
+    .unwrap();
+    let row = &native["dispatcher"][0];
+    let raw = hex::decode(row["channels"][0][1].as_str().unwrap()).unwrap();
+    let id = key(1);
+    let tx = hex::decode(fixture()["signed"].as_str().unwrap()).unwrap();
+    let change = Change {
+        kind: ChangeKind::Changed,
+        channel_id: id,
+        channel: Arc::new(Channel::deserialize(id, &raw).unwrap()),
+        latest: Latest {
+            block: Hash256(key(4)),
+            transaction: Arc::new(ae_execution::channels::state::Signed::decode(&tx).unwrap()),
+        },
+    };
+    (change, row["body"].clone())
+}
+
+#[test]
+fn zombie_history_encodes_the_watcher_fields_twice_and_channel_map_once() {
+    let (change, body) = restored_channel();
+    let id = change.channel_id;
+    let tx = change.latest.transaction.encode();
+    let (mut session, _receiver) = Session::new(Policy::default(), None).unwrap();
+    session.change_log_keep(3).unwrap();
+    session.log_zombie_channel(&change).unwrap();
+    let snapshot = session.history_snapshot(&Query::default()).unwrap();
+    assert_eq!(snapshot.entries().len(), 2);
+    let output = snapshot.json(65536).unwrap();
+    let reply: Value = serde_json::from_slice(&output).unwrap();
+    assert_eq!(reply.as_array().unwrap().len(), 1);
+    assert_eq!(reply[0]["type"], "receive");
+    assert_eq!(reply[0]["tag"], "channel_changed");
+    let twice = |kind, bytes: &[u8]| api::encode(kind, api::encode(kind, bytes).as_bytes());
+    assert_eq!(
+        reply[0]["info"],
+        serde_json::json!({
+            "chan_id": twice(ApiType::Channel, &id),
+            "tx_hash": twice(ApiType::TxHash, &change.transaction_hash().0),
+            "block_hash": twice(ApiType::MicroBlockHash, &change.latest.block.0),
+            "tx": twice(ApiType::Transaction, &tx),
+            "channel": body,
+        })
+    );
+    let mut work = 3 * id_work(&id);
+    assert!(matches!(
+        entry(&snapshot.entries()[1], &mut work),
+        Err(FormatError::Capacity)
+    ));
+    assert!(matches!(
+        snapshot.json(output.len() - 1),
+        Err(FormatError::Capacity)
+    ));
+    drop(snapshot);
+    assert_eq!(session.history_bytes.available_permits(), BYTES);
+}
+
+#[tokio::test]
+async fn closed_watch_reports_survive_full_history_and_oversized_changes() {
+    use ae_channels::lifecycle::Stop;
+    let deadline = Instant::now() + std::time::Duration::from_secs(5);
+    for (stop, oversized, keep, info) in [
+        (Stop::ClosedConfirmed, false, 8, true),
+        (Stop::ZombieChannel, false, 8, true),
+        (Stop::ZombieChannel, true, 8, true),
+        (Stop::ZombieChannel, false, 0, true),
+        (Stop::ZombieChannel, false, 8, false),
+    ] {
+        let mut policy = Policy {
+            log_keep: keep,
+            ..Default::default()
+        };
+        policy.flags.set("debug", true).unwrap();
+        policy.flags.set("info", info).unwrap();
+        let (mut session, mut receiver) = Session::new(policy, None).unwrap();
+        // Synthetic byte weights fill the local history. When info is
+        // disabled, leave exactly enough room for the receive, close and
+        // debug overhead. A disabled report must not evict an extra entry.
+        let reserve = if info {
+            0
+        } else {
+            let (_, received) = Session::zombie_change(&restored_channel().0).unwrap();
+            received + 256 + stop.report().len() + 256 + "debug".len() + 64
+        };
+        for i in 0..2 {
+            session.log.add(Logged {
+                entry: Entry {
+                    operation: "evt".into(),
+                    tag: "prior".into(),
+                    timestamp: (1, 0, i),
+                    value: Arc::new(HistoryValue::Event(Event::PeerDisconnected)),
+                },
+                bytes: if i == 0 { BYTES - 256 - reserve } else { 256 },
+            });
+        }
+        session.begin_closed_stop(stop).unwrap();
+        let reason = stop.report();
+        assert_eq!(
+            session
+                .report("info", Payload::Info(reason.into()), None, deadline)
+                .await
+                .unwrap(),
+            info
+        );
+        let exit = if stop == Stop::ZombieChannel {
+            let (mut change, _) = restored_channel();
+            if oversized {
+                Arc::make_mut(&mut change.channel)
+                    .state_hash
+                    .resize(MESSAGE, 0);
+                assert!(Session::zombie_change(&change).is_none());
+                Arc::make_mut(&mut change.channel).state_hash.push(0);
+            }
+            session.log_zombie_channel(&change).unwrap();
+            ExitReason::Atom(reason.into())
+        } else {
+            ExitReason::Atom("normal".into())
+        };
+        session.terminate(exit.clone(), deadline).await.unwrap();
+        if info {
+            assert_eq!(
+                receiver.recv(deadline).await.unwrap().message.info,
+                Payload::Info(reason.into())
+            );
+            assert_eq!(
+                receiver.recv(deadline).await.unwrap().message.info,
+                Payload::Died(exit)
+            );
+        }
+        let msg = receiver.recv(deadline).await.unwrap();
+        let Payload::Log(rows) = &msg.message.info else {
+            panic!("expected debug snapshot");
+        };
+        let expected = match (stop, oversized, keep, info) {
+            (Stop::ClosedConfirmed, ..) => vec!["info", "close", "prior"],
+            (_, true, ..) => vec!["close", "info", "prior"],
+            (_, _, 0, _) => vec!["close", "channel_changed"],
+            (_, _, _, false) => vec!["close", "channel_changed", "prior", "prior"],
+            _ => vec!["close", "channel_changed", "info", "prior"],
+        };
+        assert_eq!(
+            rows.iter()
+                .map(|row| row.entry.tag.as_str())
+                .collect::<Vec<_>>(),
+            expected
+        );
+        assert!(matches!(receiver.recv(deadline).await, Err(Error::Closed)));
+    }
+}
+
+#[test]
 fn retained_history_replies_exhaust_and_return_credits_without_changing_the_log() {
     let (mut session, _receiver) = Session::new(Policy::default(), None).unwrap();
     session.log_close_error(&"x".repeat(MESSAGE - 256)).unwrap();

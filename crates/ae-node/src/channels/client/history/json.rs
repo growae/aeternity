@@ -16,6 +16,7 @@ pub enum FormatError {
 }
 enum Term {
     Map(BTreeMap<String, Term>),
+    Channel(Value),
     Binary(Vec<u8>),
     Atom(String),
     Number(Number),
@@ -46,6 +47,7 @@ impl Term {
                     .map(|(k, v)| Ok((k.clone(), v.json()?)))
                     .collect::<Result<Map<_, _>, ()>>()?,
             ),
+            Self::Channel(channel) => channel.clone(),
             Self::Binary(b) => Value::String(ae_codec::jsx::clean_string(b)),
             Self::Atom(s) => Value::String(s.clone()),
             Self::Number(n) => Value::Number(n.clone()),
@@ -499,6 +501,37 @@ pub(super) fn entry(logged: &Logged, work: &mut usize) -> Result<Option<Value>, 
             | HistoryValue::Event(Event::PeerDisconnected | Event::AdjustmentRejected(_)),
         ) => {
             return Err(FormatError::NativeCase);
+        }
+        (
+            "rcv",
+            HistoryValue::ChannelChanged {
+                channel_id,
+                channel,
+                block,
+                transaction_hash,
+                transaction,
+            },
+        ) => {
+            let cost = id_work(channel_id)
+                .saturating_add(id_work(&block.0))
+                .saturating_add(id_work(&transaction_hash.0));
+            *work = work.checked_sub(cost).ok_or(FormatError::Capacity)?;
+            let record = ae_chain::channel::Channel::deserialize(*channel_id, channel)
+                .map_err(|_| FormatError::Payload)?;
+            let body = crate::http::history_channel(record, work).ok_or(FormatError::Capacity)?;
+            // encode_info_ preserves the serialized channel map on the
+            // second pass while the outer IDs and transaction encode twice.
+            (
+                "receive",
+                map([
+                    ("chan_id", binary(channel_id)),
+                    ("channel", Term::Channel(body)),
+                    ("tx", Term::Signed(transaction.to_vec())),
+                    ("tx_hash", binary(transaction_hash.0)),
+                    ("block_hash", binary(block.0)),
+                ])
+                .encode_info(),
+            )
         }
         (
             "rcv",

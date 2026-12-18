@@ -12,6 +12,7 @@ mod blocks;
 mod cache;
 mod channel_count;
 mod channels;
+pub(crate) use channels::history_channel;
 mod check_transaction;
 mod commitment;
 mod configured;

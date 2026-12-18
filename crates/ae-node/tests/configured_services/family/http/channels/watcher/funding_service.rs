@@ -527,6 +527,8 @@ async fn run(case: Case) {
         case,
         Case::Termination(_)
             | Case::FundingTermination(_)
+            | Case::Closed
+            | Case::ClosedZombie
             | Case::MutualClose
             | Case::MutualClosing
             | Case::MutualTimeout

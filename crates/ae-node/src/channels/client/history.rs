@@ -59,6 +59,20 @@ pub enum HistoryValue {
         closed_at: Option<Box<ae_chain::channel::report::ClosedAt>>,
         transaction: Arc<[u8]>,
     },
+    // Terminal debug snapshot. Keep the watcher's channel object and
+    // signed transaction as their canonical bytes, independent of the tip.
+    ChannelChanged {
+        channel_id: [u8; 32],
+        channel: Arc<[u8]>,
+        block: ae_types::Hash256,
+        transaction_hash: ae_types::Hash256,
+        transaction: Arc<[u8]>,
+    },
+    DroppedDepth {
+        channel_id: [u8; 32],
+        transaction: Option<ae_types::Hash256>,
+        tag: String,
+    },
     ClientReconnect(Reattachment),
     Signature {
         tag: signing::Tag,
@@ -321,6 +335,133 @@ impl Session {
         Ok(())
     }
 
+    // In the closed state an unmatched depth cast stays in the raw log.
+    // The public history formatter omits drop entries.
+    pub(in crate::channels) fn log_dropped_depth(
+        &mut self,
+        channel_id: [u8; 32],
+        transaction: Option<ae_types::Hash256>,
+        tag: String,
+    ) -> Result<(), Error> {
+        self.check_owner()?;
+        let bytes = 320 + tag.len();
+        if bytes > MESSAGE {
+            return Ok(());
+        }
+        self.reserve_log_space(bytes)?;
+        let row = self.prepare_history(
+            "drop",
+            "minimum_depth_achieved",
+            HistoryValue::DroppedDepth {
+                channel_id,
+                transaction,
+                tag,
+            },
+            bytes,
+        )?;
+        self.commit_history(row);
+        Ok(())
+    }
+
+    fn reserve_log_space(&mut self, reserve: usize) -> Result<(), Error> {
+        let mut bytes = self.log.iter().map(|row| row.bytes).sum::<usize>();
+        while bytes + reserve > BYTES {
+            bytes -= self.log.pop_oldest().ok_or(Error::Capacity)?.bytes;
+        }
+        Ok(())
+    }
+
+    // History includes the info row. An enabled debug report can also
+    // keep that row in the mailbox while delivering the final snapshot.
+    fn close_delivery_bytes(&self, info: usize, exit: &str) -> usize {
+        let died = if self.policy.flags.enabled("info") {
+            256 + "info".len() + 64 + exit.len()
+        } else {
+            0
+        };
+        let snapshot = if self.policy.flags.enabled("debug") {
+            256 + "debug".len() + 64 + if self.connected() { info } else { 0 }
+        } else {
+            0
+        };
+        died + snapshot
+    }
+
+    // Step zero, before awaiting the info report. Reserve space for the
+    // first write even if the previous history already fills its byte cap.
+    pub(in crate::channels) fn begin_closed_stop(
+        &mut self,
+        stop: ae_channels::lifecycle::Stop,
+    ) -> Result<(), Error> {
+        use ae_channels::lifecycle::Stop;
+        self.check_owner()?;
+        let reason = stop.report();
+        let info = if self.policy.flags.enabled("info") {
+            256 + "info".len() + reason.len()
+        } else {
+            0
+        };
+        match stop {
+            // The rollback's remaining rows follow successful reporting.
+            Stop::ZombieChannel => self.reserve_log_space(info),
+            Stop::ClosedConfirmed => {
+                let event = 256 + reason.len();
+                let delivery = self.close_delivery_bytes(info, "normal");
+                self.reserve_log_space(event + info + delivery)?;
+                self.log_close_atom(reason)
+            }
+            _ => unreachable!("only closed watch outcomes"),
+        }
+    }
+
+    fn zombie_change(change: &ae_chain::channel::report::Change) -> Option<(HistoryValue, usize)> {
+        let Payload::Signed(transaction) = signed_payload(&change.latest.transaction).ok()? else {
+            unreachable!()
+        };
+        if change.channel.state_hash.len() > MESSAGE {
+            return None;
+        }
+        let channel = change.channel.serialize().ok()?;
+        let bytes = 512 + transaction.len() + channel.len();
+        if bytes > MESSAGE {
+            return None;
+        }
+        Some((
+            HistoryValue::ChannelChanged {
+                channel_id: change.channel_id,
+                channel: channel.into(),
+                block: change.latest.block,
+                transaction_hash: change.transaction_hash(),
+                transaction,
+            },
+            bytes,
+        ))
+    }
+
+    pub(in crate::channels) fn log_zombie_channel(
+        &mut self,
+        change: &ae_chain::channel::report::Change,
+    ) -> Result<(), Error> {
+        self.check_owner()?;
+        let reason = "zombie_channel";
+        // The info report is already in history and may still be in the
+        // mailbox. Even an oversized watcher row must not prevent the exit.
+        let received = Self::zombie_change(change);
+        let event = 256 + reason.len();
+        let info = if self.policy.flags.enabled("info") {
+            256 + "info".len() + reason.len()
+        } else {
+            0
+        };
+        let delivery = self.close_delivery_bytes(info, reason);
+        self.reserve_log_space(received.as_ref().map_or(0, |row| row.1) + event + delivery)?;
+        if let Some((value, bytes)) = received {
+            let row = self.prepare_history("rcv", "channel_changed", value, bytes)?;
+            self.commit_history(row);
+        }
+        self.log_close_atom(reason)
+    }
+
     // An expired close timer is terminal. The local byte cap must not turn it
     // into a client failure. Keep the newest rows and reserve space for the
     // close event, optional info/timeout, died and the final debug snapshot.
@@ -338,11 +479,7 @@ impl Session {
         let died = 256 + "info".len() + 64 + "timeout".len();
         let debug = 256 + "debug".len() + 64;
         // The timeout report can be in both the mailbox and the snapshot.
-        let reserve = event + 2 * notice + died + debug;
-        let mut bytes = self.log.iter().map(|row| row.bytes).sum::<usize>();
-        while bytes + reserve > BYTES {
-            bytes -= self.log.pop_oldest().ok_or(Error::Capacity)?.bytes;
-        }
+        self.reserve_log_space(event + 2 * notice + died + debug)?;
         match state {
             Some(name) => self.log_close_timeout(name),
             None => self.log_close_atom("timeout"),
