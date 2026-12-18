@@ -1783,10 +1783,14 @@ impl Driver {
                         }
                         _ => None,
                     };
+                    // awaiting_locked postpones all three lock messages until
+                    // the depth watch completes or the adjustment rolls back.
                     if matches!(state, State::AdjustmentDepth(_))
                         && matches!(
                             message,
-                            codec::Message::DepositLocked(_) | codec::Message::WithdrawLocked(_)
+                            codec::Message::FundingLocked { .. }
+                                | codec::Message::DepositLocked(_)
+                                | codec::Message::WithdrawLocked(_)
                         )
                     {
                         self.postpone(state, Input::Peer(frame))?;

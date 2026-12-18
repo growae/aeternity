@@ -205,7 +205,19 @@ pub(super) enum Failure {
     Lock(Change, bool),
     AssumeDepth(Change),
     LateErrors(Change),
+    DelayedFunding(Change),
 }
+
+#[tokio::test]
+async fn delayed_funding_lock_waits_for_adjustment_recovery_before_discard() {
+    for kind in [Change::Deposit, Change::Withdraw] {
+        super::run(super::Case::AdjustmentFailure(Failure::DelayedFunding(
+            kind,
+        )))
+        .await;
+    }
+}
+
 #[tokio::test]
 async fn late_peer_errors_preserve_deposit_depth_and_recover_on_matching_rejection() {
     super::run(super::Case::AdjustmentFailure(Failure::LateErrors(
@@ -235,6 +247,13 @@ async fn error_history(handle: &service::Handle) -> ae_node::channels::client::H
         Some(tags.into_iter().map(String::from).collect()),
     )
     .unwrap();
+    read_history(handle, query).await
+}
+
+async fn read_history(
+    handle: &service::Handle,
+    query: ae_node::channels::client::HistoryQuery,
+) -> ae_node::channels::client::HistorySnapshot {
     let service::Reply::History(history) = handle
         .history(query, deadline())
         .unwrap()
@@ -242,9 +261,58 @@ async fn error_history(handle: &service::Handle) -> ae_node::channels::client::H
         .await
         .unwrap()
     else {
-        panic!("error history")
+        panic!("peer history")
     };
     history
+}
+
+async fn funding_lock_history(
+    handle: &service::Handle,
+    locked: &ae_channels::codec::Message<'_>,
+    recovered: bool,
+) {
+    use ae_node::channels::client::{HistoryQuery, HistoryValue};
+    let query = HistoryQuery::new(
+        2,
+        Some(vec!["drop".into()]),
+        Some(vec![locked.name().into()]),
+    )
+    .unwrap();
+    let history = read_history(handle, query).await;
+    assert_eq!(history.entries().len(), usize::from(recovered));
+    if recovered {
+        let HistoryValue::Peer(peer) = history.entries()[0].entry.value.as_ref() else {
+            panic!("discarded funding lock")
+        };
+        assert_eq!(&peer.message().unwrap(), locked);
+    }
+}
+
+async fn barrier(
+    sender: &ae_channels::noise::session::Sender,
+    client: &mut Receiver,
+    channel: &[u8; 32],
+) {
+    use ae_channels::codec::Message;
+    // A message on the same ordered stream proves that the preceding frames were consumed.
+    sender
+        .try_send(
+            &Message::Inband {
+                channel_id: channel,
+                from: responder().public_key().as_ref(),
+                to: payer().public_key().as_ref(),
+                info: b"after peer frames",
+            },
+            deadline(),
+        )
+        .unwrap()
+        .wait()
+        .await
+        .unwrap();
+    let barrier = client.recv(deadline()).await.unwrap();
+    assert!(
+        matches!(&barrier.message.info, Payload::Message{info,..} if info.as_ref() == b"after peer frames")
+    );
 }
 
 async fn late_errors(
@@ -300,25 +368,7 @@ async fn late_errors(
             .await
             .unwrap();
     }
-    // A message on the same ordered stream proves that every error was consumed.
-    sender
-        .try_send(
-            &Message::Inband {
-                channel_id: channel,
-                from: responder().public_key().as_ref(),
-                to: payer().public_key().as_ref(),
-                info: b"after late errors",
-            },
-            deadline(),
-        )
-        .unwrap()
-        .wait()
-        .await
-        .unwrap();
-    let barrier = client.recv(deadline()).await.unwrap();
-    assert!(
-        matches!(&barrier.message.info, Payload::Message{info,..} if info.as_ref() == b"after late errors")
-    );
+    barrier(sender, client, channel).await;
     assert_eq!(
         handle.status().phase,
         if depth.is_some() {
@@ -479,6 +529,12 @@ pub(super) async fn failure(
 ) {
     use ae_channels::codec;
     let channel = a.channel.id();
+    let temporary = matches!(case, Failure::DelayedFunding(_))
+        .then(|| b.channel.negotiation().temporary_id().unwrap());
+    let delayed = temporary.as_ref().map(|id| codec::Message::FundingLocked {
+        temporary_channel_id: id,
+        channel_id: &channel,
+    });
     let from_b = b.channel.sender().unwrap().clone();
     let mut a = handle.start_channel_updates(a, Default::default()).unwrap();
     if matches!(case, Failure::Rejections) {
@@ -659,7 +715,10 @@ pub(super) async fn failure(
                 Err(service::Error::ProtocolError)
             ));
         }
-        Failure::Lock(kind, _) | Failure::AssumeDepth(kind) | Failure::LateErrors(kind) => {
+        Failure::Lock(kind, _)
+        | Failure::AssumeDepth(kind)
+        | Failure::LateErrors(kind)
+        | Failure::DelayedFunding(kind) => {
             if matches!(case, Failure::LateErrors(_)) {
                 a.handle
                     .change_log_keep(64, deadline())
@@ -708,7 +767,22 @@ pub(super) async fn failure(
             if matches!(case, Failure::LateErrors(_)) {
                 late_errors(&a.handle, &mut ac, &from_b, &channel, Some(kind)).await;
             }
-            if matches!(case, Failure::AssumeDepth(_) | Failure::LateErrors(_)) {
+            if let Some(locked) = &delayed {
+                from_b
+                    .try_send(locked, deadline())
+                    .unwrap()
+                    .wait()
+                    .await
+                    .unwrap();
+                barrier(&from_b, &mut ac, &channel).await;
+                assert_eq!(a.handle.status().phase, Phase::AdjustmentDepth);
+                assert_eq!(a.handle.status().round, 1.into());
+                funding_lock_history(&a.handle, locked, false).await;
+            }
+            if matches!(
+                case,
+                Failure::AssumeDepth(_) | Failure::LateErrors(_) | Failure::DelayedFunding(_)
+            ) {
                 // The native depth-error callback clears a deposit watch but
                 // retains a withdrawal watch while recovering to Open.
                 // awaiting_locked selects the rejection by watched kind and code.
@@ -735,6 +809,18 @@ pub(super) async fn failure(
                     .unwrap();
                 conflict(&mut ac, 5, 1).await;
                 update_service::open(&a.handle, 1).await;
+                if let Some(locked) = &delayed {
+                    // The original lock is replayed only after the recovery.
+                    funding_lock_history(&a.handle, locked, true).await;
+                    assert!(a.handle.status().peer_connected);
+                    a.stop();
+                    assert!(matches!(
+                        a.finish(deadline()).await,
+                        Err(service::Error::Stopped)
+                    ));
+                    b.shutdown().await;
+                    return;
+                }
                 if matches!(case, Failure::LateErrors(_)) {
                     matching_rejection(&a.handle, &channel, kind).await;
                 }
